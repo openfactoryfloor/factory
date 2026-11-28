@@ -50,7 +50,7 @@ from . import config, judge, release_gate
 TYPED = "release"                # what a person types to start a release by hand
 COMPARE_FILES = 300              # GitHub's comparison lists at most this many files
 MAX_ISSUES = 1000
-MAX_RECORDS = 100
+MAX_RECORDS = 300                # records of a line's releases that are read; at this many the last release is "not known"
 OFF = ("off", "false", "0", "no", "disabled", "stop")
 ON = ("", "on", "true", "1", "yes", "enabled")
 RUN_ID = re.compile(r"[0-9]{1,20}")
@@ -134,6 +134,12 @@ def released_by_at(gh, line_id: str, sha: str, memo: dict) -> dict | None:
     return memo[sha]
 
 
+def by_a_person(run: dict) -> bool:
+    """Was this run started by an account that is a person's, by GitHub's account of it?"""
+    who = run.get("triggering_actor") if isinstance(run.get("triggering_actor"), dict) else run.get("actor")
+    return isinstance(who, dict) and who.get("type") == "User" and bool(LOGIN.fullmatch(str(who.get("login") or "")))
+
+
 def last_release(gh, line: dict, branch: str) -> str | None:
     """The commit of the newest record for this line that is believed, or None. A failure to read (other than a
     named run or a file not existing, which makes that one record false) raises: the caller holds.
@@ -146,12 +152,17 @@ def last_release(gh, line: dict, branch: str) -> str | None:
     made under the old settings has carried it out, and that release holds, since the factory file changed.
 
     The chain has to start somewhere. A record with no believed record before it is believed only if its run was
-    started by hand (`workflow_dispatch`), checked against the settings at its own commit: the first release on a
-    line is a person's, and whoever can start the workflow by hand can release anyway. The 100 most recent records
-    are read; with no hand-started release among them to start from, the last release is not known."""
+    started by hand (`workflow_dispatch`) by a person's account, checked against the settings at its own commit:
+    the first release on a line is a person's, and whoever can start the workflow by hand can release anyway. Every
+    record of the line is read, so that the true start cannot be pushed out of sight by newer records; a line with
+    300 records or more is "not known" until old records are cleared away (docs/RELEASE.md)."""
     if not (line["gate"] or {}).get("released_by"):
         return None                  # nothing says which run may write the record, so no record can be believed
-    records = gh.get(f"deployments?environment={environment(line['id'])}&per_page={MAX_RECORDS}")
+    records = gh.pages(f"deployments?environment={environment(line['id'])}", MAX_RECORDS)
+    if len(records) >= MAX_RECORDS:
+        # There may be older records out of sight, and the true start of the chain among them. Whoever can write
+        # deployments could arrange exactly that, so what is in sight is not enough to go on.
+        return None
     ours = [d for d in records if isinstance(d, dict) and d.get("environment") == environment(line["id"])
             and isinstance(d.get("id"), int) and record_run_id(d) and isinstance(d.get("sha"), str) and release_gate.SHA.fullmatch(d["sha"])]
     believed, memo = None, {}
@@ -170,7 +181,7 @@ def last_release(gh, line: dict, branch: str) -> str | None:
             if e.code == 404:
                 continue             # no such run: a made-up record
             raise
-        if believed is None and not (isinstance(run, dict) and run.get("event") == "workflow_dispatch"):
+        if believed is None and not (isinstance(run, dict) and run.get("event") == "workflow_dispatch" and by_a_person(run)):
             continue                 # nothing before it to check it against, and not a person's own start
         if genuine(d, run, jobs, gh.repo, branch, settings):
             believed = d["sha"]

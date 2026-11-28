@@ -55,7 +55,7 @@ released_by: { workflow: .github/workflows/deploy.yml, job: production }
 | Who started it | A push to the releasing branch is a merge. `workflow_dispatch` on the releasing branch with exactly `release` typed, by an account that is not a bot, is a person. Anything else is neither, and holds |
 | The switch | The repository variable `FACTORY_UNATTENDED_RELEASES`. Unset, `on`, `true`, `1`, `yes`, `enabled`: on. `off`, `false`, `0`, `no`, `disabled`, `stop`: off. Anything else is not understood, and holds |
 | The settings | `factory.yml` at the commit being released. It is on the releasing branch, so it has been reviewed; and a change to it always holds |
-| The last release | The newest GitHub deployment in the environment `factory-<line>`, among the 100 most recent, that is marked a success **and is believed** (below) |
+| The last release | The newest GitHub deployment in the environment `factory-<line>`, that is marked a success **and is believed** (below) |
 | What changed since | GitHub's comparison of the last release with this commit. It lists at most 300 files: at 300 the list is treated as cut short, and holds |
 | The level of risk | The factory file's `risk` list; or, when it names a [judge](JUDGE.md), the judge's answer for everything since the last release. The judge is read from the commit being released, as the factory file is |
 | Earlier problems | Open issues carrying this line's went-wrong mark. With a thousand or more open issues the gate cannot be sure it has seen them all, and holds |
@@ -77,7 +77,9 @@ A record that fails any of these is passed over. A run of the right workflow tha
 
 **Which settings a record is checked against.** `released_by` is in the factory file, which a merged change can edit. So each record is checked against `released_by` as the factory file had it **at the release before that record**, never as the commit now being released has it. A change to `released_by` therefore counts only after a release made under the old settings has carried it out, and that release is held for a person, because the factory file changed. Without this a merge could rename the releasing job to one that succeeds in every run, and a forged record naming a held run would be believed and hide the merge.
 
-**Where the chain starts.** A record with no believed record before it is believed only if its run was started by hand. So a line's first release is made by a person, and that is also how to recover when no record is believed: release once by hand. If the 100 most recent records hold no believed chain, the last release is not known.
+**Where the chain starts.** A record with no believed record before it is believed only if its run was started by hand, by a person's account. So a line's first release is made by a person, and that is also how to recover when no record is believed: release once by hand. The requirement on `released_by.job` above matters most here: a run started by hand in which the gate held must not show that job as successful.
+
+**Every record of the line is read**, oldest first, so the start of the chain cannot be pushed out of sight by piling newer records on top. The price is a limit: at 300 records in the environment `factory-<line>` the last release is "not known" and every release waits for a person. Clear old deployments from that environment well before then (GitHub's API deletes inactive ones); after clearing, the next release must be started by hand to begin the chain again. Someone who can write deployments can also fill the environment with false records to force this: it costs a person's time and cannot cause a release.
 
 Falling back to an older record is safe: it makes the gate judge more, not less. One edge: a file changed and then changed back between two releases is not in the comparison at all.
 

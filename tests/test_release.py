@@ -48,7 +48,8 @@ def record(sha=LAST, ident=1, run=77, when="2026-01-01T00:00:00Z", env="factory-
 
 def run_of(sha=LAST, **over):
     # Started by hand unless a test says otherwise: a record with none before it is believed only from such a run.
-    return {"repository": {"full_name": "example/shop"}, "path": WORKFLOW, "head_branch": "main", "event": "workflow_dispatch", "head_sha": sha, **over}
+    return {"repository": {"full_name": "example/shop"}, "path": WORKFLOW, "head_branch": "main", "event": "workflow_dispatch", "head_sha": sha,
+            "triggering_actor": {"login": "octocat", "type": "User"}, **over}
 
 
 class Hub:
@@ -92,6 +93,8 @@ class Hub:
         raise AssertionError(path)
 
     def pages(self, path, limit):
+        if path.startswith("deployments?"):
+            return self.records[:limit]
         assert path == "issues?state=open", path
         if isinstance(self.issues, Exception):
             raise self.issues
@@ -239,6 +242,13 @@ class Decide(Command):
         f = [changed("api/x.py")]
         self.assertEqual(self.go(Hub(files=f, runs={"77": run_of(event="push")}))[1]["go"], "false")       # nothing before it, and a merge's run
         self.assertEqual(self.go(Hub(files=f))[1]["go"], "true")                                              # started by hand
+        for who in ({"login": "github-actions[bot]", "type": "Bot"}, {"login": "octocat", "type": "Bot"}, {"login": "an app", "type": "User"}, None):
+            self.assertEqual(self.go(Hub(files=f, runs={"77": run_of(triggering_actor=who, actor=who)}))[1]["go"], "false", who)   # by hand, not by a person
+        self.assertEqual(self.go(Hub(files=f, runs={"77": run_of(triggering_actor=None, actor={"login": "octocat", "type": "User"})}))[1]["go"], "true")
+        # With as many records as are ever read, older ones may be out of sight: not known.
+        many = [record(ident=i, when=f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}Z") for i in range(1, release.MAX_RECORDS + 1)]
+        self.assertEqual(self.go(Hub(files=f, records=many))[1]["go"], "false")
+        self.assertEqual(self.go(Hub(files=f, records=many[:5]))[1]["go"], "true")
         gone = Hub(files=f, rules_at={LAST: None})                                                            # no factory file at that commit
         self.assertEqual(self.go(gone)[1]["go"], "false")
         unreadable = Hub(files=f, rules_at={LAST: "not: [valid"})

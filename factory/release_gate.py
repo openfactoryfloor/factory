@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import re
 
-from . import config, risk
+from . import config, judge, risk
 
 RELEASE, HOLD, NOTHING = "release", "hold", "nothing"
 PERSON, MERGE = "person", "merge"
@@ -49,6 +49,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 KIND = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 LINE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 WAITS = ("previous_watch_running",)
+STATUSES = ("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")     # GitHub's, for a changed file
 MAX_FILES_NAMED = 40             # files named in one reason; the count is always given in full
 
 
@@ -59,8 +60,10 @@ class GateError(config.ConfigError):
 def plain_path(value) -> bool:
     """A path as GitHub gives it: relative, forward slashes, no empty, `.` or `..` part, no control characters, no
     outer spaces, not git's quoted form. Anything else is not a name the rules can be trusted to match."""
-    return isinstance(value, str) and bool(value) and value == value.strip() and "\\" not in value and not value.startswith('"') \
-        and not any(part in ("", ".", "..") for part in value.split("/")) and not any(ch < " " or ch == "\x7f" for ch in value)
+    # `judge.one_line` is what a judge's reasons are cut to. A name it would alter (over 300 characters, a character
+    # that does not print, a run of spaces) could not be matched to the reason given for it, so it is not plain.
+    return type(value) is str and bool(value) and value == value.strip() and "\\" not in value and not value.startswith('"') \
+        and not any(part in ("", ".", "..") for part in value.split("/")) and value == judge.one_line(value, 300)
 
 
 def _patterns(value, where: str) -> list[str]:
@@ -109,6 +112,8 @@ def _gate(value, where: str) -> dict:
             raise GateError(f"{where}.hold_when has a rule it does not know: {str(key)[:40]}: {str(what)[:40]}")
     if gate["release_path"] and not gate["release_path_holds"]:
         raise GateError(f"{where}.release_path is set but `changed_release_path: true` is not among hold_when, so it would do nothing")
+    if gate["release_path_holds"] and not gate["release_path"]:
+        raise GateError(f"{where}: `changed_release_path: true` needs `release_path`, the paths of the release's own machinery; without it the rule would hold nothing")
     wait = value.get("wait_while")
     if wait is not None:
         if wait not in WAITS:
@@ -126,6 +131,9 @@ def lines(cfg: dict) -> list[dict]:
     raw = (cfg.get("raw") or {}).get("lines")
     if raw is None:
         return []
+    for name in rule_files(cfg, checked=False):
+        if not plain_path(name):
+            raise GateError(f"the review station names a file the release gate could not match to a changed file: {str(name)[:80]!r} (write it as a plain path, such as docs/REVIEW_STANDARD.md)")
     if not isinstance(raw, list):
         raise GateError("lines must be a list")
     out, seen = [], set()
@@ -138,7 +146,7 @@ def lines(cfg: dict) -> list[dict]:
         seen.add(ident)
         unknown = sorted((k for k in line if k not in ("id", "feeds", "adapter", "stations")), key=str)
         if unknown:
-            raise GateError(f"line {ident} has a key it does not know: {str(unknown[0])[:40]} (a gate goes under `stations`)")
+            raise GateError(f"line {ident} has a key it does not know: {str(unknown[0])[:40]}" + (" (a gate goes under `stations`)" if "gate" in str(unknown[0]).lower() or unknown[0] == "station" else ""))
         feeds = _patterns(line.get("feeds"), f"line {ident} feeds")
         if not feeds:
             raise GateError(f"line {ident} has no `feeds`: nothing would ever be on it")
@@ -167,13 +175,13 @@ def lines(cfg: dict) -> list[dict]:
 
 def names(f) -> list[str] | None:
     """Both names of a changed file, as GitHub gives them: a rename is judged where it left and where it arrived.
-    None when the entry cannot be trusted: no plain `filename`, a `previous_filename` that is not a plain path, or a
-    rename with no old name."""
-    if not isinstance(f, dict) or not plain_path(f.get("filename")):
+    None when the entry cannot be trusted: a `status` that is not one of GitHub's, no plain `filename`, a
+    `previous_filename` that is not a plain path, or a rename with no old name."""
+    if type(f) is not dict or not plain_path(f.get("filename")) or type(f.get("status")) is not str or f["status"] not in STATUSES:
         return None
     old = f.get("previous_filename")
     if old is None:
-        return None if f.get("status") == "renamed" else [f["filename"]]
+        return None if f["status"] == "renamed" else [f["filename"]]
     if not plain_path(old):
         return None
     return list(dict.fromkeys((f["filename"], old)))
@@ -184,16 +192,20 @@ def _reason(code: str, text: str, files=()) -> dict:
     return {"code": code, "text": text, "files": files[:MAX_FILES_NAMED], "files_in_all": len(files)}
 
 
-def _answer(outcome: str, reasons: list[dict], carries: int = 0) -> dict:
+def _answer(outcome: str, reasons: list[dict], carries: int | None = None) -> dict:
     return {"outcome": outcome, "release": outcome == RELEASE, "reasons": reasons, "carries": carries}
 
 
-def rule_files(cfg: dict) -> list[str]:
-    """The files that are the rules themselves: the factory file, the review standard, the judge and its files."""
+def rule_files(cfg: dict, checked: bool = True) -> list:
+    """The files that are the rules themselves: the factory file, the review standard, the judge and its files.
+    With `checked`, raises ValueError if one is named in a way that could not be matched to a changed file."""
     review = cfg.get("review") or {}
-    judge = review.get("judge") or {}
-    found = [config.FILE, review.get("standard"), judge.get("run"), *(judge.get("with") or [])]
-    return [f for f in found if isinstance(f, str) and f]
+    named = review.get("judge") or {}
+    found = [config.FILE, *([review["standard"]] if review.get("standard") is not None else []),
+             *([named["run"]] if named.get("run") is not None else []), *(named.get("with") or [])]
+    if checked and not all(plain_path(f) for f in found):
+        raise ValueError("a rule file is not named as a plain path")
+    return found
 
 
 def risk_reasons(tier) -> list[dict] | None:
@@ -201,7 +213,7 @@ def risk_reasons(tier) -> list[dict] | None:
     if not isinstance(tier, dict) or tier.get("review") not in (risk.NONE, risk.CODE, risk.HIGH) or not isinstance(tier.get("reasons"), list):
         return None
     for r in tier["reasons"]:
-        if not isinstance(r, dict) or not isinstance(r.get("area"), str) or not r["area"] or not isinstance(r.get("file"), str):
+        if type(r) is not dict or type(r.get("area")) is not str or not r["area"] or type(r.get("file")) is not str:
             return None
     return tier["reasons"]
 
@@ -226,14 +238,16 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None) ->
         hit = [n for n in every if risk.first_match(n, gate["changed"])]
         if hit:
             reasons.append(_reason("changed.path", "a path that always waits for a person changed", hit))
-    if gate["risk"]:
-        found = tier if tier is not None else risk.classify(files, cfg)
+    # A level of risk that was handed over is looked at on every gate, for what cannot be placed: a judge that failed
+    # must hold a line whether or not that line's rules mention risk. What can be placed holds only under `risk: high`.
+    found = tier if tier is not None else risk.classify(files, cfg) if gate["risk"] else None
+    if found is not None:
         given = risk_reasons(found)
         if given is None:
             return reasons + [_reason("risk.unknown", "the level of risk could not be worked out")]
         by_area: dict[str, list[str]] = {}
         for r in given:
-            if r["file"] in fed or r["file"] not in every:
+            if r["file"] not in every or (gate["risk"] and r["file"] in fed):
                 by_area.setdefault(r["area"], []).append(r["file"])
         if found["review"] == risk.HIGH and not given:
             by_area["no area was named"] = []
@@ -243,7 +257,8 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None) ->
 
 
 def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict:
-    """The gate's answer for one line. It never raises: an error inside it is a hold.
+    """The gate's answer for one line. An error inside it is a hold, not an exception (only what stops a program on
+    purpose, such as an interrupt, passes through). `line` comes from `lines`, and `cfg` from `config.parse`.
 
     `facts`:
       event            "person" (a person started this release by hand) or "merge"
@@ -255,7 +270,7 @@ def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict
       open_actions     the kinds of action.needed now open; None when they could not be read
 
     Returns {"outcome": release|hold|nothing, "release": bool, "reasons": [{code, text, files, files_in_all}],
-    "carries": how many changed files feed this line}. `nothing` means nothing since the last release feeds this
+    "carries": how many changed files feed this line, or None when the gate stopped before counting}. `nothing` means nothing since the last release feeds this
     line and no rule holds: there is no release to make."""
     try:
         return _decide(line, cfg, facts, tier)
@@ -264,9 +279,13 @@ def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict
 
 
 def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
-    if not isinstance(facts, dict):
+    if type(facts) is not dict:
         return _answer(HOLD, [_reason("facts.unreadable", "the facts of this release could not be read")])
     event = facts.get("event")
+    if type(event) is not str:
+        return _answer(HOLD, [_reason("event.unknown", "this was started by something the gate does not know")])
+    if type(cfg) is not dict or "review" not in cfg or type(cfg.get("risk")) is not list:
+        raise ValueError("the settings are not what config.parse gives")
     if event == PERSON:
         return _answer(RELEASE, [_reason("person.started", "a person started this release by hand")])
     if event != MERGE:
@@ -279,18 +298,18 @@ def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
     if gate["unattended"] is not True:
         return _answer(HOLD, [_reason("unattended.off", "every release on this line waits for a person")])
     last = facts.get("last")
-    if not isinstance(last, str) or not SHA.fullmatch(last):
+    if type(last) is not str or not SHA.fullmatch(last):
         return _answer(HOLD, [_reason("last.unknown", "there is no record of the last release on this line; release once by hand")])
     if facts.get("last_is_ancestor") is not True:
         return _answer(HOLD, [_reason("last.not_in_history", "the last release is not in the history being released")])
     opened = facts.get("open_actions")
-    if not isinstance(opened, list) or not all(isinstance(k, str) for k in opened):
+    if type(opened) is not list or not all(type(k) is str for k in opened):
         return _answer(HOLD, [_reason("actions.unknown", "the open actions could not be read")])
     blocking = [k for k in gate["open_actions"] if k in opened]
     if blocking:
         return _answer(HOLD, [_reason("action.open", f"an earlier problem is still open: {k}") for k in blocking])
     files = facts.get("files")
-    if not isinstance(files, list) or facts.get("truncated") is not False or not all(names(f) for f in files):
+    if type(files) is not list or facts.get("truncated") is not False or not all(names(f) for f in files):
         return _answer(HOLD, [_reason("changes.unknown", "what changed since the last release could not be worked out in full")])
     if tier is not None and risk_reasons(tier) is None:
         return _answer(HOLD, [_reason("risk.unknown", "the level of risk could not be worked out")])
@@ -299,5 +318,5 @@ def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
     if found:
         return _answer(HOLD, found, carries)
     if not carries:
-        return _answer(NOTHING, [_reason("nothing.to_release", "nothing merged since the last release is on this line")])
+        return _answer(NOTHING, [_reason("nothing.to_release", "nothing merged since the last release is on this line")], 0)
     return _answer(RELEASE, [_reason("rules.passed", "no rule holds what has been merged since the last release")], carries)

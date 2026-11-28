@@ -43,6 +43,7 @@ lines:
             - changed: [migrations/**]
             - changed_release_path: true
             - open_action: release-failed
+          release_path: [.github/workflows/deploy.yml, scripts/release/**]
           wait_while: previous_watch_running
       - shipping
       - evaluate: { watch: 50m, compare: 7d, on_breach: rollback }

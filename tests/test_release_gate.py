@@ -79,7 +79,7 @@ class Settings(unittest.TestCase):
 
     def test_settings_that_cannot_be_used_are_refused_not_guessed(self):
         base = "spec: factory/0.1\nlines:\n"
-        gate = "  - id: a\n    feeds: [x]\n    stations:\n      - gate:\n          unattended: true\n          hold_when:\n            - changed_release_path: true\n            - changed: [%s]\n"
+        gate = "  - id: a\n    feeds: [x]\n    stations:\n      - gate:\n          unattended: true\n          hold_when:\n            - changed: [%s]\n"
         for pattern in ("migrations/", "/migrations/**", "./migrations/**", "migrations//**", "../migrations/**", "'migrations\\\\**'", "' migrations/**'", "migrations/**/", "3", "''"):
             with self.assertRaises(rg.GateError, msg=pattern) as caught:
                 rg.lines(config.parse(base + gate % pattern))
@@ -103,12 +103,22 @@ class Settings(unittest.TestCase):
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, hold_when: [{changed: []}]}\n", "no paths"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, hold_when: [{open_action: Bad Kind}]}\n", "rule it does not know"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, release_path: [a]}\n", "would do nothing"),
+                          ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, hold_when: [{changed_release_path: true}]}\n", "needs `release_path`"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, wait_while: forever}\n", "wait_while must be"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true}\n      - gate: {unattended: true}\n", "more than one gate")):
             with self.assertRaises(rg.GateError, msg=bad) as caught:
                 rg.lines(config.parse(base + bad))
             self.assertIn(said, str(caught.exception))
         self.assertTrue(issubclass(rg.GateError, config.ConfigError))
+
+    def test_a_standard_the_gate_could_not_match_is_refused(self):
+        for standard in ("./docs/REVIEW_STANDARD.md", "/docs/R.md", "docs//R.md", "'docs/R.md '", "[a, b]"):
+            text = RULES.replace("standard: docs/REVIEW_STANDARD.md", f"standard: {standard}")
+            with self.assertRaises(rg.GateError, msg=standard):
+                rg.lines(config.parse(text))
+            cfg = config.parse(text)
+            line = rg.lines(config.parse(RULES))[0]
+            self.assertEqual(codes(rg.decide(line, cfg, facts(changed("api/x.py"), changed("docs/REVIEW_STANDARD.md")))), ["gate.failed"])
 
     def test_a_bad_lines_section_does_not_stop_the_review_gate_reading_the_file(self):
         config.parse("spec: factory/0.1\nlines: nope\n")
@@ -163,6 +173,40 @@ class Decide(unittest.TestCase):
                     changed("api/x.py\n"), changed("api/x.py/"), changed(""), None, "api/x.py"):
             got = decide(good, bad)
             self.assertEqual((got["outcome"], codes(got)), ("hold", ["changes.unknown"]), bad)
+
+    def test_a_status_that_is_not_one_of_githubs_holds(self):
+        for status in ("Renamed", "RENAMED", "renamed ", "rename", "R100", "moved", ["renamed"], 7, True, None):
+            got = decide({"filename": "api/x.py", "status": status})
+            self.assertEqual(codes(got), ["changes.unknown"], status)
+        self.assertEqual(codes(decide({"filename": "api/x.py"})), ["changes.unknown"])
+        for status in rg.STATUSES:
+            self.assertEqual(decide({"filename": "api/x.py", "status": status, "previous_filename": "api/w.py"})["outcome"], "release", status)
+
+    def test_a_name_a_judges_reason_could_not_carry_whole_holds(self):
+        for name in ("api/" + "a" * 300 + ".py", "api/a\u200b/pay.py", "api/a  b.py", "api/a\u2028b.py", "api/a\x85b.py"):
+            self.assertEqual(codes(decide(changed("api/x.py"), changed(name))), ["changes.unknown"], ascii(name))
+        self.assertEqual(decide(changed("api/a b/\u00e9t\u00e9 .py"), changed(".github/x"))["outcome"], "release")       # ordinary odd names are fine
+
+    def test_a_failed_judge_holds_a_gate_whose_rules_do_not_mention_risk(self):
+        bare = RULES.split("          hold_when:")[0] + "      - shipping\n"
+        failed = {"review": "high", "reasons": [{"area": "judge failed", "file": "(pull request)"}]}
+        self.assertEqual(codes(decide(changed("api/x.py"), tier=failed, rules=bare)), ["risk.high"])
+        self.assertEqual(codes(decide(changed("api/x.py"), tier={"review": "high", "reasons": []}, rules=bare)), ["risk.high"])
+        placed = {"review": "high", "reasons": [{"area": "auth", "file": "api/x.py"}]}
+        self.assertEqual(decide(changed("api/x.py"), tier=placed, rules=bare)["outcome"], "release")       # placed, and this gate has no risk rule
+
+    def test_things_that_only_claim_to_equal_the_right_value_hold(self):
+        class Anything(str):
+            def __eq__(self, other):
+                return True
+            __hash__ = str.__hash__
+        f = changed("api/x.py")
+        self.assertFalse(decide(f, event=Anything("x"))["release"])
+        self.assertFalse(decide(f, last=Anything(LAST))["release"])
+        self.assertFalse(decide(f, open_actions=[Anything("x")])["release"])
+        self.assertFalse(decide({"filename": Anything("api/x.py"), "status": "modified"})["release"])
+        cfg, line = setup()
+        self.assertEqual(codes(rg.decide(line, {}, facts(f))), ["gate.failed"])                       # settings not from config.parse
 
     def test_it_never_raises(self):
         cfg, line = setup()
@@ -231,7 +275,8 @@ class Decide(unittest.TestCase):
         pool = ["api/x.py", "api/billing/a.py", "migrations/1.sql", "scripts/release/r.py", "factory.yml", "README.md", "site/a.py", ".github/workflows/deploy.yml"]
         risky = {"api/billing/a.py", "migrations/1.sql", "scripts/release/r.py", "factory.yml", ".github/workflows/deploy.yml"}
         tiers = [None, None, None, {"review": "high", "reasons": []}, {"review": "high", "reasons": [{"area": "x", "file": "(pull request)"}]}, {"reasons": 1}, "high"]
-        odd = [{"filename": "api/x.py", "status": "renamed"}, changed("./api/x.py"), {"filename": 3}, changed("api/../migrations/1.sql")]
+        odd = [{"filename": "api/x.py", "status": "renamed"}, changed("./api/x.py"), {"filename": 3}, changed("api/../migrations/1.sql"),
+               {"filename": "api/x.py", "status": "Renamed"}, {"filename": "api/x.py"}, changed("api/x  y.py")]
         for _ in range(4000):
             picked = rng.sample(pool, rng.randint(0, 5))
             files = [changed(n) if rng.random() < .7 else changed(rng.choice(pool), status="renamed", previous_filename=n) for n in picked]

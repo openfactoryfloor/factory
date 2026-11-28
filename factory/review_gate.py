@@ -348,7 +348,9 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None,
                                        default=str).encode()).hexdigest()
     # The factory file is part of the key: its floors (never_skip, the standard's path, the judge's files) are in
     # the answer, so a factory file that changes during a run must not be answered from memory.
-    rules = hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest()
+    # Only the review station's part, which is what the answer depends on, and only when there is a memory (a judge
+    # is named). `repr` and not JSON: the file is the repository's to write, and YAML allows keys JSON cannot sort.
+    rules = hashlib.sha256(repr(cfg.get("review")).encode("utf-8", "replace")).hexdigest() if cache is not None else None
     key = (number, head_sha, (pr.get("base") or {}).get("sha"), listed, rules)
     if cache is not None and key in cache:
         tier = copy.deepcopy(cache[key])

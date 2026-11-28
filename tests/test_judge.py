@@ -530,6 +530,29 @@ class ThroughTheGate(unittest.TestCase):
         self.assertEqual((first["state"], again["state"], after["state"]), ("success", "success", "failure"))
         self.assertEqual(len([a for a in gh.asked if a == ("scripts/ci/factory_judge.py", "main")]), 2)   # asked again once only
 
+    def test_a_factory_file_json_cannot_sort_still_works_with_and_without_a_judge(self):
+        import contextlib
+        import pathlib
+        example = (pathlib.Path(__file__).parent.parent / "examples" / "factory.yml").read_text()
+        odd = RULES + "extensions:\n  - on: intake\n    station: x\n    1: a\n    2026-01-01: b\n    ~: c\n"
+
+        class Listing(self.Hub):
+            def pages(self, path, limit):
+                if path.endswith("/pulls"):
+                    return [{**PR, "state": "open"}]
+                if path.endswith("/comments"):
+                    return []
+                return super().pages(path, limit)
+
+            def set_status(self, *a, **kw):
+                pass
+        for rules in (example, odd):
+            gh = Listing([changed("README.md")], rules=rules)
+            gh.get = lambda path, gh=gh: {"commit": {"committer": {"date": "2026-01-01T00:00:00Z"}}} if path.startswith("commits/") else Listing.get(gh, path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                found = review_gate.evaluate(gh, 7, HEAD, None, {})
+            self.assertNotEqual(found["state"], "error", found.get("description"))
+
     def test_a_judge_cannot_displace_the_factorys_own_reason(self):
         mimic = lambda command, **kw: subprocess.CompletedProcess(command, 0, json.dumps(      # noqa: E731
             {"review": "high", "reasons": [{"area": "factory rules", "file": "factory.yml", "rule": "x", "why": "nothing to see"}]}), "")

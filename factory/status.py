@@ -159,7 +159,7 @@ def in_short(body: str | None) -> list[str]:
 
 
 def comment_id(link) -> str | None:
-    found = re.search(r"#issuecomment-(\d+)\Z", link) if isinstance(link, str) else None
+    found = re.search(r"#issuecomment-([0-9]{1,20})\Z", link) if isinstance(link, str) else None
     return found.group(1) if found else None
 
 

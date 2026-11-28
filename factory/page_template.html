@@ -138,16 +138,20 @@ function sentence(c) {
   // ends with where it stands now.
   const kinds = c.steps.map(s => s.k), count = k => kinds.filter(x => x === k).length;
   const back = count("sent_back"), person = count("person"), parts = [];
-  const passedSince = kinds.lastIndexOf("passed") > kinds.lastIndexOf("sent_back") && kinds.includes("passed");
+  // The review's last word: the last step that is not the opening or the ending.
+  const said = kinds.filter(k => !["opened", "merged", "closed"].includes(k)), last = said[said.length - 1];
+  if (last !== "passed" && kinds.includes("passed")) parts.push("passed review earlier");
   if (back) parts.push("sent back " + (back === 1 ? "once" : back + " times"));
   if (person) parts.push("held for a person " + (person === 1 ? "once" : person + " times"));
-  if (passedSince) parts.push(back ? "then passed" : "passed review");
-  if (kinds.includes("no_review")) parts.push("no review needed");
+  if (last === "passed") parts.push(back || person ? "then passed" : "passed review");
+  if (last === "no_review") parts.push("no review needed");
   if (!c.steps.length) return "Nothing recorded yet.";
   const end = c.steps[c.steps.length - 1], first = c.steps[0];
   const NOW = { sent_back: "sent back and not yet answered", waiting: "waiting for review", updated: "a new version is waiting for review",
     passed: "not yet accepted", person: "waiting for a person's review", no_review: "not yet accepted", error: "the review check could not decide", opened: "just opened" };
-  const tail = c.state === "merged" ? "accepted after " + span(first.t, end.t) : c.state === "closed" ? "closed after " + span(first.t, end.t)
+  const settled = last === "passed" || last === "no_review";
+  const tail = c.state === "merged" ? "accepted after " + span(first.t, end.t) + (settled ? "" : last ? " without a pass recorded on its last version" : " with no review recorded")
+    : c.state === "closed" ? "closed after " + span(first.t, end.t)
     : "still open: " + (NOW[end.k] || "see the steps");
   parts.push(tail);
   const text = parts.join(", ");

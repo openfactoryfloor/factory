@@ -91,6 +91,15 @@ class Gather(unittest.TestCase):
             said = {**gate_status("2026-01-15T12:20:00Z", "success", f"Review record for {A[:7]} says pass (a process control, not proof)"), "target_url": link}
             other = {**record(A, "pass", "2026-01-15T12:00:00Z", ident=77), "body": "an unrelated comment"}
             data, reviews = gather(Hub([pull()], statuses={A: [said]}, comments={13: [other]}))
+            for forged in ("https://evil.test/pull/12#issuecomment-77", "https://github.test/pull/12#issuecomment-77"):
+                # ...even when the link is written to look like a comment on this pull request, and even when the
+                # comment it names is a real review record of another one.
+                real = {**record(A, "findings", "2026-01-15T12:00:00Z", ident=77), "html_url": "https://github.test/pull/13#issuecomment-77"}
+                again, texts = gather(Hub([pull()], statuses={A: [{**said, "target_url": forged}]}, comments={13: [real]}))
+                step2 = [s for s in again["changes"][0]["steps"] if s["k"] == "passed"][0]
+                self.assertEqual(("rid" in step2, texts), (False, {}), forged)
+            odd = gather(Hub([pull()], statuses={A: [{**said, "target_url": "https://x.test/#issuecomment-\u0669\u0660"}]}))
+            self.assertEqual(odd[1], {})
             step = [s for s in data["changes"][0]["steps"] if s["k"] == "passed"][0]
             self.assertEqual(("link" in step, "rid" in step, reviews), (kept, False, {}), link)
 
@@ -114,9 +123,17 @@ class Render(unittest.TestCase):
         template = page.TEMPLATE.read_text(encoding="utf-8")
         script = template[template.index("function span("):template.index("function show(p) {")]
         step = lambda k, t: {"k": k, "t": f"2026-01-15T{t}:00Z"}                      # noqa: E731
-        cases = [({"state": "open", "steps": [step("opened", "12:00"), step("passed", "12:10"), step("sent_back", "12:20")]}, "Sent back once, still open: sent back and not yet answered."),
+        cases = [({"state": "open", "steps": [step("opened", "12:00"), step("passed", "12:10"), step("sent_back", "12:20")]}, "Passed review earlier, sent back once, still open: sent back and not yet answered."),
                  ({"state": "merged", "steps": [step("opened", "12:00"), step("sent_back", "12:10"), step("passed", "12:20"), step("merged", "13:00")]}, "Sent back once, then passed, accepted after 1 hour."),
-                 ({"state": "open", "steps": [step("opened", "12:00"), step("passed", "12:10"), step("updated", "12:20")]}, "Passed review, still open: a new version is waiting for review."),
+                 ({"state": "open", "steps": [step("opened", "12:00"), step("passed", "12:10"), step("updated", "12:20")]}, "Passed review earlier, still open: a new version is waiting for review."),
+                 ({"state": "merged", "steps": [step("opened", "12:00"), step("waiting", "12:01"), step("passed", "12:10"), step("updated", "12:20"), step("waiting", "12:21"), step("merged", "12:35")]},
+                  "Passed review earlier, accepted after 35 min without a pass recorded on its last version."),
+                 ({"state": "merged", "steps": [step("opened", "12:00"), step("no_review", "12:01"), step("updated", "12:20"), step("waiting", "12:21"), step("merged", "12:28")]},
+                  "Accepted after 28 min without a pass recorded on its last version."),
+                 ({"state": "merged", "steps": [step("opened", "12:00"), step("passed", "12:10"), step("error", "12:15"), step("merged", "12:21")]},
+                  "Passed review earlier, accepted after 21 min without a pass recorded on its last version."),
+                 ({"state": "merged", "steps": [step("opened", "12:00"), step("merged", "12:05")]}, "Accepted after 5 min with no review recorded."),
+                 ({"state": "merged", "steps": [step("opened", "12:00"), step("no_review", "12:01"), step("merged", "12:05")]}, "No review needed, accepted after 5 min."),
                  ({"state": "merged", "steps": []}, "Nothing recorded yet.")]
         done = subprocess.run(["node", "-e", script + "\nconsole.log(JSON.stringify(" + json.dumps([c for c, _ in cases]) + ".map(sentence)))"],
                               capture_output=True, text=True, timeout=30)

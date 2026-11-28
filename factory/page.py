@@ -32,6 +32,8 @@ from . import config, events, review_gate, status
 TEMPLATE = pathlib.Path(__file__).with_name("page_template.html")
 MAX_REVIEW = 40_000              # characters of one review kept on the page
 MAX_CHANGES = 200
+MAX_LINK = 2000
+RECORD = re.compile(r"\s*<!-- independent-review sha=[0-9a-f]{40} verdict=(?:pass|findings) -->")
 AT_ONCE = 6
 
 KIND = {"change.opened": "opened", "change.updated": "updated", "change.merged": "merged", "change.closed": "closed",
@@ -64,11 +66,11 @@ def steps(evs: list[dict]) -> dict[int, dict]:
         if kind in ("passed", "sent_back", "opened", "merged") and who(e):
             step["who"] = who(e)
         if kind in ("passed", "sent_back") and isinstance(e.get("evidence"), str):
-            if e["evidence"].startswith("https://"):     # a link is only ever https, here and again in the page's script
+            if e["evidence"].startswith("https://") and len(e["evidence"]) <= MAX_LINK:   # only ever https, here and again in the page's script
                 step["link"] = e["evidence"]
-            # Only a review record's own link names a comment of this pull request. A status's link is whatever
-            # its writer chose, and must not be taken for one.
-            rid = status.comment_id(e["evidence"]) if f"/pull/{number}#issuecomment-" in e["evidence"] else None
+            # A link that ends like a comment's may be a review record's own, or a status's link that its writer
+            # chose to look like one. `gather` reads the comment and keeps it only if it is that record.
+            rid = status.comment_id(e["evidence"])
             if rid:
                 step["rid"] = rid
         if odd:
@@ -92,12 +94,14 @@ def gather(gh, cfg: dict, limit: int = 60, context: str = review_gate.CONTEXT, r
 
     def review(rid: str):
         try:
-            body = gh.get(f"issues/comments/{rid}").get("body")
+            comment = gh.get(f"issues/comments/{rid}")
         except urllib.error.HTTPError as e:
             if e.code in (404, 410):             # the comment has been deleted since
                 return rid, None
             raise
-        return rid, body if isinstance(body, str) else None
+        if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+            return rid, None
+        return rid, (comment["body"], comment.get("html_url"))
 
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
         titles = list(pool.map(title, sorted(changes)))
@@ -107,8 +111,10 @@ def gather(gh, cfg: dict, limit: int = 60, context: str = review_gate.CONTEXT, r
     reviews = {}
     for c in changes.values():
         for s in c["steps"]:
-            body = bodies.get(s.get("rid"))
-            if body is None:
+            # Kept only when the comment read is the very one the step links to, and is a review record. Otherwise a
+            # status whose link was written to end like a comment's could show somebody else's words as the review.
+            body, link = bodies.get(s.get("rid")) or (None, None)
+            if body is None or link != s.get("link") or not RECORD.match(body):
                 s.pop("rid", None)
                 continue
             reviews[s["rid"]] = body if len(body) <= MAX_REVIEW else body[:MAX_REVIEW] + "\n\n(The rest is on GitHub.)"

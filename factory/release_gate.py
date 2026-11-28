@@ -89,13 +89,21 @@ def _patterns(value, where: str) -> list[str]:
 def _gate(value, where: str) -> dict:
     if not isinstance(value, dict):
         raise GateError(f"{where} must be a mapping with `unattended`")
-    unknown = sorted((k for k in value if k not in ("unattended", "hold_when", "release_path", "wait_while")), key=str)
+    unknown = sorted((k for k in value if k not in ("unattended", "hold_when", "release_path", "wait_while", "released_by")), key=str)
     if unknown:
         raise GateError(f"{where} has a key it does not know: {unknown[0]}")
     if not isinstance(value.get("unattended"), bool):
         raise GateError(f"{where}.unattended must be true or false")
     gate = {"unattended": value["unattended"], "risk": False, "changed": [], "release_path_holds": False, "open_actions": [],
-            "release_path": _patterns(value.get("release_path"), f"{where}.release_path"), "wait_while": None}
+            "release_path": _patterns(value.get("release_path"), f"{where}.release_path"), "wait_while": None, "released_by": None}
+    by = value.get("released_by")
+    if by is not None:
+        # Which workflow run may write the record of a release on this line: the gate believes no other.
+        if not isinstance(by, dict) or sorted(by, key=str) != ["job", "workflow"] or not plain_path(by["workflow"]) \
+                or not by["workflow"].startswith(".github/workflows/") or type(by["job"]) is not str or not by["job"].strip() \
+                or by["job"] != judge.one_line(by["job"], 100):
+            raise GateError(f"{where}.released_by must give `workflow` (a path under .github/workflows/) and `job` (the name of the job that releases)")
+        gate["released_by"] = {"workflow": by["workflow"], "job": by["job"]}
     rules = value.get("hold_when") if value.get("hold_when") is not None else []
     if not isinstance(rules, list):
         raise GateError(f"{where}.hold_when must be a list of rules")
@@ -173,7 +181,7 @@ def lines(cfg: dict) -> list[dict]:
                 gates.append(settings)
             elif name.strip().lower().rstrip("s") == "gate":
                 raise GateError(f"line {ident}: a station is called {name!r}; the gate is written `gate`")
-            elif isinstance(settings, dict) and any(k in settings for k in ("unattended", "hold_when", "release_path", "wait_while")):
+            elif isinstance(settings, dict) and any(k in settings for k in ("unattended", "hold_when", "release_path", "wait_while", "released_by")):
                 raise GateError(f"line {ident}: station {name!r} has a gate's settings; they go under `gate`")
         if len(gates) > 1:
             raise GateError(f"line {ident} has more than one gate")

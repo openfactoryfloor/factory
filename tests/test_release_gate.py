@@ -70,7 +70,7 @@ class Settings(unittest.TestCase):
         self.assertEqual([(l["id"], l["gate"] is None) for l in rg.lines(cfg)], [("api", False), ("docs-site", True)])
         self.assertEqual(line["gate"], {"unattended": True, "risk": True, "changed": ["migrations/**"], "release_path_holds": True,
                                         "open_actions": ["release-failed"], "release_path": [".github/workflows/deploy.yml", "scripts/release/**"],
-                                        "wait_while": "previous_watch_running"})
+                                        "wait_while": "previous_watch_running", "released_by": None})
         self.assertEqual(rg.lines(config.parse("spec: factory/0.1\n")), [])
 
     def test_the_published_example_reads(self):

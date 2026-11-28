@@ -1,6 +1,6 @@
 """The release gate at work: gather the facts, ask the rules, and tell a person when a release is held.
 
-    python -m factory.release decide   --line api --event "$EVENT" --typed "$TYPED"
+    python -m factory.release decide   --line api        (EVENT and TYPED are read from the environment)
     python -m factory.release released --line api
     python -m factory.release failed   --line api --kind release-failed
 
@@ -55,7 +55,7 @@ from . import config, judge, release_gate
 TYPED = "release"                # what a person types to start a release by hand
 COMPARE_FILES = 300              # GitHub's comparison lists at most this many files
 MAX_ISSUES = 1000
-MAX_RUNS = 50                    # of the workflow's most recent successful runs, looked through for the last release
+MAX_RUNS = 99                    # of the workflow's most recent successful runs, looked through for the last release
 GO_JOB = "factory-release-gate-go"       # the job the reusable workflow runs only when the gate has said go
 GATE_JOB = "factory-release-gate"        # the job in the reusable workflow that decides
 OFF = ("off", "false", "0", "no", "disabled", "stop")
@@ -152,8 +152,8 @@ def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> b
 
 
 def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str) -> str | None:
-    """The commit of the most recently started earlier run of this workflow that was a release on this line, or None
-    when there is none among the MAX_RUNS runs before this one (a person then releases once by hand, which makes
+    """The commit of the most recently started other run of this workflow that was a release on this line, or None
+    when there is none among the workflow's MAX_RUNS most recent runs (of any kind, on any branch) (a person then releases once by hand, which makes
     one). A failure to read raises, and so does a run missing from GitHub's list: the caller holds.
 
     A RUN CAN BE DELETED by anyone who can write to the repository. Deleting the last release's run would make the
@@ -170,14 +170,19 @@ def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str)
     mine = [r for r in runs if str(r["id"]) == this_run]
     if len(mine) != 1:
         raise ValueError("this run is not in GitHub's list of the workflow's runs")
-    earlier = sorted((r for r in runs if r["run_number"] < mine[0]["run_number"]), key=lambda r: r["run_number"], reverse=True)
-    releases, expected = [], mine[0]["run_number"] - 1
-    for run in earlier:
+    # Every other run in view, LATER ones too: when two merges come close together the earlier run's gate may be the
+    # second to decide, and must see that the later one has released (the rules then hold: that release is not in
+    # this commit's history). Without that an older commit would be released over a newer one.
+    others = sorted((r for r in runs if str(r["id"]) != this_run), key=lambda r: r["run_number"], reverse=True)
+    releases, expected = [], max(r["run_number"] for r in runs)
+    for run in sorted(runs, key=lambda r: r["run_number"], reverse=True):
         if run["run_number"] != expected:
             if releases:
-                break                # a gap below a release that is in view cannot move the answer
+                break                # the newest release is in view; an older gap is retention or tidying
             raise ValueError(f"run {expected} of the release workflow is missing from GitHub's list (deleted?), so the last release cannot be told")
         expected -= 1
+        if run not in others:
+            continue
         if run.get("conclusion") == "success" and run.get("head_branch") == branch:
             jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") or {}).get("jobs")
             if was_release(run, jobs, gh.repo, branch, path, line_id):

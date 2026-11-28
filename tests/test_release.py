@@ -242,6 +242,19 @@ class Decide(Command):
         absent.without_this_run = True
         self.assertIn("this run is not in GitHub's list", self.go(absent)[2])
 
+    def test_an_earlier_run_deciding_after_a_later_one_has_released_holds(self):
+        # Two merges close together: this run (number 78) reaches the gate after run 79, at a later commit, released.
+        later = run_of(sha=OTHER, ident=79, when="2026-03-01T00:00:00Z")
+        gh = Hub(files=[changed("api/x.py")], runs=[later, run_of()], jobs={79: GO, 77: GO})
+        gh.this_number = 78
+        self.assertEqual(release.last_release(gh, "api", "main", WORKFLOW, "88"), OTHER)
+        behind = Hub(runs=[later, run_of()], jobs={79: GO, 77: GO})
+        behind.this_number = 78
+        behind.get = lambda path, h=behind: {"status": "behind", "files": []} if path.startswith("compare/") else Hub.get(h, path)
+        code, said, text = self.go(behind)
+        self.assertEqual(said["go"], "false")
+        self.assertIn("not in the history", text)
+
     def test_a_later_attempt_in_which_the_gate_held_does_not_undo_the_release(self):
         first = [{**j, "run_attempt": 1} for j in GO]
         second = [{**j, "run_attempt": 2} for j in HELD]

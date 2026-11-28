@@ -50,9 +50,11 @@ KIND = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 LINE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 WAITS = ("previous_watch_running",)
 # Square brackets that could only be meant as a set of characters, as a shell or a .gitignore reads them: a negation,
-# a bracket inside brackets, or a range such as 0-9. Here brackets match as themselves, so such a pattern would
-# match nothing its writer meant. A plain name in brackets (`[id]`, `[...slug]`) is a real folder's name and is fine.
-CLASS = re.compile(r"\[(?:[!^][^\]/]*\]|\[\]|\]\]|(?=[^\]/]*[A-Za-z0-9]-[A-Za-z0-9])(?:[A-Za-z0-9]-[A-Za-z0-9]|[A-Za-z0-9_])+\])")
+# a bracket inside brackets, or anything with a range such as 0-9 in it. Here brackets match as themselves, so such a
+# pattern would match nothing its writer meant. A plain name in brackets (`[id]`, `[...slug]`) is a real folder's
+# name and is fine; a real name with a hyphen between letters or digits (`[user-id]`) is refused too, since it cannot
+# be told from a range, and is written with `?` in a bracket's place.
+CLASS = re.compile(r"\[(?:[!^][^\]/]*\]|\[\]|\[:|\][^\]/]*\]|[^\]/]*[A-Za-z0-9]-[A-Za-z0-9][^\]/]*\])")
 STATUSES = ("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")     # GitHub's, for a changed file
 MAX_FILES_NAMED = 40             # files named in one reason; the count is always given in full
 
@@ -85,8 +87,9 @@ def _patterns(value, where: str) -> list[str]:
         if not plain_path(p):
             raise GateError(f"{where} has a pattern that could never match a path: {str(p)[:60]!r} (write it like migrations/** or scripts/release.py)")
         if p.startswith("!") or "{" in p or "}" in p or CLASS.search(p):
-            raise GateError(f"{where} has a pattern that looks like a list, a set of characters or an exclusion, which patterns here do not have: {p[:60]!r} "
-                            "(only *, ** and ? are special; write one pattern for each path, and where the path really has such a character put ? in its place)")
+            raise GateError(f"{where} has a pattern that looks like a list, a set of characters or an exclusion, which patterns here do not have: {p[:200]!r} "
+                            "(only *, ** and ? are special; write one pattern for each path, and where the path really has a brace, a leading ! or such "
+                            "brackets, put ? in place of that character: app/?user-id?/**)")
         risk.compile_glob(p)
     return list(value)
 

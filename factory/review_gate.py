@@ -30,6 +30,7 @@ the rules come from the factory file on the DEFAULT BRANCH, so a pull request ca
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import hmac
 import json
@@ -41,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, risk
+from . import config, judge, risk
 
 API = "https://api.github.com"
 CONTEXT = "independent-review"
@@ -327,7 +328,10 @@ def trust_writers(gh, comments: list[dict], automatic: dict | None = None, prove
     return out
 
 
-def evaluate_one(gh: GitHub, pr: dict, cfg: dict) -> dict:
+JUDGING = "Working out how much care this change needs"
+
+
+def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None, cache: dict | None = None, announce=None) -> dict:
     """The decision for one pull request (the API's pull request object)."""
     number, head_sha = pr["number"], pr["head"]["sha"]
     base = {"pr": number, "base": pr["base"]["ref"], "head_sha": head_sha}
@@ -337,7 +341,20 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict) -> dict:
                 "description": f"{config.FILE} has no independent-review station: nothing to check"}
     standard, automatic = cfg["review"].get("standard"), cfg["review"].get("automatic")
     files = gh.pages(f"pulls/{number}/files", MAX_FILES)
-    tier = risk.classify(files, cfg)
+    # A judge's answer for one pull request at one head and base does not change between the looks of one run, and
+    # asking again costs its whole running time. So it is asked once and remembered: the look that confirms a
+    # status is then as quick as it is without a judge, and cannot be what the job runs out of time on.
+    listed = hashlib.sha256(json.dumps([[f.get(k) for k in ("filename", "status", "sha", "previous_filename")] for f in files],
+                                       default=str).encode()).hexdigest()
+    key = (number, head_sha, (pr.get("base") or {}).get("sha"), listed)
+    if cache is not None and key in cache:
+        tier = copy.deepcopy(cache[key])
+    else:
+        if cache is not None and announce:
+            announce()               # a judge is about to run, on whichever look this is: say so on the commit first
+        tier = judge.classify(gh, pr, files, cfg, deadline=deadline)
+        if cache is not None:
+            cache[key] = copy.deepcopy(tier)
     if len(files) >= MAX_FILES:
         tier["review"] = risk.HIGH
         tier["reasons"].append({"area": "unreadable diff", "file": "(pull request)", "rule": f"{MAX_FILES} or more changed files",
@@ -353,7 +370,7 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict) -> dict:
     return {**base, "tier": tier, "state": state, "description": description, "standard": standard}
 
 
-def evaluate(gh: GitHub, number: int, sha: str | None = None) -> dict:
+def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None, judging: dict | None = None) -> dict:
     """The status for one commit: the worst decision among the open pull requests whose head commit it is.
 
     The commit is `sha`, or the current head of pull request `number` when `sha` is not given. Every open pull
@@ -363,7 +380,11 @@ def evaluate(gh: GitHub, number: int, sha: str | None = None) -> dict:
     Returns {"pr", "open", "head_sha", "state", "description", "results": [one per pull request judged]}. `state` is
     None when no open pull request is on the commit: there is nothing to judge and nothing should be written.
     Reading the pull request itself can raise. Any failure after that becomes the state `error`, so the commit
-    never keeps an earlier success."""
+    never keeps an earlier success.
+
+    When the factory file names a judge, `announce` (if given) is called before each run of the judge. Running a
+    judge takes time and memory that depend on the pull request, so a run can die part-way; the caller uses this to
+    say on the commit that it is being judged, and an earlier success is then not left standing."""
     pr = gh.get(f"pulls/{number}")
     head_sha = sha or pr["head"]["sha"]
     result = {"pr": number, "open": pr.get("state") == "open", "head_sha": head_sha, "results": [], "state": None, "description": ""}
@@ -374,7 +395,14 @@ def evaluate(gh: GitHub, number: int, sha: str | None = None) -> dict:
         if not subjects:
             return result
         cfg = load_config(gh, pr["base"]["repo"]["default_branch"])
-        result["results"] = [evaluate_one(gh, p, cfg) for p in subjects]
+        deadline = cache = None
+        if (cfg.get("review") or {}).get("judge"):
+            # `judging` is kept by the caller across its looks at this commit: one allowance of time for every
+            # judge run of the whole job, and what each judge answered.
+            state = judging if judging is not None else {}
+            deadline = state.setdefault("deadline", time.monotonic() + judge.BUDGET_SECONDS)
+            cache = state.setdefault("cache", {})
+        result["results"] = [evaluate_one(gh, p, cfg, deadline, cache, announce) for p in subjects]
     except config.ConfigError as e:
         result.update(state="error", exception=e, description=_fit(f"Gate could not decide: {e}"))
         return result
@@ -390,7 +418,7 @@ def evaluate(gh: GitHub, number: int, sha: str | None = None) -> dict:
     return result
 
 
-def settle(gh, number: int, sha: str, args) -> int:
+def settle(gh, number: int, sha: str, args, judging: dict | None = None) -> int:
     """Judges commit `sha`, writes its status, then judges it again, until what was written is what is found.
 
     Runs for different pull requests are not serialised, and several pull requests can share a head commit. A run
@@ -404,21 +432,31 @@ def settle(gh, number: int, sha: str, args) -> int:
 
     Once this function has written, it never leaves a status it could not confirm: if it cannot look again, or the
     answer keeps changing, it writes `error`. Returns the job's exit code."""
-    wrote = False
+    wrote, pending = False, False
+    judging = judging if judging is not None else {}     # one allowance of time and one memory for the whole job
+
+    def announce() -> None:
+        nonlocal wrote, pending
+        if not args.dry_run and not pending:
+            gh.set_status(sha, "pending", JUDGING, None, args.context)
+            wrote = pending = True
+
     try:
         for attempt in range(1, RECHECKS + 1):
-            result = evaluate(gh, number, sha)
+            result = evaluate(gh, number, sha, announce, judging)
             if result["state"] is None:
                 print(f"No open pull request is on {sha[:7]}: no status set.")
                 return 0
             code = report(gh, result, args)
             if args.dry_run:
                 return code
-            wrote = True
+            wrote, pending = True, False
             if result["state"] == "error":
                 return code
-            check = evaluate(gh, number, sha)
-            if check["state"] is None or all(check[k] == result[k] for k in ("state", "description")):
+            # The look that confirms. If a pull request has appeared that the judge has not been asked about, the
+            # commit is marked as being judged before it is: the answer just written does not stand meanwhile.
+            check = evaluate(gh, number, sha, announce, judging)
+            if not pending and (check["state"] is None or all(check[k] == result[k] for k in ("state", "description"))):
                 return code
             print(f"The answer for {sha[:7]} changed while it was judged: judging again ({attempt}/{RECHECKS}).")
         why = "the answer kept changing while it ran"
@@ -441,7 +479,7 @@ def main(argv: list[str] | None = None) -> int:
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"], os.environ.get("FACTORY_REVIEWER_KEY", ""))
     # Settle the pull request's head commit. If the pull request has a new head commit by the time that is done,
     # settle that one as well. The commit it left was settled for whichever pull requests stayed on it.
-    code, settled = 0, []
+    code, settled, judging = 0, [], {}
     for _ in range(RECHECKS):
         try:
             sha = gh.get(f"pulls/{args.pr}")["head"]["sha"]
@@ -453,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
         if sha in settled:
             break
         settled.append(sha)
-        code = max(code, settle(gh, args.pr, sha, args))
+        code = max(code, settle(gh, args.pr, sha, args, judging))
         if args.dry_run:
             break
     return code

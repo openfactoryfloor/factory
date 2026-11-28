@@ -37,6 +37,7 @@ intake:
 | `require` | For `checks`: the check names that must pass |
 | `standard` | For `independent-review`: the document reviewers follow |
 | `skip_when_only` | The station is skipped when a change touches nothing outside these paths, unless one of them is listed under `never_skip` |
+| `judge` | For `independent-review`: the repository's own script that decides how much care a change needs, for what paths cannot say. `run` is the script, `with` the files it needs beside it, `contents` the changed files whose text it is handed. When it is named it decides the level of the whole change, and `risk` and `skip_when_only` are not used for that. The factory file, the standard and the judge's own files stay high risk, `never_skip` still holds, and a judge that fails makes the change high risk. From v0.8.0. See [a repository's own judge](../docs/JUDGE.md) |
 | `never_skip` | For `independent-review`: paths that are reviewed even though `skip_when_only` matches them. For prose that steers the work, such as `AGENTS.md`. Such a path is judged like any other: it needs a review, and it is high risk if it is inside a risk area. From v0.5.0; an earlier gate ignores the key and skips the path |
 | `automatic` | For `independent-review`: the automatic reviewer whose records count. `account` is the bot login it posts from, such as `github-actions[bot]`; a person's login is refused. `passes` lists the levels its pass counts for: `[code]` (the default) or `[code, high]`. Its findings always count. A record from that account counts only when it is signed with the repository's reviewer key. `credential_renewed` (optional, a day written `YYYY-MM-DD`) is when the model credential was last created; the reviewer health check uses it to warn that renewal is due, and the gate ignores it. See [the automatic reviewer](../docs/AUTOMATIC_REVIEWER.md) |
 
@@ -153,7 +154,7 @@ extensions:
 
 ## Open questions
 
-- **Rules that paths cannot express.** For example, a very large file where risk depends on which function changed. This needs a small rule language or a way to call a script.
+- **Rules that paths cannot express.** Answered for the review station by `judge` (above): the repository's own script decides. The release gates on a line have no such hook yet.
 - **A reviewer who is not the author.** The gate checks that the account recording a review can write to the repository. It does not yet check that it is a different account from the author, because agents often share one login. An option to require that belongs on the review station.
 - **Ordering between lines.** A change that feeds two lines may need one released before the other.
 - **Several buildings.** Settings shared by a whole factory, such as `people`, should not have to be repeated in every repository.

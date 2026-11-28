@@ -80,6 +80,7 @@ SETTLE_SECONDS = 60              # nothing newer than this is written: see expor
 
 # What the review gate's status says, by the words review_gate.decide gives it. (kind, reason code, plain sentence)
 SKIPPED, PASSED, SENT_BACK, PERSON, WAITING, ERROR, UNKNOWN = "skipped", "pass", "sent_back", "person", "waiting", "error", "unknown"
+JUDGING = "judging"              # the gate's own "being judged" status: a moment on the way to an answer, not an event
 DECISIONS = (
     ("No code changed", SKIPPED, "review.not_needed", "No reviewed file changed, so no review was needed"),
     ("Review record for ", PASSED, "review.pass", "A review of this commit recorded a pass"),
@@ -105,6 +106,8 @@ def shared_with(description: str | None) -> tuple[int | None, str]:
 def decision(state: str, description: str | None) -> tuple[str, str, str]:
     """(kind, reason code, sentence) for one status the gate set, with any pull request named at its front taken off."""
     description = shared_with(description)[1]
+    if state == "pending" and description == review_gate.JUDGING:
+        return JUDGING, "review.judging", "The gate is working out how much care the change needs"
     if state == "error" and (description or "").startswith("Gate could not decide"):
         return ERROR, "review.error", "The review gate could not decide"
     for start, kind, code, text in DECISIONS:
@@ -176,6 +179,8 @@ def review_events(out: Writer, gh, number: int, sha: str, station: str, context:
         kind, code, text = decision(s.get("state") or "", s.get("description"))
         # Words that are not the gate's are only "the same thing" when the state is the same too: a failure and then
         # a success in unknown words are two events, and the second is the one that lets the pull request merge.
+        if kind == JUDGING:
+            continue                 # passed over without a trace: what the gate says next is what happened
         said = (kind, s.get("state") if kind == UNKNOWN else None)
         if said == last:
             continue

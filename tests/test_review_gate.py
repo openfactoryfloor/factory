@@ -546,7 +546,7 @@ class Main(unittest.TestCase):
         gh = one(BILLING)
         answers = iter(["success", "failure"] * 10)
 
-        def flip(_gh, number, sha=None):
+        def flip(_gh, number, sha=None, announce=None, judging=None):
             state = next(answers)
             return {"pr": number, "open": True, "head_sha": HEAD, "state": state, "description": state,
                     "results": [{"pr": number, "base": "main", "tier": NONE, "state": state, "description": state, "head_sha": HEAD}]}

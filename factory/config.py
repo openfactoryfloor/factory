@@ -53,6 +53,37 @@ def _automatic(value, where: str) -> dict | None:
     return {**out, "credential_renewed": renewed} if renewed else out
 
 
+def _path(value, where: str) -> str:
+    """A file's path inside the repository, as the factory file gives it: relative, with no way out of the repository."""
+    if not isinstance(value, str) or not value or value.startswith("/") or "\\" in value \
+            or any(part in ("", ".", "..") for part in value.split("/")) or any(ch < " " for ch in value):
+        raise ConfigError(f"{where} must be a path inside the repository, such as scripts/ci/factory_judge.py")
+    return value
+
+
+def _judge(value, where: str) -> dict | None:
+    """The review station's `judge`: {"run", "with", "contents"}, or None when there is none (see judge.py).
+
+    `run` is the script; `with` lists other files it needs beside it; `contents` lists path patterns of changed
+    files whose text, before and after, it is handed."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}.judge must be a mapping with `run`")
+    unknown = sorted((k for k in value if k not in ("run", "with", "contents")), key=str)
+    if unknown:
+        raise ConfigError(f"{where}.judge has a key it does not know: {unknown[0]}")
+    run = _path(value.get("run"), f"{where}.judge.run")
+    if not run.endswith(".py"):
+        raise ConfigError(f"{where}.judge.run must be a Python script (a path ending .py)")
+    beside = value.get("with") if value.get("with") is not None else []
+    if not isinstance(beside, list) or len(beside) > 20:
+        raise ConfigError(f"{where}.judge.with must be a list of at most 20 paths")
+    beside = [_path(b, f"{where}.judge.with") for b in beside]
+    return {"run": run, "with": list(dict.fromkeys(b for b in beside if b != run)),
+            "contents": _strings(value.get("contents"), f"{where}.judge.contents")}
+
+
 def _day(value, where: str) -> str | None:
     """A calendar day as YYYY-MM-DD, or None. YAML reads an unquoted date as a date; a quoted one arrives as text."""
     if value is None:
@@ -95,7 +126,8 @@ def parse(text: str) -> dict:
             review = {"station": station["station"], "standard": station.get("standard"),
                       "skip_when_only": _strings(station.get("skip_when_only"), f"{station['station']}.skip_when_only"),
                       "never_skip": _strings(station.get("never_skip"), f"{station['station']}.never_skip"),
-                      "automatic": _automatic(station.get("automatic"), station["station"])}
+                      "automatic": _automatic(station.get("automatic"), station["station"]),
+                      "judge": _judge(station.get("judge"), station["station"])}
 
     risk = []
     areas = raw["risk"] if raw.get("risk") is not None else []

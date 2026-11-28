@@ -20,7 +20,6 @@ lines:
             - open_action: release-failed
           release_path: [.github/workflows/deploy.yml, scripts/release/**]
           wait_while: previous_watch_running
-          released_by: { workflow: .github/workflows/deploy.yml, job: production }
 ```
 
 | Key | Meaning |
@@ -33,7 +32,6 @@ lines:
 | `release_path` | The release's own machinery: the workflow that releases and what it runs |
 | `hold_when: open_action` | Hold while an action of this kind is open (an earlier release that went wrong) |
 | `wait_while` | Read and checked, not yet acted on |
-| `released_by` | `workflow` and `job`: the release workflow's path and the name of its job that releases. The record of a release is believed only from a run of that workflow in which that job succeeded ([running the release gate](RELEASE.md)). Without it no record is believed, and every release waits for a person |
 
 The review gate does not read `lines`, so a mistake here never stops reviews.
 

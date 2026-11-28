@@ -9,28 +9,29 @@ of the moment from GitHub, hands them to the rules (release_gate.py), prints the
 `go=true` or `go=false` for the workflow to act on, and, when the answer is hold, opens or brings up to date the one
 issue that tells a person what is held, why, and the one thing to do. It releases nothing itself.
 
-`released` runs after production has succeeded. It writes the record of the release (a GitHub deployment naming the
-run that made it) and closes the issue for a hold. `failed` runs when production did not finish: it opens the issue
+`released` runs after production has succeeded and closes the issue for a hold. It writes no record: the run
+itself, once it has finished and succeeded, is the record (see WHAT IS TRUSTED). `failed` runs when production did not finish: it opens the issue
 that holds every later release on the line until a person has looked.
 
 WHAT IS TRUSTED
 
-- The factory file is read from the commit being released. That commit is on the releasing branch, so the file has
-  been through review; and the rules themselves always hold when they change (release_gate.py).
-- The record of the last release is a GitHub deployment, which anyone who can push could create. It is believed
-  only when the workflow run it names is, by GitHub's own account, a run of the workflow `released_by` names, in
-  this repository, on the releasing branch, started by a merge or by hand, at the record's commit, in which the
-  job `released_by` names succeeded; and `released_by` is taken from the factory file as it stood at the release
-  before, never from the commit now being released (see `last_release`). A record that does not pass is passed over.
+- **The last release is read from GitHub's own account of the release workflow's runs**, not from any record this
+  program or anyone else writes. A run counts as a release when GitHub says all of: it is a run of this same
+  workflow file, in this repository, on the releasing branch, started by a push or by hand; it finished and
+  succeeded as a whole; and in it the job that this factory's reusable workflow runs only after the gate has said
+  go (GO_JOB, below) succeeded. A run cannot be made up, copied or back-dated with a token; and what counts does
+  not depend on anything in the factory file, so a merged change to the settings cannot change which runs count.
+  What can change it is a change to the release workflow itself, which is the release's own machinery: review of
+  that file is what guards it, and nothing here can.
+- The factory file and the judge are read from the commit being released. That commit is on the releasing branch,
+  so they have been through review; and a change to either always holds (release_gate.py).
 - A person's start is `workflow_dispatch` on the releasing branch with the word `release` typed, by an account
   that is not a bot. A workflow's own token, or an app, starting the workflow is not a person. (An agent using a
   person's own token cannot be told from that person: that is for the repository to rule on, not this program.)
-- The judge, when one is named, is read from the commit being released, like the factory file: not from the
-  branch's tip, which may have moved on.
 - The issues are anyone's to open. An open issue carrying a went-wrong mark for the line holds it, whoever wrote
   it; that errs on the side of holding. But the gate treats as ITS OWN only an issue the workflow's own account
-  wrote: it brings up to date, closes, or counts as "already open" no other. Otherwise somebody could open a
-  look-alike first, have the gate's real one never opened, and then close theirs.
+  wrote, under the gate's own title, with the mark as its last line: it brings up to date, closes, or counts as
+  "already open" no other.
 
 EVERY FAILURE HERE IS A HOLD. If a fact cannot be gathered it is handed over as not known, and the rules hold. If
 this program fails outright, it writes `go=false` first when it can, and exits with an error either way: the
@@ -44,25 +45,23 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 
 from . import config, judge, release_gate
 
 TYPED = "release"                # what a person types to start a release by hand
 COMPARE_FILES = 300              # GitHub's comparison lists at most this many files
 MAX_ISSUES = 1000
-MAX_RECORDS = 300                # records of a line's releases that are read; at this many the last release is "not known"
+MAX_RUNS = 50                    # of the workflow's most recent successful runs, looked through for the last release
+GO_JOB = "factory-release-gate-go"       # the job the reusable workflow runs only when the gate has said go
 OFF = ("off", "false", "0", "no", "disabled", "stop")
 ON = ("", "on", "true", "1", "yes", "enabled")
 RUN_ID = re.compile(r"[0-9]{1,20}")
-LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")          # a login that can be assigned an issue
+PERSON = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")                           # an account's login that is not a bot's (those end in [bot])
 HOLD_LABEL = "release-held"
 WRONG_LABEL = "release-went-wrong"
 OWN_ACCOUNT = "github-actions[bot]"      # who the workflow's token writes as; only its issues are the gate's own
-
-
-def environment(line_id: str) -> str:
-    """The name of the deployments that record this line's releases."""
-    return f"factory-{line_id}"
 
 
 def hold_mark(line_id: str) -> str:
@@ -81,7 +80,7 @@ WRONG = re.compile(r"<!-- factory-release-went-wrong line=([A-Za-z0-9_-]{1,40}) 
 def started_by(event: str, typed: str, ref: str, branch: str, actor: str = "") -> str:
     """`person`, `merge`, or the event's own name (which the rules do not know, and hold)."""
     on_branch = ref == f"refs/heads/{branch}"
-    human = bool(LOGIN.fullmatch(actor or ""))       # a bot's login ends in [bot]; an empty or odd one is nobody's
+    human = bool(PERSON.fullmatch(actor or ""))      # a bot's login ends in [bot]; an empty or odd one is nobody's
     if event == "workflow_dispatch" and typed == TYPED and on_branch and human:
         return release_gate.PERSON
     if event == "workflow_dispatch" and typed == TYPED and on_branch:
@@ -97,95 +96,49 @@ def switched_off(value: str | None) -> bool | None:
     return True if said in OFF else False if said in ON else None
 
 
-def record_run_id(deployment: dict) -> str | None:
-    payload = deployment.get("payload")
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except ValueError:
-            return None
-    run_id = str(payload.get("run_id") or "") if isinstance(payload, dict) else ""
-    return run_id if RUN_ID.fullmatch(run_id) else None
+def workflow_path(workflow_ref: str, repo: str) -> str | None:
+    """`.github/workflows/deploy.yml` from GitHub's `owner/repo/.github/workflows/deploy.yml@refs/heads/main`."""
+    found = re.fullmatch(re.escape(repo) + r"/(\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml)@.+", workflow_ref or "")
+    return found.group(1) if found else None
 
 
-def genuine(deployment: dict, run, jobs, repo: str, branch: str, released_by: dict) -> bool:
-    """Was this record written by a real release? (See WHAT IS TRUSTED.) A held run of the same workflow at that
-    commit does not pass: its releasing job was skipped, not successful."""
-    sha = deployment.get("sha")
-    if not isinstance(sha, str) or not release_gate.SHA.fullmatch(sha) or not isinstance(run, dict) or not isinstance(jobs, list):
+def go_job(line_id: str) -> str:
+    """The name of the job that the reusable workflow runs only when the gate has said go, for this line."""
+    return f"{GO_JOB} ({line_id})"
+
+
+def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> bool:
+    """Is this run, by GitHub's own account of it, a release on this line? (See WHAT IS TRUSTED.) A run in which the
+    gate held does not pass: the go job was skipped. Nor does one whose production failed: the run did not succeed."""
+    if not isinstance(run, dict) or not isinstance(jobs, list):
         return False
-    if ((run.get("repository") or {}).get("full_name") != repo or run.get("path") != released_by["workflow"]
-            or run.get("head_branch") != branch or run.get("event") not in ("push", "workflow_dispatch") or run.get("head_sha") != sha):
+    if ((run.get("repository") or {}).get("full_name") != repo or run.get("path") != path or run.get("head_branch") != branch
+            or run.get("event") not in ("push", "workflow_dispatch") or run.get("status") != "completed" or run.get("conclusion") != "success"
+            or not isinstance(run.get("head_sha"), str) or not release_gate.SHA.fullmatch(run["head_sha"])):
         return False
-    return any(isinstance(j, dict) and j.get("name") == released_by["job"] and j.get("conclusion") == "success" for j in jobs)
+    # A job inside a called workflow is named `<the caller's job> / <its own name>`.
+    wanted = go_job(line_id)
+    return any(isinstance(j, dict) and isinstance(j.get("name"), str) and (j["name"] == wanted or j["name"].endswith(" / " + wanted))
+               and j.get("conclusion") == "success" for j in jobs)
 
 
-def released_by_at(gh, line_id: str, sha: str, memo: dict) -> dict | None:
-    """What the factory file AT A COMMIT says may record a release on this line, or None if it says nothing usable."""
-    if sha not in memo:
-        try:
-            cfg = config.parse(gh.raw_file(config.FILE, sha))
-            found = [ln for ln in release_gate.lines(cfg) if ln["id"] == line_id]
-            memo[sha] = ((found[0]["gate"] or {}).get("released_by") if found else None)
-        except (config.ConfigError, urllib.error.HTTPError) as e:
-            if isinstance(e, urllib.error.HTTPError) and e.code != 404:
-                raise
-            memo[sha] = None
-    return memo[sha]
-
-
-def by_a_person(run: dict) -> bool:
-    """Was this run started by an account that is a person's, by GitHub's account of it?"""
-    who = run.get("triggering_actor") if isinstance(run.get("triggering_actor"), dict) else run.get("actor")
-    return isinstance(who, dict) and who.get("type") == "User" and bool(LOGIN.fullmatch(str(who.get("login") or "")))
-
-
-def last_release(gh, line: dict, branch: str) -> str | None:
-    """The commit of the newest record for this line that is believed, or None. A failure to read (other than a
-    named run or a file not existing, which makes that one record false) raises: the caller holds.
-
-    WHICH SETTINGS A RECORD IS CHECKED AGAINST. `released_by` says which run may write a record, and it lives in the
-    factory file, which a merged change can edit. If a record were checked against the settings of the commit now
-    being released, a merge could rename the releasing job to one that succeeds in every run, a held run included,
-    and a forged record naming that held run would then be believed, hiding the merge itself. So a record is
-    checked against the settings **at the release before it**: a change to `released_by` counts only once a release
-    made under the old settings has carried it out, and that release holds, since the factory file changed.
-
-    The chain has to start somewhere. A record with no believed record before it is believed only if its run was
-    started by hand (`workflow_dispatch`) by a person's account, checked against the settings at its own commit:
-    the first release on a line is a person's, and whoever can start the workflow by hand can release anyway. Every
-    record of the line is read, so that the true start cannot be pushed out of sight by newer records; a line with
-    300 records or more is "not known" until old records are cleared away (docs/RELEASE.md)."""
-    if not (line["gate"] or {}).get("released_by"):
-        return None                  # nothing says which run may write the record, so no record can be believed
-    records = gh.pages(f"deployments?environment={environment(line['id'])}", MAX_RECORDS)
-    if len(records) >= MAX_RECORDS:
-        # There may be older records out of sight, and the true start of the chain among them. Whoever can write
-        # deployments could arrange exactly that, so what is in sight is not enough to go on.
-        return None
-    ours = [d for d in records if isinstance(d, dict) and d.get("environment") == environment(line["id"])
-            and isinstance(d.get("id"), int) and record_run_id(d) and isinstance(d.get("sha"), str) and release_gate.SHA.fullmatch(d["sha"])]
-    believed, memo = None, {}
-    for d in sorted(ours, key=lambda d: (str(d.get("created_at") or ""), d["id"])):          # oldest first
-        settings = released_by_at(gh, line["id"], believed if believed else d["sha"], memo)
-        if not settings:
-            continue
-        # GitHub marks an older deployment inactive when a newer one succeeds, so any success among its statuses counts.
-        statuses = gh.get(f"deployments/{d['id']}/statuses?per_page=100")
-        if not any(isinstance(s, dict) and s.get("state") == "success" for s in statuses):
-            continue
-        try:
-            run = gh.get(f"actions/runs/{record_run_id(d)}")
-            jobs = (gh.get(f"actions/runs/{record_run_id(d)}/jobs?per_page=100") or {}).get("jobs")
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                continue             # no such run: a made-up record
-            raise
-        if believed is None and not (isinstance(run, dict) and run.get("event") == "workflow_dispatch" and by_a_person(run)):
-            continue                 # nothing before it to check it against, and not a person's own start
-        if genuine(d, run, jobs, gh.repo, branch, settings):
-            believed = d["sha"]
-    return believed
+def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str) -> str | None:
+    """The commit of the newest earlier run of this workflow that was a release on this line, or None when there is
+    none among the MAX_RUNS most recent successful runs (a person then releases once by hand, which makes one).
+    A failure to read raises: the caller holds."""
+    if not path or not RUN_ID.fullmatch(this_run or ""):
+        return None                  # which workflow this is, or which run, is not known: nothing can be compared
+    name = path.rsplit("/", 1)[1]
+    listed = gh.get(f"actions/workflows/{name}/runs?branch={urllib.parse.quote(branch, safe='')}&status=success&per_page={MAX_RUNS}")
+    runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
+    if not isinstance(runs, list):
+        raise ValueError("GitHub's list of runs could not be read")
+    earlier = [r for r in runs if isinstance(r, dict) and isinstance(r.get("id"), int) and str(r["id"]) != this_run]
+    for run in sorted(earlier, key=lambda r: (str(r.get("run_started_at") or r.get("created_at") or ""), r["id"]), reverse=True):
+        jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=latest") or {}).get("jobs")
+        if was_release(run, jobs, gh.repo, branch, path, line_id):
+            return run["head_sha"]
+    return None
 
 
 def changes(gh, last: str, head: str) -> tuple[bool | None, list | None, bool]:
@@ -232,7 +185,13 @@ def gather(gh, cfg: dict, line: dict, env: dict) -> tuple[dict, object]:
     notes, tier = [], None
     if facts["event"] == release_gate.PERSON:
         return {**facts, "notes": notes}, None           # not judged: nothing more is needed
-    for name, find in (("open_actions", lambda: open_actions(gh, line["id"])), ("last", lambda: last_release(gh, line, branch))):
+    if facts["event"] != release_gate.MERGE:
+        notes.append(f"started by: {facts['event']}")
+    path = workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo)
+    if not path:
+        notes.append("which workflow this is could not be told from GITHUB_WORKFLOW_REF, so the last release is not known")
+    for name, find in (("open_actions", lambda: open_actions(gh, line["id"])),
+                       ("last", lambda: last_release(gh, line["id"], branch, path, env.get("GITHUB_RUN_ID") or ""))):
         try:
             facts[name] = find()
         except Exception as e:  # noqa: BLE001  not being able to find out is "not known"
@@ -367,7 +326,7 @@ def decide(env: dict, line_id: str) -> int:
         print("Held, and nobody is asked: this was not a merge, so the waiting issue (if any) is left as it is.")
     elif answer["outcome"] == release_gate.HOLD:
         try:
-            workflow = ((line["gate"] or {}).get("released_by") or {}).get("workflow") or "the release workflow"
+            workflow = workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo) or "the release workflow"
             number = tell(gh, cfg, line, env.get("GITHUB_SHA") or "", answer, workflow, branch)
             print(f"A person is asked in issue #{number}.")
         except Exception as e:  # noqa: BLE001  the hold stands whether or not the issue could be written
@@ -379,23 +338,18 @@ def decide(env: dict, line_id: str) -> int:
 
 
 def released(env: dict, line_id: str) -> int:
+    """After production has succeeded: closes the hold's issue, if one is open. It records nothing: the run itself,
+    once it has finished and succeeded, is the record."""
     gh, cfg, line, branch = setup(env, line_id)
-    run_id, head = env.get("GITHUB_RUN_ID") or "", env["GITHUB_SHA"]
-    if not RUN_ID.fullmatch(run_id):
-        raise ValueError("there is no run id to put in the record")
-    made = post(gh, "deployments", {"ref": head, "environment": environment(line_id), "auto_merge": False, "required_contexts": [],
-                                    "payload": {"run_id": run_id}, "description": f"line {line_id} released", "production_environment": True})
-    run_url = f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{gh.repo}/actions/runs/{run_id}"
-    post(gh, f"deployments/{made['id']}/statuses", {"state": "success", "log_url": run_url, "description": "released"})
-    print(f"Recorded the release of {head[:7]} on line {line_id}.")
-    try:
-        found = find_issue(gh, hold_mark(line_id), hold_title(line_id))
-        if found:
-            post(gh, f"issues/{found['number']}/comments", {"body": f"Released: `{head[:7]}` went out on line `{line_id}` ({run_url})."})
-            post(gh, f"issues/{found['number']}", {"state": "closed", "state_reason": "completed"}, "PATCH")
-            print(f"Closed issue #{found['number']}.")
-    except Exception as e:  # noqa: BLE001  the release is recorded; an issue left open is only untidy
-        print(f"The waiting issue could not be closed ({getattr(e, 'code', type(e).__name__)}).", file=sys.stderr)
+    head = env["GITHUB_SHA"]
+    run_url = f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{gh.repo}/actions/runs/{env.get('GITHUB_RUN_ID') or ''}"
+    found = find_issue(gh, hold_mark(line_id), hold_title(line_id))
+    if not found:
+        print("No waiting issue is open for this line.")
+        return 0
+    post(gh, f"issues/{found['number']}/comments", {"body": f"Released: `{head[:7]}` went out on line `{line_id}` ({run_url})."})
+    post(gh, f"issues/{found['number']}", {"state": "closed", "state_reason": "completed"}, "PATCH")
+    print(f"Closed issue #{found['number']}.")
     return 0
 
 

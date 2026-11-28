@@ -86,7 +86,6 @@ lines:
             - open_action: release-failed
           release_path: [.github/workflows/deploy.yml, scripts/release/**]
           wait_while: previous_watch_running
-          released_by: { workflow: .github/workflows/deploy.yml, job: production }
       - shipping
       - evaluate: { watch: 50m, compare: 7d, on_breach: rollback }
 ```
@@ -109,7 +108,6 @@ lines:
 | `release_path` | The paths that are the release's own machinery: the workflow that releases, the scripts it runs. Used by `changed_release_path` |
 | `hold_when: open_action` | Hold while an `action.needed` of this kind is open |
 | `wait_while` | Wait, without holding, while the condition is true. Read and checked; nothing waits yet |
-| `released_by` | `workflow` (a path under `.github/workflows/`) and `job`: which workflow run may write the record of a release on this line. The gate believes the record of the last shipment only from such a run |
 
 A gate judges everything since the last shipment on its line, not only the newest merge, because a shipment releases all of it.
 

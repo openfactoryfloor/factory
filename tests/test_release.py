@@ -32,7 +32,6 @@ lines:
             - risk: high
             - changed: [migrations/**]
             - open_action: release-failed
-          released_by: {workflow: .github/workflows/deploy.yml, job: production}
 people:
   action_needed: [octocat, "not a login"]
 """
@@ -42,49 +41,40 @@ def http(code):
     return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
 
 
-def record(sha=LAST, ident=1, run=77, when="2026-01-01T00:00:00Z", env="factory-api"):
-    return {"id": ident, "sha": sha, "environment": env, "created_at": when, "payload": {"run_id": str(run)}}
+def run_of(sha=LAST, ident=77, when="2026-01-01T00:00:00Z", **over):
+    return {"id": ident, "repository": {"full_name": "example/shop"}, "path": WORKFLOW, "head_branch": "main", "event": "push", "head_sha": sha,
+            "status": "completed", "conclusion": "success", "run_started_at": when, **over}
 
 
-def run_of(sha=LAST, **over):
-    # Started by hand unless a test says otherwise: a record with none before it is believed only from such a run.
-    return {"repository": {"full_name": "example/shop"}, "path": WORKFLOW, "head_branch": "main", "event": "workflow_dispatch", "head_sha": sha,
-            "triggering_actor": {"login": "octocat", "type": "User"}, **over}
+GO = [{"name": "gate / gate", "conclusion": "success"}, {"name": "gate / " + release.go_job("api"), "conclusion": "success"},
+      {"name": "production", "conclusion": "success"}]
+HELD = [{"name": "gate / gate", "conclusion": "success"}, {"name": "gate / " + release.go_job("api"), "conclusion": "skipped"},
+        {"name": "production", "conclusion": "skipped"}]
 
 
 class Hub:
     repo = "example/shop"
 
-    def __init__(self, rules=RULES, records=None, runs=None, jobs=None, files=(), status="ahead", issues=(), successes=None, rules_at=None):
-        self.rules, self.records = rules, [record()] if records is None else records
-        self.rules_at, self.read = rules_at or {}, []
-        self.runs = {"77": run_of()} if runs is None else runs
-        self.jobs = {"77": [{"name": "production", "conclusion": "success"}]} if jobs is None else jobs
+    def __init__(self, rules=RULES, runs=None, jobs=None, files=(), status="ahead", issues=()):
         keep = lambda v: v if isinstance(v, Exception) else list(v)      # noqa: E731
-        self.files, self.status, self.issues, self.sent = keep(files), status, keep(issues), []
-        self.successes = successes
+        self.rules, self.runs = rules, [run_of()] if runs is None else runs
+        self.jobs = {77: GO} if jobs is None else jobs
+        self.files, self.status, self.issues, self.sent, self.asked = keep(files), status, keep(issues), [], []
 
     def raw_file(self, path, ref):
-        self.read.append((path, ref))
-        assert path == "factory.yml", path
-        found = self.rules_at.get(ref, self.rules)
-        if found is None:
-            raise http(404)
-        return found
+        assert (path, ref) == ("factory.yml", HEAD), (path, ref)
+        return self.rules
 
     def get(self, path):
-        if path.startswith("deployments?"):
-            return self.records
-        if path.startswith("deployments/"):
-            ident = int(path.split("/")[1])
-            return [{"state": "success"}] if self.successes is None or ident in self.successes else [{"state": "failure"}]
+        self.asked.append(path)
+        if path.startswith("actions/workflows/"):
+            assert path.startswith("actions/workflows/deploy.yml/runs?branch=main&status=success&"), path
+            if isinstance(self.runs, Exception):
+                raise self.runs
+            return {"workflow_runs": self.runs}
         if path.startswith("actions/runs/"):
-            ident = path.split("/")[2].split("?")[0]
-            if ident not in self.runs:
-                raise http(404)
-            if isinstance(self.runs[ident], Exception):
-                raise self.runs[ident]
-            return {"jobs": self.jobs.get(ident, [])} if "/jobs" in path else self.runs[ident]
+            ident = int(path.split("/")[2])
+            return {"jobs": self.jobs.get(ident, [])}
         if path.startswith("compare/"):
             assert path == f"compare/{LAST}...{HEAD}", path
             if isinstance(self.files, Exception):
@@ -93,8 +83,6 @@ class Hub:
         raise AssertionError(path)
 
     def pages(self, path, limit):
-        if path.startswith("deployments?"):
-            return self.records[:limit]
         assert path == "issues?state=open", path
         if isinstance(self.issues, Exception):
             raise self.issues
@@ -109,8 +97,6 @@ class Hub:
                      "user": {"login": "github-actions[bot]", "type": "Bot"}}
             self.issues.append(issue)
             return json.dumps(issue).encode()
-        if (method, path) == ("POST", "deployments"):
-            return b'{"id": 9}'
         return b"{}"
 
 
@@ -123,7 +109,7 @@ def changed(name, **more):
 
 def env_for(folder, **over):
     return {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t0ken", "GITHUB_SHA": HEAD, "GITHUB_REF": "refs/heads/main", "EVENT": "push", "TYPED": "",
-            "GITHUB_RUN_ID": "88", "GITHUB_ACTOR": "octocat", "GITHUB_OUTPUT": os.path.join(folder, "out"), "GITHUB_STEP_SUMMARY": os.path.join(folder, "summary"), **over}
+            "GITHUB_RUN_ID": "88", "GITHUB_ACTOR": "octocat", "GITHUB_WORKFLOW_REF": "example/shop/" + WORKFLOW + "@refs/heads/main", "GITHUB_OUTPUT": os.path.join(folder, "out"), "GITHUB_STEP_SUMMARY": os.path.join(folder, "summary"), **over}
 
 
 class Command(unittest.TestCase):
@@ -181,7 +167,7 @@ class Decide(Command):
         self.assertEqual(gh.sent, [])
 
     def test_a_persons_typed_start_on_the_branch_goes_without_being_judged(self):
-        gh = Hub(records=[], files=http(500), issues=http(500))
+        gh = Hub(runs=http(500), files=http(500), issues=http(500))
         self.assertEqual(self.go(gh, EVENT="workflow_dispatch", TYPED="release")[1], {"go": "true", "outcome": "release"})
         for over in ({"EVENT": "workflow_dispatch", "TYPED": "Release"}, {"EVENT": "workflow_dispatch", "TYPED": ""},
                      {"EVENT": "workflow_dispatch", "TYPED": "release", "GITHUB_REF": "refs/heads/mine"}, {"EVENT": "push", "GITHUB_REF": "refs/heads/mine"},
@@ -192,75 +178,57 @@ class Decide(Command):
         for value, go in (("", "true"), ("on", "true"), ("TRUE", "true"), ("off", "false"), ("Off ", "false"), ("0", "false"), ("maybe", "false")):
             self.assertEqual(self.go(Hub(files=[changed("api/x.py")]), FACTORY_UNATTENDED_RELEASES=value)[1]["go"], go, value)
 
-    def test_a_record_of_the_last_release_is_believed_only_from_the_real_releasing_run(self):
+    def test_the_last_release_is_the_newest_run_github_says_was_one(self):
         f = [changed("api/x.py")]
-        for why, hub in (("no record", Hub(files=f, records=[])),
-                         ("another environment", Hub(files=f, records=[record(env="production")])),
-                         ("not a success", Hub(files=f, successes=[])),
-                         ("no such run", Hub(files=f, runs={})),
-                         ("another workflow", Hub(files=f, runs={"77": run_of(path=".github/workflows/mine.yml")})),
-                         ("another branch", Hub(files=f, runs={"77": run_of(head_branch="mine")})),
-                         ("another repository", Hub(files=f, runs={"77": run_of(repository={"full_name": "evil/shop"})})),
-                         ("another commit", Hub(files=f, runs={"77": run_of(sha=OTHER)})),
-                         ("a pull request's run", Hub(files=f, runs={"77": run_of(event="pull_request")})),
-                         ("the job was skipped", Hub(files=f, jobs={"77": [{"name": "production", "conclusion": "skipped"}]})),
-                         ("another job succeeded", Hub(files=f, jobs={"77": [{"name": "staging", "conclusion": "success"}]})),
-                         ("no run named", Hub(files=f, records=[{**record(), "payload": {}}])),
-                         ("a run id that is not a number", Hub(files=f, records=[{**record(), "payload": {"run_id": "77/../1"}}])),
-                         ("the run could not be read", Hub(files=f, runs={"77": http(500)})),
-                         ("released_by not set", Hub(files=f, rules=RULES.replace("          released_by: {workflow: .github/workflows/deploy.yml, job: production}\n", "")))):
+        why = "no record of the last release"
+        for case, hub in (("no runs", Hub(files=f, runs=[])),
+                          ("the gate held in it", Hub(files=f, jobs={77: HELD})),
+                          ("the go job is another line's", Hub(files=f, jobs={77: [{"name": "gate / " + release.go_job("site"), "conclusion": "success"}]})),
+                          ("a job only named alike", Hub(files=f, jobs={77: [{"name": "my-" + release.go_job("api"), "conclusion": "success"}]})),
+                          ("the run did not succeed", Hub(files=f, runs=[run_of(conclusion="failure")])),
+                          ("the run is still going", Hub(files=f, runs=[run_of(status="in_progress", conclusion=None)])),
+                          ("another workflow's run", Hub(files=f, runs=[run_of(path=".github/workflows/mine.yml")])),
+                          ("another branch's run", Hub(files=f, runs=[run_of(head_branch="mine")])),
+                          ("another repository's run", Hub(files=f, runs=[run_of(repository={"full_name": "evil/shop"})])),
+                          ("a pull request's run", Hub(files=f, runs=[run_of(event="pull_request_target")])),
+                          ("this very run", Hub(files=f, runs=[run_of(ident=88)], jobs={88: GO})),
+                          ("no commit on it", Hub(files=f, runs=[run_of(sha="short")]))):
             code, said, text = self.go(hub)
-            self.assertEqual((said["go"], said["outcome"]), ("false", "hold"), why)
-            self.assertIn("no record of the last release", text, why)
+            self.assertEqual((said["go"], said["outcome"]), ("false", "hold"), case)
+            self.assertIn(why, text, case)
+        self.assertEqual(self.go(Hub(files=f))[1]["go"], "true")
+        self.assertEqual(self.go(Hub(files=f, jobs={77: [{"name": release.go_job("api"), "conclusion": "success"}]}))[1]["go"], "true")     # not inside a called workflow
+        self.assertEqual(self.go(Hub(files=f, runs=[run_of(event="workflow_dispatch")]))[1]["go"], "true")
+        for ref in ("", "example/shop/scripts/x.yml@refs/heads/main", "evil/shop/" + WORKFLOW + "@refs/heads/main", "example/shop/.github/workflows/../x.yml@r"):
+            self.assertIn(why, self.go(Hub(files=f), GITHUB_WORKFLOW_REF=ref)[2], ref)
+        self.assertIn(why, self.go(Hub(files=f), GITHUB_RUN_ID="")[2])
 
-    def test_a_record_is_checked_against_the_settings_at_the_release_before_it(self):
-        # The attack: a merged commit C renames the releasing job to one that succeeds in every run, a held run
-        # included; a forged record at C then names C's own held run. Checked against the commit now being released
-        # it would pass, and hide C. Checked against the release before it (LAST, where the job is `production`) it
-        # does not.
-        loosened = RULES.replace("job: production", "job: staging")
-        forged = record(sha=OTHER, ident=2, run=99, when="2026-02-01T00:00:00Z")
-        held_run = {"99": [{"name": "staging", "conclusion": "success"}, {"name": "production", "conclusion": "skipped"}]}
-        gh = Hub(rules=loosened, rules_at={LAST: RULES, OTHER: loosened}, files=[changed("factory.yml"), changed("migrations/9.sql")],
-                 records=[forged, record()], runs={"77": run_of(), "99": run_of(sha=OTHER, event="push")},
-                 jobs={"77": [{"name": "production", "conclusion": "success"}], **held_run})
-        code, said, text = self.go(gh)                       # the fake refuses any comparison but LAST...HEAD
-        self.assertEqual(said["go"], "false")
-        self.assertIn("the rules that judge changes were themselves changed", text)
-        # Once a release made under the old settings has carried the change out, the new settings are what the next
-        # record is checked against.
-        carried = record(sha=OTHER, ident=2, run=99, when="2026-02-01T00:00:00Z")
-        later = record(sha=HEAD, ident=3, run=55, when="2026-03-01T00:00:00Z")
-        gh = Hub(rules=loosened, rules_at={LAST: RULES, OTHER: loosened}, records=[later, carried, record()],
-                 runs={"77": run_of(), "99": run_of(sha=OTHER), "55": run_of(sha=HEAD, event="push")},
-                 jobs={"77": [{"name": "production", "conclusion": "success"}], "99": [{"name": "production", "conclusion": "success"}],
-                       "55": [{"name": "staging", "conclusion": "success"}]})
-        line = rg.lines(__import__("factory.config", fromlist=["x"]).parse(loosened))[0]
-        self.assertEqual(release.last_release(gh, line, "main"), HEAD)
+    def test_held_and_failed_runs_since_are_passed_over_for_the_last_real_release(self):
+        runs = [run_of(sha=OTHER, ident=90, when="2026-03-01T00:00:00Z"), run_of(sha=OTHER, ident=80, when="2026-02-01T00:00:00Z", conclusion="failure"),
+                run_of()]
+        gh = Hub(files=[changed("api/x.py")], runs=runs, jobs={90: HELD, 80: GO, 77: GO})
+        self.assertEqual(self.go(gh)[1]["go"], "true")           # compared against LAST: the fake refuses any other comparison
+        self.assertEqual(release.last_release(gh, "api", "main", WORKFLOW, "88"), LAST)
+        # ...and the newest that was a release wins, by when it started.
+        newer = Hub(runs=[run_of(), run_of(sha=OTHER, ident=90, when="2026-03-01T00:00:00Z")], jobs={90: GO, 77: GO})
+        self.assertEqual(release.last_release(newer, "api", "main", WORKFLOW, "88"), OTHER)
 
-    def test_the_first_record_believed_must_be_a_persons_own_start(self):
-        f = [changed("api/x.py")]
-        self.assertEqual(self.go(Hub(files=f, runs={"77": run_of(event="push")}))[1]["go"], "false")       # nothing before it, and a merge's run
-        self.assertEqual(self.go(Hub(files=f))[1]["go"], "true")                                              # started by hand
-        for who in ({"login": "github-actions[bot]", "type": "Bot"}, {"login": "octocat", "type": "Bot"}, {"login": "an app", "type": "User"}, None):
-            self.assertEqual(self.go(Hub(files=f, runs={"77": run_of(triggering_actor=who, actor=who)}))[1]["go"], "false", who)   # by hand, not by a person
-        self.assertEqual(self.go(Hub(files=f, runs={"77": run_of(triggering_actor=None, actor={"login": "octocat", "type": "User"})}))[1]["go"], "true")
-        # With as many records as are ever read, older ones may be out of sight: not known.
-        many = [record(ident=i, when=f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}Z") for i in range(1, release.MAX_RECORDS + 1)]
-        self.assertEqual(self.go(Hub(files=f, records=many))[1]["go"], "false")
-        self.assertEqual(self.go(Hub(files=f, records=many[:5]))[1]["go"], "true")
-        gone = Hub(files=f, rules_at={LAST: None})                                                            # no factory file at that commit
-        self.assertEqual(self.go(gone)[1]["go"], "false")
-        unreadable = Hub(files=f, rules_at={LAST: "not: [valid"})
-        self.assertEqual(self.go(unreadable)[1]["go"], "false")
+    def test_nothing_in_the_factory_file_says_which_runs_count(self):
+        # The settings a merge can edit have no say in what was a release: a line's gate has no key for it, and a
+        # run in which the gate held stays held whatever the factory file at the head says.
+        loosened = RULES + "\n# a merged edit\n"
+        self.assertEqual(self.go(Hub(rules=loosened, files=[changed("api/x.py")], jobs={77: HELD}))[1]["go"], "false")
+        with self.assertRaises(rg.GateError):
+            rg.lines(__import__("factory.config", fromlist=["x"]).parse(RULES.replace("unattended: true", "unattended: true\n          released_by: {workflow: w, job: j}")))
 
     def test_a_start_by_a_machine_is_not_a_persons(self):
+        self.assertEqual(self.go(Hub(runs=[]), EVENT="workflow_dispatch", TYPED="release", GITHUB_ACTOR="jane_corp")[1]["go"], "true")       # a managed account
         for actor in ("github-actions[bot]", "dependabot[bot]", "", "some app"):
-            gh = Hub(records=[], files=[changed("migrations/1.sql")])
+            gh = Hub(runs=[], files=[changed("migrations/1.sql")])
             code, said, text = self.go(gh, EVENT="workflow_dispatch", TYPED="release", GITHUB_ACTOR=actor)
             self.assertEqual(said["go"], "false", actor)
             self.assertEqual(gh.sent, [], actor)                # and nobody's waiting issue is written over
-        self.assertEqual(self.go(Hub(records=[]), EVENT="workflow_dispatch", TYPED="release", GITHUB_ACTOR="bot", GITHUB_TRIGGERING_ACTOR="octocat")[1]["go"], "true")
+        self.assertEqual(self.go(Hub(runs=[]), EVENT="workflow_dispatch", TYPED="release", GITHUB_ACTOR="bot", GITHUB_TRIGGERING_ACTOR="octocat")[1]["go"], "true")
 
     def test_the_judge_is_read_from_the_commit_being_released(self):
         from unittest import mock
@@ -269,11 +237,6 @@ class Decide(Command):
         with mock.patch("factory.judge.classify", lambda gh, span, files, cfg, **kw: seen.update(ref=span["base"]["repo"]["default_branch"]) or {"review": "code", "reasons": []}):
             self.go(Hub(rules=judged, files=[changed("api/x.py")]))
         self.assertEqual(seen, {"ref": HEAD})
-
-    def test_a_false_newer_record_is_passed_over_for_the_genuine_older_one(self):
-        gh = Hub(files=[changed("api/x.py")], records=[record(sha=OTHER, ident=2, run=99, when="2026-02-01T00:00:00Z"), record()],
-                 runs={"77": run_of(), "99": run_of(sha=OTHER, path=".github/workflows/mine.yml")})
-        self.assertEqual(self.go(gh)[1]["go"], "true")       # compared against LAST: the fake refuses any other comparison
 
     def test_what_cannot_be_read_holds(self):
         f = [changed("api/x.py")]
@@ -319,30 +282,17 @@ class Decide(Command):
 
 
 class Afterwards(Command):
-    def test_released_writes_the_record_naming_this_run_and_closes_the_hold(self):
+    def test_released_closes_the_holds_own_issue_and_writes_no_record(self):
         title = release.hold_title("api")
         gh = Hub(issues=[{"number": 3, "title": title, "body": release.hold_mark("api"), "user": {"login": "mallory", "type": "User"}},
                          {"number": 2, "title": "Form submission", "body": "a visitor wrote:\n" + release.hold_mark("api"), "user": BOT},
                          {"number": 4, "title": title, "body": release.hold_mark("api"), "user": BOT},
                          {"number": 6, "title": release.hold_title("site"), "body": release.hold_mark("site"), "user": BOT}])
-        code, _, text = self.go(gh, "released")
-        self.assertEqual(code, 0)
-        made = gh.sent[0]
-        self.assertEqual((made[0], made[1], made[2]["ref"], made[2]["environment"], made[2]["payload"], made[2]["required_contexts"], made[2]["auto_merge"]),
-                         ("POST", "deployments", HEAD, "factory-api", {"run_id": "88"}, [], False))
-        self.assertEqual((gh.sent[1][1], gh.sent[1][2]["state"]), ("deployments/9/statuses", "success"))
-        self.assertEqual([(m, p) for m, p, _ in gh.sent[2:]], [("POST", "issues/4/comments"), ("PATCH", "issues/4")])
-        self.assertEqual(self.go(Hub(), "released", GITHUB_RUN_ID="")[0], 1)
-
-    def test_a_record_it_wrote_is_one_it_would_believe(self):
-        gh = Hub()
-        self.go(gh, "released")
-        body = gh.sent[0][2]
-        written = {"id": 9, "sha": body["ref"], "environment": body["environment"], "created_at": "2026-03-01T00:00:00Z", "payload": body["payload"]}
-        after = Hub(records=[written], runs={"88": run_of(sha=HEAD)}, jobs={"88": [{"name": "production", "conclusion": "success"}]})
-        cfg, line = __import__("factory.config", fromlist=["x"]).parse(RULES), None
-        line = rg.lines(cfg)[0]
-        self.assertEqual(release.last_release(after, line, "main"), HEAD)
+        self.assertEqual(self.go(gh, "released")[0], 0)
+        self.assertEqual([(m, p) for m, p, _ in gh.sent], [("POST", "issues/4/comments"), ("PATCH", "issues/4")])
+        quiet = Hub()
+        self.assertEqual(self.go(quiet, "released")[0], 0)
+        self.assertEqual(quiet.sent, [])
 
     def test_failed_opens_the_issue_that_holds_the_line_once(self):
         gh = Hub()

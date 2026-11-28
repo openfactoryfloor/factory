@@ -17,12 +17,15 @@ WHAT IS TRUSTED
 
 - **The last release is read from GitHub's own account of the release workflow's runs**, not from any record this
   program or anyone else writes. A run counts as a release when GitHub says all of: it is a run of this same
-  workflow file, in this repository, on the releasing branch, started by a push or by hand; it finished and
-  succeeded as a whole; and in it the job that this factory's reusable workflow runs only after the gate has said
-  go (GO_JOB, below) succeeded. A run cannot be made up, copied or back-dated with a token; and what counts does
-  not depend on anything in the factory file, so a merged change to the settings cannot change which runs count.
-  What can change it is a change to the release workflow itself, which is the release's own machinery: review of
-  that file is what guards it, and nothing here can.
+  workflow file, in this repository, on a ref named as the releasing branch is, started by a push or by hand; it
+  finished and succeeded as a whole; and in it the job that this factory's reusable workflow runs only after the
+  gate has said go (GO_JOB, below) succeeded beside the gate's own. Nobody can write a run as they could write a
+  note, and what counts does not depend on anything in the factory file, so a merged change to the settings
+  cannot change which runs count. Three things it does depend on, each met as far as it can be: a tag can be
+  named like the branch (so a change to any workflow file always holds: the run an unattended release rests on
+  then ran the workflow files that are on the reviewed branch); a run can be deleted (so a gap in the workflow's
+  run numbers makes the last release "not known"); and a workflow names its own jobs (which nothing here can
+  check: see docs/RELEASE.md, "What the gate is, and is not").
 - The factory file and the judge are read from the commit being released. That commit is on the releasing branch,
   so they have been through review; and a change to either always holds (release_gate.py).
 - A person's start is `workflow_dispatch` on the releasing branch with the word `release` typed, by an account
@@ -108,43 +111,77 @@ def go_job(line_id: str) -> str:
     return f"{GO_JOB} ({line_id})"
 
 
+def went(jobs: list, line_id: str) -> bool:
+    """Do these jobs (of one attempt of a run) show the gate saying go for this line? The go job must be there
+    exactly once and successful, beside the gate job of the same caller, also successful; and no gate job may be
+    without its go job. A job inside a called workflow is named `<the caller's job> / <its own name>`.
+
+    This is a reading of names, and a workflow file can give its jobs any names, from its own text or from data it
+    reads. It is not proof against whoever writes the workflow; see docs/RELEASE.md on what the gate is and is not."""
+    names = [(j.get("name"), j.get("conclusion")) for j in jobs if isinstance(j, dict) and isinstance(j.get("name"), str)]
+    wanted, gate = " / " + go_job(line_id), " / " + GATE_JOB
+    named = [(n, c) for n, c in names if n.endswith(wanted)]
+    if len(named) != 1 or named[0][1] != "success":
+        return False
+    caller = named[0][0][:-len(wanted)]
+    gates = [(n, c) for n, c in names if n.endswith(gate)]
+    return (caller + gate, "success") in gates and all(any(m.startswith(n[:-len(gate)] + " / " + GO_JOB + " (") and c2 == "success" for m, c2 in names)
+                                                         for n, c in gates)
+
+
 def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> bool:
     """Is this run, by GitHub's own account of it, a release on this line? (See WHAT IS TRUSTED.) A run in which the
-    gate held does not pass: the go job was skipped. Nor does one whose production failed: the run did not succeed."""
+    gate held does not pass: the go job was skipped. Nor does one whose production failed: the run did not succeed.
+    `jobs` are those of every attempt of the run: a later attempt in which the gate held (a re-run by a machine, say)
+    does not undo a release an earlier attempt made."""
     if not isinstance(run, dict) or not isinstance(jobs, list):
         return False
     if ((run.get("repository") or {}).get("full_name") != repo or run.get("path") != path or run.get("head_branch") != branch
             or run.get("event") not in ("push", "workflow_dispatch") or run.get("status") != "completed" or run.get("conclusion") != "success"
             or not isinstance(run.get("head_sha"), str) or not release_gate.SHA.fullmatch(run["head_sha"])):
         return False
-    # A job inside a called workflow is named `<the caller's job> / <its own name>`. The go job must be there exactly
-    # once, beside the gate job of the same caller, both successful. (This is tidiness, not proof: a workflow file
-    # can give its own jobs any names. A change to the workflow file is what must be watched, and always holds.)
-    wanted = " / " + go_job(line_id)
-    named = [j for j in jobs if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].endswith(wanted)]
-    if len(named) != 1 or named[0].get("conclusion") != "success":
-        return False
-    caller = named[0]["name"][:-len(wanted)]
-    return any(isinstance(j, dict) and j.get("name") == f"{caller} / {GATE_JOB}" and j.get("conclusion") == "success" for j in jobs)
+    attempts: dict = {}
+    for j in jobs:
+        if isinstance(j, dict):
+            attempts.setdefault(j.get("run_attempt"), []).append(j)
+    return any(went(of_one, line_id) for of_one in attempts.values())
 
 
 def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str) -> str | None:
-    """The commit of the newest earlier run of this workflow that was a release on this line, or None when there is
-    none among the MAX_RUNS most recent successful runs (a person then releases once by hand, which makes one).
-    A failure to read raises: the caller holds."""
+    """The commit of the most recently started earlier run of this workflow that was a release on this line, or None
+    when there is none among the MAX_RUNS runs before this one (a person then releases once by hand, which makes
+    one). A failure to read raises, and so does a run missing from GitHub's list: the caller holds.
+
+    A RUN CAN BE DELETED by anyone who can write to the repository. Deleting the last release's run would make the
+    one before it look like the last, and changes released in between, then undone, would look like no change. Runs
+    of a workflow are numbered without gaps, so a missing number between this run and the release it rests on means
+    a run has been deleted, and the last release is then not known."""
     if not path or not RUN_ID.fullmatch(this_run or ""):
         return None                  # which workflow this is, or which run, is not known: nothing can be compared
     name = path.rsplit("/", 1)[1]
-    listed = gh.get(f"actions/workflows/{name}/runs?branch={urllib.parse.quote(branch, safe='')}&status=success&per_page={MAX_RUNS}")
+    listed = gh.get(f"actions/workflows/{name}/runs?per_page={MAX_RUNS + 1}")
     runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
-    if not isinstance(runs, list):
+    if not isinstance(runs, list) or not all(isinstance(r, dict) and type(r.get("id")) is int and type(r.get("run_number")) is int for r in runs):
         raise ValueError("GitHub's list of runs could not be read")
-    earlier = [r for r in runs if isinstance(r, dict) and isinstance(r.get("id"), int) and str(r["id"]) != this_run]
-    for run in sorted(earlier, key=lambda r: (str(r.get("run_started_at") or r.get("created_at") or ""), r["id"]), reverse=True):
-        jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=latest") or {}).get("jobs")
-        if was_release(run, jobs, gh.repo, branch, path, line_id):
-            return run["head_sha"]
-    return None
+    mine = [r for r in runs if str(r["id"]) == this_run]
+    if len(mine) != 1:
+        raise ValueError("this run is not in GitHub's list of the workflow's runs")
+    earlier = sorted((r for r in runs if r["run_number"] < mine[0]["run_number"]), key=lambda r: r["run_number"], reverse=True)
+    releases, expected = [], mine[0]["run_number"] - 1
+    for run in earlier:
+        if run["run_number"] != expected:
+            if releases:
+                break                # a gap below a release that is in view cannot move the answer
+            raise ValueError(f"run {expected} of the release workflow is missing from GitHub's list (deleted?), so the last release cannot be told")
+        expected -= 1
+        if run.get("conclusion") == "success" and run.get("head_branch") == branch:
+            jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") or {}).get("jobs")
+            if was_release(run, jobs, gh.repo, branch, path, line_id):
+                releases.append(run)
+    if not releases:
+        return None
+    # The most recently STARTED: re-running an old release really does release that old commit again.
+    return max(releases, key=lambda r: (str(r.get("run_started_at") or r.get("created_at") or ""), r["run_number"]))["head_sha"]
 
 
 def changes(gh, last: str, head: str) -> tuple[bool | None, list | None, bool]:
@@ -201,7 +238,8 @@ def gather(gh, cfg: dict, line: dict, env: dict) -> tuple[dict, object]:
         try:
             facts[name] = find()
         except Exception as e:  # noqa: BLE001  not being able to find out is "not known"
-            notes.append(f"{name} could not be read ({getattr(e, 'code', type(e).__name__)})")
+            said = f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else one(e) if isinstance(e, ValueError) else type(e).__name__
+            notes.append(f"{'the last release' if name == 'last' else 'the open issues'} could not be worked out: {said}")
     if facts["last"] and release_gate.SHA.fullmatch(head):
         try:
             facts["last_is_ancestor"], facts["files"], facts["truncated"] = changes(gh, facts["last"], head)

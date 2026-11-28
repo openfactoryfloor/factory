@@ -4,6 +4,12 @@
 
 **The gate releases nothing.** It answers `go` or not. Your own workflow deploys, and must do so only when the answer is exactly `true`.
 
+## What the gate is, and is not
+
+It is a control on **what goes out without a person looking**: it makes sure that a risky change, a change to the rules, a change it cannot read, or anything after a release that went wrong, waits for someone. It is built so that no accident, no fault in its own inputs, and nobody without write access to the repository can turn a hold into a release.
+
+It is **not a barrier against a person or an agent who has write access to the repository and sets out to get round it.** Such an account can start a release by hand, which is allowed. It can also do things the gate cannot see or stop: change the release workflow, name jobs to look like the gate's, delete the record of a run, move a tag. The gate holds on those it can detect, which is most (below), and the guide says which it cannot. What actually keeps a determined insider from releasing is what keeps them from pushing to the releasing branch: branch protection, review, and production credentials tied to that branch. Set those first.
+
 ## In your release workflow
 
 ```yaml
@@ -65,9 +71,14 @@ The gate keeps no record of its own, and believes nobody else's. It asks GitHub 
 - that has finished, and **succeeded as a whole**;
 - in which the job `factory-release-gate-go (<line>)` succeeded, once, beside the gate's own job. That job is part of the factory's reusable workflow and runs only when the gate has said go, or that nothing on the line needed releasing. In a run where the gate held, it is skipped.
 
-So a held run is not a release, a run whose production failed is not a release, and a release started by hand is one. A token cannot make up a run, copy one, or change what an old one did, so there is nothing for anyone to forge. And nothing in the factory file says which runs count, so a merged change to the settings cannot change it.
+So a held run is not a release, a run whose production failed is not a release, and a release started by hand is one. Nobody can write a run as they can write a note: GitHub makes it. And nothing in the factory file says which runs count, so a merged change to the settings cannot change it.
 
-**What can change it is a change to a workflow file**: jobs of your own given those names, or a production job that no longer waits for the gate. So **a change to any file under `.github/workflows/` or `.github/actions/` always holds**, whether or not the factory file lists it under `release_path`, and a person is told. This is also what makes the run record sound. GitHub reports a tag's name where it reports a branch's, so a run on a tag called `main` looks like a run on the branch `main`, and a tag can point at a commit whose workflow files nobody reviewed. But a release goes out unattended only when every workflow file is the same at the last release as at the commit being released, which is on the reviewed branch: so a run of unreviewed workflow files is never what an unattended release rests on. **Even so, forbid tags named like your releasing branch** with a repository rule; nothing good comes of one. And be clear about the limit: a workflow file can name its jobs anything and can release without asking the gate at all, so a change to it that review has let through can undo everything here, including that hold at the next merge. The gate cannot protect a release from its own workflow. Review changes to that file as what they are, and list under `release_path` the scripts it runs.
+Two things a run's record does depend on, and what the gate does about each:
+
+- **A run can be deleted** by anyone with write access. Deleting the last release's run would make the one before look like the last. A workflow's runs are numbered without gaps, so the gate checks that no number is missing between its own run and the release it rests on; if one is, the last release is "not known" and a person releases by hand. (So deleting any recent run of the release workflow, even a failed one, costs one hand release.)
+- **A run is recognised by the names of its jobs**: the go job, once, beside the gate's own job, with no gate job lacking its go job. A later attempt of the same run in which the gate held does not undo a release an earlier attempt made. But a workflow file gives its jobs their names, and **if your release workflow names any job from data** (a matrix read from a file, an input typed at a hand start), that data can spell the gate's job names. Do not name jobs in the release workflow from anything but the workflow's own text.
+
+**What can change it is a change to a workflow file**: jobs of your own given those names, or a production job that no longer waits for the gate. So **a change to any file under `.github/workflows/` or `.github/actions/` always holds**, whether or not the factory file lists it under `release_path`, and a person is told. This is also what makes the run record sound. GitHub reports a tag's name where it reports a branch's, so a run on a tag called `main` looks like a run on the branch `main`, and a tag can point at a commit whose workflow files nobody reviewed. But a release goes out unattended only when every workflow file is the same at the last release as at the commit being released, which is on the reviewed branch: so a run of unreviewed workflow files is never what an unattended release rests on. **Forbid tags named like your releasing branch** with a repository rule all the same: with data-named jobs, or with workflows called from another repository, that argument no longer covers a run on such a tag. And be clear about the limit: a workflow file can name its jobs anything and can release without asking the gate at all, so a change to it that review has let through can undo everything here, including that hold at the next merge. The gate cannot protect a release from its own workflow. Review changes to that file as what they are, and list under `release_path` the scripts it runs.
 
 What to know about it:
 
@@ -105,6 +116,8 @@ If the factory file names nobody, or GitHub will not accept the names or the lab
 - **`released` is a courtesy**, not a record: it closes the waiting issue. Left out, the release still counts and the issue stays open until someone closes it. If the step runs and fails, though, it fails its job like any step: the run did not succeed, so it is not counted, and the next gate judges from the release before. Give it `continue-on-error: true` if you would sooner an unclosed issue than that.
 - **Do not put `continue-on-error` on the steps that release.** A production job that failed and is let pass makes the run a success, and the run is then counted as a release.
 - **The judge, if the factory file names one, is run here** as it is for reviews, with no token in its environment; here it is fetched from the commit being released. See [the judge's guide](JUDGE.md) for what that does and does not protect.
+- **Pin what the release workflow calls.** A workflow or action called from another repository by a branch or a tag can change without any file here changing, and the hold on workflow files cannot see it. Pin them to commit ids, the factory's own workflow included (`uses:` and `factory_ref`). A local action kept outside `.github/actions/` is not covered either: list it under `release_path`.
+- **The switch can be turned on as well as off** by anyone who may edit the repository's variables. It is a convenience for stopping unattended releases, not a lock.
 - **Releases on one line should not overlap.** Give the releasing job a `concurrency` group in your workflow; the gate does not serialise them.
 
 ## What is not built

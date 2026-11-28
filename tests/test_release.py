@@ -42,7 +42,7 @@ def http(code):
 
 
 def run_of(sha=LAST, ident=77, when="2026-01-01T00:00:00Z", **over):
-    return {"id": ident, "repository": {"full_name": "example/shop"}, "path": WORKFLOW, "head_branch": "main", "event": "push", "head_sha": sha,
+    return {"id": ident, "run_number": ident, "repository": {"full_name": "example/shop"}, "path": WORKFLOW, "head_branch": "main", "event": "push", "head_sha": sha,
             "status": "completed", "conclusion": "success", "run_started_at": when, **over}
 
 
@@ -60,6 +60,7 @@ class Hub:
         self.rules, self.runs = rules, [run_of()] if runs is None else runs
         self.jobs = {77: GO} if jobs is None else jobs
         self.files, self.status, self.issues, self.sent, self.asked = keep(files), status, keep(issues), [], []
+        self.this_number, self.without_this_run = None, False
 
     def raw_file(self, path, ref):
         assert (path, ref) == ("factory.yml", HEAD), (path, ref)
@@ -68,10 +69,14 @@ class Hub:
     def get(self, path):
         self.asked.append(path)
         if path.startswith("actions/workflows/"):
-            assert path.startswith("actions/workflows/deploy.yml/runs?branch=main&status=success&"), path
+            assert path.startswith("actions/workflows/deploy.yml/runs?per_page="), path
             if isinstance(self.runs, Exception):
                 raise self.runs
-            return {"workflow_runs": self.runs}
+            # The run now going is in the list too, as GitHub has it. Its number follows the newest unless a test says.
+            newest = max([r["run_number"] for r in self.runs if r["id"] != 88] or [0])
+            now = [] if any(r["id"] == 88 for r in self.runs) or self.without_this_run else \
+                [{"id": 88, "run_number": self.this_number or newest + 1, "status": "in_progress", "conclusion": None, "head_branch": "main"}]
+            return {"workflow_runs": now + self.runs}
         if path.startswith("actions/runs/"):
             ident = int(path.split("/")[2])
             return {"jobs": self.jobs.get(ident, [])}
@@ -192,6 +197,9 @@ class Decide(Command):
                           ("another repository's run", Hub(files=f, runs=[run_of(repository={"full_name": "evil/shop"})])),
                           ("a pull request's run", Hub(files=f, runs=[run_of(event="pull_request_target")])),
                           ("this very run", Hub(files=f, runs=[run_of(ident=88)], jobs={88: GO})),
+                          ("a held run whose go job GitHub lists with its name not worked out",
+                           Hub(files=f, jobs={77: [GO[0], {"name": "gate / factory-release-gate-go (${{ inputs.line }})", "conclusion": "skipped"}]})),
+                          ("a second gate job in the run without its own go job", Hub(files=f, jobs={77: GO + [{"name": "x / " + release.GATE_JOB, "conclusion": "success"}]})),
                           ("no commit on it", Hub(files=f, runs=[run_of(sha="short")]))):
             code, said, text = self.go(hub)
             self.assertEqual((said["go"], said["outcome"]), ("false", "hold"), case)
@@ -207,14 +215,40 @@ class Decide(Command):
         self.assertIn(why, self.go(Hub(files=f), GITHUB_RUN_ID="")[2])
 
     def test_held_and_failed_runs_since_are_passed_over_for_the_last_real_release(self):
-        runs = [run_of(sha=OTHER, ident=90, when="2026-03-01T00:00:00Z"), run_of(sha=OTHER, ident=80, when="2026-02-01T00:00:00Z", conclusion="failure"),
+        runs = [run_of(sha=OTHER, ident=79, when="2026-03-01T00:00:00Z"), run_of(sha=OTHER, ident=78, when="2026-02-01T00:00:00Z", conclusion="failure"),
                 run_of()]
-        gh = Hub(files=[changed("api/x.py")], runs=runs, jobs={90: HELD, 80: GO, 77: GO})
+        gh = Hub(files=[changed("api/x.py")], runs=runs, jobs={79: HELD, 78: GO, 77: GO})
         self.assertEqual(self.go(gh)[1]["go"], "true")           # compared against LAST: the fake refuses any other comparison
         self.assertEqual(release.last_release(gh, "api", "main", WORKFLOW, "88"), LAST)
         # ...and the newest that was a release wins, by when it started.
-        newer = Hub(runs=[run_of(), run_of(sha=OTHER, ident=90, when="2026-03-01T00:00:00Z")], jobs={90: GO, 77: GO})
+        newer = Hub(runs=[run_of(), run_of(sha=OTHER, ident=78, when="2026-03-01T00:00:00Z")], jobs={78: GO, 77: GO})
         self.assertEqual(release.last_release(newer, "api", "main", WORKFLOW, "88"), OTHER)
+        # An old release run that was run again is the most recently started: that old commit is what is out now.
+        again = Hub(runs=[run_of(when="2026-04-01T00:00:00Z"), run_of(sha=OTHER, ident=78, when="2026-03-01T00:00:00Z")], jobs={78: GO, 77: GO})
+        self.assertEqual(release.last_release(again, "api", "main", WORKFLOW, "88"), LAST)
+
+    def test_a_deleted_run_between_this_one_and_the_last_release_makes_it_not_known(self):
+        f = [changed("api/x.py")]
+        # 77 released, 78 released (by hand, say) and was then deleted: 77 must not be taken for the last release.
+        gh = Hub(files=f)
+        gh.this_number = 79
+        code, said, text = self.go(gh)
+        self.assertEqual(said["go"], "false")
+        self.assertIn("run 78 of the release workflow is missing", text)
+        # A gap below the release it rests on changes nothing.
+        below = Hub(files=f, runs=[run_of(), run_of(sha=OTHER, ident=70, when="2025-12-01T00:00:00Z")], jobs={77: GO, 70: GO})
+        self.assertEqual(self.go(below)[1]["go"], "true")
+        absent = Hub(files=f)
+        absent.without_this_run = True
+        self.assertIn("this run is not in GitHub's list", self.go(absent)[2])
+
+    def test_a_later_attempt_in_which_the_gate_held_does_not_undo_the_release(self):
+        first = [{**j, "run_attempt": 1} for j in GO]
+        second = [{**j, "run_attempt": 2} for j in HELD]
+        self.assertEqual(self.go(Hub(files=[changed("api/x.py")], jobs={77: first + second}))[1]["go"], "true")
+        self.assertEqual(self.go(Hub(files=[changed("api/x.py")], jobs={77: [{**j, "run_attempt": 1} for j in HELD] + second}))[1]["go"], "false")
+        mixed = [{**GO[0], "run_attempt": 1}, {**GO[1], "run_attempt": 2}]                    # the two names in different attempts are not a release
+        self.assertEqual(self.go(Hub(files=[changed("api/x.py")], jobs={77: mixed}))[1]["go"], "false")
 
     def test_a_change_to_the_release_workflow_itself_always_holds(self):
         bare = RULES.split("          hold_when:")[0] + "\npeople:\n  action_needed: [octocat]\n"

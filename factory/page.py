@@ -33,7 +33,6 @@ TEMPLATE = pathlib.Path(__file__).with_name("page_template.html")
 MAX_REVIEW = 40_000              # characters of one review kept on the page
 MAX_CHANGES = 200
 MAX_LINK = 2000
-RECORD = re.compile(r"\s*<!-- independent-review sha=[0-9a-f]{40} verdict=(?:pass|findings) -->")
 AT_ONCE = 6
 
 KIND = {"change.opened": "opened", "change.updated": "updated", "change.merged": "merged", "change.closed": "closed",
@@ -73,6 +72,7 @@ def steps(evs: list[dict]) -> dict[int, dict]:
             rid = status.comment_id(e["evidence"])
             if rid:
                 step["rid"] = rid
+                step["_sha"] = (e.get("change") or {}).get("commit")
         if odd:
             step["odd"] = True
         c["steps"].append(step)
@@ -114,8 +114,15 @@ def gather(gh, cfg: dict, limit: int = 60, context: str = review_gate.CONTEXT, r
             # Kept only when the comment read is the very one the step links to, and is a review record. Otherwise a
             # status whose link was written to end like a comment's could show somebody else's words as the review.
             body, link = bodies.get(s.get("rid")) or (None, None)
-            if body is None or link != s.get("link") or not RECORD.match(body):
+            # ...and it must be a comment on this very pull request: a status that links to another one's genuine
+            # record must not borrow it.
+            here = f"/pull/{c['number']}#issuecomment-{s.get('rid')}"
+            # ...and be the record of this step: the gate's own reading of its first line must give this step's
+            # commit and this step's verdict.
+            wanted = (s.pop("_sha", None), "pass" if s["k"] == "passed" else "findings")
+            if body is None or link != s.get("link") or not str(link).endswith(here) or review_gate.parse_marker(body) != wanted:
                 s.pop("rid", None)
+                s.pop("_sha", None)
                 continue
             reviews[s["rid"]] = body if len(body) <= MAX_REVIEW else body[:MAX_REVIEW] + "\n\n(The rest is on GitHub.)"
             if s["k"] == "sent_back":

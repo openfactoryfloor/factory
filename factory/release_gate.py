@@ -49,6 +49,10 @@ SHA = re.compile(r"[0-9a-f]{40}")
 KIND = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 LINE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 WAITS = ("previous_watch_running",)
+# Square brackets that could only be meant as a set of characters, as a shell or a .gitignore reads them: a negation,
+# a bracket inside brackets, or a range such as 0-9. Here brackets match as themselves, so such a pattern would
+# match nothing its writer meant. A plain name in brackets (`[id]`, `[...slug]`) is a real folder's name and is fine.
+CLASS = re.compile(r"\[(?:[!^][^\]/]*\]|\[\]|\]\]|(?=[^\]/]*[A-Za-z0-9]-[A-Za-z0-9])(?:[A-Za-z0-9]-[A-Za-z0-9]|[A-Za-z0-9_])+\])")
 STATUSES = ("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")     # GitHub's, for a changed file
 MAX_FILES_NAMED = 40             # files named in one reason; the count is always given in full
 
@@ -80,9 +84,9 @@ def _patterns(value, where: str) -> list[str]:
         # slash, `./`, `..`, a backslash, outer spaces) would silently hold nothing, so it is refused.
         if not plain_path(p):
             raise GateError(f"{where} has a pattern that could never match a path: {str(p)[:60]!r} (write it like migrations/** or scripts/release.py)")
-        if p.startswith("!") or "{" in p or "}" in p:
-            raise GateError(f"{where} has a pattern that looks like a list or an exclusion, which patterns here do not have: {p[:60]!r} "
-                            "(only *, ** and ? are special; write one pattern for each path, and use ? for a real brace)")
+        if p.startswith("!") or "{" in p or "}" in p or CLASS.search(p):
+            raise GateError(f"{where} has a pattern that looks like a list, a set of characters or an exclusion, which patterns here do not have: {p[:60]!r} "
+                            "(only *, ** and ? are special; write one pattern for each path, and where the path really has such a character put ? in its place)")
         risk.compile_glob(p)
     return list(value)
 

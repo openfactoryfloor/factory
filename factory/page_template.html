@@ -1,0 +1,225 @@
+<title>Factory Record</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+/* Layout: a job sheet. One summary strip, then one row per change with its journey drawn as a run of marks. */
+:root {
+  --bg: #f3f6f8; --surface: #ffffff; --ink: #16222c; --muted: #5a6b79; --line: #d6dee5; --accent: #1d5c88;
+  --good: #1b7a52; --warn: #b05a08; --hold: #6a4bb8; --bad: #b3261e; --quiet: #8796a3;
+  --good-bg: #e2f3ea; --warn-bg: #fbecd9; --hold-bg: #ece6f8; --quiet-bg: #e8edf1;
+  --display: "Space Grotesk", "Inter", system-ui, sans-serif; --body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #10171d; --surface: #18222b; --ink: #e6edf2; --muted: #9babb8; --line: #2b3945; --accent: #7fb8e0;
+  --good: #5fca9a; --warn: #f0a85a; --hold: #b39cf0; --bad: #f08a82; --quiet: #7d8d9a;
+  --good-bg: #17352a; --warn-bg: #3a2a16; --hold-bg: #2a2444; --quiet-bg: #222e38; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #10171d; --surface: #18222b; --ink: #e6edf2; --muted: #9babb8; --line: #2b3945; --accent: #7fb8e0;
+  --good: #5fca9a; --warn: #f0a85a; --hold: #b39cf0; --bad: #f08a82; --quiet: #7d8d9a;
+  --good-bg: #17352a; --warn-bg: #3a2a16; --hold-bg: #2a2444; --quiet-bg: #222e38; color-scheme: dark }
+
+body { background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 15px; line-height: 1.5; }
+.wrap { max-width: 980px; margin: 0 auto; padding-block: 28px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 22px; }
+h1 { font-family: var(--display); font-weight: 600; font-size: 1.7rem; line-height: 1.15; margin: 0; text-wrap: balance; }
+.lede { color: var(--muted); margin: 6px 0 0; max-width: 62ch; }
+a { color: var(--accent); }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.tab { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 6px 14px; cursor: pointer; color: var(--muted); }
+.tab[aria-selected="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+
+.sum { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 1px; background: var(--line);
+  border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.sum div { background: var(--surface); padding: 12px 14px; min-width: 0; }
+.sum b { display: block; font-family: var(--display); font-weight: 600; font-size: 1.55rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.sum span { color: var(--muted); font-size: .84rem; }
+
+.meta { color: var(--muted); font-size: .84rem; margin: 0; }
+.key { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: .84rem; margin: 0; padding: 0; list-style: none; }
+.key li { display: inline-flex; align-items: center; gap: 6px; }
+
+.list { display: flex; flex-direction: column; gap: 10px; }
+.chg { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.chg > summary { list-style: none; cursor: pointer; padding: 14px 16px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; align-items: start; }
+.chg > summary::-webkit-details-marker { display: none; }
+.num { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
+.ttl { font-weight: 600; overflow-wrap: anywhere; }
+.pill { font-size: .78rem; font-weight: 600; padding: 2px 10px; border-radius: 999px; white-space: nowrap; align-self: start; }
+.pill.merged { background: var(--good-bg); color: var(--good); }
+.pill.open { background: var(--hold-bg); color: var(--hold); }
+.pill.closed { background: var(--quiet-bg); color: var(--muted); }
+.run { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.say { grid-column: 1 / -1; color: var(--muted); font-size: .88rem; margin: 0; }
+
+.m { width: 14px; height: 14px; border-radius: 50%; box-sizing: border-box; display: inline-block; flex: none; }
+.m.opened { background: var(--surface); border: 2px solid var(--quiet); }
+.m.updated { width: 6px; height: 6px; background: var(--quiet); margin: 0 2px; }
+.m.waiting { background: var(--surface); border: 2px dashed var(--quiet); }
+.m.sent_back { background: var(--warn); border-radius: 3px; }
+.m.passed { background: var(--good); }
+.m.no_review { background: var(--quiet-bg); border: 2px solid var(--quiet); }
+.m.person { background: var(--hold); border-radius: 3px; transform: rotate(45deg); width: 12px; height: 12px; margin: 0 2px; }
+.m.merged { background: var(--ink); border-radius: 3px; width: 18px; }
+.m.closed { background: var(--surface); border: 2px solid var(--quiet); border-radius: 3px; width: 18px; }
+.m.error, .m.other { background: var(--bad); border-radius: 3px; }
+
+.steps { border-top: 1px solid var(--line); margin: 0; padding: 12px 16px 16px; list-style: none; display: grid; gap: 8px; }
+.steps > li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; }
+.steps .more { grid-column: 2 / -1; min-width: 0; display: grid; gap: 6px; }
+.why { margin: 0; padding-left: 18px; color: var(--ink); font-size: .9rem; max-width: 72ch; }
+.why li { margin: 0 0 4px; }
+.why-label { color: var(--warn); font-size: .8rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; margin: 2px 0 0; }
+.full > summary { cursor: pointer; color: var(--accent); font-size: .88rem; width: fit-content; }
+.review { border-left: 3px solid var(--line); padding: 4px 0 4px 14px; margin-top: 8px; font-size: .9rem; max-width: 72ch; display: grid; gap: 8px; }
+.review h4 { font-family: var(--display); font-size: .95rem; margin: 6px 0 0; }
+.review p, .review ul { margin: 0; overflow-wrap: anywhere; }
+.review ul { padding-left: 18px; }
+.review li { margin: 0 0 4px; }
+.review pre { margin: 0; overflow-x: auto; font-size: .8rem; background: var(--quiet-bg); padding: 8px 10px; border-radius: 6px; }
+.howto { color: var(--muted); font-size: .84rem; margin: 0 0 -12px; font-weight: 600; }
+.steps time { color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.steps .what { min-width: 0; overflow-wrap: anywhere; }
+.open-all { align-self: start; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.foot { color: var(--muted); font-size: .84rem; max-width: 70ch; margin: 0; }
+@media (max-width: 520px) { .steps > li { grid-template-columns: 18px minmax(0, 1fr); } .steps > li > time { grid-column: 2; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Factory Record</h1>
+    <p class="lede">What happened to every change, read from the factory's record of every step. Open a change to see each step, why it was sent back, and the reviewer's full write-up.</p>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Project" id="tabs"></div>
+  <p class="meta" id="meta"></p>
+  <div class="sum" id="sum"></div>
+
+  <p class="howto">How to read a row: each mark is one step. Square orange marks are send-backs, so a long run of them is a change that took several goes.</p>
+  <ul class="key" aria-label="What the marks mean">
+    <li><span class="m opened"></span>Opened</li>
+    <li><span class="m waiting"></span>Waiting for review</li>
+    <li><span class="m sent_back"></span>Sent back</li>
+    <li><span class="m updated"></span>New version</li>
+    <li><span class="m passed"></span>Passed review</li>
+    <li><span class="m person"></span>A person needed</li>
+    <li><span class="m no_review"></span>No review needed</li>
+    <li><span class="m merged"></span>Accepted</li>
+    <li><span class="m closed"></span>Closed, not accepted</li>
+  </ul>
+
+  <button class="open-all" id="toggle" type="button">Show every step</button>
+  <div class="list" id="list"></div>
+
+  <p class="foot">The record covers each change being opened, reviewed, sent back, held for a person and accepted. It does not include test results yet. Times are in UTC. "Why it was sent back" is the review's own plain-words summary; a review without one shows only its full text. This page is a picture taken at the time shown above: build it again to bring it up to date.</p>
+</div>
+
+<script>
+const DATA = /*DATA*/;
+const WORDS = { opened: "Opened", updated: "New version pushed", waiting: "Waiting for review", sent_back: "Sent back with findings",
+  passed: "Passed review", no_review: "No review needed (documents only)", person: "Automatic review passed; a person's review needed",
+  merged: "Accepted into the main line", closed: "Closed without being accepted", error: "The review check could not decide", other: "Something else" };
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const when = t => t.slice(0, 10) + " " + t.slice(11, 16);
+function span(a, b) {
+  const mins = Math.round((Date.parse(b) - Date.parse(a)) / 60000);
+  if (mins < 60) return mins + " min";
+  if (mins < 60 * 36) return (Math.round(mins / 6) / 10) + " hours";
+  return Math.round(mins / 1440) + " days";
+}
+function sentence(c) {
+  const count = k => c.steps.filter(s => s.k === k).length;
+  const back = count("sent_back"), passed = count("passed"), person = count("person"), parts = [];
+  if (back) parts.push("sent back " + (back === 1 ? "once" : back + " times"));
+  if (person) parts.push("held for a person " + (person === 1 ? "once" : person + " times"));
+  if (passed && !back) parts.push("passed review first time");
+  else if (passed) parts.push("then passed");
+  if (count("no_review")) parts.push("no review needed");
+  const end = c.steps[c.steps.length - 1], first = c.steps[0];
+  const tail = c.state === "merged" ? "accepted after " + span(first.t, end.t) : c.state === "closed" ? "closed after " + span(first.t, end.t) : "still open";
+  parts.push(tail);
+  const text = parts.join(", ");
+  return text.charAt(0).toUpperCase() + text.slice(1) + ".";
+}
+function show(p) {
+  document.getElementById("meta").textContent = p.note + " (" + p.repo + "). Record written " + when(p.recorded) + " UTC.";
+  const all = p.changes, n = k => all.reduce((sum, c) => sum + c.steps.filter(s => s.k === k).length, 0);
+  const merged = all.filter(c => c.state === "merged"), first = merged.filter(c => !c.steps.some(s => s.k === "sent_back")).length;
+  const sum = document.getElementById("sum"); sum.replaceChildren();
+  for (const [value, label] of [[all.length, "changes"], [merged.length, "accepted"], [n("sent_back"), "send-backs"],
+                                [n("person"), "held for a person"], [merged.length ? first + " of " + merged.length : "0", "accepted with no send-back"]]) {
+    const d = el("div"); d.append(el("b", null, String(value)), el("span", null, label)); sum.append(d);
+  }
+  const list = document.getElementById("list"); list.replaceChildren();
+  for (const c of all) {
+    const d = el("details", "chg"), s = el("summary"), head = el("div");
+    head.append(el("span", "num", "#" + c.number), el("span", "ttl", c.title || "(no title)"));
+    const run = el("div", "run"); run.setAttribute("aria-hidden", "true");
+    for (const st of c.steps) { const m = el("span", "m " + st.k); m.title = WORDS[st.k] || st.k; run.append(m); }
+    s.append(head, el("span", "pill " + c.state, c.state === "merged" ? "Accepted" : c.state === "closed" ? "Closed" : "Open"), run, el("p", "say", sentence(c)));
+    const ol = el("ol", "steps");
+    for (const st of c.steps) {
+      const li = el("li"), what = el("span", "what");
+      what.append((WORDS[st.k] || st.k) + (st.who ? " by " + st.who : "") + (st.odd ? " (set by hand, not in the review check's words)" : ""));
+      if (st.link) { const a = el("a", null, "on GitHub"); a.href = st.link; a.target = "_blank"; a.rel = "noopener"; what.append(" · ", a); }
+      const t = el("time", null, when(st.t)); t.dateTime = st.t;
+      li.append(el("span", "m " + st.k), what, t);
+      if (st.rid) {
+        const more = el("div", "more");
+        if (st.why && st.why.length) {
+          more.append(el("p", "why-label", st.why.length === 1 ? "Why it was sent back" : "Why it was sent back"));
+          const ul = el("ul", "why"); st.why.forEach(w => ul.append(el("li", null, w))); more.append(ul);
+        }
+        const full = el("details", "full"), body = el("div", "review");
+        full.append(el("summary", null, st.k === "passed" ? "Read what the reviewer checked" : "Read the full review"), body);
+        full.addEventListener("toggle", () => { if (full.open && !body.childNodes.length) fill(body, st.rid); });
+        more.append(full); li.append(more);
+      }
+      ol.append(li);
+    }
+    if (c.url) { const li = el("li"), a = el("a", null, "Open this change on GitHub"); a.href = c.url; a.target = "_blank"; a.rel = "noopener"; li.append(el("span"), a); ol.append(li); }
+    d.append(s, ol); list.append(d);
+  }
+  document.getElementById("toggle").textContent = "Show every step";
+}
+const reviews = /*REVIEWS*/;
+function plain(text) { return text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`([^`]*)`/g, "$1").replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, "$1"); }
+function write(body, text) {
+  // The review is somebody's words, shown as text: headings, lists and paragraphs only, and nothing in it is run.
+  body.replaceChildren();
+  let list = null, table = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    if (/^\s*\|/.test(line)) { if (!table) { table = el("pre"); body.append(table); } table.textContent += line + "\n"; list = null; continue; }
+    table = null;
+    if (!line.trim()) { list = null; continue; }
+    const head = line.match(/^\s*#{1,6}\s+(.*)$/), item = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/);
+    if (head) { body.append(el("h4", null, plain(head[1]))); list = null; }
+    else if (item) { if (!list) { list = el("ul"); body.append(list); } list.append(el("li", null, plain(item[1]))); }
+    else if (list && /^\s{2,}\S/.test(raw)) { list.lastChild.textContent += " " + plain(line.trim()); }
+    else { body.append(el("p", null, plain(line.trim()))); list = null; }
+  }
+}
+async function fill(body, rid) {
+  body.append(el("p", null, "Loading the review…"));
+  try {
+    if (reviews[rid]) write(body, reviews[rid]); else body.replaceChildren(el("p", null, "This review's text was not saved with the page. Use the link above to read it on GitHub."));
+  } catch (e) {
+    body.replaceChildren(el("p", null, "The review could not be loaded. Use the link above to read it on GitHub."));
+  }
+}
+const tabs = document.getElementById("tabs");
+function pick(i) {
+  [...tabs.children].forEach((b, j) => b.setAttribute("aria-selected", String(i === j)));
+  show(DATA[i]);
+}
+DATA.forEach((p, i) => { const b = el("button", "tab", p.repo.split("/")[1]); b.type = "button"; b.setAttribute("role", "tab"); b.id = "tab-" + p.slug; b.onclick = () => pick(i); tabs.append(b); });
+document.getElementById("toggle").onclick = e => {
+  const rows = [...document.querySelectorAll(".chg")], open = !rows.every(r => r.open);
+  rows.forEach(r => { r.open = open; }); e.target.textContent = open ? "Hide the steps" : "Show every step";
+};
+pick(0);
+</script>

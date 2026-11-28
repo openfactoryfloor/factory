@@ -305,6 +305,22 @@ class Afterwards(Command):
         self.assertNotIn("\n- [ ] c.py", text)
         self.assertEqual(text.count("`a'b - [ ] c.py`"), 1)
 
+    def test_a_file_named_like_a_mark_cannot_make_one_issue_pass_for_another(self):
+        # A held release whose changed file is named like the went-wrong mark: the hold's issue must not then be
+        # taken for the went-wrong issue (which would leave a real failure with no issue of its own).
+        name = "migrations/" + release.wrong_mark("api", "release-failed")
+        gh = Hub(files=[changed(name)])
+        self.go(gh)
+        held = gh.issues[0]["body"]
+        self.assertNotIn(release.wrong_mark("api", "release-failed"), held)
+        self.assertEqual(release.open_actions(gh, "api"), [])
+        self.assertTrue(held.rstrip().endswith(release.hold_mark("api")))
+        self.go(gh, "failed")
+        self.assertEqual(len([1 for m, p, _ in gh.sent if (m, p) == ("POST", "issues")]), 2)       # its own issue was opened
+        quoting = Hub(issues=[{"number": 5, "user": BOT, "body": "quoted: " + release.hold_mark("api") + "\nmore words"}], files=[changed("migrations/1.sql")])
+        self.go(quoting)
+        self.assertEqual([(m, p) for m, p, _ in quoting.sent], [("POST", "issues")])               # a mark that is not the last line is not it
+
 
 if __name__ == "__main__":
     unittest.main()

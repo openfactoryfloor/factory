@@ -204,7 +204,9 @@ def people(cfg: dict) -> list[str]:
 
 
 def one(text) -> str:
-    return judge.one_line(text, 300)
+    """Somebody's words (a reason, a file's name) as one line that cannot carry one of the gate's marks: a mark is an
+    HTML comment, so the opening of one is broken wherever it appears."""
+    return judge.one_line(text, 300).replace("<!--", "<! --")
 
 
 def hold_text(line: dict, head: str, answer: dict, workflow: str, branch: str) -> str:
@@ -224,8 +226,8 @@ def find_issue(gh, mark: str) -> dict | None:
     for issue in gh.pages("issues?state=open", MAX_ISSUES):
         user = issue.get("user") if isinstance(issue, dict) else None
         if isinstance(user, dict) and user.get("login") == OWN_ACCOUNT and user.get("type") == "Bot" \
-                and "pull_request" not in issue and mark in (issue.get("body") or ""):
-            return issue
+                and "pull_request" not in issue and (issue.get("body") or "").rstrip().split("\n")[-1] == mark:
+            return issue                 # the mark is the body's last line, where the gate writes it, and nowhere else counts
     return None
 
 

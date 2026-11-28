@@ -63,7 +63,8 @@ def steps(evs: list[dict]) -> dict[int, dict]:
         if kind in ("passed", "sent_back", "opened", "merged") and who(e):
             step["who"] = who(e)
         if kind in ("passed", "sent_back") and isinstance(e.get("evidence"), str):
-            step["link"] = e["evidence"]
+            if e["evidence"].startswith("https://"):     # a link is only ever https, here and again in the page's script
+                step["link"] = e["evidence"]
             rid = status.comment_id(e["evidence"])
             if rid:
                 step["rid"] = rid
@@ -110,8 +111,6 @@ def gather(gh, cfg: dict, limit: int = 60, context: str = review_gate.CONTEXT, r
             reviews[s["rid"]] = body if len(body) <= MAX_REVIEW else body[:MAX_REVIEW] + "\n\n(The rest is on GitHub.)"
             if s["k"] == "sent_back":
                 s["why"] = status.in_short(body)
-            if not (isinstance(s.get("link"), str) and s["link"].startswith("https://")):
-                s.pop("link", None)
     recorded = max((e["recorded"] for e in evs), default=recorded or "")
     data = {"slug": re.sub(r"[^A-Za-z0-9-]", "-", gh.repo), "repo": gh.repo, "note": "The factory's record", "recorded": recorded,
             "changes": sorted(changes.values(), key=lambda c: -c["number"])}

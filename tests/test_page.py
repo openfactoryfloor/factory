@@ -77,6 +77,12 @@ class Gather(unittest.TestCase):
         gh.prs[12]["html_url"] = "javascript:alert(1)"
         data, _ = gather(gh)
         self.assertEqual((data["changes"][0]["url"], "link" in data["changes"][0]["steps"][1]), ("", False))
+        gone = sent_back()                                   # ...also when the review itself has been deleted since
+        gone.comments[12][0]["html_url"] = "javascript:alert(1)#issuecomment-77"
+        events_only = page.steps(__import__("factory.events", fromlist=["x"]).export(gone, config.parse(RULES), recorded=RECORDED))
+        self.assertNotIn("link", events_only[12]["steps"][1])
+        self.assertEqual(page.TEMPLATE.read_text(encoding="utf-8").count(".href = "), 2)
+        self.assertEqual(page.TEMPLATE.read_text(encoding="utf-8").count("if (web("), 2)
 
 
 class Render(unittest.TestCase):

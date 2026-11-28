@@ -123,6 +123,7 @@ const WORDS = { opened: "Opened", updated: "New version pushed", waiting: "Waiti
   passed: "Passed review", no_review: "No review needed (documents only)", person: "Automatic review passed; a person's review needed",
   merged: "Accepted into the main line", closed: "Closed without being accepted", error: "The review check could not decide", other: "Something else" };
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const web = u => typeof u === "string" && u.startsWith("https://");   // the only kind of link this page makes
 const when = t => t.slice(0, 10) + " " + t.slice(11, 16);
 function span(a, b) {
   const mins = Math.round((Date.parse(b) - Date.parse(a)) / 60000);
@@ -164,7 +165,7 @@ function show(p) {
     for (const st of c.steps) {
       const li = el("li"), what = el("span", "what");
       what.append((WORDS[st.k] || st.k) + (st.who ? " by " + st.who : "") + (st.odd ? " (set by hand, not in the review check's words)" : ""));
-      if (st.link) { const a = el("a", null, "on GitHub"); a.href = st.link; a.target = "_blank"; a.rel = "noopener"; what.append(" · ", a); }
+      if (web(st.link)) { const a = el("a", null, "on GitHub"); a.href = st.link; a.target = "_blank"; a.rel = "noopener"; what.append(" · ", a); }
       const t = el("time", null, when(st.t)); t.dateTime = st.t;
       li.append(el("span", "m " + st.k), what, t);
       if (st.rid) {
@@ -180,7 +181,7 @@ function show(p) {
       }
       ol.append(li);
     }
-    if (c.url) { const li = el("li"), a = el("a", null, "Open this change on GitHub"); a.href = c.url; a.target = "_blank"; a.rel = "noopener"; li.append(el("span"), a); ol.append(li); }
+    if (web(c.url)) { const li = el("li"), a = el("a", null, "Open this change on GitHub"); a.href = c.url; a.target = "_blank"; a.rel = "noopener"; li.append(el("span"), a); ol.append(li); }
     d.append(s, ol); list.append(d);
   }
   document.getElementById("toggle").textContent = "Show every step";

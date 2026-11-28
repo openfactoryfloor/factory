@@ -247,6 +247,12 @@ class Decide(Command):
         second = [{**j, "run_attempt": 2} for j in HELD]
         self.assertEqual(self.go(Hub(files=[changed("api/x.py")], jobs={77: first + second}))[1]["go"], "true")
         self.assertEqual(self.go(Hub(files=[changed("api/x.py")], jobs={77: [{**j, "run_attempt": 1} for j in HELD] + second}))[1]["go"], "false")
+        # Production failed in the first attempt; the run was run again, the gate held (the went-wrong issue was open by
+        # then), and so the run as a whole shows success. Nothing was released.
+        broke = [{**GO[0], "run_attempt": 1}, {**GO[1], "run_attempt": 1}, {"name": "production", "conclusion": "failure", "run_attempt": 1}]
+        self.assertEqual(self.go(Hub(files=[changed("api/x.py")], jobs={77: broke + second}))[1]["go"], "false")
+        cancelled = [{**GO[0], "run_attempt": 1}, {**GO[1], "run_attempt": 1}, {"name": "production", "conclusion": "cancelled", "run_attempt": 1}]
+        self.assertEqual(self.go(Hub(files=[changed("api/x.py")], jobs={77: cancelled + second}))[1]["go"], "false")
         mixed = [{**GO[0], "run_attempt": 1}, {**GO[1], "run_attempt": 2}]                    # the two names in different attempts are not a release
         self.assertEqual(self.go(Hub(files=[changed("api/x.py")], jobs={77: mixed}))[1]["go"], "false")
 

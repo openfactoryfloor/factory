@@ -133,7 +133,7 @@ def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> b
     """Is this run, by GitHub's own account of it, a release on this line? (See WHAT IS TRUSTED.) A run in which the
     gate held does not pass: the go job was skipped. Nor does one whose production failed: the run did not succeed.
     `jobs` are those of every attempt of the run: a later attempt in which the gate held (a re-run by a machine, say)
-    does not undo a release an earlier attempt made."""
+    does not undo a release that an earlier attempt made and finished."""
     if not isinstance(run, dict) or not isinstance(jobs, list):
         return False
     if ((run.get("repository") or {}).get("full_name") != repo or run.get("path") != path or run.get("head_branch") != branch
@@ -144,7 +144,11 @@ def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> b
     for j in jobs:
         if isinstance(j, dict):
             attempts.setdefault(j.get("run_attempt"), []).append(j)
-    return any(went(of_one, line_id) for of_one in attempts.values())
+    # The attempt in which the gate said go must itself have finished cleanly: every job of it succeeded or was
+    # skipped. Otherwise a release whose production failed, run again with the gate now holding (the went-wrong
+    # issue is open by then), would show a successful run and an earlier go, and be taken for a release.
+    clean = lambda of_one: all(j.get("conclusion") in ("success", "skipped") for j in of_one)      # noqa: E731
+    return any(went(of_one, line_id) and clean(of_one) for of_one in attempts.values())
 
 
 def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str) -> str | None:

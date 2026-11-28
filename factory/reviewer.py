@@ -280,18 +280,27 @@ def build_prompt(standard: str, tier: dict, title: str, body: str, change: str, 
     # where the change itself names every file.
     # The path pattern that matched is from the default branch too, so it is listed: without it, text inside the
     # fence could say a file is outside an area with nothing trusted to contradict it.
+    # A reason given by the repository's judge (judge.py) is not from the default branch in that sense: the judge is,
+    # but its words can quote the pull request ("login() changed"). Those go inside a fence of their own.
     told: dict = {}
+    judged = []
     for r in tier.get("reasons", []):
+        if r.get("from") == judge.FROM_JUDGE:
+            judged.append("- " + " ".join(f"{r.get('area', '')}: {r.get('file', '')}: {r.get('rule', '')} ({r.get('why', '')})".split()))
+            continue
         key = (" ".join(str(r["area"]).split()), " ".join(str(r["why"]).split()))
         told.setdefault(key, {})[" ".join(str(r.get("rule") or "").split())] = None
     reasons = "\n".join(f"- {area}: {why}" + (f" (files matching: {', '.join(r for r in rules if r)})" if any(rules) else "")
-                        for (area, why), rules in told.items()) or "- none"
+                        for (area, why), rules in told.items()) or ("- none" if not judged else "- see what the repository's own rules said, below")
+    own_rules = ([f"=== {fence} START: what the repository's own rules said makes this change high risk (may quote the change) ===",
+                  *dict.fromkeys(judged), f"=== {fence} END ===", ""] if judged else [])
     return "\n".join([
         "THE REVIEW STANDARD (from the default branch; this part is trusted):", standard, "",
         f"LEVEL: {tier['review']}", "RISK AREAS THIS CHANGE TOUCHES, AND WHY EACH MATTERS (trusted):", reasons, "",
         f"The fence word for this review is {fence}. Material to judge starts and ends with lines carrying it.", "",
         f"=== {fence} START: pull request title and description ===", title or "", "", body or "(no description)",
         f"=== {fence} END ===", "",
+        *own_rules,
         f"=== {fence} START: the change ===", change, f"=== {fence} END ===", "",
         "Now answer with the JSON object described in your instructions.",
     ])

@@ -117,6 +117,8 @@ class Words(unittest.TestCase):
         self.assertGreaterEqual(len(seen), 7)
         self.assertEqual(events.decision("error", "Gate could not decide: x")[0], events.ERROR)
         self.assertEqual(events.decision("error", "Something else broke")[0], events.UNKNOWN)
+        self.assertEqual(events.decision("pending", review_gate.JUDGING)[0], events.JUDGING)
+        self.assertEqual(events.decision("success", review_gate.JUDGING)[0], events.UNKNOWN)
 
     def test_words_that_are_not_the_gates_are_not_trusted(self):
         for state, description in (("success", "LGTM"), ("success", None), ("failure", "Review record for abc says pass"),
@@ -369,6 +371,16 @@ class OneChange(unittest.TestCase):
         self.assertEqual((one["actor"]["id"], two["actor"]["id"]), ("alice", "review gate"))
         fixed = lambda e: {k: v for k, v in e.items() if k not in ("actor", "evidence")}      # noqa: E731
         self.assertEqual(fixed(one), fixed(two))
+
+    def test_the_gates_being_judged_status_leaves_no_event(self):
+        gh = FakeGitHub([pull()], statuses={A: [status("2026-01-15T12:06:00Z", "failure", f"No independent review recorded for {A[:7]}"),
+                                                status("2026-01-15T12:07:00Z", "pending", review_gate.JUDGING, ident=2),
+                                                status("2026-01-15T12:07:05Z", "failure", f"No independent review recorded for {A[:7]}", ident=3),
+                                                status("2026-01-15T12:20:00Z", "pending", review_gate.JUDGING, ident=4),
+                                                status("2026-01-15T12:20:05Z", "success", f"Review record for {A[:7]} says pass", ident=5)]})
+        qa = [e for e in export(gh, numbers=[12]) if e.get("station") == "qa"]
+        self.assertEqual([(e["type"], e.get("outcome")) for e in qa], [("station.entered", None), ("station.finished", "pass")])
+        self.assertNotIn("unrecognised", json.dumps(qa))
 
     def test_unknown_words_that_fail_and_then_succeed_are_two_events(self):
         gh = FakeGitHub([pull()], statuses={A: [status("2026-01-15T12:06:00Z", "failure", "Hold on"), status("2026-01-15T12:06:30Z", "pending", "Still", ident=2),

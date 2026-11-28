@@ -21,12 +21,12 @@ intake:
 | Key | Meaning |
 |---|---|
 | `run` | The script. A path in the repository ending `.py` |
-| `with` | Up to 20 other files it needs. They are put beside it at the same paths, so it can import them |
-| `contents` | Path patterns. A changed file that matches (added or modified, at most 20) is handed over with its whole text at the pull request's head and at the point it branched from |
+| `with` | Up to 20 other files it needs. They are put at the same paths beside it. A plain `import` finds the ones in the script's own folder (or in a package under it); for a file elsewhere, add its folder to `sys.path` in the script. Do not name a file after a standard-library module (`json.py`): the script would import yours |
+| `contents` | Path patterns. A changed file that matches (and is not removed) is handed over with its whole text at the pull request's head and at the point it branched from |
 
-When a judge is named, **it decides the level of the whole change**. The factory file's `risk` list and `skip_when_only` are not used for that; keep them only if something else reads them.
+When a judge is named, **it decides the level of the whole change**. The factory file's `risk` list and `skip_when_only` are not used for that.
 
-It needs factory v0.8.0 or later. An earlier gate ignores the key and uses the lists.
+It needs factory v0.8.0 or later. An earlier gate ignores the key and uses the lists, so **keep the lists in the factory file until every workflow that reads it is on v0.8.0 or later**: with the lists gone, an earlier gate would call every change ordinary code and nothing high risk. A `judge` block that is malformed makes the gate report `error` on every pull request until it is mended.
 
 ## What the judge is given and must answer
 
@@ -39,7 +39,9 @@ The gate runs `python3 scripts/ci/factory_judge.py` with one JSON object on stan
            {"filename": "b.py", "status": "renamed", "previous_filename": "a.py"}]}
 ```
 
-`files` is GitHub's list of the pull request's files. `patch` is absent when GitHub gives none (a binary file, a very large diff). `content` and `base_content` are present only for files matching `contents`; either is `null` when the text could not be had or is over ten million characters, and `base_content` is `""` for a new file.
+`files` is GitHub's list of the pull request's files, each entry as GitHub gives it (`filename`, `status`, `additions`, `deletions`, `changes`, `sha`, `patch`, `previous_filename` and so on; a field whose value is itself a list or an object is left out). `patch` is absent when GitHub gives none (a binary file, a very large diff).
+
+`content` and `base_content` are present for every changed file that matches `contents` and is not removed. Each is the text or `null`. `base_content` is `""` for a new file, and for a renamed file it is the text under the old name. **Either can be `null`, and the pull request's author can make it so**: when the text could not be had, when one text is over ten million characters, when the texts handed over would pass thirty million characters in all, when more than twenty files match, or when time has run out. A rule that needs the text must treat `null` as high risk, never as "nothing changed".
 
 It must print one JSON object on standard output and exit 0:
 
@@ -72,15 +74,17 @@ Whatever the judge answers:
 - **The factory file, the review standard, the judge's script and the files named in `with` are always high risk.** A change to the rules is judged by the rules as they were, and always gets the most careful review.
 - **A path listed under `never_skip` always needs a review.**
 - **A reason makes a change high.** An answer cannot name a risk and call the change safe.
-- **A judge that fails makes the change high risk.** If it exits with an error, takes more than 60 seconds, prints something that is not the answer above, or one of its files is missing from the default branch, the change is treated as high risk, with the area `judge failed` and what went wrong. A judge can never make a change need less care by breaking.
+- **A judge that fails makes the change high risk.** If it exits with an error, takes more than 60 seconds, prints something that is not the answer above, or one of its files is missing from the default branch, the change is treated as high risk, with the area `judge failed` and what went wrong (its exit code or the kind of fault; what it printed to standard error is not kept, so run it by hand to see that). A judge can never make a change need less care by breaking.
+- **The status says "being judged" first.** Before running a judge the gate sets the status to pending ("Working out how much care this change needs"). If the run then dies, the commit is left pending, which blocks the merge, and not on an earlier success. Re-run the gate's job.
+- **One allowance of time.** Several open pull requests can share a head commit, and each is judged. Together they have 150 seconds; one that gets no time is treated as high risk.
 
 ## How it is run, and what that means for safety
 
 - **The judge is read from the default branch**, through the API, as the factory file is. A pull request cannot change the judge that judges it; its change to the judge takes effect when it merges, having been reviewed as high risk.
-- **It runs as a separate program with nothing to use.** Its environment has no token and no secret, only a search path and a language setting. It runs in an empty temporary directory that holds just its own files. It has 60 seconds.
+- **It runs as a separate program that is handed no secret.** Its environment has only a search path and a language setting, and it runs in a temporary directory that holds just its own files. That stops a secret reaching it by accident. It is not a sandbox: a program on the same machine can use the network, read the runner's disk, and look up the environment of the process that started it, where the workflow's token is. In the automatic reviewer's job that process also holds the model credential.
 - **The pull request reaches it only as data**, on standard input: file names, diffs and file text chosen by the pull request's author. The judge must treat all of it as text to examine. It must never execute, import or evaluate any of it. Parsing it (as Python's `ast.parse` does) is fine; running it is not.
-- **It is your code, running in your workflow.** The factory does not sandbox it beyond the above: it can use the network and read the runner's disk. That is the same trust the repository already gives any script its workflows run from the default branch.
-- **Its words are shown to people.** The areas and reasons it returns appear in the commit status and the run's summary, cut to a line each. If it builds them from the pull request's text, that text appears there.
+- **It is your code, running in your workflow.** Trust it as you trust any script your workflows run from the default branch, and review changes to it as you would changes to a workflow; the gate makes them high risk for that reason.
+- **Its words are shown to people, and to the automatic reviewer as quotation.** The areas and reasons it returns appear in the commit status and the run's summary, cut to a line each. If it builds them from the pull request's text ("login() changed"), that text appears there. The automatic reviewer is given them inside a fence, as it is given the change, and not as the repository's own statement.
 
 ## Seeing what it decides
 
@@ -94,7 +98,7 @@ gh api repos/OWNER/REPO/pulls/NUMBER/files --paginate \
   | python3 scripts/ci/factory_judge.py
 ```
 
-(That hands it no `content`; add it by hand for files your rules read.)
+(That hands it the same entries the gate does, but no `content` or `base_content`; add them by hand for files your rules read.)
 
 ## What is not built
 

@@ -327,7 +327,10 @@ def trust_writers(gh, comments: list[dict], automatic: dict | None = None, prove
     return out
 
 
-def evaluate_one(gh: GitHub, pr: dict, cfg: dict) -> dict:
+JUDGING = "Working out how much care this change needs"
+
+
+def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None) -> dict:
     """The decision for one pull request (the API's pull request object)."""
     number, head_sha = pr["number"], pr["head"]["sha"]
     base = {"pr": number, "base": pr["base"]["ref"], "head_sha": head_sha}
@@ -337,7 +340,7 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict) -> dict:
                 "description": f"{config.FILE} has no independent-review station: nothing to check"}
     standard, automatic = cfg["review"].get("standard"), cfg["review"].get("automatic")
     files = gh.pages(f"pulls/{number}/files", MAX_FILES)
-    tier = judge.classify(gh, pr, files, cfg)
+    tier = judge.classify(gh, pr, files, cfg, deadline=deadline)
     if len(files) >= MAX_FILES:
         tier["review"] = risk.HIGH
         tier["reasons"].append({"area": "unreadable diff", "file": "(pull request)", "rule": f"{MAX_FILES} or more changed files",
@@ -353,7 +356,7 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict) -> dict:
     return {**base, "tier": tier, "state": state, "description": description, "standard": standard}
 
 
-def evaluate(gh: GitHub, number: int, sha: str | None = None) -> dict:
+def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None) -> dict:
     """The status for one commit: the worst decision among the open pull requests whose head commit it is.
 
     The commit is `sha`, or the current head of pull request `number` when `sha` is not given. Every open pull
@@ -363,7 +366,11 @@ def evaluate(gh: GitHub, number: int, sha: str | None = None) -> dict:
     Returns {"pr", "open", "head_sha", "state", "description", "results": [one per pull request judged]}. `state` is
     None when no open pull request is on the commit: there is nothing to judge and nothing should be written.
     Reading the pull request itself can raise. Any failure after that becomes the state `error`, so the commit
-    never keeps an earlier success."""
+    never keeps an earlier success.
+
+    When the factory file names a judge, `announce` (if given) is called before the judge is first run. Running a
+    judge takes time and memory that depend on the pull request, so a run can die part-way; the caller uses this to
+    say on the commit that it is being judged, and an earlier success is then not left standing."""
     pr = gh.get(f"pulls/{number}")
     head_sha = sha or pr["head"]["sha"]
     result = {"pr": number, "open": pr.get("state") == "open", "head_sha": head_sha, "results": [], "state": None, "description": ""}
@@ -374,7 +381,12 @@ def evaluate(gh: GitHub, number: int, sha: str | None = None) -> dict:
         if not subjects:
             return result
         cfg = load_config(gh, pr["base"]["repo"]["default_branch"])
-        result["results"] = [evaluate_one(gh, p, cfg) for p in subjects]
+        deadline = None
+        if (cfg.get("review") or {}).get("judge"):
+            if announce:
+                announce()
+            deadline = time.monotonic() + judge.BUDGET_SECONDS       # for all of them together
+        result["results"] = [evaluate_one(gh, p, cfg, deadline) for p in subjects]
     except config.ConfigError as e:
         result.update(state="error", exception=e, description=_fit(f"Gate could not decide: {e}"))
         return result
@@ -405,9 +417,16 @@ def settle(gh, number: int, sha: str, args) -> int:
     Once this function has written, it never leaves a status it could not confirm: if it cannot look again, or the
     answer keeps changing, it writes `error`. Returns the job's exit code."""
     wrote = False
+
+    def announce() -> None:
+        nonlocal wrote
+        if not args.dry_run:
+            gh.set_status(sha, "pending", JUDGING, None, args.context)
+            wrote = True
+
     try:
         for attempt in range(1, RECHECKS + 1):
-            result = evaluate(gh, number, sha)
+            result = evaluate(gh, number, sha, announce if attempt == 1 else None)
             if result["state"] is None:
                 print(f"No open pull request is on {sha[:7]}: no status set.")
                 return 0

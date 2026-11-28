@@ -109,6 +109,7 @@ button { font: inherit; color: inherit; }
     <li><span class="m no_review"></span>No review needed</li>
     <li><span class="m merged"></span>Accepted</li>
     <li><span class="m closed"></span>Closed, not accepted</li>
+    <li><span class="m error"></span>The check could not decide, or something unrecognised</li>
   </ul>
 
   <button class="open-all" id="toggle" type="button">Show every step</button>
@@ -120,33 +121,40 @@ button { font: inherit; color: inherit; }
 <script>
 const DATA = /*DATA*/;
 const WORDS = { opened: "Opened", updated: "New version pushed", waiting: "Waiting for review", sent_back: "Sent back with findings",
-  passed: "Passed review", no_review: "No review needed (documents only)", person: "Automatic review passed; a person's review needed",
+  passed: "Passed review", no_review: "No review needed", person: "Automatic review passed; a person's review needed",
   merged: "Accepted into the main line", closed: "Closed without being accepted", error: "The review check could not decide", other: "Something else" };
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const web = u => typeof u === "string" && u.startsWith("https://");   // the only kind of link this page makes
 const when = t => t.slice(0, 10) + " " + t.slice(11, 16);
 function span(a, b) {
   const mins = Math.round((Date.parse(b) - Date.parse(a)) / 60000);
+  if (mins < 1) return "under a minute";
   if (mins < 60) return mins + " min";
-  if (mins < 60 * 36) return (Math.round(mins / 6) / 10) + " hours";
+  if (mins < 60 * 36) { const h = Math.round(mins / 6) / 10; return h + (h === 1 ? " hour" : " hours"); }
   return Math.round(mins / 1440) + " days";
 }
 function sentence(c) {
-  const count = k => c.steps.filter(s => s.k === k).length;
-  const back = count("sent_back"), passed = count("passed"), person = count("person"), parts = [];
+  // In the order things happened: "then passed" only when a pass follows the last send-back, and an open change
+  // ends with where it stands now.
+  const kinds = c.steps.map(s => s.k), count = k => kinds.filter(x => x === k).length;
+  const back = count("sent_back"), person = count("person"), parts = [];
+  const passedSince = kinds.lastIndexOf("passed") > kinds.lastIndexOf("sent_back") && kinds.includes("passed");
   if (back) parts.push("sent back " + (back === 1 ? "once" : back + " times"));
   if (person) parts.push("held for a person " + (person === 1 ? "once" : person + " times"));
-  if (passed && !back) parts.push("passed review first time");
-  else if (passed) parts.push("then passed");
-  if (count("no_review")) parts.push("no review needed");
+  if (passedSince) parts.push(back ? "then passed" : "passed review");
+  if (kinds.includes("no_review")) parts.push("no review needed");
+  if (!c.steps.length) return "Nothing recorded yet.";
   const end = c.steps[c.steps.length - 1], first = c.steps[0];
-  const tail = c.state === "merged" ? "accepted after " + span(first.t, end.t) : c.state === "closed" ? "closed after " + span(first.t, end.t) : "still open";
+  const NOW = { sent_back: "sent back and not yet answered", waiting: "waiting for review", updated: "a new version is waiting for review",
+    passed: "not yet accepted", person: "waiting for a person's review", no_review: "not yet accepted", error: "the review check could not decide", opened: "just opened" };
+  const tail = c.state === "merged" ? "accepted after " + span(first.t, end.t) : c.state === "closed" ? "closed after " + span(first.t, end.t)
+    : "still open: " + (NOW[end.k] || "see the steps");
   parts.push(tail);
   const text = parts.join(", ");
   return text.charAt(0).toUpperCase() + text.slice(1) + ".";
 }
 function show(p) {
-  document.getElementById("meta").textContent = p.note + " (" + p.repo + "). Record written " + when(p.recorded) + " UTC.";
+  document.getElementById("meta").textContent = p.note + " (" + p.repo + ")." + (p.recorded ? " Record written " + when(p.recorded) + " UTC." : " Nothing recorded yet.");
   const all = p.changes, n = k => all.reduce((sum, c) => sum + c.steps.filter(s => s.k === k).length, 0);
   const merged = all.filter(c => c.state === "merged"), first = merged.filter(c => !c.steps.some(s => s.k === "sent_back")).length;
   const sum = document.getElementById("sum"); sum.replaceChildren();
@@ -217,7 +225,7 @@ function pick(i) {
   [...tabs.children].forEach((b, j) => b.setAttribute("aria-selected", String(i === j)));
   show(DATA[i]);
 }
-DATA.forEach((p, i) => { const b = el("button", "tab", p.repo.split("/")[1]); b.type = "button"; b.setAttribute("role", "tab"); b.id = "tab-" + p.slug; b.onclick = () => pick(i); tabs.append(b); });
+DATA.forEach((p, i) => { const b = el("button", "tab", DATA.filter(q => q.repo.split("/")[1] === p.repo.split("/")[1]).length > 1 ? p.repo : p.repo.split("/")[1]); b.type = "button"; b.setAttribute("role", "tab"); b.id = "tab-" + p.slug; b.onclick = () => pick(i); tabs.append(b); });
 document.getElementById("toggle").onclick = e => {
   const rows = [...document.querySelectorAll(".chg")], open = !rows.every(r => r.open);
   rows.forEach(r => { r.open = open; }); e.target.textContent = open ? "Hide the steps" : "Show every step";

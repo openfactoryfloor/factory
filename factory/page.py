@@ -57,7 +57,8 @@ def steps(evs: list[dict]) -> dict[int, dict]:
         if e["type"] == "action.cleared":
             continue
         kind = KIND.get(e["type"]) or ("waiting" if e["type"] == "station.entered" else OUTCOME.get(e.get("outcome"), "other"))
-        if kind == "waiting" and c["steps"] and c["steps"][-1]["k"] == "waiting":
+        odd = bool(((e.get("data") or {}).get("factory") or {}).get("unrecognised_status"))
+        if kind == "waiting" and c["steps"] and c["steps"][-1]["k"] == "waiting" and bool(c["steps"][-1].get("odd")) == odd:
             continue
         step = {"k": kind, "t": e["time"]}
         if kind in ("passed", "sent_back", "opened", "merged") and who(e):
@@ -65,10 +66,12 @@ def steps(evs: list[dict]) -> dict[int, dict]:
         if kind in ("passed", "sent_back") and isinstance(e.get("evidence"), str):
             if e["evidence"].startswith("https://"):     # a link is only ever https, here and again in the page's script
                 step["link"] = e["evidence"]
-            rid = status.comment_id(e["evidence"])
+            # Only a review record's own link names a comment of this pull request. A status's link is whatever
+            # its writer chose, and must not be taken for one.
+            rid = status.comment_id(e["evidence"]) if f"/pull/{number}#issuecomment-" in e["evidence"] else None
             if rid:
                 step["rid"] = rid
-        if ((e.get("data") or {}).get("factory") or {}).get("unrecognised_status"):
+        if odd:
             step["odd"] = True
         c["steps"].append(step)
         if kind in ("merged", "closed"):
@@ -78,7 +81,7 @@ def steps(evs: list[dict]) -> dict[int, dict]:
 
 def gather(gh, cfg: dict, limit: int = 60, context: str = review_gate.CONTEXT, recorded: str | None = None) -> tuple[dict, dict]:
     """The page's data and the reviews' text: ({"repo", "recorded", "changes": [...]}, {comment id: text})."""
-    limit = max(1, min(limit, MAX_CHANGES))
+    limit = max(1, min(limit, MAX_CHANGES))       # main() says so when it changes what was asked for
     evs = events.export(gh, cfg, limit=limit, context=context, recorded=recorded)
     changes = steps(evs)
     wanted = sorted({s["rid"] for c in changes.values() for s in c["steps"] if s.get("rid")})
@@ -118,9 +121,10 @@ def gather(gh, cfg: dict, limit: int = 60, context: str = review_gate.CONTEXT, r
 
 
 def carry(value) -> str:
-    """JSON that is safe inside a script element: no `<` (so no `</script>` and no `<!--`), no line separators."""
-    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).replace("<", "\\u003c") \
-        .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    """JSON that is safe inside a script element: no `<` (so no `</script>` and no `<!--`), and plain ASCII."""
+    # ASCII only: every other character is written as an escape, so line separators, and a stray half of a
+    # character pair that could not be written to a file, are no trouble.
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=True).replace("<", "\\u003c")
 
 
 def render(data: dict | list[dict], reviews: dict, fragment: bool = False) -> str:
@@ -151,13 +155,16 @@ def main(argv: list[str] | None = None) -> int:
             or not re.fullmatch(r"[!-~]+", token):
         print("Set GITHUB_REPOSITORY (OWNER/REPO) and GITHUB_TOKEN (a token that can read it).", file=sys.stderr)
         return 2
+    if not 1 <= args.changes <= MAX_CHANGES:
+        print(f"--changes must be from 1 to {MAX_CHANGES}.", file=sys.stderr)
+        return 2
     gh = review_gate.GitHub(os.environ["GITHUB_REPOSITORY"], token)
     try:
         cfg = config.parse(gh._request("GET", f"contents/{config.FILE}", accept="application/vnd.github.raw+json").decode("utf-8", "replace"))
         data, reviews = gather(gh, cfg, args.changes, context=args.context)
         page = render(data, reviews, args.fragment)
     except urllib.error.HTTPError as e:
-        print(f"No {config.FILE} on the default branch, or the repository cannot be read with this token." if e.code == 404
+        print(f"GitHub could not find something asked for (HTTP 404): is there a {config.FILE} on the default branch, and can this token read the repository?" if e.code == 404
               else f"GitHub failed on a request (HTTP {e.code}); try again later." if e.code >= 500
               else f"GitHub refused a request (HTTP {e.code}): the token may lack access, or have reached its hourly limit.", file=sys.stderr)
         return 2

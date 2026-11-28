@@ -85,14 +85,50 @@ class Gather(unittest.TestCase):
         self.assertEqual(page.TEMPLATE.read_text(encoding="utf-8").count("if (web("), 2)
 
 
+    def test_a_status_link_is_never_a_link_unless_https_nor_taken_for_a_review(self):
+        for link, kept in (("javascript:alert(1)", False), ("http://x.test/", False), ("//x.test", False), ("HTTPS://x.test", False),
+                           ("https://ci.test/run#issuecomment-77", True)):
+            said = {**gate_status("2026-01-15T12:20:00Z", "success", f"Review record for {A[:7]} says pass (a process control, not proof)"), "target_url": link}
+            other = {**record(A, "pass", "2026-01-15T12:00:00Z", ident=77), "body": "an unrelated comment"}
+            data, reviews = gather(Hub([pull()], statuses={A: [said]}, comments={13: [other]}))
+            step = [s for s in data["changes"][0]["steps"] if s["k"] == "passed"][0]
+            self.assertEqual(("link" in step, "rid" in step, reviews), (kept, False, {}), link)
+
+    def test_a_hand_set_wait_is_not_folded_into_the_one_before(self):
+        gh = Hub([pull()], statuses={A: [gate_status("2026-01-15T12:06:00Z", "failure", f"No independent review recorded for {A[:7]}"),
+                                         gate_status("2026-01-15T12:08:00Z", "failure", "Somebody's own words", ident=2)]})
+        kinds = [(s["k"], s.get("odd", False)) for s in gather(gh)[0]["changes"][0]["steps"]]
+        self.assertEqual(len([k for k in kinds if k[1]]), 1, kinds)
+
+
 class Render(unittest.TestCase):
+    def test_half_a_character_pair_does_not_stop_the_page_being_written(self):
+        data, reviews = gather(sent_back(f"<!-- independent-review sha={A} verdict=findings -->\nlone \ud800 half"))
+        page.render(data, reviews).encode("utf-8")
+
+    def test_the_sentence_follows_the_order_things_happened(self):
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        template = page.TEMPLATE.read_text(encoding="utf-8")
+        script = template[template.index("function span("):template.index("function show(p) {")]
+        step = lambda k, t: {"k": k, "t": f"2026-01-15T{t}:00Z"}                      # noqa: E731
+        cases = [({"state": "open", "steps": [step("opened", "12:00"), step("passed", "12:10"), step("sent_back", "12:20")]}, "Sent back once, still open: sent back and not yet answered."),
+                 ({"state": "merged", "steps": [step("opened", "12:00"), step("sent_back", "12:10"), step("passed", "12:20"), step("merged", "13:00")]}, "Sent back once, then passed, accepted after 1 hour."),
+                 ({"state": "open", "steps": [step("opened", "12:00"), step("passed", "12:10"), step("updated", "12:20")]}, "Passed review, still open: a new version is waiting for review."),
+                 ({"state": "merged", "steps": []}, "Nothing recorded yet.")]
+        done = subprocess.run(["node", "-e", script + "\nconsole.log(JSON.stringify(" + json.dumps([c for c, _ in cases]) + ".map(sentence)))"],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(done.stdout or "null"), [want for _, want in cases], done.stderr[:300])
+
     def test_what_people_wrote_cannot_leave_the_data(self):
         data, reviews = gather(sent_back(f"<!-- independent-review sha={A} verdict=findings -->\n**In short**\n- {NASTY}\n{NASTY}", title=NASTY))
         text = page.render(data, reviews)
         template = page.TEMPLATE.read_text(encoding="utf-8")
         self.assertEqual(text.count("</script>"), template.count("</script>"))
         self.assertEqual(text.count("<script"), template.count("<script"))
-        self.assertNotIn(" ", text)
+        self.assertTrue(text[text.index("const DATA"):text.index("const WORDS")].isascii())
         self.assertNotIn("<img", text)
         back = carried(text, "DATA")
         self.assertEqual(back[0]["changes"][0]["title"], " ".join(NASTY.split()))            # and it comes back whole

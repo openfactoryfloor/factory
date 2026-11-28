@@ -2,7 +2,7 @@
 
 After a change is accepted it has still to be released. The release gate answers one question for a line: **may what has been merged since the last release go out without a person?**
 
-**What is built is the decision alone** (`factory/release_gate.py`). It is handed the gate's settings and the facts of the moment, and answers. Nothing yet gathers those facts from GitHub, runs in a workflow, or tells a person about a hold: that is the next piece. So today this is a set of rules with tests, and no repository's releases depend on it.
+It is in two parts. **The rules** (`factory/release_gate.py`) are handed the gate's settings and the facts of the moment, and answer. This page is about them. **The gate at work** (`factory/release.py`, [running the release gate](RELEASE.md)) gathers those facts from GitHub, runs in a repository's release workflow, and tells a person when a release is held. Neither releases anything: the repository's own workflow does that, when the gate says go.
 
 ## The settings
 
@@ -20,6 +20,7 @@ lines:
             - open_action: release-failed
           release_path: [.github/workflows/deploy.yml, scripts/release/**]
           wait_while: previous_watch_running
+          released_by: { workflow: .github/workflows/deploy.yml, job: production }
 ```
 
 | Key | Meaning |
@@ -32,6 +33,7 @@ lines:
 | `release_path` | The release's own machinery: the workflow that releases and what it runs |
 | `hold_when: open_action` | Hold while an action of this kind is open (an earlier release that went wrong) |
 | `wait_while` | Read and checked, not yet acted on |
+| `released_by` | `workflow` and `job`: the release workflow's path and the name of its job that releases. The record of a release is believed only from a run of that workflow in which that job succeeded ([running the release gate](RELEASE.md)). Without it no record is believed, and every release waits for a person |
 
 The review gate does not read `lines`, so a mistake here never stops reviews.
 
@@ -96,8 +98,6 @@ The decision is only as good as its facts. What gathers them (not built) must:
 
 ## What is not built
 
-- Gathering the facts: the record of the last release and how it is trusted, the changes since, the open actions, the switch.
-- Running in a workflow, and telling a person: the one issue that says what is held, why, and the one thing to do.
 - Waiting while the previous release is watched (`wait_while` is read and checked, not acted on).
 - Events for holds and releases.
 - A repository's own judge deciding holds directly (it can already supply the risk).

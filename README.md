@@ -13,7 +13,7 @@ The independent-review gate. It reads the risk rules from your `factory.yml`, wo
 This repository runs on itself: its own [factory.yml](factory.yml) and gate judge its pull requests.
 
 The record as a page. `python -m factory.page --out record.html` writes the factory's record as one self-contained page a person can read: every change as a row, its journey as a run of marks, each send-back with the review's own plain-words summary. See [docs/RECORD_PAGE.md](docs/RECORD_PAGE.md).
-The release gate's rules. `factory/release_gate.py` answers, for one line, whether what has been merged since the last release may go out without a person. It is the decision only: nothing gathers its facts or acts on its answer yet. See [docs/RELEASE_GATE.md](docs/RELEASE_GATE.md).
+The release gate's rules. `factory/release_gate.py` answers, for one line, whether what has been merged since the last release may go out without a person. `factory/release.py` and the reusable workflow `release-gate.yml` put it to work in a repository's own release workflow: they gather the facts from GitHub, write `go`, and open the one issue that tells a person about a hold. See [docs/RELEASE_GATE.md](docs/RELEASE_GATE.md) and [docs/RELEASE.md](docs/RELEASE.md).
 
 A repository's own judge. Where paths cannot say how risky a change is (which function of a large file changed, whether a migration only adds), the factory file can name the repository's own script to decide, with the factory's safeguards kept on top. See [docs/JUDGE.md](docs/JUDGE.md).
 

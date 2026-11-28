@@ -41,7 +41,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, risk
+from . import config, judge, risk
 
 API = "https://api.github.com"
 CONTEXT = "independent-review"
@@ -337,7 +337,7 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict) -> dict:
                 "description": f"{config.FILE} has no independent-review station: nothing to check"}
     standard, automatic = cfg["review"].get("standard"), cfg["review"].get("automatic")
     files = gh.pages(f"pulls/{number}/files", MAX_FILES)
-    tier = risk.classify(files, cfg)
+    tier = judge.classify(gh, pr, files, cfg)
     if len(files) >= MAX_FILES:
         tier["review"] = risk.HIGH
         tier["reasons"].append({"area": "unreadable diff", "file": "(pull request)", "rule": f"{MAX_FILES} or more changed files",

@@ -66,6 +66,10 @@ def render(found: list[dict], cfg: dict) -> str:
     if not found:
         lines.append("No merged pull request was listed, so the rules were tried against nothing. Check the list "
                      "was made in the right repository.")
+    if (cfg.get("review") or {}).get("judge"):
+        lines.append("This factory file names a judge (" + cfg["review"]["judge"]["run"] + "). The gate asks it for each change's "
+                     "level; the preview cannot run it, so the levels above come from the factory file's lists alone and may "
+                     "differ from the gate's.")
     quiet = unused_areas(found, cfg)
     if found and quiet:
         lines.append("Risk areas no change here touched (check the paths are spelt as they are in the repository): "

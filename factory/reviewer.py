@@ -39,7 +39,7 @@ import time
 import urllib.error
 import urllib.parse
 
-from . import config, review_gate, risk
+from . import config, judge, review_gate, risk
 
 MAX_TOTAL = 300_000              # characters of pull request text given to the model
 MAX_FILE = 80_000                # a changed file longer than this is given as its diff only
@@ -118,7 +118,7 @@ def plan(gh, number: int, force: bool = False) -> dict:
     if not force and not can_write(gh, (pr.get("user") or {}).get("login")):
         return {**out, "why": "the author cannot write to the repository; a maintainer can start the review by hand"}
     files = gh.pages(f"pulls/{number}/files", review_gate.MAX_FILES)
-    tier = risk.classify(files, cfg)
+    tier = judge.classify(gh, pr, files, cfg)          # the same answer the gate reaches, judge and all
     if tier["review"] == risk.NONE:
         return {**out, "why": "the change needs no review"}
     if len(files) >= review_gate.MAX_FILES:

@@ -47,14 +47,16 @@ def record(sha=LAST, ident=1, run=77, when="2026-01-01T00:00:00Z", env="factory-
 
 
 def run_of(sha=LAST, **over):
-    return {"repository": {"full_name": "example/shop"}, "path": WORKFLOW, "head_branch": "main", "event": "push", "head_sha": sha, **over}
+    # Started by hand unless a test says otherwise: a record with none before it is believed only from such a run.
+    return {"repository": {"full_name": "example/shop"}, "path": WORKFLOW, "head_branch": "main", "event": "workflow_dispatch", "head_sha": sha, **over}
 
 
 class Hub:
     repo = "example/shop"
 
-    def __init__(self, rules=RULES, records=None, runs=None, jobs=None, files=(), status="ahead", issues=(), successes=None):
+    def __init__(self, rules=RULES, records=None, runs=None, jobs=None, files=(), status="ahead", issues=(), successes=None, rules_at=None):
         self.rules, self.records = rules, [record()] if records is None else records
+        self.rules_at, self.read = rules_at or {}, []
         self.runs = {"77": run_of()} if runs is None else runs
         self.jobs = {"77": [{"name": "production", "conclusion": "success"}]} if jobs is None else jobs
         keep = lambda v: v if isinstance(v, Exception) else list(v)      # noqa: E731
@@ -62,8 +64,12 @@ class Hub:
         self.successes = successes
 
     def raw_file(self, path, ref):
-        assert (path, ref) == ("factory.yml", HEAD), (path, ref)
-        return self.rules
+        self.read.append((path, ref))
+        assert path == "factory.yml", path
+        found = self.rules_at.get(ref, self.rules)
+        if found is None:
+            raise http(404)
+        return found
 
     def get(self, path):
         if path.startswith("deployments?"):
@@ -114,7 +120,7 @@ def changed(name, **more):
 
 def env_for(folder, **over):
     return {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t0ken", "GITHUB_SHA": HEAD, "GITHUB_REF": "refs/heads/main", "EVENT": "push", "TYPED": "",
-            "GITHUB_RUN_ID": "88", "GITHUB_OUTPUT": os.path.join(folder, "out"), "GITHUB_STEP_SUMMARY": os.path.join(folder, "summary"), **over}
+            "GITHUB_RUN_ID": "88", "GITHUB_ACTOR": "octocat", "GITHUB_OUTPUT": os.path.join(folder, "out"), "GITHUB_STEP_SUMMARY": os.path.join(folder, "summary"), **over}
 
 
 class Command(unittest.TestCase):
@@ -204,6 +210,56 @@ class Decide(Command):
             self.assertEqual((said["go"], said["outcome"]), ("false", "hold"), why)
             self.assertIn("no record of the last release", text, why)
 
+    def test_a_record_is_checked_against_the_settings_at_the_release_before_it(self):
+        # The attack: a merged commit C renames the releasing job to one that succeeds in every run, a held run
+        # included; a forged record at C then names C's own held run. Checked against the commit now being released
+        # it would pass, and hide C. Checked against the release before it (LAST, where the job is `production`) it
+        # does not.
+        loosened = RULES.replace("job: production", "job: staging")
+        forged = record(sha=OTHER, ident=2, run=99, when="2026-02-01T00:00:00Z")
+        held_run = {"99": [{"name": "staging", "conclusion": "success"}, {"name": "production", "conclusion": "skipped"}]}
+        gh = Hub(rules=loosened, rules_at={LAST: RULES, OTHER: loosened}, files=[changed("factory.yml"), changed("migrations/9.sql")],
+                 records=[forged, record()], runs={"77": run_of(), "99": run_of(sha=OTHER, event="push")},
+                 jobs={"77": [{"name": "production", "conclusion": "success"}], **held_run})
+        code, said, text = self.go(gh)                       # the fake refuses any comparison but LAST...HEAD
+        self.assertEqual(said["go"], "false")
+        self.assertIn("the rules that judge changes were themselves changed", text)
+        # Once a release made under the old settings has carried the change out, the new settings are what the next
+        # record is checked against.
+        carried = record(sha=OTHER, ident=2, run=99, when="2026-02-01T00:00:00Z")
+        later = record(sha=HEAD, ident=3, run=55, when="2026-03-01T00:00:00Z")
+        gh = Hub(rules=loosened, rules_at={LAST: RULES, OTHER: loosened}, records=[later, carried, record()],
+                 runs={"77": run_of(), "99": run_of(sha=OTHER), "55": run_of(sha=HEAD, event="push")},
+                 jobs={"77": [{"name": "production", "conclusion": "success"}], "99": [{"name": "production", "conclusion": "success"}],
+                       "55": [{"name": "staging", "conclusion": "success"}]})
+        line = rg.lines(__import__("factory.config", fromlist=["x"]).parse(loosened))[0]
+        self.assertEqual(release.last_release(gh, line, "main"), HEAD)
+
+    def test_the_first_record_believed_must_be_a_persons_own_start(self):
+        f = [changed("api/x.py")]
+        self.assertEqual(self.go(Hub(files=f, runs={"77": run_of(event="push")}))[1]["go"], "false")       # nothing before it, and a merge's run
+        self.assertEqual(self.go(Hub(files=f))[1]["go"], "true")                                              # started by hand
+        gone = Hub(files=f, rules_at={LAST: None})                                                            # no factory file at that commit
+        self.assertEqual(self.go(gone)[1]["go"], "false")
+        unreadable = Hub(files=f, rules_at={LAST: "not: [valid"})
+        self.assertEqual(self.go(unreadable)[1]["go"], "false")
+
+    def test_a_start_by_a_machine_is_not_a_persons(self):
+        for actor in ("github-actions[bot]", "dependabot[bot]", "", "some app"):
+            gh = Hub(records=[], files=[changed("migrations/1.sql")])
+            code, said, text = self.go(gh, EVENT="workflow_dispatch", TYPED="release", GITHUB_ACTOR=actor)
+            self.assertEqual(said["go"], "false", actor)
+            self.assertEqual(gh.sent, [], actor)                # and nobody's waiting issue is written over
+        self.assertEqual(self.go(Hub(records=[]), EVENT="workflow_dispatch", TYPED="release", GITHUB_ACTOR="bot", GITHUB_TRIGGERING_ACTOR="octocat")[1]["go"], "true")
+
+    def test_the_judge_is_read_from_the_commit_being_released(self):
+        from unittest import mock
+        judged = RULES.replace("    skip_when_only:", "    judge: {run: ci/judge.py}\n    skip_when_only:")
+        seen = {}
+        with mock.patch("factory.judge.classify", lambda gh, span, files, cfg, **kw: seen.update(ref=span["base"]["repo"]["default_branch"]) or {"review": "code", "reasons": []}):
+            self.go(Hub(rules=judged, files=[changed("api/x.py")]))
+        self.assertEqual(seen, {"ref": HEAD})
+
     def test_a_false_newer_record_is_passed_over_for_the_genuine_older_one(self):
         gh = Hub(files=[changed("api/x.py")], records=[record(sha=OTHER, ident=2, run=99, when="2026-02-01T00:00:00Z"), record()],
                  runs={"77": run_of(), "99": run_of(sha=OTHER, path=".github/workflows/mine.yml")})
@@ -220,7 +276,7 @@ class Decide(Command):
             code, out, text = self.go(hub)
             self.assertEqual(out["go"], "false", why)
             self.assertIn(said, text, why)
-        self.assertEqual(self.go(Hub(files=f), GITHUB_SHA="short")[0], 1)
+        self.assertEqual(self.go(Hub(files=f), GITHUB_SHA="short")[1]["go"], "false")
 
     def test_an_open_went_wrong_issue_for_this_line_holds_and_another_lines_does_not(self):
         f = [changed("api/x.py")]
@@ -254,8 +310,11 @@ class Decide(Command):
 
 class Afterwards(Command):
     def test_released_writes_the_record_naming_this_run_and_closes_the_hold(self):
-        gh = Hub(issues=[{"number": 3, "body": release.hold_mark("api"), "user": {"login": "mallory", "type": "User"}},
-                         {"number": 4, "body": release.hold_mark("api"), "user": BOT}, {"number": 6, "body": release.hold_mark("site"), "user": BOT}])
+        title = release.hold_title("api")
+        gh = Hub(issues=[{"number": 3, "title": title, "body": release.hold_mark("api"), "user": {"login": "mallory", "type": "User"}},
+                         {"number": 2, "title": "Form submission", "body": "a visitor wrote:\n" + release.hold_mark("api"), "user": BOT},
+                         {"number": 4, "title": title, "body": release.hold_mark("api"), "user": BOT},
+                         {"number": 6, "title": release.hold_title("site"), "body": release.hold_mark("site"), "user": BOT}])
         code, _, text = self.go(gh, "released")
         self.assertEqual(code, 0)
         made = gh.sent[0]
@@ -282,18 +341,20 @@ class Afterwards(Command):
         self.assertIn(release.wrong_mark("api", "release-failed"), body["body"])
         self.assertEqual(release.open_actions(gh, "api"), ["release-failed"])
         self.go(gh, "failed")
-        self.assertEqual(len(gh.sent), 1)
+        self.assertEqual([(m, p) for m, p, _ in gh.sent[1:]], [("POST", "issues/100/comments")])       # the same issue, told again; no second
+        quiet = Hub(rules=RULES.replace("            - open_action: release-failed\n", ""))
+        self.assertIn("will NOT hold the line", self.go(quiet, "failed")[2])
         self.assertEqual(self.go(Hub(), "failed", argv=["--kind", "Bad Kind"])[0], 1)
 
     def test_somebody_elses_look_alike_issue_is_never_taken_for_the_gates_own(self):
         for fake in ({"login": "mallory", "type": "User"}, {"login": "github-actions[bot]", "type": "User"}, {"login": "other[bot]", "type": "Bot"}, None):
             # A look-alike went-wrong issue holds the line (anyone's does), but does not stop the real one being opened.
-            gh = Hub(issues=[{"number": 5, "body": release.wrong_mark("api", "release-failed"), "user": fake}])
+            gh = Hub(issues=[{"number": 5, "title": release.wrong_title("api"), "body": release.wrong_mark("api", "release-failed"), "user": fake}])
             self.assertEqual(release.open_actions(gh, "api"), ["release-failed"])
             self.go(gh, "failed")
             self.assertEqual([(m, p) for m, p, _ in gh.sent], [("POST", "issues")], fake)
             # A look-alike hold issue is not rewritten: the gate opens its own.
-            held = Hub(files=[changed("migrations/1.sql")], issues=[{"number": 5, "body": release.hold_mark("api"), "user": fake}])
+            held = Hub(files=[changed("migrations/1.sql")], issues=[{"number": 5, "title": release.hold_title("api"), "body": release.hold_mark("api"), "user": fake}])
             self.go(held)
             self.assertEqual([(m, p) for m, p, _ in held.sent], [("POST", "issues")], fake)
 
@@ -317,7 +378,8 @@ class Afterwards(Command):
         self.assertTrue(held.rstrip().endswith(release.hold_mark("api")))
         self.go(gh, "failed")
         self.assertEqual(len([1 for m, p, _ in gh.sent if (m, p) == ("POST", "issues")]), 2)       # its own issue was opened
-        quoting = Hub(issues=[{"number": 5, "user": BOT, "body": "quoted: " + release.hold_mark("api") + "\nmore words"}], files=[changed("migrations/1.sql")])
+        quoting = Hub(issues=[{"number": 5, "user": BOT, "title": release.hold_title("api"), "body": "quoted: " + release.hold_mark("api") + "\nmore words"}],
+                      files=[changed("migrations/1.sql")])
         self.go(quoting)
         self.assertEqual([(m, p) for m, p, _ in quoting.sent], [("POST", "issues")])               # a mark that is not the last line is not it
 

@@ -27,7 +27,7 @@ name: release-gate
 #       ...
 #
 # After production succeeds, a step in your workflow runs `python3 -m factory.release released --line api` (with
-# `deployments: write` and `issues: write`); if production fails, `... failed --line api`. See docs/RELEASE_GATE.md.
+# `deployments: write` and `issues: write`); if production fails, `... failed --line api`. See docs/RELEASE.md.
 #
 # The switch: set the repository variable FACTORY_UNATTENDED_RELEASES to `off` to make every release wait for a person.
 #
@@ -64,6 +64,11 @@ permissions:
   deployments: read
   actions: read
 
+# One decision at a time for a line: two at once could each open a waiting issue.
+concurrency:
+  group: factory-release-gate-${{ inputs.line }}
+  cancel-in-progress: false
+
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -88,4 +93,5 @@ jobs:
           TYPED: ${{ inputs.typed }}
           LINE: ${{ inputs.line }}
           FACTORY_UNATTENDED_RELEASES: ${{ vars.FACTORY_UNATTENDED_RELEASES }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: python3 -m factory.release decide --line "$LINE"

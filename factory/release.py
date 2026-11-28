@@ -18,10 +18,15 @@ WHAT IS TRUSTED
 - The factory file is read from the commit being released. That commit is on the releasing branch, so the file has
   been through review; and the rules themselves always hold when they change (release_gate.py).
 - The record of the last release is a GitHub deployment, which anyone who can push could create. It is believed
-  only when the workflow run it names is, by GitHub's own account, a run of the workflow the gate's `released_by`
-  names, in this repository, on the releasing branch, started by a merge or by hand, at the record's commit, in
-  which the job `released_by` names succeeded. A record that does not pass is passed over.
-- A person's start is `workflow_dispatch` on the releasing branch with the word `release` typed. Nothing else is.
+  only when the workflow run it names is, by GitHub's own account, a run of the workflow `released_by` names, in
+  this repository, on the releasing branch, started by a merge or by hand, at the record's commit, in which the
+  job `released_by` names succeeded; and `released_by` is taken from the factory file as it stood at the release
+  before, never from the commit now being released (see `last_release`). A record that does not pass is passed over.
+- A person's start is `workflow_dispatch` on the releasing branch with the word `release` typed, by an account
+  that is not a bot. A workflow's own token, or an app, starting the workflow is not a person. (An agent using a
+  person's own token cannot be told from that person: that is for the repository to rule on, not this program.)
+- The judge, when one is named, is read from the commit being released, like the factory file: not from the
+  branch's tip, which may have moved on.
 - The issues are anyone's to open. An open issue carrying a went-wrong mark for the line holds it, whoever wrote
   it; that errs on the side of holding. But the gate treats as ITS OWN only an issue the workflow's own account
   wrote: it brings up to date, closes, or counts as "already open" no other. Otherwise somebody could open a
@@ -45,7 +50,7 @@ from . import config, judge, release_gate
 TYPED = "release"                # what a person types to start a release by hand
 COMPARE_FILES = 300              # GitHub's comparison lists at most this many files
 MAX_ISSUES = 1000
-MAX_RECORDS = 30
+MAX_RECORDS = 100
 OFF = ("off", "false", "0", "no", "disabled", "stop")
 ON = ("", "on", "true", "1", "yes", "enabled")
 RUN_ID = re.compile(r"[0-9]{1,20}")
@@ -73,11 +78,14 @@ WRONG = re.compile(r"<!-- factory-release-went-wrong line=([A-Za-z0-9_-]{1,40}) 
 
 # --- the facts ---
 
-def started_by(event: str, typed: str, ref: str, branch: str) -> str:
+def started_by(event: str, typed: str, ref: str, branch: str, actor: str = "") -> str:
     """`person`, `merge`, or the event's own name (which the rules do not know, and hold)."""
     on_branch = ref == f"refs/heads/{branch}"
-    if event == "workflow_dispatch" and typed == TYPED and on_branch:
+    human = bool(LOGIN.fullmatch(actor or ""))       # a bot's login ends in [bot]; an empty or odd one is nobody's
+    if event == "workflow_dispatch" and typed == TYPED and on_branch and human:
         return release_gate.PERSON
+    if event == "workflow_dispatch" and typed == TYPED and on_branch:
+        return f"a start by hand, but not by a person ({actor[:40] or 'no account named'})"
     if event == "push" and on_branch:
         return release_gate.MERGE
     return f"{event or 'nothing'} (not a merge to {branch}, nor a person's typed start on it)"
@@ -112,19 +120,47 @@ def genuine(deployment: dict, run, jobs, repo: str, branch: str, released_by: di
     return any(isinstance(j, dict) and j.get("name") == released_by["job"] and j.get("conclusion") == "success" for j in jobs)
 
 
+def released_by_at(gh, line_id: str, sha: str, memo: dict) -> dict | None:
+    """What the factory file AT A COMMIT says may record a release on this line, or None if it says nothing usable."""
+    if sha not in memo:
+        try:
+            cfg = config.parse(gh.raw_file(config.FILE, sha))
+            found = [ln for ln in release_gate.lines(cfg) if ln["id"] == line_id]
+            memo[sha] = ((found[0]["gate"] or {}).get("released_by") if found else None)
+        except (config.ConfigError, urllib.error.HTTPError) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code != 404:
+                raise
+            memo[sha] = None
+    return memo[sha]
+
+
 def last_release(gh, line: dict, branch: str) -> str | None:
-    """The commit of the newest record for this line that is marked a success and is genuine, or None. A failure to
-    read (other than a named run not existing, which makes that one record false) raises: the caller holds."""
-    released_by = (line["gate"] or {}).get("released_by")
-    if not released_by:
+    """The commit of the newest record for this line that is believed, or None. A failure to read (other than a
+    named run or a file not existing, which makes that one record false) raises: the caller holds.
+
+    WHICH SETTINGS A RECORD IS CHECKED AGAINST. `released_by` says which run may write a record, and it lives in the
+    factory file, which a merged change can edit. If a record were checked against the settings of the commit now
+    being released, a merge could rename the releasing job to one that succeeds in every run, a held run included,
+    and a forged record naming that held run would then be believed, hiding the merge itself. So a record is
+    checked against the settings **at the release before it**: a change to `released_by` counts only once a release
+    made under the old settings has carried it out, and that release holds, since the factory file changed.
+
+    The chain has to start somewhere. A record with no believed record before it is believed only if its run was
+    started by hand (`workflow_dispatch`), checked against the settings at its own commit: the first release on a
+    line is a person's, and whoever can start the workflow by hand can release anyway. The 100 most recent records
+    are read; with no hand-started release among them to start from, the last release is not known."""
+    if not (line["gate"] or {}).get("released_by"):
         return None                  # nothing says which run may write the record, so no record can be believed
     records = gh.get(f"deployments?environment={environment(line['id'])}&per_page={MAX_RECORDS}")
-    ours = [d for d in records if isinstance(d, dict) and d.get("environment") == environment(line["id"])]
-    for d in sorted(ours, key=lambda d: (str(d.get("created_at") or ""), d.get("id") or 0), reverse=True):
-        if not isinstance(d.get("id"), int) or not record_run_id(d):
+    ours = [d for d in records if isinstance(d, dict) and d.get("environment") == environment(line["id"])
+            and isinstance(d.get("id"), int) and record_run_id(d) and isinstance(d.get("sha"), str) and release_gate.SHA.fullmatch(d["sha"])]
+    believed, memo = None, {}
+    for d in sorted(ours, key=lambda d: (str(d.get("created_at") or ""), d["id"])):          # oldest first
+        settings = released_by_at(gh, line["id"], believed if believed else d["sha"], memo)
+        if not settings:
             continue
         # GitHub marks an older deployment inactive when a newer one succeeds, so any success among its statuses counts.
-        statuses = gh.get(f"deployments/{d['id']}/statuses?per_page=30")
+        statuses = gh.get(f"deployments/{d['id']}/statuses?per_page=100")
         if not any(isinstance(s, dict) and s.get("state") == "success" for s in statuses):
             continue
         try:
@@ -134,9 +170,11 @@ def last_release(gh, line: dict, branch: str) -> str | None:
             if e.code == 404:
                 continue             # no such run: a made-up record
             raise
-        if genuine(d, run, jobs, gh.repo, branch, released_by):
-            return d["sha"]
-    return None
+        if believed is None and not (isinstance(run, dict) and run.get("event") == "workflow_dispatch"):
+            continue                 # nothing before it to check it against, and not a person's own start
+        if genuine(d, run, jobs, gh.repo, branch, settings):
+            believed = d["sha"]
+    return believed
 
 
 def changes(gh, last: str, head: str) -> tuple[bool | None, list | None, bool]:
@@ -165,7 +203,9 @@ def level(gh, cfg: dict, last: str, head: str, files: list, branch: str):
     """The repository's judge's answer for everything since the last release, when the factory file names a judge."""
     if not (cfg.get("review") or {}).get("judge"):
         return None
-    span = {"number": 0, "head": {"sha": head}, "base": {"sha": last, "ref": branch, "repo": {"default_branch": branch}}}
+    # `default_branch` is where judge.classify fetches the judge's files from. Here that must be the commit being
+    # released: the branch's tip may already carry a later, different judge.
+    span = {"number": 0, "head": {"sha": head}, "base": {"sha": last, "ref": branch, "repo": {"default_branch": head}}}
     return judge.classify(gh, span, files, cfg)
 
 
@@ -174,7 +214,8 @@ def gather(gh, cfg: dict, line: dict, env: dict) -> tuple[dict, object]:
     not known; it is never guessed."""
     branch = (cfg.get("raw") or {}).get("branch") if isinstance((cfg.get("raw") or {}).get("branch"), str) else "main"
     head = env.get("GITHUB_SHA") or ""
-    facts = {"event": started_by(env.get("EVENT") or "", env.get("TYPED") or "", env.get("GITHUB_REF") or "", branch),
+    facts = {"event": started_by(env.get("EVENT") or "", env.get("TYPED") or "", env.get("GITHUB_REF") or "", branch,
+                                 env.get("GITHUB_TRIGGERING_ACTOR") or env.get("GITHUB_ACTOR") or ""),
              "switched_off": switched_off(env.get("FACTORY_UNATTENDED_RELEASES")), "last": None, "last_is_ancestor": None,
              "files": None, "truncated": True, "open_actions": None}
     notes, tier = [], None
@@ -206,14 +247,15 @@ def people(cfg: dict) -> list[str]:
 def one(text) -> str:
     """Somebody's words (a reason, a file's name) as one line that cannot carry one of the gate's marks: a mark is an
     HTML comment, so the opening of one is broken wherever it appears."""
-    return judge.one_line(text, 300).replace("<!--", "<! --")
+    return judge.one_line(text, 300).replace("<!--", "<! --").replace("@", "@\u200b").replace("#", "#\u200b")     # no marks, mentions or issue links
 
 
 def hold_text(line: dict, head: str, answer: dict, workflow: str, branch: str) -> str:
     """The issue's body: what is stopped, what happens if nothing is done, the one thing to do, then why."""
     lines = [f"**What is stopped:** the release of line `{line['id']}`. Commit `{head[:7]}` passed everything before the gate and was not released.",
              "**If you do nothing:** it stays unreleased, and so does everything merged after it.",
-             f"**What to do:** read the reasons below. If it should go out, start the release by hand: run the workflow `{workflow}` on `{branch}` and type `{TYPED}`.",
+             f"**What to do:** read the reasons below. If it should go out, start the release by hand: run the workflow `{workflow}` on `{branch}` and type `{TYPED}`. "
+             "That releases whatever is at the head of the branch at that moment, and it does not close an issue about an earlier release that went wrong.",
              "", "### Why it was held", ""]
     for r in answer["reasons"]:
         lines.append(f"- {one(r['text'])}" + (f" ({r['files_in_all']} file{'s' if r['files_in_all'] != 1 else ''})" if r.get("files_in_all") else ""))
@@ -221,13 +263,23 @@ def hold_text(line: dict, head: str, answer: dict, workflow: str, branch: str) -
     return "\n".join(lines) + f"\n\n{hold_mark(line['id'])}\n"
 
 
-def find_issue(gh, mark: str) -> dict | None:
-    """The gate's own open issue carrying this mark: one the workflow's account wrote. Another account's is not it."""
+def hold_title(line_id: str) -> str:
+    return f"[ACTION NEEDED] Release of {line_id} is waiting for a person"
+
+
+def wrong_title(line_id: str) -> str:
+    return f"[ACTION NEEDED] Release of {line_id} did not finish"
+
+
+def find_issue(gh, mark: str, title: str) -> dict | None:
+    """The gate's own open issue: written by the workflow's account, under exactly the title the gate gives it, with
+    the mark as its body's last line. Other workflows write as the same account, and one of them might end an issue
+    with words a visitor chose; it would not also give it this title."""
     for issue in gh.pages("issues?state=open", MAX_ISSUES):
         user = issue.get("user") if isinstance(issue, dict) else None
-        if isinstance(user, dict) and user.get("login") == OWN_ACCOUNT and user.get("type") == "Bot" \
-                and "pull_request" not in issue and (issue.get("body") or "").rstrip().split("\n")[-1] == mark:
-            return issue                 # the mark is the body's last line, where the gate writes it, and nowhere else counts
+        if isinstance(user, dict) and user.get("login") == OWN_ACCOUNT and user.get("type") == "Bot" and "pull_request" not in issue \
+                and issue.get("title") == title and (issue.get("body") or "").replace("\r", "").rstrip().split("\n")[-1] == mark:
+            return issue
     return None
 
 
@@ -238,23 +290,27 @@ def post(gh, path: str, body: dict, method: str = "POST"):
 def open_issue(gh, cfg: dict, title: str, body: str, label: str) -> int:
     """Opens an issue assigned to the people the factory file names. A label or an assignee GitHub will not take
     must not cost the issue itself, so it is tried again without them."""
+    who = people(cfg)
+    if not who:
+        print(f"WARNING: {config.FILE} names nobody under people.action_needed, so the issue is assigned to nobody.", file=sys.stderr)
     try:
-        return post(gh, "issues", {"title": title, "body": body, "labels": [label], "assignees": people(cfg)})["number"]
+        return post(gh, "issues", {"title": title, "body": body, "labels": [label], "assignees": who})["number"]
     except urllib.error.HTTPError as e:
         if e.code not in (403, 422):
             raise
+    print("WARNING: GitHub would not take the label or the people to assign; the issue is opened without them, so nobody is notified by it.", file=sys.stderr)
     return post(gh, "issues", {"title": title, "body": body})["number"]
 
 
 def tell(gh, cfg: dict, line: dict, head: str, answer: dict, workflow: str, branch: str) -> int:
     """Opens the hold's issue, or brings the open one up to date with a comment. Returns its number."""
     text = hold_text(line, head, answer, workflow, branch)
-    found = find_issue(gh, hold_mark(line["id"]))
+    found = find_issue(gh, hold_mark(line["id"]), hold_title(line["id"]))
     if found:
         post(gh, f"issues/{found['number']}", {"body": text}, "PATCH")
         post(gh, f"issues/{found['number']}/comments", {"body": f"Still waiting: `{head[:7]}` was held too. The reasons above are for everything since the last release."})
         return found["number"]
-    return open_issue(gh, cfg, f"[ACTION NEEDED] Release of {line['id']} is waiting for a person", text, HOLD_LABEL)
+    return open_issue(gh, cfg, hold_title(line["id"]), text, HOLD_LABEL)
 
 
 # --- the commands ---
@@ -296,7 +352,9 @@ def decide(env: dict, line_id: str) -> int:
     if env.get("GITHUB_STEP_SUMMARY"):
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
             fh.write(text)
-    if answer["outcome"] == release_gate.HOLD:
+    if answer["outcome"] == release_gate.HOLD and facts["event"] != release_gate.MERGE:
+        print("Held, and nobody is asked: this was not a merge, so the waiting issue (if any) is left as it is.")
+    elif answer["outcome"] == release_gate.HOLD:
         try:
             workflow = ((line["gate"] or {}).get("released_by") or {}).get("workflow") or "the release workflow"
             number = tell(gh, cfg, line, env.get("GITHUB_SHA") or "", answer, workflow, branch)
@@ -320,7 +378,7 @@ def released(env: dict, line_id: str) -> int:
     post(gh, f"deployments/{made['id']}/statuses", {"state": "success", "log_url": run_url, "description": "released"})
     print(f"Recorded the release of {head[:7]} on line {line_id}.")
     try:
-        found = find_issue(gh, hold_mark(line_id))
+        found = find_issue(gh, hold_mark(line_id), hold_title(line_id))
         if found:
             post(gh, f"issues/{found['number']}/comments", {"body": f"Released: `{head[:7]}` went out on line `{line_id}` ({run_url})."})
             post(gh, f"issues/{found['number']}", {"state": "closed", "state_reason": "completed"}, "PATCH")
@@ -336,14 +394,19 @@ def failed(env: dict, line_id: str, kind: str) -> int:
     gh, cfg, line, branch = setup(env, line_id)
     head, mark = env["GITHUB_SHA"], wrong_mark(line_id, kind)
     run_url = f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{gh.repo}/actions/runs/{env.get('GITHUB_RUN_ID') or ''}"
-    if find_issue(gh, mark):
-        print("An issue for this is already open.")
+    if not any(kind in (line["gate"] or {}).get("open_actions", []) for _ in [0]):
+        print(f"WARNING: line {line_id}'s gate has no `open_action: {kind}` among its hold_when rules, so the issue this opens "
+              "will tell people but will NOT hold the line.", file=sys.stderr)
+    found = find_issue(gh, mark, wrong_title(line_id))
+    if found:
+        post(gh, f"issues/{found['number']}/comments", {"body": f"It happened again: the release of `{head[:7]}` did not finish either ({run_url})."})
+        print(f"Issue #{found['number']} is already open for this; added a comment.")
         return 0
     body = "\n".join([f"**What is stopped:** every unattended release of line `{line_id}`, while this issue is open.",
                       "**If you do nothing:** nothing more is released on this line without a person starting it.",
                       f"**What to do:** find out what state the release of `{head[:7]}` left things in ({run_url}), put it right, then close this issue.",
                       "", mark, ""])
-    number = open_issue(gh, cfg, f"[ACTION NEEDED] Release of {line_id} at {head[:7]} did not finish", body, WRONG_LABEL)
+    number = open_issue(gh, cfg, wrong_title(line_id), body, WRONG_LABEL)
     print(f"Opened issue #{number}.")
     return 0
 

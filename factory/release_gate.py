@@ -3,7 +3,7 @@
 This module is the decision alone. It reads nothing and writes nothing: it is handed the gate's settings from the
 factory file and the facts of the moment, and answers release, hold or nothing-to-release, with every reason. What
 gathers the facts (the last release, what changed since, which actions are open) and what tells a person about a
-hold are separate, and not built yet.
+hold are separate: release.py.
 
 A gate judges everything since the last release on its line, not only the newest merge, because a release sends
 all of it.

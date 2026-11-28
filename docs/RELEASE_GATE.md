@@ -83,11 +83,24 @@ Whatever `hold_when` says, a change to any of these holds: **the factory file, t
 
 ## Settings that are refused
 
-A `lines` section the gate cannot use is refused with the reason, and so is one that looks like a slip that would quietly hold nothing: a pattern that could never match a path (`migrations/`, `/migrations/**`, `./x`), a pattern using `{a,b}`, a leading `!`, or square brackets that look like a set of characters: anything with a range in it (`[0-9]`, `[a-z0-9-]`), a negation (`[!x]`), or a bracket inside brackets (`[[]`, `[[:digit:]]`). A real folder name with a hyphen between letters or digits, such as `[user-id]`, is refused with them, since it cannot be told from a range; write `app/?user-id?/**`. (Only `*`, `**` and `?` are special; square brackets match as themselves, so `app/[id]/**` names a real folder and `[mM]igrations` is not "either letter"; where a path really has a brace, a leading `!` or such brackets, put `?` in that character's place, bearing in mind `?` matches any one character.) A set with no range in it, such as `[abc]` or `[0123456789]`, is not seen as one: it is taken as a name, a gate's settings written under another station, `changed_release_path: true` with no `release_path`, a review standard or judge file not named as a plain path, a station called `Gate` or `gates`, a `gate` written beside `stations` and not under it, a key or a rule it does not know. YAML itself lets a key be written twice and keeps the last; the gate cannot see that. Nor can it tell a folder from a file: `changed: [migrations]` names one file called `migrations`, and holds nothing inside the folder. Write `migrations/**`.
+A `lines` section the gate cannot use is refused with the reason. So is one that looks like a slip that would quietly hold nothing:
+
+- **A pattern that could never match a path:** `migrations/`, `/migrations/**`, `./x`.
+- **A pattern that looks like a list or an exclusion:** `{a,b}`, a leading `!`.
+- **Square brackets that look like a set of characters:** anything with a range in it (`[0-9]`, `[a-z0-9-]`), a negation (`[!x]`), or a bracket inside brackets (`[[]`, `[[:digit:]]`). A real folder name with a hyphen between letters or digits, such as `[user-id]`, is refused with them, since it cannot be told from a range.
+- **`changed_release_path: true` with no `release_path`**, a review standard or judge file not named as a plain path, a gate's settings written under another station, a station called `Gate` or `gates`, a `gate` written beside `stations` and not under it, a key or a rule it does not know.
+
+Only `*`, `**` and `?` are special. Square brackets match as themselves, so `app/[id]/**` names a real folder, and `[mM]igrations` is not "either letter". Where a path really has a brace, a leading `!` or brackets of the refused kinds, put `?` in that character's place (`app/?user-id?/**`), bearing in mind that `?` matches any one character.
+
+What the gate cannot see:
+
+- A set of characters with no range in it, such as `[abc]` or `[0123456789]`: it is taken as a name.
+- A key written twice. YAML keeps the last.
+- A folder written without `/**`. `changed: [migrations]` names one file called `migrations`, and holds nothing inside the folder.
 
 ## For whoever calls it
 
-The decision is only as good as its facts. What gathers them (not built) must:
+The decision is only as good as its facts. What gathers them (`factory/release.py` does; so must anything else that calls the rules) must:
 
 - say `person` only for a start that really was a person's;
 - take the last release only from a record it can trust, and pass `None` otherwise;

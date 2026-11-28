@@ -52,12 +52,12 @@ released_by: { workflow: .github/workflows/deploy.yml, job: production }
 
 | Fact | From |
 |---|---|
-| Who started it | A push to the releasing branch is a merge. `workflow_dispatch` on the releasing branch with exactly `release` typed is a person. Anything else is neither, and holds |
-| The switch | The repository variable `FACTORY_UNATTENDED_RELEASES`. Unset, `on`, `true`: on. `off`, `false`, `0`, `no`, `disabled`, `stop`: off. Anything else is not understood, and holds |
+| Who started it | A push to the releasing branch is a merge. `workflow_dispatch` on the releasing branch with exactly `release` typed, by an account that is not a bot, is a person. Anything else is neither, and holds |
+| The switch | The repository variable `FACTORY_UNATTENDED_RELEASES`. Unset, `on`, `true`, `1`, `yes`, `enabled`: on. `off`, `false`, `0`, `no`, `disabled`, `stop`: off. Anything else is not understood, and holds |
 | The settings | `factory.yml` at the commit being released. It is on the releasing branch, so it has been reviewed; and a change to it always holds |
-| The last release | The newest GitHub deployment in the environment `factory-<line>` that is marked a success **and is genuine** (below) |
+| The last release | The newest GitHub deployment in the environment `factory-<line>`, among the 100 most recent, that is marked a success **and is believed** (below) |
 | What changed since | GitHub's comparison of the last release with this commit. It lists at most 300 files: at 300 the list is treated as cut short, and holds |
-| The level of risk | The factory file's `risk` list; or, when it names a [judge](JUDGE.md), the judge's answer for everything since the last release |
+| The level of risk | The factory file's `risk` list; or, when it names a [judge](JUDGE.md), the judge's answer for everything since the last release. The judge is read from the commit being released, as the factory file is |
 | Earlier problems | Open issues carrying this line's went-wrong mark. With a thousand or more open issues the gate cannot be sure it has seen them all, and holds |
 
 What cannot be found out is handed to the rules as not known, which holds, and is noted in the run's summary.
@@ -73,9 +73,15 @@ Anyone who can push to a repository can create a deployment. So the record is be
 - at the record's own commit,
 - in which the job `released_by` names succeeded.
 
-A record that fails any of these is passed over and the next older one is tried. A run of the right workflow that was held does not count: its releasing job was skipped. If no record passes, the last release is not known, and the gate holds until a person releases once by hand. That is also how a line's first release is made.
+A record that fails any of these is passed over. A run of the right workflow that was held does not count: its releasing job was skipped. **So `released_by.job` must name a job that runs only when the gate says go**; a job that also runs on a hold would make every held run look like a release. Two lines must not share a releasing job, and two jobs in one workflow must not share its name.
 
-This trusts GitHub's account of its own runs, and trusts that only reviewed code reaches the releasing branch's workflow. Someone who can change that workflow on that branch can already release.
+**Which settings a record is checked against.** `released_by` is in the factory file, which a merged change can edit. So each record is checked against `released_by` as the factory file had it **at the release before that record**, never as the commit now being released has it. A change to `released_by` therefore counts only after a release made under the old settings has carried it out, and that release is held for a person, because the factory file changed. Without this a merge could rename the releasing job to one that succeeds in every run, and a forged record naming a held run would be believed and hide the merge.
+
+**Where the chain starts.** A record with no believed record before it is believed only if its run was started by hand. So a line's first release is made by a person, and that is also how to recover when no record is believed: release once by hand. If the 100 most recent records hold no believed chain, the last release is not known.
+
+Falling back to an older record is safe: it makes the gate judge more, not less. One edge: a file changed and then changed back between two releases is not in the comparison at all.
+
+This trusts GitHub's account of its own runs. It does not replace protecting the releasing branch: the workflow, the factory file and the judge are all read from the commit being released, so the gate is only as sound as the rule that nothing reaches that branch unreviewed. **Tie your production credentials to the releasing branch** (a GitHub environment restricted to it): a run started by hand on some other branch reads that branch's factory file, which can name itself the releasing branch.
 
 ## What a person sees
 
@@ -85,15 +91,21 @@ This trusts GitHub's account of its own runs, and trusts that only reviewed code
 > **If you do nothing:** it stays unreleased, and so does everything merged after it.
 > **What to do:** read the reasons below. If it should go out, start the release by hand: run the workflow `.github/workflows/deploy.yml` on `main` and type `release`.
 
-then each reason with its files. A later merge that is also held brings the same issue up to date and adds a comment; there is never a second. The release that follows closes it.
+then each reason with its files. A later merge that is also held brings the same issue up to date and adds a comment; there is never a second. The release that follows closes it. A start that is neither a merge nor a person's (the workflow run by hand without the word, say) holds too, and leaves the issue as it is.
 
-**When a release does not finish**, `failed` opens an issue that holds every unattended release on the line while it is open. A person finds out what state things were left in, puts it right, and closes it. Nothing closes it automatically. For this to hold the line, the gate's `hold_when` must include `open_action: release-failed`.
+If the factory file names nobody, or GitHub will not accept the names or the label, the issue is still opened, with a warning in the run's log that nobody is notified by it.
+
+**When a release does not finish**, `failed` opens an issue that holds every unattended release on the line while it is open. A person finds out what state things were left in, puts it right, and closes it. Nothing closes it automatically; a later failure adds a comment to it. For this to hold the line, the gate's `hold_when` must include `open_action: release-failed`: without it `failed` still opens the issue and warns in the log that it holds nothing. A hand-started release does not close it either. If the repository has a workflow that closes stale issues, exempt the labels `release-held` and `release-went-wrong`.
 
 ## What to know
 
 - **`go` is written `false` before the gate does anything, and `true` only as its last act.** A gate that fails part-way leaves `false`, and the job fails. Use `if: needs.gate.outputs.go == 'true'` exactly: not `!= 'false'`, and not `success()`.
 - **A hold whose issue could not be written still holds**, and the job fails so that someone notices.
-- **The issues are anyone's to open.** Someone who can open an issue can hold a line by writing a went-wrong mark in it. That costs a person's time; it cannot cause a release. The gate treats as its own only an issue written by the workflow's account (`github-actions[bot]`): it never updates, closes or counts as "already open" an issue somebody else wrote, so a look-alike cannot stand in for the real one. A workflow that runs the gate with another account's token would not find its own issues again, and would open a new one each time.
+- **The issues are anyone's to open.** Someone who can open an issue can hold a line by writing a went-wrong mark in it. That costs a person's time; it cannot cause a release. The gate treats as its own only an issue written by the workflow's account (`github-actions[bot]`), under exactly the title the gate gives it, with the gate's mark as its last line: it never updates, closes or counts as "already open" any other. Every workflow in a repository writes as that account, so the title is part of the test; a workflow that let a visitor choose both an issue's title and its last line could still imitate one. A workflow that runs the gate with another account's token would not find its own issues again, and would open a new one each time.
+- **A person is an account that is not a bot.** A workflow's own token or an app starting the release workflow with the word typed is refused. An agent acting with a person's own token cannot be told from that person: whether agents may release by hand is for the repository to rule on.
+- **Re-running.** Re-running a run that a person started is that person's start again, at the old commit. "Re-run failed jobs" on a run whose gate said go re-uses that answer and does not ask the gate again.
+- **The record is written last.** If `released` creates the record and then cannot mark it a success, the record is never believed, and the next release holds as "last release not known" until a person releases by hand.
+- **Check the factory out to its own folder** in the production job (for example `path: .factory`, then `PYTHONPATH=.factory`), so that a folder called `factory` in your own repository cannot stand in for it.
 - **The judge, if the factory file names one, is run here** as it is for reviews: fetched from the releasing branch, with no token in its environment. See [the judge's guide](JUDGE.md) for what that does and does not protect.
 - **Releases on one line should not overlap.** Give the releasing job a `concurrency` group in your workflow; the gate does not serialise them.
 

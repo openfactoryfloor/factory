@@ -100,6 +100,25 @@ gh api repos/OWNER/REPO/pulls/NUMBER/files --paginate \
 
 (That hands it the same entries the gate does, but no `content` or `base_content`; add them by hand for files your rules read.)
 
+## Writing a judge: what to get right
+
+- **Judge a renamed file under both its names.** GitHub lists a rename with the new name in `filename` and the old one in `previous_filename`. A judge that reads only `filename` lets a workflow, a test or anything else risky be moved away, or renamed to look like prose, without the care its old place called for. The factory file's own lists judge both ends; a judge must too.
+- **Treat what you cannot read as high.** A missing `patch`, a null `content`, a file that does not parse.
+- **Give areas as fixed words.** Never build an area from the change's text.
+- **Test it** the way the gate runs it: JSON in, JSON out, exit 0, and a non-zero exit on input it cannot use.
+- **Keep it quick.** It has 60 seconds at most and shares 150 with every other judge run of the job.
+
+## Edges worth knowing
+
+All of these are in the strict direction, and a re-run of the gate's job clears them.
+
+- If the commit stops being any open pull request's head just after the gate has announced a judge run on a later look, the status is left pending.
+- If new pull requests keep appearing on one commit during a run (three in a row), the gate gives up with `error`.
+- A new head pushed during a run is settled by the same job from what is left of the allowance; with none left it comes out `judge failed`. The push's own run then judges it properly.
+- The factory file is read afresh on every look, but a pull request the judge has already been asked about keeps its answer for the rest of that run.
+- The allowance bounds the judging and the start of each fetch of file text. It does not cut short a fetch already under way, or the fetch of the judge's own files.
+- `--dry-run` runs the judge and announces nothing.
+
 ## What is not built
 
 - A judge in a language other than Python.

@@ -71,7 +71,7 @@ Drafts are listed apart, by number and title only, whatever has been said about 
 - **A status set by hand.** A status under the gate's name that is not in the gate's words shows here as "passed review" when it is a success and "waiting for review" otherwise, without the mark the record gives it.
 - **Two open changes on one head commit.** The gate sets one status for both. One of them can show as passed here while GitHub shows a failure on that commit (see the record's limits).
 - **"With no send-back recorded"** means none in the record. A review of a version that had already been replaced leaves no event, so the true number can be lower.
-- **A gate that died while judging.** Where the factory file names a judge, the gate marks a commit "being judged" before it decides. If that run dies, the commit stays pending on GitHub, and this report shows what the gate said before that. Re-run the gate's job.
+- **A gate that died while judging.** Where the factory file names a judge, the gate marks a commit "being judged" before it decides. If that run dies, or the commit stops being a pull request's head at that moment, the commit stays pending on GitHub, and this report shows what the gate said before that. Re-run the gate's job.
 - **One branch.** When the factory file names a `branch`, only changes into that branch are reported. "No changes are open" then means none into it.
 - **It asks GitHub a lot.** About six requests for each change it reports, so a busy repository can use much of a token's hourly allowance in one run.
 - **Up to 100 open changes** are read, and changes closed in the chosen days from the 100 most recently updated. The report says so when GitHub's answer to either list came back full.

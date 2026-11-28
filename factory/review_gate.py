@@ -431,7 +431,10 @@ def settle(gh, number: int, sha: str, args, judging: dict | None = None) -> int:
     commit is no pull request's head, nothing more is written, and what is there is left.
 
     Once this function has written, it never leaves a status it could not confirm: if it cannot look again, or the
-    answer keeps changing, it writes `error`. Returns the job's exit code."""
+    answer keeps changing, it writes `error`. One case leaves `pending`: with a judge named, when the look that
+    confirms has announced a judge run and the commit then stops being any open pull request's head. Nothing is
+    judged on a commit that is no pull request's head, so pending is left, which is the strict direction, until a
+    pull request is on the commit again. Returns the job's exit code."""
     wrote, pending = False, False
     judging = judging if judging is not None else {}     # one allowance of time and one memory for the whole job
 

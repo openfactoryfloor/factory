@@ -448,7 +448,7 @@ class ThroughTheGate(unittest.TestCase):
         self.assertEqual(gh.statuses[0], ("pending", review_gate.JUDGING))
         self.assertEqual(gh.statuses[-1][0], "success")
         self.assertLess(gh.order.index("status:pending"), gh.order.index("judge fetched"))
-        self.assertEqual(len([s for s in gh.statuses if s[0] == "pending"]), 1)                    # once, not on every look
+        self.assertEqual(len([s for s in gh.statuses if s[0] == "pending"]), 1)                    # once: the second look asks the judge nothing new
         # A run that dies in the judge leaves no earlier success: the commit says pending, then error.
         dying = Recording([changed("api/x.py")])
         dying.raw_file = lambda path, ref: (_ for _ in ()).throw(MemoryError()) if path.endswith("factory_judge.py") else Recording.raw_file(dying, path, ref)

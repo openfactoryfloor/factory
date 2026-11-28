@@ -220,8 +220,10 @@ class Decide(Command):
         bare = RULES.split("          hold_when:")[0] + "\npeople:\n  action_needed: [octocat]\n"
         code, said, text = self.go(Hub(rules=bare, files=[changed("api/x.py"), changed(WORKFLOW)]))
         self.assertEqual(said["go"], "false")
-        self.assertIn("the release workflow itself was changed", text)
-        self.assertEqual(self.go(Hub(rules=bare, files=[changed("api/x.py"), changed(".github/workflows/other.yml")]))[1]["go"], "true")
+        self.assertIn("a workflow (the release's own, or one it could call) was changed", text)
+        for other in (".github/workflows/other.yml", ".github/workflows/sub/called.yml", ".github/actions/setup/action.yml"):
+            self.assertEqual(self.go(Hub(rules=bare, files=[changed("api/x.py"), changed(other)]))[1]["go"], "false", other)
+        self.assertEqual(self.go(Hub(rules=bare, files=[changed("api/x.py"), changed(".github/CODEOWNERS")]))[1]["go"], "true")
         renamed = changed(".github/workflows/old.yml", status="renamed", previous_filename=WORKFLOW)
         self.assertEqual(self.go(Hub(rules=bare, files=[changed("api/x.py"), renamed]))[1]["go"], "false")
 

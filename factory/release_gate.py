@@ -49,6 +49,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 KIND = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 LINE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 WAITS = ("previous_watch_running",)
+WORKFLOW_FILES = [".github/workflows/**", ".github/actions/**"]
 # Square brackets that could only be meant as a set of characters, as a shell or a .gitignore reads them: a negation,
 # a bracket inside brackets, or anything with a range such as 0-9 in it. Here brackets match as themselves, so such a
 # pattern would match nothing its writer meant. A plain name in brackets (`[id]`, `[...slug]`) is a real folder's
@@ -246,10 +247,15 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, wo
     rules = [n for n in every if n in rule_files(cfg)]
     if rules:
         reasons.append(_reason("changed.rules", "the rules that judge changes were themselves changed", rules))
-    # The workflow the gate is running in is the release itself. A change to it always holds, whether or not the
-    # factory file thought to list it under `release_path`: a gate cannot be trusted to judge its own replacement.
-    if workflow is not None and workflow in every:
-        reasons.append(_reason("changed.workflow", "the release workflow itself was changed", [workflow]))
+    # When the gate runs in a workflow (the caller says which), a change to ANY workflow or local action always
+    # holds, whether or not the factory file lists it under `release_path`. The release workflow is the release
+    # itself, and it may call the others. This is also what makes the record of the last release sound: a release
+    # goes out unattended only when every workflow file is the same at the last release as at this one, so the run
+    # that is taken for the last release ran workflow files that are on the releasing branch now, and reviewed.
+    if workflow is not None:
+        hit = [n for n in every if n == workflow or risk.first_match(n, WORKFLOW_FILES)]
+        if hit:
+            reasons.append(_reason("changed.workflow", "a workflow (the release's own, or one it could call) was changed", hit))
     if gate["release_path_holds"]:
         hit = [n for n in every if risk.first_match(n, gate["release_path"])]
         if hit:
@@ -292,7 +298,8 @@ def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict
       files            everything changed since `last`, as GitHub lists files; None when it could not be worked out
       truncated        True when that list is known to be cut short
       open_actions     the kinds of action.needed now open; None when they could not be read
-      workflow         (optional) the path of the workflow the release runs in; a change to it always holds
+      workflow         (optional) the path of the workflow the release runs in; a change to it, or to any file under
+                       .github/workflows/ or .github/actions/, then always holds
 
     Returns {"outcome": release|hold|nothing, "release": bool, "reasons": [{code, text, files, files_in_all}],
     "carries": how many changed files feed this line, or None when the gate stopped before counting}. `nothing` means nothing since the last release feeds this

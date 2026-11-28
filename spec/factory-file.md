@@ -111,7 +111,7 @@ lines:
 
 A gate judges everything since the last shipment on its line, not only the newest merge, because a shipment releases all of it.
 
-`risk` holds for changes that feed this line. `changed` and `changed_release_path` hold wherever the path is, on the line or not. A change to this file, to the review standard, or to the judge and its files always holds, whatever `hold_when` says. A line with no gate is never released unattended. When nothing since the last shipment feeds the line and no rule holds, there is nothing to ship. A shipment a person starts by hand is not judged: starting it is the approval. Anything the gate cannot work out is a hold. The rules are in `factory/release_gate.py` ([the release gate](../docs/RELEASE_GATE.md)); what gathers the facts and tells a person is not built yet.
+`risk` holds for changes that feed this line. `changed` and `changed_release_path` hold wherever the path is, on the line or not. A change to this file, to the review standard, or to the judge and its files always holds, whatever `hold_when` says. A line with no gate is never released unattended. When nothing since the last shipment feeds the line and no rule holds, there is nothing to ship. A shipment a person starts by hand is not judged: starting it is the approval. Anything the gate cannot work out is a hold. The rules are in `factory/release_gate.py` ([the release gate](../docs/RELEASE_GATE.md)); `factory/release.py` gathers the facts and tells a person ([running the release gate](../docs/RELEASE.md)), and there a change to any workflow file always holds as well.
 
 A held shipment always raises an `action.needed` event naming what is held, why, and the one thing a person must do.
 

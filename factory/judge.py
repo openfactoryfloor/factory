@@ -220,6 +220,8 @@ def classify(gh, pr: dict, files: list[dict], cfg: dict, run=subprocess.run, dea
     if not judge:
         return risk.classify(files, cfg)
     try:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise JudgeFailed("no time was left to ask it")
         with tempfile.TemporaryDirectory() as folder:
             script = write_judge(gh, judge, pr["base"]["repo"]["default_branch"], folder)
             tier = read_answer(ask(script, folder, question(gh, pr, files, judge, deadline), run, deadline), files)

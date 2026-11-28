@@ -500,6 +500,17 @@ class ThroughTheGate(unittest.TestCase):
                 review_gate.settle(gh, 7, HEAD, Args)
             fetched = [a for a in gh.asked if a == ("scripts/ci/factory_judge.py", "main")]
             self.assertEqual((len(fetched), gh.statuses[-1]), (runs, last), second)      # #7 is never asked about twice
+            # A judge run on the confirming look is announced too: the pass just written does not stand meanwhile.
+            self.assertEqual(gh.statuses, ["pending", "success", "pending", "failure"] if second else ["pending", "success"])
+        shared = {}
+        for _ in range(2):                                                             # two commits settled by one job
+            gh = Counting([changed("api/x.py")])
+            gh.second = False
+            with contextlib.redirect_stdout(io.StringIO()):
+                review_gate.settle(gh, 7, HEAD, Args, shared)
+            seen = shared["deadline"] if "first_deadline" not in shared else seen
+            shared.setdefault("first_deadline", shared["deadline"])
+        self.assertEqual(shared["deadline"], shared["first_deadline"])
         state = {}
         gh = Counting([changed("api/x.py")])
         gh.second = False

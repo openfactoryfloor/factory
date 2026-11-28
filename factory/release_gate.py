@@ -80,8 +80,9 @@ def _patterns(value, where: str) -> list[str]:
         # slash, `./`, `..`, a backslash, outer spaces) would silently hold nothing, so it is refused.
         if not plain_path(p):
             raise GateError(f"{where} has a pattern that could never match a path: {str(p)[:60]!r} (write it like migrations/** or scripts/release.py)")
-        if p.startswith("!") or any(ch in p for ch in "{}[]"):
-            raise GateError(f"{where} has a pattern with a character that means nothing special here and would be matched as itself: {p[:60]!r} (only * and ? are special; write each path out)")
+        if p.startswith("!") or "{" in p or "}" in p:
+            raise GateError(f"{where} has a pattern that looks like a list or an exclusion, which patterns here do not have: {p[:60]!r} "
+                            "(only *, ** and ? are special; write one pattern for each path, and use ? for a real brace)")
         risk.compile_glob(p)
     return list(value)
 
@@ -257,8 +258,8 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None) ->
     # A level of risk that was handed over is looked at on every gate, for what cannot be placed: a judge that failed
     # must hold a line whether or not that line's rules mention risk. What can be placed holds only under `risk: high`.
     # Where the factory file names a judge, the lists are not what decides the level, so they are not used here
-    # either: with no level handed over, the risk is not known.
-    if tier is None and gate["risk"] and (cfg.get("review") or {}).get("judge"):
+    # either: with no level handed over, the risk is not known, on any gate (a judge that failed would go unseen).
+    if tier is None and (cfg.get("review") or {}).get("judge"):
         return reasons + [_reason("risk.unknown", "the repository's judge decides the level of risk, and its answer was not handed over")]
     found = tier if tier is not None else risk.classify(files, cfg) if gate["risk"] else None
     if found is not None:

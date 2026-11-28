@@ -1,4 +1,3 @@
-import itertools
 import pathlib
 import random
 import unittest
@@ -104,9 +103,8 @@ class Settings(unittest.TestCase):
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, hold_when: [{open_action: Bad Kind}]}\n", "rule it does not know"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, release_path: [a]}\n", "would do nothing"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - shipping: {unattended: false}\n", "go under `gate`"),
-                          ("  - id: a\n    feeds: ['{api,web}/**']\n", "means nothing special"),
-                          ("  - id: a\n    feeds: ['[m]igrations/**']\n", "means nothing special"),
-                          ("  - id: a\n    feeds: ['!docs/**']\n", "means nothing special"),
+                          ("  - id: a\n    feeds: ['{api,web}/**']\n", "looks like a list"),
+                          ("  - id: a\n    feeds: ['!docs/**']\n", "looks like a list"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, hold_when: [{changed_release_path: true}]}\n", "needs `release_path`"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, wait_while: forever}\n", "wait_while must be"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true}\n      - gate: {unattended: true}\n", "more than one gate")):
@@ -114,6 +112,13 @@ class Settings(unittest.TestCase):
                 rg.lines(config.parse(base + bad))
             self.assertIn(said, str(caught.exception))
         self.assertTrue(issubclass(rg.GateError, config.ConfigError))
+
+    def test_square_brackets_in_a_real_path_can_be_named(self):
+        text = RULES.replace("feeds: [api/**, migrations/**]", "feeds: ['app/[[]id]/**', 'app/[id]/**', api/**]")
+        cfg = config.parse(text)
+        line = rg.lines(cfg)[0]
+        got = rg.decide(line, cfg, facts(changed("app/[id]/page.tsx")))
+        self.assertEqual((got["outcome"], got["carries"]), ("release", 1))
 
     def test_a_standard_the_gate_could_not_match_is_refused(self):
         for standard in ("./docs/REVIEW_STANDARD.md", "/docs/R.md", "docs//R.md", "'docs/R.md '", "[a, b]"):
@@ -146,9 +151,10 @@ class Decide(unittest.TestCase):
         judged = bare.replace("    skip_when_only:", "    judge: {run: ci/judge.py, with: [ci/rules.py]}\n    skip_when_only:")
         for name in ("factory.yml", "docs/REVIEW_STANDARD.md", "ci/judge.py", "ci/rules.py"):
             for form in (changed(name), changed("api/moved.py", status="renamed", previous_filename=name)):
-                got = decide(form, changed("api/x.py"), rules=judged)
+                got = decide(form, changed("api/x.py"), rules=judged, tier={"review": "code", "reasons": []})
                 self.assertEqual((got["outcome"], codes(got)), ("hold", ["changed.rules"]), name)
-        self.assertEqual(decide(changed("api/x.py"), rules=judged)["outcome"], "release")
+                self.assertEqual(codes(decide(form, changed("api/x.py"), rules=bare.replace("docs/REVIEW_STANDARD.md", name) if name.startswith("docs/") else bare))[:1],
+                                 ["changed.rules"] if name in ("factory.yml", "docs/REVIEW_STANDARD.md") else ["rules.passed"], name)       # with no judge named
         self.assertEqual(decide(changed("api/x.py"), tier={"review": "code", "reasons": []}, rules=judged)["outcome"], "release")
 
     def test_a_line_with_no_gate_holds_everything(self):
@@ -197,7 +203,7 @@ class Decide(unittest.TestCase):
         self.assertEqual(codes(decide(changed("api/x.py"), rules=judged)), ["risk.unknown"])
         self.assertEqual(decide(changed("api/x.py"), rules=judged, tier={"review": "code", "reasons": []})["outcome"], "release")
         bare = judged.split("          hold_when:")[0] + "      - shipping\n"
-        self.assertEqual(decide(changed("api/x.py"), rules=bare)["outcome"], "release")       # no risk rule: nothing to know
+        self.assertEqual(codes(decide(changed("api/x.py"), rules=bare)), ["risk.unknown"])        # on every gate: a failed judge must not go unseen
 
     def test_a_status_that_is_not_one_of_githubs_holds(self):
         for status in ("Renamed", "RENAMED", "renamed ", "rename", "R100", "moved", ["renamed"], 7, True, None):

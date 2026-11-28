@@ -105,6 +105,7 @@ class Settings(unittest.TestCase):
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - shipping: {unattended: false}\n", "go under `gate`"),
                           ("  - id: a\n    feeds: ['{api,web}/**']\n", "looks like a list"),
                           ("  - id: a\n    feeds: ['!docs/**']\n", "looks like a list"),
+                          ("  - id: a\n    feeds: ['[0-9]/**']\n", "looks like a list"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, hold_when: [{changed_release_path: true}]}\n", "needs `release_path`"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, wait_while: forever}\n", "wait_while must be"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true}\n      - gate: {unattended: true}\n", "more than one gate")):
@@ -114,11 +115,21 @@ class Settings(unittest.TestCase):
         self.assertTrue(issubclass(rg.GateError, config.ConfigError))
 
     def test_square_brackets_in_a_real_path_can_be_named(self):
-        text = RULES.replace("feeds: [api/**, migrations/**]", "feeds: ['app/[[]id]/**', 'app/[id]/**', api/**]")
+        text = RULES.replace("feeds: [api/**, migrations/**]", "feeds: ['app/[id]/**', 'app/[...slug]/**', 'app/[[...all]]/**', api/**]")
         cfg = config.parse(text)
         line = rg.lines(cfg)[0]
         got = rg.decide(line, cfg, facts(changed("app/[id]/page.tsx")))
         self.assertEqual((got["outcome"], got["carries"]), ("release", 1))
+
+    def test_brackets_that_could_only_be_a_set_of_characters_are_refused(self):
+        for pattern in ("migrations/[0-9]*.sql", "src/[a-z]/**", "x/[!a]/**", "x/[^a]/**", "app/[[]id]/**", "x/[]]/**", "v[0-9a-f]/**"):
+            with self.assertRaises(rg.GateError, msg=pattern) as caught:
+                rg.lines(config.parse(RULES.replace("- changed: [migrations/**]", f"- changed: ['{pattern}']")))
+            self.assertIn("set of characters", str(caught.exception))
+        for pattern in ("app/[id]/**", "app/[...slug]/**", "app/[[...all]]/**", "notes/[draft] plan.md", "a/[x_y]/**"):
+            self.assertTrue(rg.lines(config.parse(RULES.replace("- changed: [migrations/**]", f"- changed: ['{pattern}']"))), pattern)
+        got = decide(changed("migrations/001_add.sql"), rules=RULES.replace("- changed: [migrations/**]", "- changed: ['migrations/?*.sql']"))
+        self.assertEqual(codes(got), ["changed.path"])
 
     def test_a_standard_the_gate_could_not_match_is_refused(self):
         for standard in ("./docs/REVIEW_STANDARD.md", "/docs/R.md", "docs//R.md", "'docs/R.md '", "[a, b]"):

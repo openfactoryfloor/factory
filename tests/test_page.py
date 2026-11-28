@@ -91,7 +91,8 @@ class Gather(unittest.TestCase):
             said = {**gate_status("2026-01-15T12:20:00Z", "success", f"Review record for {A[:7]} says pass (a process control, not proof)"), "target_url": link}
             other = {**record(A, "pass", "2026-01-15T12:00:00Z", ident=77), "body": "an unrelated comment"}
             data, reviews = gather(Hub([pull()], statuses={A: [said]}, comments={13: [other]}))
-            for forged in ("https://evil.test/pull/12#issuecomment-77", "https://github.test/pull/12#issuecomment-77"):
+            for forged in ("https://evil.test/pull/12#issuecomment-77", "https://github.test/pull/12#issuecomment-77",
+                           "https://github.test/pull/13#issuecomment-77"):          # the last is the other record's true address
                 # ...even when the link is written to look like a comment on this pull request, and even when the
                 # comment it names is a real review record of another one.
                 real = {**record(A, "findings", "2026-01-15T12:00:00Z", ident=77), "html_url": "https://github.test/pull/13#issuecomment-77"}

@@ -114,7 +114,10 @@ def gather(gh, cfg: dict, limit: int = 60, context: str = review_gate.CONTEXT, r
             # Kept only when the comment read is the very one the step links to, and is a review record. Otherwise a
             # status whose link was written to end like a comment's could show somebody else's words as the review.
             body, link = bodies.get(s.get("rid")) or (None, None)
-            if body is None or link != s.get("link") or not RECORD.match(body):
+            # ...and it must be a comment on this very pull request: a status that links to another one's genuine
+            # record must not borrow it.
+            here = f"/pull/{c['number']}#issuecomment-{s.get('rid')}"
+            if body is None or link != s.get("link") or not str(link).endswith(here) or not RECORD.match(body):
                 s.pop("rid", None)
                 continue
             reviews[s["rid"]] = body if len(body) <= MAX_REVIEW else body[:MAX_REVIEW] + "\n\n(The rest is on GitHub.)"

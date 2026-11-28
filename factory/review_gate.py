@@ -362,7 +362,7 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None,
             cache[key] = copy.deepcopy(tier)
     if len(files) >= MAX_FILES:
         tier["review"] = risk.HIGH
-        tier["reasons"].append({"area": "unreadable diff", "file": "(pull request)", "rule": f"{MAX_FILES} or more changed files",
+        tier["reasons"].append({"area": "unreadable diff", "file": judge.WHOLE_CHANGE, "rule": f"{MAX_FILES} or more changed files",
                                 "why": "GitHub does not list them all, so the change is treated as high risk"})
         tier["areas"] = sorted(set(tier["areas"]) | {"unreadable diff"})
     comments, committed_at = [], None

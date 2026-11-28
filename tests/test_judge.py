@@ -329,6 +329,11 @@ class Answers(unittest.TestCase):
     def read(self, **answer):
         return judge.read_answer(answer, self.FILES)
 
+    def test_a_reason_whose_file_is_not_text_is_a_failed_judge(self):
+        with self.assertRaises(judge.JudgeFailed):
+            self.read(review="high", reasons=[{"area": "auth", "file": 7}])
+        self.assertEqual(self.read(review="high", reasons=[{"area": "auth"}])["reasons"][0]["file"], "")
+
     def test_its_reasons_are_marked_as_its_own_words(self):
         got = self.read(review="high", reasons=[{"area": "auth", "file": "api/x.py", "rule": "login() changed", "why": "w"}])
         self.assertEqual(got["reasons"][0]["from"], judge.FROM_JUDGE)
@@ -347,9 +352,9 @@ class Answers(unittest.TestCase):
         self.assertEqual(self.read(review="code", code=["api/x.py", "elsewhere.py", "api/x.py", "a.py"])["code"], ["api/x.py", "a.py"])
 
     def test_its_words_are_bounded_and_one_line(self):
-        got = self.read(review="high", reasons=[{"area": "a\nb" + "x" * 500, "file": 7, "rule": None, "why": "w\x1b[2J" + "y" * 900}])
+        got = self.read(review="high", reasons=[{"area": "a\nb" + "x" * 500, "file": "a/b.py", "rule": None, "why": "w\x1b[2J" + "y" * 900}])
         reason = got["reasons"][0]
-        self.assertEqual((len(reason["area"]), reason["file"], reason["rule"]), (80, "7", ""))
+        self.assertEqual((len(reason["area"]), reason["file"], reason["rule"]), (80, "a/b.py", ""))
         self.assertNotIn("\n", reason["area"])
         self.assertNotIn("\x1b", reason["why"])
         self.assertLessEqual(len(reason["why"]), 300)

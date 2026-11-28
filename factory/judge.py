@@ -47,6 +47,7 @@ FROM_JUDGE = "judge"             # marks a reason whose words are the judge's, w
 MAX_ANSWER = 2_000_000           # characters of answer read from it
 MAX_REASONS = 500
 FAILED_AREA = "judge failed"
+WHOLE_CHANGE = "(pull request)"  # stands where a file's name would, in a reason that is about the change as a whole
 JUDGE_WHY = "is the repository's own rule for how much care a change needs; a change here can lower the bar for every change"
 LIMITS = {"area": 80, "file": 300, "rule": 200, "why": 300}
 
@@ -172,6 +173,8 @@ def read_answer(answer: dict, files: list[dict]) -> dict:
     for r in given:
         if not isinstance(r.get("area"), str) or not r["area"].strip():
             raise JudgeFailed("a reason in its answer has no `area`")
+        if r.get("file") is not None and not isinstance(r["file"], str):
+            raise JudgeFailed("a reason in its answer has a `file` that is not text")
         reasons.append({**{k: one_line(r.get(k) if r.get(k) is not None else "", limit) for k, limit in LIMITS.items()}, "from": FROM_JUDGE})
     names = {n for f in files for n in (f.get("filename"), f.get("previous_filename")) if isinstance(n, str)}
     code = answer.get("code") if answer.get("code") is not None else []
@@ -181,7 +184,7 @@ def read_answer(answer: dict, files: list[dict]) -> dict:
     if reasons:
         level = risk.HIGH
     elif level == risk.HIGH:
-        reasons = [{"area": "judged high", "file": "(pull request)", "rule": "the repository's judge", "why": "it gave no reason"}]
+        reasons = [{"area": "judged high", "file": WHOLE_CHANGE, "rule": "the repository's judge", "why": "it gave no reason"}]
     if level != risk.NONE and not code:
         code = sorted(names)             # it asked for a review without saying of what: of everything
     return {"review": level, "files": len(files), "areas": sorted({r["area"] for r in reasons}), "reasons": reasons, "code": code}
@@ -228,6 +231,6 @@ def classify(gh, pr: dict, files: list[dict], cfg: dict, run=subprocess.run, dea
     except JudgeFailed as e:
         names = sorted({n for f in files for n in (f.get("filename"), f.get("previous_filename")) if isinstance(n, str) and n})
         tier = {"review": risk.HIGH, "files": len(files), "areas": [FAILED_AREA], "code": names,
-                "reasons": [{"area": FAILED_AREA, "file": "(pull request)", "rule": judge["run"],
+                "reasons": [{"area": FAILED_AREA, "file": WHOLE_CHANGE, "rule": judge["run"],
                              "why": f"the repository's judge could not decide ({e}), so the change is treated as high risk"}]}
     return floors(tier, files, cfg)

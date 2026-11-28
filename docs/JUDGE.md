@@ -54,7 +54,7 @@ It must print one JSON object on standard output and exit 0:
 | Field | Meaning |
 |---|---|
 | `review` | `none` (no review needed), `code` (a review) or `high` (a review, and high risk) |
-| `reasons` | For `high`: one for each thing that makes it so. `area` is required and is what the status names, so make it one of a fixed set of words and never text from the change; `file`, `rule` and `why` are shown to the reviewer |
+| `reasons` | For `high`: one for each thing that makes it so. `area` is required and is what the status names, so make it one of a fixed set of words and never text from the change; `file` is the changed file the reason is about, exactly as it is named in the question (a `file` that is not text makes the answer a failed judge; a reason with no `file` is about the change as a whole, and a release gate holds every line for it); `file`, `rule` and `why` are shown to the reviewer |
 | `code` | The changed files the review is of. Left out, it is every changed file |
 
 A script that already has such rules needs only a few lines:

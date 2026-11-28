@@ -103,6 +103,10 @@ class Settings(unittest.TestCase):
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, hold_when: [{changed: []}]}\n", "no paths"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, hold_when: [{open_action: Bad Kind}]}\n", "rule it does not know"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, release_path: [a]}\n", "would do nothing"),
+                          ("  - id: a\n    feeds: [x]\n    stations:\n      - shipping: {unattended: false}\n", "go under `gate`"),
+                          ("  - id: a\n    feeds: ['{api,web}/**']\n", "means nothing special"),
+                          ("  - id: a\n    feeds: ['[m]igrations/**']\n", "means nothing special"),
+                          ("  - id: a\n    feeds: ['!docs/**']\n", "means nothing special"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, hold_when: [{changed_release_path: true}]}\n", "needs `release_path`"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true, wait_while: forever}\n", "wait_while must be"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: true}\n      - gate: {unattended: true}\n", "more than one gate")):
@@ -173,6 +177,27 @@ class Decide(unittest.TestCase):
                     changed("api/x.py\n"), changed("api/x.py/"), changed(""), None, "api/x.py"):
             got = decide(good, bad)
             self.assertEqual((got["outcome"], codes(got)), ("hold", ["changes.unknown"]), bad)
+
+    def test_a_file_named_like_the_words_for_the_whole_change_cannot_place_a_failed_judge(self):
+        from factory import judge
+        bare = RULES.split("          hold_when:")[0] + "      - shipping\n"
+        failed = {"review": "high", "reasons": [{"area": judge.FAILED_AREA, "file": judge.WHOLE_CHANGE}]}
+        cut = "notes/" + "a" * (judge.LIMITS["file"] - 7) + "…"
+        self.assertEqual(len(cut), judge.LIMITS["file"])
+        for rules in (RULES, bare):
+            for extra in (changed(judge.WHOLE_CHANGE, status="added"), changed("notes.txt", status="renamed", previous_filename=judge.WHOLE_CHANGE),
+                          changed(judge.WHOLE_CHANGE, status="removed"), changed(cut)):
+                got = decide(changed("api/billing/charge.py"), extra, tier=failed, rules=rules)
+                self.assertEqual((got["outcome"], codes(got)), ("hold", ["changes.unknown"]), extra)
+            self.assertEqual(decide(changed("api/x.py"), changed("docs/(pull request)"), tier={"review": "code", "reasons": []}, rules=rules)["outcome"], "release")
+        self.assertEqual(judge.LIMITS["file"], 300)
+
+    def test_with_a_judge_named_the_lists_do_not_stand_in_for_its_answer(self):
+        judged = RULES.replace("    skip_when_only:", "    judge: {run: ci/judge.py}\n    skip_when_only:")
+        self.assertEqual(codes(decide(changed("api/x.py"), rules=judged)), ["risk.unknown"])
+        self.assertEqual(decide(changed("api/x.py"), rules=judged, tier={"review": "code", "reasons": []})["outcome"], "release")
+        bare = judged.split("          hold_when:")[0] + "      - shipping\n"
+        self.assertEqual(decide(changed("api/x.py"), rules=bare)["outcome"], "release")       # no risk rule: nothing to know
 
     def test_a_status_that_is_not_one_of_githubs_holds(self):
         for status in ("Renamed", "RENAMED", "renamed ", "rename", "R100", "moved", ["renamed"], 7, True, None):

@@ -47,6 +47,7 @@ One of three, with its reasons:
 
 In this order; the first that applies is the answer.
 
+0. The facts are not a mapping, or the settings are not what the factory's own reader gives: hold. (This comes before everything, a person's start included.)
 1. **A person started this release by hand: release.** Starting it is the approval, and nothing below is looked at. The caller must be sure it was a person.
 2. Started by anything but a merge or a person: hold.
 3. The repository's switch for unattended releases is off, or cannot be read: hold.
@@ -70,8 +71,8 @@ Whatever `hold_when` says, a change to any of these holds: **the factory file, t
 
 - **It judges everything since the last release**, not the newest merge: a release sends all of it. While a hold stands, later merges are judged together with what is held.
 - **A renamed file is judged under both its names.** A rename with no old name is not trusted, and holds.
-- **Names must be plain paths**: relative, forward slashes, no `.` or `..`, no outer spaces, no run of spaces, no character that does not print, at most 300 characters, and a status that is one of GitHub's. Anything else holds, since a rule could miss it. GitHub can in fact list a file whose name breaks these (a trailing space, a backslash, a leading quote mark); a release that includes one waits for a person. Names are compared exactly, letter for letter: case and accents as git stores them.
-- **Risk comes from the factory file's `risk` list**, or, when the caller hands it one, from the answer of the repository's own [judge](JUDGE.md) for the same files. With a judge the lists are not used: a file the lists call risky and the judge calls ordinary is released.
+- **Names must be plain paths**: relative, forward slashes, no `.` or `..`, no outer spaces, no run of spaces, no character that does not print, at most 300 characters, and a status that is one of GitHub's. Two names are refused because a judge's reason could carry them without meaning a file: `(pull request)`, and a 300-character name ending `…`. Anything else holds, since a rule could miss it. GitHub can in fact list a file whose name breaks these (a trailing space, a backslash, a leading quote mark); a release that includes one waits for a person. Names are compared exactly, letter for letter: case and accents as git stores them.
+- **Risk comes from the factory file's `risk` list**, or, where the factory file names a [judge](JUDGE.md), from the judge's answer for the same files, which the caller must hand over. With a judge the lists are not used: a file the lists call risky and the judge calls ordinary is released, and if a judge is named and no answer is handed over, a gate with `risk: high` holds.
 - **A risk that cannot be placed holds, on every gate.** A judge that failed, or said "high" and named no file, or named a file that is not among the changes, holds the line, whether or not the line's rules mention risk.
 - **A path the review station skips has no risk here either**, unless `never_skip` names it: a document or a test inside a risk area does not hold a release. If such a file is in fact released and matters (a template, a data file with a skipped ending), name it under `changed`.
 - **`risk` holds only for what feeds the line, so `feeds` must be complete.** A risky file the line releases but `feeds` leaves out is not held by `risk`. `changed` and `changed_release_path` hold wherever the file is: a database migration or a release script should hold a release even if it is not itself what is released.
@@ -80,7 +81,7 @@ Whatever `hold_when` says, a change to any of these holds: **the factory file, t
 
 ## Settings that are refused
 
-A `lines` section the gate cannot use is refused with the reason, and so is one that looks like a slip that would quietly hold nothing: a pattern that could never match a path (`migrations/`, `/migrations/**`, `./x`), `changed_release_path: true` with no `release_path`, a review standard or judge file not named as a plain path, a station called `Gate` or `gates`, a `gate` written beside `stations` and not under it, a key or a rule it does not know. YAML itself lets a key be written twice and keeps the last; the gate cannot see that. Nor can it tell a folder from a file: `changed: [migrations]` names one file called `migrations`, and holds nothing inside the folder. Write `migrations/**`.
+A `lines` section the gate cannot use is refused with the reason, and so is one that looks like a slip that would quietly hold nothing: a pattern that could never match a path (`migrations/`, `/migrations/**`, `./x`), a pattern using `{a,b}`, `[abc]` or a leading `!` (only `*` and `?` are special), a gate's settings written under another station, `changed_release_path: true` with no `release_path`, a review standard or judge file not named as a plain path, a station called `Gate` or `gates`, a `gate` written beside `stations` and not under it, a key or a rule it does not know. YAML itself lets a key be written twice and keeps the last; the gate cannot see that. Nor can it tell a folder from a file: `changed: [migrations]` names one file called `migrations`, and holds nothing inside the folder. Write `migrations/**`.
 
 ## For whoever calls it
 

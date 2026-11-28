@@ -60,10 +60,14 @@ class GateError(config.ConfigError):
 def plain_path(value) -> bool:
     """A path as GitHub gives it: relative, forward slashes, no empty, `.` or `..` part, no control characters, no
     outer spaces, not git's quoted form. Anything else is not a name the rules can be trusted to match."""
-    # `judge.one_line` is what a judge's reasons are cut to. A name it would alter (over 300 characters, a character
-    # that does not print, a run of spaces) could not be matched to the reason given for it, so it is not plain.
+    # `judge.one_line` is what a judge's reasons are cut to. A name it would alter (too long, a character that does
+    # not print, a run of spaces) could not be matched to the reason given for it, so it is not plain. Nor is a name
+    # that a reason could carry without meaning that file: the words that stand for the whole change, or a name that
+    # reads as one that was cut (full length, ending in the mark the cut leaves).
+    limit = judge.LIMITS["file"]
     return type(value) is str and bool(value) and value == value.strip() and "\\" not in value and not value.startswith('"') \
-        and not any(part in ("", ".", "..") for part in value.split("/")) and value == judge.one_line(value, 300)
+        and not any(part in ("", ".", "..") for part in value.split("/")) and value == judge.one_line(value, limit) \
+        and value != judge.WHOLE_CHANGE and not (len(value) == limit and value.endswith("…"))
 
 
 def _patterns(value, where: str) -> list[str]:
@@ -76,6 +80,8 @@ def _patterns(value, where: str) -> list[str]:
         # slash, `./`, `..`, a backslash, outer spaces) would silently hold nothing, so it is refused.
         if not plain_path(p):
             raise GateError(f"{where} has a pattern that could never match a path: {str(p)[:60]!r} (write it like migrations/** or scripts/release.py)")
+        if p.startswith("!") or any(ch in p for ch in "{}[]"):
+            raise GateError(f"{where} has a pattern with a character that means nothing special here and would be matched as itself: {p[:60]!r} (only * and ? are special; write each path out)")
         risk.compile_glob(p)
     return list(value)
 
@@ -167,6 +173,8 @@ def lines(cfg: dict) -> list[dict]:
                 gates.append(settings)
             elif name.strip().lower().rstrip("s") == "gate":
                 raise GateError(f"line {ident}: a station is called {name!r}; the gate is written `gate`")
+            elif isinstance(settings, dict) and any(k in settings for k in ("unattended", "hold_when", "release_path", "wait_while")):
+                raise GateError(f"line {ident}: station {name!r} has a gate's settings; they go under `gate`")
         if len(gates) > 1:
             raise GateError(f"line {ident} has more than one gate")
         out.append({"id": ident, "feeds": feeds, "gate": _gate(gates[0], f"line {ident} gate") if gates else None})
@@ -240,6 +248,10 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None) ->
             reasons.append(_reason("changed.path", "a path that always waits for a person changed", hit))
     # A level of risk that was handed over is looked at on every gate, for what cannot be placed: a judge that failed
     # must hold a line whether or not that line's rules mention risk. What can be placed holds only under `risk: high`.
+    # Where the factory file names a judge, the lists are not what decides the level, so they are not used here
+    # either: with no level handed over, the risk is not known.
+    if tier is None and gate["risk"] and (cfg.get("review") or {}).get("judge"):
+        return reasons + [_reason("risk.unknown", "the repository's judge decides the level of risk, and its answer was not handed over")]
     found = tier if tier is not None else risk.classify(files, cfg) if gate["risk"] else None
     if found is not None:
         given = risk_reasons(found)

@@ -48,6 +48,7 @@ lines:
       - shipping
       - evaluate: { watch: 50m, compare: 7d, on_breach: rollback }
 
+  # A line with no gate is never released unattended by the factory's release gate.
   - id: website
     feeds: [site/**]
     adapter: static-site

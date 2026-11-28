@@ -29,7 +29,7 @@ or
 <!-- independent-review sha=<head commit> verdict=findings -->
 ```
 
-Directly below the marker comes a short block for a reader who does not read code: the owner, or an agent asked how things are going. Its heading is exactly `**In short**`, on a line of its own, and each line under it starts with `- `:
+Near the top of the record, below the marker (and below a title and a line or two about the reviewer, if the record has them), comes a short block for a reader who does not read code: the owner, or an agent asked how things are going. Its heading is exactly `**In short**`, on a line of its own, and each line under it starts with `- `:
 
 ```
 **In short**
@@ -37,7 +37,7 @@ Directly below the marker comes a short block for a reader who does not read cod
 - The nightly report would silently leave out refunds.
 ```
 
-For findings, write one plain sentence for each blocking finding: what would go wrong, and for whom. No file names, function names or jargon; those belong further down. For a pass, write one sentence saying what the change does. Keep each line under about 240 characters. Tools that report on the factory quote these lines as they stand, so they should make sense to someone who has not seen the change.
+For findings, write one plain sentence for each blocking finding: what would go wrong, and for whom. No file names, function names or jargon; those belong further down. For a pass, write one sentence saying what the change does. Keep each line under about 240 characters, and the block to ten lines; it ends at the first line that does not start with `- `. Tools find the block by its heading, in the first forty lines of the record. Tools that report on the factory quote these lines as they stand, so they should make sense to someone who has not seen the change.
 
 Below that, in full: what was checked, each blocking finding with the file and line, then any remarks that do not block, and how the change would be undone. A pass has the same shape, with no blocking findings. If the record is posted from the same login as the author's, say so in it.
 

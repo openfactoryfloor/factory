@@ -76,7 +76,7 @@ Whatever the judge answers:
 - **A reason makes a change high.** An answer cannot name a risk and call the change safe.
 - **A judge that fails makes the change high risk.** If it exits with an error, takes more than 60 seconds (or what is left of the run's allowance), prints something that is not the answer above, or one of its files is missing from the default branch, the change is treated as high risk, with the area `judge failed` and what went wrong (its exit code or the kind of fault; what it printed to standard error is not kept, so run it by hand to see that). A judge can never make a change need less care by breaking.
 - **The status says "being judged" first.** Before each run of a judge, on whichever of its looks at the commit, the gate sets the status to pending ("Working out how much care this change needs"). If the run dies while judging, the commit is left pending and not on an earlier success. Pending blocks the merge only where the status is a required check. Re-run the gate's job.
-- **One allowance of time, and each pull request judged once.** Several open pull requests can share a head commit, and each is judged. One run of the gate has 150 seconds of judging in all; a pull request that gets no time is treated as high risk. The gate looks at a commit more than once in a run, to confirm what it wrote, and it does not ask the judge again for a pull request it has already asked about, so confirming is quick. The allowance covers the judging and the fetching of file text; it is for the whole job, however many commits it settles. A change to the judge or the factory file on the default branch during a run is seen by the next run, not by that one.
+- **One allowance of time, and each pull request judged once.** Several open pull requests can share a head commit, and each is judged. One run of the gate has 150 seconds of judging in all; a pull request that gets no time is treated as high risk. The gate looks at a commit more than once in a run, to confirm what it wrote, and it does not ask the judge again for a pull request it has already asked about (unless that pull request's files or base, or the review station's part of the factory file, have changed since), so confirming is quick. The allowance covers the judging and the fetching of file text; it is for the whole job, however many commits it settles. A change to the judge's own files on the default branch during a run is seen by the next run, not by that one; a change to the review station's part of the factory file is seen at the gate's next look.
 
 ## How it is run, and what that means for safety
 
@@ -99,6 +99,25 @@ gh api repos/OWNER/REPO/pulls/NUMBER/files --paginate \
 ```
 
 (That hands it the same entries the gate does, but no `content` or `base_content`; add them by hand for files your rules read.)
+
+## Writing a judge: what to get right
+
+- **Judge a renamed file under both its names.** GitHub lists a rename with the new name in `filename` and the old one in `previous_filename`. A judge that reads only `filename` lets a workflow, a test or anything else risky be moved away, or renamed to look like prose, without the care its old place called for. The factory file's own lists judge both ends; a judge must too.
+- **Treat what you cannot read as high.** A missing `patch`, a null `content`, a file that does not parse.
+- **Give areas as fixed words.** Never build an area from the change's text.
+- **Test it** the way the gate runs it: JSON in, JSON out, exit 0, and a non-zero exit on input it cannot use.
+- **Keep it quick.** It has 60 seconds at most and shares 150 with every other judge run of the job.
+
+## Edges worth knowing
+
+The first three err on the strict side.
+
+- If the gate announces a judge run on a look after its first, and the commit then stops being any open pull request's head, the status on that commit is left pending. Nothing merges from a commit that is no pull request's head, and the gate judges nothing there, so a re-run does not change it; it is judged afresh when a pull request is on that commit again.
+- If new pull requests keep appearing on one commit during a run (three in a row), the gate gives up with `error`. Re-run the gate's job.
+- A new head pushed during a run is settled by the same job from what is left of the allowance; with none left it comes out `judge failed`. A later run of the gate on that head (the push's own, or a re-run) judges it properly.
+- **Not strict: a change to the judge's own files during a run is not seen by that run.** Within one run, a pull request the judge has been asked about keeps its answer while its head, its base, its list of files and the review station's part of the factory file all stay the same. If the judge's script or a `with` file changes on the default branch during that run, the answer already given stands until the gate next runs on that commit. (A change to the review station's keys in the factory file is seen: the judge is asked again. Such a change between looks can also leave the commit pending, or after three in one run end in `error`, as above.)
+- The allowance bounds the judging, and is checked before each file's text is fetched. It does not cut short a fetch already under way, or the fetch of the judge's own files.
+- `--dry-run` runs the judge and announces nothing.
 
 ## What is not built
 

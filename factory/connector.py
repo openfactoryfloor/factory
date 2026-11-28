@@ -101,6 +101,7 @@ def connect(environ, run=subprocess.run):
         cfg = config.parse(gh._request("GET", f"contents/{config.FILE}", accept="application/vnd.github.raw+json").decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
         raise Refused(f"{repo} has no {config.FILE} on its default branch, or cannot be read with this access." if e.code == 404
+                      else f"GitHub failed on the request (HTTP {e.code}); try again later." if e.code >= 500
                       else f"GitHub refused the request (HTTP {e.code}).") from e
     except config.ConfigError as e:
         raise Refused(f"{repo}'s factory file cannot be used: {status.one_line(e, 200)}") from e

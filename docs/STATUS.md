@@ -61,7 +61,7 @@ For each open change, where it stands on its present head commit:
 
 Drafts are listed apart, by number and title only, whatever has been said about them. Then, for the last few days: how many changes were accepted, how many with no send-back, the typical time from opened to accepted (the middle one), and each accepted change with how long it took.
 
-"Why" comes from the review record. A record opens with a block headed `**In short**` (see the [review standard](REVIEW_STANDARD.md)), one plain sentence for each blocking finding, and the report gives those lines, taking the first such heading in the record. A record written before that was the standard, or without the block, is reported as having no plain-words summary.
+"Why" comes from the review record. A record carries, near its top, a block headed `**In short**` (see the [review standard](REVIEW_STANDARD.md)), one plain sentence for each blocking finding, and the report gives those lines, taking the first such heading in the record's first forty lines. A record written before that was the standard, or without the block, is reported as having no plain-words summary.
 
 ## What to know before relying on it
 
@@ -71,7 +71,7 @@ Drafts are listed apart, by number and title only, whatever has been said about 
 - **A status set by hand.** A status under the gate's name that is not in the gate's words shows here as "passed review" when it is a success and "waiting for review" otherwise, without the mark the record gives it.
 - **Two open changes on one head commit.** The gate sets one status for both. One of them can show as passed here while GitHub shows a failure on that commit (see the record's limits).
 - **"With no send-back recorded"** means none in the record. A review of a version that had already been replaced leaves no event, so the true number can be lower.
-- **A gate that died while judging.** Where the factory file names a judge, the gate marks a commit "being judged" before it decides. If that run dies, the commit stays pending on GitHub, and this report shows what the gate said before that. Re-run the gate's job.
+- **A gate that died while judging.** Where the factory file names a judge, the gate marks a commit "being judged" before it decides. If that run dies, the commit stays pending on GitHub, and this report shows what the gate said before that. Re-run the gate's job. (A commit can also be left pending when it stops being any pull request's head while the gate is confirming an answer; that commit is then nobody's to merge.)
 - **One branch.** When the factory file names a `branch`, only changes into that branch are reported. "No changes are open" then means none into it.
 - **It asks GitHub a lot.** About six requests for each change it reports, so a busy repository can use much of a token's hourly allowance in one run.
 - **Up to 100 open changes** are read, and changes closed in the chosen days from the 100 most recently updated. The report says so when GitHub's answer to either list came back full.

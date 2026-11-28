@@ -35,7 +35,7 @@ import urllib.error
 from . import config, risk
 
 JUDGE_SECONDS = 60
-MAX_CONTENT = 2_000_000          # characters of one file's text handed to the judge
+MAX_CONTENT = 10_000_000         # characters of one file's text handed to the judge (a real repository has one of 3.5 million)
 MAX_CONTENT_FILES = 20           # changed files whose text is fetched for it
 MAX_ANSWER = 2_000_000           # characters of answer read from it
 MAX_REASONS = 500

@@ -39,7 +39,7 @@ The gate runs `python3 scripts/ci/factory_judge.py` with one JSON object on stan
            {"filename": "b.py", "status": "renamed", "previous_filename": "a.py"}]}
 ```
 
-`files` is GitHub's list of the pull request's files. `patch` is absent when GitHub gives none (a binary file, a very large diff). `content` and `base_content` are present only for files matching `contents`; either is `null` when the text could not be had or is over two million characters, and `base_content` is `""` for a new file.
+`files` is GitHub's list of the pull request's files. `patch` is absent when GitHub gives none (a binary file, a very large diff). `content` and `base_content` are present only for files matching `contents`; either is `null` when the text could not be had or is over ten million characters, and `base_content` is `""` for a new file.
 
 It must print one JSON object on standard output and exit 0:
 

@@ -346,7 +346,12 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None,
     # status is then as quick as it is without a judge, and cannot be what the job runs out of time on.
     listed = hashlib.sha256(json.dumps([[f.get(k) for k in ("filename", "status", "sha", "previous_filename")] for f in files],
                                        default=str).encode()).hexdigest()
-    key = (number, head_sha, (pr.get("base") or {}).get("sha"), listed)
+    # The factory file is part of the key: its floors (never_skip, the standard's path, the judge's files) are in
+    # the answer, so a factory file that changes during a run must not be answered from memory.
+    # Only the review station's part, which is what the answer depends on, and only when there is a memory (a judge
+    # is named). `repr` and not JSON: the file is the repository's to write, and YAML allows keys JSON cannot sort.
+    rules = hashlib.sha256(repr(cfg.get("review")).encode("utf-8", "replace")).hexdigest() if cache is not None else None
+    key = (number, head_sha, (pr.get("base") or {}).get("sha"), listed, rules)
     if cache is not None and key in cache:
         tier = copy.deepcopy(cache[key])
     else:
@@ -431,7 +436,10 @@ def settle(gh, number: int, sha: str, args, judging: dict | None = None) -> int:
     commit is no pull request's head, nothing more is written, and what is there is left.
 
     Once this function has written, it never leaves a status it could not confirm: if it cannot look again, or the
-    answer keeps changing, it writes `error`. Returns the job's exit code."""
+    answer keeps changing, it writes `error`. One case leaves `pending`: with a judge named, when the look that
+    confirms has announced a judge run and the commit then stops being any open pull request's head. Nothing is
+    judged on a commit that is no pull request's head, so pending is left, which is the strict direction, until a
+    pull request is on the commit again. Returns the job's exit code."""
     wrote, pending = False, False
     judging = judging if judging is not None else {}     # one allowance of time and one memory for the whole job
 

@@ -104,6 +104,18 @@ class Gather(unittest.TestCase):
             step = [s for s in data["changes"][0]["steps"] if s["k"] == "passed"][0]
             self.assertEqual(("link" in step, "rid" in step, reviews), (kept, False, {}), link)
 
+    def test_a_record_is_shown_only_for_its_own_commit_and_verdict_and_in_any_spacing_the_gate_reads(self):
+        loose = f"<!--independent-review  sha={A.upper()}\tverdict=findings-->\n**In short**\n- Loose spacing."
+        data, reviews = gather(sent_back(loose))
+        self.assertEqual(data["changes"][0]["steps"][1].get("why"), ["Loose spacing."])
+        for body in (f"<!-- independent-review sha={'b' * 40} verdict=findings -->\nfor another commit",
+                     f"<!-- independent-review sha={A} verdict=pass -->\nthe other verdict", "no marker at all"):
+            gh = sent_back()
+            gh.get = lambda path, gh=gh, body=body: {**gh.comments[12][0], "body": body} if path.startswith("issues/comments/") else FakeGitHub.get(gh, path)
+            data, reviews = gather(gh)
+            self.assertEqual(("rid" in data["changes"][0]["steps"][1], reviews), (False, {}), body)
+        self.assertNotIn("_sha", json.dumps(gather(sent_back())[0]))
+
     def test_a_hand_set_wait_is_not_folded_into_the_one_before(self):
         gh = Hub([pull()], statuses={A: [gate_status("2026-01-15T12:06:00Z", "failure", f"No independent review recorded for {A[:7]}"),
                                          gate_status("2026-01-15T12:08:00Z", "failure", "Somebody's own words", ident=2)]})

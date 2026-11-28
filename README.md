@@ -12,6 +12,8 @@ The independent-review gate. It reads the risk rules from your `factory.yml`, wo
 
 This repository runs on itself: its own [factory.yml](factory.yml) and gate judge its pull requests.
 
+The record as a page. `python -m factory.page --out record.html` writes the factory's record as one self-contained page a person can read: every change as a row, its journey as a run of marks, each send-back with the review's own plain-words summary. See [docs/RECORD_PAGE.md](docs/RECORD_PAGE.md).
+
 A repository's own judge. Where paths cannot say how risky a change is (which function of a large file changed, whether a migration only adds), the factory file can name the repository's own script to decide, with the factory's safeguards kept on top. See [docs/JUDGE.md](docs/JUDGE.md).
 
 The automatic reviewer. An optional station that does the review: when a change's tests pass, a model reads it against your standard and records pass or findings. It uses your own Claude subscription or API key, has no tools, and by default leaves high-risk changes to a person. A scheduled health check opens an issue when its credential stops working. See [docs/AUTOMATIC_REVIEWER.md](docs/AUTOMATIC_REVIEWER.md).

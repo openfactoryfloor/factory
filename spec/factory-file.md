@@ -103,11 +103,14 @@ lines:
 | `unattended` | `true` lets a shipment leave without a person unless a `hold_when` rule matches. `false` holds every shipment |
 | `hold_when: risk` | Hold when anything since the last shipment touches a `risk` area |
 | `hold_when: changed` | Hold when anything since the last shipment touches these paths |
-| `hold_when: changed_release_path` | Hold when the factory's own release code or this file changed |
+| `hold_when: changed_release_path` | Hold when the release's own machinery (the paths under `release_path`) or this file changed |
+| `release_path` | The paths that are the release's own machinery: the workflow that releases, the scripts it runs. Used by `changed_release_path` |
 | `hold_when: open_action` | Hold while an `action.needed` of this kind is open |
 | `wait_while` | Wait, without holding, while the condition is true |
 
 A gate judges everything since the last shipment on its line, not only the newest merge, because a shipment releases all of it.
+
+`risk` holds for changes that feed this line. `changed` and `changed_release_path` hold wherever the path is, on the line or not. When nothing since the last shipment feeds the line and no rule holds, there is nothing to ship. A shipment a person starts by hand is not judged: starting it is the approval. Anything the gate cannot work out is a hold. The rules are in `factory/release_gate.py` ([the release gate](../docs/RELEASE_GATE.md)); what gathers the facts and tells a person is not built yet.
 
 A held shipment always raises an `action.needed` event naming what is held, why, and the one thing a person must do.
 

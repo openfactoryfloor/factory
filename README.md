@@ -12,6 +12,8 @@ The independent-review gate. It reads the risk rules from your `factory.yml`, wo
 
 This repository runs on itself: its own [factory.yml](factory.yml) and gate judge its pull requests.
 
+The release gate's rules. `factory/release_gate.py` answers, for one line, whether what has been merged since the last release may go out without a person. It is the decision only: nothing gathers its facts or acts on its answer yet. See [docs/RELEASE_GATE.md](docs/RELEASE_GATE.md).
+
 A repository's own judge. Where paths cannot say how risky a change is (which function of a large file changed, whether a migration only adds), the factory file can name the repository's own script to decide, with the factory's safeguards kept on top. See [docs/JUDGE.md](docs/JUDGE.md).
 
 The automatic reviewer. An optional station that does the review: when a change's tests pass, a model reads it against your standard and records pass or findings. It uses your own Claude subscription or API key, has no tools, and by default leaves high-risk changes to a person. A scheduled health check opens an issue when its credential stops working. See [docs/AUTOMATIC_REVIEWER.md](docs/AUTOMATIC_REVIEWER.md).

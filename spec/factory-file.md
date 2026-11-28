@@ -58,7 +58,7 @@ Three rules decide how much care a change needs:
 
 - **None:** it touches only paths in the review station's `skip_when_only`.
 - **Code:** it touches anything else, outside every risk area. It needs a review.
-- **High:** it touches a risk area. It needs a review, and release gates hold.
+- **High:** it touches a risk area. It needs a review, and a release gate with `hold_when: risk: high` holds the lines it feeds.
 
 A skipped path never raises the level, even inside a risk area: a test beside sensitive code is still a test. A path listed under the review station's `never_skip` is not a skipped path, whatever `skip_when_only` says. There are two exceptions, both always high whatever the skip paths say: `factory.yml` itself, because it holds the rules that judge every change, and the file the review station names as its `standard`, because it is what reviewers follow. The gate reads those rules from the default branch, so a pull request cannot loosen the rules that judge it.
 
@@ -101,7 +101,7 @@ lines:
 | Key | Meaning |
 |---|---|
 | `unattended` | `true` lets a shipment leave without a person unless a `hold_when` rule matches. `false` holds every shipment |
-| `hold_when: risk` | Hold when anything since the last shipment touches a `risk` area |
+| `hold_when: risk` | Hold when anything since the last shipment that feeds this line touches a `risk` area |
 | `hold_when: changed` | Hold when anything since the last shipment touches these paths |
 | `hold_when: changed_release_path` | Hold when the release's own machinery (the paths under `release_path`) or this file changed |
 | `release_path` | The paths that are the release's own machinery: the workflow that releases, the scripts it runs. Used by `changed_release_path` |
@@ -110,7 +110,7 @@ lines:
 
 A gate judges everything since the last shipment on its line, not only the newest merge, because a shipment releases all of it.
 
-`risk` holds for changes that feed this line. `changed` and `changed_release_path` hold wherever the path is, on the line or not. When nothing since the last shipment feeds the line and no rule holds, there is nothing to ship. A shipment a person starts by hand is not judged: starting it is the approval. Anything the gate cannot work out is a hold. The rules are in `factory/release_gate.py` ([the release gate](../docs/RELEASE_GATE.md)); what gathers the facts and tells a person is not built yet.
+`risk` holds for changes that feed this line. `changed` and `changed_release_path` hold wherever the path is, on the line or not. A change to this file, to the review standard, or to the judge and its files always holds, whatever `hold_when` says. A line with no gate is never released unattended. When nothing since the last shipment feeds the line and no rule holds, there is nothing to ship. A shipment a person starts by hand is not judged: starting it is the approval. Anything the gate cannot work out is a hold. The rules are in `factory/release_gate.py` ([the release gate](../docs/RELEASE_GATE.md)); what gathers the facts and tells a person is not built yet.
 
 A held shipment always raises an `action.needed` event naming what is held, why, and the one thing a person must do.
 

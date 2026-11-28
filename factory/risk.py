@@ -2,7 +2,7 @@
 
     none   only paths the review station skips (prose, tests and the like): no review
     code   something else changed, outside every risk area: a review
-    high   a risk area was touched, or the factory file itself: a review, and release gates hold
+    high   a risk area was touched, or the factory file itself: a review, and a release gate may hold (release_gate.py)
 
 A path the review station skips never raises the level, even inside a risk area: a test beside sensitive code is
 still a test. There are two exceptions, both always high whatever the skip paths say: the factory file, which holds

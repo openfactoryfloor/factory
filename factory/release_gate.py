@@ -9,8 +9,13 @@ A gate judges everything since the last release on its line, not only the newest
 all of it.
 
 EVERY UNKNOWN IS A HOLD. No record of the last release, a last release that is not in this history, a list of
-changes that could not be worked out or is cut short, a list of open actions that could not be read, a fact of the
-wrong kind: each holds. Nothing here can turn "not known" into "release".
+changes that could not be worked out or is cut short, a changed file whose name is not a plain path, a level of risk
+that names no file or a file that is not among the changes, a list of open actions that could not be read, a fact of
+the wrong kind, an error inside the gate itself: each holds. Nothing here can turn "not known" into "release".
+
+THE RULES THAT JUDGE ARE NEVER RELEASED UNATTENDED. A change to the factory file, to the review standard it names,
+or to the repository's judge and its files always holds, whatever `hold_when` says: a merge that loosens the rules
+must not be judged by the rules it loosened.
 
 A PERSON'S OWN START IS NOT JUDGED. When a person starts a release by hand, that is the approval: the answer is
 release, whatever the rules would say. The caller must be sure the start really was a person's (on GitHub, a
@@ -51,12 +56,23 @@ class GateError(config.ConfigError):
     """The factory file's `lines` cannot be used. A gate that cannot read its settings must hold, not guess."""
 
 
+def plain_path(value) -> bool:
+    """A path as GitHub gives it: relative, forward slashes, no empty, `.` or `..` part, no control characters, no
+    outer spaces, not git's quoted form. Anything else is not a name the rules can be trusted to match."""
+    return isinstance(value, str) and bool(value) and value == value.strip() and "\\" not in value and not value.startswith('"') \
+        and not any(part in ("", ".", "..") for part in value.split("/")) and not any(ch < " " or ch == "\x7f" for ch in value)
+
+
 def _patterns(value, where: str) -> list[str]:
     if value is None:
         return []
-    if not isinstance(value, list) or not all(isinstance(p, str) and p for p in value):
+    if not isinstance(value, list):
         raise GateError(f"{where} must be a list of path patterns")
     for p in value:
+        # A pattern is a plain path with * and ? in it. One that could never match a path (a leading or trailing
+        # slash, `./`, `..`, a backslash, outer spaces) would silently hold nothing, so it is refused.
+        if not plain_path(p):
+            raise GateError(f"{where} has a pattern that could never match a path: {str(p)[:60]!r} (write it like migrations/** or scripts/release.py)")
         risk.compile_glob(p)
     return list(value)
 
@@ -102,8 +118,11 @@ def _gate(value, where: str) -> dict:
 
 
 def lines(cfg: dict) -> list[dict]:
-    """The factory file's lines that have a gate: [{"id", "feeds", "gate": {...}}]. Raises GateError if `lines` is
-    there but cannot be used. A line with no gate station is left out: nothing here decides for it."""
+    """The factory file's lines: [{"id", "feeds", "gate": {...} or None}]. Raises GateError if `lines` is there but
+    cannot be used. A line with no gate station has `gate: None`, and `decide` holds everything on it.
+
+    A key or a station that looks like a slip (`Gate`, `gates`, `gate` beside `stations`) is refused, not passed
+    over: a gate that is not read would hold nothing."""
     raw = (cfg.get("raw") or {}).get("lines")
     if raw is None:
         return []
@@ -117,27 +136,47 @@ def lines(cfg: dict) -> list[dict]:
         if ident in seen:
             raise GateError(f"two lines are called {ident}")
         seen.add(ident)
+        unknown = sorted((k for k in line if k not in ("id", "feeds", "adapter", "stations")), key=str)
+        if unknown:
+            raise GateError(f"line {ident} has a key it does not know: {str(unknown[0])[:40]} (a gate goes under `stations`)")
         feeds = _patterns(line.get("feeds"), f"line {ident} feeds")
         if not feeds:
             raise GateError(f"line {ident} has no `feeds`: nothing would ever be on it")
         stations = line.get("stations") if line.get("stations") is not None else []
         if not isinstance(stations, list):
             raise GateError(f"line {ident} stations must be a list")
-        gates = [s["gate"] for s in stations if isinstance(s, dict) and "gate" in s]
-        if any(s == "gate" for s in stations):
-            raise GateError(f"line {ident}: a gate needs settings (`unattended` at least)")
+        gates = []
+        for station in stations:
+            if isinstance(station, str):
+                name, settings = station, None
+            elif isinstance(station, dict) and len(station) == 1 and isinstance(next(iter(station)), str):
+                (name, settings), = station.items()
+            else:
+                raise GateError(f"line {ident}: each station is a name, or one name with its settings")
+            if name == "gate":
+                if settings is None:
+                    raise GateError(f"line {ident}: a gate needs settings (`unattended` at least)")
+                gates.append(settings)
+            elif name.strip().lower().rstrip("s") == "gate":
+                raise GateError(f"line {ident}: a station is called {name!r}; the gate is written `gate`")
         if len(gates) > 1:
             raise GateError(f"line {ident} has more than one gate")
-        if gates:
-            out.append({"id": ident, "feeds": feeds, "gate": _gate(gates[0], f"line {ident} gate")})
+        out.append({"id": ident, "feeds": feeds, "gate": _gate(gates[0], f"line {ident} gate") if gates else None})
     return out
 
 
-def names(f) -> list[str]:
-    """Both names of a changed file: a rename is judged where it left and where it arrived."""
-    if not isinstance(f, dict):
-        return []
-    return list(dict.fromkeys(n for n in (f.get("filename"), f.get("previous_filename")) if isinstance(n, str) and n))
+def names(f) -> list[str] | None:
+    """Both names of a changed file, as GitHub gives them: a rename is judged where it left and where it arrived.
+    None when the entry cannot be trusted: no plain `filename`, a `previous_filename` that is not a plain path, or a
+    rename with no old name."""
+    if not isinstance(f, dict) or not plain_path(f.get("filename")):
+        return None
+    old = f.get("previous_filename")
+    if old is None:
+        return None if f.get("status") == "renamed" else [f["filename"]]
+    if not plain_path(old):
+        return None
+    return list(dict.fromkeys((f["filename"], old)))
 
 
 def _reason(code: str, text: str, files=()) -> dict:
@@ -149,33 +188,62 @@ def _answer(outcome: str, reasons: list[dict], carries: int = 0) -> dict:
     return {"outcome": outcome, "release": outcome == RELEASE, "reasons": reasons, "carries": carries}
 
 
+def rule_files(cfg: dict) -> list[str]:
+    """The files that are the rules themselves: the factory file, the review standard, the judge and its files."""
+    review = cfg.get("review") or {}
+    judge = review.get("judge") or {}
+    found = [config.FILE, review.get("standard"), judge.get("run"), *(judge.get("with") or [])]
+    return [f for f in found if isinstance(f, str) and f]
+
+
+def risk_reasons(tier) -> list[dict] | None:
+    """A level of care's reasons, checked: None when it is not of the shape `risk.classify` and the judge give."""
+    if not isinstance(tier, dict) or tier.get("review") not in (risk.NONE, risk.CODE, risk.HIGH) or not isinstance(tier.get("reasons"), list):
+        return None
+    for r in tier["reasons"]:
+        if not isinstance(r, dict) or not isinstance(r.get("area"), str) or not r["area"] or not isinstance(r.get("file"), str):
+            return None
+    return tier["reasons"]
+
+
 def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None) -> list[dict]:
-    """Every `hold_when` rule about what changed that matches. `tier` is the level of care already worked out for
-    these files (by the repository's judge); without it the factory file's own lists are used."""
+    """Every rule about what changed that matches. `files` have all passed `names`. `tier` is the level of care
+    already worked out for these same files (by the repository's judge); without it the factory file's lists are used.
+
+    A reason for high risk holds when its file feeds this line, and also when its file is not one of the changed
+    files at all (a judge that failed names no file): what cannot be placed is not assumed to be elsewhere."""
     gate, reasons = line["gate"], []
-    every = [n for f in files for n in names(f)]
+    every = list(dict.fromkeys(n for f in files for n in names(f)))
     fed = {n for f in files if any(risk.first_match(n, line["feeds"]) for n in names(f)) for n in names(f)}
+    rules = [n for n in every if n in rule_files(cfg)]
+    if rules:
+        reasons.append(_reason("changed.rules", "the rules that judge changes were themselves changed", rules))
     if gate["release_path_holds"]:
-        hit = [n for n in every if n == config.FILE or risk.first_match(n, gate["release_path"])]
+        hit = [n for n in every if risk.first_match(n, gate["release_path"])]
         if hit:
-            reasons.append(_reason("changed.release_path", "the release's own machinery, or the factory file, changed", hit))
+            reasons.append(_reason("changed.release_path", "the release's own machinery changed", hit))
     if gate["changed"]:
         hit = [n for n in every if risk.first_match(n, gate["changed"])]
         if hit:
             reasons.append(_reason("changed.path", "a path that always waits for a person changed", hit))
     if gate["risk"]:
         found = tier if tier is not None else risk.classify(files, cfg)
+        given = risk_reasons(found)
+        if given is None:
+            return reasons + [_reason("risk.unknown", "the level of risk could not be worked out")]
         by_area: dict[str, list[str]] = {}
-        for r in found.get("reasons") or []:
-            if isinstance(r, dict) and r.get("file") in fed:
-                by_area.setdefault(str(r.get("area") or "high risk"), []).append(r["file"])
+        for r in given:
+            if r["file"] in fed or r["file"] not in every:
+                by_area.setdefault(r["area"], []).append(r["file"])
+        if found["review"] == risk.HIGH and not given:
+            by_area["no area was named"] = []
         for area, hit in by_area.items():
             reasons.append(_reason("risk.high", f"high risk: {area}", hit))
     return reasons
 
 
 def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict:
-    """The gate's answer for one line.
+    """The gate's answer for one line. It never raises: an error inside it is a hold.
 
     `facts`:
       event            "person" (a person started this release by hand) or "merge"
@@ -189,7 +257,13 @@ def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict
     Returns {"outcome": release|hold|nothing, "release": bool, "reasons": [{code, text, files, files_in_all}],
     "carries": how many changed files feed this line}. `nothing` means nothing since the last release feeds this
     line and no rule holds: there is no release to make."""
-    gate = line["gate"]
+    try:
+        return _decide(line, cfg, facts, tier)
+    except Exception as e:  # noqa: BLE001  whatever went wrong, the answer is not "release"
+        return _answer(HOLD, [_reason("gate.failed", f"the gate itself failed ({type(e).__name__}); this is a fault to report")])
+
+
+def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
     if not isinstance(facts, dict):
         return _answer(HOLD, [_reason("facts.unreadable", "the facts of this release could not be read")])
     event = facts.get("event")
@@ -199,7 +273,10 @@ def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict
         return _answer(HOLD, [_reason("event.unknown", "this was started by something the gate does not know")])
     if facts.get("switched_off") is not False:
         return _answer(HOLD, [_reason("switch.off", "unattended releases are switched off for this repository")])
-    if not gate["unattended"]:
+    gate = line["gate"]
+    if gate is None:
+        return _answer(HOLD, [_reason("gate.none", "this line has no gate in the factory file, so nothing on it is released unattended")])
+    if gate["unattended"] is not True:
         return _answer(HOLD, [_reason("unattended.off", "every release on this line waits for a person")])
     last = facts.get("last")
     if not isinstance(last, str) or not SHA.fullmatch(last):
@@ -215,7 +292,7 @@ def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict
     files = facts.get("files")
     if not isinstance(files, list) or facts.get("truncated") is not False or not all(names(f) for f in files):
         return _answer(HOLD, [_reason("changes.unknown", "what changed since the last release could not be worked out in full")])
-    if tier is not None and not (isinstance(tier, dict) and isinstance(tier.get("reasons"), list)):
+    if tier is not None and risk_reasons(tier) is None:
         return _answer(HOLD, [_reason("risk.unknown", "the level of risk could not be worked out")])
     carries = len([f for f in files if any(risk.first_match(n, line["feeds"]) for n in names(f))])
     found = holds(line, cfg, files, tier)

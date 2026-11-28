@@ -28,19 +28,19 @@ lines:
 | `unattended` | `false` holds every release for a person. `true` lets one go unless a rule below holds it |
 | `hold_when: risk: high` | Hold when a change that feeds this line touches a risk area |
 | `hold_when: changed` | Hold when any of these paths changed, on this line or not |
-| `hold_when: changed_release_path` | Hold when the factory file, or anything under `release_path`, changed |
+| `hold_when: changed_release_path` | Hold when anything under `release_path` changed |
 | `release_path` | The release's own machinery: the workflow that releases and what it runs |
 | `hold_when: open_action` | Hold while an action of this kind is open (an earlier release that went wrong) |
 | `wait_while` | Read and checked, not yet acted on |
 
-A `lines` section the gate cannot use is refused with the reason. It never stops the review gate, which does not read `lines`.
+The review gate does not read `lines`, so a mistake here never stops reviews.
 
 ## The answer
 
-One of three, with every reason:
+One of three, with its reasons:
 
 - **release**: nothing holds it.
-- **hold**: a person must decide. Every rule that matched is given, with the files.
+- **hold**: a person must decide. When what changed is the cause, every rule that matched is given, with the files.
 - **nothing**: nothing merged since the last release is on this line, and no rule holds.
 
 ## How it decides
@@ -50,29 +50,52 @@ In this order; the first that applies is the answer.
 1. **A person started this release by hand: release.** Starting it is the approval, and nothing below is looked at. The caller must be sure it was a person.
 2. Started by anything but a merge or a person: hold.
 3. The repository's switch for unattended releases is off, or cannot be read: hold.
-4. The gate says `unattended: false`: hold.
+4. The line has no gate, or its gate says `unattended: false`: hold.
 5. No record of the last release on this line: hold. (The first release on a line is always started by hand.)
 6. The last release is not in the history being released, or that cannot be told: hold.
 7. The open actions cannot be read, or one of a kind named by `open_action` is open: hold.
-8. What changed since the last release cannot be worked out, or the list is cut short: hold.
-9. Any `hold_when` rule about what changed matches: hold, giving all that match.
-10. Nothing feeds this line: nothing.
-11. Otherwise: release.
+8. What changed since the last release cannot be worked out, the list is cut short, or a file's name in it is not a plain path: hold.
+9. A level of risk was handed over and is not of the right shape: hold.
+10. Any rule about what changed matches: hold, giving all that match.
+11. Nothing feeds this line: nothing.
+12. Otherwise: release.
 
-**Every unknown is a hold.** There is no path from "not known" to "release" but the first, a person's own start.
+**Every unknown is a hold.** There is no path from "not known" to "release" but the first, a person's own start. The gate does not raise errors: a fault inside it is a hold too, with the reason `gate.failed`.
+
+## What always holds
+
+Whatever `hold_when` says, a change to any of these holds: **the factory file, the review standard it names, and the repository's judge with its files.** They are the rules. A merge that loosens them must not be judged by the rules it loosened.
 
 ## What to know
 
 - **It judges everything since the last release**, not the newest merge: a release sends all of it. While a hold stands, later merges are judged together with what is held.
-- **A renamed file is judged under both its names.**
-- **Risk comes from the factory file's `risk` list**, or, when the caller hands it one, from the answer of the repository's own [judge](JUDGE.md) for the same files. A file the review station skips (prose) has no risk.
-- **`risk` holds only for what feeds the line; `changed` and `changed_release_path` hold wherever the file is.** A database migration or a release script should hold a release even if it is not itself what is released.
-- **The factory file is always on the release path** when `changed_release_path` is on.
+- **A renamed file is judged under both its names.** A rename with no old name is not trusted, and holds.
+- **Names must be plain paths**, as GitHub gives them: relative, forward slashes, no `.` or `..`, no outer spaces. Anything else holds, since a rule could miss it. Names are compared exactly, letter for letter: case and accents as git stores them.
+- **Risk comes from the factory file's `risk` list**, or, when the caller hands it one, from the answer of the repository's own [judge](JUDGE.md) for the same files. With a judge the lists are not used: a file the lists call risky and the judge calls ordinary is released.
+- **A risk that cannot be placed holds.** A judge that failed, or said "high" and named no file, or named a file that is not among the changes, holds the line.
+- **A path the review station skips has no risk here either**, unless `never_skip` names it: a document or a test inside a risk area does not hold a release. If such a file is in fact released and matters (a template, a data file with a skipped ending), name it under `changed`.
+- **`risk` holds only for what feeds the line, so `feeds` must be complete.** A risky file the line releases but `feeds` leaves out is not held by `risk`. `changed` and `changed_release_path` hold wherever the file is: a database migration or a release script should hold a release even if it is not itself what is released.
+- **`unattended: true` with no `hold_when` releases everything on the line** but the rule files. That is allowed, and is a decision.
+- **An open action holds by its exact kind.** `release-failed` is not `Release-Failed`.
+
+## Settings that are refused
+
+A `lines` section the gate cannot use is refused with the reason, and so is one that looks like a slip that would quietly hold nothing: a pattern that could never match a path (`migrations/`, `/migrations/**`, `./x`), a station called `Gate` or `gates`, a `gate` written beside `stations` and not under it, a key or a rule it does not know. YAML itself lets a key be written twice and keeps the last; the gate cannot see that.
+
+## For whoever calls it
+
+The decision is only as good as its facts. What gathers them (not built) must:
+
+- say `person` only for a start that really was a person's;
+- take the last release only from a record it can trust, and pass `None` otherwise;
+- pass `truncated: true` whenever the list of changes may be incomplete (GitHub's comparison stops at 300 files);
+- hand over a level of risk only if it was worked out for these same files;
+- treat anything but a returned `release` as "do not release", including its own errors.
 
 ## What is not built
 
 - Gathering the facts: the record of the last release and how it is trusted, the changes since, the open actions, the switch.
 - Running in a workflow, and telling a person: the one issue that says what is held, why, and the one thing to do.
-- Waiting while the previous release is watched.
+- Waiting while the previous release is watched (`wait_while` is read and checked, not acted on).
 - Events for holds and releases.
 - A repository's own judge deciding holds directly (it can already supply the risk).

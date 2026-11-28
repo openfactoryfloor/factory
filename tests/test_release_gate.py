@@ -67,7 +67,7 @@ def codes(answer):
 class Settings(unittest.TestCase):
     def test_a_line_with_a_gate_is_read_and_one_without_is_left_out(self):
         cfg, line = setup()
-        self.assertEqual([l["id"] for l in rg.lines(cfg)], ["api"])
+        self.assertEqual([(l["id"], l["gate"] is None) for l in rg.lines(cfg)], [("api", False), ("docs-site", True)])
         self.assertEqual(line["gate"], {"unattended": True, "risk": True, "changed": ["migrations/**"], "release_path_holds": True,
                                         "open_actions": ["release-failed"], "release_path": [".github/workflows/deploy.yml", "scripts/release/**"],
                                         "wait_while": "previous_watch_running"})
@@ -79,7 +79,20 @@ class Settings(unittest.TestCase):
 
     def test_settings_that_cannot_be_used_are_refused_not_guessed(self):
         base = "spec: factory/0.1\nlines:\n"
-        for bad, said in (("  nope\n", "must be a list"), ("  - feeds: [a]\n", "needs an `id`"), ("  - id: a b\n    feeds: [a]\n", "needs an `id`"),
+        gate = "  - id: a\n    feeds: [x]\n    stations:\n      - gate:\n          unattended: true\n          hold_when:\n            - changed_release_path: true\n            - changed: [%s]\n"
+        for pattern in ("migrations/", "/migrations/**", "./migrations/**", "migrations//**", "../migrations/**", "'migrations\\\\**'", "' migrations/**'", "migrations/**/", "3", "''"):
+            with self.assertRaises(rg.GateError, msg=pattern) as caught:
+                rg.lines(config.parse(base + gate % pattern))
+            self.assertIn("never match", str(caught.exception))
+        self.assertTrue(rg.lines(config.parse(base + gate % "migrations/**")))
+        for bad, said in (("  nope\n", "must be a list"),
+                          ("  - id: a\n    feeds: [x]\n    stations:\n      - Gate: {unattended: false}\n", "is written `gate`"),
+                          ("  - id: a\n    feeds: [x]\n    stations:\n      - gates: {unattended: false}\n", "is written `gate`"),
+                          ("  - id: a\n    feeds: [x]\n    stations:\n      - 'gate ': {unattended: false}\n", "is written `gate`"),
+                          ("  - id: a\n    feeds: [x]\n    stations:\n      - station: gate\n        unattended: false\n", "each station is"),
+                          ("  - id: a\n    feeds: [x]\n    gate: {unattended: false}\n", "does not know: gate"),
+                          ("  - id: a\n    feeds: [x]\n    station:\n      - gate: {unattended: false}\n", "does not know: station"),
+                          ("  - id: a\n    feeds: ['/x']\n", "never match"), ("  - feeds: [a]\n", "needs an `id`"), ("  - id: a b\n    feeds: [a]\n", "needs an `id`"),
                           ("  - id: a\n", "no `feeds`"), ("  - id: a\n    feeds: [x]\n  - id: a\n    feeds: [x]\n", "two lines"),
                           ("  - id: a\n    feeds: [x]\n    stations: [gate]\n", "needs settings"),
                           ("  - id: a\n    feeds: [x]\n    stations:\n      - gate: {}\n", "unattended must be"),
@@ -114,8 +127,49 @@ class Decide(unittest.TestCase):
         self.assertEqual((by["risk.high"]["text"], by["risk.high"]["files"]), ("high risk: payments", ["api/billing/charge.py"]))
         self.assertEqual(by["changed.release_path"]["files"], ["scripts/release/go.py"])
 
-    def test_the_factory_file_is_always_on_the_release_path(self):
-        self.assertEqual(codes(decide(changed("factory.yml"))), ["changed.release_path"])
+    def test_the_rules_that_judge_always_hold_whatever_hold_when_says(self):
+        bare = RULES.split("          hold_when:")[0] + "      - shipping\n"
+        judged = bare.replace("    skip_when_only:", "    judge: {run: ci/judge.py, with: [ci/rules.py]}\n    skip_when_only:")
+        for name in ("factory.yml", "docs/REVIEW_STANDARD.md", "ci/judge.py", "ci/rules.py"):
+            for form in (changed(name), changed("api/moved.py", status="renamed", previous_filename=name)):
+                got = decide(form, changed("api/x.py"), rules=judged)
+                self.assertEqual((got["outcome"], codes(got)), ("hold", ["changed.rules"]), name)
+        self.assertEqual(decide(changed("api/x.py"), rules=judged)["outcome"], "release")
+        self.assertEqual(decide(changed("api/x.py"), tier={"review": "code", "reasons": []}, rules=judged)["outcome"], "release")
+
+    def test_a_line_with_no_gate_holds_everything(self):
+        cfg = config.parse(RULES)
+        got = rg.decide(rg.lines(cfg)[1], cfg, facts(changed("site/a.py")))
+        self.assertEqual((got["outcome"], codes(got)), ("hold", ["gate.none"]))
+
+    def test_a_level_of_risk_that_cannot_be_placed_holds(self):
+        f = changed("api/billing/charge.py")
+        failed = {"review": "high", "areas": ["judge failed"], "reasons": [{"area": "judge failed", "file": "(pull request)", "rule": "x", "why": "y"}], "code": []}
+        for tier, code in ((failed, "risk.high"), ({"review": "high", "reasons": []}, "risk.high"),
+                           ({"review": "high", "reasons": [{"area": "auth", "file": ""}]}, "risk.high"),
+                           ({"review": "high", "reasons": [{"area": "auth", "file": "./api/billing/charge.py"}]}, "risk.high"),
+                           ({"review": "high", "reasons": [{"area": "auth"}]}, "risk.unknown"), ({"review": "high", "reasons": [{"area": "auth", "file": ["a"]}]}, "risk.unknown"),
+                           ({"review": "high", "reasons": [{"area": "", "file": "api/x.py"}]}, "risk.unknown"), ({"review": "HIGH", "reasons": []}, "risk.unknown"),
+                           ({"reasons": []}, "risk.unknown"), ({"review": "high", "reasons": ["auth"]}, "risk.unknown")):
+            got = decide(f, tier=tier)
+            self.assertEqual((got["outcome"], codes(got)), ("hold", [code]), tier)
+
+    def test_a_changed_file_whose_name_is_not_a_plain_path_holds(self):
+        good = changed("api/x.py")
+        for bad in ({"filename": "api/x.py", "status": "renamed"}, {"filename": "api/x.py", "status": "renamed", "previous_filename": ""},
+                    {"filename": "api/x.py", "previous_filename": []}, {"filename": "api/x.py", "previous_filename": 7}, {"filename": 3, "previous_filename": "api/x.py"},
+                    {"filename": ["api/x.py"]}, changed("api/../migrations/3.sql"), changed("./migrations/3.sql"), changed("/migrations/3.sql"),
+                    changed("migrations\\3.sql"), changed("./factory.yml"), changed('"migrations/3.sql"'), changed("migrations/3.sql "), changed("api//x.py"),
+                    changed("api/x.py\n"), changed("api/x.py/"), changed(""), None, "api/x.py"):
+            got = decide(good, bad)
+            self.assertEqual((got["outcome"], codes(got)), ("hold", ["changes.unknown"]), bad)
+
+    def test_it_never_raises(self):
+        cfg, line = setup()
+        for broken in ({}, {"gate": {}}, {"gate": {"unattended": True}, "feeds": None}, None, 3):
+            got = rg.decide(broken, cfg, facts(changed("api/x.py")))
+            self.assertEqual((got["outcome"], got["release"], codes(got)), ("hold", False, ["gate.failed"]), broken)
+        self.assertEqual(codes(rg.decide(line, None, facts(changed("api/x.py")))), ["gate.failed"])
 
     def test_a_rename_is_judged_where_it_left_and_where_it_arrived(self):
         for new, old, code in (("notes/old.sql", "migrations/3.sql", "changed.path"), ("docs/x.md", "api/billing/charge.py", "risk.high"),
@@ -176,13 +230,22 @@ class Decide(unittest.TestCase):
         rng = random.Random(7)
         pool = ["api/x.py", "api/billing/a.py", "migrations/1.sql", "scripts/release/r.py", "factory.yml", "README.md", "site/a.py", ".github/workflows/deploy.yml"]
         risky = {"api/billing/a.py", "migrations/1.sql", "scripts/release/r.py", "factory.yml", ".github/workflows/deploy.yml"}
+        tiers = [None, None, None, {"review": "high", "reasons": []}, {"review": "high", "reasons": [{"area": "x", "file": "(pull request)"}]}, {"reasons": 1}, "high"]
+        odd = [{"filename": "api/x.py", "status": "renamed"}, changed("./api/x.py"), {"filename": 3}, changed("api/../migrations/1.sql")]
         for _ in range(4000):
             picked = rng.sample(pool, rng.randint(0, 5))
             files = [changed(n) if rng.random() < .7 else changed(rng.choice(pool), status="renamed", previous_filename=n) for n in picked]
             over = {k: rng.choice(v) for k, v in (("switched_off", [False, False, False, True, None]), ("last", [LAST, LAST, LAST, None, "x"]),
                                                     ("last_is_ancestor", [True, True, True, False, None]), ("truncated", [False, False, False, True]),
                                                     ("open_actions", [[], [], ["release-failed"], None, ["other"]]))}
-            got = decide(*files, **over)
+            tier = rng.choice(tiers)
+            strange = rng.random() < .1
+            if strange:
+                files.append(rng.choice(odd))
+            got = decide(*files, tier=tier, **over)
+            if tier is not None or strange:
+                self.assertFalse(got["release"], (files, over, tier))
+                continue
             touched = {n for f in files for n in rg.names(f)}
             known = over["switched_off"] is False and over["last"] == LAST and over["last_is_ancestor"] is True and over["truncated"] is False \
                 and over["open_actions"] in ([], ["other"])

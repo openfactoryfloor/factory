@@ -1,0 +1,460 @@
+"""The release gate at work: gather the facts, ask the rules, and tell a person when a release is held.
+
+    python -m factory.release decide   --line api        (EVENT and TYPED are read from the environment)
+    python -m factory.release released --line api
+    python -m factory.release failed   --line api --kind release-failed
+
+`decide` runs in the repository's own release workflow, after staging and before production. It gathers the facts
+of the moment from GitHub, hands them to the rules (release_gate.py), prints the answer with its reasons, writes
+`go=true` or `go=false` for the workflow to act on, and, when the answer is hold, opens or brings up to date the one
+issue that tells a person what is held, why, and the one thing to do. It releases nothing itself.
+
+`released` runs after production has succeeded and closes the issue for a hold. It writes no record: the run
+itself, once it has finished and succeeded, is the record (see WHAT IS TRUSTED). `failed` runs when production did not finish: it opens the issue
+that holds every later release on the line until a person has looked.
+
+WHAT IS TRUSTED
+
+- **The last release is read from GitHub's own account of the release workflow's runs**, not from any record this
+  program or anyone else writes. A run counts as a release when GitHub says all of: it is a run of this same
+  workflow file, in this repository, on a ref named as the releasing branch is, started by a push or by hand; it
+  finished and succeeded as a whole; and in it the job that this factory's reusable workflow runs only after the
+  gate has said go (GO_JOB, below) succeeded beside the gate's own. Nobody can write a run as they could write a
+  note, and what counts does not depend on anything in the factory file, so a merged change to the settings
+  cannot change which runs count. Three things it does depend on, each met as far as it can be: a tag can be
+  named like the branch (so a change to any workflow file always holds: the run an unattended release rests on
+  then ran the workflow files that are on the reviewed branch); a run can be deleted (so a gap in the workflow's
+  run numbers makes the last release "not known"); and a workflow names its own jobs (which nothing here can
+  check: see docs/RELEASE.md, "What the gate is, and is not").
+- The factory file and the judge are read from the commit being released. That commit is on the releasing branch,
+  so they have been through review; and a change to either always holds (release_gate.py).
+- A person's start is `workflow_dispatch` on the releasing branch with the word `release` typed, by an account
+  that is not a bot. A workflow's own token, or an app, starting the workflow is not a person. (An agent using a
+  person's own token cannot be told from that person: that is for the repository to rule on, not this program.)
+- The issues are anyone's to open. An open issue carrying a went-wrong mark for the line holds it, whoever wrote
+  it; that errs on the side of holding. But the gate treats as ITS OWN only an issue the workflow's own account
+  wrote, under the gate's own title, with the mark as its last line: it brings up to date, closes, or counts as
+  "already open" no other.
+
+EVERY FAILURE HERE IS A HOLD. If a fact cannot be gathered it is handed over as not known, and the rules hold. If
+this program fails outright, it writes `go=false` first when it can, and exits with an error either way: the
+workflow must release only on `go == 'true'`.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+
+from . import config, judge, release_gate
+
+TYPED = "release"                # what a person types to start a release by hand
+COMPARE_FILES = 300              # GitHub's comparison lists at most this many files
+MAX_ISSUES = 1000
+MAX_RUNS = 99                    # of the workflow's most recent successful runs, looked through for the last release
+GO_JOB = "factory-release-gate-go"       # the job the reusable workflow runs only when the gate has said go
+GATE_JOB = "factory-release-gate"        # the job in the reusable workflow that decides
+OFF = ("off", "false", "0", "no", "disabled", "stop")
+ON = ("", "on", "true", "1", "yes", "enabled")
+RUN_ID = re.compile(r"[0-9]{1,20}")
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")          # a login that can be assigned an issue
+PERSON = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")                           # an account's login that is not a bot's (those end in [bot])
+HOLD_LABEL = "release-held"
+WRONG_LABEL = "release-went-wrong"
+OWN_ACCOUNT = "github-actions[bot]"      # who the workflow's token writes as; only its issues are the gate's own
+
+
+def hold_mark(line_id: str) -> str:
+    return f"<!-- factory-release-hold line={line_id} -->"
+
+
+def wrong_mark(line_id: str, kind: str) -> str:
+    return f"<!-- factory-release-went-wrong line={line_id} kind={kind} -->"
+
+
+WRONG = re.compile(r"<!-- factory-release-went-wrong line=([A-Za-z0-9_-]{1,40}) kind=([a-z0-9-]{1,40}) -->")
+
+
+# --- the facts ---
+
+def started_by(event: str, typed: str, ref: str, branch: str, actor: str = "") -> str:
+    """`person`, `merge`, or the event's own name (which the rules do not know, and hold)."""
+    on_branch = ref == f"refs/heads/{branch}"
+    human = bool(PERSON.fullmatch(actor or ""))      # a bot's login ends in [bot]; an empty or odd one is nobody's
+    if event == "workflow_dispatch" and typed == TYPED and on_branch and human:
+        return release_gate.PERSON
+    if event == "workflow_dispatch" and typed == TYPED and on_branch:
+        return f"a start by hand, but not by a person ({actor[:40] or 'no account named'})"
+    if event == "push" and on_branch:
+        return release_gate.MERGE
+    return f"{event or 'nothing'} (not a merge to {branch}, nor a person's typed start on it)"
+
+
+def switched_off(value: str | None) -> bool | None:
+    """Whether the repository's switch says off. None when it says something this does not know (which holds)."""
+    said = (value or "").strip().lower()
+    return True if said in OFF else False if said in ON else None
+
+
+def workflow_path(workflow_ref: str, repo: str) -> str | None:
+    """`.github/workflows/deploy.yml` from GitHub's `owner/repo/.github/workflows/deploy.yml@refs/heads/main`."""
+    found = re.fullmatch(re.escape(repo) + r"/(\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml)@.+", workflow_ref or "")
+    return found.group(1) if found else None
+
+
+def go_job(line_id: str) -> str:
+    """The name of the job that the reusable workflow runs only when the gate has said go, for this line."""
+    return f"{GO_JOB} ({line_id})"
+
+
+def went(jobs: list, line_id: str) -> bool:
+    """Do these jobs (of one attempt of a run) show the gate saying go for this line? The go job must be there
+    exactly once and successful, beside the gate job of the same caller, also successful; and no gate job may be
+    without its go job. A job inside a called workflow is named `<the caller's job> / <its own name>`.
+
+    This is a reading of names, and a workflow file can give its jobs any names, from its own text or from data it
+    reads. It is not proof against whoever writes the workflow; see docs/RELEASE.md on what the gate is and is not."""
+    names = [(j.get("name"), j.get("conclusion")) for j in jobs if isinstance(j, dict) and isinstance(j.get("name"), str)]
+    wanted, gate = " / " + go_job(line_id), " / " + GATE_JOB
+    named = [(n, c) for n, c in names if n.endswith(wanted)]
+    if len(named) != 1 or named[0][1] != "success":
+        return False
+    caller = named[0][0][:-len(wanted)]
+    gates = [(n, c) for n, c in names if n.endswith(gate)]
+    return (caller + gate, "success") in gates and all(any(m.startswith(n[:-len(gate)] + " / " + GO_JOB + " (") and c2 == "success" for m, c2 in names)
+                                                         for n, c in gates)
+
+
+def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> bool:
+    """Is this run, by GitHub's own account of it, a release on this line? (See WHAT IS TRUSTED.) A run in which the
+    gate held does not pass: the go job was skipped. Nor does one whose production failed: the run did not succeed.
+    `jobs` are those of every attempt of the run: a later attempt in which the gate held (a re-run by a machine, say)
+    does not undo a release that an earlier attempt made and finished."""
+    if not isinstance(run, dict) or not isinstance(jobs, list):
+        return False
+    if ((run.get("repository") or {}).get("full_name") != repo or run.get("path") != path or run.get("head_branch") != branch
+            or run.get("event") not in ("push", "workflow_dispatch") or run.get("status") != "completed" or run.get("conclusion") != "success"
+            or not isinstance(run.get("head_sha"), str) or not release_gate.SHA.fullmatch(run["head_sha"])):
+        return False
+    attempts: dict = {}
+    for j in jobs:
+        if isinstance(j, dict):
+            attempts.setdefault(j.get("run_attempt"), []).append(j)
+    # The attempt in which the gate said go must itself have finished cleanly: every job of it succeeded or was
+    # skipped. Otherwise a release whose production failed, run again with the gate now holding (the went-wrong
+    # issue is open by then), would show a successful run and an earlier go, and be taken for a release.
+    clean = lambda of_one: all(j.get("conclusion") in ("success", "skipped") for j in of_one)      # noqa: E731
+    return any(went(of_one, line_id) and clean(of_one) for of_one in attempts.values())
+
+
+def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str) -> str | None:
+    """The commit of the most recently started other run of this workflow that was a release on this line, or None
+    when there is none among the workflow's MAX_RUNS most recent runs (of any kind, on any branch) (a person then releases once by hand, which makes
+    one). A failure to read raises, and so does a run missing from GitHub's list: the caller holds.
+
+    A RUN CAN BE DELETED by anyone who can write to the repository. Deleting the last release's run would make the
+    one before it look like the last, and changes released in between, then undone, would look like no change. Runs
+    of a workflow are numbered without gaps, so a missing number between this run and the release it rests on means
+    a run has been deleted, and the last release is then not known."""
+    if not path or not RUN_ID.fullmatch(this_run or ""):
+        return None                  # which workflow this is, or which run, is not known: nothing can be compared
+    name = path.rsplit("/", 1)[1]
+    listed = gh.get(f"actions/workflows/{name}/runs?per_page={MAX_RUNS + 1}")
+    runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
+    if not isinstance(runs, list) or not all(isinstance(r, dict) and type(r.get("id")) is int and type(r.get("run_number")) is int for r in runs):
+        raise ValueError("GitHub's list of runs could not be read")
+    mine = [r for r in runs if str(r["id"]) == this_run]
+    if len(mine) != 1:
+        raise ValueError("this run is not in GitHub's list of the workflow's runs")
+    # Every other run in view, LATER ones too: when two merges come close together the earlier run's gate may be the
+    # second to decide, and must see that the later one has released (the rules then hold: that release is not in
+    # this commit's history). Without that an older commit would be released over a newer one.
+    others = sorted((r for r in runs if str(r["id"]) != this_run), key=lambda r: r["run_number"], reverse=True)
+    releases, expected = [], max(r["run_number"] for r in runs)
+    for run in sorted(runs, key=lambda r: r["run_number"], reverse=True):
+        if run["run_number"] != expected:
+            if releases:
+                break                # the newest release is in view; an older gap is retention or tidying
+            raise ValueError(f"run {expected} of the release workflow is missing from GitHub's list (deleted?), so the last release cannot be told")
+        expected -= 1
+        if run not in others:
+            continue
+        if run.get("conclusion") == "success" and run.get("head_branch") == branch:
+            jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") or {}).get("jobs")
+            if was_release(run, jobs, gh.repo, branch, path, line_id):
+                releases.append(run)
+    if not releases:
+        return None
+    # The most recently STARTED: re-running an old release really does release that old commit again.
+    return max(releases, key=lambda r: (str(r.get("run_started_at") or r.get("created_at") or ""), r["run_number"]))["head_sha"]
+
+
+def changes(gh, last: str, head: str) -> tuple[bool | None, list | None, bool]:
+    """(is `last` in the history of `head`, the files changed between them, whether that list is cut short)."""
+    found = gh.get(f"compare/{last}...{head}")
+    status, files = found.get("status"), found.get("files")
+    ancestor = True if status in ("ahead", "identical") else False if status in ("behind", "diverged") else None
+    if not isinstance(files, list):
+        return ancestor, None, True
+    return ancestor, files, len(files) >= COMPARE_FILES
+
+
+def open_actions(gh, line_id: str) -> list[str] | None:
+    """The kinds of went-wrong issue now open for this line. None when there are too many open issues to be sure."""
+    issues = gh.pages("issues?state=open", MAX_ISSUES)
+    if len(issues) >= MAX_ISSUES:
+        return None
+    kinds = []
+    for issue in issues:
+        if isinstance(issue, dict) and "pull_request" not in issue:
+            kinds += [kind for line, kind in WRONG.findall(issue.get("body") or "") if line == line_id]
+    return list(dict.fromkeys(kinds))
+
+
+def level(gh, cfg: dict, last: str, head: str, files: list, branch: str):
+    """The repository's judge's answer for everything since the last release, when the factory file names a judge."""
+    if not (cfg.get("review") or {}).get("judge"):
+        return None
+    # `default_branch` is where judge.classify fetches the judge's files from. Here that must be the commit being
+    # released: the branch's tip may already carry a later, different judge.
+    span = {"number": 0, "head": {"sha": head}, "base": {"sha": last, "ref": branch, "repo": {"default_branch": head}}}
+    return judge.classify(gh, span, files, cfg)
+
+
+def gather(gh, cfg: dict, line: dict, env: dict) -> tuple[dict, object]:
+    """The facts for `release_gate.decide`, and the judge's level (or None). What cannot be found out is left as
+    not known; it is never guessed."""
+    branch = (cfg.get("raw") or {}).get("branch") if isinstance((cfg.get("raw") or {}).get("branch"), str) else "main"
+    head = env.get("GITHUB_SHA") or ""
+    facts = {"event": started_by(env.get("EVENT") or "", env.get("TYPED") or "", env.get("GITHUB_REF") or "", branch,
+                                 env.get("GITHUB_TRIGGERING_ACTOR") or env.get("GITHUB_ACTOR") or ""),
+             "switched_off": switched_off(env.get("FACTORY_UNATTENDED_RELEASES")), "last": None, "last_is_ancestor": None,
+             "files": None, "truncated": True, "open_actions": None, "workflow": workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo)}
+    notes, tier = [], None
+    if facts["event"] == release_gate.PERSON:
+        return {**facts, "notes": notes}, None           # not judged: nothing more is needed
+    if facts["event"] != release_gate.MERGE:
+        notes.append(f"started by: {facts['event']}")
+    path = workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo)
+    if not path:
+        notes.append("which workflow this is could not be told from GITHUB_WORKFLOW_REF, so the last release is not known")
+    for name, find in (("open_actions", lambda: open_actions(gh, line["id"])),
+                       ("last", lambda: last_release(gh, line["id"], branch, path, env.get("GITHUB_RUN_ID") or ""))):
+        try:
+            facts[name] = find()
+        except Exception as e:  # noqa: BLE001  not being able to find out is "not known"
+            said = f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else one(e) if isinstance(e, ValueError) else type(e).__name__
+            notes.append(f"{'the last release' if name == 'last' else 'the open issues'} could not be worked out: {said}")
+    if facts["last"] and release_gate.SHA.fullmatch(head):
+        try:
+            facts["last_is_ancestor"], facts["files"], facts["truncated"] = changes(gh, facts["last"], head)
+            if facts["files"] is not None and not facts["truncated"]:
+                tier = level(gh, cfg, facts["last"], head, facts["files"], branch)
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"the changes since the last release could not be read ({getattr(e, 'code', type(e).__name__)})")
+            facts["files"], facts["truncated"], tier = None, True, None
+    return {**facts, "notes": notes}, tier
+
+
+# --- telling a person ---
+
+def people(cfg: dict) -> list[str]:
+    named = ((cfg.get("raw") or {}).get("people") or {}).get("action_needed") if isinstance((cfg.get("raw") or {}).get("people"), dict) else None
+    return [p for p in named if isinstance(p, str) and LOGIN.fullmatch(p)][:10] if isinstance(named, list) else []
+
+
+def one(text) -> str:
+    """Somebody's words (a reason, a file's name) as one line that cannot carry one of the gate's marks: a mark is an
+    HTML comment, so the opening of one is broken wherever it appears."""
+    return judge.one_line(text, 300).replace("<!--", "<! --").replace("@", "@\u200b").replace("#", "#\u200b")     # no marks, mentions or issue links
+
+
+def hold_text(line: dict, head: str, answer: dict, workflow: str, branch: str) -> str:
+    """The issue's body: what is stopped, what happens if nothing is done, the one thing to do, then why."""
+    lines = [f"**What is stopped:** the release of line `{line['id']}`. Commit `{head[:7]}` passed everything before the gate and was not released.",
+             "**If you do nothing:** it stays unreleased, and so does everything merged after it.",
+             f"**What to do:** read the reasons below. If it should go out, start the release by hand: run the workflow `{workflow}` on `{branch}` and type `{TYPED}`. "
+             "That releases whatever is at the head of the branch at that moment, and it does not close an issue about an earlier release that went wrong.",
+             "", "### Why it was held", ""]
+    for r in answer["reasons"]:
+        lines.append(f"- {one(r['text'])}" + (f" ({r['files_in_all']} file{'s' if r['files_in_all'] != 1 else ''})" if r.get("files_in_all") else ""))
+        lines += [f"  - `{one(f).replace('`', chr(39))}`" for f in r.get("files") or []]
+    return "\n".join(lines) + f"\n\n{hold_mark(line['id'])}\n"
+
+
+def hold_title(line_id: str) -> str:
+    return f"[ACTION NEEDED] Release of {line_id} is waiting for a person"
+
+
+def wrong_title(line_id: str) -> str:
+    return f"[ACTION NEEDED] Release of {line_id} did not finish"
+
+
+def find_issue(gh, mark: str, title: str) -> dict | None:
+    """The gate's own open issue: written by the workflow's account, under exactly the title the gate gives it, with
+    the mark as its body's last line. Other workflows write as the same account, and one of them might end an issue
+    with words a visitor chose; it would not also give it this title."""
+    for issue in gh.pages("issues?state=open", MAX_ISSUES):
+        user = issue.get("user") if isinstance(issue, dict) else None
+        if isinstance(user, dict) and user.get("login") == OWN_ACCOUNT and user.get("type") == "Bot" and "pull_request" not in issue \
+                and issue.get("title") == title and (issue.get("body") or "").replace("\r", "").rstrip().split("\n")[-1] == mark:
+            return issue
+    return None
+
+
+def post(gh, path: str, body: dict, method: str = "POST"):
+    return json.loads(gh._request(method, path, body) or b"null")
+
+
+def open_issue(gh, cfg: dict, title: str, body: str, label: str) -> int:
+    """Opens an issue assigned to the people the factory file names. A label or an assignee GitHub will not take
+    must not cost the issue itself, so it is tried again without them."""
+    who = people(cfg)
+    if not who:
+        print(f"WARNING: {config.FILE} names nobody under people.action_needed, so the issue is assigned to nobody.", file=sys.stderr)
+    try:
+        return post(gh, "issues", {"title": title, "body": body, "labels": [label], "assignees": who})["number"]
+    except urllib.error.HTTPError as e:
+        if e.code not in (403, 422):
+            raise
+    print("WARNING: GitHub would not take the label or the people to assign; the issue is opened without them, so nobody is notified by it.", file=sys.stderr)
+    return post(gh, "issues", {"title": title, "body": body})["number"]
+
+
+def tell(gh, cfg: dict, line: dict, head: str, answer: dict, workflow: str, branch: str) -> int:
+    """Opens the hold's issue, or brings the open one up to date with a comment. Returns its number."""
+    text = hold_text(line, head, answer, workflow, branch)
+    found = find_issue(gh, hold_mark(line["id"]), hold_title(line["id"]))
+    if found:
+        post(gh, f"issues/{found['number']}", {"body": text}, "PATCH")
+        post(gh, f"issues/{found['number']}/comments", {"body": f"Still waiting: `{head[:7]}` was held too. The reasons above are for everything since the last release."})
+        return found["number"]
+    return open_issue(gh, cfg, hold_title(line["id"]), text, HOLD_LABEL)
+
+
+# --- the commands ---
+
+def setup(env: dict, line_id: str):
+    from . import review_gate
+    gh = review_gate.GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
+    cfg = config.parse(gh.raw_file(config.FILE, env["GITHUB_SHA"]))
+    found = [ln for ln in release_gate.lines(cfg) if ln["id"] == line_id]
+    if not found:
+        raise release_gate.GateError(f"{config.FILE} has no line called {line_id}")
+    branch = (cfg.get("raw") or {}).get("branch") if isinstance((cfg.get("raw") or {}).get("branch"), str) else "main"
+    return gh, cfg, found[0], branch
+
+
+def write_output(env: dict, go: bool, outcome: str) -> None:
+    if env.get("GITHUB_OUTPUT"):
+        with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"go={'true' if go else 'false'}\noutcome={outcome}\n")
+
+
+def summary(line_id: str, head: str, answer: dict, notes: list[str]) -> str:
+    words = {release_gate.RELEASE: "RELEASE", release_gate.HOLD: "HOLD", release_gate.NOTHING: "NOTHING TO RELEASE"}[answer["outcome"]]
+    out = [f"## Release gate, line {line_id}: {words}", "", f"Commit `{head[:7]}`.", ""]
+    out += [f"- {one(r['text'])}" + (f": {', '.join('`' + one(f).replace('`', chr(39)) + '`' for f in r['files'][:10])}" if r.get("files") else "") for r in answer["reasons"]]
+    out += [f"- note: {one(n)}" for n in notes]
+    return "\n".join(out) + "\n"
+
+
+def decide(env: dict, line_id: str) -> int:
+    """Returns the exit code. `go` is written false before anything that can fail, and true only at the very end."""
+    write_output(env, False, "not decided")
+    gh, cfg, line, branch = setup(env, line_id)
+    facts, tier = gather(gh, cfg, line, env)
+    notes = facts.pop("notes")
+    answer = release_gate.decide(line, cfg, facts, tier)
+    text = summary(line_id, env.get("GITHUB_SHA") or "", answer, notes)
+    print(text)
+    if env.get("GITHUB_STEP_SUMMARY"):
+        with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write(text)
+    if answer["outcome"] == release_gate.HOLD and facts["event"] != release_gate.MERGE:
+        print("Held, and nobody is asked: this was not a merge, so the waiting issue (if any) is left as it is.")
+    elif answer["outcome"] == release_gate.HOLD:
+        try:
+            workflow = workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo) or "the release workflow"
+            number = tell(gh, cfg, line, env.get("GITHUB_SHA") or "", answer, workflow, branch)
+            print(f"A person is asked in issue #{number}.")
+        except Exception as e:  # noqa: BLE001  the hold stands whether or not the issue could be written
+            print(f"The hold stands, but its issue could not be written ({getattr(e, 'code', type(e).__name__)}).", file=sys.stderr)
+            write_output(env, False, answer["outcome"])
+            return 1
+    write_output(env, answer["release"] is True and answer["outcome"] == release_gate.RELEASE, answer["outcome"])
+    return 0
+
+
+def released(env: dict, line_id: str) -> int:
+    """After production has succeeded: closes the hold's issue, if one is open. It records nothing: the run itself,
+    once it has finished and succeeded, is the record."""
+    gh, cfg, line, branch = setup(env, line_id)
+    head = env["GITHUB_SHA"]
+    run_url = f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{gh.repo}/actions/runs/{env.get('GITHUB_RUN_ID') or ''}"
+    found = find_issue(gh, hold_mark(line_id), hold_title(line_id))
+    if not found:
+        print("No waiting issue is open for this line.")
+        return 0
+    post(gh, f"issues/{found['number']}/comments", {"body": f"Released: `{head[:7]}` went out on line `{line_id}` ({run_url})."})
+    post(gh, f"issues/{found['number']}", {"state": "closed", "state_reason": "completed"}, "PATCH")
+    print(f"Closed issue #{found['number']}.")
+    return 0
+
+
+def failed(env: dict, line_id: str, kind: str) -> int:
+    if not release_gate.KIND.fullmatch(kind):
+        raise ValueError("a kind is lower-case letters, digits and -")
+    gh, cfg, line, branch = setup(env, line_id)
+    head, mark = env["GITHUB_SHA"], wrong_mark(line_id, kind)
+    run_url = f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{gh.repo}/actions/runs/{env.get('GITHUB_RUN_ID') or ''}"
+    if not any(kind in (line["gate"] or {}).get("open_actions", []) for _ in [0]):
+        print(f"WARNING: line {line_id}'s gate has no `open_action: {kind}` among its hold_when rules, so the issue this opens "
+              "will tell people but will NOT hold the line.", file=sys.stderr)
+    found = find_issue(gh, mark, wrong_title(line_id))
+    if found:
+        post(gh, f"issues/{found['number']}/comments", {"body": f"It happened again: the release of `{head[:7]}` did not finish either ({run_url})."})
+        print(f"Issue #{found['number']} is already open for this; added a comment.")
+        return 0
+    body = "\n".join([f"**What is stopped:** every unattended release of line `{line_id}`, while this issue is open.",
+                      "**If you do nothing:** nothing more is released on this line without a person starting it.",
+                      f"**What to do:** find out what state the release of `{head[:7]}` left things in ({run_url}), put it right, then close this issue.",
+                      "", mark, ""])
+    number = open_issue(gh, cfg, wrong_title(line_id), body, WRONG_LABEL)
+    print(f"Opened issue #{number}.")
+    return 0
+
+
+def main(argv: list[str] | None = None, env: dict | None = None) -> int:
+    parser = argparse.ArgumentParser(description="The release gate: decide, and record what happened.")
+    parser.add_argument("command", choices=("decide", "released", "failed"))
+    parser.add_argument("--line", required=True)
+    parser.add_argument("--kind", default="release-failed")
+    args = parser.parse_args(argv)
+    env = dict(os.environ) if env is None else env
+    if not release_gate.LINE_ID.fullmatch(args.line):
+        print("--line must be a line's id.", file=sys.stderr)
+        return 2
+    try:
+        if args.command == "decide":
+            return decide(env, args.line)
+        if args.command == "released":
+            return released(env, args.line)
+        return failed(env, args.line, args.kind)
+    except Exception as e:  # noqa: BLE001
+        # Whatever went wrong, the workflow must not read this as "release".
+        if args.command == "decide":
+            try:
+                write_output(env, False, "failed")
+            except OSError:
+                pass
+        print(f"The release gate could not finish ({type(e).__name__}: {one(e)}).", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

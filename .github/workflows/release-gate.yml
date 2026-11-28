@@ -1,0 +1,117 @@
+name: release-gate
+
+# Asks the release gate whether what has been merged since the last release may go out without a person
+# (factory/release.py, docs/RELEASE_GATE.md). It releases nothing: it answers, and tells a person when it holds.
+#
+# Call it from your own release workflow, between staging and production:
+#
+#   on:
+#     push:
+#       branches: [main]
+#     workflow_dispatch:
+#       inputs:
+#         release: {description: 'Type "release" to release by hand', required: false, default: ''}
+#   jobs:
+#     staging: ...
+#     gate:
+#       needs: staging
+#       permissions: {contents: read, issues: write, actions: read}
+#       uses: theaiengineers/factory/.github/workflows/release-gate.yml@<commit>
+#       with:
+#         factory_ref: <the same commit>
+#         line: api
+#         typed: ${{ inputs.release }}
+#     production:
+#       needs: gate
+#       if: needs.gate.outputs.go == 'true'       # exactly this: anything else, a failed gate included, is not a release
+#       ...
+#
+# After production succeeds, a step in your workflow may run `python3 -m factory.release released --line api` (with
+# `issues: write`) to close the waiting issue; if production fails, `... failed --line api`. See docs/RELEASE.md.
+#
+# THE RECORD OF A RELEASE IS THE RUN ITSELF. The second job below runs only when the gate has said go. A later run of
+# the gate finds the last release by looking for the newest run of your workflow that succeeded as a whole and in
+# which that job succeeded. Do not give any job of your own a name ending `factory-release-gate-go (<line>)`.
+#
+# The switch: set the repository variable FACTORY_UNATTENDED_RELEASES to `off` to make every release wait for a person.
+#
+# SAFETY. Nothing from the repository is checked out or run here except, when the factory file names one, the
+# repository's own judge, fetched from the commit being released and run with no token (docs/JUDGE.md). The factory file is
+# read from the commit being released. Pin both refs to a full commit id.
+
+on:
+  workflow_call:
+    inputs:
+      line:
+        description: The id of the line in factory.yml that this workflow releases.
+        type: string
+        required: true
+      typed:
+        description: What the person starting the workflow typed. Only `release`, on the releasing branch, is a person's start.
+        type: string
+        default: ''
+      factory_ref:
+        description: The version of the factory to run. Use the same ref as in `uses:`.
+        type: string
+        default: main
+    outputs:
+      go:
+        description: "`true` when the release may go out without a person, or a person started it. Anything else is not a release."
+        value: ${{ jobs.gate.outputs.go }}
+      outcome:
+        description: release, hold or nothing; `not decided` or `failed` when the gate could not finish.
+        value: ${{ jobs.gate.outputs.outcome }}
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+# One decision at a time for a line: two at once could each open a waiting issue.
+concurrency:
+  group: factory-release-gate-${{ inputs.line }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: factory-release-gate           # a later gate looks for this name beside the go job's. Do not rename it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.decide.outputs.go }}
+      outcome: ${{ steps.decide.outputs.outcome }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install the one dependency, by hash, as a prebuilt wheel only
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: May this be released without a person?
+        id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TYPED: ${{ inputs.typed }}
+          LINE: ${{ inputs.line }}
+          FACTORY_UNATTENDED_RELEASES: ${{ vars.FACTORY_UNATTENDED_RELEASES }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          GITHUB_WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: python3 -m factory.release decide --line "$LINE"
+
+  # The record of a release. This job runs only when the gate has said go (or that there is nothing on the line to
+  # release), and does nothing itself: that it ran, in a run that then succeeded, is what a later gate looks for.
+  # Its name is what is looked for. Do not rename it.
+  go:
+    name: factory-release-gate-go (${{ inputs.line }})
+    needs: gate
+    if: needs.gate.outputs.go == 'true' || needs.gate.outputs.outcome == 'nothing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - env:
+          OUTCOME: ${{ needs.gate.outputs.outcome }}
+        run: echo "The gate said $OUTCOME."

@@ -3,7 +3,7 @@
 This module is the decision alone. It reads nothing and writes nothing: it is handed the gate's settings from the
 factory file and the facts of the moment, and answers release, hold or nothing-to-release, with every reason. What
 gathers the facts (the last release, what changed since, which actions are open) and what tells a person about a
-hold are separate, and not built yet.
+hold are separate: release.py.
 
 A gate judges everything since the last release on its line, not only the newest merge, because a release sends
 all of it.
@@ -49,10 +49,13 @@ SHA = re.compile(r"[0-9a-f]{40}")
 KIND = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 LINE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 WAITS = ("previous_watch_running",)
+WORKFLOW_FILES = [".github/workflows/**", ".github/actions/**"]
 # Square brackets that could only be meant as a set of characters, as a shell or a .gitignore reads them: a negation,
-# a bracket inside brackets, or a range such as 0-9. Here brackets match as themselves, so such a pattern would
-# match nothing its writer meant. A plain name in brackets (`[id]`, `[...slug]`) is a real folder's name and is fine.
-CLASS = re.compile(r"\[(?:[!^][^\]/]*\]|\[\]|\]\]|(?=[^\]/]*[A-Za-z0-9]-[A-Za-z0-9])(?:[A-Za-z0-9]-[A-Za-z0-9]|[A-Za-z0-9_])+\])")
+# a bracket inside brackets, or anything with a range such as 0-9 in it. Here brackets match as themselves, so such a
+# pattern would match nothing its writer meant. A plain name in brackets (`[id]`, `[...slug]`) is a real folder's
+# name and is fine; a real name with a hyphen between letters or digits (`[user-id]`) is refused too, since it cannot
+# be told from a range, and is written with `?` in a bracket's place.
+CLASS = re.compile(r"\[(?:[!^][^\]/]*\]|\[\]|\[:|\][^\]/]*\]|[^\]/]*[A-Za-z0-9]-[A-Za-z0-9][^\]/]*\])")
 STATUSES = ("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")     # GitHub's, for a changed file
 MAX_FILES_NAMED = 40             # files named in one reason; the count is always given in full
 
@@ -85,8 +88,9 @@ def _patterns(value, where: str) -> list[str]:
         if not plain_path(p):
             raise GateError(f"{where} has a pattern that could never match a path: {str(p)[:60]!r} (write it like migrations/** or scripts/release.py)")
         if p.startswith("!") or "{" in p or "}" in p or CLASS.search(p):
-            raise GateError(f"{where} has a pattern that looks like a list, a set of characters or an exclusion, which patterns here do not have: {p[:60]!r} "
-                            "(only *, ** and ? are special; write one pattern for each path, and where the path really has such a character put ? in its place)")
+            raise GateError(f"{where} has a pattern that looks like a list, a set of characters or an exclusion, which patterns here do not have: {p[:200]!r} "
+                            "(only *, ** and ? are special; write one pattern for each path, and where the path really has a brace, a leading ! or such "
+                            "brackets, put ? in place of that character: app/?user-id?/**)")
         risk.compile_glob(p)
     return list(value)
 
@@ -231,7 +235,7 @@ def risk_reasons(tier) -> list[dict] | None:
     return tier["reasons"]
 
 
-def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None) -> list[dict]:
+def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, workflow: str | None = None) -> list[dict]:
     """Every rule about what changed that matches. `files` have all passed `names`. `tier` is the level of care
     already worked out for these same files (by the repository's judge); without it the factory file's lists are used.
 
@@ -243,6 +247,15 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None) ->
     rules = [n for n in every if n in rule_files(cfg)]
     if rules:
         reasons.append(_reason("changed.rules", "the rules that judge changes were themselves changed", rules))
+    # When the gate runs in a workflow (the caller says which), a change to ANY workflow or local action always
+    # holds, whether or not the factory file lists it under `release_path`. The release workflow is the release
+    # itself, and it may call the others. This is also what makes the record of the last release sound: a release
+    # goes out unattended only when every workflow file is the same at the last release as at this one, so the run
+    # that is taken for the last release ran workflow files that are on the releasing branch now, and reviewed.
+    if workflow is not None:
+        hit = [n for n in every if n == workflow or risk.first_match(n, WORKFLOW_FILES)]
+        if hit:
+            reasons.append(_reason("changed.workflow", "a workflow (the release's own, or one it could call) was changed", hit))
     if gate["release_path_holds"]:
         hit = [n for n in every if risk.first_match(n, gate["release_path"])]
         if hit:
@@ -285,6 +298,8 @@ def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict
       files            everything changed since `last`, as GitHub lists files; None when it could not be worked out
       truncated        True when that list is known to be cut short
       open_actions     the kinds of action.needed now open; None when they could not be read
+      workflow         (optional) the path of the workflow the release runs in; a change to it, or to any file under
+                       .github/workflows/ or .github/actions/, then always holds
 
     Returns {"outcome": release|hold|nothing, "release": bool, "reasons": [{code, text, files, files_in_all}],
     "carries": how many changed files feed this line, or None when the gate stopped before counting}. `nothing` means nothing since the last release feeds this
@@ -331,7 +346,10 @@ def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
     if tier is not None and risk_reasons(tier) is None:
         return _answer(HOLD, [_reason("risk.unknown", "the level of risk could not be worked out")])
     carries = len([f for f in files if any(risk.first_match(n, line["feeds"]) for n in names(f))])
-    found = holds(line, cfg, files, tier)
+    workflow = facts.get("workflow")
+    if workflow is not None and not plain_path(workflow):
+        raise ValueError("the release workflow is not named as a plain path")
+    found = holds(line, cfg, files, tier, workflow)
     if found:
         return _answer(HOLD, found, carries)
     if not carries:

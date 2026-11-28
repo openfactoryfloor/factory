@@ -122,12 +122,16 @@ class Settings(unittest.TestCase):
         self.assertEqual((got["outcome"], got["carries"]), ("release", 1))
 
     def test_brackets_that_could_only_be_a_set_of_characters_are_refused(self):
-        for pattern in ("migrations/[0-9]*.sql", "src/[a-z]/**", "x/[!a]/**", "x/[^a]/**", "app/[[]id]/**", "x/[]]/**", "v[0-9a-f]/**"):
+        for pattern in ("migrations/[0-9]*.sql", "src/[a-z]/**", "x/[!a]/**", "x/[^a]/**", "app/[[]id]/**", "x/[]]/**", "v[0-9a-f]/**",
+                        "migrations/[0-9-]*.sql", "x/[0-9.]/**", "x/[a-z0-9-]/**", "x/[a-zA-Z0-9._-]/**", "x/[[:digit:]]/**", "x/[]a-z]/**", "app/[user-id]/**"):
             with self.assertRaises(rg.GateError, msg=pattern) as caught:
                 rg.lines(config.parse(RULES.replace("- changed: [migrations/**]", f"- changed: ['{pattern}']")))
             self.assertIn("set of characters", str(caught.exception))
-        for pattern in ("app/[id]/**", "app/[...slug]/**", "app/[[...all]]/**", "notes/[draft] plan.md", "a/[x_y]/**"):
-            self.assertTrue(rg.lines(config.parse(RULES.replace("- changed: [migrations/**]", f"- changed: ['{pattern}']"))), pattern)
+        for pattern, path in (("app/[id]/**", "app/[id]/page.tsx"), ("app/[...slug]/**", "app/[...slug]/p.tsx"), ("app/[[...all]]/**", "app/[[...all]]/p.tsx"),
+                              ("notes/[draft] plan.md", "notes/[draft] plan.md"), ("a/[x_y]/**", "a/[x_y]/z"), ("src/arr[].ts", "src/arr[].ts"),
+                              ("app/?user-id?/**", "app/[user-id]/page.tsx")):
+            got = decide(changed(path), rules=RULES.replace("- changed: [migrations/**]", f"- changed: ['{pattern}']"))
+            self.assertEqual(codes(got), ["changed.path"], pattern)                    # accepted, and holds the path it names
         got = decide(changed("migrations/001_add.sql"), rules=RULES.replace("- changed: [migrations/**]", "- changed: ['migrations/?*.sql']"))
         self.assertEqual(codes(got), ["changed.path"])
 

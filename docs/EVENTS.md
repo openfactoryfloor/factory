@@ -60,6 +60,8 @@ Events come out in order of time. Events of the same second on one commit keep t
 | `change.merged` | The pull request | When it merged |
 | `change.closed` | The pull request, closed without merging | When it closed |
 
+Where the factory file names a judge, the gate first sets a pending status saying the change is being judged. That status leaves no event: what the gate says next is what happened. If the run died there, nothing is recorded and the commit stays pending on GitHub.
+
 The gate sets a status every time it runs. Several in a row that say the same thing are one event, so two findings records on one commit with nothing else between them are one `sent_back`.
 
 A status in words the gate does not use becomes a `station.finished` with `pass` when its state is success, and a `station.entered` otherwise, and is marked (see "What it cannot tell you").

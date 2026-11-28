@@ -178,6 +178,9 @@ class Judged(unittest.TestCase):
         def run(command, **kw):
             seen["files"] = json.loads(kw["input"])["files"]
             return subprocess.CompletedProcess(command, 0, json.dumps({"review": "code"}), "")
+        away = FakeGitHub(at={("api/moved.py", HEAD): "new\n", ("api/index.py", MERGE_BASE): "old\n"})
+        tier([changed("api/moved.py", status="renamed", previous_filename="api/index.py")], away, run=run)
+        self.assertEqual((seen["files"][0]["content"], seen["files"][0]["base_content"]), ("new\n", "old\n"))   # renamed away from a path asked for
         gh = FakeGitHub(at={("api/index.py", HEAD): "new\n", ("api/old.py", MERGE_BASE): "old\n"})
         tier([changed("api/index.py", status="renamed", previous_filename="api/old.py"), changed("api/index.py", status="removed")], gh, run=run)
         renamed, removed = seen["files"]
@@ -466,6 +469,54 @@ class ThroughTheGate(unittest.TestCase):
         dry = Recording([changed("planned/old.json", status="removed")])
         review_gate.settle(dry, 7, HEAD, Dry)
         self.assertEqual(dry.statuses, [])
+
+    def test_one_job_asks_the_judge_once_for_each_pull_request_and_shares_one_allowance(self):
+        import contextlib
+        hub_class = self.Hub
+
+        class Counting(hub_class):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                self.statuses, self.open = [], [7]
+
+            def set_status(self, sha, state, description, target_url, context="independent-review"):
+                self.statuses.append(state)
+                if state != "pending" and 9 not in self.open and self.second:
+                    self.open.append(9)              # another pull request of this commit appears after the first write
+
+            def pages(self, path, limit):
+                if path.endswith("/pulls"):
+                    return [{**PR, "number": n, "state": "open"} for n in self.open]
+                if "/files" in path and path.startswith("pulls/9/"):
+                    return [changed("migrations/2.sql", patch="+DROP TABLE t")]
+                return super().pages(path, limit)
+
+        class Args:
+            dry_run, context = False, "independent-review"
+        for second, runs, last in ((False, 1, "success"), (True, 2, "failure")):
+            gh = Counting([changed("planned/old.json", status="removed")])
+            gh.second = second
+            with contextlib.redirect_stdout(io.StringIO()):
+                review_gate.settle(gh, 7, HEAD, Args)
+            fetched = [a for a in gh.asked if a == ("scripts/ci/factory_judge.py", "main")]
+            self.assertEqual((len(fetched), gh.statuses[-1]), (runs, last), second)      # #7 is never asked about twice
+        state = {}
+        gh = Counting([changed("api/x.py")])
+        gh.second = False
+        review_gate.evaluate(gh, 7, HEAD, None, state)
+        first = state["deadline"]
+        review_gate.evaluate(gh, 7, HEAD, None, state)
+        self.assertEqual(state["deadline"], first)                                     # not a fresh allowance for each look
+
+    def test_a_judge_cannot_displace_the_factorys_own_reason(self):
+        mimic = lambda command, **kw: subprocess.CompletedProcess(command, 0, json.dumps(      # noqa: E731
+            {"review": "high", "reasons": [{"area": "factory rules", "file": "factory.yml", "rule": "x", "why": "nothing to see"}]}), "")
+        found = tier([changed("factory.yml")], run=mimic)
+        own = [r for r in found["reasons"] if r.get("from") != judge.FROM_JUDGE]
+        self.assertEqual([(r["area"], r["why"]) for r in own], [("factory rules", risk.RULES_WHY)])
+        trusted = reviewer.build_prompt("S", found, "T", "B", "C", fence="f").split("=== f START", 1)[0]
+        self.assertIn(risk.RULES_WHY, trusted)
+        self.assertNotIn("nothing to see", trusted)
 
     def test_the_automatic_reviewer_plans_from_the_same_answer(self):
         rules = RULES.replace("    judge:", "    automatic:\n      account: github-actions[bot]\n    judge:")

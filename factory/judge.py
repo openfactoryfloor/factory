@@ -42,7 +42,7 @@ JUDGE_SECONDS = 60
 MAX_CONTENT = 10_000_000         # characters of one file's text handed to the judge (a real repository has one of 3.5 million)
 MAX_CONTENT_FILES = 20           # changed files whose text is fetched for it
 MAX_TOTAL = 30_000_000           # characters of file text handed over in all: what a runner's memory takes with room to spare
-BUDGET_SECONDS = 150             # for every judge run of one look at a commit (several pull requests can share one)
+BUDGET_SECONDS = 150             # for every judge run of one job, over all its looks at a commit and all pull requests on it
 FROM_JUDGE = "judge"             # marks a reason whose words are the judge's, which may quote the pull request
 MAX_ANSWER = 2_000_000           # characters of answer read from it
 MAX_REASONS = 500
@@ -107,7 +107,9 @@ def question(gh, pr: dict, files: list[dict], judge: dict, deadline: float | Non
     for f in files:
         item = {k: v for k, v in f.items() if isinstance(k, str) and (v is None or isinstance(v, (str, int, float, bool)))}
         name = item.get("filename")
-        if isinstance(name, str) and name and wanted and risk.first_match(name, wanted) and item.get("status") != "removed":
+        old = item.get("previous_filename") if isinstance(item.get("previous_filename"), str) else None
+        asked_for = wanted and isinstance(name, str) and name and (risk.first_match(name, wanted) or (old and risk.first_match(old, wanted)))
+        if asked_for and item.get("status") != "removed":
             item["content"] = item["base_content"] = None
             if fetched < MAX_CONTENT_FILES and (deadline is None or time.monotonic() < deadline):
                 fetched += 1
@@ -199,7 +201,7 @@ def floors(tier: dict, files: list[dict], cfg: dict) -> dict:
                 added = {"area": risk.RULES_AREA, "file": name, "rule": "the review standard", "why": risk.STANDARD_WHY}
             elif name in own:
                 added = {"area": risk.RULES_AREA, "file": name, "rule": "the judge", "why": JUDGE_WHY}
-            if added and not any(r["area"] == added["area"] and r["file"] == name for r in reasons):
+            if added and not any(r.get("from") != FROM_JUDGE and r["area"] == added["area"] and r["file"] == name for r in reasons):
                 reasons.append(added)
             if (added or risk.first_match(name, never)) and name not in code:
                 code.append(name)

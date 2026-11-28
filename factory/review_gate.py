@@ -30,6 +30,7 @@ the rules come from the factory file on the DEFAULT BRANCH, so a pull request ca
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import hmac
 import json
@@ -330,7 +331,7 @@ def trust_writers(gh, comments: list[dict], automatic: dict | None = None, prove
 JUDGING = "Working out how much care this change needs"
 
 
-def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None) -> dict:
+def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None, cache: dict | None = None) -> dict:
     """The decision for one pull request (the API's pull request object)."""
     number, head_sha = pr["number"], pr["head"]["sha"]
     base = {"pr": number, "base": pr["base"]["ref"], "head_sha": head_sha}
@@ -340,7 +341,16 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None)
                 "description": f"{config.FILE} has no independent-review station: nothing to check"}
     standard, automatic = cfg["review"].get("standard"), cfg["review"].get("automatic")
     files = gh.pages(f"pulls/{number}/files", MAX_FILES)
-    tier = judge.classify(gh, pr, files, cfg, deadline=deadline)
+    # A judge's answer for one pull request at one head and base does not change between the looks of one run, and
+    # asking again costs its whole running time. So it is asked once and remembered: the look that confirms a
+    # status is then as quick as it is without a judge, and cannot be what the job runs out of time on.
+    key = (number, head_sha, (pr.get("base") or {}).get("sha"))
+    if cache is not None and key in cache:
+        tier = copy.deepcopy(cache[key])
+    else:
+        tier = judge.classify(gh, pr, files, cfg, deadline=deadline)
+        if cache is not None:
+            cache[key] = copy.deepcopy(tier)
     if len(files) >= MAX_FILES:
         tier["review"] = risk.HIGH
         tier["reasons"].append({"area": "unreadable diff", "file": "(pull request)", "rule": f"{MAX_FILES} or more changed files",
@@ -356,7 +366,7 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None)
     return {**base, "tier": tier, "state": state, "description": description, "standard": standard}
 
 
-def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None) -> dict:
+def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None, judging: dict | None = None) -> dict:
     """The status for one commit: the worst decision among the open pull requests whose head commit it is.
 
     The commit is `sha`, or the current head of pull request `number` when `sha` is not given. Every open pull
@@ -381,12 +391,16 @@ def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None) -> 
         if not subjects:
             return result
         cfg = load_config(gh, pr["base"]["repo"]["default_branch"])
-        deadline = None
+        deadline = cache = None
         if (cfg.get("review") or {}).get("judge"):
             if announce:
                 announce()
-            deadline = time.monotonic() + judge.BUDGET_SECONDS       # for all of them together
-        result["results"] = [evaluate_one(gh, p, cfg, deadline) for p in subjects]
+            # `judging` is kept by the caller across its looks at this commit: one allowance of time for every
+            # judge run of the whole job, and what each judge answered.
+            state = judging if judging is not None else {}
+            deadline = state.setdefault("deadline", time.monotonic() + judge.BUDGET_SECONDS)
+            cache = state.setdefault("cache", {})
+        result["results"] = [evaluate_one(gh, p, cfg, deadline, cache) for p in subjects]
     except config.ConfigError as e:
         result.update(state="error", exception=e, description=_fit(f"Gate could not decide: {e}"))
         return result
@@ -416,7 +430,7 @@ def settle(gh, number: int, sha: str, args) -> int:
 
     Once this function has written, it never leaves a status it could not confirm: if it cannot look again, or the
     answer keeps changing, it writes `error`. Returns the job's exit code."""
-    wrote = False
+    wrote, judging = False, {}
 
     def announce() -> None:
         nonlocal wrote
@@ -426,7 +440,7 @@ def settle(gh, number: int, sha: str, args) -> int:
 
     try:
         for attempt in range(1, RECHECKS + 1):
-            result = evaluate(gh, number, sha, announce if attempt == 1 else None)
+            result = evaluate(gh, number, sha, announce if attempt == 1 else None, judging)
             if result["state"] is None:
                 print(f"No open pull request is on {sha[:7]}: no status set.")
                 return 0
@@ -436,7 +450,7 @@ def settle(gh, number: int, sha: str, args) -> int:
             wrote = True
             if result["state"] == "error":
                 return code
-            check = evaluate(gh, number, sha)
+            check = evaluate(gh, number, sha, None, judging)
             if check["state"] is None or all(check[k] == result[k] for k in ("state", "description")):
                 return code
             print(f"The answer for {sha[:7]} changed while it was judged: judging again ({attempt}/{RECHECKS}).")

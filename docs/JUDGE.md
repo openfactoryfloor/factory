@@ -41,7 +41,7 @@ The gate runs `python3 scripts/ci/factory_judge.py` with one JSON object on stan
 
 `files` is GitHub's list of the pull request's files, each entry as GitHub gives it (`filename`, `status`, `additions`, `deletions`, `changes`, `sha`, `patch`, `previous_filename` and so on; a field whose value is itself a list or an object is left out). `patch` is absent when GitHub gives none (a binary file, a very large diff).
 
-`content` and `base_content` are present for every changed file that matches `contents` and is not removed. Each is the text or `null`. `base_content` is `""` for a new file, and for a renamed file it is the text under the old name. **Either can be `null`, and the pull request's author can make it so**: when the text could not be had, when one text is over ten million characters, when the texts handed over would pass thirty million characters in all, when more than twenty files match, or when time has run out. A rule that needs the text must treat `null` as high risk, never as "nothing changed".
+`content` and `base_content` are present for every changed file that matches `contents` and is not removed. Each is the text or `null`. `base_content` is `""` for a new file, and for a renamed file it is the text under the old name; a file renamed to or away from a path in `contents` is handed its text too. **Either can be `null`, and the pull request's author can make it so**: when the text could not be had, when one text is over ten million characters, when the texts handed over would pass thirty million characters in all, when more than twenty files match, or when time has run out. A rule that needs the text must treat `null` as high risk, never as "nothing changed".
 
 It must print one JSON object on standard output and exit 0:
 
@@ -54,7 +54,7 @@ It must print one JSON object on standard output and exit 0:
 | Field | Meaning |
 |---|---|
 | `review` | `none` (no review needed), `code` (a review) or `high` (a review, and high risk) |
-| `reasons` | For `high`: one for each thing that makes it so. `area` is required and is what the status names; `file`, `rule` and `why` are shown to the reviewer |
+| `reasons` | For `high`: one for each thing that makes it so. `area` is required and is what the status names, so make it one of a fixed set of words and never text from the change; `file`, `rule` and `why` are shown to the reviewer |
 | `code` | The changed files the review is of. Left out, it is every changed file |
 
 A script that already has such rules needs only a few lines:
@@ -75,8 +75,8 @@ Whatever the judge answers:
 - **A path listed under `never_skip` always needs a review.**
 - **A reason makes a change high.** An answer cannot name a risk and call the change safe.
 - **A judge that fails makes the change high risk.** If it exits with an error, takes more than 60 seconds, prints something that is not the answer above, or one of its files is missing from the default branch, the change is treated as high risk, with the area `judge failed` and what went wrong (its exit code or the kind of fault; what it printed to standard error is not kept, so run it by hand to see that). A judge can never make a change need less care by breaking.
-- **The status says "being judged" first.** Before running a judge the gate sets the status to pending ("Working out how much care this change needs"). If the run then dies, the commit is left pending, which blocks the merge, and not on an earlier success. Re-run the gate's job.
-- **One allowance of time.** Several open pull requests can share a head commit, and each is judged. Together they have 150 seconds; one that gets no time is treated as high risk.
+- **The status says "being judged" first.** Before running a judge the gate sets the status to pending ("Working out how much care this change needs"). If the run dies while judging, the commit is left pending and not on an earlier success. Pending blocks the merge only where the status is a required check. Re-run the gate's job.
+- **One allowance of time, and each pull request judged once.** Several open pull requests can share a head commit, and each is judged. One run of the gate has 150 seconds of judging in all; a pull request that gets no time is treated as high risk. The gate looks at a commit more than once in a run, to confirm what it wrote, and it does not ask the judge again for a pull request it has already asked about, so confirming is quick.
 
 ## How it is run, and what that means for safety
 

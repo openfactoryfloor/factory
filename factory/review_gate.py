@@ -346,7 +346,10 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None,
     # status is then as quick as it is without a judge, and cannot be what the job runs out of time on.
     listed = hashlib.sha256(json.dumps([[f.get(k) for k in ("filename", "status", "sha", "previous_filename")] for f in files],
                                        default=str).encode()).hexdigest()
-    key = (number, head_sha, (pr.get("base") or {}).get("sha"), listed)
+    # The factory file is part of the key: its floors (never_skip, the standard's path, the judge's files) are in
+    # the answer, so a factory file that changes during a run must not be answered from memory.
+    rules = hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest()
+    key = (number, head_sha, (pr.get("base") or {}).get("sha"), listed, rules)
     if cache is not None and key in cache:
         tier = copy.deepcopy(cache[key])
     else:

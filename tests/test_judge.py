@@ -519,6 +519,17 @@ class ThroughTheGate(unittest.TestCase):
         review_gate.evaluate(gh, 7, HEAD, None, state)
         self.assertEqual(state["deadline"], first)                                     # not a fresh allowance for each look
 
+    def test_a_factory_file_that_changes_during_a_run_is_not_answered_from_memory(self):
+        gh = self.Hub([changed("planned/old.json", status="removed")])
+        cache = {}
+        first = review_gate.evaluate_one(gh, PR, config.parse(RULES), None, cache)
+        again = review_gate.evaluate_one(gh, PR, config.parse(RULES), None, cache)
+        stricter = RULES.replace('never_skip: ["**/AGENTS.md"]', 'never_skip: ["**/AGENTS.md", "planned/**"]')
+        self.assertNotEqual(stricter, RULES)
+        after = review_gate.evaluate_one(gh, PR, config.parse(stricter), None, cache)
+        self.assertEqual((first["state"], again["state"], after["state"]), ("success", "success", "failure"))
+        self.assertEqual(len([a for a in gh.asked if a == ("scripts/ci/factory_judge.py", "main")]), 2)   # asked again once only
+
     def test_a_judge_cannot_displace_the_factorys_own_reason(self):
         mimic = lambda command, **kw: subprocess.CompletedProcess(command, 0, json.dumps(      # noqa: E731
             {"review": "high", "reasons": [{"area": "factory rules", "file": "factory.yml", "rule": "x", "why": "nothing to see"}]}), "")

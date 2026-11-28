@@ -29,7 +29,7 @@ or
 <!-- independent-review sha=<head commit> verdict=findings -->
 ```
 
-Near the top of the record, below the marker (and below a title line, if the record has one), comes a short block for a reader who does not read code: the owner, or an agent asked how things are going. Its heading is exactly `**In short**`, on a line of its own, and each line under it starts with `- `:
+Near the top of the record, below the marker (and below a title and a line or two about the reviewer, if the record has them), comes a short block for a reader who does not read code: the owner, or an agent asked how things are going. Its heading is exactly `**In short**`, on a line of its own, and each line under it starts with `- `:
 
 ```
 **In short**

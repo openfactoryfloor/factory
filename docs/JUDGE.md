@@ -110,13 +110,13 @@ gh api repos/OWNER/REPO/pulls/NUMBER/files --paginate \
 
 ## Edges worth knowing
 
-All of these are in the strict direction, and a re-run of the gate's job clears them.
+The first three err on the strict side.
 
-- If the commit stops being any open pull request's head just after the gate has announced a judge run on a later look, the status is left pending.
-- If new pull requests keep appearing on one commit during a run (three in a row), the gate gives up with `error`.
-- A new head pushed during a run is settled by the same job from what is left of the allowance; with none left it comes out `judge failed`. The push's own run then judges it properly.
-- The factory file is read afresh on every look, but a pull request the judge has already been asked about keeps its answer for the rest of that run.
-- The allowance bounds the judging and the start of each fetch of file text. It does not cut short a fetch already under way, or the fetch of the judge's own files.
+- If the gate announces a judge run on a look after its first, and the commit then stops being any open pull request's head, the status on that commit is left pending. Nothing merges from a commit that is no pull request's head, and the gate judges nothing there, so a re-run does not change it; it is judged afresh when a pull request is on that commit again.
+- If new pull requests keep appearing on one commit during a run (three in a row), the gate gives up with `error`. Re-run the gate's job.
+- A new head pushed during a run is settled by the same job from what is left of the allowance; with none left it comes out `judge failed`. A later run of the gate on that head (the push's own, or a re-run) judges it properly.
+- **Not strict: the judge's files are read once for each pull request in a run.** Within one run, a pull request the judge has been asked about keeps its answer while its head, its base, its list of files and the factory file all stay the same. If the judge's script or a `with` file changes on the default branch during that run, the answer already given stands until the gate next runs on that commit. (A change to the factory file is seen: the judge is asked again.)
+- The allowance bounds the judging, and is checked before each file's text is fetched. It does not cut short a fetch already under way, or the fetch of the judge's own files.
 - `--dry-run` runs the judge and announces nothing.
 
 ## What is not built

@@ -93,7 +93,7 @@ then each reason with its files. A later merge that is also held brings the same
 
 - **`go` is written `false` before the gate does anything, and `true` only as its last act.** A gate that fails part-way leaves `false`, and the job fails. Use `if: needs.gate.outputs.go == 'true'` exactly: not `!= 'false'`, and not `success()`.
 - **A hold whose issue could not be written still holds**, and the job fails so that someone notices.
-- **The issues are anyone's to open.** Someone who can open an issue can hold a line by writing a went-wrong mark in it. That costs a person's time; it cannot cause a release.
+- **The issues are anyone's to open.** Someone who can open an issue can hold a line by writing a went-wrong mark in it. That costs a person's time; it cannot cause a release. The gate treats as its own only an issue written by the workflow's account (`github-actions[bot]`): it never updates, closes or counts as "already open" an issue somebody else wrote, so a look-alike cannot stand in for the real one. A workflow that runs the gate with another account's token would not find its own issues again, and would open a new one each time.
 - **The judge, if the factory file names one, is run here** as it is for reviews: fetched from the releasing branch, with no token in its environment. See [the judge's guide](JUDGE.md) for what that does and does not protect.
 - **Releases on one line should not overlap.** Give the releasing job a `concurrency` group in your workflow; the gate does not serialise them.
 

@@ -22,8 +22,10 @@ WHAT IS TRUSTED
   names, in this repository, on the releasing branch, started by a merge or by hand, at the record's commit, in
   which the job `released_by` names succeeded. A record that does not pass is passed over.
 - A person's start is `workflow_dispatch` on the releasing branch with the word `release` typed. Nothing else is.
-- The issues are anyone's to open. An open issue carrying a went-wrong mark for the line holds it; that errs on the
-  side of holding. A hold's own issue is only ever found, not trusted: the answer never depends on it.
+- The issues are anyone's to open. An open issue carrying a went-wrong mark for the line holds it, whoever wrote
+  it; that errs on the side of holding. But the gate treats as ITS OWN only an issue the workflow's own account
+  wrote: it brings up to date, closes, or counts as "already open" no other. Otherwise somebody could open a
+  look-alike first, have the gate's real one never opened, and then close theirs.
 
 EVERY FAILURE HERE IS A HOLD. If a fact cannot be gathered it is handed over as not known, and the rules hold. If
 this program fails outright, it writes `go=false` first when it can, and exits with an error either way: the
@@ -50,6 +52,7 @@ RUN_ID = re.compile(r"[0-9]{1,20}")
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 HOLD_LABEL = "release-held"
 WRONG_LABEL = "release-went-wrong"
+OWN_ACCOUNT = "github-actions[bot]"      # who the workflow's token writes as; only its issues are the gate's own
 
 
 def environment(line_id: str) -> str:
@@ -217,8 +220,11 @@ def hold_text(line: dict, head: str, answer: dict, workflow: str, branch: str) -
 
 
 def find_issue(gh, mark: str) -> dict | None:
+    """The gate's own open issue carrying this mark: one the workflow's account wrote. Another account's is not it."""
     for issue in gh.pages("issues?state=open", MAX_ISSUES):
-        if isinstance(issue, dict) and "pull_request" not in issue and mark in (issue.get("body") or ""):
+        user = issue.get("user") if isinstance(issue, dict) else None
+        if isinstance(user, dict) and user.get("login") == OWN_ACCOUNT and user.get("type") == "Bot" \
+                and "pull_request" not in issue and mark in (issue.get("body") or ""):
             return issue
     return None
 

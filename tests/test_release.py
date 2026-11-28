@@ -96,12 +96,16 @@ class Hub:
         if (method, path) == ("POST", "issues"):
             if getattr(self, "refuse_labels", False) and "labels" in body:
                 raise http(422)
-            issue = {"number": 100 + len(self.issues), "body": body["body"], "title": body["title"], "state": "open"}
+            issue = {"number": 100 + len(self.issues), "body": body["body"], "title": body["title"], "state": "open",
+                     "user": {"login": "github-actions[bot]", "type": "Bot"}}
             self.issues.append(issue)
             return json.dumps(issue).encode()
         if (method, path) == ("POST", "deployments"):
             return b'{"id": 9}'
         return b"{}"
+
+
+BOT = {"login": "github-actions[bot]", "type": "Bot"}
 
 
 def changed(name, **more):
@@ -250,7 +254,8 @@ class Decide(Command):
 
 class Afterwards(Command):
     def test_released_writes_the_record_naming_this_run_and_closes_the_hold(self):
-        gh = Hub(issues=[{"number": 4, "body": release.hold_mark("api")}, {"number": 6, "body": release.hold_mark("site")}])
+        gh = Hub(issues=[{"number": 3, "body": release.hold_mark("api"), "user": {"login": "mallory", "type": "User"}},
+                         {"number": 4, "body": release.hold_mark("api"), "user": BOT}, {"number": 6, "body": release.hold_mark("site"), "user": BOT}])
         code, _, text = self.go(gh, "released")
         self.assertEqual(code, 0)
         made = gh.sent[0]
@@ -279,6 +284,18 @@ class Afterwards(Command):
         self.go(gh, "failed")
         self.assertEqual(len(gh.sent), 1)
         self.assertEqual(self.go(Hub(), "failed", argv=["--kind", "Bad Kind"])[0], 1)
+
+    def test_somebody_elses_look_alike_issue_is_never_taken_for_the_gates_own(self):
+        for fake in ({"login": "mallory", "type": "User"}, {"login": "github-actions[bot]", "type": "User"}, {"login": "other[bot]", "type": "Bot"}, None):
+            # A look-alike went-wrong issue holds the line (anyone's does), but does not stop the real one being opened.
+            gh = Hub(issues=[{"number": 5, "body": release.wrong_mark("api", "release-failed"), "user": fake}])
+            self.assertEqual(release.open_actions(gh, "api"), ["release-failed"])
+            self.go(gh, "failed")
+            self.assertEqual([(m, p) for m, p, _ in gh.sent], [("POST", "issues")], fake)
+            # A look-alike hold issue is not rewritten: the gate opens its own.
+            held = Hub(files=[changed("migrations/1.sql")], issues=[{"number": 5, "body": release.hold_mark("api"), "user": fake}])
+            self.go(held)
+            self.assertEqual([(m, p) for m, p, _ in held.sent], [("POST", "issues")], fake)
 
     def test_text_from_the_change_cannot_break_out_of_the_issue(self):
         answer = {"outcome": "hold", "reasons": [{"code": "changed.path", "text": "x\n## Injected", "files": ["a`b\n- [ ] c.py"], "files_in_all": 1}]}

@@ -46,9 +46,9 @@ def run_of(sha=LAST, ident=77, when="2026-01-01T00:00:00Z", **over):
             "status": "completed", "conclusion": "success", "run_started_at": when, **over}
 
 
-GO = [{"name": "gate / gate", "conclusion": "success"}, {"name": "gate / " + release.go_job("api"), "conclusion": "success"},
+GO = [{"name": "gate / " + release.GATE_JOB, "conclusion": "success"}, {"name": "gate / " + release.go_job("api"), "conclusion": "success"},
       {"name": "production", "conclusion": "success"}]
-HELD = [{"name": "gate / gate", "conclusion": "success"}, {"name": "gate / " + release.go_job("api"), "conclusion": "skipped"},
+HELD = [{"name": "gate / " + release.GATE_JOB, "conclusion": "success"}, {"name": "gate / " + release.go_job("api"), "conclusion": "skipped"},
         {"name": "production", "conclusion": "skipped"}]
 
 
@@ -197,7 +197,10 @@ class Decide(Command):
             self.assertEqual((said["go"], said["outcome"]), ("false", "hold"), case)
             self.assertIn(why, text, case)
         self.assertEqual(self.go(Hub(files=f))[1]["go"], "true")
-        self.assertEqual(self.go(Hub(files=f, jobs={77: [{"name": release.go_job("api"), "conclusion": "success"}]}))[1]["go"], "true")     # not inside a called workflow
+        for case, jobs in (("the go job alone, with no gate job beside it", [GO[1]]), ("a bare go job, not inside a called workflow", [{"name": release.go_job("api"), "conclusion": "success"}]),
+                           ("two jobs of that name", [GO[0], GO[1], GO[1]]), ("the gate job of another caller", [{"name": "other / " + release.GATE_JOB, "conclusion": "success"}, GO[1]]),
+                           ("the gate job failed", [{**GO[0], "conclusion": "failure"}, GO[1]])):
+            self.assertIn(why, self.go(Hub(files=f, jobs={77: jobs}))[2], case)
         self.assertEqual(self.go(Hub(files=f, runs=[run_of(event="workflow_dispatch")]))[1]["go"], "true")
         for ref in ("", "example/shop/scripts/x.yml@refs/heads/main", "evil/shop/" + WORKFLOW + "@refs/heads/main", "example/shop/.github/workflows/../x.yml@r"):
             self.assertIn(why, self.go(Hub(files=f), GITHUB_WORKFLOW_REF=ref)[2], ref)
@@ -212,6 +215,15 @@ class Decide(Command):
         # ...and the newest that was a release wins, by when it started.
         newer = Hub(runs=[run_of(), run_of(sha=OTHER, ident=90, when="2026-03-01T00:00:00Z")], jobs={90: GO, 77: GO})
         self.assertEqual(release.last_release(newer, "api", "main", WORKFLOW, "88"), OTHER)
+
+    def test_a_change_to_the_release_workflow_itself_always_holds(self):
+        bare = RULES.split("          hold_when:")[0] + "\npeople:\n  action_needed: [octocat]\n"
+        code, said, text = self.go(Hub(rules=bare, files=[changed("api/x.py"), changed(WORKFLOW)]))
+        self.assertEqual(said["go"], "false")
+        self.assertIn("the release workflow itself was changed", text)
+        self.assertEqual(self.go(Hub(rules=bare, files=[changed("api/x.py"), changed(".github/workflows/other.yml")]))[1]["go"], "true")
+        renamed = changed(".github/workflows/old.yml", status="renamed", previous_filename=WORKFLOW)
+        self.assertEqual(self.go(Hub(rules=bare, files=[changed("api/x.py"), renamed]))[1]["go"], "false")
 
     def test_nothing_in_the_factory_file_says_which_runs_count(self):
         # The settings a merge can edit have no say in what was a release: a line's gate has no key for it, and a

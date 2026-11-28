@@ -63,11 +63,11 @@ The gate keeps no record of its own, and believes nobody else's. It asks GitHub 
 
 - a run of this same workflow file, in this repository, on the releasing branch, started by a push or by hand;
 - that has finished, and **succeeded as a whole**;
-- in which the job `factory-release-gate-go (<line>)` succeeded. That job is part of the factory's reusable workflow and runs only when the gate has said go, or that nothing on the line needed releasing. In a run where the gate held, it is skipped.
+- in which the job `factory-release-gate-go (<line>)` succeeded, once, beside the gate's own job. That job is part of the factory's reusable workflow and runs only when the gate has said go, or that nothing on the line needed releasing. In a run where the gate held, it is skipped.
 
 So a held run is not a release, a run whose production failed is not a release, and a release started by hand is one. A token cannot make up a run, copy one, or change what an old one did, so there is nothing for anyone to forge. And nothing in the factory file says which runs count, so a merged change to the settings cannot change it.
 
-**What can change it is a change to the release workflow itself**: a job of your own given that name, or a production job that no longer waits for the gate. That file is the release's own machinery. List it under the gate's `release_path` so that a change to it holds, and review such changes as what they are. The gate cannot protect a release from its own workflow.
+**What can change it is a change to the release workflow itself**: jobs of your own given those names, or a production job that no longer waits for the gate. So **a change to the workflow the gate is running in always holds**, whether or not the factory file lists it under `release_path`, and a person is told. But be clear about the limit: a workflow file can name its jobs anything and can release without asking the gate at all, so a change to it that review has let through can undo everything here, including that hold at the next merge. The gate cannot protect a release from its own workflow. Review changes to that file as what they are, and list under `release_path` the scripts it runs.
 
 What to know about it:
 

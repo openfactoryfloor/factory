@@ -54,6 +54,7 @@ COMPARE_FILES = 300              # GitHub's comparison lists at most this many f
 MAX_ISSUES = 1000
 MAX_RUNS = 50                    # of the workflow's most recent successful runs, looked through for the last release
 GO_JOB = "factory-release-gate-go"       # the job the reusable workflow runs only when the gate has said go
+GATE_JOB = "factory-release-gate"        # the job in the reusable workflow that decides
 OFF = ("off", "false", "0", "no", "disabled", "stop")
 ON = ("", "on", "true", "1", "yes", "enabled")
 RUN_ID = re.compile(r"[0-9]{1,20}")
@@ -116,10 +117,15 @@ def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> b
             or run.get("event") not in ("push", "workflow_dispatch") or run.get("status") != "completed" or run.get("conclusion") != "success"
             or not isinstance(run.get("head_sha"), str) or not release_gate.SHA.fullmatch(run["head_sha"])):
         return False
-    # A job inside a called workflow is named `<the caller's job> / <its own name>`.
-    wanted = go_job(line_id)
-    return any(isinstance(j, dict) and isinstance(j.get("name"), str) and (j["name"] == wanted or j["name"].endswith(" / " + wanted))
-               and j.get("conclusion") == "success" for j in jobs)
+    # A job inside a called workflow is named `<the caller's job> / <its own name>`. The go job must be there exactly
+    # once, beside the gate job of the same caller, both successful. (This is tidiness, not proof: a workflow file
+    # can give its own jobs any names. A change to the workflow file is what must be watched, and always holds.)
+    wanted = " / " + go_job(line_id)
+    named = [j for j in jobs if isinstance(j, dict) and isinstance(j.get("name"), str) and j["name"].endswith(wanted)]
+    if len(named) != 1 or named[0].get("conclusion") != "success":
+        return False
+    caller = named[0]["name"][:-len(wanted)]
+    return any(isinstance(j, dict) and j.get("name") == f"{caller} / {GATE_JOB}" and j.get("conclusion") == "success" for j in jobs)
 
 
 def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str) -> str | None:
@@ -181,7 +187,7 @@ def gather(gh, cfg: dict, line: dict, env: dict) -> tuple[dict, object]:
     facts = {"event": started_by(env.get("EVENT") or "", env.get("TYPED") or "", env.get("GITHUB_REF") or "", branch,
                                  env.get("GITHUB_TRIGGERING_ACTOR") or env.get("GITHUB_ACTOR") or ""),
              "switched_off": switched_off(env.get("FACTORY_UNATTENDED_RELEASES")), "last": None, "last_is_ancestor": None,
-             "files": None, "truncated": True, "open_actions": None}
+             "files": None, "truncated": True, "open_actions": None, "workflow": workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo)}
     notes, tier = [], None
     if facts["event"] == release_gate.PERSON:
         return {**facts, "notes": notes}, None           # not judged: nothing more is needed

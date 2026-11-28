@@ -65,7 +65,7 @@ In this order; the first that applies is the answer.
 
 ## What always holds
 
-Whatever `hold_when` says, a change to any of these holds: **the factory file, the review standard it names, and the repository's judge with its files.** They are the rules. A merge that loosens them must not be judged by the rules it loosened.
+Whatever `hold_when` says, a change to any of these holds: **the factory file, the review standard it names, the repository's judge with its files, and (when the caller says which it is) the workflow the release runs in.** They are the rules. A merge that loosens them must not be judged by the rules it loosened.
 
 ## What to know
 

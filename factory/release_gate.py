@@ -234,7 +234,7 @@ def risk_reasons(tier) -> list[dict] | None:
     return tier["reasons"]
 
 
-def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None) -> list[dict]:
+def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, workflow: str | None = None) -> list[dict]:
     """Every rule about what changed that matches. `files` have all passed `names`. `tier` is the level of care
     already worked out for these same files (by the repository's judge); without it the factory file's lists are used.
 
@@ -246,6 +246,10 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None) ->
     rules = [n for n in every if n in rule_files(cfg)]
     if rules:
         reasons.append(_reason("changed.rules", "the rules that judge changes were themselves changed", rules))
+    # The workflow the gate is running in is the release itself. A change to it always holds, whether or not the
+    # factory file thought to list it under `release_path`: a gate cannot be trusted to judge its own replacement.
+    if workflow is not None and workflow in every:
+        reasons.append(_reason("changed.workflow", "the release workflow itself was changed", [workflow]))
     if gate["release_path_holds"]:
         hit = [n for n in every if risk.first_match(n, gate["release_path"])]
         if hit:
@@ -288,6 +292,7 @@ def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict
       files            everything changed since `last`, as GitHub lists files; None when it could not be worked out
       truncated        True when that list is known to be cut short
       open_actions     the kinds of action.needed now open; None when they could not be read
+      workflow         (optional) the path of the workflow the release runs in; a change to it always holds
 
     Returns {"outcome": release|hold|nothing, "release": bool, "reasons": [{code, text, files, files_in_all}],
     "carries": how many changed files feed this line, or None when the gate stopped before counting}. `nothing` means nothing since the last release feeds this
@@ -334,7 +339,10 @@ def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
     if tier is not None and risk_reasons(tier) is None:
         return _answer(HOLD, [_reason("risk.unknown", "the level of risk could not be worked out")])
     carries = len([f for f in files if any(risk.first_match(n, line["feeds"]) for n in names(f))])
-    found = holds(line, cfg, files, tier)
+    workflow = facts.get("workflow")
+    if workflow is not None and not plain_path(workflow):
+        raise ValueError("the release workflow is not named as a plain path")
+    found = holds(line, cfg, files, tier, workflow)
     if found:
         return _answer(HOLD, found, carries)
     if not carries:

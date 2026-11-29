@@ -198,6 +198,11 @@ def change(gh, cfg, number: int, now: datetime.datetime | None = None) -> dict:
     for e in found:
         if e["type"] == "action.cleared":
             continue
+        if events.is_checks(e):
+            failed = [status.one_line(str(n), 100) for n in e["data"]["factory"]["checks"].get("failed") or []][:10]
+            last = "the tests failed" if failed else "the tests passed"
+            steps.append({"time": e["time"], "what": last + (f" ({', '.join(failed)})" if failed else "")})
+            continue
         what = STEPS.get(e["type"]) or OUTCOMES.get(e.get("outcome"), "something else happened")
         if what == "waiting for review" and last == what:
             continue
@@ -229,7 +234,7 @@ def change_text(c: dict) -> str:
         lines.append("Nothing is recorded about it yet.")
     if any(s.get("review") for s in c["steps"]):
         lines += ["", "To read a review in full, ask for it by the number in square brackets (factory_review)."]
-    return "\n".join(status.fit(lines + ["", "Not in this answer: test results. " + QUOTED])) + "\n"
+    return "\n".join(status.fit(lines + ["", QUOTED])) + "\n"
 
 
 def send_backs(gh, cfg, days: int, now: datetime.datetime | None = None) -> dict:

@@ -235,7 +235,8 @@ class Recent(unittest.TestCase):
         report = gather(gh)
         self.assertEqual([c["number"] for c in report["accepted"]], [1, 2])                       # #3 was accepted too long ago
         self.assertEqual([c["number"] for c in report["closed"]], [4])
-        self.assertEqual(report["summary"], {"accepted": 2, "accepted_first_time": 1, "send_backs": 1, "median_minutes_to_accept": 65})
+        self.assertEqual(report["summary"], {"accepted": 2, "accepted_first_time": 1, "send_backs": 1, "median_minutes_to_accept": 65,
+                                             "test_failures": 0, "tests_recorded": True})
         text = status.render(report)
         self.assertIn("2 changes accepted, 1 with no send-back recorded. Typical time from opened to accepted: 1.1 hours.", " ".join(text.split()))
         self.assertIn("  #2: accepted in 2 hours, after 1 send-back.\n      title: Add a thing", text)

@@ -24,6 +24,6 @@ A review written without an `In short` block shows no summary, only its full tex
 - **It holds what it shows.** Titles and the text of reviews are inside the file, so anyone given the file can read them. Treat the file as you treat the repository: do not publish the page of a private repository where the repository's readers are not the only readers.
 - **Reviews are other people's words, shown as text.** The page builds every element itself and sets only text: a title or a review cannot add markup or script to it. A review longer than 40,000 characters is cut, with a note; the link to it on GitHub is beside it.
 - **It loads two typefaces from Google Fonts** and nothing else. Without a network it falls back to the system's.
-- **What the record does not have, the page does not have:** test results, and, for a line that names no release workflow, everything after a change is accepted.
+- **What the record does not have, the page does not have:** a test failure that was run again to a pass on the same version ([the record](EVENTS.md#test-results)), and, for a line that names no release workflow, everything after a change is accepted.
 
 `--fragment` leaves off the outer `<html>` document, for a host that supplies its own. `--context` names the gate's status if it is not `independent-review`.

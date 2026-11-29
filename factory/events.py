@@ -9,9 +9,9 @@ dated, append-only history; `export` reads it and writes one event for each step
 again at any time, covers the time before it was first asked for, and needs no secret beyond a token that can read
 the repository.
 
-It covers the change itself (opened, new commits, merged, closed) and the review station. It does not yet cover the
-checks station: what GitHub keeps about check runs changes as they wait, start, are re-run and are copied, and a
-true record of "the tests failed once" needs more than a first version can promise. See docs/EVENTS.md.
+It covers the change itself (opened, new commits, merged, closed), the review station, and the checks station:
+for each commit, whether the checks the factory file requires passed or failed, as GitHub has them when the record
+is written out (not every run there has been: see "Test results" in docs/EVENTS.md).
 
 Every event's `id` is worked out from GitHub's own id for the thing it is made from (a status, a pull request),
 which never changes. What an event says happened (its type, time, change, station, outcome and reason) is fixed with
@@ -45,6 +45,7 @@ the repository can set one under the gate's name, and it will be read as the gat
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime
 import hashlib
 import json
@@ -77,6 +78,7 @@ def is_time(text) -> bool:
 MAX_COMMITS = 250                # GitHub lists at most this many commits of a pull request
 MAX_STATUSES = 1000              # statuses read for one commit, newest first, under every name
 MAX_COMMENTS = 10_000            # comments read for one pull request
+AT_ONCE = 6                      # pull requests read side by side
 SETTLE_SECONDS = 60              # nothing newer than this is written: see export
 
 # What the review gate's status says, by the words review_gate.decide gives it. (kind, reason code, plain sentence)
@@ -308,6 +310,95 @@ def export_releases(gh, cfg: dict, limit: int = 20, recorded: str | None = None,
     return sorted(unique.values(), key=lambda e: e["time"])
 
 
+# ── the checks station: test results ───────────────────────────────────────────────────────────────────────────────
+CHECK_COMMITS = 30               # of a pull request's commits, the newest this many have their checks read
+CHECKS_GOOD = ("success", "neutral", "skipped")
+CHECKS_BAD = ("failure", "timed_out", "action_required", "startup_failure", "stale")
+CHECK_NAME = re.compile(r"[^\x00-\x1f\x7f]{1,100}")
+
+
+def checks_stations(cfg: dict) -> list[tuple[str, list[str]]]:
+    """[(the station's name, the checks it requires)] for each `uses: checks` station in the factory file."""
+    found = []
+    for station in (cfg.get("raw") or {}).get("intake") or []:
+        if isinstance(station, dict) and station.get("uses") == "checks" and isinstance(station.get("station"), str) and isinstance(station.get("require"), list):
+            names = [n for n in station["require"] if isinstance(n, str) and CHECK_NAME.fullmatch(n)]
+            if names:
+                found.append((station["station"], list(dict.fromkeys(names))[:50]))
+    return found
+
+
+def is_checks(event: dict) -> bool:
+    """Is this a checks station's event (test results), not the review station's?"""
+    return isinstance(((event.get("data") or {}).get("factory") or {}).get("checks"), dict)
+
+
+def check_results(gh, sha: str, names: list[str]) -> dict:
+    """{name: (good or bad or None, when the last of it finished, GitHub's ids for it, a page)} for a commit, as
+    GitHub has it NOW. A name can be reported more than once: by two workflows (each run is a check suite of its
+    own), and by a commit status as well. As the automatic reviewer reads them (reviewer.check_states): the newest
+    run in each suite stands for that suite, and EVERY one of them, and any status of the name, must have passed.
+    None means some part has not finished, or was cancelled, or there is none: not a result."""
+    runs, page = [], 1
+    while page <= 10:
+        listed = gh.get(f"commits/{sha}/check-runs?filter=latest&per_page=100&page={page}")
+        batch = (listed.get("check_runs") if isinstance(listed, dict) else None) or []
+        runs += [r for r in batch if isinstance(r, dict) and isinstance(r.get("name"), str) and type(r.get("id")) is int]
+        if len(batch) < 100:
+            break
+        page += 1
+    combined = gh.get(f"commits/{sha}/status?per_page=100")
+    statuses = [st for st in (combined.get("statuses") if isinstance(combined, dict) else None) or []
+                if isinstance(st, dict) and isinstance(st.get("context"), str) and type(st.get("id")) is int]
+    found: dict = {}
+    for name in names:
+        newest: dict = {}
+        for run in sorted((r for r in runs if r["name"] == name), key=lambda r: (str(r.get("started_at") or ""), r["id"])):
+            newest[(run.get("check_suite") or {}).get("id")] = run
+        parts = []                   # (good or bad or None, when, id, page)
+        for run in newest.values():
+            done = run.get("status") == "completed"
+            verdict = True if done and run.get("conclusion") in CHECKS_GOOD else False if done and run.get("conclusion") in CHECKS_BAD else None
+            parts.append((verdict, run.get("completed_at"), f"check-run {run['id']}", run.get("html_url")))
+        for st in statuses:
+            if st["context"] == name:
+                verdict = True if st.get("state") == "success" else False if st.get("state") in ("failure", "error") else None
+                parts.append((verdict, st.get("updated_at") or st.get("created_at"), f"status {st['id']}", st.get("target_url")))
+        if not parts or any(p[0] is None or not is_time(p[1]) for p in parts):
+            found[name] = None
+            continue
+        bad = [p for p in parts if not p[0]]
+        link = next((p[3] for p in (bad or parts) if isinstance(p[3], str) and p[3].startswith("https://")), None)
+        found[name] = (not bad, max(p[1][:19] + "Z" for p in parts), " ".join(sorted(p[2] for p in parts)), link)
+    return found
+
+
+def checks_events(out: Writer, gh, number: int, sha: str, stations: list, start: str | None, end: str | None) -> None:
+    """One event for a checks station on one commit, once every check it requires has a result: passed, or failed
+    with the names of those that failed. It says how the checks stand at the time of the export. A check that is
+    run again gets a new id from GitHub, so a later export gives a new event in place of this one: a failure that
+    was re-run to a pass on the same commit is then no longer in the record (docs/EVENTS.md)."""
+    try:
+        results = check_results(gh, sha, sorted({n for _, names in stations for n in names}))
+    except urllib.error.HTTPError as e:
+        if e.code not in (403, 404, 422):
+            raise
+        return                       # the token may not read checks (`checks: read`), or the commit is gone: no test results, the rest stands
+    for station, names in stations:
+        got = [results.get(n) for n in names]
+        if any(g is None for g in got):
+            continue                 # something is still running, was cancelled, or never ran: no result to record yet
+        when = max(g[1] for g in got)
+        if (start and when < start) or (end and when > end):
+            continue                 # a result from outside the change's own life (a re-run after the merge, say)
+        failed = [n for n, g in zip(names, got) if not g[0]]
+        link = next((g[3] for g in got if (not g[0]) == bool(failed) and g[3]), None)
+        out.add("station.finished", when, number, sha, ("checks", station, sha, *sorted(g[2] for g in got)), station=station,
+                outcome="failed" if failed else PASSED, evidence=link,
+                reason={"code": "checks.failed", "text": "Required checks failed: " + ", ".join(failed)} if failed else {"code": "checks.pass", "text": "Every required check passed"},
+                data={"factory": {"checks": {"failed": failed, "passed": [n for n in names if n not in failed]}}})
+
+
 def lifetime(pr: dict) -> tuple[str, str | None]:
     """(opened, ended): `ended` is when it merged or was last closed, or None while it is open."""
     return pr.get("created_at") or "", pr.get("merged_at") or (pr.get("closed_at") if pr.get("state") == "closed" else None)
@@ -397,6 +488,12 @@ def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str) -> N
                 # for different readers and at different times, and the record must not depend on who exports it.
                 records.append({**c, "marker": marker})
     head = (pr.get("head") or {}).get("sha")
+    stations = checks_stations(cfg)
+    if stations:
+        # A commit's test results are about the code in it, whichever pull request it was pushed for.
+        began, ended_at = lifetime(pr)
+        for sha in list(dict.fromkeys([sha for sha, _ in dated] + ([head] if head else [])))[-CHECK_COMMITS:]:
+            checks_events(out, gh, number, sha, stations, began, ended_at)
     if review_station:
         # The gate sets a status on a commit because it is the head of an open pull request, and GitHub does not keep
         # which commit was whose head when. A commit on this pull request's list may only ever have been the head of
@@ -447,8 +544,20 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
             page += 1
         # The list leaves out who merged; one more read each gives it.
         prs = [gh.get(f"pulls/{p['number']}") if p.get("merged_at") else p for p in prs[:limit]]
-    for pr in sorted(prs, key=lambda p: p["number"]):
-        pull_request_events(out, gh, pr, cfg, context)
+    # Each pull request takes several requests, one after another, so a few are read side by side. Each has a writer
+    # of its own, and they are joined in order of number, so the record comes out as if they had been read in turn.
+    def one(pr: dict) -> list[dict]:
+        mine = Writer(factory, building, recorded)
+        pull_request_events(mine, gh, pr, cfg, context)
+        return mine.events
+    ordered = sorted(prs, key=lambda p: p["number"])
+    if len(ordered) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(ordered))) as pool:
+            for found in pool.map(one, ordered):
+                out.events += found
+    else:
+        for pr in ordered:
+            out.events += one(pr)
     # In order of time. Events of one second stay in the order they were worked out in, which for one station on
     # one commit is the order GitHub recorded them: sorting them by kind could put a pass after the wait that
     # followed it. (Python's sort keeps equal keys in their first order.)

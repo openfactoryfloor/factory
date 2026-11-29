@@ -62,7 +62,7 @@ class FakeGitHub:
     def __init__(self, prs=(), commits=None, statuses=None, comments=None):
         self.prs = {p["number"]: p for p in prs}
         self.commits, self.statuses, self.comments = commits or {}, statuses or {}, comments or {}
-        self.asked = []
+        self.asked, self.checks, self.combined = [], {}, {}      # {sha: [check runs]}, {sha: [the newest status of each context]}
 
     def get(self, path):
         self.asked.append(path)
@@ -72,6 +72,13 @@ class FakeGitHub:
             return [{k: v for k, v in p.items() if k != "merged_by"} for p in ordered[(page - 1) * 100:page * 100]]
         if path.startswith("pulls/"):
             return self.prs[int(path.split("/")[1])]
+        if path.startswith("commits/") and "/check-runs?filter=latest" in path:
+            found = self.checks.get(path.split("/")[1], [])
+            if isinstance(found, Exception):
+                raise found
+            return {"check_runs": found}
+        if path.startswith("commits/") and "/status?" in path:
+            return {"statuses": self.combined.get(path.split("/")[1], [])}
         raise AssertionError(path)
 
     def pages(self, path, limit):
@@ -144,7 +151,7 @@ class OneChange(unittest.TestCase):
             ("change.updated", None, None, "b"), ("station.entered", "qa", None, "b"), ("station.finished", "qa", "pass", "b"),
             ("change.merged", None, None, "b")])
         self.assertEqual(events.check_lines(json.dumps(e) for e in found), (7, []))
-        self.assertFalse([path for path in gh.asked if "check-runs" in path])           # the checks station is not read
+        self.assertEqual(len([path for path in gh.asked if "check-runs" in path]), 2)   # the checks of each commit are asked for; there are none here
         sent_back, passed, merged = found[2], found[5], found[6]
         self.assertEqual((sent_back["actor"], sent_back["evidence"], sent_back["reason"]["code"]),
                          ({"kind": "person", "id": "alice"}, "https://github.test/c/7", "review.findings"))

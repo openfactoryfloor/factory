@@ -10,7 +10,7 @@ That has three consequences worth knowing:
 - **It covers the past.** A repository that adopts the factory today can write out the record of last month's pull requests.
 - **It needs no secret of its own.** A token that can read the repository is enough.
 
-**It does not cover the tests yet.** There are no events for the checks station. What GitHub keeps about a check run changes while it waits for a machine, when it is run again, and when a partial re-run copies it, and a first version cannot promise that "the tests failed once" is recorded once and truly. A reader that needs test results asks GitHub for the commit's checks. See [what is not built](#what-is-not-built).
+**It covers test results, as they stand** (from version 0.18.0). Where the factory file has a `uses: checks` station, each commit of a change gets one event once every check the station requires has ended: passed, or failed with the names of the checks that failed. See [Test results](#test-results) for what that does and does not promise.
 
 ## Writing the record out
 
@@ -115,10 +115,33 @@ It reads events on standard input and says what is wrong with each line against 
 
 ## What is not built
 
-- **Events for the checks station.** A first attempt was reviewed five times and set aside. Each review found another way GitHub's check runs differ from a plain history: a waiting run carries a start time that is later replaced; a run cancelled while waiting keeps it; "Re-run failed jobs" copies the jobs it does not run again, with new ids and old times; and during a re-run a check whose new run has not started still shows its old result. The work is kept on the branch `events/checks-station`.
+- **The full history of a check.** The record has how each commit's required checks stand when it is written out, not every run there has been: see [Test results](#test-results). An earlier attempt at the full history was reviewed five times and set aside, because what GitHub keeps about a check run changes while it waits, when it is run again, and when a partial re-run copies it.
 - **Somewhere to send them.** The factory file's `events:` key names sinks, and nothing sends to them yet. Run the export where the record is wanted.
 - **A workflow that runs the export for you.**
 - **A dashboard.** A plain-words report of where things stand is built on this record: [how is the factory getting on?](STATUS.md)
+
+## Test results
+
+For each `uses: checks` station in the factory file, and each of the newest 30 commits of a change:
+
+| What GitHub shows for the checks the station requires | What is recorded |
+|---|---|
+| Every one has ended, and all passed (or were skipped, or neutral) | `station.finished` for that station, `outcome` `pass`, `reason.code` `checks.pass` |
+| Every one has ended, and at least one failed, timed out or could not start | `station.finished`, `outcome` `failed`, `reason.code` `checks.failed`, the failed names in `reason.text` and in `data.factory.checks.failed`; `evidence` is the first failed check's page |
+| One is still waiting or running, was cancelled, or never ran | Nothing yet |
+
+The event's time is when the last of the checks ended. A required name can be reported more than once on a commit: by two workflows (one started by the push and one by the pull request, say) and by a commit status as well. Every one of them must have passed for the name to count as passed, as the automatic reviewer reads them; within one workflow's runs, the newest run of the name is the one that stands. The page linked is the first failed one's.
+
+What to know:
+
+- **It is how the checks stand when the record is written out.** A check that is run again replaces the old one in GitHub's "latest" view, and gets a new id, so the next export has a new event in place of the old. A failure that was run again to a pass *on the same commit* is then no longer in the record. A failure put right by a *new commit* stays: the old commit keeps its failed result. A reader that keeps one event for each id, fed every export, keeps both.
+- **A result from after the change was merged or closed is left out,** as is one from before it was opened.
+- **Only the checks the factory file requires are read,** under the names it gives, from the file as it is on the default branch now. A change to that list changes what earlier commits are said to have passed.
+- **The token must be able to read checks** (`checks: read` for a workflow's own token, with `statuses: read`). If it cannot, there are no test results and the rest of the record is as before.
+- **A commit shared by two pull requests** (one branch built on another) has its result recorded for each: it is about the code, whichever pull request it was pushed for.
+- It costs two requests for each commit read.
+
+The status report says of an open change when its tests are failing on the present version, the record page shows a step for each result, and the connector tells them in a change's story. Where a change *stands* is still the review's word.
 
 ## Releases
 

@@ -142,7 +142,10 @@ def releases(gh, cfg: dict) -> list[dict] | None:
     Everything in it is the factory's own: a time, a kind, change numbers, a link to the run. None when the
     releases could not be read; the rest of the page does not depend on them."""
     now = datetime.datetime.now(datetime.timezone.utc)
-    found = status.release_lines(gh, cfg, "", now.strftime("%Y-%m-%dT%H:%M:%SZ"), now)
+    try:
+        found = status.release_lines(gh, cfg, "", now.strftime("%Y-%m-%dT%H:%M:%SZ"), now)
+    except http.client.HTTPException:
+        return None
     if found is None:
         return None
     return [{"line": ln["line"],

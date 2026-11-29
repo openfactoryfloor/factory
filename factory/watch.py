@@ -68,6 +68,7 @@ import time
 from . import release, release_gate
 
 KIND = "watch-failed"
+NOTICE = "factory-watch"         # the title of the notice the watch leaves on its job; events.py reads it back
 WELL, NOT_WELL, UNKNOWN = "well", "not well", "could not tell"
 FINE, WENT_WRONG, LOST = "fine", "went wrong", "lost"
 BAD_CODE = 10                   # the check's "not well". Not 1, which a crash gives
@@ -293,6 +294,10 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
         said = (f"## Watch after release, line {args.line}: {words}\n\nAfter {looks} looks: {what}.\n\n"
                 + (f"A person is told in issue #{number}.\n" if number else "**The issue that tells a person could not be written.**\n"))
     print(said)
+    # One line GitHub keeps beside the job, which the record reads back (events.py): what the watch concluded.
+    ended = ("well" if outcome == FINE else "lost" if outcome == LOST else
+             "not-undone" if undo is None else "undone" if undo == WELL else "undo-failed")
+    print(f"::notice title={NOTICE}::line={args.line} outcome={ended}", flush=True)
     if env.get("GITHUB_STEP_SUMMARY"):
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
             fh.write(said)

@@ -63,6 +63,19 @@ Drafts are listed apart, by number and title only, whatever has been said about 
 
 "Why" comes from the review record. A record carries, near its top, a block headed `**In short**` (see the [review standard](REVIEW_STANDARD.md)), one plain sentence for each blocking finding, and the report gives those lines, taking the first such heading in the record's first forty lines. A record written before that was the standard, or without the block, is reported as having no plain-words summary.
 
+## Releases
+
+For each line whose entry in the factory file names its release `workflow` ([the record](EVENTS.md#releases) says how), the report adds:
+
+```
+Releases on line api
+  WAITING FOR A PERSON for 3 hours: the release of #41, #42 was held by the gate.
+  Last released 2 days ago (#38, #40).
+  In the last 7 days: 4 released, 2 held, 1 undone.
+```
+
+The first line is there only when the line's newest news is not a release: one held by the gate, one the watch undid (`UNDONE`), or one that went wrong some other way (`WENT WRONG`). The numbers are the changes the release carries, as far as the commits' first lines say. A line that names its workflow and has no release yet is shown with "No release is in the runs that were read". A release still going on is not shown until it ends. If the releases cannot be read (a workflow name that does not exist, say), the report says so and gives the rest; if no line names a workflow, the last line of the report says releases are not in it.
+
 ## What to know before relying on it
 
 - **It is a view of now, built on [the record of every step](EVENTS.md).** Everything that page says the record cannot tell you applies here too. In particular: a change whose present head has not been judged shows as "no review activity yet" even if earlier commits were sent back, and the count of send-backs can be lower than the number of findings records.

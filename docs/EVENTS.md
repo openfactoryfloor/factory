@@ -101,7 +101,7 @@ When several open pull requests have the same head commit at the same time, the 
 - **What the factory file said in the past.** The review station's name and the automatic reviewer are read as they are now, and applied to the whole history. If the automatic reviewer is no longer named, its past records are shown as a bot's (`system`), not an agent's.
 - **Very large or very busy pull requests.** GitHub lists at most 250 commits of a pull request. On one commit, the newest 1,000 statuses (under every name, not only the gate's) are read; on one pull request, at most 10,000 comments. Past those, events are missing and nothing says so.
 - **An earlier close.** GitHub keeps only the last time a pull request was closed, so one that was closed, reopened and closed again has one `change.closed`.
-- **Anything after the merge.** Sorting onto lines, shipments, holds and watches have no station in the factory yet, so no events.
+- **Sorting onto lines** (`change.sorted`), and the staging station. Releases are covered: see below.
 
 The names in an event (a login, a station's name) come from GitHub and the factory file. A reader that shows them must treat them as text.
 
@@ -119,3 +119,46 @@ It reads events on standard input and says what is wrong with each line against 
 - **Somewhere to send them.** The factory file's `events:` key names sinks, and nothing sends to them yet. Run the export where the record is wanted.
 - **A workflow that runs the export for you.**
 - **A dashboard.** A plain-words report of where things stand is built on this record: [how is the factory getting on?](STATUS.md)
+
+## Releases
+
+    python3 -m factory.events export --releases --limit 20
+
+writes the release events of every line whose entry in the factory file names the workflow that releases it:
+
+```yaml
+lines:
+  - id: api
+    feeds: [api/**]
+    workflow: release.yml        # the file's name under .github/workflows/
+```
+
+**Raise the gate's version first.** The release gate refuses a line key it does not know, and versions before 0.14.0 do not know `workflow`. If your release workflow pins an earlier `factory_ref`, move it to 0.14.0 or later before adding the key, or every release will stop at the gate with that message until you do.
+
+Like everything else here they are worked out from what GitHub already holds: the runs of that workflow, read as the [release gate](RELEASE.md) itself reads them, by the jobs of the factory's reusable workflow.
+
+| In a run of the release workflow | Event |
+|---|---|
+| The gate held | `shipment.held`, with `reason.code` `gate.hold` |
+| The gate said nothing on the line needed releasing | No event. (Told by a step of the reusable workflow, `factory-nothing-to-release`, from version 0.14.0. A run made with an earlier version cannot be told from a release, and is written as one) |
+| The gate said go | `shipment.started`. `actor` is a person when the run was started by hand, otherwise `system` |
+| ...and the whole run then succeeded | `shipment.landed`, at the time the run ended |
+| ...and [the watch](WATCH.md) undid the release | `shipment.rolled_back`, `reason.code` `watch.undone` |
+| ...and the watch failed some other way | `station.finished` for station `watch`: `failed` with `watch.undo_failed` or `watch.not_undone`, or `error` with `watch.lost` |
+| ...and the run failed with no word from a watch | `station.finished` for station `release`, `failed`, `release.failed` |
+
+A run in which the gate never answered (staging failed first, say) gives nothing. `shipment` is the line's id and the run's number (`api-212`). `evidence` is the run's page, and `data.commit` the commit.
+
+**`carries`** lists the pull requests whose merges lie between the last release that landed and this commit, read from the first line of each commit (`Merge pull request #12 ...` or `... (#12)`). It is a best reading: a commit pushed without a pull request carries no number, a merge message someone rewrote is missed, and at most 250 commits are read.
+
+**What the watch concluded** is read from a notice it leaves on its job (`factory-watch`), which GitHub keeps beside the run. A watch from before version 0.14.0 left none, so a release it undid shows as `release.failed`.
+
+What to know:
+
+- **The reasons for a hold are not in the event.** They are in the issue the gate opened and in the run's summary; the event says only that it held, and links the run.
+- **Only finished runs are read**, only their newest attempt, and only runs on the releasing branch started by a merge or by hand. A release still going on is not in the record until it ends.
+- **One workflow, one line.** If two lines are released by one workflow file, a run is read for each of them, and what happened to one (its gate held, its production failed) can be written against the other. Give each line a workflow of its own to have them told apart.
+- **What the oldest run read carries** is only its own commit's pull request: there is no earlier release in view to count from.
+- **`data.run`** is the run's number. Put events of one line in the order of their runs, not their times, to see where the line stands: a run that was let go and then watched ends after a later run was held.
+- **A notice can be written by any step of the job.** A step of your own that printed a notice titled `factory-watch` could say what the watch concluded. It changes the record, never a release.
+- **`shipment.landed` is when the run ended**, which with a watch in the same run is after the watch, not the moment the release went live.

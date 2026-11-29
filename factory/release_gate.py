@@ -44,6 +44,7 @@ import re
 from . import config, judge, risk
 
 RELEASE, HOLD, NOTHING = "release", "hold", "nothing"
+WORKFLOW = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml")      # a workflow's file name, with no folder
 PERSON, MERGE = "person", "merge"
 SHA = re.compile(r"[0-9a-f]{40}")
 KIND = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -159,9 +160,12 @@ def lines(cfg: dict) -> list[dict]:
         if ident in seen:
             raise GateError(f"two lines are called {ident}")
         seen.add(ident)
-        unknown = sorted((k for k in line if k not in ("id", "feeds", "adapter", "stations")), key=str)
+        unknown = sorted((k for k in line if k not in ("id", "feeds", "adapter", "stations", "workflow")), key=str)
         if unknown:
             raise GateError(f"line {ident} has a key it does not know: {str(unknown[0])[:40]}" + (" (a gate goes under `stations`)" if "gate" in str(unknown[0]).lower() or unknown[0] == "station" else ""))
+        workflow = line.get("workflow")
+        if workflow is not None and not (isinstance(workflow, str) and WORKFLOW.fullmatch(workflow)):
+            raise GateError(f"line {ident}: `workflow` is the file name of the workflow that releases the line, such as release.yml")
         feeds = _patterns(line.get("feeds"), f"line {ident} feeds")
         if not feeds:
             raise GateError(f"line {ident} has no `feeds`: nothing would ever be on it")
@@ -186,7 +190,7 @@ def lines(cfg: dict) -> list[dict]:
                 raise GateError(f"line {ident}: station {name!r} has a gate's settings; they go under `gate`")
         if len(gates) > 1:
             raise GateError(f"line {ident} has more than one gate")
-        out.append({"id": ident, "feeds": feeds, "gate": _gate(gates[0], f"line {ident} gate") if gates else None})
+        out.append({"id": ident, "feeds": feeds, "gate": _gate(gates[0], f"line {ident} gate") if gates else None, "workflow": workflow})
     return out
 
 

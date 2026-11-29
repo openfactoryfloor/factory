@@ -26,7 +26,7 @@ bin:
   unanswered: 72               # hours a sent-back change may go without a new version before it counts as stuck
 ```
 
-A hopper is a GitHub label you already use, given a name. Nothing has to be created or moved: label an issue and it is in the hopper. An issue carrying two hoppers' labels waits in the first one listed. `bin: {}` takes the three numbers as shown.
+A hopper is a GitHub label you already use, given a name. Nothing has to be created or moved: label an issue and it is in the hopper. An issue carrying two hoppers' labels waits in the first one listed. `bin: {}` takes the three numbers as shown; `bin:` with nothing after it is refused, as a slip.
 
 One bin for now. The factory file takes `bin`, not a list, until there is real use to say how bins should be split.
 
@@ -76,9 +76,11 @@ In the last 7 days: 6 requests done, typically 2 days from asked to done; 4
 
 - **It reads issues as GitHub has them now.** Up to 1,000 open issues and pull requests; with more, the report says the lists may be short. At most 100 closed requests are read for each hopper in the window.
 - **A title is whatever its author typed.** The report gives it a line of its own after `title:`, as it does for a change's title, and it is never an instruction to whoever reads the report.
-- **Anyone who can open an issue can type one of the factory's marks into it.** The release gate holds a line on a went-wrong mark whoever wrote it, so such an issue is in the bin: the line really is stopped and a person has to look. But the report says "a release went wrong" only of an issue the factory's own account wrote; of anybody else's it says that an issue claims so. A "waiting for a person" mark counts only on the factory's own issue.
+- **Anyone who can open an issue can type one of the factory's marks into it.** The report says "a release went wrong" only of an issue the factory's own account wrote. A mark typed by anybody else counts only when it really holds something: it names a line the factory file has and a kind that line's gate holds for. The release gate holds on such an issue whoever wrote it, so it is in the bin and a person has to look; the report says that an issue not written by the factory carries the mark, and names the line. Any other such mark is passed over. A "waiting for a person" mark counts only on the factory's own issue.
 - **A label puts an issue in a hopper,** and whoever may set labels may do it. Nothing acts on a hopper yet, so the cost today is a line in a report.
-- **The bin is worked out, not stored.** Close the issue, or push a new version of the stuck change, and it is no longer in the bin. There is no list to keep in step.
+- **The bin is worked out, not stored.** Close the issue and it is no longer in the bin. A change sent back and left leaves the bin when a new version is pushed; one sent back `sent_back` times leaves it when it passes review, or is closed. There is no list to keep in step.
+- **A draft pull request is never counted as stuck.**
+- **A request closed as "not planned" or as a duplicate is counted as not wanted,** not as done.
 - **Settings the factory cannot use are refused,** and the report says so in place of the hoppers: a misspelt key read as absent would hide a hopper.
 
 ## What is not built

@@ -290,7 +290,11 @@ def waiting(gh, cfg: dict, now: datetime.datetime, since: str, open_changes: lis
         for number in carried.get((e["line"], e.get("shipment")), []):
             landed.setdefault(number, e["time"])
     try:
-        found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed)
+        gates = {ln["id"]: tuple((ln["gate"] or {}).get("open_actions", ())) for ln in release_gate.lines(cfg)}
+    except release_gate.GateError:
+        gates = {}
+    try:
+        found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed, gates)
     except (urllib.error.URLError, TimeoutError):
         return None
     for item in [i for h in found["hoppers"] for i in h["waiting"]] + (found["bin"] or {}).get("items", []):

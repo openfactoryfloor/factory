@@ -50,8 +50,10 @@ def settings(cfg: dict) -> dict | None:
     Raises HopperError for anything it cannot use: a misspelt key read as absent would hide a hopper."""
     raw = cfg.get("raw") or {}
     hoppers, bin_ = raw.get("hoppers"), raw.get("bin")
-    if hoppers is None and bin_ is None:
+    if "hoppers" not in raw and "bin" not in raw:
         return None
+    if ("hoppers" in raw and hoppers is None) or ("bin" in raw and bin_ is None):
+        raise HopperError("`hoppers` or `bin` is there with nothing under it; write `bin: {}` for a bin with the usual settings, or take the key out")
     out, seen_ids, seen_labels = [], set(), set()
     if hoppers is not None and not isinstance(hoppers, list):
         raise HopperError("`hoppers` must be a list, each with an `id` and a `label`")
@@ -115,31 +117,39 @@ def own(issue: dict) -> bool:
     return user.get("login") == release.OWN_ACCOUNT and user.get("type") == "Bot"
 
 
-def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now: datetime.datetime) -> list[dict]:
+def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now: datetime.datetime, lines: dict | None = None) -> list[dict]:
     """What is in the bin now, oldest first. Each has `kind` (went_wrong, held, stuck or by_hand) and `why`, the
     module's own words for it.
 
     WHO WROTE THE MARK. Anyone who can open an issue can type one of the factory's marks into it. The release gate
     holds a line on a went-wrong mark whoever wrote it (that errs on the side of holding), so such an issue is in
     the bin: the line is stopped, and a person has to look. But the report says "a release went wrong" in its own
-    voice only when the factory's own account wrote the issue; otherwise it says that an issue claims so. A hold
-    mark counts only on the factory's own issue: the gate treats no other as its hold."""
+    voice only when the factory's own account wrote the issue. A mark typed by anybody else counts only when it
+    really holds something: it names a line the factory file has (`lines`: {line id: the kinds its gate holds
+    for}) and a kind that line's gate holds for. Then the report says so, naming the line by the factory file's
+    own id and nothing else from the mark; any other such mark is passed over. A hold mark counts only on the
+    factory's own issue: the gate treats no other as its hold."""
+    lines = lines or {}
     found, hours = [], lambda since: (_minutes(since, now.strftime("%Y-%m-%dT%H:%M:%SZ")) or 0) / 60      # noqa: E731
     for issue in issues:
         body = issue.get("body") or ""
         wrong = release.WRONG.findall(body)
-        if wrong:
+        holding = [line for line, kind in wrong if kind in lines.get(line, ())]
+        if wrong and own(issue):
             line, kind = wrong[0]
-            why = (f"a release on line {line} went wrong ({kind})" if own(issue) else
-                   f"an issue not written by the factory says a release on line {line} went wrong ({kind}); it holds the line all the same")
-            found.append(_item(issue, kind="went_wrong", why=why, own=own(issue)))
+            found.append(_item(issue, kind="went_wrong", own=True,
+                               why=f"a release on line {line} went wrong ({kind})" if line in lines else "a release went wrong, on a line the factory file does not name"))
+        elif holding:
+            found.append(_item(issue, kind="went_wrong", own=False,
+                               why=f"an issue not written by the factory carries a went-wrong mark, and the gate holds line {holding[0]} for it"))
         elif own(issue) and HOLD.search(body) and hours(issue.get("created_at")) >= the_bin["held_after"]:
             found.append(_item(issue, kind="held", why=f"a release on line {HOLD.search(body).group(1)} has waited for a person, unanswered"))
         elif the_bin["label"] and the_bin["label"].lower() in _labels(issue):
             found.append(_item(issue, kind="by_hand", why="put in the bin by a person"))
     for change in open_changes:
         times = change.get("sent_back") or 0
-        why = (f"sent back {times} times" if times >= the_bin["sent_back"] else
+        # Sent back many times and still not through: a change that has since passed review is not stuck.
+        why = (f"sent back {times} times" if times >= the_bin["sent_back"] and change.get("stands") not in ("ready", "person") else
                "sent back, and no new version since" if change.get("stands") == "sent_back" and hours(change.get("since")) >= the_bin["unanswered"] else None)
         if why and not change.get("draft"):
             found.append({"number": change["number"], "title": change.get("title") or "", "since": change.get("since") or change.get("opened"),
@@ -147,7 +157,8 @@ def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now:
     return sorted(found, key=lambda i: str(i.get("since") or ""))
 
 
-def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: list[dict], merged: list[dict], landed: dict) -> dict:
+def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: list[dict], merged: list[dict], landed: dict,
+           lines: dict | None = None) -> dict:
     """What is waiting in each hopper, what is in the bin, and how long requests took.
 
     `open_changes` are the status report's open changes (with `sent_back`, `stands`, `since`); `merged` the pull
@@ -158,14 +169,14 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
     listed = gh.pages("issues?state=open", MAX_ISSUES)
     issues = [i for i in listed if isinstance(i, dict) and "pull_request" not in i and type(i.get("number")) is int]
     the_bin = wanted["bin"]
-    binned = in_the_bin(the_bin, issues, open_changes, now) if the_bin else []
+    binned = in_the_bin(the_bin, issues, open_changes, now, lines) if the_bin else []
     taken = {i["number"] for i in binned if not i.get("change")}
     out = {"hoppers": [], "bin": {"items": binned} if the_bin else None, "cut_short": len(listed) >= MAX_ISSUES}
     closers: dict[int, dict] = {}
     for pr in sorted(merged, key=lambda p: str(p.get("merged_at") or "")):
         for number in CLOSES.findall(pr.get("body") or ""):
             closers.setdefault(int(number), pr)                     # the first pull request merged that closes it
-    done_minutes, live_minutes = [], []
+    done_minutes, live_minutes, counted = [], [], set()
     for hopper in wanted["hoppers"]:
         label = hopper["label"].lower()
         waiting = sorted((_item(i) for i in issues if label in _labels(i) and i["number"] not in taken), key=lambda i: str(i["since"] or ""))
@@ -173,9 +184,10 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         closed = gh.get(f"issues?state=closed&labels={urllib.parse.quote(hopper['label'], safe='')}&since={urllib.parse.quote(since, safe='')}&per_page={MAX_DONE}")
         done = dropped = 0
         for issue in closed if isinstance(closed, list) else []:
-            if not isinstance(issue, dict) or "pull_request" in issue or str(issue.get("closed_at") or "") < since:
-                continue
-            if issue.get("state_reason") == "not_planned":
+            if not isinstance(issue, dict) or "pull_request" in issue or str(issue.get("closed_at") or "") < since or issue.get("number") in counted:
+                continue                 # (a request carrying two hoppers' labels is counted in the first)
+            counted.add(issue.get("number"))
+            if issue.get("state_reason") in ("not_planned", "duplicate"):
                 dropped += 1
                 continue
             done += 1

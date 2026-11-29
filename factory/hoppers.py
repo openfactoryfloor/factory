@@ -17,7 +17,8 @@ This module only READS. It says what is in each hopper and in the bin, from what
                                   a new version for `unanswered` hours
     and any open issue a person has given the bin's own label.
 
-Nothing here starts work, moves an item, or writes to GitHub. docs/HOPPERS.md.
+Nothing here starts work, moves an item, or writes to GitHub (leftovers.py is the one part that writes, and
+only an issue). docs/HOPPERS.md.
 
 WHOSE WORDS. A hopper's id and label are the factory file's own. An issue's title is whatever its author typed:
 this module hands titles on untouched and the report gives them a line of their own (status.py).
@@ -58,8 +59,10 @@ def settings(cfg: dict) -> dict | None:
     if hoppers is not None and not isinstance(hoppers, list):
         raise HopperError("`hoppers` must be a list, each with an `id` and a `label`")
     for h in hoppers or []:
-        if not isinstance(h, dict) or sorted(h, key=str) != ["id", "label"]:
-            raise HopperError("each hopper has exactly two keys: `id` and `label`")
+        if not isinstance(h, dict) or sorted((k for k in h if k != "leftovers"), key=str) != ["id", "label"]:
+            raise HopperError("each hopper has an `id` and a `label`, and may say `leftovers: true`")
+        if type(h.get("leftovers", False)) is not bool:
+            raise HopperError("a hopper's `leftovers` is true or false")
         ident, label = h["id"], h["label"]
         if not (isinstance(ident, str) and ID.fullmatch(ident)):
             raise HopperError("a hopper's `id` is letters, digits, - and _")
@@ -69,7 +72,9 @@ def settings(cfg: dict) -> dict | None:
             raise HopperError(f"two hoppers share the id or the label of {ident}")
         seen_ids.add(ident)
         seen_labels.add(label.lower())
-        out.append({"id": ident, "label": label})
+        out.append({"id": ident, "label": label, "leftovers": h.get("leftovers") is True})
+    if sum(1 for h in out if h["leftovers"]) > 1:
+        raise HopperError("only one hopper may say `leftovers: true`")
     the_bin = None
     if bin_ is not None:
         if not isinstance(bin_, dict):

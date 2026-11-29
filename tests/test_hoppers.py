@@ -67,7 +67,13 @@ class Settings(unittest.TestCase):
 
     def test_hoppers_and_the_bin_are_read_and_neither_is_nothing(self):
         found = self.read(SETTINGS)
-        self.assertEqual(found["hoppers"], [{"id": "bugs", "label": "bug"}, {"id": "features", "label": "Feature request"}])
+        self.assertEqual([(h["id"], h["label"], h["leftovers"]) for h in found["hoppers"]], [("bugs", "bug", False), ("features", "Feature request", False)])
+        takes = self.read("hoppers:\n  - id: bugs\n    label: bug\n    leftovers: true\n")
+        self.assertTrue(takes["hoppers"][0]["leftovers"])
+        for bad in ("hoppers:\n  - id: a\n    label: a\n    leftovers: yes please\n", "hoppers:\n  - id: a\n    label: a\n    leftovers: 1\n",
+                    "hoppers:\n  - id: a\n    label: a\n    leftovers: true\n  - id: b\n    label: b\n    leftovers: true\n"):
+            with self.assertRaises(hoppers.HopperError):
+                self.read(bad)
         self.assertEqual(found["bin"], {"label": "factory-bin", "held_after": 48, "sent_back": 3, "unanswered": 72})
         self.assertIsNone(self.read(""))
         self.assertEqual(self.read("bin: {}\n")["bin"], {"label": None, "held_after": 48, "sent_back": 3, "unanswered": 72})

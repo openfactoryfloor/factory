@@ -1,0 +1,59 @@
+name: hopper-leftovers
+
+# After a pull request merges: the remarks its passing review left become ONE issue in the hopper the factory
+# file marks `leftovers: true` (factory/leftovers.py, docs/HOPPERS.md).
+#
+# Call it from a workflow of your own that starts when a pull request closes (starter/factory-leftovers.yml).
+#
+# SAFETY. Nothing from the repository is checked out or run: the factory file is read from the default branch
+# through the API, and the pull request's code is never fetched. The one thing written is one issue. The remarks in
+# it are other people's words: each is cut to one line and shown as plain text in a code span, quoted, so that
+# nothing in it is acted on (no HTML, link, mention or mark). Pin both refs to a full commit id.
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        description: The number of the pull request that has just merged.
+        type: number
+        required: true
+      factory_ref:
+        description: The version of the factory to run. Use the same ref as in `uses:`.
+        type: string
+        default: main
+    secrets:
+      reviewer_key:
+        description: Only if the automatic reviewer's records should be read. The same key the review gate is given (FACTORY_REVIEWER_KEY); without it only a person's record is read.
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: read
+  issues: write
+
+# One at a time for a pull request: two at once could each open the issue.
+concurrency:
+  group: factory-hopper-leftovers-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  leftovers:
+    name: factory-hopper-leftovers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install the one dependency, by hash, as a prebuilt wheel only
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Put the review's leftover points into the hopper
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
+        run: python3 -m factory.leftovers --pr "$PR"

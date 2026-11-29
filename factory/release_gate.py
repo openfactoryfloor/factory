@@ -99,13 +99,20 @@ def _patterns(value, where: str) -> list[str]:
 def _gate(value, where: str) -> dict:
     if not isinstance(value, dict):
         raise GateError(f"{where} must be a mapping with `unattended`")
-    unknown = sorted((k for k in value if k not in ("unattended", "hold_when", "release_path", "wait_while")), key=str)
+    unknown = sorted((k for k in value if k not in ("unattended", "hold_when", "release_path", "wait_while", "not_in_release")), key=str)
     if unknown:
         raise GateError(f"{where} has a key it does not know: {unknown[0]}")
     if not isinstance(value.get("unattended"), bool):
         raise GateError(f"{where}.unattended must be true or false")
     gate = {"unattended": value["unattended"], "risk": False, "changed": [], "release_path_holds": False, "open_actions": [],
-            "release_path": _patterns(value.get("release_path"), f"{where}.release_path"), "wait_while": None}
+            "release_path": _patterns(value.get("release_path"), f"{where}.release_path"), "wait_while": None,
+            "not_in_release": _patterns(value.get("not_in_release"), f"{where}.not_in_release")}
+    for pattern in gate["not_in_release"]:
+        # Only workflows and local actions can be named, and each by its folder at least: a pattern that could
+        # match every workflow (`**`, `.github/**`) would switch the rule off, the release workflow apart.
+        if not (pattern.startswith(".github/workflows/") or pattern.startswith(".github/actions/")) or pattern.split("/", 2)[2].startswith("**"):
+            raise GateError(f"{where}.not_in_release names workflows and local actions that take no part in a release, each under "
+                            f".github/workflows/ or .github/actions/ and not all of them at once: {pattern[:60]}")
     rules = value.get("hold_when") if value.get("hold_when") is not None else []
     if not isinstance(rules, list):
         raise GateError(f"{where}.hold_when must be a list of rules")
@@ -265,8 +272,13 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, wo
     # itself, and it may call the others. This is also what makes the record of the last release sound: a release
     # goes out unattended only when every workflow file is the same at the last release as at this one, so the run
     # that is taken for the last release ran workflow files that are on the releasing branch now, and reviewed.
+    # A repository may name workflows that take no part in a release (the one that runs the tests, one that publishes
+    # a site): a change to those does not hold. The release workflow itself and the line's watch workflow always do,
+    # whatever is named: the first is what the record of the last release rests on.
     if workflow is not None:
-        hit = [n for n in every if n == workflow or risk.first_match(n, WORKFLOW_FILES)]
+        own = {workflow, ".github/workflows/" + line["watch"]} if line.get("watch") else {workflow}
+        apart = gate.get("not_in_release") or []
+        hit = [n for n in every if n in own or (risk.first_match(n, WORKFLOW_FILES) and not risk.first_match(n, apart))]
         if hit:
             reasons.append(_reason("changed.workflow", "a workflow (the release's own, or one it could call) was changed", hit))
     if gate["release_path_holds"]:

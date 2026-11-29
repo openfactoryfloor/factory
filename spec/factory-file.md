@@ -110,6 +110,7 @@ lines:
 | `hold_when: changed` | Hold when anything since the last shipment touches these paths |
 | `hold_when: changed_release_path` | Hold when the release's own machinery (the paths under `release_path`) or this file changed |
 | `release_path` | The paths that are the release's own machinery: the workflow that releases, the scripts it runs. Used by `changed_release_path` |
+| `not_in_release` | Workflows and local actions that take no part in a release: the one that runs the tests, one that publishes a site. Each is a path or pattern under `.github/workflows/` or `.github/actions/`. Where the gate runs in a workflow, a change to any workflow or local action holds unless it is named here. The release workflow itself, and the line's `watch` workflow, hold whatever is named. From version 0.19.0 |
 | `hold_when: open_action` | Hold while an `action.needed` of this kind is open |
 | `wait_while` | Wait, without holding, while the condition is true. Read and checked; nothing waits yet |
 

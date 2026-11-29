@@ -23,8 +23,8 @@ WHAT IS TRUSTED
   gate has said go (GO_JOB, below) succeeded beside the gate's own. Nobody can write a run as they could write a
   note, and what counts does not depend on anything in the factory file, so a merged change to the settings
   cannot change which runs count. Three things it does depend on, each met as far as it can be: a tag can be
-  named like the branch (so a change to any workflow file always holds: the run an unattended release rests on
-  then ran the workflow files that are on the reviewed branch); a run can be deleted (so a gap in the workflow's
+  named like the branch (so a change to any workflow file always holds, apart from those the factory file says take no part in a
+  release: the run an unattended release rests on then ran the release's workflow files as they are on the reviewed branch); a run can be deleted (so a gap in the workflow's
   run numbers makes the last release "not known"); and a workflow names its own jobs (which nothing here can
   check: see docs/RELEASE.md, "What the gate is, and is not").
 - The factory file and the judge are read from the commit being released. That commit is on the releasing branch,

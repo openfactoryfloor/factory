@@ -63,13 +63,56 @@ def codes(answer):
     return [r["code"] for r in answer["reasons"]]
 
 
+APART = RULES.replace("          wait_while: previous_watch_running\n",
+                      "          wait_while: previous_watch_running\n          not_in_release: [.github/workflows/tests.yml, \".github/workflows/site-*.yml\", .github/actions/lint/**]\n")
+DEPLOY = ".github/workflows/deploy.yml"
+
+
+class NotInRelease(unittest.TestCase):
+    """Workflows a repository says take no part in a release: a change to them does not hold."""
+
+    def held(self, *names, rules=APART, workflow=DEPLOY, **more):
+        return "changed.workflow" in codes(decide(changed("api/x.py"), *[changed(n, **more) for n in names], rules=rules, workflow=workflow))
+
+    def test_a_named_workflow_or_action_does_not_hold_and_the_others_still_do(self):
+        for name in (".github/workflows/tests.yml", ".github/workflows/site-publish.yml", ".github/actions/lint/action.yml"):
+            self.assertFalse(self.held(name), name)
+            self.assertTrue(self.held(name, rules=RULES), name)           # without the setting, as before
+        for name in (".github/workflows/other.yml", ".github/workflows/tests.yaml", ".github/actions/setup/action.yml", ".github/workflows/sub/tests.yml"):
+            self.assertTrue(self.held(name), name)
+        self.assertTrue(self.held(".github/workflows/tests.yml", ".github/workflows/other.yml"))
+        self.assertEqual(decide(changed("api/x.py"), changed(".github/workflows/tests.yml"), rules=APART, workflow=DEPLOY)["outcome"], rg.RELEASE)
+
+    def test_the_release_workflow_and_the_watch_workflow_always_hold_whatever_is_named(self):
+        both = APART.replace("not_in_release: [", "not_in_release: [.github/workflows/deploy.yml, .github/workflows/release-watch.yml, ") \
+                    .replace("    feeds: [api/**, migrations/**]\n", "    feeds: [api/**, migrations/**]\n    workflow: deploy.yml\n    watch: release-watch.yml\n")
+        self.assertTrue(self.held(DEPLOY, rules=both))
+        self.assertTrue(self.held(".github/workflows/release-watch.yml", rules=both))
+        self.assertFalse(self.held(".github/workflows/tests.yml", rules=both))
+
+    def test_a_named_workflow_renamed_to_or_from_another_still_holds(self):
+        self.assertTrue(self.held(".github/workflows/other.yml", status="renamed", previous_filename=".github/workflows/tests.yml"))
+        self.assertTrue(self.held(".github/workflows/tests.yml", status="renamed", previous_filename=DEPLOY))
+
+    def test_only_workflows_and_actions_can_be_named_and_not_all_at_once(self):
+        for bad in ("scripts/**", "**", ".github/**", ".github/workflows/**", ".github/actions/**/x", "api/x.py"):
+            with self.assertRaises(rg.GateError, msg=bad):
+                rg.lines(config.parse(RULES.replace("          wait_while: previous_watch_running\n", f"          not_in_release: [\"{bad}\"]\n")))
+        with self.assertRaises(rg.GateError):
+            rg.lines(config.parse(RULES.replace("          wait_while: previous_watch_running\n", "          not_in_release: tests.yml\n")))
+
+    def test_the_other_rules_are_untouched(self):
+        rules = APART.replace("release_path: [.github/workflows/deploy.yml,", "release_path: [.github/workflows/deploy.yml, .github/workflows/tests.yml,")
+        self.assertIn("changed.release_path", codes(decide(changed(".github/workflows/tests.yml"), rules=rules, workflow=DEPLOY)))
+
+
 class Settings(unittest.TestCase):
     def test_a_line_with_a_gate_is_read_and_one_without_is_left_out(self):
         cfg, line = setup()
         self.assertEqual([(l["id"], l["gate"] is None) for l in rg.lines(cfg)], [("api", False), ("docs-site", True)])
         self.assertEqual(line["gate"], {"unattended": True, "risk": True, "changed": ["migrations/**"], "release_path_holds": True,
                                         "open_actions": ["release-failed"], "release_path": [".github/workflows/deploy.yml", "scripts/release/**"],
-                                        "wait_while": "previous_watch_running"})
+                                        "wait_while": "previous_watch_running", "not_in_release": []})
         self.assertEqual(rg.lines(config.parse("spec: factory/0.1\n")), [])
 
     def test_the_published_example_reads(self):

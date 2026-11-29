@@ -300,7 +300,7 @@ class Rules(unittest.TestCase):
         text = " ".join(status.render(found).split())           # the report wraps its lines
         for said in ("bugs (an agent may start these): 3 waiting", "features (each waits for a person's go-ahead): 2 waiting", "Being built as #50.",
                      "Waits for a person: it was not written by someone who may write to this repository.", "A person gave it the go-ahead.",
-                     "A builder may have 1 item in progress at a time; 1 is now."):
+                     "The builder may have 1 item in progress at a time; 1 is now."):
             self.assertIn(said, text)
         # Each account's permission is asked once, and never for an item in a hopper that waits for a person anyway.
         self.assertEqual(sorted(p for p in gh.asked if p.startswith("collaborators/")), ["collaborators/alice/permission", "collaborators/mallory/permission"])

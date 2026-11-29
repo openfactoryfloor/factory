@@ -1,0 +1,42 @@
+# Starter workflow for the builder. Copy it to `.github/workflows/factory-builder.yml` in your repository.
+# What it does, what it may and may not touch, and what it costs:
+#   https://github.com/theaiengineers/factory/blob/main/docs/BUILDER.md
+#
+# Replace COMMIT, in BOTH places, with the full 40-character commit id of the factory version you are adopting
+# (v0.25.0 or later). It also needs:
+#   1. In factory.yml: a hopper that says `pick_up: agent` (or a `builder.go` label) and a `bin.label`.
+#   2. The repository setting "Allow GitHub Actions to create and approve pull requests".
+#   3. One repository secret for the model: CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. Keep the line that matches.
+#   4. `start`: the file names of your test workflows, each with a `workflow_dispatch:` trigger. A pull request
+#      opened by a workflow starts no other workflow by itself, so the builder starts them by name.
+
+name: factory-builder
+
+on:
+  schedule:
+    - cron: "23 * * * *"         # hourly. Each run builds at most one item, and none while one is in progress.
+  workflow_dispatch:
+    inputs:
+      item:
+        description: Build this item (issue number) and no other. Empty takes the next.
+        default: ""
+
+permissions: {}
+
+jobs:
+  build:
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      statuses: write
+    uses: theaiengineers/factory/.github/workflows/builder.yml@COMMIT
+    with:
+      factory_ref: COMMIT
+      item: ${{ inputs.item }}
+      start: tests.yml
+      start_with_pr: factory-reviewer.yml
+    secrets:
+      claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}

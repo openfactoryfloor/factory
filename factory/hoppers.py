@@ -17,12 +17,12 @@ This module only READS. It says what is in each hopper and in the bin, from what
                                   a new version for `unanswered` hours
     and any open issue a person has given the bin's own label.
 
-Nothing here starts work, moves an item, or writes to GitHub (leftovers.py writes one issue; nothing yet
-starts work). docs/HOPPERS.md.
+Nothing here starts work, moves an item, or writes to GitHub (leftovers.py writes one issue; builder.py is the
+part that starts work). docs/HOPPERS.md.
 
 EACH HOPPER'S RULE. A hopper says who may start on what waits in it: `pick_up: person` (the default: nothing starts
 until a person says so) or `pick_up: agent` (the builder may start by itself). `may_start` is the whole rule, and
-the report asks it, as a builder will:
+the report and the builder both ask it:
 
   - an item goes ahead when a person has given it the go-ahead label (`builder.go`), whatever its hopper;
   - or when its hopper says `agent` AND it was written by someone who may write to the repository, or by the

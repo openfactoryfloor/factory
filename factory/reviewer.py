@@ -39,7 +39,7 @@ import time
 import urllib.error
 import urllib.parse
 
-from . import config, judge, review_gate, risk
+from . import config, hoppers, judge, review_gate, risk
 
 MAX_TOTAL = 300_000              # characters of pull request text given to the model
 MAX_FILE = 80_000                # a changed file longer than this is given as its diff only
@@ -80,6 +80,10 @@ class ReviewerError(RuntimeError):
     """The model could not be asked, or its answer cannot be used. The message is safe to print."""
 
 
+class NotAsked(ReviewerError):
+    """The model did no work: its program is missing, or its provider failed. Asking again costs nothing lost."""
+
+
 class CredentialRefused(ReviewerError):
     """The provider would not accept the credential. Asking again cannot help until a person replaces it."""
 
@@ -115,7 +119,10 @@ def plan(gh, number: int, force: bool = False) -> dict:
     review = cfg["review"]
     if not review or not review.get("automatic"):
         return {**out, "why": f"{config.FILE} names no automatic reviewer"}
-    if not force and not can_write(gh, (pr.get("user") or {}).get("login")):
+    # A change the builder built comes from the workflow's own account, on a branch in this repository that only
+    # someone who may write here can push: it is the project's own, though that account is nobody's collaborator.
+    built = hoppers.own(pr) and hoppers.built_for(pr, gh.repo) is not None
+    if not force and not built and not can_write(gh, (pr.get("user") or {}).get("login")):
         return {**out, "why": "the author cannot write to the repository; a maintainer can start the review by hand"}
     files = gh.pages(f"pulls/{number}/files", review_gate.MAX_FILES)
     tier = judge.classify(gh, pr, files, cfg)          # the same answer the gate reaches, judge and all
@@ -319,28 +326,40 @@ def credential(environ) -> tuple[str, str]:
 ASK = "Review the change given on standard input, as your instructions say."
 
 
-def claude_command(binary: str, model: str | None, system: str | None = None, ask: str = ASK) -> list[str]:
-    """One model call with no tools, no project settings and no saved session."""
-    command = [binary, "--print", "--output-format", "json", "--tools", "", "--disallowedTools", "mcp__*",
-               "--strict-mcp-config", "--setting-sources", "project,local", "--no-session-persistence",
-               "--max-turns", "1", "--system-prompt", SYSTEM if system is None else system]
+WORK_TOOLS = "Read,Edit,Write,Glob,Grep"      # what the builder's model may use: files in its directory, no commands, no network
+WORK_TURNS = 80
+# Where a running program's environment can be read back as a file. The model's credential is in its program's
+# environment and nowhere on disk, so these are refused to it outright, whatever else it may read. So is writing
+# under .git/, where a setting could make git run a command.
+OUT_OF_REACH = ("Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)", "Edit(.git/**)", "Write(.git/**)")
+
+
+def claude_command(binary: str, model: str | None, system: str | None = None, ask: str = ASK, work: bool = False) -> list[str]:
+    """One model call with no project settings and no saved session. Ordinarily the model has no tools and one
+    turn. With `work` (the builder) it may read and edit files in the directory it is run in, and nothing else:
+    no commands, no network, and only the (empty) user settings, so nothing the directory holds is run as a hook."""
+    command = [binary, "--print", "--output-format", "json", "--tools", WORK_TOOLS if work else "", "--disallowedTools", "mcp__*", *(OUT_OF_REACH if work else ()),
+               "--strict-mcp-config", "--setting-sources", "user" if work else "project,local", "--no-session-persistence",
+               "--max-turns", str(WORK_TURNS if work else 1), "--system-prompt", SYSTEM if system is None else system]
+    command += ["--permission-mode", "acceptEdits"] if work else []
     return command + (["--model", model] if model else []) + [ask]
 
 
 def call_claude(prompt: str, environ, model: str | None = None, binary: str = "claude", run=subprocess.run,
-                system: str | None = None, ask: str = ASK, seconds: int = MODEL_SECONDS):
+                system: str | None = None, ask: str = ASK, seconds: int = MODEL_SECONDS, work: str | None = None):
     """One model call; returns the reply's text. Raises CredentialRefused when the provider would not accept the
-    credential, and ReviewerError with a safe message for any other failure."""
+    credential, and ReviewerError with a safe message for any other failure. `work` is a directory the model may
+    read and edit files in (the builder); without it the model has no tools and runs in an empty directory."""
     name, value = credential(environ)
     with tempfile.TemporaryDirectory() as empty:
         env = {"PATH": environ.get("PATH", ""), "HOME": empty, "LANG": "C.UTF-8", name: value,
                "DISABLE_UPDATES": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1"}
         try:
-            done = run(claude_command(binary, model, system, ask), input=prompt, capture_output=True, text=True,
-                       cwd=empty, env=env, timeout=seconds)
+            done = run(claude_command(binary, model, system, ask, bool(work)), input=prompt, capture_output=True, text=True,
+                       cwd=work or empty, env=env, timeout=seconds)
         except FileNotFoundError as e:
-            raise ReviewerError("The claude program is not installed") from e
+            raise NotAsked("The claude program is not installed") from e
         except subprocess.TimeoutExpired as e:
             raise ReviewerError("The model did not answer in time") from e
     try:
@@ -353,8 +372,8 @@ def call_claude(prompt: str, environ, model: str | None = None, binary: str = "c
         status = status if isinstance(status, int) and not isinstance(status, bool) else None
         if status in REFUSED_STATUSES:
             raise CredentialRefused(f"The model's provider refused the credential (status {status})")
-        raise ReviewerError(f"The model call failed (exit code {done.returncode}, {kind or 'no reason given'}"
-                            + (f", status {status})" if status else ")"))
+        raise (NotAsked if status else ReviewerError)(f"The model call failed (exit code {done.returncode}, {kind or 'no reason given'}"
+                                                      + (f", status {status})" if status else ")"))
     if isinstance(envelope.get("result"), str) and leaks(envelope["result"], environ):
         raise ReviewerError("The model's answer carried a credential and was thrown away")
     return envelope.get("result")

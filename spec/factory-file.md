@@ -61,7 +61,7 @@ bin:
 | `hoppers` | A list. Each hopper is an input: an `id` (letters, digits, `-` and `_`) and the `label` whose open issues are waiting in it. One hopper may say `leftovers: true`: the remarks a passing review leaves become one issue there (version 0.23.0) |
 | `bin` | The output for work the line could not sort. `label` (optional) lets a person put an issue there by hand. `held_after` and `unanswered` are hours, `sent_back` a number of times: when a held release, or a sent-back change, counts as in the bin |
 
-A hopper may also say `pick_up: agent` (the default is `person`), and a top-level `builder` mapping may give `at_once` (1 to 10, default 1) and `go` (a label): each hopper's rule for whether work may start without a person, from version 0.24.0. Anything that says `agent`, or a `go` label, needs `bin.label`.
+A hopper may also say `pick_up: agent` (the default is `person`), and a top-level `builder` mapping may give `at_once` (1 to 10, default 1) and `go` (a label): each hopper's rule for whether work may start without a person, from version 0.24.0; [the builder](../docs/BUILDER.md) acts on it from 0.25.0. Anything that says `agent`, or a `go` label, needs `bin.label`.
 
 Both are optional. From version 0.22.0 they are read and reported, and `leftovers` is the one thing that writes ([hoppers and the bin](../docs/HOPPERS.md)). Any other key under them is refused.
 

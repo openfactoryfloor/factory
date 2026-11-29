@@ -1,0 +1,145 @@
+name: builder
+
+# The builder (factory/builder.py, docs/BUILDER.md): picks one waiting item up, has a model build it, and opens a
+# pull request for the line to judge. What it may start is each hopper's rule in the factory file, and nothing else.
+# It merges nothing and releases nothing.
+#
+# Call it from a workflow of your own, on a schedule or by hand (starter/factory-builder.yml).
+#
+# SAFETY. Two jobs with different powers.
+#   build    holds the model's credential and can only READ the repository. The model works on a checkout of the
+#            default branch with file tools only: it can read and edit files there, and cannot run a command or
+#            reach the network. Nothing it writes is run in this job.
+#   record   can push a branch, open a pull request and label an issue, and never holds the model's credential. It
+#            checks the build job's result again, refuses a change that touches .github/ or the factory file, and
+#            asks the hopper's rule again before it writes anything.
+# The workflow's token cannot change workflow files, whatever a patch says.
+#
+# IT NEEDS the repository setting "Allow GitHub Actions to create and approve pull requests" (Settings, Actions,
+# General). Pin `uses:` and `factory_ref` to the same full commit id.
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: The version of the factory to run. Use the same commit id as in `uses:`.
+        type: string
+        required: true
+      item:
+        description: Build this item (an issue number) and no other. It must still be one its hopper's rule lets start. Empty takes the next.
+        type: string
+        default: ""
+      start:
+        description: Workflow files to start on the new branch, comma-separated (your tests). Each needs a `workflow_dispatch` trigger.
+        type: string
+        default: ""
+      start_with_pr:
+        description: Workflow files to start with the pull request's number as the input `pr`, comma-separated (the automatic reviewer).
+        type: string
+        default: ""
+      model:
+        description: The model to ask, as a full model id. Empty uses the program's default.
+        type: string
+        default: ""
+    secrets:
+      claude_code_oauth_token:
+        description: A Claude subscription token from `claude setup-token`.
+        required: false
+      anthropic_api_key:
+        description: An Anthropic API key. Used in preference to the subscription token when both are given.
+        required: false
+
+permissions: {}
+
+# One build at a time: two at once could pick the same item.
+concurrency:
+  group: factory-builder
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      result: ${{ steps.build.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: ${{ inputs.factory_ref }}
+          path: factory
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: work
+          persist-credentials: false
+      - name: Install PyYAML, by hash, as a prebuilt wheel only
+        working-directory: factory
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Install the model's program, by hash, without running install scripts
+        working-directory: factory/reviewer-runtime
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node node_modules/@anthropic-ai/claude-code/install.cjs
+          ./node_modules/.bin/claude --version
+      - name: Build one item
+        id: build
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
+          MODEL: ${{ inputs.model }}
+          ITEM: ${{ inputs.item }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          export PATH="$PWD/reviewer-runtime/node_modules/.bin:$PATH"
+          python3 -m factory.builder build --work "$GITHUB_WORKSPACE/work" --branch "$BRANCH" --out "$RUNNER_TEMP/result.json" \
+            --model "$MODEL" ${ITEM:+--item "$ITEM"}
+          echo "result=$(cat "$RUNNER_TEMP/result.json")" >> "$GITHUB_OUTPUT"
+
+  record:
+    needs: build
+    # GitHub drops a job output that contains a secret, so a result carrying the credential arrives here empty.
+    if: needs.build.outputs.result != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: ${{ inputs.factory_ref }}
+          path: factory
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: work
+      - name: Install PyYAML, by hash, as a prebuilt wheel only
+        working-directory: factory
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Open the pull request, or put the item in the bin
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.build.outputs.result }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          START: ${{ inputs.start }}
+          START_WITH_PR: ${{ inputs.start_with_pr }}
+        run: |
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
+          python3 -m factory.builder record --work "$GITHUB_WORKSPACE/work" --branch "$BRANCH" --result "$RUNNER_TEMP/result.json" \
+            --start "$START" --start-with-pr "$START_WITH_PR"

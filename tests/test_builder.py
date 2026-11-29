@@ -1,0 +1,219 @@
+"""The builder: what it may pick up, what a built change may carry, and what the job that can write does with it."""
+import json
+import pathlib
+import subprocess
+import tempfile
+import unittest
+import urllib.error
+import io
+
+from factory import builder, config, reviewer
+from test_hoppers import ALICE, MALLORY, RULED, Ruled, issue
+from test_events import pull
+from test_status import NOW
+
+ENV = {"CLAUDE_CODE_OAUTH_TOKEN": "sk-secret-credential", "PATH": ""}
+CFG = config.parse(RULED)
+FORM = {"built": True, "title": "Fix refund totals", "summary": ["Refunds are now taken off the total."], "untested": "The tests were not run.", "why_not": ""}
+
+
+class Site(Ruled):
+    """A shop that keeps what is written, answers for single issues, and may already hold an item's branch."""
+
+    def __init__(self, *a, branches=(), **kw):
+        super().__init__(*a, **kw)
+        self.branches, self.wrote = set(branches), []
+
+    def get(self, path):
+        if path.startswith("git/ref/heads/"):
+            if path.split("heads/")[1].replace("%2F", "/") in self.branches:
+                return {"ref": path}
+            raise urllib.error.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
+        if path.startswith("issues/") and path.split("/")[1].isdigit():
+            return next(i for i in self.open_issues if i["number"] == int(path.split("/")[1]))
+        return super().get(path)
+
+    def pages(self, path, limit):
+        return list(self.prs.values()) if path.startswith("pulls?state=open") else super().pages(path, limit)
+
+    def _request(self, method, path, body=None):
+        self.wrote.append((method, path, body))
+        return json.dumps({"number": 60}).encode()
+
+
+def repo():
+    """A small real repository to build in."""
+    work = tempfile.mkdtemp()
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.test"], ["config", "user.name", "T"]):
+        subprocess.run(["git", "-C", work, *args], check=True)
+    (pathlib.Path(work) / "till.py").write_text("total = 1\n")
+    subprocess.run(["git", "-C", work, "add", "-A"], check=True)
+    subprocess.run(["git", "-C", work, "commit", "-q", "-m", "start"], check=True)
+    return work
+
+
+def model(form=FORM, edit=lambda work: (pathlib.Path(work) / "till.py").write_text("total = 2\n")):
+    def call(prompt, environ, model, system=None, ask=None, seconds=0, work=None):
+        call.prompt = prompt
+        if isinstance(form, Exception):
+            raise form
+        edit(work)
+        return json.dumps(form)
+    return call
+
+
+BUG = issue(3, "Refund totals are wrong", ["bug"], body="Take refunds off the total.", user=ALICE)
+
+
+class Pick(unittest.TestCase):
+    def test_the_oldest_item_the_rule_lets_start_and_nothing_while_one_is_in_progress(self):
+        gh = Site(issues=[BUG, issue(2, labels=["bug"], created="2026-01-01T12:00:00Z", user=MALLORY), issue(4, labels=["enhancement"], user=ALICE)])
+        self.assertEqual(builder.pick(gh, CFG, NOW)["item"]["number"], 3)
+        self.assertIn("may not be started", builder.pick(gh, CFG, NOW, 2)["why"])           # a stranger's, even when asked for by number
+        self.assertIn("may not be started", builder.pick(gh, CFG, NOW, 4)["why"])           # its hopper waits for a person
+        busy = Site(prs=[{**pull(50), "head": {"sha": "a" * 40, "ref": "factory/item-9", "repo": {"full_name": "example/shop"}}}], issues=[BUG])
+        self.assertIn("in progress already", builder.pick(busy, CFG, NOW)["why"])
+        self.assertIn("names no hopper", builder.pick(gh, config.parse(RULED.split("hoppers:")[0]), NOW)["why"])
+
+
+class Build(unittest.TestCase):
+    def test_the_models_edits_come_back_as_a_patch_with_its_form(self):
+        work, call = repo(), model()
+        result = builder.build(Site(issues=[BUG]), ENV, work, CFG, now=NOW, call=call)
+        self.assertEqual((result["action"], result["item"], result["title"]), ("build", 3, "Fix refund totals"))
+        self.assertIn("+total = 2", result["patch"])
+        self.assertIn("Take refunds off the total.", call.prompt)
+
+    def test_what_cannot_be_used_goes_to_the_bin_with_a_fixed_reason(self):
+        def write(name, text="x\n"):
+            def edit(work):
+                path = pathlib.Path(work) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            return edit
+        cases = [(model(edit=lambda w: None), "nothing"), (model(edit=write(".github/workflows/x.yml")), "off-limits"), (model(edit=write("factory.yml")), "off-limits"),
+                 (model(edit=write("big.txt", "x" * (builder.MAX_PATCH + 1))), "too-large"),
+                 (model(edit=lambda w: (pathlib.Path(w) / "pic.bin").write_bytes(bytes(range(256)) * 4)), "not-text"),
+                 (model(edit=lambda w: (pathlib.Path(w) / "link").symlink_to("/etc/passwd")), "not-text"),
+                 (model({**FORM, "built": False, "why_not": "Too vague."}), "declined")]
+        for call, kind in cases:
+            result = builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=call)
+            self.assertEqual((result["action"], result["kind"]), ("bin", kind))
+        self.assertEqual(builder.build(Site(issues=[BUG], branches=["factory/item-3"]), ENV, repo(), CFG, now=NOW, call=model())["kind"], "tried")
+
+    def test_a_build_spent_for_nothing_goes_to_the_bin_and_only_one_that_cost_nothing_is_tried_again(self):
+        # Out of steps or time, no form at the end, a result carrying the credential: a build was spent.
+        for call in (model(reviewer.ReviewerError("The model did not answer in time")), model("not a form"), model({**FORM, "title": "sk-secret-credential"})):
+            result = builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=call)
+            self.assertEqual((result["action"], result["kind"]), ("bin", "unfinished"))
+        for call in (model(reviewer.NotAsked("The model call failed (status 529)")), model(reviewer.CredentialRefused("refused"))):
+            result = builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=call)
+            self.assertEqual((result["action"], result["warn"]), ("skip", True))
+
+    def test_a_sentence_before_the_form_is_allowed_and_the_result_must_fit_the_hand_over(self):
+        def chatty(prompt, environ, model, system=None, ask=None, seconds=0, work=None):
+            (pathlib.Path(work) / "till.py").write_text("total = 2\n")
+            return "All done. Here is the form:\n" + json.dumps(FORM) + "\n"
+        self.assertEqual(builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=chatty)["action"], "build")
+        wide = model(edit=lambda w: (pathlib.Path(w) / "t.txt").write_text("\u00e9" * 40_000))      # each becomes six characters as JSON
+        self.assertEqual(builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=wide)["kind"], "too-large")
+        self.assertLess(builder.MAX_RESULT, 131_072)
+        self.assertEqual(builder.build(Site(issues=[BUG]), {"PATH": ""}, repo(), CFG, now=NOW, call=model())["action"], "skip")       # no credential
+        self.assertEqual(builder.build(Site(issues=[]), ENV, repo(), CFG, now=NOW, call=model())["action"], "skip")
+
+
+class Record(unittest.TestCase):
+    def built(self):
+        return builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=model())
+
+    def record(self, result, gh=None, work=None, **kw):
+        gh, work = gh or Site(issues=[BUG]), work or repo()
+        pushed = []
+
+        def run(command, **more):
+            if "push" in command:
+                pushed.append(command[-1])
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.run(command, **more)
+        said = builder.record(gh, result, work, CFG, "main", now=NOW, run=run, run_gate=lambda: 0, **kw)
+        return said, gh, pushed, work
+
+    def test_a_built_change_becomes_a_branch_a_pull_request_and_started_checks(self):
+        said, gh, pushed, work = self.record(self.built(), start=["tests.yml"], start_with_pr=["factory-reviewer.yml"])
+        self.assertEqual((said, pushed), ("Built #3 as pull request #60.", ["HEAD:refs/heads/factory/item-3"]))
+        (_, path, made), tests, review = gh.wrote
+        self.assertEqual((path, made["head"], made["base"], made["title"]), ("pulls", "factory/item-3", "main", "Fix refund totals"))
+        self.assertTrue(made["body"].startswith("Fixes #3\n"))
+        self.assertIn("> `Refunds are now taken off the total.`", made["body"])
+        self.assertEqual(tests[1:], ("actions/workflows/tests.yml/dispatches", {"ref": "factory/item-3"}))
+        self.assertEqual(review[1:], ("actions/workflows/factory-reviewer.yml/dispatches", {"ref": "main", "inputs": {"pr": "60"}}))
+        log = subprocess.run(["git", "-C", work, "log", "-1", "--format=%an|%s"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(log, "github-actions[bot]|Fix refund totals")
+
+    def test_the_rule_is_asked_again_by_the_job_that_can_write(self):
+        # The result names an item the builder may not start: a stranger's, or one that has been closed or binned since.
+        for gh in (Site(issues=[{**BUG, "user": MALLORY}]), Site(issues=[]), Site(issues=[{**BUG, "labels": [{"name": "bug"}, {"name": "factory-bin"}]}])):
+            said, gh, pushed, _ = self.record(self.built(), gh)
+            self.assertIn("nothing recorded", said)
+            self.assertEqual((gh.wrote, pushed), ([], []))
+
+    def test_a_patch_is_checked_again_and_one_that_no_longer_fits_is_left_for_the_next_run(self):
+        sneaky = {**self.built(), "patch": "diff --git a/.github/x.yml b/.github/x.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/x.yml\n@@ -0,0 +1 @@\n+x\n"}
+        said, gh, pushed, _ = self.record(sneaky)
+        self.assertIn("in the bin", said)
+        self.assertEqual(([w[1] for w in gh.wrote], pushed), (["issues/3/labels", "issues/3/comments"], []))
+        moved = repo()
+        (pathlib.Path(moved) / "till.py").write_text("total = 5\n")
+        subprocess.run(["git", "-C", moved, "commit", "-qam", "moved"], check=True)
+        said, gh, pushed, _ = self.record(self.built(), work=moved)
+        self.assertIn("no longer fits", said)
+        self.assertEqual((gh.wrote, pushed), ([], []))
+
+    def test_an_item_that_could_not_be_built_gets_the_bins_label_and_the_reason(self):
+        said, gh, _, _ = self.record({"action": "bin", "item": 3, "kind": "declined", "said": "Too `vague` <!-- x -->"})
+        (_, p1, labels), (_, p2, comment) = gh.wrote
+        self.assertEqual((p1, labels, p2), ("issues/3/labels", {"labels": ["factory-bin"]}, "issues/3/comments"))
+        self.assertIn("the builder judged it could not build this as asked", comment["body"])
+        self.assertIn("> `Too 'vague' <! -- x -- >`", comment["body"])
+
+    def test_a_pull_request_github_refuses_leaves_no_branch_and_a_check_that_cannot_start_is_said(self):
+        class Refusing(Site):
+            def _request(self, method, path, body=None):
+                if (method, path) == ("POST", "pulls") or "nothing.yml" in path:
+                    raise urllib.error.HTTPError("u", 403, "no", {}, io.BytesIO(b""))
+                return super()._request(method, path, body)
+        with self.assertRaises(builder.BuilderError) as stopped:
+            self.record(self.built(), Refusing(issues=[BUG]))
+        self.assertIn("Allow GitHub Actions to create", str(stopped.exception))
+
+        class Halfway(Site):
+            def _request(self, method, path, body=None):
+                if "nothing.yml" in path:
+                    raise urllib.error.HTTPError("u", 404, "no", {}, io.BytesIO(b""))
+                return super()._request(method, path, body)
+        gh = Halfway(issues=[BUG])
+        with self.assertRaises(builder.BuilderError) as stopped:
+            self.record(self.built(), gh, start=["nothing.yml", "tests.yml"])
+        self.assertIn("as pull request #60, but could not start nothing.yml", str(stopped.exception))
+        self.assertEqual([w[1] for w in gh.wrote], ["pulls", "actions/workflows/tests.yml/dispatches"])     # the rest still started
+
+    def test_a_result_that_cannot_be_read_writes_nothing(self):
+        for bad in (None, {"action": "build", "item": 3}, {"action": "bin", "item": 3, "kind": "because", "said": ""}, {"action": "build", "item": "3", "patch": "x", "title": "", "untested": "", "summary": []}):
+            with self.assertRaises(reviewer.ReviewerError):
+                builder.record(Site(issues=[BUG]), bad, "/nowhere", CFG, "main", now=NOW)
+        self.assertEqual(builder.record(Site(issues=[BUG]), {"action": "skip"}, "/nowhere", CFG, "main"), "Nothing to record.")
+
+    def test_workflows_to_start_are_named_by_file(self):
+        self.assertEqual(builder.workflows("tests.yml, lint.yaml"), ["tests.yml", "lint.yaml"])
+        with self.assertRaises(builder.BuilderError):
+            builder.workflows("../../dispatches")
+
+
+class Reviewed(unittest.TestCase):
+    def test_the_model_call_for_building_has_file_tools_only_and_the_reviewers_has_none(self):
+        work, plain = reviewer.claude_command("claude", None, "s", "a", work=True), reviewer.claude_command("claude", None, "s", "a")
+        self.assertEqual(work[work.index("--tools") + 1], "Read,Edit,Write,Glob,Grep")
+        self.assertEqual((plain[plain.index("--tools") + 1], plain[plain.index("--max-turns") + 1]), ("", "1"))
+        self.assertNotIn("--permission-mode", plain)
+        self.assertIn("Read(//proc/**)", work)                       # where its own credential could be read back
+        self.assertNotIn("Read(//proc/**)", plain)

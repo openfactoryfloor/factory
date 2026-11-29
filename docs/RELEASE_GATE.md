@@ -45,7 +45,7 @@ One of three, with its reasons:
 
 ## How it decides
 
-In this order; the first that applies is the answer.
+In this order; the first that applies is the answer (step 7 apart, which says what it adds).
 
 0. The facts are not a mapping, or the settings are not what the factory's own reader gives: hold. (This comes before everything, a person's start included.)
 1. **A person started this release by hand: release.** Starting it is the approval, and nothing below is looked at. The caller must be sure it was a person.

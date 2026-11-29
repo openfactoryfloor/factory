@@ -28,7 +28,9 @@ A part has gone wrong when either:
 - **failures have risen**: at least `--min-errors` failures (5 unless said; a part may give its own as `"min_errors"`),
   at a rate above `--rate-floor` (2%), and at least `--rate-multiple` (3) times the rate before.
 
-A part with no history counts as never having failed. These are the rules Salience's own watch has run on since
+A part with no history counts as never having failed. Every part must carry both `errors` and `calls`, every time,
+with noughts when nothing has happened yet: numbers that are missing, misnamed, or show more failures than runs are
+"could not tell", and so is an answer with no parts in it. These are the rules Salience's own watch has run on since
 November 2026; the numbers can be changed, the shape cannot.
 
 WHAT IT DOES
@@ -45,8 +47,9 @@ WHAT IT DOES
 - Well to the end: exits 0 and says so.
 
 Each command is a program and its arguments, run without a shell: for pipes or several steps, put them in a script
-and name the script. The commands' own output goes to the run's log and nowhere else. Nothing they print is copied into the issue, which
-anyone who can read the repository's issues can read.
+and name the script. The check's and the undo's output goes to the run's log and nowhere else. From the counts, the issue carries the
+names of the parts that rose and their numbers, and nothing more: anyone who can read the repository's issues can
+read it.
 
 IT DOES NOT FIX THE BRANCH. After an undo the branch still holds the change that went wrong, and the next release
 would send it out again. The issue says so, and holds the line until a person closes it.
@@ -100,19 +103,23 @@ def judge(counts, min_errors: int, floor: float, multiple: float) -> list[str] |
         return None
     out = []
     for name, now in since.items():
-        was = before.get(name, {})
+        # A part with no history is one that never failed before. But a part that is there must carry both numbers,
+        # under these names: a misspelt or missing one read as nought would make every release look well.
+        was = before.get(name, {"errors": 0, "calls": 0})
         if not isinstance(name, str) or not NAME.fullmatch(name) or not isinstance(now, dict) or not isinstance(was, dict):
             return None
-        errors, calls = number(now.get("errors", 0)), number(now.get("calls", 0))
-        old_errors, old_calls = number(was.get("errors", 0)), number(was.get("calls", 0))
+        errors, calls = number(now.get("errors")), number(now.get("calls"))
+        old_errors, old_calls = number(was.get("errors")), number(was.get("calls"))
         least = now.get("min_errors", min_errors)
         if None in (errors, calls, old_errors, old_calls) or type(least) is not int or not 1 <= least <= 1_000_000:
             return None
+        if errors > calls or old_errors > old_calls:
+            return None              # more failures than runs: the two numbers are not counting the same thing
         rate, base = (errors / calls if calls else 0.0), (old_errors / old_calls if old_calls else 0.0)
         if calls >= 2 and errors >= calls and base < 0.5:
-            out.append(f"{name}: every run since the release failed ({errors:g} of {calls:g}); before the release {base:.1%} failed")
+            out.append(f"`{name}`: every run since the release failed ({errors:g} of {calls:g}); before the release {base:.1%} failed")
         elif errors >= least and rate > floor and rate >= multiple * base:
-            out.append(f"{name}: {errors:g} failures in {calls:g} runs since the release ({rate:.1%}); before the release {base:.1%} failed")
+            out.append(f"`{name}`: {errors:g} failures in {calls:g} runs since the release ({rate:.1%}); before the release {base:.1%} failed")
     return out
 
 
@@ -126,12 +133,15 @@ def read_counts(command: str, timeout: int):
     except (OSError, ValueError) as e:
         print(f"(the counts command could not be started: {type(e).__name__})", flush=True)
         return None
-    if done.returncode != 0 or len(done.stdout) > 1_000_000:
+    if done.returncode != 0:
         print(f"(the counts command ended with {done.returncode})", flush=True)
+        return None
+    if len(done.stdout) > 1_000_000:
+        print("(the counts command printed more than a million bytes)", flush=True)
         return None
     try:
         return json.loads(done.stdout.decode("utf-8"))
-    except ValueError:
+    except (ValueError, RecursionError):
         print("(what the counts command printed is not JSON)", flush=True)
         return None
 
@@ -180,9 +190,9 @@ def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str
         do = ("look at the run, and at the live system. The branch still holds the change that went wrong, so the next release would send it out again: "
               "revert it or fix it on the branch first. Then close this issue.")
     else:
-        saw = f"After `{head[:7]}` was released, the project's own check of the live system could not give an answer, several times in a row."
+        saw = f"After `{head[:7]}` was released, the project's own commands for looking at the live system could not give an answer, several times in a row."
         undone, now = "**Nothing was undone,** since nothing is known to be wrong. But the release was not watched.", ""
-        do = "look at the run to see why the check could not answer, check the live system yourself, then close this issue."
+        do = "look at the run to see why they could not answer, check the live system yourself, then close this issue."
     return [f"**What happened:** {saw} ({run_url})", *[f"- {release.one(r)}" for r in risen][:20], undone + now], do
 
 
@@ -279,7 +289,7 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
         words = "WENT WRONG" if outcome == WENT_WRONG else "COULD NOT WATCH"
         what = ("nothing was undone (no undo command)" if outcome == WENT_WRONG and undo is None else
                 f"the undo {'finished' if undo == WELL else 'DID NOT FINISH'}; afterwards the live system was: {after}" if outcome == WENT_WRONG else
-                "the check could not answer; nothing was undone")
+                "the live system could not be looked at; nothing was undone")
         said = (f"## Watch after release, line {args.line}: {words}\n\nAfter {looks} looks: {what}.\n\n"
                 + (f"A person is told in issue #{number}.\n" if number else "**The issue that tells a person could not be written.**\n"))
     print(said)

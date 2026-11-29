@@ -32,6 +32,10 @@ A part has gone wrong when either:
 
 All three conditions of the second rule must hold, so a single failure, a rate that was always high, and a tiny rate on a busy part are none of them a rise. The three numbers are `--min-errors`, `--rate-floor` and `--rate-multiple`; a part can give its own least number of failures as `"min_errors"` beside its counts. A part with no history counts as never having failed before. A part's name is letters, digits, spaces and `. _ : / -`, at most 80 characters, and there may be up to 200 parts.
 
+**Print every part every time, with both numbers, and noughts when nothing has happened yet.** The watch looks first straight after the release, when there may be nothing to count. An answer with no parts, a part without `errors` or `calls` under exactly those names, or more failures than runs (two numbers not counting the same thing), is "could not tell", never "well": a misspelt field read as nought would let every release pass unwatched. Three such answers in a row end the watch and tell a person. A part missing from `before` is fine: it has no history.
+
+A part's name starts with a letter or digit, and `"min_errors"` is a whole number.
+
 `since` must count from the release to now, every time it is asked: the numbers grow through the watch. `before` can be any stretch you choose that shows what normal is.
 
 These rules were taken from a watch that has guarded a production system since November 2026, and the factory's answers were checked against that program's on 200,000 sets of numbers: none differed.
@@ -91,7 +95,7 @@ The issue says what happened, whether the release was undone, whether the live s
 
 ## What to know
 
-- **One bad look never undoes a release.** A check can fail for a moment by itself. Raise `--confirm` if yours is jumpy.
+- **One bad look never undoes a release.** A check can fail for a moment by itself. Raise `--confirm` if yours is jumpy. With counts the second look reads nearly the same numbers as the first, so it protects less: there the protection is the rules themselves, and `--min-errors` is the one to raise.
 - **The undo does not fix the branch.** The branch still holds the change that went wrong, and the next release would send it out again. Revert or fix it first. The issue says so, and holds the line until then.
 - **The undo undoes what your command undoes.** If a release also changed a database or a setting and your undo puts back only code, say so in your own notes: the factory cannot know.
 - **A failed watch makes the run fail, and a failed run is not counted as a release** by the [gate](RELEASE.md). The next release is then judged against the release before, which is the cautious reading whether or not the undo worked.

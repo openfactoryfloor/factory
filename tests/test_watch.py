@@ -207,7 +207,7 @@ class Counts(unittest.TestCase):
         self.assertEqual(self.says(counts(7, 1000, 0, 1000)), [])                  # 0.7%: under the floor
         self.assertEqual(self.says(counts(7, 90, 40, 1000)), [])                   # 7.8% against 4%: not three times
         self.assertEqual(len(self.says(counts(7, 90, 40, 1000), multiple=1.5)), 1)
-        self.assertIn("7 failures in 90 runs since the release (7.8%); before the release 0.4% failed", self.says(counts(7, 90, 4, 1000))[0])
+        self.assertEqual("`api`: 7 failures in 90 runs since the release (7.8%); before the release 0.4% failed", self.says(counts(7, 90, 4, 1000))[0])
 
     def test_every_run_failing_is_a_rise_however_few(self):
         self.assertEqual(len(self.says(counts(2, 2))), 1)
@@ -216,6 +216,7 @@ class Counts(unittest.TestCase):
 
     def test_no_history_counts_as_never_having_failed(self):
         self.assertEqual(len(self.says({"since": {"new": {"errors": 6, "calls": 60}}, "before": {}})), 1)
+        self.assertEqual(self.says({"since": {"new": {"errors": 0, "calls": 0}}, "before": {}}), [])       # nothing yet: steady
 
     def test_a_part_may_set_its_own_least(self):
         self.assertEqual(self.says(counts(7, 90, min_errors=10)), [])
@@ -224,7 +225,12 @@ class Counts(unittest.TestCase):
         for bad in (None, [], {}, {"since": {}, "before": {}}, {"since": {"api": 3}, "before": {}}, {"since": {"api": {"errors": "7", "calls": 90}}, "before": {}},
                     {"since": {"api": {"errors": -1, "calls": 90}}, "before": {}}, {"since": {"a\nb": {"errors": 1, "calls": 9}}, "before": {}},
                     {"since": {"api": {"errors": True, "calls": 9}}, "before": {}}, {"since": {"api": {"errors": 1, "calls": 9, "min_errors": 0}}, "before": {}},
-                    {"since": {"api": {"errors": 1, "calls": 9}}}):
+                    {"since": {"api": {"errors": 1, "calls": 9}}},
+                    {"since": {"api": {"failures": 70, "runs": 90}}, "before": {}},                    # misnamed: not nought
+                    {"since": {"api": {"errors": 50}}, "before": {}}, {"since": {"api": {}}, "before": {}},
+                    {"since": {"api": {"errors": 1, "calls": 9}}, "before": {"api": {"failed": 3, "runs": 100}}},
+                    {"since": {"api": {"errors": 3, "calls": 2}}, "before": {}},                       # more failures than runs
+                    {"since": {"api": {"errors": 1, "calls": 9}}, "before": {"api": {"errors": 9, "calls": 1}}}):
             self.assertIsNone(self.says(bad), bad)
 
     def test_the_command_prints_json_and_anything_else_is_not_an_answer(self):
@@ -234,6 +240,7 @@ class Counts(unittest.TestCase):
             self.assertIsNone(watch.read_counts(f"{py} -c 'print(1/0)'", 20))
             self.assertIsNone(watch.read_counts(f"{py} -c 'print(\"not json\")'", 20))
             self.assertIsNone(watch.read_counts("no-such-program-anywhere", 20))
+            self.assertIsNone(watch.read_counts(f"""{py} -c 'print("[" * 100000)'""", 20))
 
 
 class WholeWithCounts(Whole):
@@ -256,7 +263,7 @@ class WholeWithCounts(Whole):
         self.assertEqual((code, look.calls), (1, ["undo-it"]))
         body = gh.sent[0][2]["body"]
         self.assertIn("failures on the live system rose", body)
-        self.assertIn("- api: 9 failures in 95 runs since the release (9.5%)", body)
+        self.assertIn("- `api`: 9 failures in 95 runs since the release (9.5%)", body)
         self.assertIn("cannot say whether it is well now", body)
         self.assertTrue(body.rstrip().endswith(release.wrong_mark("api", "watch-failed")))
 

@@ -60,7 +60,7 @@ people:
 - `not_in_release`: optional. Any workflow change holds a release. Name here the workflows that take no part in one, such as the one that runs the tests, to stop them holding. Leave it out and every workflow change holds, which is the cautious start.
 - `changed`: anything else that should always wait. What each key means: [the factory file](../spec/factory-file.md). What the rules do with them: [the release gate](RELEASE_GATE.md).
 
-Use factory version 0.20.0 or later for everything in this guide (the starter files for the release half arrived in it), and the same version in every workflow that reads `factory.yml`, stage 1's included: an older version refuses keys it does not know.
+Use factory version 0.21.0 or later for everything in this guide (the starter files for the release half arrived in 0.20.0, and were corrected in 0.21.0), and the same version in every workflow that reads `factory.yml`, stage 1's included: an older version refuses keys it does not know.
 
 ## Step 3. The release workflow
 

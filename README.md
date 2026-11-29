@@ -32,7 +32,9 @@ Asking from an agent. A small connector (an MCP server that runs on your own mac
 Most people will set this up with an agent. Two guides are written for that, and a person can follow them too:
 
 1. [Readiness check](docs/READINESS.md): what a repository needs before a factory can run on it, most of which is the project's own (its tests above all). It reads, changes nothing, and ends in a report saying which stage the repository can reach today.
-2. [Setup guide](docs/SETUP.md): stage 1, step by step, with the three decisions that belong to the owner marked. Starter files are in [starter/](starter/), and `python3 -m factory.preview` shows what a set of rules would have said about changes that have already merged.
+2. [The parts that are yours](docs/YOUR_OWN_PARTS.md): what a project builds itself (its tests, its trial run, its release, the check and the undo), how the factory meets each, and how little is needed to start.
+3. [Setup guide](docs/SETUP.md): stage 1, step by step, with the three decisions that belong to the owner marked. Starter files are in [starter/](starter/), and `python3 -m factory.preview` shows what a set of rules would have said about changes that have already merged.
+4. [Setup guide: the release half](docs/SETUP_RELEASE.md): the release decision, the release, the watch and the record, for a project with one live environment or with a test copy as well. Starter workflows and scripts are in [starter/](starter/).
 
 To run the tests: `python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt`, then `python3 -m unittest discover -s tests`.
 

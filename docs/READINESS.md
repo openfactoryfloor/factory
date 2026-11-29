@@ -22,8 +22,10 @@ A repository does not need everything to start.
 | Stage | What runs | Factory parts | Available |
 |---|---|---|---|
 | 1 | Tests, then an independent review, before any change merges | The independent-review gate | Now |
-| 2 | A trial run on a test copy, and a decision on whether a release may leave without a person | Release gate, platform adapter | Not yet published |
-| 3 | The release itself, and a watch afterwards that can undo it | Shipping and evaluate stations, event record | Not yet published |
+| 2 | A decision on whether a release may leave without a person, the release, and a watch afterwards that can undo it. Needs one live environment | Release gate, the watch, the record | Now ([the release half](SETUP_RELEASE.md)) |
+| 3 | The same, with a trial run on a test copy before the decision | Nothing more from the factory: the trial run is the project's own | Now |
+
+A project does not need a test copy, or anything live, to start: see [the parts that are yours](YOUR_OWN_PARTS.md), "You do not need all of it to start".
 
 Check everything in section A and section B. Section C looks ahead: report it, but nothing in it stops stage 1.
 
@@ -179,7 +181,7 @@ Look for one documented command in the README or the contributor notes, and try 
 
 ## C. Looking ahead to stages 2 and 3
 
-The factory parts for these stages are not published yet. Reporting on them now tells the owner what to prepare. Grade each one, but none of them blocks stage 1.
+None of these blocks stage 1. They say which rung the project can reach today ([the parts that are yours](YOUR_OWN_PARTS.md)): stage 2 needs C1, C4 and C7, and C5 in practice; stage 3 needs C3 as well. Grade each one and say in the report which stage the project could start now.
 
 | | Question | How to look |
 |---|---|---|

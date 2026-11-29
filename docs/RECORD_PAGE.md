@@ -11,6 +11,7 @@ Open `record.html` in a browser. A token that can read the repository is enough 
 ## What it shows
 
 - **A strip of totals:** changes, accepted, send-backs, held for a person, accepted with no send-back.
+- **A row for each release line** that names its workflow ([the record](EVENTS.md#releases) says how), above the changes: where the line stands, when it last released, and a mark for each hold, release, undo and release that went wrong. Opening it lists them newest first, up to 30, each with the changes it carried and a link to its run. A line with no release yet says so; if the releases could not be read when the page was built, the page says that and shows the rest.
 - **A row for each change**, newest first: its number and title, whether it is open, accepted or closed, and a run of marks, one for each step. Send-backs are square and orange, so a change that took several goes shows as a long run of them. Under the marks, one sentence: "Sent back 3 times, then passed, accepted after 5.2 hours."
 - **Opening a row** lists each step with its time and, for opening, reviews and acceptance, who did it. A review that sent the change back shows why, in the review's own plain words: the `In short` block that the [review standard](REVIEW_STANDARD.md) asks every record to carry. A review record can be opened in full (up to 40,000 characters; the rest is a link away).
 

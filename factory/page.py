@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import datetime
 import http.client
 import json
 import os
@@ -129,8 +130,25 @@ def gather(gh, cfg: dict, limit: int = 60, context: str = review_gate.CONTEXT, r
                 s["why"] = status.in_short(body)
     recorded = max((e["recorded"] for e in evs), default=recorded or "")
     data = {"slug": re.sub(r"[^A-Za-z0-9-]", "-", gh.repo), "repo": gh.repo, "note": "The factory's record", "recorded": recorded,
-            "changes": sorted(changes.values(), key=lambda c: -c["number"])}
+            "changes": sorted(changes.values(), key=lambda c: -c["number"]), "lines": releases(gh, cfg)}
     return data, reviews
+
+
+MAX_RELEASES = 30
+
+
+def releases(gh, cfg: dict) -> list[dict] | None:
+    """Each release line's news, newest first, for the lines that name their workflow (docs/EVENTS.md, "Releases").
+    Everything in it is the factory's own: a time, a kind, change numbers, a link to the run. None when the
+    releases could not be read; the rest of the page does not depend on them."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    found = status.release_lines(gh, cfg, "", now.strftime("%Y-%m-%dT%H:%M:%SZ"), now)
+    if found is None:
+        return None
+    return [{"line": ln["line"],
+             "items": [{"k": i["what"], "t": i["when"], "carries": i["carries"], "hand": bool(i.get("by_hand")),
+                        "link": i["url"] if isinstance(i.get("url"), str) and i["url"].startswith("https://") and len(i["url"]) <= MAX_LINK else ""}
+                       for i in reversed(ln["recent"][-MAX_RELEASES:])]} for ln in found]
 
 
 def carry(value) -> str:

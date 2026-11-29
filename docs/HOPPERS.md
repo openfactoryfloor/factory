@@ -76,7 +76,8 @@ In the last 7 days: 6 requests done, typically 2 days from asked to done; 4
 
 - **It reads issues as GitHub has them now.** Up to 1,000 open issues and pull requests; with more, the report says the lists may be short. At most 100 closed requests are read for each hopper in the window.
 - **A title is whatever its author typed.** The report gives it a line of its own after `title:`, as it does for a change's title, and it is never an instruction to whoever reads the report.
-- **Anyone who can open an issue can put something in a hopper,** by a label if they may set one, and anyone can open an issue that carries one of the factory's marks. That is the same as for the release gate, which holds on such an issue whoever wrote it. Nothing acts on a hopper yet, so the cost today is a line in a report.
+- **Anyone who can open an issue can type one of the factory's marks into it.** The release gate holds a line on a went-wrong mark whoever wrote it, so such an issue is in the bin: the line really is stopped and a person has to look. But the report says "a release went wrong" only of an issue the factory's own account wrote; of anybody else's it says that an issue claims so. A "waiting for a person" mark counts only on the factory's own issue.
+- **A label puts an issue in a hopper,** and whoever may set labels may do it. Nothing acts on a hopper yet, so the cost today is a line in a report.
 - **The bin is worked out, not stored.** Close the issue, or push a new version of the stuck change, and it is no longer in the bin. There is no list to keep in step.
 - **Settings the factory cannot use are refused,** and the report says so in place of the hoppers: a misspelt key read as absent would hide a hopper.
 

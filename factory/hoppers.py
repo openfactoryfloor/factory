@@ -109,17 +109,31 @@ def _item(issue: dict, **more) -> dict:
     return {"number": issue["number"], "title": issue.get("title") or "", "since": issue.get("created_at"), "url": link, **more}
 
 
+def own(issue: dict) -> bool:
+    """Was this issue written by the workflow's own account? Only its issues are the factory's own (release.py)."""
+    user = issue.get("user") or {}
+    return user.get("login") == release.OWN_ACCOUNT and user.get("type") == "Bot"
+
+
 def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now: datetime.datetime) -> list[dict]:
     """What is in the bin now, oldest first. Each has `kind` (went_wrong, held, stuck or by_hand) and `why`, the
-    module's own words for it."""
+    module's own words for it.
+
+    WHO WROTE THE MARK. Anyone who can open an issue can type one of the factory's marks into it. The release gate
+    holds a line on a went-wrong mark whoever wrote it (that errs on the side of holding), so such an issue is in
+    the bin: the line is stopped, and a person has to look. But the report says "a release went wrong" in its own
+    voice only when the factory's own account wrote the issue; otherwise it says that an issue claims so. A hold
+    mark counts only on the factory's own issue: the gate treats no other as its hold."""
     found, hours = [], lambda since: (_minutes(since, now.strftime("%Y-%m-%dT%H:%M:%SZ")) or 0) / 60      # noqa: E731
     for issue in issues:
         body = issue.get("body") or ""
         wrong = release.WRONG.findall(body)
         if wrong:
             line, kind = wrong[0]
-            found.append(_item(issue, kind="went_wrong", why=f"a release on line {line} went wrong ({kind})"))
-        elif HOLD.search(body) and hours(issue.get("created_at")) >= the_bin["held_after"]:
+            why = (f"a release on line {line} went wrong ({kind})" if own(issue) else
+                   f"an issue not written by the factory says a release on line {line} went wrong ({kind}); it holds the line all the same")
+            found.append(_item(issue, kind="went_wrong", why=why, own=own(issue)))
+        elif own(issue) and HOLD.search(body) and hours(issue.get("created_at")) >= the_bin["held_after"]:
             found.append(_item(issue, kind="held", why=f"a release on line {HOLD.search(body).group(1)} has waited for a person, unanswered"))
         elif the_bin["label"] and the_bin["label"].lower() in _labels(issue):
             found.append(_item(issue, kind="by_hand", why="put in the bin by a person"))

@@ -25,9 +25,13 @@ bin:
 WITH = RULES + SETTINGS
 
 
-def issue(number, title="A thing", labels=(), created="2026-01-10T12:00:00Z", body="", **more):
+BOT = {"login": release.OWN_ACCOUNT, "type": "Bot"}
+
+
+def issue(number, title="A thing", labels=(), created="2026-01-10T12:00:00Z", body="", user=None, **more):
+    """An issue; written by the factory's own account unless `user` says who."""
     return {"number": number, "title": title, "labels": [{"name": n} for n in labels], "created_at": created, "body": body,
-            "html_url": f"https://github.test/issues/{number}", **more}
+            "html_url": f"https://github.test/issues/{number}", "user": BOT if user is None else user, **more}
 
 
 class Shop(Hub):
@@ -115,6 +119,17 @@ class Bin(unittest.TestCase):
         mark = release.hold_mark("api")
         self.assertEqual(self.kinds(Shop(issues=[issue(5, created="2026-01-15T10:00:00Z", body=mark)])), [])          # a day
         self.assertEqual(self.kinds(Shop(issues=[issue(5, created="2026-01-13T10:00:00Z", body=mark)])), [(5, "held")])  # three days
+
+    def test_a_mark_typed_by_somebody_else_is_not_told_in_the_reports_own_voice(self):
+        anyone = {"login": "mallory", "type": "User"}
+        looks_like_bot = {"login": release.OWN_ACCOUNT, "type": "User"}
+        for who in (anyone, looks_like_bot, {}):
+            wrong, = report(Shop(issues=[issue(17, body=release.wrong_mark("api", "watch-failed"), user=who)]))["hoppers"]["bin"]["items"]
+            self.assertEqual((wrong["kind"], wrong["own"]), ("went_wrong", False))
+            self.assertIn("an issue not written by the factory says", wrong["why"])
+            self.assertIn("holds the line all the same", wrong["why"])
+            # A hold mark means nothing on anybody else's issue: the gate treats no other as its hold.
+            self.assertEqual(self.kinds(Shop(issues=[issue(5, created="2026-01-13T10:00:00Z", body=release.hold_mark("api"), user=who)])), [])
 
     def test_a_person_can_put_an_issue_in_the_bin_by_its_label(self):
         self.assertEqual(self.kinds(Shop(issues=[issue(8, labels=["Factory-Bin"])])), [(8, "by_hand")])

@@ -81,8 +81,8 @@ class Gather(unittest.TestCase):
         gone.comments[12][0]["html_url"] = "javascript:alert(1)#issuecomment-77"
         events_only = page.steps(__import__("factory.events", fromlist=["x"]).export(gone, config.parse(RULES), recorded=RECORDED))
         self.assertNotIn("link", events_only[12]["steps"][1])
-        self.assertEqual(page.TEMPLATE.read_text(encoding="utf-8").count(".href = "), 2)
-        self.assertEqual(page.TEMPLATE.read_text(encoding="utf-8").count("if (web("), 2)
+        self.assertEqual(page.TEMPLATE.read_text(encoding="utf-8").count(".href = "), 3)
+        self.assertEqual(page.TEMPLATE.read_text(encoding="utf-8").count("if (web("), 3)
 
 
     def test_a_status_link_is_never_a_link_unless_https_nor_taken_for_a_review(self):

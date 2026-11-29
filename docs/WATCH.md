@@ -108,4 +108,3 @@ The issue says what happened, whether the release was undone, whether the live s
 ## What is not built
 
 - Different rules for different parts, beyond each part's own least number of failures.
-- Releases, watches and undos on the record page. They are in the [record](EVENTS.md#releases) and the [status report](STATUS.md#releases).

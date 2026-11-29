@@ -285,11 +285,13 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime)
         line = out[e["line"]]
         item = {"what": what, "when": e["time"], "ago": age(e["time"], now), "carries": [n for n in e.get("carries") or [] if type(n) is int][:20],
                 "why": (e.get("reason") or {}).get("text"), "url": e.get("evidence")}
-        if what == "released":
-            line["last_released"] = item
-            started = [s for s in found if s["type"] == "shipment.started" and s.get("shipment") == e.get("shipment")]
+        if what != "held":
+            # What a release carried, and who started it, are on the event of its start.
+            started = [s for s in found if s["type"] == "shipment.started" and s["line"] == e["line"] and s.get("shipment") == e.get("shipment")]
             item["carries"] = [n for n in (started[-1].get("carries") if started else []) or [] if type(n) is int][:20]
             item["by_hand"] = bool(started) and (started[-1].get("actor") or {}).get("kind") == "person"
+        if what == "released":
+            line["last_released"] = item
         line["now"] = item           # the newest run's news is where the line stands
         if e["time"] >= since:
             line[what] += 1
@@ -378,9 +380,9 @@ def render(report: dict) -> str:
         if now_ and now_["what"] == "held":
             lines.append(f"  WAITING FOR A PERSON for {now_['ago']}: the release of {numbers(now_['carries'])} was held by the gate.")
         elif now_ and now_["what"] == "undone":
-            lines.append(f"  UNDONE {now_['ago']} ago: {now_['why']}. The branch still holds that change.")
+            lines.append(f"  UNDONE {now_['ago']} ago ({numbers(now_['carries'])}): {now_['why']}. The branch still holds that change.")
         elif now_ and now_["what"] == "failed":
-            lines.append(f"  WENT WRONG {now_['ago']} ago: {now_['why']}.")
+            lines.append(f"  WENT WRONG {now_['ago']} ago ({numbers(now_['carries'])}): {now_['why']}.")
         if last:
             lines.append(f"  Last released {last['ago']} ago ({numbers(last['carries'])}{', started by hand' if last.get('by_hand') else ''}).")
         else:

@@ -189,9 +189,12 @@ class InTheReport(unittest.TestCase):
 
     def test_an_undone_release_is_said_first(self):
         watching = {"name": "watch", "conclusion": "failure", "id": 77}
-        gh = Hub([run(1, A), run(2, B, "failure")], {1: [gate(1), go(1)], 2: [gate(2), go(2), watching]}, notes={77: [{"title": watch.NOTICE, "message": "line=api outcome=undone"}]})
+        gh = Hub([run(1, A), run(2, B, "failure")], {1: [gate(1), go(1)], 2: [gate(2), go(2), watching]}, notes={77: [{"title": watch.NOTICE, "message": "line=api outcome=undone"}]},
+                 commits={f"compare/{A}...{B}": {"commits": [message("Break it (#4)")]}})
         text = status.render(self.report(gh))
+        self.assertIn("ago (#4): The watch found the live system unwell", " ".join(text.split()))
         self.assertIn("UNDONE", text)
+        self.assertEqual(self.report(gh)["lines"][0]["now"]["carries"], self.report(gh)["lines"][0]["recent"][-1]["carries"])
         self.assertIn("The branch still holds that change", text)
         self.assertIn("Last released", text)
 
@@ -223,6 +226,34 @@ class InTheReport(unittest.TestCase):
         self.assertIsNone(report["lines"])
         self.assertIn("The releases could not be read this time.", status.render(report))
         self.assertNotIn("names its", status.render(report))
+
+
+class OnThePage(unittest.TestCase):
+    def test_the_lines_news_newest_first_and_only_the_factorys_own_words(self):
+        from factory import page
+        watching = {"name": "watch", "conclusion": "failure", "id": 77}
+        gh = Hub([run(1, A, event="workflow_dispatch"), run(2, B, "failure", html_url="javascript:alert(1)")], {1: [gate(1), go(1)], 2: [gate(2), go(2), watching]},
+                 notes={77: [{"title": watch.NOTICE, "message": "line=api outcome=undone"}]}, commits={f"compare/{A}...{B}": {"commits": [message("Break it (#4)")]}})
+        (line,) = page.releases(gh, config.parse(RULES))
+        self.assertEqual([(i["k"], i["carries"], i["hand"], i["link"]) for i in line["items"]],
+                         [("undone", [4], False, ""), ("released", [], True, "https://github.test/runs/1")])
+        self.assertEqual(set(line["items"][0]), {"k", "t", "carries", "hand", "link"})
+
+    def test_no_line_named_gives_none_listed_and_a_failed_read_gives_none(self):
+        from factory import page
+        self.assertEqual(page.releases(Hub([], {}), config.parse(RULES.replace("    workflow: release.yml\n", ""))), [])
+
+        class Broken(Hub):
+            def get(self, path):
+                raise urllib.error.URLError("down")
+        self.assertIsNone(page.releases(Broken([], {}), config.parse(RULES)))
+
+    def test_the_page_carries_them(self):
+        from factory import page
+        text = page.render({"slug": "x", "repo": "example/shop", "note": "n", "recorded": "", "changes": [],
+                            "lines": [{"line": "api", "items": [{"k": "held", "t": "2026-01-15T12:00:00Z", "carries": [4], "hand": False, "link": ""}]}]}, {})
+        self.assertIn('"lines":[{"line":"api"', text)
+        self.assertIn('id="rel"', text)
 
 
 if __name__ == "__main__":

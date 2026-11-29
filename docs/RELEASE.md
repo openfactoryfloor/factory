@@ -148,6 +148,5 @@ What to know about it:
 ## What is not built
 
 - Waiting while the previous release is watched, other than by a `concurrency` group ([the watch](WATCH.md) says how). Watching a release and undoing one are built: see that page.
-- Holds and releases on the record page. They are in the [record](EVENTS.md#releases) and the [status report](STATUS.md#releases), for a line that names its `workflow`.
 - A check again just before production, for a release that waited in a queue.
 - More than 300 changed files, or 1,000 open issues: both hold.

@@ -98,6 +98,8 @@ button { font: inherit; color: inherit; }
   <p class="meta" id="meta"></p>
   <div class="sum" id="sum"></div>
 
+  <div id="rel"></div>
+
   <p class="howto">How to read a row: each mark is one step. Square orange marks are send-backs, so a long run of them is a change that took several goes.</p>
   <ul class="key" aria-label="What the marks mean">
     <li><span class="m opened"></span>Opened</li>
@@ -115,7 +117,7 @@ button { font: inherit; color: inherit; }
   <button class="open-all" id="toggle" type="button">Show every step</button>
   <div class="list" id="list"></div>
 
-  <p class="foot">The record covers each change being opened, reviewed, sent back, held for a person and accepted. It does not include test results yet. Times are in UTC. "Why it was sent back" is the review's own plain-words summary; a review without one shows only its full text. This page is a picture taken at the time shown above: build it again to bring it up to date.</p>
+  <p class="foot">The record covers each change being opened, reviewed, sent back, held for a person and accepted. For a release line that names its workflow it also covers releases: held for a person, released, undone by the watch, or gone wrong. It does not include test results yet. Times are in UTC. "Why it was sent back" is the review's own plain-words summary; a review without one shows only its full text. This page is a picture taken at the time shown above: build it again to bring it up to date.</p>
 </div>
 
 <script>
@@ -157,7 +159,33 @@ function sentence(c) {
   const text = parts.join(", ");
   return text.charAt(0).toUpperCase() + text.slice(1) + ".";
 }
+const REL = { released: ["merged", "Released"], held: ["person", "Held for a person"], undone: ["sent_back", "Released, then undone by the watch"], failed: ["error", "The release went wrong"] };
+function releases(p) {
+  const box = document.getElementById("rel"); box.replaceChildren();
+  if (p.lines === null) { box.append(el("p", "meta", "The releases could not be read when this page was built.")); return; }
+  for (const line of p.lines || []) {
+    const d = el("details", "chg"), s = el("summary"), head = el("div"), items = line.items, now = items[0];
+    head.append(el("span", "num", "Releases"), el("span", "ttl", "Line " + line.line));
+    const run = el("div", "run"); run.setAttribute("aria-hidden", "true");
+    for (const it of items.slice().reverse()) { const m = el("span", "m " + (REL[it.k] || ["error"])[0]); m.title = (REL[it.k] || [0, it.k])[1]; run.append(m); }
+    const n = k => items.filter(i => i.k === k).length, last = items.find(i => i.k === "released");
+    const say = !now ? "No release is in the runs that were read."
+      : (now.k === "held" ? "Waiting for a person since " + when(now.t) + ". " : now.k === "undone" ? "The last release was undone by the watch. " : now.k === "failed" ? "The last release went wrong. " : "")
+        + (last ? "Last released " + when(last.t) + " UTC" + (last.hand ? ", started by hand. " : ". ") : "") + n("released") + " released, " + n("held") + " held, " + n("undone") + " undone, " + n("failed") + " went wrong.";
+    s.append(head, el("span", "pill " + (!now ? "open" : now.k === "released" ? "merged" : "closed"), !now ? "No release yet" : (REL[now.k] || [0, now.k])[1]), run, el("p", "say", say));
+    const ol = el("ol", "steps");
+    for (const it of items) {
+      const li = el("li"), what = el("span", "what"), nums = (it.carries || []).map(x => "#" + x).join(", ");
+      what.append((REL[it.k] || [0, it.k])[1] + (it.hand ? ", started by hand" : "") + (nums ? ": " + nums : ""));
+      if (web(it.link)) { const a = el("a", null, "the run on GitHub"); a.href = it.link; a.target = "_blank"; a.rel = "noopener"; what.append(" · ", a); }
+      const t = el("time", null, when(it.t)); t.dateTime = it.t;
+      li.append(el("span", "m " + (REL[it.k] || ["error"])[0]), what, t); ol.append(li);
+    }
+    d.append(s, ol); box.append(d);
+  }
+}
 function show(p) {
+  releases(p);
   document.getElementById("meta").textContent = p.note + " (" + p.repo + ")." + (p.recorded ? " Record written " + when(p.recorded) + " UTC." : " Nothing recorded yet.");
   const all = p.changes, n = k => all.reduce((sum, c) => sum + c.steps.filter(s => s.k === k).length, 0);
   const merged = all.filter(c => c.state === "merged"), first = merged.filter(c => !c.steps.some(s => s.k === "sent_back")).length;

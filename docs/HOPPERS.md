@@ -95,7 +95,7 @@ After each pull request merges, the factory reads the record that passed it, tak
 - **The remarks are quoted.** Each is cut to one line of at most 300 characters that cannot carry a mention, an issue link or one of the factory's marks, and goes on a line starting `>` under a sentence saying whose words they are. The first twenty are carried; the issue says when there were more.
 - **Nothing else is written.** Nobody is assigned, no label is made, no comment is posted. No remarks, no hopper marked, or a pull request that skipped review: nothing happens.
 - **It needs** `issues: write`, with `pull-requests: read`, `statuses: read` and `contents: read`. It never checks out or runs the pull request's code.
-- It reads the newest passing record. Remarks in an earlier record on the same pull request, since answered or not, are not carried.
+- It reads one record: a person's newest pass, or with no person's pass the automatic reviewer's first for that commit (the gate counts an automatic verdict once; a later copy is not read). Remarks in any other record on the pull request are not carried.
 
 ## What to know
 

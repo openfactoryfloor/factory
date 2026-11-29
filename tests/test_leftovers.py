@@ -150,6 +150,27 @@ class Catch(unittest.TestCase):
         for gh in (shop(RECORD), shop(other), shop(signed, with_key=False), shop(signed, kind="User")):
             self.assertEqual((leftovers.catch(gh, 42)[1], gh.sent), (None, []))
 
+    def test_an_automatic_verdict_counts_once_and_a_persons_pass_wins(self):
+        key = "k" * 40
+        proof = review_gate.proof_line(key, "example/shop", 42, HEAD, review_gate.PASS)
+        signed = RECORD.replace("\n## Independent review", "\n" + proof + "\n## Independent review", 1)
+        replay = signed.replace("The total is not checked", "THE SAME PROOF OVER OTHER WORDS")
+        bot = lambda body, ident, when: comment(body, login="github-actions[bot]", association="NONE", kind="Bot", ident=ident, when=when)      # noqa: E731
+
+        def shop(comments):
+            gh = Shop(comments=comments)
+            gh.reviewer_key = key
+            gh.get = lambda path: {"permission": "none"} if path.startswith("collaborators/") else Shop.get(gh, path)
+            return gh
+        gh = shop([bot(signed, 1, "2026-01-15T12:30:00Z"), bot(replay, 2, "2026-01-15T12:40:00Z")])
+        leftovers.catch(gh, 42)
+        self.assertIn("The total is not checked", gh.sent[0][2]["body"])
+        self.assertNotIn("OTHER WORDS", gh.sent[0][2]["body"])
+        person = comment(RECORD.replace("The total is not checked", "A person's own remark"), ident=3, when="2026-01-15T12:35:00Z")
+        gh = shop([bot(signed, 1, "2026-01-15T12:30:00Z"), person, bot(replay, 2, "2026-01-15T12:40:00Z")])
+        leftovers.catch(gh, 42)
+        self.assertIn("A person's own remark", gh.sent[0][2]["body"])
+
     def test_many_remarks_are_cut_and_the_issue_says_so(self):
         many = RECORD.replace("- None\n", "".join(f"- point {n}\n" for n in range(30)))
         gh = Shop(comments=[comment(many)])

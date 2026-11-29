@@ -19,7 +19,9 @@ WHOSE WORDS. The remarks are the reviewer's, and a review record on a public rep
     (review_gate.trust_writers): for the merged head commit, a pass, from an account that may write to the
     repository, or from the factory file's automatic reviewer when the record carries that reviewer's proof. The
     proof is checked with the same key the gate uses (FACTORY_REVIEWER_KEY); without the key no automatic record is
-    read, however it is dressed. And only when the gate's own status on that commit says a review passed;
+    read, however it is dressed. A person's newest pass is the one read; of the automatic reviewer's, the FIRST
+    for the commit, as the gate counts them (a later one is a repeat: the proof covers the commit and verdict, not
+    the words). And only when the gate's own status on that commit says a review passed;
   - each remark is cut to one bounded line that cannot carry a mark, a mention or an issue link, and goes into
     the issue on a line starting `>`, under a sentence saying whose words they are. The title is this program's.
 """
@@ -86,10 +88,15 @@ def the_record(gh, cfg: dict, pr: dict) -> dict | None:
     key, repo = getattr(gh, "reviewer_key", ""), getattr(gh, "repo", "")
     proven = (lambda c: review_gate.is_proven(key, repo, number, c.get("body"))) if automatic else None
     trusted = review_gate.trust_writers(gh, comments, automatic, proven)
-    counts = (*review_gate.TRUSTED_ASSOCIATIONS, review_gate.AUTOMATIC)
     passed = [c for c in sorted(trusted, key=lambda c: (c.get("created_at") or "", c.get("id") or 0))
-              if c.get("author_association") in counts and review_gate.parse_marker(c.get("body")) == (head, review_gate.PASS)]
-    return passed[-1] if passed else None
+              if review_gate.parse_marker(c.get("body")) == (head, review_gate.PASS)]
+    # As the gate counts them (review_gate.latest_record). A person's newest pass wins. An automatic verdict for a
+    # commit counts ONCE: its proof covers the commit and the verdict, not the words under it, so anything that can
+    # comment from the reviewer's account could post the same proof again over other words. The first is the one
+    # the gate counted; a later one is a repeat and is not read.
+    people = [c for c in passed if c.get("author_association") in review_gate.TRUSTED_ASSOCIATIONS]
+    automatic_ones = [c for c in passed if c.get("author_association") == review_gate.AUTOMATIC]
+    return people[-1] if people else automatic_ones[0] if automatic_ones else None
 
 
 def already(gh, label: str, number: int) -> int | None:

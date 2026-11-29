@@ -43,6 +43,26 @@ intake:
 
 An `independent-review` station takes only the keys in this table (from version 0.17.0). Any other, a misspelt `Judge:` or `never-skip:` for instance, is refused: the review gate then reports an error and passes nothing, since a rule read as absent would quietly weaken the review. Everything that reads the factory file must be at a version that knows the keys in it.
 
+## `hoppers` and `bin`: what waits to come in, and what came out unsorted
+
+```yaml
+hoppers:
+  - id: bugs
+    label: bug
+bin:
+  label: factory-bin
+  held_after: 48
+  sent_back: 3
+  unanswered: 72
+```
+
+| Key | Meaning |
+|---|---|
+| `hoppers` | A list. Each hopper is an input: an `id` (letters, digits, `-` and `_`) and the `label` whose open issues are waiting in it |
+| `bin` | The output for work the line could not sort. `label` (optional) lets a person put an issue there by hand. `held_after` and `unanswered` are hours, `sent_back` a number of times: when a held release, or a sent-back change, counts as in the bin |
+
+Both are optional, and from version 0.22.0 they are only read and reported ([hoppers and the bin](../docs/HOPPERS.md)). Any other key under them is refused.
+
 ## `risk`: what needs extra care
 
 Risk is defined once and used twice: by QA, to decide how careful a review must be, and by release gates, to decide whether a shipment may leave unattended.

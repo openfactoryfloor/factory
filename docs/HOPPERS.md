@@ -6,7 +6,7 @@ The line starts when a change is proposed. Hoppers and the bin are what comes be
 - **The bin is an output.** Where work lands when the line could not sort it, for a person to decide what happens next.
 - **Nothing goes from the bin back onto the line directly.** A person puts it into a hopper, and it comes in again from there, past that hopper's rule.
 
-**What is built reads and reports** (from version 0.22.0). The factory says what is waiting in each hopper, what is in the bin and why, and how long requests take. It starts no work and moves no item. One optional part writes, and only one thing: [a review's leftover points](#a-reviews-leftover-points) become an issue in a hopper (0.23.0). Rules for each hopper, an agent that reviews a hopper, and an agent that picks items up are not built.
+**What is built.** The factory says what is waiting in each hopper, what is in the bin and why, and how long requests take (version 0.22.0). [A review's leftover points](#a-reviews-leftover-points) become an issue in a hopper (0.23.0). [Each hopper has a rule](#each-hoppers-rule) for whether work may start without a person (0.24.0). Each part is switched on separately, and a project that names its hoppers and nothing else gets a report and no more.
 
 ## Naming them
 
@@ -29,6 +29,52 @@ bin:
 A hopper is a GitHub label you already use, given a name. Nothing has to be created or moved: label an issue and it is in the hopper. An issue carrying two hoppers' labels waits in the first one listed. A hopper may also say `leftovers: true` (below). `bin: {}` takes the three numbers as shown; `bin:` with nothing after it is refused, as a slip.
 
 One bin for now. The factory file takes `bin`, not a list, until there is real use to say how bins should be split.
+
+## Each hopper's rule
+
+A hopper says who may start on what waits in it:
+
+```yaml
+hoppers:
+  - id: bugs
+    label: bug
+    pick_up: agent             # an agent may start on these by itself
+  - id: features
+    label: enhancement         # no `pick_up`: each waits for a person, the default
+
+bin:
+  label: factory-bin           # needed once anything says `agent`: where an item goes that could not be built
+
+builder:
+  at_once: 1                   # how many items may be in progress at a time (1 unless you say otherwise)
+  go: factory-go               # optional: a label by which a person lets one waiting item go ahead
+```
+
+The whole rule, in two lines:
+
+- An item goes ahead when a person has given it the `go` label, whatever its hopper.
+- Or when its hopper says `pick_up: agent` **and** it was written by someone who may write to the repository, or by the factory itself (a review's leftover points). Anybody can open an issue on a public project; only the project's own people can have one built unasked. Anybody else's waits for the `go` label.
+
+This rule decides whether work **starts**. Whether finished work ships is still decided by the line: tests, review, the release gate. A bug fix can start by itself and still be held at release.
+
+An item is **in progress** while a pull request from its branch, `factory/item-<number>`, is open. No more than `at_once` are in progress together; the rest wait their turn, oldest first.
+
+The report says all of this beside each hopper and item:
+
+```
+Waiting to be worked on
+  bugs (an agent may start these): 3 waiting, the oldest for 6 days.
+    #2: waiting 6 days. Being built as #50.
+    #4: waiting 6 days. Waits for a person: it was not written by someone who
+      may write to this repository.
+    #3: waiting 5 days.
+  features (each waits for a person's go-ahead): 2 waiting, the oldest for 6 days.
+    #5: waiting 6 days.
+    #6: waiting 4 days. A person gave it the go-ahead.
+  The builder may have 1 item in progress at a time; 1 is now.
+```
+
+Setting the rule starts nothing by itself. Work starts only where [the builder](BUILDER.md) is also installed.
 
 ## What lands in the bin
 
@@ -110,7 +156,6 @@ After each pull request merges, the factory reads the record that passed it, tak
 
 ## What is not built
 
-- A rule for each hopper: what may be picked up without a person.
 - A hopper review: an agent that reads a hopper and suggests what to do next.
 - Anything that picks an item up and builds it.
 - Hoppers fed from anywhere but GitHub issues.

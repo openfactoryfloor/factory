@@ -17,8 +17,19 @@ This module only READS. It says what is in each hopper and in the bin, from what
                                   a new version for `unanswered` hours
     and any open issue a person has given the bin's own label.
 
-Nothing here starts work, moves an item, or writes to GitHub (leftovers.py is the one part that writes, and
-only an issue). docs/HOPPERS.md.
+Nothing here starts work, moves an item, or writes to GitHub (leftovers.py writes one issue; builder.py is the
+part that starts work). docs/HOPPERS.md.
+
+EACH HOPPER'S RULE. A hopper says who may start on what waits in it: `pick_up: person` (the default: nothing starts
+until a person says so) or `pick_up: agent` (the builder may start by itself). `may_start` is the whole rule, and
+the report and the builder both ask it:
+
+  - an item goes ahead when a person has given it the go-ahead label (`builder.go`), whatever its hopper;
+  - or when its hopper says `agent` AND it was written by someone who may write to the repository, or by the
+    factory itself. Anybody can open an issue; only the project's own people can have one built unasked.
+
+`builder.at_once` is how many items may be in progress at a time. An item is in progress while a pull request
+from its branch (`factory/item-<number>`, in this repository) is open.
 
 WHOSE WORDS. A hopper's id and label are the factory file's own. An issue's title is whatever its author typed:
 this module hands titles on untouched and the report gives them a line of their own (status.py).
@@ -40,6 +51,9 @@ CLOSES = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#([
 MAX_ISSUES = 1000                # open issues and pull requests read; with more, the report says it may be short
 MAX_DONE = 100                   # requests closed in the window, read for each hopper
 DEFAULTS = {"held_after": 48, "sent_back": 3, "unanswered": 72}
+PICK_UP = ("person", "agent")
+AT_ONCE = 1                      # items the builder may have in progress, unless the factory file says otherwise
+BRANCH = re.compile(r"factory/item-([1-9][0-9]{0,8})")     # the branch a built item's pull request comes from
 
 
 class HopperError(ValueError):
@@ -59,10 +73,12 @@ def settings(cfg: dict) -> dict | None:
     if hoppers is not None and not isinstance(hoppers, list):
         raise HopperError("`hoppers` must be a list, each with an `id` and a `label`")
     for h in hoppers or []:
-        if not isinstance(h, dict) or sorted((k for k in h if k != "leftovers"), key=str) != ["id", "label"]:
-            raise HopperError("each hopper has an `id` and a `label`, and may say `leftovers: true`")
+        if not isinstance(h, dict) or sorted((k for k in h if k not in ("leftovers", "pick_up")), key=str) != ["id", "label"]:
+            raise HopperError("each hopper has an `id` and a `label`, and may say `leftovers: true` and `pick_up: agent`")
         if type(h.get("leftovers", False)) is not bool:
             raise HopperError("a hopper's `leftovers` is true or false")
+        if h.get("pick_up", PICK_UP[0]) not in PICK_UP or not isinstance(h.get("pick_up", ""), str):
+            raise HopperError("a hopper's `pick_up` is `person` or `agent`")
         ident, label = h["id"], h["label"]
         if not (isinstance(ident, str) and ID.fullmatch(ident)):
             raise HopperError("a hopper's `id` is letters, digits, - and _")
@@ -72,7 +88,7 @@ def settings(cfg: dict) -> dict | None:
             raise HopperError(f"two hoppers share the id or the label of {ident}")
         seen_ids.add(ident)
         seen_labels.add(label.lower())
-        out.append({"id": ident, "label": label, "leftovers": h.get("leftovers") is True})
+        out.append({"id": ident, "label": label, "leftovers": h.get("leftovers") is True, "pick_up": h.get("pick_up", PICK_UP[0])})
     if sum(1 for h in out if h["leftovers"]) > 1:
         raise HopperError("only one hopper may say `leftovers: true`")
     the_bin = None
@@ -92,7 +108,22 @@ def settings(cfg: dict) -> dict | None:
             if type(value) is not int or not low <= value <= high:
                 raise HopperError(f"`bin.{key}` must be a whole number from {low} to {high}")
             the_bin[key] = value
-    return {"hoppers": out, "bin": the_bin}
+    builder = raw.get("builder")
+    if "builder" in raw and not isinstance(builder, dict):
+        raise HopperError("`builder` must be a mapping; take the key out if there is nothing to say")
+    builder = builder or {}
+    unknown = sorted((k for k in builder if k not in ("at_once", "go")), key=str)
+    if unknown:
+        raise HopperError(f"`builder` has a key it does not know: {str(unknown[0])[:40]}")
+    at_once, go = builder.get("at_once", AT_ONCE), builder.get("go")
+    if type(at_once) is not int or not 1 <= at_once <= 10:
+        raise HopperError("`builder.at_once` must be a whole number from 1 to 10")
+    taken_labels = seen_labels | ({the_bin["label"].lower()} if the_bin and the_bin["label"] else set())
+    if go is not None and not (isinstance(go, str) and LABEL.fullmatch(go) and go.strip() == go and go.lower() not in taken_labels):
+        raise HopperError("`builder.go` is the name of a GitHub label of its own, not a hopper's or the bin's")
+    if (go or any(h["pick_up"] == "agent" for h in out)) and not (the_bin and the_bin["label"]):
+        raise HopperError("a hopper an agent picks up from needs `bin.label`: the label the builder gives an item it could not build")
+    return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go}}
 
 
 def _labels(issue: dict) -> set[str]:
@@ -120,6 +151,26 @@ def own(issue: dict) -> bool:
     """Was this issue written by the workflow's own account? Only its issues are the factory's own (release.py)."""
     user = issue.get("user") or {}
     return user.get("login") == release.OWN_ACCOUNT and user.get("type") == "Bot"
+
+
+def built_for(pr: dict, repo: str) -> int | None:
+    """The number of the item this pull request was built for: its branch is `factory/item-<number>` and is in
+    this repository (only someone who may write here can push such a branch). None for any other pull request."""
+    head = pr.get("head") or {}
+    named = BRANCH.fullmatch(str(head.get("ref") or ""))
+    return int(named.group(1)) if named and ((head.get("repo") or {}).get("full_name") or "").lower() == repo.lower() else None
+
+
+def may_start(issue: dict, hopper: dict, builder: dict, writes) -> tuple[bool, str]:
+    """May the builder start on this item without anybody handing it over? (yes or no, why). The whole rule is in
+    the module's notes. `writes(login)` says whether that account may write to the repository."""
+    if builder["go"] and builder["go"].lower() in _labels(issue):
+        return True, "a person gave it the go-ahead"
+    if hopper["pick_up"] != "agent":
+        return False, "its hopper waits for a person"
+    if own(issue) or writes((issue.get("user") or {}).get("login")):
+        return True, "its hopper lets an agent start"
+    return False, "it was not written by someone who may write to this repository"
 
 
 def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now: datetime.datetime, lines: dict | None = None) -> list[dict]:
@@ -163,8 +214,12 @@ def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now:
 
 
 def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: list[dict], merged: list[dict], landed: dict,
-           lines: dict | None = None) -> dict:
+           lines: dict | None = None, writes=None) -> dict:
     """What is waiting in each hopper, what is in the bin, and how long requests took.
+
+    Each waiting item says whether the builder may start on it (`start`: True or False, and `why`), or that it
+    is being built (`building`: the pull request's number, from `open_changes`' `item`). `writes(login)` is asked
+    only for an item whose hopper lets an agent start; without it nobody is taken to be able to write.
 
     `open_changes` are the status report's open changes (with `sent_back`, `stands`, `since`); `merged` the pull
     requests merged in the window (with `body` and `merged_at`); `landed` {pull request number: when a release
@@ -182,9 +237,22 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         for number in CLOSES.findall(pr.get("body") or ""):
             closers.setdefault(int(number), pr)                     # the first pull request merged that closes it
     done_minutes, live_minutes, counted = [], [], set()
+    builder = wanted.get("builder") or {"at_once": AT_ONCE, "go": None}
+    being_built = {c["item"]: c["number"] for c in open_changes if c.get("item")}
+    known: dict = {}
+
+    def writer(login) -> bool:
+        if login not in known:
+            known[login] = bool(login and writes and writes(login))
+        return known[login]
+
+    def waits(issue: dict, hopper: dict) -> dict:
+        start, why = may_start(issue, hopper, builder, writer)
+        return _item(issue, start=start, why=why, building=being_built.get(issue["number"]))
+
     for hopper in wanted["hoppers"]:
         label = hopper["label"].lower()
-        waiting = sorted((_item(i) for i in issues if label in _labels(i) and i["number"] not in taken), key=lambda i: str(i["since"] or ""))
+        waiting = sorted((waits(i, hopper) for i in issues if label in _labels(i) and i["number"] not in taken), key=lambda i: str(i["since"] or ""))
         taken |= {i["number"] for i in waiting}                     # an issue with two hoppers' labels waits in the first
         closed = gh.get(f"issues?state=closed&labels={urllib.parse.quote(hopper['label'], safe='')}&since={urllib.parse.quote(since, safe='')}&per_page={MAX_DONE}")
         done = dropped = 0
@@ -203,7 +271,12 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
             live = _minutes(issue.get("created_at"), landed.get(pr["number"])) if pr and landed.get(pr.get("number")) else None
             if live is not None:
                 live_minutes.append(live)
-        out["hoppers"].append({"id": hopper["id"], "label": hopper["label"], "waiting": waiting, "done": done, "dropped": dropped})
+        out["hoppers"].append({"id": hopper["id"], "label": hopper["label"], "pick_up": hopper.get("pick_up", PICK_UP[0]),
+                               "waiting": waiting, "done": done, "dropped": dropped})
+    ready = sorted((i for h in out["hoppers"] for i in h["waiting"] if i["start"] and not i["building"]), key=lambda i: str(i["since"] or ""))
+    out["builder"] = {"at_once": builder["at_once"], "in_progress": sorted(being_built.values()),
+                      "next": ready[0]["number"] if ready and len(being_built) < builder["at_once"] else None,
+                      "used": bool(builder["go"] or any(h.get("pick_up") == "agent" for h in wanted["hoppers"]))}
     out["times"] = {"done": len(done_minutes), "asked_to_done": round(statistics.median(done_minutes)) if done_minutes else None,
                     "traced": len(live_minutes), "asked_to_live": round(statistics.median(live_minutes)) if live_minutes else None}
     return out

@@ -226,3 +226,93 @@ class InTheReport(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+RULED = RULES + """
+hoppers:
+  - id: bugs
+    label: bug
+    pick_up: agent
+  - id: features
+    label: enhancement
+bin:
+  label: factory-bin
+builder:
+  go: factory-go
+"""
+ALICE, MALLORY = {"login": "alice", "type": "User"}, {"login": "mallory", "type": "User"}
+
+
+class Ruled(Shop):
+    """A shop where alice may write and nobody else may."""
+
+    def get(self, path):
+        if path.startswith("collaborators/"):
+            self.asked.append(path)
+            return {"permission": "write" if path.split("/")[1] == "alice" else "read"}
+        return super().get(path)
+
+
+class Rules(unittest.TestCase):
+    def read(self, text):
+        return hoppers.settings(config.parse(RULES + text))
+
+    def test_a_hopper_waits_for_a_person_unless_it_says_agent(self):
+        found = self.read("hoppers:\n  - id: a\n    label: a\n  - id: b\n    label: b\n    pick_up: agent\nbin:\n  label: out\n")
+        self.assertEqual([h["pick_up"] for h in found["hoppers"]], ["person", "agent"])
+        self.assertEqual(found["builder"], {"at_once": 1, "go": None})
+
+    def test_settings_that_cannot_be_used_are_refused(self):
+        base = "hoppers:\n  - id: a\n    label: a\n    pick_up: agent\n"
+        for bad in ("hoppers:\n  - id: a\n    label: a\n    pick_up: robot\n", "hoppers:\n  - id: a\n    label: a\n    pick_up: true\n",
+                    base, base + "bin: {}\n",                                           # nowhere to put what cannot be built
+                    base + "bin:\n  label: out\nbuilder: 3\n", base + "bin:\n  label: out\nbuilder:\n  at_once: 0\n",
+                    base + "bin:\n  label: out\nbuilder:\n  at_once: 11\n", base + "bin:\n  label: out\nbuilder:\n  speed: 2\n",
+                    base + "bin:\n  label: out\nbuilder:\n  go: A\n", base + "bin:\n  label: out\nbuilder:\n  go: OUT\n",
+                    "hoppers:\n  - id: a\n    label: a\nbuilder:\n  go: yes-go\n"):
+            with self.assertRaises(hoppers.HopperError, msg=bad):
+                self.read(bad)
+
+    def test_the_whole_rule(self):
+        agent, person = {"pick_up": "agent"}, {"pick_up": "person"}
+        builder, writes = {"at_once": 1, "go": "factory-go"}, lambda login: login == "alice"
+        ask = lambda i, h: hoppers.may_start(i, h, builder, writes)[0]      # noqa: E731
+        self.assertTrue(ask(issue(1, user=ALICE), agent))                      # one of the project's own people
+        self.assertTrue(ask(issue(1), agent))                                  # the factory's own (a review's leftovers)
+        self.assertFalse(ask(issue(1, user=MALLORY), agent))                   # anybody can open an issue
+        self.assertFalse(ask(issue(1, user={"login": release.OWN_ACCOUNT, "type": "User"}), agent))
+        self.assertFalse(ask(issue(1, user=ALICE), person))                    # this hopper waits for a person
+        self.assertTrue(ask(issue(1, user=MALLORY, labels=["Factory-Go"]), person))     # and a person has said go
+        self.assertFalse(hoppers.may_start(issue(1, user=MALLORY, labels=["factory-go"]), agent, {"at_once": 1, "go": None}, writes)[0])
+
+    def test_the_report_says_what_may_start_what_waits_and_what_is_being_built(self):
+        built = {**pull(50), "head": {"sha": A, "ref": "factory/item-2", "repo": {"full_name": "example/shop"}}}
+        fork = {**pull(51), "head": {"sha": A, "ref": "factory/item-3", "repo": {"full_name": "mallory/shop"}}}
+        gh = Ruled(prs=[built, fork], issues=[issue(2, "Being built", ["bug"], user=ALICE), issue(3, "Ready", ["bug"], "2026-01-11T12:00:00Z", user=ALICE),
+                                              issue(4, "A stranger's", ["bug"], user=MALLORY), issue(5, "Waits", ["enhancement"], user=ALICE),
+                                              issue(6, "Let go", ["enhancement", "factory-go"], "2026-01-12T12:00:00Z", user=MALLORY)])
+        found = report(gh, RULED)
+        bugs, features = found["hoppers"]["hoppers"]
+        self.assertEqual([(i["number"], i["start"], i["building"]) for i in bugs["waiting"]], [(2, True, 50), (4, False, None), (3, True, None)])
+        self.assertEqual([(i["number"], i["start"]) for i in features["waiting"]], [(5, False), (6, True)])
+        # One is in progress and one at a time is allowed, so nothing is next.
+        self.assertEqual(found["hoppers"]["builder"], {"at_once": 1, "in_progress": [50], "next": None, "used": True})
+        text = " ".join(status.render(found).split())           # the report wraps its lines
+        for said in ("bugs (an agent may start these): 3 waiting", "features (each waits for a person's go-ahead): 2 waiting", "Being built as #50.",
+                     "Waits for a person: it was not written by someone who may write to this repository.", "A person gave it the go-ahead.",
+                     "The builder may have 1 item in progress at a time; 1 is now."):
+            self.assertIn(said, text)
+        # Each account's permission is asked once, and never for an item in a hopper that waits for a person anyway.
+        self.assertEqual(sorted(p for p in gh.asked if p.startswith("collaborators/")), ["collaborators/alice/permission", "collaborators/mallory/permission"])
+
+    def test_with_room_the_oldest_item_that_may_start_is_next(self):
+        gh = Ruled(issues=[issue(3, labels=["bug"], created="2026-01-11T12:00:00Z", user=ALICE), issue(6, labels=["enhancement", "factory-go"], created="2026-01-09T12:00:00Z", user=ALICE),
+                           issue(7, labels=["bug", "factory-bin"], created="2026-01-01T12:00:00Z", user=ALICE)])
+        found = report(gh, RULED)
+        self.assertEqual(found["hoppers"]["builder"]["next"], 6)
+        self.assertIn("0 are now. Next: #6.", status.render(found))
+
+    def test_a_file_with_no_rule_reads_as_it_did(self):
+        text = status.render(report(Shop(issues=[issue(2, labels=["bug"])])))
+        self.assertIn("  bugs: 1 waiting", text)
+        self.assertNotIn("builder", text)

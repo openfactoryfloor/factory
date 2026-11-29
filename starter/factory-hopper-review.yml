@@ -1,0 +1,29 @@
+# Starter workflow for the hopper review. Copy it to `.github/workflows/factory-hopper-review.yml` in your repository.
+# What it does and what it costs: https://github.com/theaiengineers/factory/blob/main/docs/HOPPER_REVIEW.md
+#
+# Replace COMMIT, in BOTH places, with the full 40-character commit id of the factory version you are adopting
+# (v0.24.0 or later). It needs hoppers named in factory.yml, and one repository secret for the model:
+# CLAUDE_CODE_OAUTH_TOKEN (a Claude subscription, from `claude setup-token`) or ANTHROPIC_API_KEY. Keep the line
+# below that matches and delete the other. It asks the model once each time it runs.
+
+name: factory-hopper-review
+
+on:
+  schedule:
+    - cron: "17 7 * * 1"         # Mondays, 07:17 UTC. Change it, or take it out and start reviews by hand.
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: theaiengineers/factory/.github/workflows/hopper-review.yml@COMMIT
+    with:
+      factory_ref: COMMIT
+    secrets:
+      claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}

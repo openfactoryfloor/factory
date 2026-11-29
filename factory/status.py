@@ -33,7 +33,7 @@ import textwrap
 import unicodedata
 import urllib.error
 
-from . import config, events, hoppers, release, release_gate, review_gate
+from . import config, events, hoppers, release, release_gate, review_gate, reviewer
 
 SHORT_HEADING = "**In short**"
 SHORT_LINES, SHORT_LIMIT, TITLE_LIMIT = 10, 240, 120
@@ -223,6 +223,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
         on_head = [e for e in tested if (e["change"].get("commit") or "").lower() == head]
         return {"number": pr["number"], "title": one_line(pr.get("title") or "", TITLE_LIMIT), "url": pr.get("html_url"),
                 "draft": bool(pr.get("draft")), "opened": pr.get("created_at"), "sent_back": len(backs), "events": own,
+                "item": hoppers.built_for(pr, gh.repo),      # the request this was built for, when the builder built it
                 # The tests of the version that is there now: "passed", "failed" (with the checks' names, which are
                 # the factory file's own), or None when there is no result yet or no checks station.
                 "tests": ("failed" if on_head[-1]["outcome"] == "failed" else "passed") if on_head else None,
@@ -294,7 +295,7 @@ def waiting(gh, cfg: dict, now: datetime.datetime, since: str, open_changes: lis
     except release_gate.GateError:
         gates = {}
     try:
-        found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed, gates)
+        found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed, gates, lambda login: reviewer.can_write(gh, login))
     except (urllib.error.URLError, TimeoutError):
         return None
     for item in [i for h in found["hoppers"] for i in h["waiting"]] + (found["bin"] or {}).get("items", []):
@@ -374,6 +375,8 @@ def hopper_lines(found, days: int) -> list[str]:
     if found.get("error"):
         return ["", "The factory file's hoppers cannot be used: " + found["error"]]
     lines = []
+    builder = found.get("builder") or {}
+    used = builder.get("used")
     if found["hoppers"]:
         lines += ["", "Waiting to be worked on"]
     for h in found["hoppers"]:
@@ -381,11 +384,20 @@ def hopper_lines(found, days: int) -> list[str]:
         if not items:
             lines.append(f"  {h['id']}: nothing waiting.")
             continue
-        lines.append(f"  {h['id']}: {len(items)} waiting, the oldest for {items[0]['waited'] or 'an unknown time'}.")
+        rule = " (an agent may start these)" if h.get("pick_up") == "agent" else " (each waits for a person's go-ahead)" if used else ""
+        lines.append(f"  {h['id']}{rule}: {len(items)} waiting, the oldest for {items[0]['waited'] or 'an unknown time'}.")
         for i in items[:HOPPER_LISTED]:
-            lines += [f"    #{i['number']}: waiting {i['waited'] or 'an unknown time'}."] + their_lines(TITLE, i["title"])
+            agent = h.get("pick_up") == "agent"
+            said = (f" Being built as #{i['building']}." if i.get("building") else
+                    " A person gave it the go-ahead." if i.get("start") and not agent else
+                    f" Waits for a person: {i['why']}." if agent and not i.get("start") else "")
+            lines += [f"    #{i['number']}: waiting {i['waited'] or 'an unknown time'}.{said}"] + their_lines(TITLE, i["title"])
         if len(items) > HOPPER_LISTED:
             lines.append(f"    ...and {len(items) - HOPPER_LISTED} more.")
+    if used:
+        doing, most = len(builder["in_progress"]), builder["at_once"]
+        lines.append(f"  A builder may have {most} item{'s' if most != 1 else ''} in progress at a time; {doing} {'is' if doing == 1 else 'are'} now."
+                     + (f" Next: #{builder['next']}." if builder.get("next") else ""))
     if found["bin"] is not None:
         items = found["bin"]["items"]
         lines += ["", f"In the bin, for a person to decide ({len(items)})" if items else "The bin is empty: nothing is waiting for a person to decide."]

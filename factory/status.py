@@ -33,7 +33,7 @@ import textwrap
 import unicodedata
 import urllib.error
 
-from . import config, events, release, release_gate, review_gate
+from . import config, events, hoppers, release, release_gate, review_gate
 
 SHORT_HEADING = "**In short**"
 SHORT_LINES, SHORT_LIMIT, TITLE_LIMIT = 10, 240, 120
@@ -258,7 +258,9 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
             if item["opened"] and item["ended"] else None
         item["minutes"] = minutes(item["opened"], item["ended"]) if item["opened"] and item["ended"] else None
         out["accepted" if pr.get("merged_at") else "closed"].append({k: v for k, v in item.items() if keep_events or k != "events"})
-    out["lines"] = release_lines(gh, cfg, since, stamp, now)
+    kept: list = []
+    out["lines"] = release_lines(gh, cfg, since, stamp, now, kept)
+    out["hoppers"] = waiting(gh, cfg, now, since, out["open"], [p for p in closed if p.get("merged_at")], kept)
     took = [c["minutes"] for c in out["accepted"] if c["minutes"] is not None]
     out["summary"] = {"accepted": len(out["accepted"]), "accepted_first_time": sum(1 for c in out["accepted"] if not c["sent_back"]),
                       "send_backs": sum(c["sent_back"] for c in out["accepted"] + out["closed"] + out["open"]),
@@ -271,7 +273,37 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
 RELEASE_WORDS = {"shipment.landed": "released", "shipment.held": "held", "shipment.rolled_back": "undone", "station.finished": "failed"}
 
 
-def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime) -> list[dict] | None:
+def waiting(gh, cfg: dict, now: datetime.datetime, since: str, open_changes: list[dict], merged: list[dict], release_events: list[dict]) -> dict | None:
+    """What is waiting in each hopper and what is in the bin (hoppers.py), for the report. {} when the factory
+    file names neither; {"error": words} when it names them in a way that cannot be used; None when GitHub could
+    not be read. Titles are cut to one bounded line here, as every other title in the report is."""
+    try:
+        wanted = hoppers.settings(cfg)
+    except hoppers.HopperError as e:
+        return {"error": one_line(str(e), 200)}
+    if not wanted:
+        return {}
+    # When a release carrying each pull request finished: the carried numbers are on the start of a shipment.
+    carried = {(e["line"], e.get("shipment")): e.get("carries") or [] for e in release_events if e["type"] == "shipment.started"}
+    landed: dict = {}
+    for e in sorted((e for e in release_events if e["type"] == "shipment.landed"), key=lambda e: e["time"]):
+        for number in carried.get((e["line"], e.get("shipment")), []):
+            landed.setdefault(number, e["time"])
+    try:
+        gates = {ln["id"]: tuple((ln["gate"] or {}).get("open_actions", ())) for ln in release_gate.lines(cfg)}
+    except release_gate.GateError:
+        gates = {}
+    try:
+        found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed, gates)
+    except (urllib.error.URLError, TimeoutError):
+        return None
+    for item in [i for h in found["hoppers"] for i in h["waiting"]] + (found["bin"] or {}).get("items", []):
+        item["title"] = one_line(item["title"], TITLE_LIMIT)
+        item["waited"] = age(item["since"], now) if item.get("since") else None
+    return found
+
+
+def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime, keep: list | None = None) -> list[dict] | None:
     """For each line that names its release workflow: where it stands now, and what happened in the window. None
     when the releases could not be read (the rest of the report does not depend on them); [] when no line names one."""
     try:
@@ -284,6 +316,8 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime)
         found = events.export_releases(gh, cfg, recorded=stamp, settle=1)
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError, AttributeError):
         return None
+    if keep is not None:
+        keep.extend(found)           # for the caller that wants to know when each change went live (waiting, above)
     # A line that names its workflow is in the report even before its first release. Events are taken in the order
     # of their runs, not of their times: a run that was let go and then watched ends after a later run was held,
     # and the later run is where the line stands.
@@ -326,6 +360,50 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime)
         for item in [line["now"], line["last_released"], *line["recent"]]:
             (item or {}).pop("shipment", None)
     return list(out.values())
+
+
+HOPPER_LISTED = 8                # items named for each hopper and for the bin; the count is always the whole
+
+
+def hopper_lines(found, days: int) -> list[str]:
+    """The report's lines for the hoppers and the bin."""
+    if found == {}:
+        return []
+    if found is None:
+        return ["", "What is waiting in the hoppers could not be read."]
+    if found.get("error"):
+        return ["", "The factory file's hoppers cannot be used: " + found["error"]]
+    lines = []
+    if found["hoppers"]:
+        lines += ["", "Waiting to be worked on"]
+    for h in found["hoppers"]:
+        items = h["waiting"]
+        if not items:
+            lines.append(f"  {h['id']}: nothing waiting.")
+            continue
+        lines.append(f"  {h['id']}: {len(items)} waiting, the oldest for {items[0]['waited'] or 'an unknown time'}.")
+        for i in items[:HOPPER_LISTED]:
+            lines += [f"    #{i['number']}: waiting {i['waited'] or 'an unknown time'}."] + their_lines(TITLE, i["title"])
+        if len(items) > HOPPER_LISTED:
+            lines.append(f"    ...and {len(items) - HOPPER_LISTED} more.")
+    if found["bin"] is not None:
+        items = found["bin"]["items"]
+        lines += ["", f"In the bin, for a person to decide ({len(items)})" if items else "The bin is empty: nothing is waiting for a person to decide."]
+        for i in items[:HOPPER_LISTED]:
+            lines += [f"  #{i['number']}: {i['why']}, for {i['waited'] or 'an unknown time'}."] + their_lines(TITLE, i["title"])
+        if len(items) > HOPPER_LISTED:
+            lines.append(f"  ...and {len(items) - HOPPER_LISTED} more.")
+    t, done, dropped = found["times"], sum(h["done"] for h in found["hoppers"]), sum(h["dropped"] for h in found["hoppers"])
+    if found["hoppers"]:
+        said = f"In the last {days} day{'s' if days != 1 else ''}: {done} request{'s' if done != 1 else ''} done"
+        if t["asked_to_done"] is not None:
+            said += f", typically {spell(t['asked_to_done'])} from asked to done"
+        if t["traced"]:
+            said += f"; {t['traced']} traced to a release, typically {spell(t['asked_to_live'])} from asked to live"
+        lines += ["", said + (f"; {dropped} closed as not wanted" if dropped else "") + "."]
+    if found.get("cut_short"):
+        lines.append(f"Only the {hoppers.MAX_ISSUES} most recent open issues were read, so these lists may be short.")
+    return lines
 
 
 def numbers(carries: list[int]) -> str:
@@ -429,6 +507,7 @@ def render(report: dict) -> str:
         words = {"failed": "went wrong and not undone"}
         counts = [f"{line[k]} {words.get(k, k)}" for k in ("released", "held", "undone", "failed") if line[k]]
         lines.append(f"  In the last {days} day{'s' if days != 1 else ''}: " + (", ".join(counts) if counts else "nothing") + ".")
+    lines += hopper_lines(report.get("hoppers"), days)
     missing = ([] if (report.get("summary") or {}).get("tests_recorded") else ["test results (the factory file has no `uses: checks` station)"]) \
         + (["releases (no line in the factory file names its `workflow`)"] if report.get("lines") == [] else [])
     lines += ["", ("Not in this report: " + ", and ".join(missing) + ". " if missing else "") + THEIRS]

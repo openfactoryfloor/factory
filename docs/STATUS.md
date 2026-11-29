@@ -63,6 +63,10 @@ Drafts are listed apart, by number and title only, whatever has been said about 
 
 "Why" comes from the review record. A record carries, near its top, a block headed `**In short**` (see the [review standard](REVIEW_STANDARD.md)), one plain sentence for each blocking finding, and the report gives those lines, taking the first such heading in the record's first forty lines. A record written before that was the standard, or without the block, is reported as having no plain-words summary.
 
+## Hoppers and the bin
+
+When the factory file names `hoppers` or a `bin`, the report adds what is waiting in each hopper, what is in the bin and why, and how long requests took from asked to done and to live: [hoppers and the bin](HOPPERS.md).
+
 ## Releases
 
 For each line whose entry in the factory file names its release `workflow` ([the record](EVENTS.md#releases) says how), the report adds:

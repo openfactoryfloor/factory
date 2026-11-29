@@ -23,6 +23,8 @@ The automatic reviewer. An optional station that does the review: when a change'
 
 The record of every step. One command writes out what happened to each change (opened, tested, reviewed, sent back, a person needed, merged, and then released, held or undone) as events, from what GitHub already holds. See [docs/EVENTS.md](docs/EVENTS.md).
 
+Hoppers and the bin. Where requests wait before they become a change, and where work lands when the line could not sort it, named in `factory.yml` and reported; nothing acts on them yet. See [docs/HOPPERS.md](docs/HOPPERS.md).
+
 How the factory is getting on. One command says, in plain words, what is waiting for review, what was sent back and why, and what was accepted lately; an agent can run it to answer the question. See [docs/STATUS.md](docs/STATUS.md).
 
 Asking from an agent. A small connector (an MCP server that runs on your own machine and only reads) lets your agent answer "how's the factory getting on?", tell the story of one change, and say what was sent back and why. See [docs/CONNECTOR.md](docs/CONNECTOR.md).
@@ -79,7 +81,7 @@ An example factory file is in [examples/factory.yml](examples/factory.yml).
 
 1. Long real use: the release half deciding for a production system, not only running beside one.
 2. Somewhere to send the record, and a workflow that writes it out.
-3. The front of the line: where requests, ideas and problems wait before they become a change.
+3. The front of the line beyond seeing it: a rule for each hopper, an agent that reviews a hopper, and one that picks work up.
 4. Hosts other than GitHub.
 
 ## Contributing

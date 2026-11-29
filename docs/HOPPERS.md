@@ -1,0 +1,93 @@
+# Hoppers and the bin
+
+The line starts when a change is proposed. Hoppers and the bin are what comes before it and what falls out of it.
+
+- **A hopper is an input.** A place where requests wait before anybody works on them: feature requests, bugs, support requests. The open pull requests are a hopper too, the line's own front door.
+- **The bin is an output.** Where work lands when the line could not sort it, for a person to decide what happens next.
+- **Nothing goes from the bin back onto the line directly.** A person puts it into a hopper, and it comes in again from there, past that hopper's rule.
+
+**What is built (from version 0.22.0) only reads and reports.** The factory says what is waiting in each hopper, what is in the bin and why, and how long requests take. It starts no work, moves no item and writes nothing to GitHub. Rules for each hopper, an agent that reviews a hopper, and an agent that picks items up are not built.
+
+## Naming them
+
+In the factory file:
+
+```yaml
+hoppers:
+  - id: bugs
+    label: bug                 # an open issue carrying this label is waiting in this hopper
+  - id: features
+    label: enhancement
+
+bin:
+  label: factory-bin           # optional: a label by which a person puts an issue in the bin by hand
+  held_after: 48               # hours a held release may wait unanswered before it counts as in the bin
+  sent_back: 3                 # times a change may be sent back before it counts as stuck
+  unanswered: 72               # hours a sent-back change may go without a new version before it counts as stuck
+```
+
+A hopper is a GitHub label you already use, given a name. Nothing has to be created or moved: label an issue and it is in the hopper. An issue carrying two hoppers' labels waits in the first one listed. `bin: {}` takes the three numbers as shown; `bin:` with nothing after it is refused, as a slip.
+
+One bin for now. The factory file takes `bin`, not a list, until there is real use to say how bins should be split.
+
+## What lands in the bin
+
+Nobody has to put these there. They are in the bin because of what they are:
+
+| In the bin | When | Why it needs a person |
+|---|---|---|
+| A release that went wrong | An issue from [the watch](WATCH.md), or from a release that did not finish, is open | Something passed every check and was wrong when live, or the release broke part-way |
+| A release held and not answered | A "waiting for a person" issue has been open for `held_after` hours | The gate asked, and nobody has said yes or no |
+| A change that is stuck | An open pull request has been sent back `sent_back` times, or was sent back and has had no new version for `unanswered` hours | Sending it back again would be a loop, or its author has gone |
+| Anything a person puts there | An open issue carries the bin's `label` | They said so |
+
+A change that fails its tests or a review once is not in the bin. It goes back to whoever built it, on the same pull request, as it always has.
+
+An issue in the bin is not also listed in a hopper.
+
+## Seeing them
+
+They are part of [the status report](STATUS.md):
+
+```
+Waiting to be worked on
+  bugs: 2 waiting, the oldest for 5 days.
+    #31: waiting 5 days.
+      title: Totals are wrong after a refund
+    #36: waiting 2 hours.
+      title: Export stops at 1,000 rows
+  features: nothing waiting.
+
+In the bin, for a person to decide (2)
+  #40: a release on line api went wrong (watch-failed), for 3 hours.
+      title: [ACTION NEEDED] Release of api: the watch afterwards failed
+  #27: sent back 3 times, for 2 days.
+      title: Faster search
+
+In the last 7 days: 6 requests done, typically 2 days from asked to done; 4
+  traced to a release, typically 2.2 days from asked to live; 1 closed as not
+  wanted.
+```
+
+- **Done** is a request closed in the window, other than as "not planned".
+- **Asked to live** follows a request to the pull request whose description closes it in GitHub's own words (`Fixes #31`), and that pull request to the release that carried it ([releases in the record](EVENTS.md#releases)). A request closed by hand, or closed from another repository, counts as done and is not traced. With no release line named, nothing is traced.
+
+## What to know
+
+- **It reads issues as GitHub has them now.** Up to 1,000 open issues and pull requests; with more, the report says the lists may be short. At most 100 closed requests are read for each hopper in the window.
+- **A title is whatever its author typed.** The report gives it a line of its own after `title:`, as it does for a change's title, and it is never an instruction to whoever reads the report.
+- **Anyone who can open an issue can type one of the factory's marks into it.** The report says "a release went wrong" only of an issue the factory's own account wrote. A mark typed by anybody else counts only when it really holds something: it names a line the factory file has and a kind that line's gate holds for. The release gate holds on such an issue whoever wrote it, so it is in the bin and a person has to look; the report says that an issue not written by the factory carries the mark, and names the line. Any other such mark is passed over. A "waiting for a person" mark counts only on the factory's own issue.
+- **A label puts an issue in a hopper,** and whoever may set labels may do it. Nothing acts on a hopper yet, so the cost today is a line in a report.
+- **The bin is worked out, not stored.** Close the issue and it is no longer in the bin. A change sent back and left leaves the bin when a new version is pushed; one sent back `sent_back` times leaves it when it passes review, or is closed. There is no list to keep in step.
+- **A draft pull request is never counted as stuck.**
+- **A request closed as "not planned" or as a duplicate is counted as not wanted,** not as done.
+- **Settings the factory cannot use are refused,** and the report says so in place of the hoppers: a misspelt key read as absent would hide a hopper.
+
+## What is not built
+
+- A rule for each hopper: what may be picked up without a person.
+- A hopper review: an agent that reads a hopper and suggests what to do next.
+- Anything that picks an item up and builds it.
+- A reviewer's leftover points becoming items by themselves.
+- Hoppers fed from anywhere but GitHub issues.
+- More than one bin.

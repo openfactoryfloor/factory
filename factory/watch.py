@@ -12,6 +12,25 @@ project is hosted, so the project supplies two commands of its own and the facto
   --undo    puts back what was there before the release. Exit 0: done. Optional: without it a release that goes
             wrong is reported and left as it is.
 
+  --counts  for a system that fails a little all the time, where "well" means "no worse than before". The project's
+            command prints how many runs and failures each part has had since the release, and over a time before
+            it; THE FACTORY judges whether failures have risen (see JUDGING COUNTS). Exit 0 with the numbers; any
+            other exit: could not tell.
+
+Give `--check`, `--counts`, or both. With both, a look is well only if both are.
+
+JUDGING COUNTS
+
+`--counts` prints one JSON object: `{"since": {"api": {"errors": 7, "calls": 90}}, "before": {"api": {"errors": 40, "calls": 10000}}}`.
+A part has gone wrong when either:
+
+- **every run since the release failed**: at least 2 runs, all failed, and before the release fewer than half did; or
+- **failures have risen**: at least `--min-errors` failures (5 unless said; a part may give its own as `"min_errors"`),
+  at a rate above `--rate-floor` (2%), and at least `--rate-multiple` (3) times the rate before.
+
+A part with no history counts as never having failed. These are the rules Salience's own watch has run on since
+November 2026; the numbers can be changed, the shape cannot.
+
 WHAT IT DOES
 
 - Looks every `--every` minutes for `--minutes`. After a look that was not "well" it looks again a minute later.
@@ -35,7 +54,9 @@ would send it out again. The issue says so, and holds the line until a person cl
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -61,6 +82,58 @@ def run(command: str, timeout: int) -> str:
         print(f"(the command could not be started: {type(e).__name__})", flush=True)
         return UNKNOWN
     return WELL if code == 0 else NOT_WELL if code == BAD_CODE else UNKNOWN
+
+
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,79}")
+MAX_PARTS = 200
+
+
+def number(value) -> float | None:
+    return float(value) if type(value) in (int, float) and 0 <= value < 1e15 else None
+
+
+def judge(counts, min_errors: int, floor: float, multiple: float) -> list[str] | None:
+    """Why these counts say the release has gone wrong: a line for each part that has. [] when none has. None when
+    the counts are not of the shape asked for (which is "could not tell", never "well")."""
+    since, before = (counts.get("since"), counts.get("before")) if isinstance(counts, dict) else (None, None)
+    if not isinstance(since, dict) or not isinstance(before, dict) or not since or len(since) > MAX_PARTS:
+        return None
+    out = []
+    for name, now in since.items():
+        was = before.get(name, {})
+        if not isinstance(name, str) or not NAME.fullmatch(name) or not isinstance(now, dict) or not isinstance(was, dict):
+            return None
+        errors, calls = number(now.get("errors", 0)), number(now.get("calls", 0))
+        old_errors, old_calls = number(was.get("errors", 0)), number(was.get("calls", 0))
+        least = now.get("min_errors", min_errors)
+        if None in (errors, calls, old_errors, old_calls) or type(least) is not int or not 1 <= least <= 1_000_000:
+            return None
+        rate, base = (errors / calls if calls else 0.0), (old_errors / old_calls if old_calls else 0.0)
+        if calls >= 2 and errors >= calls and base < 0.5:
+            out.append(f"{name}: every run since the release failed ({errors:g} of {calls:g}); before the release {base:.1%} failed")
+        elif errors >= least and rate > floor and rate >= multiple * base:
+            out.append(f"{name}: {errors:g} failures in {calls:g} runs since the release ({rate:.1%}); before the release {base:.1%} failed")
+    return out
+
+
+def read_counts(command: str, timeout: int):
+    """Runs the project's counts command and returns what it printed, as data; None when it could not be had."""
+    try:
+        done = subprocess.run(shlex.split(command), timeout=timeout, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    except subprocess.TimeoutExpired:
+        print(f"(the counts command did not finish in {timeout} seconds)", flush=True)
+        return None
+    except (OSError, ValueError) as e:
+        print(f"(the counts command could not be started: {type(e).__name__})", flush=True)
+        return None
+    if done.returncode != 0 or len(done.stdout) > 1_000_000:
+        print(f"(the counts command ended with {done.returncode})", flush=True)
+        return None
+    try:
+        return json.loads(done.stdout.decode("utf-8"))
+    except ValueError:
+        print("(what the counts command printed is not JSON)", flush=True)
+        return None
 
 
 def watch(look, minutes: float, every: float, confirm: int, lost: int, clock=time.monotonic, sleep=time.sleep) -> tuple[str, int]:
@@ -90,14 +163,19 @@ def title(line_id: str) -> str:
     return f"[ACTION NEEDED] Release of {line_id}: the watch afterwards failed"
 
 
-def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str | None) -> tuple[list[str], str]:
+NOT_CHECKED = "not checked"
+
+
+def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = ()) -> tuple[list[str], str]:
     """What happened this time, and what a person should do about it: all of it the factory's own words."""
     if outcome == WENT_WRONG:
-        saw = f"After `{head[:7]}` was released, the project's own check of the live system said it was not well, more than once."
+        saw = (f"After `{head[:7]}` was released, failures on the live system rose, at more than one look." if risen else
+               f"After `{head[:7]}` was released, the project's own check of the live system said it was not well, more than once.")
         undone = {None: "**Nothing was undone:** this project has given the watch no undo command. The release is still live.",
                   WELL: "**The release was undone:** the project's undo command ran and finished.",
                   }.get(undo, "**The undo did not finish.** The project's undo command was run and failed or ran out of time. What is live now is not known.")
         now = "" if undo is None else {WELL: " Checked again afterwards, the live system was well.", NOT_WELL: " Checked again afterwards, the live system was STILL NOT WELL.",
+                                       NOT_CHECKED: " The counts are of everything since the release, so they cannot say whether it is well now: look yourself.",
                                        }.get(after, " Whether the live system is well now could not be told.")
         do = ("look at the run, and at the live system. The branch still holds the change that went wrong, so the next release would send it out again: "
               "revert it or fix it on the branch first. Then close this issue.")
@@ -105,20 +183,20 @@ def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str
         saw = f"After `{head[:7]}` was released, the project's own check of the live system could not give an answer, several times in a row."
         undone, now = "**Nothing was undone,** since nothing is known to be wrong. But the release was not watched.", ""
         do = "look at the run to see why the check could not answer, check the live system yourself, then close this issue."
-    return [f"**What happened:** {saw} ({run_url})", undone + now], do
+    return [f"**What happened:** {saw} ({run_url})", *[f"- {release.one(r)}" for r in risen][:20], undone + now], do
 
 
-def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, after: str | None) -> str:
+def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = ()) -> str:
     """The issue's body."""
-    what, do = happened(head, run_url, outcome, undo, after)
+    what, do = happened(head, run_url, outcome, undo, after, risen)
     return "\n".join([f"**What is stopped:** every unattended release of line `{line_id}`, while this issue is open.", *what,
                       "**If you do nothing:** nothing more is released on this line without a person starting it.",
                       f"**What to do:** {do}", "", release.wrong_mark(line_id, KIND), ""])
 
 
-def again(head: str, run_url: str, outcome: str, undo: str | None, after: str | None) -> str:
+def again(head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = ()) -> str:
     """The comment on an issue that is already open: what happened THIS time, which may not be what the issue says."""
-    what, do = happened(head, run_url, outcome, undo, after)
+    what, do = happened(head, run_url, outcome, undo, after, risen)
     return "\n".join(["**It happened again.** This time:", "", *what, f"**What to do:** {do}"])
 
 
@@ -141,10 +219,14 @@ def tell(env: dict, line_id: str, body_for, again_for, gh=None) -> int | None:
         return None
 
 
-def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock=time.monotonic, sleep=time.sleep, gh=None) -> int:
+def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock=time.monotonic, sleep=time.sleep, gh=None, count=read_counts) -> int:
     parser = argparse.ArgumentParser(description="Watch the live system after a release; undo the release if it goes wrong.")
     parser.add_argument("--line", required=True)
-    parser.add_argument("--check", required=True, help="the project's command: exit 0 well, 10 not well, anything else could not tell")
+    parser.add_argument("--check", default="", help="the project's command: exit 0 well, 10 not well, anything else could not tell")
+    parser.add_argument("--counts", default="", help="the project's command that prints runs and failures since the release and before it, as JSON")
+    parser.add_argument("--min-errors", type=int, default=5, help="counts: fewer failures than this since the release is never a rise")
+    parser.add_argument("--rate-floor", type=float, default=0.02, help="counts: a failure rate at or under this is never a rise")
+    parser.add_argument("--rate-multiple", type=float, default=3.0, help="counts: how many times the rate before counts as a rise")
     parser.add_argument("--undo", default="", help="the project's command that puts back what was there before")
     parser.add_argument("--minutes", type=float, default=30)
     parser.add_argument("--every", type=float, default=5, help="minutes between looks")
@@ -158,10 +240,29 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
         print("--line must be a line's id.", file=sys.stderr)
         return 2
     if not (0 < args.minutes <= 360 and 0 < args.every <= 60 and 1 <= args.confirm <= 10 and 1 <= args.lost <= 10
-            and 1 <= args.check_seconds <= 3600 and 1 <= args.undo_seconds <= 3600 and args.check.strip()):
-        print("The watch's settings are out of range (--minutes up to 360, --every up to 60, --confirm and --lost 1 to 10).", file=sys.stderr)
+            and 1 <= args.check_seconds <= 3600 and 1 <= args.undo_seconds <= 3600 and (args.check.strip() or args.counts.strip())
+            and 1 <= args.min_errors <= 1_000_000 and 0 <= args.rate_floor < 1 and 1 <= args.rate_multiple <= 1000):
+        print("The watch needs --check or --counts, and its settings in range (--minutes up to 360, --every up to 60, --confirm and --lost 1 to 10, "
+              "--rate-floor under 1, --rate-multiple 1 or more).", file=sys.stderr)
         return 2
-    outcome, looks = watch(lambda: look(args.check, args.check_seconds), args.minutes, args.every, args.confirm, args.lost, clock, sleep)
+    risen: list[str] = []
+
+    def one_look() -> str:
+        """Counts first, when there are any: they are the finer instrument. Then the check."""
+        risen.clear()
+        if args.counts.strip():
+            found = judge(count(args.counts, args.check_seconds), args.min_errors, args.rate_floor, args.rate_multiple)
+            if found is None:
+                return UNKNOWN
+            if found:
+                risen.extend(found)
+                for line in found:
+                    print(f"RISEN: {line}", flush=True)
+                return NOT_WELL
+        return look(args.check, args.check_seconds) if args.check.strip() else WELL
+
+    outcome, looks = watch(one_look, args.minutes, args.every, args.confirm, args.lost, clock, sleep)
+    why = tuple(risen)
     if outcome == FINE:
         said = f"## Watch after release, line {args.line}: WELL\n\nThe watch ended with the live system well, after {looks} looks over {args.minutes:g} minutes.\n"
         undo = after = None
@@ -171,10 +272,10 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
             print("The release has gone wrong. Running the undo.", flush=True)
             undo = look(args.undo, args.undo_seconds)
             print(f"undo: {'done' if undo == WELL else 'DID NOT FINISH'}", flush=True)
-            after = look(args.check, args.check_seconds)
+            after = look(args.check, args.check_seconds) if args.check.strip() else NOT_CHECKED
             print(f"after the undo: {after}", flush=True)
-        number = tell(env, args.line, lambda head, run_url: text(args.line, head, run_url, outcome, undo, after),
-                      lambda head, run_url: again(head, run_url, outcome, undo, after), gh)
+        number = tell(env, args.line, lambda head, run_url: text(args.line, head, run_url, outcome, undo, after, why),
+                      lambda head, run_url: again(head, run_url, outcome, undo, after, why), gh)
         words = "WENT WRONG" if outcome == WENT_WRONG else "COULD NOT WATCH"
         what = ("nothing was undone (no undo command)" if outcome == WENT_WRONG and undo is None else
                 f"the undo {'finished' if undo == WELL else 'DID NOT FINISH'}; afterwards the live system was: {after}" if outcome == WENT_WRONG else

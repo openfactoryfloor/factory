@@ -1,0 +1,88 @@
+name: release
+
+# Starter release workflow for the factory's release half (docs/SETUP_RELEASE.md).
+# Copy to `.github/workflows/release.yml`. Replace every CHANGE, and COMMIT (the same full 40-character commit id
+# of the factory version you chose, everywhere it appears; never a tag or a branch name).
+#
+# The factory decides and records. It does not release anything: the `staging` and `production` jobs are YOURS.
+#
+#   one live environment   delete the `staging` job and the line `needs: staging` under `gate`
+#   a test copy as well     keep `staging`, and make it fail when the test copy is not well
+
+on:
+  push:
+    branches: [main]            # CHANGE if your releasing branch has another name
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Type "release" to release by hand'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  # YOURS, and optional. Put the commit on your test copy and prove it works there. If this job fails, nothing below
+  # runs: the gate is never asked. See docs/YOUR_OWN_PARTS.md, "The trial run".
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - run: |
+          echo "CHANGE: deploy to the test copy and check it. Until you do, this job proves nothing."
+          exit 1
+
+  # THE FACTORY'S. Asks whether what has been merged since the last release may go out without a person.
+  gate:
+    needs: staging
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    uses: theaiengineers/factory/.github/workflows/release-gate.yml@COMMIT
+    with:
+      factory_ref: COMMIT
+      line: CHANGE-line-id          # the `id` of the line in factory.yml
+      typed: ${{ inputs.release }}
+
+  # YOURS. The release itself. It runs only when the gate has said go; keep the `if:` exactly as it is.
+  production:
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: release-CHANGE-line-id
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - run: |
+          echo "CHANGE: release to production. Until you do, this job releases nothing."
+          exit 1
+      # The factory, for the two steps below. Its own folder, so a folder of yours called `factory` cannot stand in.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        if: always()
+        with:
+          repository: theaiengineers/factory
+          ref: COMMIT
+          path: .factory
+          persist-credentials: false
+      - name: Install the factory's one dependency, by hash
+        if: always()
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r .factory/requirements.txt
+      - name: Close the waiting issue, if there is one
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .factory
+        run: python3 -m factory.release released --line CHANGE-line-id
+      - name: Say that it did not finish
+        if: failure() || cancelled()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .factory
+        run: python3 -m factory.release failed --line CHANGE-line-id

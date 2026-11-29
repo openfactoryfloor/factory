@@ -1,0 +1,52 @@
+name: release-watch
+
+# Starter watch for after a release, in a workflow of its own (docs/WATCH.md, "A workflow of its own").
+# Copy to `.github/workflows/release-watch.yml`. Replace every CHANGE and COMMIT (the same full commit id as in
+# release.yml). Name this file on the line in factory.yml: `watch: release-watch.yml`.
+#
+# The factory decides when to look, whether things have got worse, runs your undo once, and tells a person.
+# The two scripts are YOURS (starter/scripts/): what "well" means for your live system, and how to put back what
+# was there before.
+
+on:
+  workflow_run:
+    workflows: ["release"]          # the `name:` at the top of your release workflow
+    types: [completed]
+
+concurrency:
+  group: release-watch-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60             # --minutes, plus the undo's time, plus ten
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4. Your scripts, from the default branch: no `ref:`
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: COMMIT
+          path: .factory
+          persist-credentials: false
+      - name: Install the factory's one dependency, by hash
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r .factory/requirements.txt
+      # CHANGE: if your scripts need to reach your live system (a cloud role, a token), set that up here.
+      - name: Watch the live system; undo the release if it goes wrong
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .factory
+          RELEASE_RUN: ${{ github.event.workflow_run.id }}
+        run: >
+          python3 -m factory.watch --line CHANGE-line-id --release-run "$RELEASE_RUN" --minutes 30
+          --check "bash scripts/live_check.sh" --undo "bash scripts/undo_release.sh"

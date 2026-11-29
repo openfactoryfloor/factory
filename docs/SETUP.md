@@ -206,5 +206,5 @@ Tell the owner, in plain words:
 - It does not do the review. It checks that one was recorded for the exact commit. The [automatic reviewer](AUTOMATIC_REVIEWER.md) is the optional station that does.
 - It does not check that the tests passed. The required checks in step 8 do that.
 - It does not check that the reviewer is a different account from the author.
-- It does nothing after a change merges: no trial run, no release decision, no release, no watch, no alerts. Those are stages 2 and 3, and their factory parts are not published yet.
+- It does nothing after a change merges: no release decision, no release, no watch, no alerts. Those are [the release half](SETUP_RELEASE.md), for a project with something live to release to.
 - It works on GitHub only.

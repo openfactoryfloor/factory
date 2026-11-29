@@ -7,8 +7,8 @@ name: hopper-leftovers
 #
 # SAFETY. Nothing from the repository is checked out or run: the factory file is read from the default branch
 # through the API, and the pull request's code is never fetched. The one thing written is one issue. The remarks in
-# it are other people's words: each is cut to one line that cannot carry a mark, a mention or an issue link, and is
-# quoted. Pin both refs to a full commit id.
+# it are other people's words: each is cut to one line and shown as plain text in a code span, quoted, so that
+# nothing in it is acted on (no HTML, link, mention or mark). Pin both refs to a full commit id.
 
 on:
   workflow_call:

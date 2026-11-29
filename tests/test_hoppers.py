@@ -70,7 +70,7 @@ class Settings(unittest.TestCase):
         self.assertEqual([(h["id"], h["label"], h["leftovers"]) for h in found["hoppers"]], [("bugs", "bug", False), ("features", "Feature request", False)])
         takes = self.read("hoppers:\n  - id: bugs\n    label: bug\n    leftovers: true\n")
         self.assertTrue(takes["hoppers"][0]["leftovers"])
-        for bad in ("hoppers:\n  - id: a\n    label: a\n    leftovers: yes please\n",
+        for bad in ("hoppers:\n  - id: a\n    label: a\n    leftovers: yes please\n", "hoppers:\n  - id: a\n    label: a\n    leftovers: 1\n",
                     "hoppers:\n  - id: a\n    label: a\n    leftovers: true\n  - id: b\n    label: b\n    leftovers: true\n"):
             with self.assertRaises(hoppers.HopperError):
                 self.read(bad)

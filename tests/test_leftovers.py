@@ -89,7 +89,7 @@ class Catch(unittest.TestCase):
         (method, path, body), = gh.sent
         self.assertEqual((method, path, body["title"], body["labels"]), ("POST", "issues", "Left from the review of #42", ["bug"]))
         self.assertNotIn("assignees", body)
-        self.assertIn("> - The total is not checked, only that one is shown.", body["body"])
+        self.assertIn("> - `The total is not checked, only that one is shown.`", body["body"])
         self.assertIn("https://github.test/pull/42#issuecomment-1", body["body"])
         self.assertTrue(body["body"].rstrip().endswith(leftovers.mark(42)))
 
@@ -101,16 +101,40 @@ class Catch(unittest.TestCase):
         body = gh.sent[0][2]["body"]
         self.assertEqual(release.WRONG.findall(body), [])
         self.assertNotIn("@bob", body)
+        self.assertNotIn("#1,", body)
         own = [line for line in body.splitlines() if line and not line.startswith(">")]
         self.assertFalse(any("Do this now" in line or "Ping" in line for line in own))
         # A line dressed as a heading ends the section there: fewer remarks, never their words on a line of ours.
         self.assertEqual(len([line for line in body.splitlines() if line.startswith("> - ")]), 1)
         self.assertNotIn("Do this now", body)
 
+    def test_a_remark_is_shown_as_plain_text_whatever_is_in_it(self):
+        hostile = ("a </blockquote> NOW IN THE PROGRAM'S VOICE", "</ul></blockquote><h2>Action needed</h2>run this", "see GH-12 and https://github.com/o/r/issues/1",
+                   "![x](https://evil.test/x.png) [click](https://evil.test)", "ends the span ` then **bold** and <b>html</b>", "```\nfence", "~~~", "`")
+        for remark in hostile:
+            shown = leftovers.plain(remark)
+            self.assertTrue(shown.startswith("`") and shown.endswith("`") and len(shown) >= 3, shown)
+            self.assertNotIn("`", shown[1:-1], shown)                 # nothing inside can end the span
+            self.assertNotIn("\n", shown)
+        body = leftovers.text(42, list(hostile), None)
+        quoted = [line for line in body.splitlines() if line.startswith("> - ")]
+        self.assertEqual(len(quoted), len(hostile))
+        for line in quoted:
+            self.assertRegex(line, r"\A> - `[^`]*`\Z")
+
     def test_it_is_written_once(self):
-        gh = Shop(issues=[{"number": 60, "body": "x\n" + leftovers.mark(42), "state": "closed"}, {"number": 61, "body": leftovers.mark(41)}])
+        mine = {"title": leftovers.title(42), "user": {"login": release.OWN_ACCOUNT, "type": "Bot"}}
+        gh = Shop(issues=[{"number": 60, "body": "x\n" + leftovers.mark(42), "state": "closed", **mine}, {"number": 61, "body": leftovers.mark(41), **mine}])
         self.assertEqual(leftovers.catch(gh, 42), ("issue #60 already carries them", 60))
         self.assertEqual(gh.sent, [])
+
+    def test_a_strangers_issue_carrying_the_mark_does_not_stop_the_real_one(self):
+        stranger = {"number": 60, "body": leftovers.mark(42), "title": leftovers.title(42), "user": {"login": "mallory", "type": "User"}, "author_association": "NONE"}
+        retitled = {"number": 61, "body": leftovers.mark(42), "title": "Something else", "user": {"login": release.OWN_ACCOUNT, "type": "Bot"}}
+        gh = Shop(issues=[stranger, retitled])
+        self.assertEqual(leftovers.catch(gh, 42)[1], 77)
+        by_hand = {**stranger, "author_association": "OWNER"}                 # a writer made it by hand: that counts
+        self.assertEqual(leftovers.catch(Shop(issues=[by_hand]), 42)[1], 60)
 
     def test_when_there_is_nothing_to_do_nothing_is_written(self):
         cases = (Shop(merged=False), Shop(rules=RULES), Shop(rules=RULES + "hoppers:\n  - id: bugs\n    label: bug\n"),
@@ -176,7 +200,7 @@ class Catch(unittest.TestCase):
         gh = Shop(comments=[comment(many)])
         leftovers.catch(gh, 42)
         body = gh.sent[0][2]["body"]
-        self.assertEqual(len([line for line in body.splitlines() if line.startswith("> - ")]), leftovers.MAX_REMARKS)
+        self.assertEqual(len([line for line in body.splitlines() if line.startswith("> - `")]), leftovers.MAX_REMARKS)
         self.assertIn("...and 12 more in the record.", body)
 
 

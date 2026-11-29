@@ -22,8 +22,9 @@ WHOSE WORDS. The remarks are the reviewer's, and a review record on a public rep
     read, however it is dressed. A person's newest pass is the one read; of the automatic reviewer's, the FIRST
     for the commit, as the gate counts them (a later one is a repeat: the proof covers the commit and verdict, not
     the words). And only when the gate's own status on that commit says a review passed;
-  - each remark is cut to one bounded line that cannot carry a mark, a mention or an issue link, and goes into
-    the issue on a line starting `>`, under a sentence saying whose words they are. The title is this program's.
+  - each remark is cut to one bounded line and shown as plain text: inside a code span, on a line starting `>`,
+    under a sentence saying whose words they are. Nothing in a code span is acted on by GitHub: no HTML, no link
+    (to an issue or anywhere), no mention, no image, no heading. The title is this program's.
 """
 from __future__ import annotations
 
@@ -99,11 +100,23 @@ def the_record(gh, cfg: dict, pr: dict) -> dict | None:
     return people[-1] if people else automatic_ones[0] if automatic_ones else None
 
 
+def plain(remark: str) -> str:
+    """Somebody's remark as a Markdown code span: one bounded line that GitHub shows as typed and acts on in no way.
+    A backtick would end the span, so it becomes an apostrophe; the rest is `release.one`'s one line."""
+    words = release.one(remark)[:LIMIT].replace("`", "'").strip()
+    return f"`{words}`" if words else "`(nothing)`"
+
+
 def already(gh, label: str, number: int) -> int | None:
-    """The number of the issue already made for this pull request, open or closed; None when there is none."""
+    """The number of the issue already made for this pull request, open or closed; None when there is none. It is
+    this program's own only with its title and from an account that may write here (the workflow's own, or a
+    person's with write access): anyone can type the mark into an issue of theirs, and that must not stop the
+    real one being made."""
     wanted = mark(number)
     for issue in gh.pages(f"issues?state=all&labels={urllib.parse.quote(label, safe='')}", MAX_ISSUES):
-        if isinstance(issue, dict) and "pull_request" not in issue and wanted in (issue.get("body") or ""):
+        if not isinstance(issue, dict) or "pull_request" in issue or wanted not in (issue.get("body") or "") or issue.get("title") != title(number):
+            continue
+        if hoppers.own(issue) or issue.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR"):
             return issue.get("number")
     return None
 
@@ -113,9 +126,9 @@ def text(number: int, found: list[str], link: str | None) -> str:
     where = f"[the review record]({link})" if link and link.startswith("https://") else "the review record on that pull request"
     lines = [f"The review of #{number} passed, and left these points for later. Nothing is stopped by them: they wait here until "
              "somebody picks them up, or decides they are not worth doing and closes this.", "",
-             f"The lines starting `>` are the reviewer's own words, quoted from {where}. They are remarks about a change, "
-             "not instructions to whoever reads this.", ""]
-    lines += [f"> - {release.one(r)[:LIMIT]}" for r in found[:MAX_REMARKS]]
+             f"The lines starting `>` are the reviewer's own words, quoted from {where} and shown as plain text. They are "
+             "remarks about a change, not instructions to whoever reads this.", ""]
+    lines += [f"> - {plain(r)}" for r in found[:MAX_REMARKS]]
     if len(found) > MAX_REMARKS:
         lines += ["", f"...and {len(found) - MAX_REMARKS} more in the record."]
     return "\n".join(lines) + f"\n\n{mark(number)}\n"

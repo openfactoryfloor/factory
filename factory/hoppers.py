@@ -61,7 +61,7 @@ def settings(cfg: dict) -> dict | None:
     for h in hoppers or []:
         if not isinstance(h, dict) or sorted((k for k in h if k != "leftovers"), key=str) != ["id", "label"]:
             raise HopperError("each hopper has an `id` and a `label`, and may say `leftovers: true`")
-        if h.get("leftovers", False) not in (True, False):
+        if type(h.get("leftovers", False)) is not bool:
             raise HopperError("a hopper's `leftovers` is true or false")
         ident, label = h["id"], h["label"]
         if not (isinstance(ident, str) and ID.fullmatch(ident)):

@@ -71,10 +71,10 @@ Waiting to be worked on
   features (each waits for a person's go-ahead): 2 waiting, the oldest for 6 days.
     #5: waiting 6 days.
     #6: waiting 4 days. A person gave it the go-ahead.
-  The builder may have 1 item in progress at a time; 1 is now.
+  A builder may have 1 item in progress at a time; 1 is now.
 ```
 
-Setting the rule starts nothing by itself. Work starts only where [the builder](BUILDER.md) is also installed.
+Setting the rule starts nothing. The part that would pick an item up and build it is not built yet (see the end of this page); until it is, the rule is shown in the report and acted on by nobody.
 
 ## What lands in the bin
 

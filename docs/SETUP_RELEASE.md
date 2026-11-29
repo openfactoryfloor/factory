@@ -46,7 +46,7 @@ lines:
             - changed_release_path: true
             - open_action: release-failed         # a release that did not finish holds the next
             - open_action: watch-failed           # so does one the watch found unwell
-          release_path: [scripts/release/**]      # the scripts your release runs
+          release_path: [scripts/release/**, scripts/live_check.sh, scripts/undo_release.sh]   # what your release runs, and the watch's two scripts
           not_in_release: [.github/workflows/tests.yml]   # workflows that take no part in a release
 
 people:
@@ -86,9 +86,11 @@ How the watch decides, and every setting: [the watch](WATCH.md).
 
 Open one pull request with steps 2 to 5. It changes workflows and the factory file, so it needs a person's or a fresh agent's review.
 
-After it merges, its own run **holds**: there is no earlier release to count from, and workflows changed. That is right. An issue titled "[ACTION NEEDED] Release of ... is waiting for a person" is opened and assigned to the people you named.
+After it merges, its own run **holds**: every release on this line waits for a person (`unattended: false`). That is right. An issue titled "[ACTION NEEDED] Release of ... is waiting for a person" is opened and assigned to the people you named.
 
 **The owner releases once by hand**: Actions, the release workflow, "Run workflow" on the releasing branch, type `release`. That run is the first release on record; the issue closes when it succeeds. Then the watch starts by itself and runs for its 30 minutes.
+
+While `unattended` is `false`, every merge to the releasing branch is held, a change to prose included, and each adds a comment to the same waiting issue. A release by hand sends out everything merged so far and closes it.
 
 ## Step 7. See each thing happen
 
@@ -98,15 +100,17 @@ Do these on changes that do not matter, one at a time, and look at the result be
 |---|---|
 | Merge a small change to a path under `feeds` | Held (every release waits). Release it by hand |
 | **Owner decides:** set `unattended: true`, merge that change (it holds: the rules changed), release by hand | The line is now unattended |
-| Merge another small change under `feeds` | Released with nobody starting it; the watch runs and ends well |
+| Merge another small change under `feeds` | Released with nobody starting it; the watch runs and ends well. If the watch after the release before is still going, the gate waits for it first (up to 75 minutes): leave it, do not cancel the run |
 | Merge a change to a path under `changed` | Held, with the reason in the issue |
 | Make the live check answer `10` for one release (on a system where that is safe) | The undo runs, an issue is opened, and the next merge is held until a person closes it |
 
 Then ask the factory how it went:
 
 ```
-GITHUB_REPOSITORY=OWNER/REPO GITHUB_TOKEN=$(gh auth token) "$FACTORY/.venv/bin/python" -m factory.status
+cd "$FACTORY" && GITHUB_REPOSITORY=OWNER/REPO GITHUB_TOKEN=$(gh auth token) .venv/bin/python -m factory.status
 ```
+
+`$FACTORY` is the copy of the factory from [stage 1's step 2](SETUP.md), at the version you are using now. Make it again if it has gone or is older; the command is run from inside it.
 
 The report has a section for the line: what was released, held and undone.
 
@@ -122,7 +126,7 @@ Tell the owner, in plain words:
 
 ## Keeping it running
 
-- **An alert means a line is stopped.** Nothing more is released unattended until a person closes the issue. The issue says what to do.
+- **An alert means a line is stopped.** An issue about a release that went wrong holds the line until a person closes it. An issue about a release waiting for a person closes by itself when that release, or a later one, goes out. Each says what to do.
 - **Moving up a rung** (adding a test copy) is adding the `staging` job back and `needs: staging` under `gate`. Nothing else changes.
 - **A new factory version**: change `COMMIT` in every workflow at once.
 - **A new workflow** holds releases when it changes, until you name it under `not_in_release` (only if it takes no part in a release).

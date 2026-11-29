@@ -147,16 +147,18 @@ jobs:
 
 What `--release-run` does:
 
-- **Decides whether there is anything to watch.** A run that held, failed before releasing, released nothing on this line, or was on another branch ends the watch at once, green. A run counts as a release when it succeeded and the gate said go in it. If a release can be live in a run that later turned red (a tidy-up step after it failed), also give `--release-job "<the name of your job that does the releasing>"`: the run is then watched whenever that job succeeded.
+- **Decides whether there is anything to watch.** A run that held, failed before releasing, released nothing on this line, or was on another branch ends the watch at once, green. A run counts as a release when it succeeded and the gate said go in it. If a release can be live in a run that later turned red (a tidy-up step after it failed), also give `--release-job "<the name of your job that does the releasing>"`: the run is then watched whenever that job succeeded. The name must be exactly one job's, as GitHub shows it; if it is no job's, the watch fails rather than watch nothing.
 - **Tells your commands which release.** They are run with `FACTORY_RELEASE_RUN`, `FACTORY_RELEASE_HEAD` (the commit) and `FACTORY_RELEASED_AT` (when it went out) in their environment, so your counts can count from the right moment.
-- **Never undoes over a later release.** Just before the undo, the watch asks whether the line has been released again, or is being. If so the undo is not run, since putting back what was there before would take the later release away too; the issue says so. (The gate's wait, below, means this happens only when a person released by hand during the watch.) If that cannot be found out, the undo runs: a release known to be wrong is the surer harm.
+- **Never undoes over a later release.** Just before the undo, the watch asks whether the line has been released again, or is being. If so the undo is not run, since putting back what was there before would take the later release away too; the issue says so. (The gate's wait, below, means this should happen only when a person released by hand during the watch.) A later run counts once the gate has said go in it, even if its release then failed part-way: what is live is then not known, and the undo is left to a person. If the question cannot be answered at all, the undo runs: a release known to be wrong is the surer harm.
 - **Writes the issue about the release,** not about its own run.
 
 What the gate does, for a line that names `watch`:
 
-- **A release that would go out unattended first waits** until no run of the watch workflow is queued or going, and no run of the release workflow finished in the last two minutes (its watch may not be listed yet). Two releases inside one watch could leave live the code the first watch meant to take away. Then it asks everything again, because the watch may just have ended badly.
+- **A release that would go out unattended first waits** until no run of the watch workflow is queued or going, no run of the release workflow finished in the last two minutes (its watch may not be listed yet), and no other run of the release workflow is still going in which the gate has already said go (that release is on its way out, and its watch follows it). Two releases inside one watch could leave live the code the first watch meant to take away. Then it asks everything again, because the watch may just have ended badly.
 - **It waits up to 75 minutes** (`watch_wait_minutes` on the gate's workflow, 1 to 180), then holds and tells a person. Set it above your `--minutes`. If GitHub cannot be asked, it holds.
-- **A release a person starts by hand does not wait.**
+- **A release a person starts by hand does not wait for the watch.** But one gate decides at a time for a line, so if a merge's gate is already waiting, the person's run queues behind it. To release at once, cancel the waiting run first; what it carried goes out with yours.
+- **Only the newest waiting run is kept.** GitHub keeps one run queued behind a gate that is deciding and cancels an older queued one when a newer arrives. Nothing is lost: the newest run releases everything merged since the last release. But the older run shows as cancelled.
+- **A release run stuck part-way** (waiting for an approval, say) after its gate said go makes later merges wait, then hold. Finish or cancel it.
 
 What to know:
 

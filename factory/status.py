@@ -300,6 +300,10 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime)
         if e["time"] >= since:
             line[what] += 1
             line["recent"].append(item)
+    for line in out.values():
+        del line["before_last"]      # working notes, not part of the report
+        for item in [line["now"], line["last_released"], *line["recent"]]:
+            (item or {}).pop("shipment", None)
     return list(out.values())
 
 

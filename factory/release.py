@@ -291,8 +291,11 @@ def gather(gh, cfg: dict, line: dict, env: dict, beside: dict | None = None) -> 
 
 def watch_going(gh, line: dict, this_run: str, now: datetime.datetime) -> bool:
     """Is a watch after a release of this line queued or running, or about to start? Asked of GitHub: any run of
-    the watch's workflow that has not finished; or a run of the release workflow that finished so recently that
-    the watch it starts may not be listed yet. A failure to read raises, and the caller holds."""
+    the watch's workflow that has not finished; a run of the release workflow that finished so recently that the
+    watch it starts may not be listed yet; or another run of the release workflow, not yet finished, in which the
+    gate has already said go for this line (that release is going out now, and its watch comes after it). A run
+    whose gate has not answered is not waited for, so two runs cannot wait for each other. A failure to read
+    raises, and the caller holds."""
     edge = (now - datetime.timedelta(seconds=WATCH_GRACE)).strftime("%Y-%m-%dT%H:%M:%SZ")
     for name, unfinished in ((line["watch"], True), (line["workflow"], False)):
         listed = gh.get(f"actions/workflows/{name}/runs?per_page=30")
@@ -306,6 +309,12 @@ def watch_going(gh, line: dict, this_run: str, now: datetime.datetime) -> bool:
             raise ValueError("when a run finished could not be read")
         if any(r["updated_at"][:19] + "Z" > edge for r in done):
             return True
+        for r in [] if unfinished else [r for r in runs if str(r.get("id")) != this_run and r.get("status") != "completed"]:
+            jobs = (gh.get(f"actions/runs/{r.get('id')}/jobs?per_page=100") or {}).get("jobs")
+            if not isinstance(jobs, list):
+                raise ValueError("a run's jobs could not be read")
+            if went(jobs, line["id"]) and not nothing(jobs, line["id"]):
+                return True
     return False
 
 

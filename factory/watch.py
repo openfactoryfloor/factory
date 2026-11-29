@@ -191,6 +191,8 @@ def let_go(gh, run: dict, line: dict, job: str, finished: bool) -> str | None:
     if job:
         found = [j for j in release.jobs_of(gh, run["id"]) if isinstance(j, dict) and j.get("name") == job]
         if len(found) != 1:
+            if finished:             # a finished run lists every job, skipped ones too: the name given is not a job's
+                raise ValueError(f"the release workflow has no one job called {job[:80]}")
             return None
         if found[0].get("conclusion") == "success" or (not finished and found[0].get("status") in ("in_progress", "queued")):
             return str(found[0].get("completed_at") or run.get("updated_at") or "")

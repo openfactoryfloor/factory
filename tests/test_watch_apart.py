@@ -90,6 +90,14 @@ class Going(unittest.TestCase):
         # This run itself does not count, whatever GitHub says of it.
         self.assertFalse(release.watch_going(Apart(runs=[done(ident=88, at=JUST_NOW)]), LINE, "88", NOW))
 
+    def test_a_release_on_its_way_out_is_waited_for_and_a_run_whose_gate_has_not_answered_is_not(self):
+        going = done(ident=80, at=LONG_AGO, status="in_progress", conclusion=None)
+        nothing = [GO[0], {**GO[1], "steps": [{"name": release.NOTHING_STEP, "conclusion": "success"}]}]
+        for jobs, waits in ((GO[:2], True), (HELD[:2], False), ([GO[0]], False), ([], False), (nothing, False)):
+            self.assertEqual(release.watch_going(Apart(runs=[done(), going], jobs={77: GO, 80: jobs}), LINE, "88", NOW), waits, jobs)
+        with self.assertRaises(ValueError):
+            release.watch_going(Apart(runs=[done(), going], jobs={77: GO, 80: None}), LINE, "88", NOW)
+
     def test_what_cannot_be_read_raises(self):
         for gh in (Apart(watches=ValueError("x"), runs=[done()]), Apart(runs=[done(at=None)]), Apart(runs=[done(at="soon")])):
             with self.assertRaises(Exception):
@@ -185,8 +193,11 @@ class Which(unittest.TestCase):
         ok = [{"name": PROMOTE, "conclusion": "success", "completed_at": at}, {"name": "tidy up", "conclusion": "failure"}]
         # The releasing job finished and a later job failed: the release is live, and is watched all the same.
         self.assertEqual(watch.the_release(self.hub(done(conclusion="failure"), ok), LINE, "main", "77", PROMOTE)["at"], at)
-        for jobs in ([{"name": PROMOTE, "conclusion": "skipped"}], [{"name": PROMOTE, "conclusion": "failure"}], [], ok + ok):
+        for jobs in ([{"name": PROMOTE, "conclusion": "skipped"}], [{"name": PROMOTE, "conclusion": "failure"}]):
             self.assertIsNone(watch.the_release(self.hub(done(), jobs), LINE, "main", "77", PROMOTE))
+        for jobs in ([], ok + ok, [{"name": "promote", "conclusion": "success"}]):      # a name that is no one job's: not "nothing to watch"
+            with self.assertRaises(ValueError):
+                watch.the_release(self.hub(done(), jobs), LINE, "main", "77", PROMOTE)
 
 
 class Whole(unittest.TestCase):
@@ -307,7 +318,7 @@ class Record(unittest.TestCase):
             self.assertEqual((found[-1]["type"], found[-1]["station"], found[-1]["reason"]["code"]), ("station.finished", station, code))
         for watches, text in (([watch_run(50)], "line=other outcome=undone run=1001"), ([watch_run(50)], "line=api outcome=undone run=2222"),
                               ([watch_run(50)], "line=api outcome=undone"), ([watch_run(50, event="workflow_dispatch")], "line=api outcome=undone run=1001"),
-                              ([watch_run(50, branch="other")], "line=api outcome=undone run=1001"), ([watch_run(50, conclusion="success")], "line=api outcome=undone run=1001")):
+([watch_run(50, conclusion="success")], "line=api outcome=undone run=1001")):
             found, _ = self.events([tre.run(1, tre.A)], {1: [tre.gate(1), tre.go(1)]}, watches, {50: text})
             self.assertEqual([e["type"] for e in found], ["shipment.started", "shipment.landed"], (watches, text))
 
@@ -324,6 +335,8 @@ class Record(unittest.TestCase):
         line, = status.release_lines(gh, config.parse(RECORD_RULES), "2026-01-01T00:00:00Z", "2026-01-15T13:00:00Z", now)
         self.assertEqual((line["now"]["what"], line["released"], line["undone"]), ("undone", 2, 1))
         self.assertEqual(line["last_released"]["when"], "2026-01-15T12:01:40Z")       # run 1's, not the undone run 2's
+        self.assertNotIn("before_last", line)
+        self.assertNotIn("shipment", line["now"])
 
 
 if __name__ == "__main__":

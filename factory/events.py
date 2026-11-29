@@ -212,11 +212,12 @@ def watch_ended(gh, jobs: list, line_id: str, of_run: bool = False):
 def watches_apart(gh, line: dict, branch: str, limit: int) -> dict:
     """For a line whose watch runs in a workflow of its own: {release run id: (what the watch concluded, when, the
     watch run's page)} for the watches that ended badly, from the notices on that workflow's failed runs. Only
-    runs GitHub started because another workflow finished are read, and they run the branch's own copy of the file."""
+    runs GitHub started because another workflow finished are read: those run the default branch's copy of the
+    file, and carry the default branch's name whatever branch the release was on."""
     listed = gh.get(f"actions/workflows/{line['watch']}/runs?event=workflow_run&status=failure&per_page={limit}")
     found: dict = {}
     for run in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or []:
-        if not isinstance(run, dict) or run.get("event") != "workflow_run" or run.get("conclusion") != "failure" or run.get("head_branch") != branch or type(run.get("id")) is not int:
+        if not isinstance(run, dict) or run.get("event") != "workflow_run" or run.get("conclusion") != "failure" or type(run.get("id")) is not int:
             continue
         jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs") or [] if isinstance(j, dict)]
         said = watch_ended(gh, jobs, line["id"], True)

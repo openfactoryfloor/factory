@@ -366,7 +366,12 @@ def ask_claude(prompt: str, environ, model: str | None = None, binary: str = "cl
 
 
 def parse_answer(text) -> dict:
-    """The JSON object in the model's reply. A code fence around it is allowed; anything else is not."""
+    """The review form in the model's reply, checked."""
+    return check_answer(read_object(text))
+
+
+def read_object(text):
+    """The JSON value in the model's reply. A code fence around it is allowed; anything else is not."""
     if not isinstance(text, str):
         raise ReviewerError("The model gave no answer")
     body = text.strip()
@@ -377,7 +382,7 @@ def parse_answer(text) -> dict:
         answer = json.loads(body)
     except json.JSONDecodeError as e:
         raise ReviewerError("The model's answer was not the JSON object it was asked for") from e
-    return check_answer(answer)
+    return answer
 
 
 # ── checking and writing the record ────────────────────────────────────────────────────────────────────────────────

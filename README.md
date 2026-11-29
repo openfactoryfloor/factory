@@ -23,7 +23,7 @@ The automatic reviewer. An optional station that does the review: when a change'
 
 The record of every step. One command writes out what happened to each change (opened, tested, reviewed, sent back, a person needed, merged, and then released, held or undone) as events, from what GitHub already holds. See [docs/EVENTS.md](docs/EVENTS.md).
 
-Hoppers and the bin. Where requests wait before they become a change, and where work lands when the line could not sort it, named in `factory.yml` and reported; nothing acts on them yet. See [docs/HOPPERS.md](docs/HOPPERS.md).
+Hoppers and the bin. Where requests wait before they become a change, and where work lands when the line could not sort it, named in `factory.yml` and reported, each hopper with its own rule for whether work may start without a person. A [hopper review](docs/HOPPER_REVIEW.md) has a model suggest what to do next. See [docs/HOPPERS.md](docs/HOPPERS.md).
 
 How the factory is getting on. One command says, in plain words, what is waiting for review, what was sent back and why, and what was accepted lately; an agent can run it to answer the question. See [docs/STATUS.md](docs/STATUS.md).
 

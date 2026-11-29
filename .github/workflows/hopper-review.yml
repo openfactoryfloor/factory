@@ -1,0 +1,103 @@
+name: hopper-review
+
+# A hopper review (factory/hopper_review.py, docs/HOPPER_REVIEW.md): a model reads what is waiting in the hoppers
+# and leaves a suggestion on each item. It advises. It starts no work, sets no label and overrules no rule.
+#
+# Call it from a workflow of your own, on a schedule or by hand (starter/factory-hopper-review.yml).
+#
+# SAFETY. Two jobs with different powers, as for the automatic reviewer.
+#   review   holds the model's credential and can only read. Nothing from the repository is checked out or run:
+#            the items, the file names and the README are read through the API as text and given to a model that
+#            has no tools.
+#   record   can comment on issues and never holds the model's credential. It checks the review job's result
+#            again and writes the comments itself.
+# Pin `uses:` and `factory_ref` to the same full commit id.
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: The version of the factory to run. Use the same commit id as in `uses:`.
+        type: string
+        required: true
+      model:
+        description: The model to ask, as a full model id. Empty uses the program's default.
+        type: string
+        default: ""
+    secrets:
+      claude_code_oauth_token:
+        description: A Claude subscription token from `claude setup-token`.
+        required: false
+      anthropic_api_key:
+        description: An Anthropic API key. Used in preference to the subscription token when both are given.
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: factory-hopper-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      result: ${{ steps.review.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install PyYAML, by hash, as a prebuilt wheel only
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Install the model's program, by hash, without running install scripts
+        working-directory: reviewer-runtime
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node node_modules/@anthropic-ai/claude-code/install.cjs
+          ./node_modules/.bin/claude --version
+      - name: Review the hoppers
+        id: review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
+          MODEL: ${{ inputs.model }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          export PATH="$PWD/reviewer-runtime/node_modules/.bin:$PATH"
+          python3 -m factory.hopper_review review --out "$RUNNER_TEMP/result.json" --model "$MODEL" --branch "$BRANCH"
+          echo "result=$(cat "$RUNNER_TEMP/result.json")" >> "$GITHUB_OUTPUT"
+
+  record:
+    needs: review
+    # GitHub drops a job output that contains a secret, so an answer carrying the credential arrives here empty.
+    if: needs.review.outputs.result != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install PyYAML, by hash, as a prebuilt wheel only
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Leave the suggestions on the items
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.review.outputs.result }}
+        run: |
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
+          python3 -m factory.hopper_review record --result "$RUNNER_TEMP/result.json"

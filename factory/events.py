@@ -45,6 +45,7 @@ the repository can set one under the gate's name, and it will be read as the gat
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime
 import hashlib
 import json
@@ -77,6 +78,7 @@ def is_time(text) -> bool:
 MAX_COMMITS = 250                # GitHub lists at most this many commits of a pull request
 MAX_STATUSES = 1000              # statuses read for one commit, newest first, under every name
 MAX_COMMENTS = 10_000            # comments read for one pull request
+AT_ONCE = 6                      # pull requests read side by side
 SETTLE_SECONDS = 60              # nothing newer than this is written: see export
 
 # What the review gate's status says, by the words review_gate.decide gives it. (kind, reason code, plain sentence)
@@ -542,8 +544,20 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
             page += 1
         # The list leaves out who merged; one more read each gives it.
         prs = [gh.get(f"pulls/{p['number']}") if p.get("merged_at") else p for p in prs[:limit]]
-    for pr in sorted(prs, key=lambda p: p["number"]):
-        pull_request_events(out, gh, pr, cfg, context)
+    # Each pull request takes several requests, one after another, so a few are read side by side. Each has a writer
+    # of its own, and they are joined in order of number, so the record comes out as if they had been read in turn.
+    def one(pr: dict) -> list[dict]:
+        mine = Writer(factory, building, recorded)
+        pull_request_events(mine, gh, pr, cfg, context)
+        return mine.events
+    ordered = sorted(prs, key=lambda p: p["number"])
+    if len(ordered) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(ordered))) as pool:
+            for found in pool.map(one, ordered):
+                out.events += found
+    else:
+        for pr in ordered:
+            out.events += one(pr)
     # In order of time. Events of one second stay in the order they were worked out in, which for one station on
     # one commit is the order GitHub recorded them: sorting them by kind could put a pass after the wait that
     # followed it. (Python's sort keeps equal keys in their first order.)

@@ -123,10 +123,31 @@ If the factory file names nobody, or GitHub will not accept the names or the lab
 - **The switch can be turned on as well as off** by anyone who may edit the repository's variables. It is a convenience for stopping unattended releases, not a lock.
 - **Releases on one line should not overlap.** Give the releasing job a `concurrency` group in your workflow; the gate does not serialise them.
 
+## Beside a release process you already have
+
+If your repository already decides its own releases, you can watch what this gate would have said for a while before relying on it. Nothing changes in your release process, and the gate decides nothing.
+
+Add one small workflow that starts when your release workflow finishes and calls `release-gate-beside.yml` (the file's first lines show how). Tell it the line, the run that just finished, and the exact name of the job that releases: the job that runs when you release and is skipped when you hold.
+
+For each finished run that a merge started, it writes to the run's summary:
+
+- what your workflow did: released (that job succeeded) or did not (it was skipped);
+- what this gate would have said, with its reasons;
+- **THE SAME** or **DIFFERENT**. "Nothing to release" counts as different: your workflow ran for the line, and the factory file's `feeds` say nothing on it changed.
+
+It also prints one line starting `BESIDE`, for collecting the answers over many runs.
+
+What to know about it:
+
+- **It writes nothing.** No issue is opened for a hold, no status is set, and its token can only read.
+- **The last release is taken from your own runs**: the newest earlier run of the same workflow, on the releasing branch, in which the releasing job succeeded. This is a simpler reading than the gate's own, and it is good enough for comparing. Nothing is released on the strength of it. It looks back through 30 earlier runs.
+- **Some runs are not compared**: a run a person started by hand (that is the person's decision), a run that did not succeed (your own gate may never have been reached), and a run with no single job of the name you gave.
+- **The gate's own went-wrong issues are the only ones it knows.** If your process holds releases on issues of its own, or waits while an earlier release is watched, this gate cannot see that, and will say "release" where yours held. Expect those differences.
+- **Differences are the point.** Each one is either a rule to add to the factory file, a rule of yours you no longer want, or a place where the two processes mean different things by the line.
+
 ## What is not built
 
 - Waiting while the previous release is watched; watching a release; undoing one.
 - Events for holds and releases in the [record](EVENTS.md), so they do not yet appear in the status report, the connector or the record page.
 - A check again just before production, for a release that waited in a queue.
 - More than 300 changed files, or 1,000 open issues: both hold.
-- Using the gate beside a release process that keeps its own record of the last release (to compare the two before relying on it): the gate has no way yet to be told the last release.

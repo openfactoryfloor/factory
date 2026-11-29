@@ -411,5 +411,105 @@ class Afterwards(Command):
         self.assertEqual([(m, p) for m, p, _ in quoting.sent], [("POST", "issues")])               # a mark that is not the last line is not it
 
 
+PROMOTE = "Promote to production"
+
+
+class BesideHub(Hub):
+    """A repository with a release workflow of its own: run 90 is the one looked at, earlier runs are in `runs`."""
+
+    def __init__(self, did="success", earlier=None, jobs=None, **over):
+        this = over.pop("this", {})
+        super().__init__(runs=[run_of(LAST, 77)] if earlier is None else earlier, jobs={77: [{"name": PROMOTE, "conclusion": "success"}]} if jobs is None else jobs, **over)
+        self.this = run_of(HEAD, 90, **this)
+        self.jobs[90] = [{"name": "staging", "conclusion": "success"}, {"name": PROMOTE, "conclusion": did}]
+
+    def get(self, path):
+        if path == "actions/runs/90":
+            self.asked.append(path)
+            return self.this
+        if path.startswith("actions/workflows/"):
+            self.asked.append(path)
+            assert path == "actions/workflows/deploy.yml/runs?branch=main&per_page=100", path
+            return {"workflow_runs": [self.this] + self.runs}
+        return super().get(path)
+
+
+class Beside(unittest.TestCase):
+    def run_it(self, gh, job=PROMOTE, run="90"):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"GITHUB_OUTPUT": os.path.join(tmp, "out"), "GITHUB_STEP_SUMMARY": os.path.join(tmp, "sum")}
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                code = release.beside(env, "api", run, job, gh)
+            out = dict(line.split("=", 1) for line in open(env["GITHUB_OUTPUT"]).read().split()) if os.path.exists(env["GITHUB_OUTPUT"]) else {}
+            return code, out, said.getvalue()
+
+    def test_both_released(self):
+        gh = BesideHub(files=[changed("api/views.py")])
+        code, out, said = self.run_it(gh)
+        self.assertEqual((code, out), (0, {"same": "true", "factory": "release", "yours": "released"}))
+        self.assertIn("THE SAME", said)
+        self.assertIn(f"BESIDE line=api run=90 head={HEAD} factory=release yours=released same=true", said)
+
+    def test_both_held(self):
+        code, out, said = self.run_it(BesideHub(did="skipped", files=[changed("migrations/1.sql")]))
+        self.assertEqual(out, {"same": "true", "factory": "hold", "yours": "held"})
+
+    def test_they_differ_and_the_reasons_are_given(self):
+        code, out, said = self.run_it(BesideHub(files=[changed("api/billing/pay.py")]))
+        self.assertEqual((code, out), (0, {"same": "false", "factory": "hold", "yours": "released"}))
+        self.assertIn("DIFFERENT", said)
+        self.assertIn("api/billing/pay.py", said)
+
+    def test_nothing_on_the_line_is_shown_as_a_difference(self):
+        code, out, said = self.run_it(BesideHub(files=[changed("web/page.html")]))
+        self.assertEqual(out, {"same": "false", "factory": "nothing", "yours": "released"})
+
+    def test_it_never_writes_anything(self):
+        for did, files in (("success", ["api/billing/pay.py"]), ("skipped", ["api/x.py"]), ("skipped", ["migrations/1.sql"])):
+            gh = BesideHub(did=did, files=[changed(f) for f in files])
+            self.run_it(gh)
+            self.assertEqual(gh.sent, [])
+
+    def test_no_earlier_release_holds(self):
+        code, out, said = self.run_it(BesideHub(earlier=[], files=[changed("api/x.py")]))
+        self.assertEqual(out["factory"], "hold")
+
+    def test_the_last_release_is_the_newest_earlier_run_whose_job_succeeded(self):
+        earlier = [run_of(OTHER, 70), run_of(LAST, 77), run_of(OTHER, 80), run_of(OTHER, 85, head_branch="side"), run_of(OTHER, 95)]
+        jobs = {70: [{"name": PROMOTE, "conclusion": "success"}], 77: [{"name": PROMOTE, "conclusion": "success"}],
+                80: [{"name": PROMOTE, "conclusion": "skipped"}], 85: [{"name": PROMOTE, "conclusion": "success"}], 95: [{"name": PROMOTE, "conclusion": "success"}]}
+        gh = BesideHub(earlier=earlier, jobs=jobs, files=[changed("api/x.py")])       # the compare asserts LAST...HEAD
+        code, out, said = self.run_it(gh)
+        self.assertEqual(out["factory"], "release")
+        self.assertIn(f"counting from `{LAST[:7]}`", said)
+
+    def test_what_cannot_be_compared_is_not(self):
+        for this, did in (({"event": "workflow_dispatch"}, "success"), ({"conclusion": "failure"}, "skipped"), ({"status": "in_progress"}, "success"),
+                          ({"head_branch": "side"}, "success"), ({}, "failure"), ({}, None)):
+            gh = BesideHub(did=did, this=this, files=[changed("api/x.py")])
+            if did is None:
+                gh.jobs[90] = [{"name": "staging", "conclusion": "success"}]
+            code, out, said = self.run_it(gh)
+            self.assertEqual((code, out["same"]), (0, "none"), (this, did))
+            self.assertIn("NOT COMPARED", said)
+            self.assertFalse(any(p.startswith("compare/") for p in gh.asked))
+
+    def test_two_jobs_of_the_name_are_not_one(self):
+        gh = BesideHub(files=[changed("api/x.py")])
+        gh.jobs[90].append({"name": PROMOTE, "conclusion": "success"})
+        self.assertEqual(self.run_it(gh)[1]["same"], "none")
+
+    def test_a_run_of_another_repository_or_an_odd_run_is_refused(self):
+        for this in ({"repository": {"full_name": "other/shop"}}, {"head_sha": "main"}, {"path": "../x.yml"}):
+            with self.assertRaises(ValueError):
+                self.run_it(BesideHub(this=this))
+        self.assertEqual(release.beside({}, "api", "9 0", PROMOTE, BesideHub()), 2)
+        self.assertEqual(release.beside({}, "api", "90", "", BesideHub()), 2)
+
+    def test_the_command_line(self):
+        self.assertEqual(release.main(["beside", "--line", "api"], {}), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

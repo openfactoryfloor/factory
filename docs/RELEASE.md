@@ -123,6 +123,10 @@ If the factory file names nobody, or GitHub will not accept the names or the lab
 - **The switch can be turned on as well as off** by anyone who may edit the repository's variables. It is a convenience for stopping unattended releases, not a lock.
 - **Releases on one line should not overlap.** Give the releasing job a `concurrency` group in your workflow; the gate does not serialise them.
 
+## When the watch runs in a workflow of its own
+
+A line that names `watch:` in the factory file has its watch in a separate workflow ([the watch](WATCH.md), "A workflow of its own"). For such a line the gate, having found that a merge may be released unattended, waits until the watch after the previous release has ended, then asks everything again. It waits up to `watch_wait_minutes` (75 unless said, on the `with:` of the gate's workflow), then holds. The gate's job may therefore run for that long.
+
 ## Beside a release process you already have
 
 If your repository already decides its own releases, you can watch what this gate would have said for a while before relying on it. Nothing changes in your release process, and the gate decides nothing.

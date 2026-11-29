@@ -277,7 +277,7 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime)
     # A line that names its workflow is in the report even before its first release. Events are taken in the order
     # of their runs, not of their times: a run that was let go and then watched ends after a later run was held,
     # and the later run is where the line stands.
-    out: dict[str, dict] = {i: {"line": i, "now": None, "last_released": None, "released": 0, "held": 0, "undone": 0, "failed": 0, "recent": []} for i in named}
+    out: dict[str, dict] = {i: {"line": i, "now": None, "last_released": None, "released": 0, "held": 0, "undone": 0, "failed": 0, "recent": [], "before_last": None} for i in named}
     for e in sorted(found, key=lambda e: ((e.get("data") or {}).get("run") or 0, e["time"])):
         what = RELEASE_WORDS.get(e["type"])
         if not what or e["line"] not in out:
@@ -290,12 +290,20 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime)
             started = [s for s in found if s["type"] == "shipment.started" and s["line"] == e["line"] and s.get("shipment") == e.get("shipment")]
             item["carries"] = [n for n in (started[-1].get("carries") if started else []) or [] if type(n) is int][:20]
             item["by_hand"] = bool(started) and (started[-1].get("actor") or {}).get("kind") == "person"
+        item["shipment"] = e.get("shipment")
         if what == "released":
-            line["last_released"] = item
+            line["before_last"], line["last_released"] = line["last_released"], item
+        elif what == "undone" and (line["last_released"] or {}).get("shipment") == e.get("shipment"):
+            # Undone by a watch in a workflow of its own, after the release had finished: it is no longer what is live.
+            line["last_released"] = line["before_last"]
         line["now"] = item           # the newest run's news is where the line stands
         if e["time"] >= since:
             line[what] += 1
             line["recent"].append(item)
+    for line in out.values():
+        del line["before_last"]      # working notes, not part of the report
+        for item in [line["now"], line["last_released"], *line["recent"]]:
+            (item or {}).pop("shipment", None)
     return list(out.values())
 
 

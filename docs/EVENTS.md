@@ -144,8 +144,10 @@ Like everything else here they are worked out from what GitHub already holds: th
 | The gate said go | `shipment.started`. `actor` is a person when the run was started by hand, otherwise `system` |
 | ...and the whole run then succeeded | `shipment.landed`, at the time the run ended |
 | ...and [the watch](WATCH.md) undid the release | `shipment.rolled_back`, `reason.code` `watch.undone` |
-| ...and the watch failed some other way | `station.finished` for station `watch`: `failed` with `watch.undo_failed` or `watch.not_undone`, or `error` with `watch.lost` |
+| ...and the watch failed some other way | `station.finished` for station `watch`: `failed` with `watch.undo_failed`, `watch.not_undone` or `watch.superseded` (the line had been released again, so nothing was undone), or `error` with `watch.lost` |
 | ...and the run failed with no word from a watch | `station.finished` for station `release`, `failed`, `release.failed` |
+
+When the line names a `watch` workflow of its own ([the watch](WATCH.md), "A workflow of its own"), the release run has finished before the watch ends. A release the watch then undoes is recorded as both: `shipment.landed` when the run finished, and `shipment.rolled_back` (or the `station.finished` above) when the watch ended, with the watch's run as `evidence`. The status report then gives the release before as the last one released.
 
 A run in which the gate never answered (staging failed first, say) gives nothing. `shipment` is the line's id and the run's number (`api-212`). `evidence` is the run's page, and `data.commit` the commit.
 

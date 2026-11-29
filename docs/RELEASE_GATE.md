@@ -54,7 +54,7 @@ In this order; the first that applies is the answer.
 4. The line has no gate, or its gate says `unattended: false`: hold.
 5. No record of the last release on this line: hold. (The first release on a line is always started by hand.)
 6. The last release is not in the history being released, or that cannot be told: hold.
-7. The open actions cannot be read, or one of a kind named by `open_action` is open: hold.
+7. The open actions cannot be read: hold. One of a kind named by `open_action` is open: hold, and steps 8 to 10 are still worked out, so that the answer gives every reason at once (from version 0.21.0). The person deciding whether to release by hand is told not only that an earlier problem is open but what in the held changes would have waited for them anyway.
 8. What changed since the last release cannot be worked out, the list is cut short, or a file's name in it is not a plain path: hold.
 9. A level of risk was handed over and is not of the right shape: hold. So does none being handed over when the factory file names a judge (given together with any rule in step 10 that matches).
 10. Any rule about what changed matches: hold, giving all that match.

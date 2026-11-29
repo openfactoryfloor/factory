@@ -14,6 +14,8 @@ The factory does not know where your project is hosted. So you supply the comman
 
 **"Not well" is `10`, not `1`, on purpose.** A script that crashes ends with `1` (an uncaught error in Python or Node, a failed command under `set -e`), and a check that crashed has not seen the live system. So only a check that looked, found the live system unwell, and said so with `10` can undo a release. Everything else, a crash included, is "could not tell", and the watch never undoes a release on the strength of that.
 
+**The check asks whether the live system is well, not whether it is the release being watched.** A later release, or an undo, changes what is live while a watch is going; a check that compares versions calls a healthy system unwell. And **your release job must not end by running the check**: a release that goes red because the system is unwell is not a release at all, so nothing watches it and nothing is undone.
+
 Give the check, the counts, or both. With both, a look is well only if both are: the counts are asked first, and the check only if they are steady.
 
 ## Judging counts: have failures risen?

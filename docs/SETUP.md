@@ -33,7 +33,7 @@ Use the readiness report. If its verdict is not stage 1, stop and give the owner
 git ls-remote --tags --sort=-v:refname https://github.com/theaiengineers/factory | head -2
 ```
 
-Take the 40-character id on the line ending `^{}` for the newest tag. That commit id is the version. Write it down with the tag name; it is used in steps 3 and 6.
+Take the 40-character id on the line for the newest tag; if a second line for the same tag ends `^{}`, take that one instead. That commit id is the version. Write it down with the tag name; it is used in steps 3 and 6.
 
 Use v0.5.0 or later. The starter files and the preview this guide uses arrived in v0.2.0, and the starter's `never_skip` line is read from v0.5.0; an earlier version ignores that line.
 
@@ -71,6 +71,8 @@ When the file is filled in, delete the starter's comments about replacing values
 
 Set `require` under the `testing` station to the test check names from the readiness report. The gate does not enforce that list yet. It is the record of what step 8 makes required, and it is where a later factory version will read it from.
 
+A risk area may name paths that do not exist yet (the scripts a later step will add): it does no harm, and it is in force the moment they appear.
+
 ## Step 4. Try the rules on changes that have already merged
 
 Before anyone depends on the rules, see what they would have said about recent work. From the root of the repository:
@@ -81,7 +83,7 @@ gh pr list --state merged --limit 30 --json number,title,files |
   (cd "$FACTORY" && .venv/bin/python -m factory.preview --rules "$REPO/factory.yml")
 ```
 
-It prints one line for each change with its level, then the totals. It calls nothing and changes nothing. If it stops with a one-sentence error, the file has a mistake; fix it and run again.
+It prints one line for each change with its level, then the totals. It calls nothing and changes nothing. A repository with no merged pull requests yet has nothing to try the rules on: the preview says so, and the three pull requests in step 9 are then the first trial of the rules. If it stops with a one-sentence error, the file has a mistake; fix it and run again.
 
 Read the output with the owner:
 
@@ -98,7 +100,7 @@ Copy `docs/REVIEW_STANDARD.md` from the factory to the same path in the reposito
 
 ## Step 6. Add the workflow
 
-Copy `starter/factory-gate.yml` from the factory to `.github/workflows/factory-gate.yml` and replace `COMMIT`, in both places, with the id from step 2. Then delete the lines at the top that say how to copy the file and replace the placeholder; keep the safety notes.
+Copy `starter/factory-gate.yml` from the factory to `.github/workflows/factory-gate.yml` and replace `COMMIT`, in both places, with the id from step 2. Then tidy the comment at the top: the lines about copying the file and finding the commit id have done their job; keep the two sentences that say when the workflow starts and that it never runs a pull request's code.
 
 Check before you commit:
 
@@ -131,7 +133,12 @@ Then add a short section to the file the repository's agents read at the start o
 
 Open one pull request with the files from steps 3, 5, 6 and 7. The gate will not report on it: the workflow only starts once it is on the default branch. Have it reviewed and merge it. If the repository has no way of reviewing yet, use the reviewer from step 7. Tell them that the standard is not on the default branch yet: they read `docs/REVIEW_STANDARD.md` from this pull request's branch, and there is no gate summary to consult for this one change.
 
-Then do the first half of step 9 (the three pull requests and their statuses) with nothing required yet, to see the gate report. Leave them open. After the checks are made required, do the second half (the review, then the new commit) on one of them: it then also shows merging being blocked and unblocked.
+The order from here, since steps 8 and 9 take turns:
+
+1. Merge that pull request.
+2. Step 9, first half: open the three test pull requests and read the status on each, with nothing required yet. Leave them open.
+3. The rest of this step: make the checks required.
+4. Step 9, second half: the review, then the new commit, on one of the three. It then also shows merging being blocked and unblocked.
 
 **Owner decides** the last part, and an administrator makes it. In the rules for the default branch:
 

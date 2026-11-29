@@ -64,8 +64,8 @@ def render(found: list[dict], cfg: dict) -> str:
                      "change. Add one (`uses: independent-review`) for these rules to have any effect.")
         return "\n".join(lines) + "\n"
     if not found:
-        lines.append("No merged pull request was listed, so the rules were tried against nothing. Check the list "
-                     "was made in the right repository.")
+        lines.append("No merged pull request was listed, so the rules were tried against nothing. In a repository with "
+                     "none yet that is expected; otherwise check the list was made in the right repository.")
     if (cfg.get("review") or {}).get("judge"):
         lines.append("This factory file names a judge (" + cfg["review"]["judge"]["run"] + "). The gate asks it for each change's "
                      "level; the preview cannot run it, so the levels above come from the factory file's lists alone and may "

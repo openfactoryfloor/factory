@@ -33,7 +33,7 @@ import textwrap
 import unicodedata
 import urllib.error
 
-from . import config, events, release_gate, review_gate
+from . import config, events, release, release_gate, review_gate
 
 SHORT_HEADING = "**In short**"
 SHORT_LINES, SHORT_LIMIT, TITLE_LIMIT = 10, 240, 120
@@ -287,7 +287,7 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime)
     # A line that names its workflow is in the report even before its first release. Events are taken in the order
     # of their runs, not of their times: a run that was let go and then watched ends after a later run was held,
     # and the later run is where the line stands.
-    out: dict[str, dict] = {i: {"line": i, "now": None, "last_released": None, "released": 0, "held": 0, "undone": 0, "failed": 0, "recent": [], "before_last": None} for i in named}
+    out: dict[str, dict] = {i: {"line": i, "now": None, "last_released": None, "released": 0, "held": 0, "undone": 0, "failed": 0, "recent": [], "before_last": None, "stopped_by": []} for i in named}
     for e in sorted(found, key=lambda e: ((e.get("data") or {}).get("run") or 0, e["time"])):
         what = RELEASE_WORDS.get(e["type"])
         if not what or e["line"] not in out:
@@ -310,6 +310,17 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime)
         if e["time"] >= since:
             line[what] += 1
             line["recent"].append(item)
+    # What is stopping each line now: the open issues that carry a went-wrong mark for it. The events say what
+    # happened; only the issues say that nothing more goes out unattended until a person has closed one.
+    try:
+        for issue in gh.pages("issues?state=open", 300):
+            if isinstance(issue, dict) and "pull_request" not in issue and type(issue.get("number")) is int:
+                for line_id, kind in release.WRONG.findall(issue.get("body") or ""):
+                    if line_id in out:
+                        out[line_id]["stopped_by"].append({"number": issue["number"], "kind": kind})
+    except (urllib.error.URLError, TimeoutError):
+        for line in out.values():
+            line["stopped_by"] = None            # could not be read: the report says so
     for line in out.values():
         del line["before_last"]      # working notes, not part of the report
         for item in [line["now"], line["last_released"], *line["recent"]]:
@@ -399,6 +410,12 @@ def render(report: dict) -> str:
     for line in report.get("lines") or []:
         now_, last = line["now"], line["last_released"]
         lines += ["", f"Releases on line {line['line']}"]
+        stopped = line.get("stopped_by")
+        if stopped:
+            lines.append("  STOPPED NOW: nothing is released without a person while " + ", ".join(f"issue #{s['number']} ({s['kind']})" for s in stopped[:5])
+                         + (" is" if len(stopped) == 1 else " are") + " open.")
+        elif stopped is None:
+            lines.append("  Whether an open issue is stopping this line could not be read.")
         if now_ and now_["what"] == "held":
             lines.append(f"  WAITING FOR A PERSON for {now_['ago']}: the release of {numbers(now_['carries'])} was held by the gate.")
         elif now_ and now_["what"] == "undone":
@@ -409,7 +426,8 @@ def render(report: dict) -> str:
             lines.append(f"  Last released {last['ago']} ago ({numbers(last['carries'])}{', started by hand' if last.get('by_hand') else ''}).")
         else:
             lines.append("  No release is in the runs that were read.")
-        counts = [f"{line[k]} {k}" for k in ("released", "held", "undone", "failed") if line[k]]
+        words = {"failed": "went wrong and not undone"}
+        counts = [f"{line[k]} {words.get(k, k)}" for k in ("released", "held", "undone", "failed") if line[k]]
         lines.append(f"  In the last {days} day{'s' if days != 1 else ''}: " + (", ".join(counts) if counts else "nothing") + ".")
     missing = ([] if (report.get("summary") or {}).get("tests_recorded") else ["test results (the factory file has no `uses: checks` station)"]) \
         + (["releases (no line in the factory file names its `workflow`)"] if report.get("lines") == [] else [])

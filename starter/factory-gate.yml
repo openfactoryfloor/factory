@@ -5,7 +5,7 @@
 #
 #   git ls-remote --tags --sort=-v:refname https://github.com/theaiengineers/factory | head -2
 #
-# and take the id on the line that ends `^{}`. Use a commit id, not a tag name: a tag can be moved, a commit cannot.
+# and take the id on the newest tag's line (if a second line for it ends `^{}`, take that one). Use a commit id, not a tag name: a tag can be moved, a commit cannot.
 #
 # This workflow only starts running once it is on your default branch. It never checks out or runs the code in a
 # pull request: it reads the list of changed files and the comments, and sets one status on the head commit.

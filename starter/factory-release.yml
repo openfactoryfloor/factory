@@ -47,6 +47,10 @@ jobs:
       typed: ${{ inputs.release }}
 
   # YOURS. The release itself. It runs only when the gate has said go; keep the `if:` exactly as it is.
+  # Add whatever this job needs to reach your host (more `permissions`, an `environment`): that is part of writing
+  # it. End it by confirming that the release ARRIVED (the live system is now this commit). Do NOT end it by asking
+  # whether the live system is well: if this job goes red, the run is not a release, nothing watches it, and nothing
+  # is undone. Judging "well" is the watch's job.
   production:
     needs: gate
     if: needs.gate.outputs.go == 'true'

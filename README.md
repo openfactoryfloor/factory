@@ -4,7 +4,7 @@ An open framework for running a repository as a software factory.
 
 AI agents can now write most of a change. What is still missing is the line the change travels down afterwards: the tests, the independent review, the trial run, the decision about whether it may be released without a person, the release itself and the watch that follows. Factory describes that line in one file, enforces it, and records every step so that people can see what happened.
 
-**Status: early.** The specs are drafts, and one station runs: the independent-review gate. The rest of the engine is being extracted from a setup that already runs in production.
+**Status: early, and usable.** Every station the factory itself provides now runs: the independent review check, the release decision, the watch afterwards with undo, and the record. They have been proven on throwaway projects and run beside one production system; none has long real use yet. The specs are still drafts.
 
 ## What runs today
 
@@ -77,10 +77,10 @@ An example factory file is in [examples/factory.yml](examples/factory.yml).
 
 ## What comes next
 
-1. The "a person must act" convention for anything that stops a line.
-2. The release gate reading `factory.yml`.
-3. Events for the checks station and for the stations after a merge, and somewhere to send them. (A change and its review have them: [docs/EVENTS.md](docs/EVENTS.md).)
-4. The station interface and the first platform adapter.
+1. Long real use: the release half deciding for a production system, not only running beside one.
+2. Somewhere to send the record, and a workflow that writes it out.
+3. The front of the line: where requests, ideas and problems wait before they become a change.
+4. Hosts other than GitHub.
 
 ## Contributing
 

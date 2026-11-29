@@ -74,6 +74,8 @@ Releases on line api
   In the last 7 days: 4 released, 2 held, 1 undone.
 ```
 
+When an issue about a release that went wrong is open for the line (from the watch, or from a release that did not finish), the section starts with `STOPPED NOW` and the issue's number: nothing more is released unattended until a person closes it (from version 0.21.0). "Went wrong and not undone" in the counts is a watch that ended badly without an undo: no undo command, an undo that did not finish, a later release already out, or a watch that could not look.
+
 The first line is there only when the line's newest news is not a release: one held by the gate, one the watch undid (`UNDONE`), or one that went wrong some other way (`WENT WRONG`). `UNDONE` and `WENT WRONG` name the changes that release carried. The numbers are the changes a release carries, as far as the commits' first lines say. A line that names its workflow and has no release yet is shown with "No release is in the runs that were read". A release still going on is not shown until it ends. If the releases cannot be read (a workflow name that does not exist, say), the report says so and gives the rest; if no line names a workflow, the last line of the report says releases are not in it.
 
 ## What to know before relying on it

@@ -176,6 +176,18 @@ class InTheReport(unittest.TestCase):
     def report(self, gh, rules=RULES):
         return status.gather(gh, config.parse(rules), now=self.NOW)
 
+    def test_a_line_stopped_by_an_open_went_wrong_issue_says_so(self):
+        gh = Hub([run(1, A)], {1: [gate(1), go(1)]})
+        mark = release.wrong_mark("api", "watch-failed")
+        gh.pages = lambda path, limit: [{"number": 17, "body": "x\n" + mark}, {"number": 18, "body": release.wrong_mark("other", "watch-failed")},
+                                        {"number": 19, "body": mark, "pull_request": {}}] if path.startswith("issues?") else []
+        report = self.report(gh)
+        self.assertEqual(report["lines"][0]["stopped_by"], [{"number": 17, "kind": "watch-failed"}])
+        self.assertIn("STOPPED NOW: nothing is released without a person while issue #17 (watch-failed) is open.", " ".join(status.render(report).split()))
+        clear = self.report(Hub([run(1, A)], {1: [gate(1), go(1)]}))
+        self.assertEqual(clear["lines"][0]["stopped_by"], [])
+        self.assertNotIn("STOPPED NOW", status.render(clear))
+
     def test_where_the_line_stands_and_what_happened(self):
         gh = Hub([run(1, A), run(2, B)], {1: [gate(1), go(1)], 2: [gate(2), go(2, "skipped")]}, commits={f"compare/{A}...{B}": {"commits": [message("Risky (#8)")]}})
         report = self.report(gh)

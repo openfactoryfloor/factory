@@ -111,6 +111,25 @@ class NotInRelease(unittest.TestCase):
         self.assertIn("changed.release_path", codes(decide(changed(".github/workflows/tests.yml"), rules=rules, workflow=DEPLOY)))
 
 
+class EveryReason(unittest.TestCase):
+    def test_an_open_problem_does_not_hide_what_else_would_have_held(self):
+        answer = decide(changed("api/x.py"), changed("scripts/release/r.py"), changed("migrations/1.sql"), open_actions=["release-failed"])
+        self.assertEqual(answer["outcome"], rg.HOLD)
+        self.assertEqual(codes(answer)[0], "action.open")
+        self.assertIn("changed.release_path", codes(answer))
+        self.assertIn("changed.path", codes(answer))
+
+    def test_an_open_problem_alone_still_holds_and_is_the_only_reason(self):
+        answer = decide(changed("api/x.py"), open_actions=["release-failed"])
+        self.assertEqual((answer["outcome"], codes(answer)), (rg.HOLD, ["action.open"]))
+        nothing = decide(changed("README.md"), open_actions=["release-failed"])       # even with nothing on the line
+        self.assertEqual((nothing["outcome"], codes(nothing)), (rg.HOLD, ["action.open"]))
+
+    def test_an_open_problem_with_changes_that_cannot_be_read_gives_both(self):
+        answer = decide(open_actions=["release-failed"], files=None)
+        self.assertEqual(codes(answer), ["action.open", "changes.unknown"])
+
+
 class Settings(unittest.TestCase):
     def test_a_line_with_a_gate_is_read_and_one_without_is_left_out(self):
         cfg, line = setup()

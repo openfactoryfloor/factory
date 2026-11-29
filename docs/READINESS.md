@@ -66,6 +66,7 @@ A commit with `0` beside it did not come from a pull request. The repository's v
 
 - Ready: every recent commit came from a pull request, or the exceptions are a named automation whose commits the owner can explain.
 - Gap: people or agents push to the default branch. Say how many of the 30.
+- Not a gap that stops setup: a new repository whose first few commits were pushed directly before anyone set rules. Say so in the report; the branch rule in the setup guide's step 8 is what closes it, and the owner has to agree to that rule.
 
 ### A3. Tests run by themselves on every pull request, and report a check
 
@@ -76,6 +77,8 @@ gh pr list --repo OWNER/REPO --state merged --limit 20 --json number,statusCheck
 ```
 
 Then open the workflow behind each check that appears and read what it runs.
+
+With no merged pull request yet, this lists nothing. Read the workflow files instead, and take the check's name from a run on the default branch: `gh api repos/OWNER/REPO/commits/BRANCH/check-runs --jq '.check_runs[].name'`.
 
 - Ready: every recent pull request carries at least one check that runs the project's tests, and the workflow starts on `pull_request`, not only on a push to the default branch. Write down the exact check names. They are needed in setup.
 - Gap: no checks; or checks that only build, format or lint; or tests that run only after merge; or tests that some pull requests skip because of a path filter, when the skipped paths contain code.
@@ -181,7 +184,7 @@ Look for one documented command in the README or the contributor notes, and try 
 
 ## C. Looking ahead to stages 2 and 3
 
-None of these blocks stage 1. They say which rung the project can reach today ([the parts that are yours](YOUR_OWN_PARTS.md)): stage 2 needs C1, C4 and C7, and C5 in practice; stage 3 needs C3 as well. Grade each one and say in the report which stage the project could start now.
+None of these blocks stage 1. For a project that does not release anything yet, every answer here will be "not yet": that is not a failing, it is the list of what [the release half](SETUP_RELEASE.md) has you build. They say which rung the project can reach today ([the parts that are yours](YOUR_OWN_PARTS.md)): stage 2 needs C1, C4 and C7, and C5 in practice; stage 3 needs C3 as well. Grade each one and say in the report which stage the project could start now.
 
 | | Question | How to look |
 |---|---|---|
@@ -229,7 +232,7 @@ Each "unknown", and who or what access would answer it.
 
 How to reach the verdict:
 
-- **Stage 1 is reachable** when A1 to A5 are all ready. A6 only needs a candidate list.
+- **Stage 1 is reachable** when A1 to A5 are all ready (A2 may be the "new repository" case above, which setup closes). A6 only needs a candidate list.
 - **Gaps in section B do not stop stage 1.** They decide how well it will work. Put the worst one under "Fix first". A repository with no tests on its risky areas can run the gate, and the gate will pass changes nobody has tested.
 - **An unknown in section A** means the verdict is "stage 1, if" followed by the open question.
 

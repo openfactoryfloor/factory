@@ -1,6 +1,6 @@
 # The parts that are yours
 
-A factory line has six stations. Three are the factory's: the independent review check, the release decision, and the watch afterwards. Three are **always the project's own**, because they depend on what the project is and where it runs: its tests, its trial run on a test copy, and the release itself. So are the two small commands the watch calls: the check that says whether the live system is well, and the undo.
+A factory line has six stations: automatic tests, the independent review check, a trial run on a test copy, the release decision, the release, and the watch afterwards. Three are the factory's: the independent review check, the release decision, and the watch afterwards. Three are **always the project's own**, because they depend on what the project is and where it runs: its tests, its trial run on a test copy, and the release itself. So are the two small commands the watch calls: the check that says whether the live system is well, and the undo.
 
 This page says, for each of yours: what it has to do, how the factory meets it, and what the factory never does to it.
 
@@ -57,11 +57,13 @@ A job of your own that puts the commit on the live system.
 
 - **Run only when the decision says go.** `if: needs.gate.outputs.go == 'true'`, exactly that. Anything looser (`!= 'false'`, `always()`) releases when the gate failed to answer.
 - **Release the commit the run is for,** by automation, from the releasing branch. A release from somebody's own computer is invisible to the gate, which then judges the next change against the wrong starting point.
-- **End red when it did not finish.** The run is the record: a run that succeeded as a whole, with the gate's go in it, is what the next decision counts from.
+- **End red when it did not finish, and only then.** The run is the record: a run that succeeded as a whole, with the gate's go in it, is what the next decision counts from, and what the watch watches.
+- **Confirm that it arrived; do not judge whether it is well.** It is natural to finish a release by running the live check. Do not. If the system is unwell the job then ends red, a red run is not a release, so the watch does not start and nothing is undone: the unwell release stays live with only an alert. End the job by confirming the live system is now this commit, and leave "is it well?" to the watch.
+- **Give it what it needs to reach your host.** More `permissions`, an `environment`, a role the owner has set up. Adding a permission to your own job is part of writing it, and is reviewed like any workflow change; creating or reading a secret is not yours to do.
 - **Tell the factory how it ended**: `python3 -m factory.release released` after success closes the waiting issue, and `... failed` when it did not finish opens the issue that holds the line until a person has looked. The starter has both steps.
 - **One release at a time**: a `concurrency` group on the job.
 
-**What makes it safe to undo.** Keep what was live before in a form you can put back: the previous package, image or build, by name. Know what an undo does *not* put back (a database change, a setting, a message already sent) and write it where the person reading an alert will see it. Prefer changes to stored data that the previous code can still live with.
+**What makes it safe to undo.** Keep what was live before in a form you can put back: the previous package, image or build, by name. One way that works: before it replaces anything, the release reads which commit is live now (from a version line the live system shows) and stores that beside what it publishes; the undo reads it back. Do not use "the last successful release run" for this: a release the watch undid still ended as a success, so that would put the bad one back. Know what an undo does *not* put back (a database change, a setting, a message already sent) and write it in the repository's README or runbook: nothing your scripts print is copied into the factory's alert, which links to the run. Prefer changes to stored data that the previous code can still live with.
 
 **What the factory does not do.** It does not deploy, hold your cloud credentials, or know where you are hosted.
 
@@ -71,6 +73,9 @@ A command of yours that the watch runs after a release, every few minutes.
 
 - Exit `0`: well. Exit `10`: **not well**. Anything else, a crash included: could not tell.
 - Ask what only a working system answers rightly. "The server is up" is not enough; "the page a customer uses shows real data" is.
+- **Ask only whether it is well, not whether it is the release being watched.** A later release, or an undo, changes what is live while a watch is still going. A check that compares the live version with the one it was started for calls a healthy system unwell: a false alarm after two quick releases, and "still not well" after every successful undo.
+- "Not well" means the system answered and the answer was wrong. Not being able to reach it is "could not tell".
+- You cannot see it answer `0` until something has been released. Before that, run it and expect "not well" or "could not tell".
 - If your system fails a little all the time, give the watch counts instead and let it judge whether failures have risen ([the watch](WATCH.md), "Judging counts").
 
 ## The undo
@@ -79,7 +84,8 @@ A command of yours that puts back what was live before. Exit `0` when it has.
 
 - The watch runs it once, after two bad looks in a row, and never over a later release.
 - **On one environment it is not optional in practice.** Without a rehearsal it is the only net. The watch works without one, and then all it can do is tell a person.
-- Try it before you need it. An undo that has never run is a hope.
+- Try it before you need it. An undo that has never run is a hope. It needs two releases before there is anything to put back: the first release cannot be undone. With one environment the first real try is the test at the end of the [setup guide](SETUP_RELEASE.md).
+- **Where the release is done by a workflow's own steps** (a hosting action, say, and not a command a script can run), the undo cannot be a plain script either. Make it a small workflow of its own that publishes a named earlier commit, refusing any commit not in the releasing branch's history, and have your undo command start that workflow and wait for it to finish. The watch's job then needs `actions: write` (the starter has `actions: read`). That workflow releases without asking the gate, so it is reviewed as carefully as the release itself.
 
 ## What to build, in short
 

@@ -23,6 +23,7 @@ Read [the parts that are yours](YOUR_OWN_PARTS.md) before you start. The factory
 |---|---|---|
 | Nothing live | Stage 1 only. Stop here | Nothing yet |
 | One live environment (or one pre-production environment and no customers yet) | One environment | Steps 2 to 8, without the trial run |
+| A place to release to, set up but never released to (a host switched on, an address that answers "not found") | One environment | Steps 2 to 8, without the trial run. The first release in step 6 is its first ever |
 | A test copy and a live system | The whole line | Steps 2 to 8 |
 
 With one environment there is no rehearsal, so two things matter more: an undo that works (step 5), and holding risky changes for a person (step 2).
@@ -47,13 +48,17 @@ lines:
             - open_action: release-failed         # a release that did not finish holds the next
             - open_action: watch-failed           # so does one the watch found unwell
           release_path: [scripts/release/**, scripts/live_check.sh, scripts/undo_release.sh]   # what your release runs, and the watch's two scripts
-          not_in_release: [.github/workflows/tests.yml]   # workflows that take no part in a release
+          not_in_release: [.github/workflows/tests.yml]   # optional: workflows that take no part in a release
 
 people:
   action_needed: [the-owners-login]  # who is assigned, and so emailed, when a line stops
 ```
 
-**Owner decides** what goes under `changed`. What each key means: [the factory file](../spec/factory-file.md). What the rules do with them: [the release gate](RELEASE_GATE.md).
+**Owner decides** what goes under `changed`: paths where a change should always wait for a person even though it is not risky code, such as database migrations. Leave the rule out if there are none. The three path settings do different jobs:
+
+- `release_path`: the scripts your release and your watch run (not the product's own code, even if the release builds it). A change to them always holds.
+- `not_in_release`: optional. Any workflow change holds a release. Name here the workflows that take no part in one, such as the one that runs the tests, to stop them holding. Leave it out and every workflow change holds, which is the cautious start.
+- `changed`: anything else that should always wait. What each key means: [the factory file](../spec/factory-file.md). What the rules do with them: [the release gate](RELEASE_GATE.md).
 
 Use factory version 0.20.0 or later for everything in this guide (the starter files for the release half arrived in it), and the same version in every workflow that reads `factory.yml`, stage 1's included: an older version refuses keys it does not know.
 
@@ -63,22 +68,22 @@ Copy `starter/factory-release.yml` to `.github/workflows/release.yml`. Replace `
 
 Then write the two jobs that are yours:
 
-- **`production`**: replace the placeholder step with your release. See [the release](YOUR_OWN_PARTS.md#the-release) for what it must do. Leave its `if:` and the factory steps after it as they are.
+- **`production`**: replace the placeholder step with your release, and add what the job needs to reach your host (more `permissions`, an `environment`). See [the release](YOUR_OWN_PARTS.md#the-release) for what it must do, above all: **end it by confirming the release arrived, not by asking whether the system is well.** Leave its `if:` and the factory steps after it as they are.
 - **`staging`**: on the whole line, replace the placeholder with your trial run ([what a good one proves](YOUR_OWN_PARTS.md#the-trial-run-optional)). On one environment, delete the job and the line `needs: staging`.
 
 Both placeholders fail on purpose until you replace them, so a half-finished copy releases nothing and says so.
 
 ## Step 4. The live check
 
-Copy `starter/scripts/live_check.sh` to `scripts/live_check.sh` and write it: exit `0` when the live system is well, `10` when it is not, anything else when it could not tell. Run it by hand against the live system and see `0`.
+Copy `starter/scripts/live_check.sh` to `scripts/live_check.sh` and write it: exit `0` when the live system is well, `10` when it is not, anything else when it could not tell. Ask only whether the system is well, never whether it is the release being watched ([why](YOUR_OWN_PARTS.md#the-live-check)). Run it by hand against the live system and see `0`; on a project that has never released, expect "not well" or "could not tell" now, and see `0` after the first release in step 6.
 
 ## Step 5. The undo, and the watch
 
 Copy `starter/scripts/undo_release.sh` to `scripts/undo_release.sh` and write it. Copy `starter/factory-release-watch.yml` to `.github/workflows/release-watch.yml` and replace `COMMIT` and `CHANGE-line-id`.
 
-If the two scripts need to reach the live system, the watch workflow needs the same access your release has. **The owner adds it.**
+If the two scripts need to reach the live system, the watch workflow needs the same access your release has. Where that is a secret or a cloud role, **the owner adds it**; where it is a permission on the job, you add it and the review sees it. If your release is done by a workflow's own steps and not by a command, read [the undo](YOUR_OWN_PARTS.md#the-undo): the undo is then a second workflow, and the watch's job needs `actions: write`.
 
-**Try the undo before you rely on it**, somewhere a mistake costs little.
+**Try the undo before you rely on it**, somewhere a mistake costs little. With one environment there is nowhere else, and nothing to put back until there have been two releases: the test at the end of step 7 is then its first real run, so do not skip it.
 
 How the watch decides, and every setting: [the watch](WATCH.md).
 
@@ -88,21 +93,23 @@ Open one pull request with steps 2 to 5. It changes workflows and the factory fi
 
 After it merges, its own run **holds**: every release on this line waits for a person (`unattended: false`). That is right. An issue titled "[ACTION NEEDED] Release of ... is waiting for a person" is opened and assigned to the people you named.
 
-**The owner releases once by hand**: Actions, the release workflow, "Run workflow" on the releasing branch, type `release`. That run is the first release on record; the issue closes when it succeeds. Then the watch starts by itself and runs for its 30 minutes.
+The held run itself shows green: a hold is an answer, not a failure. The issue, and the skipped `production` job, are how you see it.
+
+**The owner releases once by hand**: Actions, the release workflow, "Run workflow" on the releasing branch, type `release` (or `gh workflow run release.yml --ref main -f release=release`). That run is the first release on record; the issue closes when it succeeds. Then the watch starts by itself and runs for its 30 minutes.
 
 While `unattended` is `false`, every merge to the releasing branch is held, a change to prose included, and each adds a comment to the same waiting issue. A release by hand sends out everything merged so far and closes it.
 
 ## Step 7. See each thing happen
 
-Do these on changes that do not matter, one at a time, and look at the result before the next:
+Do these on changes that do not matter, one at a time, and look at the result before the next. **Let each release's watch end before you start the next row** (30 minutes, unless you set another). A release by hand does not wait for the watch before it, so rows done back to back leave several watches running at once, each looking at a system that a later release has changed. So this step takes two to three hours, nearly all of it waiting: plan for it, and do something else between rows.
 
 | Do this | Expect |
 |---|---|
 | Merge a small change to a path under `feeds` | Held (every release waits). Release it by hand |
 | **Owner decides:** set `unattended: true`, merge that change (it holds: the rules changed), release by hand | The line is now unattended |
 | Merge another small change under `feeds` | Released with nobody starting it; the watch runs and ends well. If the watch after the release before is still going, the gate waits for it first (up to 75 minutes): leave it, do not cancel the run |
-| Merge a change to a path under `changed` | Held, with the reason in the issue |
-| Make the live check answer `10` for one release (on a system where that is safe) | The undo runs, an issue is opened, and the next merge is held until a person closes it |
+| Merge a change to a path under `changed`, or to a script under `release_path` | Held, with the reason in the issue. (Before version 0.21.0, an open issue about a release that went wrong was the only reason given while it was open) |
+| Make the live check answer `10` for one release (on a system where that is safe): merge a small change that is wrong on purpose in a way the check notices and the tests do not, saying so in its description so that its reviewer reviews it as the test it is | The undo runs, an issue is opened, and the next merge is held until a person closes it. Afterwards revert the change (its release is held by that issue: release it by hand), and the owner closes the issue |
 
 Then ask the factory how it went:
 
@@ -112,7 +119,7 @@ cd "$FACTORY" && GITHUB_REPOSITORY=OWNER/REPO GITHUB_TOKEN=$(gh auth token) .ven
 
 `$FACTORY` is the copy of the factory from [stage 1's step 2](SETUP.md), at the version you are using now. Make it again if it has gone or is older; the command is run from inside it.
 
-The report has a section for the line: what was released, held and undone.
+The report has a section for the line: what was released, held and undone, and, when an issue about a release that went wrong is open, that the line is stopped and by which issue.
 
 ## Step 8. Hand over
 
@@ -126,6 +133,7 @@ Tell the owner, in plain words:
 
 ## Keeping it running
 
+- **Closing an alert is the owner's.** An agent doing the setup does not close an issue about a release that went wrong, even one it knows to be a false alarm: it says what it found and the owner closes it. That issue is what holds the line.
 - **An alert means a line is stopped.** An issue about a release that went wrong holds the line until a person closes it. An issue about a release waiting for a person closes by itself when that release, or a later one, goes out. Each says what to do.
 - **Moving up a rung** (adding a test copy) is adding the `staging` job back and `needs: staging` under `gate`. Nothing else changes.
 - **A new factory version**: change `COMMIT` in every workflow at once.

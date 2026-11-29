@@ -367,19 +367,19 @@ def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
     opened = facts.get("open_actions")
     if type(opened) is not list or not all(type(k) is str for k in opened):
         return _answer(HOLD, [_reason("actions.unknown", "the open actions could not be read")])
-    blocking = [k for k in gate["open_actions"] if k in opened]
-    if blocking:
-        return _answer(HOLD, [_reason("action.open", f"an earlier problem is still open: {k}") for k in blocking])
+    blocking = [_reason("action.open", f"an earlier problem is still open: {k}") for k in gate["open_actions"] if k in opened]
     files = facts.get("files")
     if type(files) is not list or facts.get("truncated") is not False or not all(names(f) for f in files):
-        return _answer(HOLD, [_reason("changes.unknown", "what changed since the last release could not be worked out in full")])
+        return _answer(HOLD, blocking + [_reason("changes.unknown", "what changed since the last release could not be worked out in full")])
     if tier is not None and risk_reasons(tier) is None:
-        return _answer(HOLD, [_reason("risk.unknown", "the level of risk could not be worked out")])
+        return _answer(HOLD, blocking + [_reason("risk.unknown", "the level of risk could not be worked out")])
     carries = len([f for f in files if any(risk.first_match(n, line["feeds"]) for n in names(f))])
     workflow = facts.get("workflow")
     if workflow is not None and not plain_path(workflow):
         raise ValueError("the release workflow is not named as a plain path")
-    found = holds(line, cfg, files, tier, workflow)
+    # An open problem holds whatever changed. But the person who then decides whether to release by hand is told
+    # everything that would have held it anyway: that the held changes touch the release's own scripts, say.
+    found = blocking + holds(line, cfg, files, tier, workflow)
     if found:
         return _answer(HOLD, found, carries)
     if not carries:

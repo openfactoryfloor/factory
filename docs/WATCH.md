@@ -54,7 +54,7 @@ A job in your release workflow, after production. It needs whatever your two com
   watch:
     needs: production
     runs-on: ubuntu-latest
-    timeout-minutes: 60                                  # at least twice --minutes: if GitHub stops the job, nothing is undone and nobody is told
+    timeout-minutes: 60                                  # --minutes plus the undo's time (--undo-seconds, 15 minutes unless said) plus ten: if GitHub stops the job, nothing is undone and nobody is told
     permissions: {contents: read, issues: write}
     steps:
       - uses: actions/checkout@<commit>                     # your own repository, for your two scripts

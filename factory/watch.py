@@ -61,6 +61,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -78,10 +79,30 @@ EXTRA: dict = {}                # handed to the project's commands beside the jo
 LATER_RUNS = 20                 # how many later runs of the release workflow are looked through before an undo
 
 
+def command_run(command: str, timeout: int, keep: bool = False) -> tuple[int, bytes]:
+    """Runs a program and its arguments (no shell) and returns how it ended and, with `keep`, what it printed.
+    The program gets a process group of its own, and on a timeout the whole group is ended: a script whose child
+    hangs (a cloud command waiting on the network, say) would otherwise keep the watch waiting past its time."""
+    proc = subprocess.Popen(shlex.split(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if keep else None, env={**os.environ, **EXTRA}, start_new_session=True)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    return proc.returncode, out or b""
+
+
 def run(command: str, timeout: int) -> str:
     """Runs one of the project's commands. Its output goes straight to the log; only how it ended is read."""
     try:
-        code = subprocess.run(shlex.split(command), timeout=timeout, stdin=subprocess.DEVNULL, env={**os.environ, **EXTRA}).returncode      # no shell: a program and its arguments
+        code, _ = command_run(command, timeout)      # no shell: a program and its arguments
     except subprocess.TimeoutExpired:
         print(f"(the command did not finish in {timeout} seconds)", flush=True)
         return UNKNOWN
@@ -130,21 +151,21 @@ def judge(counts, min_errors: int, floor: float, multiple: float) -> list[str] |
 def read_counts(command: str, timeout: int):
     """Runs the project's counts command and returns what it printed, as data; None when it could not be had."""
     try:
-        done = subprocess.run(shlex.split(command), timeout=timeout, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env={**os.environ, **EXTRA})
+        code, printed = command_run(command, timeout, True)
     except subprocess.TimeoutExpired:
         print(f"(the counts command did not finish in {timeout} seconds)", flush=True)
         return None
     except (OSError, ValueError) as e:
         print(f"(the counts command could not be started: {type(e).__name__})", flush=True)
         return None
-    if done.returncode != 0:
-        print(f"(the counts command ended with {done.returncode})", flush=True)
+    if code != 0:
+        print(f"(the counts command ended with {code})", flush=True)
         return None
-    if len(done.stdout) > 1_000_000:
+    if len(printed) > 1_000_000:
         print("(the counts command printed more than a million bytes)", flush=True)
         return None
     try:
-        return json.loads(done.stdout.decode("utf-8"))
+        return json.loads(printed.decode("utf-8"))
     except (ValueError, RecursionError):
         print("(what the counts command printed is not JSON)", flush=True)
         return None
@@ -191,7 +212,7 @@ def let_go(gh, run: dict, line: dict, job: str, finished: bool) -> str | None:
     if job:
         found = [j for j in release.jobs_of(gh, run["id"]) if isinstance(j, dict) and j.get("name") == job]
         if len(found) != 1:
-            if finished:             # a finished run lists every job, skipped ones too: the name given is not a job's
+            if finished and run.get("conclusion") in ("success", "failure"):      # such a run lists every job, skipped ones too: the name given is not a job's
                 raise ValueError(f"the release workflow has no one job called {job[:80]}")
             return None
         if found[0].get("conclusion") == "success" or (not finished and found[0].get("status") in ("in_progress", "queued")):
@@ -268,11 +289,14 @@ def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str
     return [f"**What happened:** {saw} ({run_url})", *[f"- {release.one(r)}" for r in risen][:20], undone + now], do
 
 
-def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = ()) -> str:
-    """The issue's body."""
+def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = (), holds: bool = True) -> str:
+    """The issue's body. `holds`: whether the line's gate has the rule that makes this issue hold later releases."""
     what, do = happened(head, run_url, outcome, undo, after, risen)
-    return "\n".join([f"**What is stopped:** every unattended release of line `{line_id}`, while this issue is open.", *what,
-                      "**If you do nothing:** nothing more is released on this line without a person starting it.",
+    stopped = (f"**What is stopped:** every unattended release of line `{line_id}`, while this issue is open." if holds else
+               f"**What is stopped:** NOTHING. Line `{line_id}`'s gate has no `open_action: {KIND}` rule in the factory file, so later merges are still released unattended. Add the rule.")
+    nothing = ("**If you do nothing:** nothing more is released on this line without a person starting it." if holds else
+               "**If you do nothing:** later merges go on being released, on top of whatever state this release left.")
+    return "\n".join([stopped, *what, nothing,
                       f"**What to do:** {do}", "", release.wrong_mark(line_id, KIND), ""])
 
 
@@ -291,14 +315,15 @@ def tell(env: dict, line_id: str, body_for, again_for, gh=None, of: dict | None 
         run_url = f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{gh.repo}/actions/runs/{env.get('GITHUB_RUN_ID') or ''}"
         if of and of.get("url"):
             run_url += f", watching the release made by {of['url']}"
-        if KIND not in (line["gate"] or {}).get("open_actions", []):
+        holds = KIND in (line["gate"] or {}).get("open_actions", [])
+        if not holds:
             print(f"WARNING: line {line_id}'s gate has no `open_action: {KIND}` among its hold_when rules, so the issue this opens "
                   "will tell people but will NOT hold the line.", file=sys.stderr)
         found = release.find_issue(gh, release.wrong_mark(line_id, KIND), title(line_id))
         if found:
             release.post(gh, f"issues/{found['number']}/comments", {"body": again_for(head, run_url)})
             return found["number"]
-        return release.open_issue(gh, cfg, title(line_id), body_for(head, run_url), release.WRONG_LABEL)
+        return release.open_issue(gh, cfg, title(line_id), body_for(head, run_url, holds), release.WRONG_LABEL)
     except Exception as e:  # noqa: BLE001  the watch's answer stands whether or not the issue could be written
         print(f"The issue could not be written ({type(e).__name__}: {release.one(e)}).", file=sys.stderr)
         return None
@@ -333,6 +358,15 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
               "--rate-floor under 1, --rate-multiple 1 or more).", file=sys.stderr)
         return 2
     of = line = branch = None
+    if not args.release_run:
+        # A mistyped --line would otherwise be found only when the watch fails and its issue cannot be written.
+        try:
+            release.setup(env, args.line, gh=gh)
+        except release_gate.GateError as e:
+            print(f"The factory file does not bear this watch out: {release.one(e)}", file=sys.stderr)
+            return 2
+        except Exception as e:  # noqa: BLE001  not being able to read it now is no reason not to watch
+            print(f"(the factory file could not be read before the watch: {type(e).__name__}; watching all the same)", flush=True)
     if args.release_job and not args.release_run:
         print("--release-job goes with --release-run.", file=sys.stderr)
         return 2
@@ -341,7 +375,11 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
             print("--release-run must be a run's id.", file=sys.stderr)
             return 2
         try:
-            gh, _, line, branch = release.setup(env, args.line, gh=gh)
+            try:
+                gh, _, line, branch = release.setup(env, args.line, gh=gh)
+            except release_gate.GateError as e:
+                print(f"The factory file does not bear this watch out: {release.one(e)}", file=sys.stderr)
+                return 2
             if not line.get("workflow"):
                 print(f"Line {args.line} must name its release `workflow` in the factory file for --release-run to be read.", file=sys.stderr)
                 return 2
@@ -393,7 +431,7 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
                 print(f"undo: {'done' if undo == WELL else 'DID NOT FINISH'}", flush=True)
                 after = look(args.check, args.check_seconds) if args.check.strip() else NOT_CHECKED
                 print(f"after the undo: {after}", flush=True)
-        number = tell(env, args.line, lambda head, run_url: text(args.line, head, run_url, outcome, undo, after, why),
+        number = tell(env, args.line, lambda head, run_url, holds=True: text(args.line, head, run_url, outcome, undo, after, why, holds),
                       lambda head, run_url: again(head, run_url, outcome, undo, after, why), gh, of)
         words = "WENT WRONG" if outcome == WENT_WRONG else "COULD NOT WATCH"
         what = ("nothing was undone (no undo command)" if outcome == WENT_WRONG and undo is None else

@@ -137,7 +137,8 @@ For each finished run that a merge started, it writes to the run's summary:
 
 - what your workflow did: released (that job succeeded) or did not (it was skipped);
 - what this gate would have said, with its reasons;
-- **THE SAME** or **DIFFERENT**. "Nothing to release" counts as different: your workflow ran for the line, and the factory file's `feeds` say nothing on it changed.
+- **THE SAME** or **DIFFERENT**. "Nothing to release" beside a run that released nothing is the same: neither would send anything out. "Nothing to release" beside a run that did release is different: your workflow released for the line, and the factory file's `feeds` say nothing on it changed.
+- The last release is looked for in the 100 runs before the one compared. If none of them released, the gate's answer says the last release could not be worked out, and why.
 
 It also prints one line starting `BESIDE`, for collecting the answers over many runs.
 

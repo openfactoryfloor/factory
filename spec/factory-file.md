@@ -41,6 +41,8 @@ intake:
 | `never_skip` | For `independent-review`: paths that are reviewed even though `skip_when_only` matches them. For prose that steers the work, such as `AGENTS.md`. Such a path is judged like any other: it needs a review, and it is high risk if it is inside a risk area. From v0.5.0; an earlier gate ignores the key and skips the path |
 | `automatic` | For `independent-review`: the automatic reviewer whose records count. `account` is the bot login it posts from, such as `github-actions[bot]`; a person's login is refused. `passes` lists the levels its pass counts for: `[code]` (the default) or `[code, high]`. Its findings always count. A record from that account counts only when it is signed with the repository's reviewer key. `credential_renewed` (optional, a day written `YYYY-MM-DD`) is when the model credential was last created; the reviewer health check uses it to warn that renewal is due, and the gate ignores it. See [the automatic reviewer](../docs/AUTOMATIC_REVIEWER.md) |
 
+An `independent-review` station takes only the keys in this table (from version 0.17.0). Any other, a misspelt `Judge:` or `never-skip:` for instance, is refused: the review gate then reports an error and passes nothing, since a rule read as absent would quietly weaken the review. Everything that reads the factory file must be at a version that knows the keys in it.
+
 ## `risk`: what needs extra care
 
 Risk is defined once and used twice: by QA, to decide how careful a review must be, and by release gates, to decide whether a shipment may leave unattended.

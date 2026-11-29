@@ -98,6 +98,9 @@ def _day(value, where: str) -> str | None:
     raise ConfigError(f"{where} must be a day written YYYY-MM-DD")
 
 
+REVIEW_KEYS = ("station", "uses", "standard", "skip_when_only", "never_skip", "automatic", "judge")
+
+
 def parse(text: str) -> dict:
     """The factory file as {"review": the independent-review station or None, "risk": [...], "raw": everything}."""
     try:
@@ -123,6 +126,10 @@ def parse(text: str) -> dict:
         if station["uses"] == REVIEW:
             if review is not None:
                 raise ConfigError(f"intake has more than one {REVIEW} station")
+            unknown = sorted((k for k in station if k not in REVIEW_KEYS), key=str)
+            if unknown:
+                # A misspelt `Judge:` or `never-skip:` read as absent would quietly weaken the rules.
+                raise ConfigError(f"the {REVIEW} station has a key it does not know: {str(unknown[0])[:40]}")
             review = {"station": station["station"], "standard": station.get("standard"),
                       "skip_when_only": _strings(station.get("skip_when_only"), f"{station['station']}.skip_when_only"),
                       "never_skip": _strings(station.get("never_skip"), f"{station['station']}.never_skip"),

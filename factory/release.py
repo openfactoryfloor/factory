@@ -64,7 +64,7 @@ from . import config, judge, release_gate
 TYPED = "release"                # what a person types to start a release by hand
 COMPARE_FILES = 300              # GitHub's comparison lists at most this many files
 MAX_ISSUES = 1000
-BESIDE_RUNS = 30                 # how many earlier runs `beside` looks back through for the last release
+BESIDE_RUNS = 100                # how many earlier runs `beside` looks back through for the last release
 MAX_RUNS = 99                    # of the workflow's most recent successful runs, looked through for the last release
 GO_JOB = "factory-release-gate-go"       # the job the reusable workflow runs only when the gate has said go
 GATE_JOB = "factory-release-gate"        # the job in the reusable workflow that decides
@@ -551,6 +551,8 @@ def release_before(gh, run: dict, job: str, branch: str) -> str | None:
     for r in sorted(earlier, key=lambda r: r["run_number"], reverse=True)[:BESIDE_RUNS]:
         if job_named(jobs_of(gh, r["id"]), job) == "success":
             return r["head_sha"]
+    if len(earlier) >= BESIDE_RUNS or len(runs) >= 100:
+        raise ValueError(f"no release was found in the {min(len(earlier), BESIDE_RUNS)} runs before this one; there may be one further back")
     return None
 
 
@@ -593,7 +595,8 @@ def beside(env: dict, line_id: str, run_id: str, job: str, gh=None) -> int:
     facts, tier = gather(gh, cfg, line, env, {"head": head, "path": path, "last": lambda: release_before(gh, run, job, branch)})
     notes = facts.pop("notes")
     answer = release_gate.decide(line, cfg, facts, tier)
-    same = (answer["outcome"], yours) in ((release_gate.RELEASE, "released"), (release_gate.HOLD, "held"))
+    # "Nothing on this line to release" beside a run that did not release is agreement: neither would send anything out.
+    same = (answer["outcome"], yours) in ((release_gate.RELEASE, "released"), (release_gate.HOLD, "held"), (release_gate.NOTHING, "held"))
     words = {release_gate.RELEASE: "RELEASE", release_gate.HOLD: "HOLD", release_gate.NOTHING: "NOTHING TO RELEASE"}[answer["outcome"]]
     out = [title + ("THE SAME" if same else "DIFFERENT"), "", about, "",
            f"- your workflow: **{'released it' if yours == 'released' else 'did not release it'}** (the job `{one(job).replace('`', chr(39))}` {'succeeded' if yours == 'released' else 'was skipped'})",

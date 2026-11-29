@@ -198,6 +198,11 @@ def change(gh, cfg, number: int, now: datetime.datetime | None = None) -> dict:
     for e in found:
         if e["type"] == "action.cleared":
             continue
+        if events.is_checks(e):
+            failed = [status.one_line(str(n), 100) for n in e["data"]["factory"]["checks"].get("failed") or []][:10]
+            last = "the tests failed" if failed else "the tests passed"
+            steps.append({"time": e["time"], "what": last + (f" ({', '.join(failed)})" if failed else "")})
+            continue
         what = STEPS.get(e["type"]) or OUTCOMES.get(e.get("outcome"), "something else happened")
         if what == "waiting for review" and last == what:
             continue

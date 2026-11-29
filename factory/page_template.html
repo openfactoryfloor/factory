@@ -61,6 +61,8 @@ button { font: inherit; color: inherit; }
 .m.waiting { background: var(--surface); border: 2px dashed var(--quiet); }
 .m.sent_back { background: var(--warn); border-radius: 3px; }
 .m.passed { background: var(--good); }
+.m.tests_passed { width: 6px; height: 6px; background: var(--good); margin: 0 2px; }
+.m.tests_failed { width: 8px; height: 8px; background: var(--bad); border-radius: 2px; margin: 0 1px; }
 .m.no_review { background: var(--quiet-bg); border: 2px solid var(--quiet); }
 .m.person { background: var(--hold); border-radius: 3px; transform: rotate(45deg); width: 12px; height: 12px; margin: 0 2px; }
 .m.merged { background: var(--ink); border-radius: 3px; width: 18px; }
@@ -117,13 +119,14 @@ button { font: inherit; color: inherit; }
   <button class="open-all" id="toggle" type="button">Show every step</button>
   <div class="list" id="list"></div>
 
-  <p class="foot">The record covers each change being opened, reviewed, sent back, held for a person and accepted. For a release line that names its workflow it also covers releases: held for a person, released, undone by the watch, or gone wrong. It does not include test results yet. Times are in UTC. "Why it was sent back" is the review's own plain-words summary; a review without one shows only its full text. This page is a picture taken at the time shown above: build it again to bring it up to date.</p>
+  <p class="foot">The record covers each change being opened, reviewed, sent back, held for a person and accepted. For a release line that names its workflow it also covers releases: held for a person, released, undone by the watch, or gone wrong. Where the factory file names the checks a change must pass, it shows whether they passed or failed on each version, as GitHub has them when the page is built: a failure that was run again to a pass on the same version shows only the pass. Times are in UTC. "Why it was sent back" is the review's own plain-words summary; a review without one shows only its full text. This page is a picture taken at the time shown above: build it again to bring it up to date.</p>
 </div>
 
 <script>
 const DATA = /*DATA*/;
 const WORDS = { opened: "Opened", updated: "New version pushed", waiting: "Waiting for review", sent_back: "Sent back with findings",
   passed: "Passed review", no_review: "No review needed", person: "Automatic review passed; a person's review needed",
+  tests_passed: "Tests passed", tests_failed: "Tests failed",
   merged: "Accepted into the main line", closed: "Closed without being accepted", error: "The review check could not decide", other: "Something else" };
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const web = u => typeof u === "string" && u.startsWith("https://");   // the only kind of link this page makes
@@ -141,7 +144,9 @@ function sentence(c) {
   const kinds = c.steps.map(s => s.k), count = k => kinds.filter(x => x === k).length;
   const back = count("sent_back"), person = count("person"), parts = [];
   // The review's last word: the last step that is not the opening or the ending.
-  const said = kinds.filter(k => !["opened", "merged", "closed"].includes(k)), last = said[said.length - 1];
+  const said = kinds.filter(k => !["opened", "merged", "closed", "tests_passed", "tests_failed"].includes(k)), last = said[said.length - 1];
+  const red = count("tests_failed");
+  if (red) parts.push("tests failed " + (red === 1 ? "once" : red + " times"));
   if (last !== "passed" && kinds.includes("passed")) parts.push("passed review earlier");
   if (back) parts.push("sent back " + (back === 1 ? "once" : back + " times"));
   if (person) parts.push("held for a person " + (person === 1 ? "once" : person + " times"));
@@ -150,7 +155,7 @@ function sentence(c) {
   if (!c.steps.length) return "Nothing recorded yet.";
   const end = c.steps[c.steps.length - 1], first = c.steps[0];
   const NOW = { sent_back: "sent back and not yet answered", waiting: "waiting for review", updated: "a new version is waiting for review",
-    passed: "not yet accepted", person: "waiting for a person's review", no_review: "not yet accepted", error: "the review check could not decide", opened: "just opened" };
+    tests_failed: "its tests are failing", tests_passed: "its tests passed", passed: "not yet accepted", person: "waiting for a person's review", no_review: "not yet accepted", error: "the review check could not decide", opened: "just opened" };
   const settled = last === "passed" || last === "no_review";
   const tail = c.state === "merged" ? "accepted after " + span(first.t, end.t) + (settled ? "" : last ? " without a pass recorded on its last version" : " with no review recorded")
     : c.state === "closed" ? "closed after " + span(first.t, end.t)
@@ -204,7 +209,7 @@ function show(p) {
     const ol = el("ol", "steps");
     for (const st of c.steps) {
       const li = el("li"), what = el("span", "what");
-      what.append((WORDS[st.k] || st.k) + (st.who ? " by " + st.who : "") + (st.odd ? " (set by hand, not in the review check's words)" : ""));
+      what.append((WORDS[st.k] || st.k) + (Array.isArray(st.checks) && st.checks.length ? ": " + st.checks.join(", ") : "") + (st.who ? " by " + st.who : "") + (st.odd ? " (set by hand, not in the review check's words)" : ""));
       if (web(st.link)) { const a = el("a", null, "on GitHub"); a.href = st.link; a.target = "_blank"; a.rel = "noopener"; what.append(" · ", a); }
       const t = el("time", null, when(st.t)); t.dateTime = st.t;
       li.append(el("span", "m " + st.k), what, t);

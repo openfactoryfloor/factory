@@ -59,6 +59,15 @@ def steps(evs: list[dict]) -> dict[int, dict]:
         if e["type"] == "action.cleared":
             continue
         kind = KIND.get(e["type"]) or ("waiting" if e["type"] == "station.entered" else OUTCOME.get(e.get("outcome"), "other"))
+        if events.is_checks(e):
+            kind = "tests_failed" if e.get("outcome") == "failed" else "tests_passed"
+            step = {"k": kind, "t": e["time"]}
+            if kind == "tests_failed":
+                step["checks"] = [str(n)[:100] for n in e["data"]["factory"]["checks"].get("failed") or []][:10]      # the factory file's own names
+            if isinstance(e.get("evidence"), str) and e["evidence"].startswith("https://") and len(e["evidence"]) <= MAX_LINK:
+                step["link"] = e["evidence"]
+            c["steps"].append(step)
+            continue
         odd = bool(((e.get("data") or {}).get("factory") or {}).get("unrecognised_status"))
         if kind == "waiting" and c["steps"] and c["steps"][-1]["k"] == "waiting" and bool(c["steps"][-1].get("odd")) == odd:
             continue

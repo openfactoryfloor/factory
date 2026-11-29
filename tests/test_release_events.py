@@ -214,7 +214,7 @@ class InTheReport(unittest.TestCase):
     def test_no_line_names_a_workflow(self):
         report = self.report(Hub([], {}), RULES.replace("    workflow: release.yml\n", ""))
         self.assertEqual(report["lines"], [])
-        self.assertIn("test results, and releases (no line", status.render(report))
+        self.assertIn("and releases (no line", " ".join(status.render(report).split()))
 
     def test_releases_that_cannot_be_read_do_not_cost_the_report(self):
         class Broken(Hub):

@@ -168,8 +168,8 @@ def stand(pr: dict, own: list[dict]) -> tuple[str, dict | None]:
     head = ((pr.get("head") or {}).get("sha") or "").lower()
     last, needs_person = None, False
     for e in own:
-        if (e["change"].get("commit") or "").lower() != head or not e.get("station"):
-            continue
+        if (e["change"].get("commit") or "").lower() != head or not e.get("station") or events.is_checks(e):
+            continue                 # where a change stands is the review's word; its tests are told beside it
         if e["type"] == "action.needed":
             needs_person = True
         elif e["type"] in ("action.cleared", "station.finished"):
@@ -218,8 +218,16 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     def describe(pr: dict) -> dict:
         own = by_number.get(pr["number"], [])
         backs = [e for e in own if e.get("outcome") == "sent_back"]
+        head = ((pr.get("head") or {}).get("sha") or "").lower()
+        tested = [e for e in own if events.is_checks(e)]
+        on_head = [e for e in tested if (e["change"].get("commit") or "").lower() == head]
         return {"number": pr["number"], "title": one_line(pr.get("title") or "", TITLE_LIMIT), "url": pr.get("html_url"),
-                "draft": bool(pr.get("draft")), "opened": pr.get("created_at"), "sent_back": len(backs), "events": own}
+                "draft": bool(pr.get("draft")), "opened": pr.get("created_at"), "sent_back": len(backs), "events": own,
+                # The tests of the version that is there now: "passed", "failed" (with the checks' names, which are
+                # the factory file's own), or None when there is no result yet or no checks station.
+                "tests": ("failed" if on_head[-1]["outcome"] == "failed" else "passed") if on_head else None,
+                "tests_failed": list(on_head[-1]["data"]["factory"]["checks"]["failed"]) if on_head else [],
+                "test_failures": sum(1 for e in tested if e["outcome"] == "failed")}
 
     out = {"repository": gh.repo, "as_of": stamp, "days": days, "open": [], "accepted": [], "closed": [], "review_station": bool(cfg.get("review")),
            "note": NOTE,
@@ -254,6 +262,8 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     took = [c["minutes"] for c in out["accepted"] if c["minutes"] is not None]
     out["summary"] = {"accepted": len(out["accepted"]), "accepted_first_time": sum(1 for c in out["accepted"] if not c["sent_back"]),
                       "send_backs": sum(c["sent_back"] for c in out["accepted"] + out["closed"] + out["open"]),
+                      "test_failures": sum(c.get("test_failures") or 0 for c in out["accepted"] + out["closed"] + out["open"]),
+                      "tests_recorded": bool(events.checks_stations(cfg)),
                       "median_minutes_to_accept": round(statistics.median(took)) if took else None}
     return out
 
@@ -352,6 +362,8 @@ def render(report: dict) -> str:
             who = f" by {c['by']}" if c.get("by") else ""
             how_long = f"opened {c['waited']} ago" if key == "quiet" else f"for {c['waited']}"
             lines += [f"  #{c['number']}: {how_long}{who}{times}."] + their_lines(TITLE, c["title"])
+            if c.get("tests") == "failed":
+                lines.append(f"      Its tests are failing on this version ({', '.join(c.get('tests_failed') or []) or 'see the pull request'}).")
             for said in c.get("in_short") or []:
                 lines += their_lines(SAYS, said)
             if key == "sent_back" and not c.get("in_short"):
@@ -369,6 +381,8 @@ def render(report: dict) -> str:
     if s["accepted"]:
         typical = f" Typical time from opened to accepted: {spell(s['median_minutes_to_accept'])}." if s["median_minutes_to_accept"] is not None else ""
         lines.append(f"  {s['accepted']} change{'s' if s['accepted'] != 1 else ''} accepted, {s['accepted_first_time']} with no send-back recorded.{typical}")
+        if s.get("test_failures"):
+            lines.append(f"  Tests failed on a version of a change {s['test_failures']} time{'s' if s['test_failures'] != 1 else ''} (counting changes still open or closed).")
         for c in report["accepted"][:LISTED]:
             back = f", after {c['sent_back']} send-back{'s' if c['sent_back'] != 1 else ''}" if c["sent_back"] else ""
             lines += [f"  #{c['number']}: accepted in {c['took']}{back}."] + their_lines(TITLE, c["title"])
@@ -397,7 +411,9 @@ def render(report: dict) -> str:
             lines.append("  No release is in the runs that were read.")
         counts = [f"{line[k]} {k}" for k in ("released", "held", "undone", "failed") if line[k]]
         lines.append(f"  In the last {days} day{'s' if days != 1 else ''}: " + (", ".join(counts) if counts else "nothing") + ".")
-    lines += ["", "Not in this report: test results" + (", and releases (no line in the factory file names its `workflow`)" if report.get("lines") == [] else "") + ". " + THEIRS]
+    missing = ([] if (report.get("summary") or {}).get("tests_recorded") else ["test results (the factory file has no `uses: checks` station)"]) \
+        + (["releases (no line in the factory file names its `workflow`)"] if report.get("lines") == [] else [])
+    lines += ["", ("Not in this report: " + ", and ".join(missing) + ". " if missing else "") + THEIRS]
     return "\n".join(fit(lines)) + "\n"
 
 

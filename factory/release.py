@@ -66,6 +66,7 @@ BESIDE_RUNS = 30                 # how many earlier runs `beside` looks back thr
 MAX_RUNS = 99                    # of the workflow's most recent successful runs, looked through for the last release
 GO_JOB = "factory-release-gate-go"       # the job the reusable workflow runs only when the gate has said go
 GATE_JOB = "factory-release-gate"        # the job in the reusable workflow that decides
+NOTHING_STEP = "factory-nothing-to-release"     # the go job's step that runs only when nothing on the line needed releasing
 OFF = ("off", "false", "0", "no", "disabled", "stop")
 ON = ("", "on", "true", "1", "yes", "enabled")
 RUN_ID = re.compile(r"[0-9]{1,20}")

@@ -52,6 +52,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 
 from . import config, release, release_gate, review_gate, watch
 
@@ -210,7 +211,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
     """One line's releases, from GitHub's account of the runs of its release workflow: for each run in which the
     factory's gate decided, whether it held, and if it let the release go, how the run ended. Read as the gate
     itself reads them (release.py), by the names of the reusable workflow's jobs."""
-    listed = gh.get(f"actions/workflows/{line['workflow']}/runs?branch={branch}&per_page={limit}")
+    listed = gh.get(f"actions/workflows/{line['workflow']}/runs?branch={urllib.parse.quote(branch, safe='')}&per_page={limit}")
     runs = [r for r in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or []
             if isinstance(r, dict) and r.get("status") == "completed" and r.get("head_branch") == branch and r.get("event") in ("push", "workflow_dispatch")
             and type(r.get("id")) is int and type(r.get("run_number")) is int and isinstance(r.get("head_sha"), str) and release_gate.SHA.fullmatch(r["head_sha"])]
@@ -222,7 +223,11 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
             continue                 # the gate never answered in this run: nothing was decided
         go = [j for j in jobs if j["name"].endswith(" / " + release.go_job(line["id"])) and j.get("conclusion") == "success"]
         link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
-        common = {"carries": carried(gh, last, run["head_sha"]), "evidence": link, "data": {"commit": run["head_sha"]}}
+        if go and any(isinstance(s, dict) and s.get("name") == release.NOTHING_STEP and s.get("conclusion") == "success" for s in go[0].get("steps") or []):
+            last = run["head_sha"]   # nothing on the line needed releasing: no release, but the gate counts from here
+            continue
+        where = {"commit": run["head_sha"], "run": run["run_number"]}
+        common = {"carries": carried(gh, last, run["head_sha"]), "evidence": link, "data": where}
         shipment = f"{line['id']}-{run['run_number']}"
         if not go:
             out.add_line("shipment.held", gate[0].get("completed_at"), line["id"], (run["id"], "held"), **common,
@@ -233,7 +238,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
         out.add_line("shipment.started", go[0].get("completed_at"), line["id"], (run["id"], "started"), shipment=shipment, **common,
                      actor={"kind": "person", **({"id": who} if who else {})} if by_hand else {"kind": "system"})
         if run.get("conclusion") == "success":
-            out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link)
+            out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link, data=where)
             last = run["head_sha"]
             continue
         ended = watch_ended(gh, jobs, line["id"])
@@ -241,9 +246,9 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
         code, text = WATCH_ENDS.get(ended, ("release.failed", "The release did not finish"))
         if ended == "undone":
             out.add_line("shipment.rolled_back", run.get("updated_at"), line["id"], (run["id"], "rolled_back"), shipment=shipment, evidence=link,
-                         reason={"code": code, "text": text})
+                         data=where, reason={"code": code, "text": text})
         else:
-            out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "finished"), shipment=shipment, evidence=link,
+            out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "finished"), shipment=shipment, evidence=link, data=where,
                          station="watch" if ended else "release", outcome="error" if ended == "lost" else "failed", reason={"code": code, "text": text})
 
 
@@ -545,7 +550,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         found = export_releases(gh, cfg, max(1, args.limit)) if args.releases else export(gh, cfg, args.pr, max(1, args.limit), args.since, args.context)
     except urllib.error.HTTPError as e:
-        print("GitHub has no such pull request, or the token cannot read it." if e.code == 404
+        print(("GitHub has no workflow of the name a line gives, or the token cannot read its runs." if args.releases else
+               "GitHub has no such pull request, or the token cannot read it.") if e.code == 404
               else f"GitHub refused a request (HTTP {e.code}); nothing was written.", file=sys.stderr)
         return 2
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):

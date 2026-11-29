@@ -95,7 +95,7 @@ lines:
 | `id` | The line's name in events |
 | `feeds` | Paths that put a merged change on this line. A change can feed several lines, or none |
 | `adapter` | The platform adapter that deploys, promotes, checks health and rolls back |
-| `workflow` | The file name, under `.github/workflows/`, of the workflow that releases the line (`release.yml`). Optional. With it, the line's releases appear in the record and the status report |
+| `workflow` | The file name, under `.github/workflows/`, of the workflow that releases the line (`release.yml`). Optional. With it, the line's releases appear in the record and the status report. The release gate must be version 0.14.0 or later: earlier ones refuse the key |
 | `stations` | In order. A station is a name alone or a name with settings |
 
 ### The gate

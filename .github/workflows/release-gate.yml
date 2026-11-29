@@ -115,3 +115,8 @@ jobs:
       - env:
           OUTCOME: ${{ needs.gate.outputs.outcome }}
         run: echo "The gate said $OUTCOME."
+      # Runs only when nothing on the line needed releasing. The record (factory/events.py) reads this step's name
+      # and whether it ran, so that such a run is not written down as a release. Do not rename it.
+      - name: factory-nothing-to-release
+        if: needs.gate.outputs.outcome == 'nothing'
+        run: echo "Nothing on this line needed releasing."

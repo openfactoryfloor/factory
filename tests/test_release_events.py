@@ -129,6 +129,15 @@ class Releases(unittest.TestCase):
         found = export(gh)
         self.assertEqual([e["carries"] for e in found if e["type"] == "shipment.started"], [[], [4], [4, 5]])
 
+    def test_nothing_to_release_is_not_a_release_but_is_counted_from(self):
+        nothing = {**go(2), "steps": [{"name": "Run echo", "conclusion": "success"}, {"name": release.NOTHING_STEP, "conclusion": "success"}]}
+        released = {**go(3), "steps": [{"name": "Run echo", "conclusion": "success"}, {"name": release.NOTHING_STEP, "conclusion": "skipped"}]}
+        gh = Hub([run(1, A), run(2, B), run(3, C)], {1: [gate(1), go(1)], 2: [gate(2), nothing], 3: [gate(3), released]},
+                 commits={f"compare/{B}...{C}": {"commits": [message("Real change (#6)")]}})
+        found = export(gh)
+        self.assertEqual([e.get("shipment") for e in found], ["api-1", "api-1", "api-3", "api-3"])
+        self.assertEqual(found[2]["carries"], [6])                 # counted from the run that released nothing, as the gate counts
+
     def test_a_line_that_names_no_workflow_and_a_lines_section_that_cannot_be_read_give_nothing(self):
         gh = Hub([run(1, A)], {1: [gate(1), go(1)]})
         self.assertEqual(export(gh, RULES.replace("    workflow: release.yml\n", "")), [])
@@ -186,6 +195,19 @@ class InTheReport(unittest.TestCase):
         self.assertIn("The branch still holds that change", text)
         self.assertIn("Last released", text)
 
+    def test_a_hold_is_not_hidden_by_an_earlier_run_that_ended_later(self):
+        # Run 1 is let go and watched for a long while; run 2 is held meanwhile; run 1 then ends.
+        gh = Hub([run(1, A, updated_at="2026-01-15T13:30:00Z"), run(2, B)], {1: [gate(1), go(1)], 2: [gate(2), go(2, "skipped")]})
+        report = self.report(gh)
+        self.assertEqual(report["lines"][0]["now"]["what"], "held")
+        self.assertIn("WAITING FOR A PERSON", status.render(report))
+
+    def test_a_line_with_no_release_yet_is_still_shown_and_not_called_unnamed(self):
+        text = status.render(self.report(Hub([], {})))
+        self.assertIn("Releases on line api", text)
+        self.assertIn("No release is in the runs that were read.", text)
+        self.assertNotIn("names its", text)
+
     def test_no_line_names_a_workflow(self):
         report = self.report(Hub([], {}), RULES.replace("    workflow: release.yml\n", ""))
         self.assertEqual(report["lines"], [])
@@ -200,6 +222,7 @@ class InTheReport(unittest.TestCase):
         report = self.report(Broken([], {}))
         self.assertIsNone(report["lines"])
         self.assertIn("The releases could not be read this time.", status.render(report))
+        self.assertNotIn("names its", status.render(report))
 
 
 if __name__ == "__main__":

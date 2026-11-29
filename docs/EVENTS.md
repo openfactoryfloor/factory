@@ -133,11 +133,14 @@ lines:
     workflow: release.yml        # the file's name under .github/workflows/
 ```
 
+**Raise the gate's version first.** The release gate refuses a line key it does not know, and versions before 0.14.0 do not know `workflow`. If your release workflow pins an earlier `factory_ref`, move it to 0.14.0 or later before adding the key, or every release will stop at the gate with that message until you do.
+
 Like everything else here they are worked out from what GitHub already holds: the runs of that workflow, read as the [release gate](RELEASE.md) itself reads them, by the jobs of the factory's reusable workflow.
 
 | In a run of the release workflow | Event |
 |---|---|
 | The gate held | `shipment.held`, with `reason.code` `gate.hold` |
+| The gate said nothing on the line needed releasing | No event. (Told by a step of the reusable workflow, `factory-nothing-to-release`, from version 0.14.0. A run made with an earlier version cannot be told from a release, and is written as one) |
 | The gate said go | `shipment.started`. `actor` is a person when the run was started by hand, otherwise `system` |
 | ...and the whole run then succeeded | `shipment.landed`, at the time the run ended |
 | ...and [the watch](WATCH.md) undid the release | `shipment.rolled_back`, `reason.code` `watch.undone` |
@@ -153,6 +156,9 @@ A run in which the gate never answered (staging failed first, say) gives nothing
 What to know:
 
 - **The reasons for a hold are not in the event.** They are in the issue the gate opened and in the run's summary; the event says only that it held, and links the run.
-- **Only the newest attempt of a run is read**, and only runs on the releasing branch started by a merge or by hand.
+- **Only finished runs are read**, only their newest attempt, and only runs on the releasing branch started by a merge or by hand. A release still going on is not in the record until it ends.
+- **One workflow, one line.** If two lines are released by one workflow file, a run is read for each of them, and what happened to one (its gate held, its production failed) can be written against the other. Give each line a workflow of its own to have them told apart.
+- **What the oldest run read carries** is only its own commit's pull request: there is no earlier release in view to count from.
+- **`data.run`** is the run's number. Put events of one line in the order of their runs, not their times, to see where the line stands: a run that was let go and then watched ends after a later run was held.
 - **A notice can be written by any step of the job.** A step of your own that printed a notice titled `factory-watch` could say what the watch concluded. It changes the record, never a release.
 - **`shipment.landed` is when the run ended**, which with a watch in the same run is after the watch, not the moment the release went live.

@@ -33,7 +33,7 @@ import textwrap
 import unicodedata
 import urllib.error
 
-from . import config, events, review_gate
+from . import config, events, release_gate, review_gate
 
 SHORT_HEADING = "**In short**"
 SHORT_LINES, SHORT_LIMIT, TITLE_LIMIT = 10, 240, 120
@@ -265,15 +265,24 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime)
     """For each line that names its release workflow: where it stands now, and what happened in the window. None
     when the releases could not be read (the rest of the report does not depend on them); [] when no line names one."""
     try:
+        named = [ln["id"] for ln in release_gate.lines(cfg) if ln.get("workflow")]
+    except release_gate.GateError:
+        named = []
+    if not named:
+        return []
+    try:
         found = events.export_releases(gh, cfg, recorded=stamp, settle=1)
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError):
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    out: dict[str, dict] = {}
-    for e in found:
+    # A line that names its workflow is in the report even before its first release. Events are taken in the order
+    # of their runs, not of their times: a run that was let go and then watched ends after a later run was held,
+    # and the later run is where the line stands.
+    out: dict[str, dict] = {i: {"line": i, "now": None, "last_released": None, "released": 0, "held": 0, "undone": 0, "failed": 0, "recent": []} for i in named}
+    for e in sorted(found, key=lambda e: ((e.get("data") or {}).get("run") or 0, e["time"])):
         what = RELEASE_WORDS.get(e["type"])
-        if not what:
+        if not what or e["line"] not in out:
             continue                 # a start is the beginning of a release, not its end
-        line = out.setdefault(e["line"], {"line": e["line"], "now": None, "last_released": None, "released": 0, "held": 0, "undone": 0, "failed": 0, "recent": []})
+        line = out[e["line"]]
         item = {"what": what, "when": e["time"], "ago": age(e["time"], now), "carries": [n for n in e.get("carries") or [] if type(n) is int][:20],
                 "why": (e.get("reason") or {}).get("text"), "url": e.get("evidence")}
         if what == "released":
@@ -281,7 +290,7 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime)
             started = [s for s in found if s["type"] == "shipment.started" and s.get("shipment") == e.get("shipment")]
             item["carries"] = [n for n in (started[-1].get("carries") if started else []) or [] if type(n) is int][:20]
             item["by_hand"] = bool(started) and (started[-1].get("actor") or {}).get("kind") == "person"
-        line["now"] = item           # events come in order of time: the last one is where the line stands
+        line["now"] = item           # the newest run's news is where the line stands
         if e["time"] >= since:
             line[what] += 1
             line["recent"].append(item)
@@ -378,7 +387,7 @@ def render(report: dict) -> str:
             lines.append("  No release is in the runs that were read.")
         counts = [f"{line[k]} {k}" for k in ("released", "held", "undone", "failed") if line[k]]
         lines.append(f"  In the last {days} day{'s' if days != 1 else ''}: " + (", ".join(counts) if counts else "nothing") + ".")
-    lines += ["", "Not in this report: test results" + ("" if report.get("lines") else ", and releases (no line in the factory file names its `workflow`)") + ". " + THEIRS]
+    lines += ["", "Not in this report: test results" + (", and releases (no line in the factory file names its `workflow`)" if report.get("lines") == [] else "") + ". " + THEIRS]
     return "\n".join(fit(lines)) + "\n"
 
 

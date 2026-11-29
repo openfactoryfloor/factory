@@ -74,7 +74,7 @@ Releases on line api
   In the last 7 days: 4 released, 2 held, 1 undone.
 ```
 
-The first line is there only when the line's newest news is not a release: one held by the gate, one the watch undid (`UNDONE`), or one that went wrong some other way (`WENT WRONG`). The numbers are the changes the release carries, as far as the commits' first lines say. If the releases cannot be read, the report says so and gives the rest; if no line names a workflow, the last line of the report says releases are not in it.
+The first line is there only when the line's newest news is not a release: one held by the gate, one the watch undid (`UNDONE`), or one that went wrong some other way (`WENT WRONG`). The numbers are the changes the release carries, as far as the commits' first lines say. A line that names its workflow and has no release yet is shown with "No release is in the runs that were read". A release still going on is not shown until it ends. If the releases cannot be read (a workflow name that does not exist, say), the report says so and gives the rest; if no line names a workflow, the last line of the report says releases are not in it.
 
 ## What to know before relying on it
 

@@ -164,7 +164,7 @@ What to know:
 
 - **The release run has succeeded before the watch ends,** so a release the watch undoes still counts as the last release when the gate next works out what has changed. What keeps the undone change from going out again unattended is the watch's issue, which holds the line until a person closes it: fix or revert on the branch first, as the issue says.
 - **The watch runs the default branch's copy of its workflow and scripts,** whatever branch the release ran on. Do not download anything a run produced and execute it.
-- **A change to the watch workflow holds the next release,** as a change to any workflow file does.
+- **A change to the watch workflow holds the next release,** as a change to any workflow file does (it holds even if the gate's `not_in_release` names it).
 - **If the watch's run cannot read the release it is for,** it fails and says that nothing is being watched. Nothing is undone and no issue is opened: the red run is how a person sees it.
 
 ## What is not built

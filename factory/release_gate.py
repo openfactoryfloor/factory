@@ -51,6 +51,8 @@ KIND = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 LINE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 WAITS = ("previous_watch_running",)
 WORKFLOW_FILES = [".github/workflows/**", ".github/actions/**"]
+APART = re.compile(r"\.github/workflows/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml"
+                   r"|\.github/actions/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/(?:\*\*|[A-Za-z0-9][A-Za-z0-9._-]{0,99}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,99}){0,5})")
 # Square brackets that could only be meant as a set of characters, as a shell or a .gitignore reads them: a negation,
 # a bracket inside brackets, or anything with a range such as 0-9 in it. Here brackets match as themselves, so such a
 # pattern would match nothing its writer meant. A plain name in brackets (`[id]`, `[...slug]`) is a real folder's
@@ -107,12 +109,14 @@ def _gate(value, where: str) -> dict:
     gate = {"unattended": value["unattended"], "risk": False, "changed": [], "release_path_holds": False, "open_actions": [],
             "release_path": _patterns(value.get("release_path"), f"{where}.release_path"), "wait_while": None,
             "not_in_release": _patterns(value.get("not_in_release"), f"{where}.not_in_release")}
-    for pattern in gate["not_in_release"]:
-        # Only workflows and local actions can be named, and each by its folder at least: a pattern that could
-        # match every workflow (`**`, `.github/**`) would switch the rule off, the release workflow apart.
-        if not (pattern.startswith(".github/workflows/") or pattern.startswith(".github/actions/")) or pattern.split("/", 2)[2].startswith("**"):
-            raise GateError(f"{where}.not_in_release names workflows and local actions that take no part in a release, each under "
-                            f".github/workflows/ or .github/actions/ and not all of them at once: {pattern[:60]}")
+    for named in gate["not_in_release"]:
+        # Each is one workflow's file by its exact name, or one local action: its file, or its folder and all in it.
+        # No pattern that could take in more than was meant: `*.yml` reads as narrow and names every workflow, the
+        # ones the release calls among them. So a workflow or action added later holds until it is named too.
+        if not APART.fullmatch(named):
+            raise GateError(f"{where}.not_in_release names workflows and local actions that take no part in a release, one at a time: a "
+                            f"workflow by its exact file name (.github/workflows/tests.yml), a local action by its file or as its "
+                            f"folder and `/**` (.github/actions/lint/**). Not: {named[:60]}")
     rules = value.get("hold_when") if value.get("hold_when") is not None else []
     if not isinstance(rules, list):
         raise GateError(f"{where}.hold_when must be a list of rules")
@@ -267,10 +271,11 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, wo
     rules = [n for n in every if n in rule_files(cfg)]
     if rules:
         reasons.append(_reason("changed.rules", "the rules that judge changes were themselves changed", rules))
-    # When the gate runs in a workflow (the caller says which), a change to ANY workflow or local action always
-    # holds, whether or not the factory file lists it under `release_path`. The release workflow is the release
+    # When the gate runs in a workflow (the caller says which), a change to any workflow or local action holds,
+    # whether or not the factory file lists it under `release_path`, unless the gate names it as taking no part in
+    # a release (below). The release workflow is the release
     # itself, and it may call the others. This is also what makes the record of the last release sound: a release
-    # goes out unattended only when every workflow file is the same at the last release as at this one, so the run
+    # goes out unattended only when every workflow file not so named is the same at the last release as at this one, so the run
     # that is taken for the last release ran workflow files that are on the releasing branch now, and reviewed.
     # A repository may name workflows that take no part in a release (the one that runs the tests, one that publishes
     # a site): a change to those does not hold. The release workflow itself and the line's watch workflow always do,
@@ -324,7 +329,7 @@ def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict
       truncated        True when that list is known to be cut short
       open_actions     the kinds of action.needed now open; None when they could not be read
       workflow         (optional) the path of the workflow the release runs in; a change to it, or to any file under
-                       .github/workflows/ or .github/actions/, then always holds
+                       .github/workflows/ or .github/actions/, then holds unless the gate's `not_in_release` names it
 
     Returns {"outcome": release|hold|nothing, "release": bool, "reasons": [{code, text, files, files_in_all}],
     "carries": how many changed files feed this line, or None when the gate stopped before counting}. `nothing` means nothing since the last release feeds this

@@ -64,7 +64,7 @@ def codes(answer):
 
 
 APART = RULES.replace("          wait_while: previous_watch_running\n",
-                      "          wait_while: previous_watch_running\n          not_in_release: [.github/workflows/tests.yml, \".github/workflows/site-*.yml\", .github/actions/lint/**]\n")
+                      "          wait_while: previous_watch_running\n          not_in_release: [.github/workflows/tests.yml, .github/workflows/site-publish.yml, \".github/actions/lint/**\", .github/actions/setup/action.yml]\n")
 DEPLOY = ".github/workflows/deploy.yml"
 
 
@@ -75,10 +75,12 @@ class NotInRelease(unittest.TestCase):
         return "changed.workflow" in codes(decide(changed("api/x.py"), *[changed(n, **more) for n in names], rules=rules, workflow=workflow))
 
     def test_a_named_workflow_or_action_does_not_hold_and_the_others_still_do(self):
-        for name in (".github/workflows/tests.yml", ".github/workflows/site-publish.yml", ".github/actions/lint/action.yml"):
+        for name in (".github/workflows/tests.yml", ".github/workflows/site-publish.yml", ".github/actions/lint/action.yml", ".github/actions/lint/src/run.js",
+                     ".github/actions/setup/action.yml"):
             self.assertFalse(self.held(name), name)
             self.assertTrue(self.held(name, rules=RULES), name)           # without the setting, as before
-        for name in (".github/workflows/other.yml", ".github/workflows/tests.yaml", ".github/actions/setup/action.yml", ".github/workflows/sub/tests.yml"):
+        for name in (".github/workflows/other.yml", ".github/workflows/tests.yaml", ".github/actions/setup/run.sh", ".github/actions/deploy/action.yml",
+                     ".github/workflows/sub/tests.yml", ".github/workflows/site-deploy.yml"):
             self.assertTrue(self.held(name), name)
         self.assertTrue(self.held(".github/workflows/tests.yml", ".github/workflows/other.yml"))
         self.assertEqual(decide(changed("api/x.py"), changed(".github/workflows/tests.yml"), rules=APART, workflow=DEPLOY)["outcome"], rg.RELEASE)
@@ -95,7 +97,10 @@ class NotInRelease(unittest.TestCase):
         self.assertTrue(self.held(".github/workflows/tests.yml", status="renamed", previous_filename=DEPLOY))
 
     def test_only_workflows_and_actions_can_be_named_and_not_all_at_once(self):
-        for bad in ("scripts/**", "**", ".github/**", ".github/workflows/**", ".github/actions/**/x", "api/x.py"):
+        for bad in ("scripts/**", "**", ".github/**", ".github/workflows/**", ".github/actions/**/x", "api/x.py", ".github/workflows/*", ".github/workflows/*.yml",
+                    ".github/workflows/*.*", ".github/workflows/?*", ".github/workflows/site-*.yml", ".github/workflows/t?sts.yml", ".github/workflows/*.y*ml",
+                    ".github/actions/*/**", ".github/actions/*/*", ".github/actions/**", ".github/actions/lint/*", ".github/actions/lint", ".github/actions/l*/action.yml",
+                    ".github/workflows/sub/tests.yml", ".github/workflows/tests", ".github/workflows/../workflows/tests.yml"):
             with self.assertRaises(rg.GateError, msg=bad):
                 rg.lines(config.parse(RULES.replace("          wait_while: previous_watch_running\n", f"          not_in_release: [\"{bad}\"]\n")))
         with self.assertRaises(rg.GateError):

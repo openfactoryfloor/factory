@@ -331,22 +331,43 @@ def is_checks(event: dict) -> bool:
     return isinstance(((event.get("data") or {}).get("factory") or {}).get("checks"), dict)
 
 
-def check_results(gh, sha: str) -> dict:
-    """{name: (good or bad or None, when it finished, GitHub's id for it, its page)} for a commit, as GitHub has it
-    NOW: for each name the newest check run, or failing that the newest commit status. None means not finished,
-    or cancelled, which is not a result."""
-    found: dict = {}
-    listed = gh.get(f"commits/{sha}/check-runs?filter=latest&per_page=100")
-    runs = [r for r in (listed.get("check_runs") if isinstance(listed, dict) else None) or [] if isinstance(r, dict) and isinstance(r.get("name"), str) and type(r.get("id")) is int]
-    for run in sorted(runs, key=lambda r: (str(r.get("started_at") or ""), r["id"])):      # the newest of a name is kept
-        done = run.get("status") == "completed"
-        verdict = True if done and run.get("conclusion") in CHECKS_GOOD else False if done and run.get("conclusion") in CHECKS_BAD else None
-        found[run["name"]] = (verdict, run.get("completed_at"), f"check-run {run['id']}", run.get("html_url"))
+def check_results(gh, sha: str, names: list[str]) -> dict:
+    """{name: (good or bad or None, when the last of it finished, GitHub's ids for it, a page)} for a commit, as
+    GitHub has it NOW. A name can be reported more than once: by two workflows (each run is a check suite of its
+    own), and by a commit status as well. As the automatic reviewer reads them (reviewer.check_states): the newest
+    run in each suite stands for that suite, and EVERY one of them, and any status of the name, must have passed.
+    None means some part has not finished, or was cancelled, or there is none: not a result."""
+    runs, page = [], 1
+    while page <= 10:
+        listed = gh.get(f"commits/{sha}/check-runs?filter=latest&per_page=100&page={page}")
+        batch = (listed.get("check_runs") if isinstance(listed, dict) else None) or []
+        runs += [r for r in batch if isinstance(r, dict) and isinstance(r.get("name"), str) and type(r.get("id")) is int]
+        if len(batch) < 100:
+            break
+        page += 1
     combined = gh.get(f"commits/{sha}/status?per_page=100")
-    for st in (combined.get("statuses") if isinstance(combined, dict) else None) or []:
-        if isinstance(st, dict) and isinstance(st.get("context"), str) and st["context"] not in found and type(st.get("id")) is int:
-            verdict = True if st.get("state") == "success" else False if st.get("state") in ("failure", "error") else None
-            found[st["context"]] = (verdict, st.get("updated_at") or st.get("created_at"), f"status {st['id']}", st.get("target_url"))
+    statuses = [st for st in (combined.get("statuses") if isinstance(combined, dict) else None) or []
+                if isinstance(st, dict) and isinstance(st.get("context"), str) and type(st.get("id")) is int]
+    found: dict = {}
+    for name in names:
+        newest: dict = {}
+        for run in sorted((r for r in runs if r["name"] == name), key=lambda r: (str(r.get("started_at") or ""), r["id"])):
+            newest[(run.get("check_suite") or {}).get("id")] = run
+        parts = []                   # (good or bad or None, when, id, page)
+        for run in newest.values():
+            done = run.get("status") == "completed"
+            verdict = True if done and run.get("conclusion") in CHECKS_GOOD else False if done and run.get("conclusion") in CHECKS_BAD else None
+            parts.append((verdict, run.get("completed_at"), f"check-run {run['id']}", run.get("html_url")))
+        for st in statuses:
+            if st["context"] == name:
+                verdict = True if st.get("state") == "success" else False if st.get("state") in ("failure", "error") else None
+                parts.append((verdict, st.get("updated_at") or st.get("created_at"), f"status {st['id']}", st.get("target_url")))
+        if not parts or any(p[0] is None or not is_time(p[1]) for p in parts):
+            found[name] = None
+            continue
+        bad = [p for p in parts if not p[0]]
+        link = next((p[3] for p in (bad or parts) if isinstance(p[3], str) and p[3].startswith("https://")), None)
+        found[name] = (not bad, max(p[1][:19] + "Z" for p in parts), " ".join(sorted(p[2] for p in parts)), link)
     return found
 
 
@@ -356,20 +377,20 @@ def checks_events(out: Writer, gh, number: int, sha: str, stations: list, start:
     run again gets a new id from GitHub, so a later export gives a new event in place of this one: a failure that
     was re-run to a pass on the same commit is then no longer in the record (docs/EVENTS.md)."""
     try:
-        results = check_results(gh, sha)
+        results = check_results(gh, sha, sorted({n for _, names in stations for n in names}))
     except urllib.error.HTTPError as e:
         if e.code not in (403, 404, 422):
             raise
         return                       # the token may not read checks (`checks: read`), or the commit is gone: no test results, the rest stands
     for station, names in stations:
         got = [results.get(n) for n in names]
-        if any(g is None or g[0] is None or not is_time(g[1]) for g in got):
+        if any(g is None for g in got):
             continue                 # something is still running, was cancelled, or never ran: no result to record yet
-        when = max(g[1][:19] + "Z" for g in got)
+        when = max(g[1] for g in got)
         if (start and when < start) or (end and when > end):
             continue                 # a result from outside the change's own life (a re-run after the merge, say)
         failed = [n for n, g in zip(names, got) if not g[0]]
-        link = next((g[3] for n, g in zip(names, got) if (not g[0]) == bool(failed) and isinstance(g[3], str) and g[3].startswith("https://")), None)
+        link = next((g[3] for g in got if (not g[0]) == bool(failed) and g[3]), None)
         out.add("station.finished", when, number, sha, ("checks", station, sha, *sorted(g[2] for g in got)), station=station,
                 outcome="failed" if failed else PASSED, evidence=link,
                 reason={"code": "checks.failed", "text": "Required checks failed: " + ", ".join(failed)} if failed else {"code": "checks.pass", "text": "Every required check passed"},

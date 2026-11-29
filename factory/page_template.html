@@ -154,12 +154,15 @@ function sentence(c) {
   if (last === "no_review") parts.push("no review needed");
   if (!c.steps.length) return "Nothing recorded yet.";
   const end = c.steps[c.steps.length - 1], first = c.steps[0];
+  // Where an open change stands is the review's word: its last step that is not a test result. The tests are told beside it.
+  const stood = c.steps.filter(s => s.k !== "tests_passed" && s.k !== "tests_failed"), at = stood[stood.length - 1] || end;
+  const tested = kinds.filter(k => k === "tests_passed" || k === "tests_failed"), failing = tested[tested.length - 1] === "tests_failed";
   const NOW = { sent_back: "sent back and not yet answered", waiting: "waiting for review", updated: "a new version is waiting for review",
-    tests_failed: "its tests are failing", tests_passed: "its tests passed", passed: "not yet accepted", person: "waiting for a person's review", no_review: "not yet accepted", error: "the review check could not decide", opened: "just opened" };
+    passed: "not yet accepted", person: "waiting for a person's review", no_review: "not yet accepted", error: "the review check could not decide", opened: "just opened" };
   const settled = last === "passed" || last === "no_review";
   const tail = c.state === "merged" ? "accepted after " + span(first.t, end.t) + (settled ? "" : last ? " without a pass recorded on its last version" : " with no review recorded")
     : c.state === "closed" ? "closed after " + span(first.t, end.t)
-    : "still open: " + (NOW[end.k] || "see the steps");
+    : "still open: " + (NOW[at.k] || "see the steps") + (failing ? "; its tests are failing on the newest version tested" : "");
   parts.push(tail);
   const text = parts.join(", ");
   return text.charAt(0).toUpperCase() + text.slice(1) + ".";

@@ -234,7 +234,7 @@ def change_text(c: dict) -> str:
         lines.append("Nothing is recorded about it yet.")
     if any(s.get("review") for s in c["steps"]):
         lines += ["", "To read a review in full, ask for it by the number in square brackets (factory_review)."]
-    return "\n".join(status.fit(lines + ["", "Not in this answer: test results. " + QUOTED])) + "\n"
+    return "\n".join(status.fit(lines + ["", QUOTED])) + "\n"
 
 
 def send_backs(gh, cfg, days: int, now: datetime.datetime | None = None) -> dict:

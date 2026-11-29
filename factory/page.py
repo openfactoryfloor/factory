@@ -69,7 +69,8 @@ def steps(evs: list[dict]) -> dict[int, dict]:
             c["steps"].append(step)
             continue
         odd = bool(((e.get("data") or {}).get("factory") or {}).get("unrecognised_status"))
-        if kind == "waiting" and c["steps"] and c["steps"][-1]["k"] == "waiting" and bool(c["steps"][-1].get("odd")) == odd:
+        before = [s for s in c["steps"] if not s["k"].startswith("tests_")]      # a test result between two waits does not make them two
+        if kind == "waiting" and before and before[-1]["k"] == "waiting" and bool(before[-1].get("odd")) == odd:
             continue
         step = {"k": kind, "t": e["time"]}
         if kind in ("passed", "sent_back", "opened", "merged") and who(e):

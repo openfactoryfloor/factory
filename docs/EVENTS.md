@@ -130,7 +130,7 @@ For each `uses: checks` station in the factory file, and each of the newest 30 c
 | Every one has ended, and at least one failed, timed out or could not start | `station.finished`, `outcome` `failed`, `reason.code` `checks.failed`, the failed names in `reason.text` and in `data.factory.checks.failed`; `evidence` is the first failed check's page |
 | One is still waiting or running, was cancelled, or never ran | Nothing yet |
 
-The event's time is when the last of the checks ended. A required name is looked for among the commit's check runs first (the newest of that name) and then among its commit statuses.
+The event's time is when the last of the checks ended. A required name can be reported more than once on a commit: by two workflows (one started by the push and one by the pull request, say) and by a commit status as well. Every one of them must have passed for the name to count as passed, as the automatic reviewer reads them; within one workflow's runs, the newest run of the name is the one that stands. The page linked is the first failed one's.
 
 What to know:
 

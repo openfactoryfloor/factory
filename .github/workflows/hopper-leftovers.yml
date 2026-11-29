@@ -21,6 +21,10 @@ on:
         description: The version of the factory to run. Use the same ref as in `uses:`.
         type: string
         default: main
+    secrets:
+      reviewer_key:
+        description: Only if the automatic reviewer's records should be read. The same key the review gate is given (FACTORY_REVIEWER_KEY); without it only a person's record is read.
+        required: false
 
 permissions:
   contents: read
@@ -51,4 +55,5 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}
+          FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
         run: python3 -m factory.leftovers --pr "$PR"

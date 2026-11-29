@@ -15,9 +15,11 @@ comment is posted. It is written once: a hidden mark carries the pull request's 
 already has its issue (open or closed) gets no second one.
 
 WHOSE WORDS. The remarks are the reviewer's, and a review record on a public repository can be anybody's. So:
-  - only a record that could have counted is read: for the merged head commit, a pass, from an account that may
-    write to the repository (as the review gate checks it) or from the factory file's automatic reviewer account
-    when GitHub says it is a bot; and only when the gate's own status on that commit says a review passed;
+  - only a record the review gate itself would count is read, judged by the gate's own rule
+    (review_gate.trust_writers): for the merged head commit, a pass, from an account that may write to the
+    repository, or from the factory file's automatic reviewer when the record carries that reviewer's proof. The
+    proof is checked with the same key the gate uses (FACTORY_REVIEWER_KEY); without the key no automatic record is
+    read, however it is dressed. And only when the gate's own status on that commit says a review passed;
   - each remark is cut to one bounded line that cannot carry a mark, a mention or an issue link, and goes into
     the issue on a line starting `>`, under a sentence saying whose words they are. The title is this program's.
 """
@@ -79,13 +81,14 @@ def the_record(gh, cfg: dict, pr: dict) -> dict | None:
         return None
     automatic = (cfg.get("review") or {}).get("automatic")
     comments = [c for c in gh.pages(f"issues/{number}/comments", MAX_COMMENTS) if isinstance(c, dict)]
-    trusted = review_gate.trust_writers(gh, comments)
-    passed = []
-    for c in sorted(trusted, key=lambda c: (c.get("created_at") or "", c.get("id") or 0)):
-        user = c.get("user") or {}
-        bot = bool(automatic) and user.get("login") == automatic.get("account") and user.get("type") == "Bot"
-        if (c.get("author_association") in review_gate.TRUSTED_ASSOCIATIONS or bot) and review_gate.parse_marker(c.get("body")) == (head, review_gate.PASS):
-            passed.append(c)
+    # The gate's own rule for whose record counts, with the gate's own proof of an automatic record. Without the
+    # key nothing is proven, and a comment from the automatic account is then judged like anybody's: not read.
+    key, repo = getattr(gh, "reviewer_key", ""), getattr(gh, "repo", "")
+    proven = (lambda c: review_gate.is_proven(key, repo, number, c.get("body"))) if automatic else None
+    trusted = review_gate.trust_writers(gh, comments, automatic, proven)
+    counts = (*review_gate.TRUSTED_ASSOCIATIONS, review_gate.AUTOMATIC)
+    passed = [c for c in sorted(trusted, key=lambda c: (c.get("created_at") or "", c.get("id") or 0))
+              if c.get("author_association") in counts and review_gate.parse_marker(c.get("body")) == (head, review_gate.PASS)]
     return passed[-1] if passed else None
 
 
@@ -144,7 +147,7 @@ def main(argv: list[str] | None = None, env: dict | None = None, gh=None) -> int
         print("--pr must be a pull request's number.", file=sys.stderr)
         return 2
     try:
-        gh = gh or review_gate.GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
+        gh = gh or review_gate.GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"], env.get("FACTORY_REVIEWER_KEY", ""))
         said, _ = catch(gh, int(args.pr))
     except (hoppers.HopperError, config.ConfigError) as e:
         print(f"The factory file cannot be used: {release.one(e)}", file=sys.stderr)

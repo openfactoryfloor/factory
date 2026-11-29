@@ -24,3 +24,7 @@ jobs:
     with:
       factory_ref: COMMIT
       pr: ${{ github.event.pull_request.number }}
+    # Only if you use the automatic reviewer and want its remarks carried too: the key its records are signed with,
+    # the same one the review gate is given. Without it only a person's review record is read.
+    # secrets:
+    #   reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}

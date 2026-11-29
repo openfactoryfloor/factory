@@ -134,14 +134,21 @@ class Catch(unittest.TestCase):
         self.assertNotIn("STRANGER", gh.sent[0][2]["body"])
         self.assertIn("The total is not checked", gh.sent[0][2]["body"])
 
-    def test_the_automatic_reviewers_record_counts_when_github_says_it_is_that_bot(self):
-        bot = comment(login="github-actions[bot]", association="NONE", kind="Bot")
-        gh = Shop(comments=[bot])
-        gh.get = lambda path: {"permission": "none"} if path.startswith("collaborators/") else Shop.get(gh, path)
-        self.assertEqual(leftovers.catch(gh, 42)[1], 77)
-        fake = Shop(comments=[comment(login="github-actions[bot]", association="NONE", kind="User")])
-        fake.get = lambda path: {"permission": "none"} if path.startswith("collaborators/") else Shop.get(fake, path)
-        self.assertIsNone(leftovers.catch(fake, 42)[1])
+    def test_the_automatic_reviewers_record_is_read_only_with_its_proof(self):
+        key = "k" * 40
+        proof = review_gate.proof_line(key, "example/shop", 42, HEAD, review_gate.PASS)
+        signed = RECORD.replace("\n## Independent review", "\n" + proof + "\n## Independent review", 1)
+
+        def shop(body, kind="Bot", with_key=True):
+            gh = Shop(comments=[comment(body, login="github-actions[bot]", association="NONE", kind=kind)])
+            gh.reviewer_key = key if with_key else ""
+            gh.get = lambda path: {"permission": "none"} if path.startswith("collaborators/") else Shop.get(gh, path)
+            return gh
+        self.assertEqual(leftovers.catch(shop(signed), 42)[1], 77)
+        # No proof, a proof for another pull request, no key to check it with, or an account only named like the bot: not read.
+        other = RECORD.replace("\n## Independent review", "\n" + review_gate.proof_line(key, "example/shop", 41, HEAD, review_gate.PASS) + "\n## Independent review", 1)
+        for gh in (shop(RECORD), shop(other), shop(signed, with_key=False), shop(signed, kind="User")):
+            self.assertEqual((leftovers.catch(gh, 42)[1], gh.sent), (None, []))
 
     def test_many_remarks_are_cut_and_the_issue_says_so(self):
         many = RECORD.replace("- None\n", "".join(f"- point {n}\n" for n in range(30)))

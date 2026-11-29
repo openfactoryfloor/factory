@@ -147,7 +147,7 @@ What to know about it:
 
 ## What is not built
 
-- Waiting while the previous release is watched; watching a release; undoing one.
+- Waiting while the previous release is watched, other than by a `concurrency` group ([the watch](WATCH.md) says how). Watching a release and undoing one are built: see that page.
 - Events for holds and releases in the [record](EVENTS.md), so they do not yet appear in the status report, the connector or the record page.
 - A check again just before production, for a release that waited in a queue.
 - More than 300 changed files, or 1,000 open issues: both hold.

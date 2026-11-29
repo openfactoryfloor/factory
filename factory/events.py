@@ -167,10 +167,11 @@ class Writer:
 # ── the release line ───────────────────────────────────────────────────────────────────────────────────────────────
 MAX_RELEASE_RUNS = 50
 MERGE_LINE = re.compile(r"Merge pull request #([0-9]{1,9}) |.*\(#([0-9]{1,9})\)\Z")
-WATCH_SAID = re.compile(r"line=([A-Za-z0-9_-]{1,40}) outcome=([a-z-]{1,20})\Z")
+WATCH_SAID = re.compile(r"line=([A-Za-z0-9_-]{1,40}) outcome=([a-z-]{1,20})(?: run=([0-9]{1,20}))?\Z")
 WATCH_ENDS = {"undone": ("watch.undone", "The watch found the live system unwell, and the release was undone"),
               "undo-failed": ("watch.undo_failed", "The watch found the live system unwell, and the undo did not finish"),
               "not-undone": ("watch.not_undone", "The watch found the live system unwell; there is no undo, so the release is still live"),
+              "superseded": ("watch.superseded", "The watch found the live system unwell, but the line had been released again, so nothing was undone"),
               "lost": ("watch.lost", "The watch could not look at the live system, so the release was not watched")}
 
 
@@ -191,8 +192,9 @@ def carried(gh, last: str | None, head: str) -> list[int]:
     return sorted(set(found))
 
 
-def watch_ended(gh, jobs: list, line_id: str) -> str | None:
-    """What the watch concluded in a run that failed, from the notice it left on its job. None when no job has one."""
+def watch_ended(gh, jobs: list, line_id: str, of_run: bool = False):
+    """What the watch concluded in a run that failed, from the notice it left on its job. None when no job has one.
+    With `of_run`, the answer is (what it concluded, the id of the release run it says it watched)."""
     for job in jobs:
         if job.get("conclusion") != "failure" or type(job.get("id")) is not int:
             continue
@@ -203,8 +205,25 @@ def watch_ended(gh, jobs: list, line_id: str) -> str | None:
         for note in notes if isinstance(notes, list) else []:
             m = WATCH_SAID.match(str((note or {}).get("message") or "").strip()) if (note or {}).get("title") == watch.NOTICE else None
             if m and m.group(1) == line_id:
-                return m.group(2)
+                return (m.group(2), m.group(3)) if of_run else m.group(2)
     return None
+
+
+def watches_apart(gh, line: dict, branch: str, limit: int) -> dict:
+    """For a line whose watch runs in a workflow of its own: {release run id: (what the watch concluded, when, the
+    watch run's page)} for the watches that ended badly, from the notices on that workflow's failed runs. Only
+    runs GitHub started because another workflow finished are read, and they run the branch's own copy of the file."""
+    listed = gh.get(f"actions/workflows/{line['watch']}/runs?event=workflow_run&status=failure&per_page={limit}")
+    found: dict = {}
+    for run in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or []:
+        if not isinstance(run, dict) or run.get("event") != "workflow_run" or run.get("conclusion") != "failure" or run.get("head_branch") != branch or type(run.get("id")) is not int:
+            continue
+        jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs") or [] if isinstance(j, dict)]
+        said = watch_ended(gh, jobs, line["id"], True)
+        if said and said[1]:
+            link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
+            found.setdefault(said[1], (said[0], run.get("updated_at"), link))
+    return found
 
 
 def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None:
@@ -215,7 +234,19 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
     runs = [r for r in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or []
             if isinstance(r, dict) and r.get("status") == "completed" and r.get("head_branch") == branch and r.get("event") in ("push", "workflow_dispatch")
             and type(r.get("id")) is int and type(r.get("run_number")) is int and isinstance(r.get("head_sha"), str) and release_gate.SHA.fullmatch(r["head_sha"])]
-    last = None
+    last, apart = None, watches_apart(gh, line, branch, limit) if line.get("watch") else {}
+
+    def watch_news(run, shipment, where, ended, when, link):
+        """How a release ended when it did not end well: undone, or one of the ways it was not."""
+        ended = ended if ended in WATCH_ENDS else None      # words a later watch might use are not guessed at
+        code, text = WATCH_ENDS.get(ended, ("release.failed", "The release did not finish"))
+        if ended == "undone":
+            out.add_line("shipment.rolled_back", when, line["id"], (run["id"], "rolled_back"), shipment=shipment, evidence=link,
+                         data=where, reason={"code": code, "text": text})
+        else:
+            out.add_line("station.finished", when, line["id"], (run["id"], "finished"), shipment=shipment, evidence=link, data=where,
+                         station="watch" if ended else "release", outcome="error" if ended == "lost" else "failed", reason={"code": code, "text": text})
+
     for run in sorted(runs, key=lambda r: r["run_number"]):
         jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs") or [] if isinstance(j, dict) and isinstance(j.get("name"), str)]
         gate = [j for j in jobs if j["name"].endswith(" / " + release.GATE_JOB) and j.get("conclusion") == "success"]
@@ -237,19 +268,17 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
         who = (run.get("triggering_actor") or run.get("actor") or {}).get("login") if by_hand else None
         out.add_line("shipment.started", go[0].get("completed_at"), line["id"], (run["id"], "started"), shipment=shipment, **common,
                      actor={"kind": "person", **({"id": who} if who else {})} if by_hand else {"kind": "system"})
+        watched = apart.get(str(run["id"]))            # a watch in a workflow of its own, which ended badly
         if run.get("conclusion") == "success":
             out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link, data=where)
             last = run["head_sha"]
+            if watched:
+                watch_news(run, shipment, where, *watched)
             continue
-        ended = watch_ended(gh, jobs, line["id"])
-        ended = ended if ended in WATCH_ENDS else None      # words a later watch might use are not guessed at
-        code, text = WATCH_ENDS.get(ended, ("release.failed", "The release did not finish"))
-        if ended == "undone":
-            out.add_line("shipment.rolled_back", run.get("updated_at"), line["id"], (run["id"], "rolled_back"), shipment=shipment, evidence=link,
-                         data=where, reason={"code": code, "text": text})
+        if watched:
+            watch_news(run, shipment, where, *watched)
         else:
-            out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "finished"), shipment=shipment, evidence=link, data=where,
-                         station="watch" if ended else "release", outcome="error" if ended == "lost" else "failed", reason={"code": code, "text": text})
+            watch_news(run, shipment, where, watch_ended(gh, jobs, line["id"]), run.get("updated_at"), link)
 
 
 def export_releases(gh, cfg: dict, limit: int = 20, recorded: str | None = None, settle: int = SETTLE_SECONDS) -> list[dict]:

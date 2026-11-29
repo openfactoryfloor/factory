@@ -50,10 +50,12 @@ workflow must release only on `go == 'true'`.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 
@@ -70,6 +72,10 @@ NOTHING_STEP = "factory-nothing-to-release"     # the go job's step that runs on
 OFF = ("off", "false", "0", "no", "disabled", "stop")
 ON = ("", "on", "true", "1", "yes", "enabled")
 RUN_ID = re.compile(r"[0-9]{1,20}")
+STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
+WATCH_GRACE = 120                # seconds after a release run finishes in which its watch's run may not be listed yet
+WATCH_POLL = 30                  # seconds between asking whether the watch has finished
+WATCH_WAIT = 75                  # minutes the gate waits for the previous release's watch, unless told otherwise
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")          # a login that can be assigned an issue
 PERSON = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")                           # an account's login that is not a bot's (those end in [bot])
 HOLD_LABEL = "release-held"
@@ -136,6 +142,13 @@ def went(jobs: list, line_id: str) -> bool:
     gates = [(n, c) for n, c in names if n.endswith(gate)]
     return (caller + gate, "success") in gates and all(any(m.startswith(n[:-len(gate)] + " / " + GO_JOB + " (") and c2 == "success" for m, c2 in names)
                                                          for n, c in gates)
+
+
+def nothing(jobs, line_id: str) -> bool:
+    """Did the gate say, in these jobs, that nothing on the line needed releasing? (The go job runs then too.)"""
+    return any(isinstance(j, dict) and str(j.get("name") or "").endswith(" / " + go_job(line_id)) and j.get("conclusion") == "success"
+               and any(isinstance(s, dict) and s.get("name") == NOTHING_STEP and s.get("conclusion") == "success" for s in j.get("steps") or [])
+               for j in (jobs if isinstance(jobs, list) else []))
 
 
 def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> bool:
@@ -274,6 +287,55 @@ def gather(gh, cfg: dict, line: dict, env: dict, beside: dict | None = None) -> 
     return {**facts, "notes": notes}, tier
 
 
+# --- a watch that runs in a workflow of its own ---
+
+def watch_going(gh, line: dict, this_run: str, now: datetime.datetime) -> bool:
+    """Is a watch after a release of this line queued or running, or about to start? Asked of GitHub: any run of
+    the watch's workflow that has not finished; or a run of the release workflow that finished so recently that
+    the watch it starts may not be listed yet. A failure to read raises, and the caller holds."""
+    edge = (now - datetime.timedelta(seconds=WATCH_GRACE)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for name, unfinished in ((line["watch"], True), (line["workflow"], False)):
+        listed = gh.get(f"actions/workflows/{name}/runs?per_page=30")
+        runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
+        if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
+            raise ValueError("GitHub's list of runs could not be read")
+        if unfinished and any(r.get("status") != "completed" for r in runs):
+            return True
+        done = [r for r in runs if not unfinished and str(r.get("id")) != this_run and r.get("status") == "completed"]
+        if not all(isinstance(r.get("updated_at"), str) and STAMP.match(r["updated_at"]) for r in done):
+            raise ValueError("when a run finished could not be read")
+        if any(r["updated_at"][:19] + "Z" > edge for r in done):
+            return True
+    return False
+
+
+def wait_for_watch(gh, line: dict, this_run: str, minutes: float, now=lambda: datetime.datetime.now(datetime.timezone.utc), sleep=time.sleep) -> str | None:
+    """Waits until no watch after an earlier release of this line is going. Returns None when none is, or why this
+    release must hold. Two releases inside one watch could leave live the very code the first watch meant to take
+    away, and neither watch could tell whose failures it was counting."""
+    end, told = now() + datetime.timedelta(minutes=minutes), False
+    while True:
+        try:
+            if not watch_going(gh, line, this_run, now()):
+                return None
+        except Exception as e:  # noqa: BLE001  not being able to find out is a hold
+            return f"whether the watch after the previous release has finished could not be found out ({getattr(e, 'code', type(e).__name__)})"
+        if now() >= end:
+            return f"the watch after the previous release had not finished after {minutes:g} minutes"
+        if not told:
+            print("Waiting for the watch after the previous release to finish.", flush=True)
+            told = True
+        sleep(WATCH_POLL)
+
+
+def wait_minutes(env: dict) -> float:
+    try:
+        said = float(env.get("WATCH_WAIT_MINUTES") or WATCH_WAIT)
+    except ValueError:
+        return WATCH_WAIT
+    return said if 1 <= said <= 180 else WATCH_WAIT
+
+
 # --- telling a person ---
 
 def people(cfg: dict) -> list[str]:
@@ -384,6 +446,16 @@ def decide(env: dict, line_id: str) -> int:
     facts, tier = gather(gh, cfg, line, env)
     notes = facts.pop("notes")
     answer = release_gate.decide(line, cfg, facts, tier)
+    if answer["release"] is True and facts["event"] == release_gate.MERGE and line.get("watch"):
+        # The watch runs in a workflow of its own, so the previous release may still be inside it. Wait for it; and
+        # then ask everything again, because the watch may just have ended badly and opened the issue that holds.
+        blocked = wait_for_watch(gh, line, env.get("GITHUB_RUN_ID") or "", wait_minutes(env))
+        if blocked:
+            answer = release_gate.held("watch.unfinished", blocked)
+        else:
+            facts, tier = gather(gh, cfg, line, env)
+            notes = facts.pop("notes")
+            answer = release_gate.decide(line, cfg, facts, tier)
     text = summary(line_id, env.get("GITHUB_SHA") or "", answer, notes)
     print(text)
     if env.get("GITHUB_STEP_SUMMARY"):

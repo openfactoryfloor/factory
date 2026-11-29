@@ -99,11 +99,71 @@ The issue says what happened, whether the release was undone, whether the live s
 - **The undo does not fix the branch.** The branch still holds the change that went wrong, and the next release would send it out again. Revert or fix it first. The issue says so, and holds the line until then.
 - **The undo undoes what your command undoes.** If a release also changed a database or a setting and your undo puts back only code, say so in your own notes: the factory cannot know.
 - **A failed watch makes the run fail, and a failed run is not counted as a release** by the [gate](RELEASE.md). The next release is then judged against the release before, which is the cautious reading whether or not the undo worked.
-- **While the watch runs, the run has not finished.** If your release workflow has a `concurrency` group for the whole workflow, the next release waits for the watch, which stops two releases landing inside one watch. The price is that a second merge waits up to `--minutes`. To avoid the wait, run the watch in a workflow of its own started when the release finishes; the next gate then does not wait for it, and a release can go out over one still being watched.
+- **While the watch runs, the run has not finished.** If your release workflow has a `concurrency` group for the whole workflow, the next release waits for the watch, which stops two releases landing inside one watch. The price is that everything about the second merge waits up to `--minutes`: its tests and its staging as well as its release, and the run of the first shows as unfinished throughout. To avoid that, run the watch in a workflow of its own: see below.
 - **Nothing your check or undo prints is copied into the issue.** Their output stays in the run's log, where GitHub hides secrets. From the counts, the issue carries the names of the parts that rose and their numbers, and nothing else: do not put anything private in a part's name.
 - **The check's token.** Your commands run with the job's environment, the GitHub token included, as any step of your own would.
 - **If the issue cannot be written** the job still fails, and the run's summary says so.
 - **The watch leaves one notice on its job** (`factory-watch`), saying how it ended. The record reads it back, so that a release the watch undid is recorded as undone.
+
+## A workflow of its own
+
+Run as a job of the release workflow, the watch keeps the run open until it ends. Run in a workflow of its own, started when the release workflow finishes, it does not: the release run finishes when the release does, the next merge's tests and staging start at once, and only the next *release* waits for the watch to end. This is also the place for a watch that needs a stronger cloud role than the rest of the release.
+
+**1. The watch workflow.** It starts on every finished run of the release workflow, and the watch itself works out whether that run released anything:
+
+```yaml
+name: release-watch
+on:
+  workflow_run:
+    workflows: ["release"]                # the release workflow's name
+    types: [completed]
+concurrency:
+  group: release-watch-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+permissions: {contents: read, issues: write, actions: read}
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@<commit>                     # the default branch's scripts: no `ref:`
+      - uses: actions/checkout@<commit>
+        with: {repository: theaiengineers/factory, ref: <commit>, path: .factory, persist-credentials: false}
+      - run: python3 -m pip install --require-hashes --only-binary :all: -r .factory/requirements.txt
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .factory
+          RELEASE_RUN: ${{ github.event.workflow_run.id }}
+        run: python3 -m factory.watch --line api --release-run "$RELEASE_RUN" --minutes 30 --counts "scripts/live_counts.sh" --undo "scripts/undo_release.sh"
+```
+
+**2. The factory file.** Name both workflows on the line, so the gate knows there is a watch to wait for and the record knows where to read how it ended:
+
+```yaml
+  - id: api
+    workflow: release.yml
+    watch: release-watch.yml
+```
+
+What `--release-run` does:
+
+- **Decides whether there is anything to watch.** A run that held, failed before releasing, released nothing on this line, or was on another branch ends the watch at once, green. A run counts as a release when it succeeded and the gate said go in it. If a release can be live in a run that later turned red (a tidy-up step after it failed), also give `--release-job "<the name of your job that does the releasing>"`: the run is then watched whenever that job succeeded.
+- **Tells your commands which release.** They are run with `FACTORY_RELEASE_RUN`, `FACTORY_RELEASE_HEAD` (the commit) and `FACTORY_RELEASED_AT` (when it went out) in their environment, so your counts can count from the right moment.
+- **Never undoes over a later release.** Just before the undo, the watch asks whether the line has been released again, or is being. If so the undo is not run, since putting back what was there before would take the later release away too; the issue says so. (The gate's wait, below, means this happens only when a person released by hand during the watch.) If that cannot be found out, the undo runs: a release known to be wrong is the surer harm.
+- **Writes the issue about the release,** not about its own run.
+
+What the gate does, for a line that names `watch`:
+
+- **A release that would go out unattended first waits** until no run of the watch workflow is queued or going, and no run of the release workflow finished in the last two minutes (its watch may not be listed yet). Two releases inside one watch could leave live the code the first watch meant to take away. Then it asks everything again, because the watch may just have ended badly.
+- **It waits up to 75 minutes** (`watch_wait_minutes` on the gate's workflow, 1 to 180), then holds and tells a person. Set it above your `--minutes`. If GitHub cannot be asked, it holds.
+- **A release a person starts by hand does not wait.**
+
+What to know:
+
+- **The release run has succeeded before the watch ends,** so a release the watch undoes still counts as the last release when the gate next works out what has changed. What keeps the undone change from going out again unattended is the watch's issue, which holds the line until a person closes it: fix or revert on the branch first, as the issue says.
+- **The watch runs the default branch's copy of its workflow and scripts,** whatever branch the release ran on. Do not download anything a run produced and execute it.
+- **A change to the watch workflow holds the next release,** as a change to any workflow file does.
+- **If the watch's run cannot read the release it is for,** it fails and says that nothing is being watched. Nothing is undone and no issue is opened: the red run is how a person sees it.
 
 ## What is not built
 

@@ -96,6 +96,7 @@ lines:
 | `feeds` | Paths that put a merged change on this line. A change can feed several lines, or none |
 | `adapter` | The platform adapter that deploys, promotes, checks health and rolls back |
 | `workflow` | The file name, under `.github/workflows/`, of the workflow that releases the line (`release.yml`). Optional. With it, the line's releases appear in the record and the status report. The release gate must be version 0.14.0 or later: earlier ones refuse the key |
+| `watch` | The file name of the workflow [the watch](../docs/WATCH.md) runs in, when that is a workflow of its own and not a job of the release workflow (`release-watch.yml`). Optional, and only with `workflow`. With it, the gate waits for the previous release's watch before letting the next release go, and the record reads how each watch ended. Needs version 0.16.0 or later |
 | `stations` | In order. A station is a name alone or a name with settings |
 
 ### The gate

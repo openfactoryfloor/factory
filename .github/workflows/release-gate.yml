@@ -54,6 +54,10 @@ on:
         description: The version of the factory to run. Use the same ref as in `uses:`.
         type: string
         default: main
+      watch_wait_minutes:
+        description: Only for a line whose watch runs in a workflow of its own (`watch:` in factory.yml). How long the gate waits for the previous release's watch to finish before it holds. 1 to 180.
+        type: number
+        default: 75
     outputs:
       go:
         description: "`true` when the release may go out without a person, or a person started it. Anything else is not a release."
@@ -76,7 +80,7 @@ jobs:
   gate:
     name: factory-release-gate           # a later gate looks for this name beside the go job's. Do not rename it.
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 200                 # long only because the gate may wait for the previous release's watch (watch_wait_minutes)
     outputs:
       go: ${{ steps.decide.outputs.go }}
       outcome: ${{ steps.decide.outputs.outcome }}
@@ -99,6 +103,7 @@ jobs:
           FACTORY_UNATTENDED_RELEASES: ${{ vars.FACTORY_UNATTENDED_RELEASES }}
           GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           GITHUB_WORKFLOW_REF: ${{ github.workflow_ref }}
+          WATCH_WAIT_MINUTES: ${{ inputs.watch_wait_minutes }}
         run: python3 -m factory.release decide --line "$LINE"
 
   # The record of a release. This job runs only when the gate has said go (or that there is nothing on the line to

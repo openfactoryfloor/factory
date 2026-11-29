@@ -160,12 +160,16 @@ def lines(cfg: dict) -> list[dict]:
         if ident in seen:
             raise GateError(f"two lines are called {ident}")
         seen.add(ident)
-        unknown = sorted((k for k in line if k not in ("id", "feeds", "adapter", "stations", "workflow")), key=str)
+        unknown = sorted((k for k in line if k not in ("id", "feeds", "adapter", "stations", "workflow", "watch")), key=str)
         if unknown:
             raise GateError(f"line {ident} has a key it does not know: {str(unknown[0])[:40]}" + (" (a gate goes under `stations`)" if "gate" in str(unknown[0]).lower() or unknown[0] == "station" else ""))
         workflow = line.get("workflow")
         if workflow is not None and not (isinstance(workflow, str) and WORKFLOW.fullmatch(workflow)):
             raise GateError(f"line {ident}: `workflow` is the file name of the workflow that releases the line, such as release.yml")
+        apart = line.get("watch")
+        if apart is not None and not (isinstance(apart, str) and WORKFLOW.fullmatch(apart) and workflow and apart != workflow):
+            raise GateError(f"line {ident}: `watch` is the file name of the workflow the watch runs in when that is not the release workflow, "
+                            "such as release-watch.yml; the line must name its `workflow` too")
         feeds = _patterns(line.get("feeds"), f"line {ident} feeds")
         if not feeds:
             raise GateError(f"line {ident} has no `feeds`: nothing would ever be on it")
@@ -190,7 +194,7 @@ def lines(cfg: dict) -> list[dict]:
                 raise GateError(f"line {ident}: station {name!r} has a gate's settings; they go under `gate`")
         if len(gates) > 1:
             raise GateError(f"line {ident} has more than one gate")
-        out.append({"id": ident, "feeds": feeds, "gate": _gate(gates[0], f"line {ident} gate") if gates else None, "workflow": workflow})
+        out.append({"id": ident, "feeds": feeds, "gate": _gate(gates[0], f"line {ident} gate") if gates else None, "workflow": workflow, "watch": apart})
     return out
 
 
@@ -215,6 +219,11 @@ def _reason(code: str, text: str, files=()) -> dict:
 
 def _answer(outcome: str, reasons: list[dict], carries: int | None = None) -> dict:
     return {"outcome": outcome, "release": outcome == RELEASE, "reasons": reasons, "carries": carries}
+
+
+def held(code: str, text: str) -> dict:
+    """A hold for a reason found outside the rules (release.py: the previous release's watch has not finished)."""
+    return _answer(HOLD, [_reason(code, text)])
 
 
 def rule_files(cfg: dict, checked: bool = True) -> list:

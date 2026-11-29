@@ -250,11 +250,46 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
             if item["opened"] and item["ended"] else None
         item["minutes"] = minutes(item["opened"], item["ended"]) if item["opened"] and item["ended"] else None
         out["accepted" if pr.get("merged_at") else "closed"].append({k: v for k, v in item.items() if keep_events or k != "events"})
+    out["lines"] = release_lines(gh, cfg, since, stamp, now)
     took = [c["minutes"] for c in out["accepted"] if c["minutes"] is not None]
     out["summary"] = {"accepted": len(out["accepted"]), "accepted_first_time": sum(1 for c in out["accepted"] if not c["sent_back"]),
                       "send_backs": sum(c["sent_back"] for c in out["accepted"] + out["closed"] + out["open"]),
                       "median_minutes_to_accept": round(statistics.median(took)) if took else None}
     return out
+
+
+RELEASE_WORDS = {"shipment.landed": "released", "shipment.held": "held", "shipment.rolled_back": "undone", "station.finished": "failed"}
+
+
+def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime) -> list[dict] | None:
+    """For each line that names its release workflow: where it stands now, and what happened in the window. None
+    when the releases could not be read (the rest of the report does not depend on them); [] when no line names one."""
+    try:
+        found = events.export_releases(gh, cfg, recorded=stamp, settle=1)
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError):
+        return None
+    out: dict[str, dict] = {}
+    for e in found:
+        what = RELEASE_WORDS.get(e["type"])
+        if not what:
+            continue                 # a start is the beginning of a release, not its end
+        line = out.setdefault(e["line"], {"line": e["line"], "now": None, "last_released": None, "released": 0, "held": 0, "undone": 0, "failed": 0, "recent": []})
+        item = {"what": what, "when": e["time"], "ago": age(e["time"], now), "carries": [n for n in e.get("carries") or [] if type(n) is int][:20],
+                "why": (e.get("reason") or {}).get("text"), "url": e.get("evidence")}
+        if what == "released":
+            line["last_released"] = item
+            started = [s for s in found if s["type"] == "shipment.started" and s.get("shipment") == e.get("shipment")]
+            item["carries"] = [n for n in (started[-1].get("carries") if started else []) or [] if type(n) is int][:20]
+            item["by_hand"] = bool(started) and (started[-1].get("actor") or {}).get("kind") == "person"
+        line["now"] = item           # events come in order of time: the last one is where the line stands
+        if e["time"] >= since:
+            line[what] += 1
+            line["recent"].append(item)
+    return list(out.values())
+
+
+def numbers(carries: list[int]) -> str:
+    return ", ".join(f"#{n}" for n in carries[:8]) + (f" and {len(carries) - 8} more" if len(carries) > 8 else "") if carries else "no numbered change"
 
 
 def minutes(start: str, end: str) -> int:
@@ -326,7 +361,24 @@ def render(report: dict) -> str:
         lines.append(f"  {len(report['closed'])} closed without being accepted: " + ", ".join(f"#{c['number']}" for c in report["closed"]) + ".")
     if report.get("closed_cut_short"):
         lines.append("  Only the 100 most recently updated closed changes were read, so these counts may be short.")
-    lines += ["", "Not in this report: test results. " + THEIRS]
+    if report.get("lines") is None:
+        lines += ["", "Releases", "  The releases could not be read this time."]
+    for line in report.get("lines") or []:
+        now_, last = line["now"], line["last_released"]
+        lines += ["", f"Releases on line {line['line']}"]
+        if now_ and now_["what"] == "held":
+            lines.append(f"  WAITING FOR A PERSON for {now_['ago']}: the release of {numbers(now_['carries'])} was held by the gate.")
+        elif now_ and now_["what"] == "undone":
+            lines.append(f"  UNDONE {now_['ago']} ago: {now_['why']}. The branch still holds that change.")
+        elif now_ and now_["what"] == "failed":
+            lines.append(f"  WENT WRONG {now_['ago']} ago: {now_['why']}.")
+        if last:
+            lines.append(f"  Last released {last['ago']} ago ({numbers(last['carries'])}{', started by hand' if last.get('by_hand') else ''}).")
+        else:
+            lines.append("  No release is in the runs that were read.")
+        counts = [f"{line[k]} {k}" for k in ("released", "held", "undone", "failed") if line[k]]
+        lines.append(f"  In the last {days} day{'s' if days != 1 else ''}: " + (", ".join(counts) if counts else "nothing") + ".")
+    lines += ["", "Not in this report: test results" + ("" if report.get("lines") else ", and releases (no line in the factory file names its `workflow`)") + ". " + THEIRS]
     return "\n".join(fit(lines)) + "\n"
 
 

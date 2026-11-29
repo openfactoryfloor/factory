@@ -103,8 +103,9 @@ The issue says what happened, whether the release was undone, whether the live s
 - **Nothing your check or undo prints is copied into the issue.** Their output stays in the run's log, where GitHub hides secrets. From the counts, the issue carries the names of the parts that rose and their numbers, and nothing else: do not put anything private in a part's name.
 - **The check's token.** Your commands run with the job's environment, the GitHub token included, as any step of your own would.
 - **If the issue cannot be written** the job still fails, and the run's summary says so.
+- **The watch leaves one notice on its job** (`factory-watch`), saying how it ended. The record reads it back, so that a release the watch undid is recorded as undone.
 
 ## What is not built
 
 - Different rules for different parts, beyond each part's own least number of failures.
-- Releases, watches and undos in the [record](EVENTS.md), so they do not yet appear in the status report or the record page.
+- Releases, watches and undos on the record page. They are in the [record](EVENTS.md#releases) and the [status report](STATUS.md#releases).

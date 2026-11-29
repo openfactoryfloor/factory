@@ -53,7 +53,7 @@ import re
 import sys
 import urllib.error
 
-from . import config, review_gate
+from . import config, release, release_gate, review_gate, watch
 
 SPEC = "factory.event/0.1"
 TYPES = ("change.opened", "change.updated", "change.closed", "station.entered", "station.finished", "change.merged",
@@ -151,6 +151,126 @@ class Writer:
                  "time": time, "recorded": self.recorded, "change": change, "type": type_}
         event.update({k: v for k, v in more.items() if v is not None})
         self.events.append(event)
+
+
+    def add_line(self, type_: str, time: str | None, line: str, source: tuple, **more) -> None:
+        """An event on a line: a release held, started, landed or undone. It is about a shipment, not one change."""
+        if not time:
+            return
+        event = {**self.base, "line": line, "id": event_id(self.base["building"], "line", line, *source),
+                 "time": time, "recorded": self.recorded, "type": type_}
+        event.update({k: v for k, v in more.items() if v is not None})
+        self.events.append(event)
+
+
+# ── the release line ───────────────────────────────────────────────────────────────────────────────────────────────
+MAX_RELEASE_RUNS = 50
+MERGE_LINE = re.compile(r"Merge pull request #([0-9]{1,9}) |.*\(#([0-9]{1,9})\)\Z")
+WATCH_SAID = re.compile(r"line=([A-Za-z0-9_-]{1,40}) outcome=([a-z-]{1,20})\Z")
+WATCH_ENDS = {"undone": ("watch.undone", "The watch found the live system unwell, and the release was undone"),
+              "undo-failed": ("watch.undo_failed", "The watch found the live system unwell, and the undo did not finish"),
+              "not-undone": ("watch.not_undone", "The watch found the live system unwell; there is no undo, so the release is still live"),
+              "lost": ("watch.lost", "The watch could not look at the live system, so the release was not watched")}
+
+
+def carried(gh, last: str | None, head: str) -> list[int]:
+    """The pull requests a release carries: those whose merges lie between the last release and this commit, read
+    from the commits' first lines (GitHub's own merge and squash messages). With no last release, this commit's.
+    A best reading: a commit pushed without a pull request carries no number, and at most 250 commits are read."""
+    try:
+        commits = gh.get(f"compare/{last}...{head}").get("commits") if last else [gh.get(f"commits/{head}")]
+    except urllib.error.HTTPError:
+        return []
+    found = []
+    for c in commits if isinstance(commits, list) else []:
+        first = str(((c or {}).get("commit") or {}).get("message") or "").split("\n", 1)[0].strip()
+        m = MERGE_LINE.match(first)
+        if m:
+            found.append(int(m.group(1) or m.group(2)))
+    return sorted(set(found))
+
+
+def watch_ended(gh, jobs: list, line_id: str) -> str | None:
+    """What the watch concluded in a run that failed, from the notice it left on its job. None when no job has one."""
+    for job in jobs:
+        if job.get("conclusion") != "failure" or type(job.get("id")) is not int:
+            continue
+        try:
+            notes = gh.get(f"check-runs/{job['id']}/annotations?per_page=50")
+        except urllib.error.HTTPError:
+            continue
+        for note in notes if isinstance(notes, list) else []:
+            m = WATCH_SAID.match(str((note or {}).get("message") or "").strip()) if (note or {}).get("title") == watch.NOTICE else None
+            if m and m.group(1) == line_id:
+                return m.group(2)
+    return None
+
+
+def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None:
+    """One line's releases, from GitHub's account of the runs of its release workflow: for each run in which the
+    factory's gate decided, whether it held, and if it let the release go, how the run ended. Read as the gate
+    itself reads them (release.py), by the names of the reusable workflow's jobs."""
+    listed = gh.get(f"actions/workflows/{line['workflow']}/runs?branch={branch}&per_page={limit}")
+    runs = [r for r in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or []
+            if isinstance(r, dict) and r.get("status") == "completed" and r.get("head_branch") == branch and r.get("event") in ("push", "workflow_dispatch")
+            and type(r.get("id")) is int and type(r.get("run_number")) is int and isinstance(r.get("head_sha"), str) and release_gate.SHA.fullmatch(r["head_sha"])]
+    last = None
+    for run in sorted(runs, key=lambda r: r["run_number"]):
+        jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs") or [] if isinstance(j, dict) and isinstance(j.get("name"), str)]
+        gate = [j for j in jobs if j["name"].endswith(" / " + release.GATE_JOB) and j.get("conclusion") == "success"]
+        if not gate:
+            continue                 # the gate never answered in this run: nothing was decided
+        go = [j for j in jobs if j["name"].endswith(" / " + release.go_job(line["id"])) and j.get("conclusion") == "success"]
+        link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
+        common = {"carries": carried(gh, last, run["head_sha"]), "evidence": link, "data": {"commit": run["head_sha"]}}
+        shipment = f"{line['id']}-{run['run_number']}"
+        if not go:
+            out.add_line("shipment.held", gate[0].get("completed_at"), line["id"], (run["id"], "held"), **common,
+                         reason={"code": "gate.hold", "text": "The release gate held this for a person"})
+            continue
+        by_hand = run.get("event") == "workflow_dispatch"
+        who = (run.get("triggering_actor") or run.get("actor") or {}).get("login") if by_hand else None
+        out.add_line("shipment.started", go[0].get("completed_at"), line["id"], (run["id"], "started"), shipment=shipment, **common,
+                     actor={"kind": "person", **({"id": who} if who else {})} if by_hand else {"kind": "system"})
+        if run.get("conclusion") == "success":
+            out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link)
+            last = run["head_sha"]
+            continue
+        ended = watch_ended(gh, jobs, line["id"])
+        ended = ended if ended in WATCH_ENDS else None      # words a later watch might use are not guessed at
+        code, text = WATCH_ENDS.get(ended, ("release.failed", "The release did not finish"))
+        if ended == "undone":
+            out.add_line("shipment.rolled_back", run.get("updated_at"), line["id"], (run["id"], "rolled_back"), shipment=shipment, evidence=link,
+                         reason={"code": code, "text": text})
+        else:
+            out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "finished"), shipment=shipment, evidence=link,
+                         station="watch" if ended else "release", outcome="error" if ended == "lost" else "failed", reason={"code": code, "text": text})
+
+
+def export_releases(gh, cfg: dict, limit: int = 20, recorded: str | None = None, settle: int = SETTLE_SECONDS) -> list[dict]:
+    """The release events of every line whose entry in the factory file names its `workflow`, from each one's
+    `limit` most recent runs, in order of time. Lines that name none, and a `lines` section the release gate
+    cannot read, give nothing."""
+    now = datetime.datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if recorded \
+        else datetime.datetime.now(datetime.timezone.utc)
+    recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    settled_until = (now - datetime.timedelta(seconds=max(1, settle))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    raw = cfg["raw"]
+    building = raw["building"] if isinstance(raw.get("building"), str) and raw["building"] else gh.repo
+    factory = raw["factory"] if isinstance(raw.get("factory"), str) and raw["factory"] else gh.repo.split("/")[0]
+    branch = raw["branch"] if isinstance(raw.get("branch"), str) and raw["branch"] else "main"
+    try:
+        lines = [ln for ln in release_gate.lines(cfg) if ln.get("workflow")]
+    except release_gate.GateError:
+        return []
+    out = Writer(factory, building, recorded)
+    for line in lines:
+        release_events(out, gh, line, branch, max(1, min(limit, MAX_RELEASE_RUNS)))
+    unique: dict = {}
+    for e in out.events:
+        if is_time(e["time"]) and e["time"][:19] + "Z" <= settled_until:
+            unique.setdefault(e["id"], e)
+    return sorted(unique.values(), key=lambda e: e["time"])
 
 
 def lifetime(pr: dict) -> tuple[str, str | None]:
@@ -393,6 +513,7 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--limit", type=int, default=30, help="how many pull requests, most recently changed first (default 30)")
     one.add_argument("--since", default=None, help="leave out pull requests not changed since this UTC time (2026-01-15T00:00:00Z)")
     one.add_argument("--context", default=review_gate.CONTEXT, help="the name of the gate's status (default independent-review)")
+    one.add_argument("--releases", action="store_true", help="write the release events of the lines that name their workflow, and no change events")
     steps.add_parser("check", help="read events on standard input and say what is wrong with them")
     args = parser.parse_args(argv)
     if args.step == "check":
@@ -422,7 +543,7 @@ def main(argv: list[str] | None = None) -> int:
         print(str(e), file=sys.stderr)
         return 2
     try:
-        found = export(gh, cfg, args.pr, max(1, args.limit), args.since, args.context)
+        found = export_releases(gh, cfg, max(1, args.limit)) if args.releases else export(gh, cfg, args.pr, max(1, args.limit), args.since, args.context)
     except urllib.error.HTTPError as e:
         print("GitHub has no such pull request, or the token cannot read it." if e.code == 404
               else f"GitHub refused a request (HTTP {e.code}); nothing was written.", file=sys.stderr)

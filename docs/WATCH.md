@@ -8,10 +8,12 @@ The factory does not know where your project is hosted. So you supply two comman
 
 | | What it does | How it answers |
 |---|---|---|
-| **The check** | Asks the live system whether it is well. Whatever "well" means for you: a page answers, the error rate is no higher than last week, a queue is not growing | Exit `0`: well. Exit `1`: **not well**. Anything else, or taking too long: could not tell |
+| **The check** | Asks the live system whether it is well. Whatever "well" means for you: a page answers, the error rate is no higher than last week, a queue is not growing | Exit `0`: well. Exit `10`: **not well**. Anything else, or taking too long: could not tell |
 | **The undo** (optional) | Puts back what was live before the release | Exit `0`: done |
 
-Keep the difference between `1` and anything else honest. `1` is what undoes a release. A check that cannot reach its own data should exit with something else: the watch then says it could not tell, and never undoes a release on the strength of that.
+**"Not well" is `10`, not `1`, on purpose.** A script that crashes ends with `1` (an uncaught error in Python or Node, a failed command under `set -e`), and a check that crashed has not seen the live system. So only a check that looked, found the live system unwell, and said so with `10` can undo a release. Everything else, a crash included, is "could not tell", and the watch never undoes a release on the strength of that.
+
+Both commands must be runnable as written: a script named by itself needs its executable bit, or name the program that runs it (`python3 scripts/live_check.py`).
 
 Each command is a program and its arguments, run without a shell. For pipes or several steps, write a script and name it.
 
@@ -23,7 +25,7 @@ A job in your release workflow, after production. It needs whatever your two com
   watch:
     needs: production
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 60                                  # at least twice --minutes: if GitHub stops the job, nothing is undone and nobody is told
     permissions: {contents: read, issues: write}
     steps:
       - uses: actions/checkout@<commit>                     # your own repository, for your two scripts
@@ -56,17 +58,17 @@ And in the factory file, so that a release that went wrong holds the next one:
 ## What happens
 
 - **Well to the end:** the job passes. Nothing is written anywhere but the run's summary.
-- **Not well, twice in a row:** the release has gone wrong. The undo runs, once. The check runs once more, to say what state things were left in. An issue is opened, assigned to the people under `people.action_needed`, and the job fails.
+- **Not well, twice with no "well" between:** the release has gone wrong. (A look that could not tell, between two that said not well, does not clear the first.) The undo runs, once. The check runs once more, to say what state things were left in. An issue is opened, assigned to the people under `people.action_needed`, and the job fails.
 - **Could not tell, three times in a row:** nothing is undone, since nothing is known to be wrong. But nobody is watching, so the same issue is opened, saying that, and the job fails.
 
-The issue says what happened, whether the release was undone, whether the live system was well afterwards, and what to do. While it is open, every unattended release on the line is held. A person closes it; nothing else does.
+The issue says what happened, whether the release was undone, whether the live system was well afterwards, and what to do. While it is open, every unattended release on the line is held. A person closes it; nothing else does. If it happens again while the issue is open, a comment says what happened that time.
 
 ## What to know
 
 - **One bad look never undoes a release.** A check can fail for a moment by itself. Raise `--confirm` if yours is jumpy.
 - **The undo does not fix the branch.** The branch still holds the change that went wrong, and the next release would send it out again. Revert or fix it first. The issue says so, and holds the line until then.
 - **The undo undoes what your command undoes.** If a release also changed a database or a setting and your undo puts back only code, say so in your own notes: the factory cannot know.
-- **A failed watch makes the run fail, and a failed run is not counted as a release** by the [gate](RELEASE.md). That is right: the next release is then judged against the last one that stayed out.
+- **A failed watch makes the run fail, and a failed run is not counted as a release** by the [gate](RELEASE.md). The next release is then judged against the release before, which is the cautious reading whether or not the undo worked.
 - **While the watch runs, the run has not finished.** If your release workflow has a `concurrency` group for the whole workflow, the next release waits for the watch, which stops two releases landing inside one watch. The price is that a second merge waits up to `--minutes`. To avoid the wait, run the watch in a workflow of its own started when the release finishes; the next gate then does not wait for it, and a release can go out over one still being watched.
 - **Nothing your commands print is copied into the issue.** Their output stays in the run's log, where GitHub hides secrets. The issue holds only the factory's own words and a link to the run.
 - **The check's token.** Your commands run with the job's environment, the GitHub token included, as any step of your own would.

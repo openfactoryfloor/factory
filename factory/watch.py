@@ -6,15 +6,16 @@ A release that passed every test can still be wrong in ways only the live system
 repository's own release workflow, after production, for a while (docs/WATCH.md). The factory does not know where a
 project is hosted, so the project supplies two commands of its own and the factory supplies everything round them:
 
-  --check   asks the live system whether it is well. Exit 0: well. Exit 1: NOT well. Anything else, or taking too
-            long: could not tell.
+  --check   asks the live system whether it is well. Exit 0: well. Exit 10: NOT well. Anything else, or taking too
+            long: could not tell. (Not 1: that is how a script that crashes ends, and a check that crashed has not
+            seen the live system.)
   --undo    puts back what was there before the release. Exit 0: done. Optional: without it a release that goes
             wrong is reported and left as it is.
 
 WHAT IT DOES
 
 - Looks every `--every` minutes for `--minutes`. After a look that was not "well" it looks again a minute later.
-- **Not well, `--confirm` looks in a row (2 unless said): the release has gone wrong.** One bad look is never
+- **Not well, `--confirm` looks (2 unless said) with no "well" between them: the release has gone wrong.** One bad look is never
   enough: a check can fail for a moment by itself. The undo is run, once. Then the check is run once more, to say
   what state things were left in.
 - **Could not tell, `--lost` looks in a row (3 unless said): the watch has failed.** Nothing is undone, since
@@ -45,6 +46,7 @@ from . import release, release_gate
 KIND = "watch-failed"
 WELL, NOT_WELL, UNKNOWN = "well", "not well", "could not tell"
 FINE, WENT_WRONG, LOST = "fine", "went wrong", "lost"
+BAD_CODE = 10                   # the check's "not well". Not 1, which a crash gives
 SOON = 60                       # seconds before looking again after a look that was not "well"
 
 
@@ -58,7 +60,7 @@ def run(command: str, timeout: int) -> str:
     except (OSError, ValueError) as e:
         print(f"(the command could not be started: {type(e).__name__})", flush=True)
         return UNKNOWN
-    return WELL if code == 0 else NOT_WELL if code == 1 else UNKNOWN
+    return WELL if code == 0 else NOT_WELL if code == BAD_CODE else UNKNOWN
 
 
 def watch(look, minutes: float, every: float, confirm: int, lost: int, clock=time.monotonic, sleep=time.sleep) -> tuple[str, int]:
@@ -88,10 +90,10 @@ def title(line_id: str) -> str:
     return f"[ACTION NEEDED] Release of {line_id}: the watch afterwards failed"
 
 
-def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, after: str | None) -> str:
-    """The issue's body, all of it the factory's own words."""
+def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str | None) -> tuple[list[str], str]:
+    """What happened this time, and what a person should do about it: all of it the factory's own words."""
     if outcome == WENT_WRONG:
-        happened = f"After `{head[:7]}` was released, the project's own check of the live system said it was not well, more than once in a row."
+        saw = f"After `{head[:7]}` was released, the project's own check of the live system said it was not well, more than once."
         undone = {None: "**Nothing was undone:** this project has given the watch no undo command. The release is still live.",
                   WELL: "**The release was undone:** the project's undo command ran and finished.",
                   }.get(undo, "**The undo did not finish.** The project's undo command was run and failed or ran out of time. What is live now is not known.")
@@ -100,16 +102,27 @@ def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, 
         do = ("look at the run, and at the live system. The branch still holds the change that went wrong, so the next release would send it out again: "
               "revert it or fix it on the branch first. Then close this issue.")
     else:
-        happened = f"After `{head[:7]}` was released, the project's own check of the live system could not give an answer, several times in a row."
+        saw = f"After `{head[:7]}` was released, the project's own check of the live system could not give an answer, several times in a row."
         undone, now = "**Nothing was undone,** since nothing is known to be wrong. But the release was not watched.", ""
         do = "look at the run to see why the check could not answer, check the live system yourself, then close this issue."
-    return "\n".join([f"**What is stopped:** every unattended release of line `{line_id}`, while this issue is open.",
-                      f"**What happened:** {happened} ({run_url})", undone + now,
+    return [f"**What happened:** {saw} ({run_url})", undone + now], do
+
+
+def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, after: str | None) -> str:
+    """The issue's body."""
+    what, do = happened(head, run_url, outcome, undo, after)
+    return "\n".join([f"**What is stopped:** every unattended release of line `{line_id}`, while this issue is open.", *what,
                       "**If you do nothing:** nothing more is released on this line without a person starting it.",
                       f"**What to do:** {do}", "", release.wrong_mark(line_id, KIND), ""])
 
 
-def tell(env: dict, line_id: str, body_for, gh=None) -> int | None:
+def again(head: str, run_url: str, outcome: str, undo: str | None, after: str | None) -> str:
+    """The comment on an issue that is already open: what happened THIS time, which may not be what the issue says."""
+    what, do = happened(head, run_url, outcome, undo, after)
+    return "\n".join(["**It happened again.** This time:", "", *what, f"**What to do:** {do}"])
+
+
+def tell(env: dict, line_id: str, body_for, again_for, gh=None) -> int | None:
     """Opens the issue, or adds to the one already open. Returns its number, or None if it could not be written."""
     try:
         gh, cfg, line, _ = release.setup(env, line_id, gh=gh)
@@ -120,7 +133,7 @@ def tell(env: dict, line_id: str, body_for, gh=None) -> int | None:
                   "will tell people but will NOT hold the line.", file=sys.stderr)
         found = release.find_issue(gh, release.wrong_mark(line_id, KIND), title(line_id))
         if found:
-            release.post(gh, f"issues/{found['number']}/comments", {"body": f"It happened again, after the release of `{head[:7]}` ({run_url})."})
+            release.post(gh, f"issues/{found['number']}/comments", {"body": again_for(head, run_url)})
             return found["number"]
         return release.open_issue(gh, cfg, title(line_id), body_for(head, run_url), release.WRONG_LABEL)
     except Exception as e:  # noqa: BLE001  the watch's answer stands whether or not the issue could be written
@@ -131,7 +144,7 @@ def tell(env: dict, line_id: str, body_for, gh=None) -> int | None:
 def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock=time.monotonic, sleep=time.sleep, gh=None) -> int:
     parser = argparse.ArgumentParser(description="Watch the live system after a release; undo the release if it goes wrong.")
     parser.add_argument("--line", required=True)
-    parser.add_argument("--check", required=True, help="the project's command: exit 0 well, 1 not well, anything else could not tell")
+    parser.add_argument("--check", required=True, help="the project's command: exit 0 well, 10 not well, anything else could not tell")
     parser.add_argument("--undo", default="", help="the project's command that puts back what was there before")
     parser.add_argument("--minutes", type=float, default=30)
     parser.add_argument("--every", type=float, default=5, help="minutes between looks")
@@ -150,7 +163,7 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
         return 2
     outcome, looks = watch(lambda: look(args.check, args.check_seconds), args.minutes, args.every, args.confirm, args.lost, clock, sleep)
     if outcome == FINE:
-        said = f"## Watch after release, line {args.line}: WELL\n\nThe live system was well at every one of the last looks, {looks} in all, over {args.minutes:g} minutes.\n"
+        said = f"## Watch after release, line {args.line}: WELL\n\nThe watch ended with the live system well, after {looks} looks over {args.minutes:g} minutes.\n"
         undo = after = None
     else:
         undo = after = None
@@ -160,7 +173,8 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
             print(f"undo: {'done' if undo == WELL else 'DID NOT FINISH'}", flush=True)
             after = look(args.check, args.check_seconds)
             print(f"after the undo: {after}", flush=True)
-        number = tell(env, args.line, lambda head, run_url: text(args.line, head, run_url, outcome, undo, after), gh)
+        number = tell(env, args.line, lambda head, run_url: text(args.line, head, run_url, outcome, undo, after),
+                      lambda head, run_url: again(head, run_url, outcome, undo, after), gh)
         words = "WENT WRONG" if outcome == WENT_WRONG else "COULD NOT WATCH"
         what = ("nothing was undone (no undo command)" if outcome == WENT_WRONG and undo is None else
                 f"the undo {'finished' if undo == WELL else 'DID NOT FINISH'}; afterwards the live system was: {after}" if outcome == WENT_WRONG else

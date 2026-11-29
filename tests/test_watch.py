@@ -90,7 +90,9 @@ class Command(unittest.TestCase):
         py = sys.executable
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(watch.run(f"{py} -c 'raise SystemExit(0)'", 20), W)
-            self.assertEqual(watch.run(f"{py} -c 'raise SystemExit(1)'", 20), N)
+            self.assertEqual(watch.run(f"{py} -c 'raise SystemExit(10)'", 20), N)
+            self.assertEqual(watch.run(f"{py} -c 'raise SystemExit(1)'", 20), U)        # how a crash ends: not an answer
+            self.assertEqual(watch.run(f"{py} -c 'import nothing_of_this_name'", 20), U)
             self.assertEqual(watch.run(f"{py} -c 'raise SystemExit(3)'", 20), U)
             self.assertEqual(watch.run("no-such-program-anywhere --x", 20), U)
             self.assertEqual(watch.run(f"{py} -c 'import time; time.sleep(5)'", 1), U)
@@ -160,8 +162,13 @@ class Whole(unittest.TestCase):
 
     def test_a_second_time_adds_to_the_open_issue(self):
         code, gh, said, summary = self.go(looks(N))
-        self.go(looks(N), gh=gh)
+        self.assertIn("Nothing was undone", gh.sent[0][2]["body"])
+        self.go(looks(N, N, N, N), "--undo", "undo-it", gh=gh)                   # this time an undo was tried and failed
         self.assertEqual([(m, p) for m, p, _ in gh.sent], [("POST", "issues"), ("POST", f"issues/{gh.issues[0]['number']}/comments")])
+        comment = gh.sent[1][2]["body"]
+        self.assertIn("It happened again", comment)
+        self.assertIn("The undo did not finish", comment)
+        self.assertNotIn("<!--", comment)                                        # a comment carries no mark
 
     def test_an_issue_that_cannot_be_written_still_fails_the_run(self):
         gh = Hub(rules=RULES, issues=ValueError("no"))

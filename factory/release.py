@@ -3,6 +3,7 @@
     python -m factory.release decide   --line api        (EVENT and TYPED are read from the environment)
     python -m factory.release released --line api
     python -m factory.release failed   --line api --kind release-failed
+    python -m factory.release beside   --line api --run 123 --job "Promote to production"
 
 `decide` runs in the repository's own release workflow, after staging and before production. It gathers the facts
 of the moment from GitHub, hands them to the rules (release_gate.py), prints the answer with its reasons, writes
@@ -36,6 +37,12 @@ WHAT IS TRUSTED
   wrote, under the gate's own title, with the mark as its last line: it brings up to date, closes, or counts as
   "already open" no other.
 
+`beside` is for a repository that already has a release process of its own and wants to see what this gate would
+have said before relying on it. It is given one finished run of that process and the name of the job that does
+the releasing. It works out the last release before that run from the same job in earlier runs, asks the rules as
+if the run's commit had just been merged, and prints the two answers side by side. It decides nothing, writes no
+`go`, and opens no issue (docs/RELEASE.md, "Beside a release process you already have").
+
 EVERY FAILURE HERE IS A HOLD. If a fact cannot be gathered it is handed over as not known, and the rules hold. If
 this program fails outright, it writes `go=false` first when it can, and exits with an error either way: the
 workflow must release only on `go == 'true'`.
@@ -55,6 +62,7 @@ from . import config, judge, release_gate
 TYPED = "release"                # what a person types to start a release by hand
 COMPARE_FILES = 300              # GitHub's comparison lists at most this many files
 MAX_ISSUES = 1000
+BESIDE_RUNS = 30                 # how many earlier runs `beside` looks back through for the last release
 MAX_RUNS = 99                    # of the workflow's most recent successful runs, looked through for the last release
 GO_JOB = "factory-release-gate-go"       # the job the reusable workflow runs only when the gate has said go
 GATE_JOB = "factory-release-gate"        # the job in the reusable workflow that decides
@@ -225,25 +233,30 @@ def level(gh, cfg: dict, last: str, head: str, files: list, branch: str):
     return judge.classify(gh, span, files, cfg)
 
 
-def gather(gh, cfg: dict, line: dict, env: dict) -> tuple[dict, object]:
+def gather(gh, cfg: dict, line: dict, env: dict, beside: dict | None = None) -> tuple[dict, object]:
     """The facts for `release_gate.decide`, and the judge's level (or None). What cannot be found out is left as
-    not known; it is never guessed."""
+    not known; it is never guessed.
+
+    `beside` (the `beside` command only) gives the commit, the workflow file and how to find the last release, in
+    place of this run's own; the start is then taken as a merge."""
     branch = (cfg.get("raw") or {}).get("branch") if isinstance((cfg.get("raw") or {}).get("branch"), str) else "main"
-    head = env.get("GITHUB_SHA") or ""
-    facts = {"event": started_by(env.get("EVENT") or "", env.get("TYPED") or "", env.get("GITHUB_REF") or "", branch,
-                                 env.get("GITHUB_TRIGGERING_ACTOR") or env.get("GITHUB_ACTOR") or ""),
+    head = beside["head"] if beside else env.get("GITHUB_SHA") or ""
+    path = beside["path"] if beside else workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo)
+    event = release_gate.MERGE if beside else started_by(env.get("EVENT") or "", env.get("TYPED") or "", env.get("GITHUB_REF") or "", branch,
+                                                         env.get("GITHUB_TRIGGERING_ACTOR") or env.get("GITHUB_ACTOR") or "")
+    facts = {"event": event,
              "switched_off": switched_off(env.get("FACTORY_UNATTENDED_RELEASES")), "last": None, "last_is_ancestor": None,
-             "files": None, "truncated": True, "open_actions": None, "workflow": workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo)}
+             "files": None, "truncated": True, "open_actions": None, "workflow": path}
     notes, tier = [], None
     if facts["event"] == release_gate.PERSON:
         return {**facts, "notes": notes}, None           # not judged: nothing more is needed
     if facts["event"] != release_gate.MERGE:
         notes.append(f"started by: {facts['event']}")
-    path = workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo)
     if not path:
         notes.append("which workflow this is could not be told from GITHUB_WORKFLOW_REF, so the last release is not known")
+    find_last = beside["last"] if beside else lambda: last_release(gh, line["id"], branch, path, env.get("GITHUB_RUN_ID") or "")
     for name, find in (("open_actions", lambda: open_actions(gh, line["id"])),
-                       ("last", lambda: last_release(gh, line["id"], branch, path, env.get("GITHUB_RUN_ID") or ""))):
+                       ("last", find_last)):
         try:
             facts[name] = find()
         except Exception as e:  # noqa: BLE001  not being able to find out is "not known"
@@ -338,10 +351,10 @@ def tell(gh, cfg: dict, line: dict, head: str, answer: dict, workflow: str, bran
 
 # --- the commands ---
 
-def setup(env: dict, line_id: str):
+def setup(env: dict, line_id: str, head: str | None = None, gh=None):
     from . import review_gate
-    gh = review_gate.GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
-    cfg = config.parse(gh.raw_file(config.FILE, env["GITHUB_SHA"]))
+    gh = gh or review_gate.GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
+    cfg = config.parse(gh.raw_file(config.FILE, head or env["GITHUB_SHA"]))
     found = [ln for ln in release_gate.lines(cfg) if ln["id"] == line_id]
     if not found:
         raise release_gate.GateError(f"{config.FILE} has no line called {line_id}")
@@ -429,11 +442,93 @@ def failed(env: dict, line_id: str, kind: str) -> int:
     return 0
 
 
+# --- beside a release process the repository already has ---
+
+def job_named(jobs, name: str) -> str | None:
+    """The conclusion of the one job with exactly this name; None when there is none, or more than one."""
+    found = [j.get("conclusion") for j in jobs if isinstance(j, dict) and j.get("name") == name] if isinstance(jobs, list) else []
+    return found[0] if len(found) == 1 else None
+
+
+def jobs_of(gh, run_id) -> list:
+    return (gh.get(f"actions/runs/{run_id}/jobs?per_page=100") or {}).get("jobs") or []
+
+
+def release_before(gh, run: dict, job: str, branch: str) -> str | None:
+    """The commit of the newest earlier run of the same workflow, on the branch, in which the releasing job
+    succeeded. None when there is none among the BESIDE_RUNS runs before this one. This is a simpler reading than
+    `last_release`: it is for comparing, and nothing is released on the strength of it."""
+    name = run["path"].rsplit("/", 1)[1]
+    listed = gh.get(f"actions/workflows/{name}/runs?branch={urllib.parse.quote(branch, safe='')}&per_page=100")
+    runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
+    if not isinstance(runs, list):
+        raise ValueError("GitHub's list of runs could not be read")
+    earlier = [r for r in runs if isinstance(r, dict) and type(r.get("run_number")) is int and type(r.get("id")) is int
+               and r["run_number"] < run["run_number"] and r.get("head_branch") == branch and r.get("status") == "completed"
+               and r.get("event") in ("push", "workflow_dispatch") and isinstance(r.get("head_sha"), str) and release_gate.SHA.fullmatch(r["head_sha"])]
+    for r in sorted(earlier, key=lambda r: r["run_number"], reverse=True)[:BESIDE_RUNS]:
+        if job_named(jobs_of(gh, r["id"]), job) == "success":
+            return r["head_sha"]
+    return None
+
+
+def beside(env: dict, line_id: str, run_id: str, job: str, gh=None) -> int:
+    """Prints what the gate would have said for one finished run of the repository's own release workflow, next to
+    what that run did. Decides nothing, opens nothing. Exit 0 whatever the two answers are."""
+    from . import review_gate
+    if not RUN_ID.fullmatch(run_id or "") or not job or len(job) > 200:
+        print("--run must be a run's number id, and --job the name of the job that releases.", file=sys.stderr)
+        return 2
+    gh = gh or review_gate.GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
+    run = gh.get(f"actions/runs/{run_id}")
+    head, path = run.get("head_sha"), run.get("path")
+    if ((run.get("repository") or {}).get("full_name") != gh.repo or not isinstance(head, str) or not release_gate.SHA.fullmatch(head)
+            or not isinstance(path, str) or not re.fullmatch(r"\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml", path) or type(run.get("run_number")) is not int):
+        raise ValueError("that run could not be read as a run of a workflow in this repository")
+    gh, cfg, line, branch = setup(env, line_id, head, gh)
+    title = f"## Release gate beside your own, line {line_id}: "
+    about = f"Commit `{head[:7]}`, run {run_id} of `{path}`."
+
+    def say(text: str, same: str, factory: str = "-", yours: str = "-") -> int:
+        print(text)
+        print(f"BESIDE line={line_id} run={run_id} head={head} factory={factory} yours={yours} same={same}")
+        if env.get("GITHUB_STEP_SUMMARY"):
+            with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+                fh.write(text)
+        if env.get("GITHUB_OUTPUT"):
+            with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                fh.write(f"same={same}\nfactory={factory}\nyours={yours}\n")
+        return 0
+
+    did = job_named(jobs_of(gh, run_id), job)
+    why_not = ("the run has not finished" if run.get("status") != "completed" else
+               f"it was not a merge to {branch} (a person's start is that person's decision)" if run.get("event") != "push" or run.get("head_branch") != branch else
+               "the run did not succeed, so its own gate may not have been reached" if run.get("conclusion") != "success" else
+               f"the run has no one job called exactly `{one(job)}` that succeeded or was skipped" if did not in ("success", "skipped") else None)
+    if why_not:
+        return say(f"{title}NOT COMPARED\n\n{about}\n\n- {why_not}\n", "none")
+    yours = "released" if did == "success" else "held"
+    facts, tier = gather(gh, cfg, line, env, {"head": head, "path": path, "last": lambda: release_before(gh, run, job, branch)})
+    notes = facts.pop("notes")
+    answer = release_gate.decide(line, cfg, facts, tier)
+    same = (answer["outcome"], yours) in ((release_gate.RELEASE, "released"), (release_gate.HOLD, "held"))
+    words = {release_gate.RELEASE: "RELEASE", release_gate.HOLD: "HOLD", release_gate.NOTHING: "NOTHING TO RELEASE"}[answer["outcome"]]
+    out = [title + ("THE SAME" if same else "DIFFERENT"), "", about, "",
+           f"- your workflow: **{'released it' if yours == 'released' else 'did not release it'}** (the job `{one(job).replace('`', chr(39))}` {'succeeded' if yours == 'released' else 'was skipped'})",
+           f"- this gate would have said: **{words}**" + (f", counting from `{facts['last'][:7]}` as the last release" if facts.get("last") else ""), "",
+           "### This gate's reasons", ""]
+    out += [f"- {one(r['text'])}" + (f": {', '.join('`' + one(f).replace('`', chr(39)) + '`' for f in r['files'][:10])}" if r.get("files") else "") for r in answer["reasons"]]
+    out += [f"- note: {one(n)}" for n in notes]
+    return say("\n".join(out) + "\n", "true" if same else "false", answer["outcome"], yours)
+
+
 def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     parser = argparse.ArgumentParser(description="The release gate: decide, and record what happened.")
-    parser.add_argument("command", choices=("decide", "released", "failed"))
+    parser.add_argument("command", choices=("decide", "released", "failed", "beside"))
     parser.add_argument("--line", required=True)
     parser.add_argument("--kind", default="release-failed")
+    parser.add_argument("--run", default="", help="beside: the id of the finished run of your own release workflow")
+    parser.add_argument("--job", default="", help="beside: the exact name of the job that releases")
     args = parser.parse_args(argv)
     env = dict(os.environ) if env is None else env
     if not release_gate.LINE_ID.fullmatch(args.line):
@@ -442,6 +537,8 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     try:
         if args.command == "decide":
             return decide(env, args.line)
+        if args.command == "beside":
+            return beside(env, args.line, args.run, args.job)
         if args.command == "released":
             return released(env, args.line)
         return failed(env, args.line, args.kind)

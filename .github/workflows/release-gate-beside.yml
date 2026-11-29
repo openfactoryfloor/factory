@@ -1,0 +1,81 @@
+name: release-gate-beside
+
+# For a repository that already has a release process of its own: shows what the factory's release gate would have
+# said for one finished run of that process, next to what the run did (factory/release.py `beside`,
+# docs/RELEASE.md "Beside a release process you already have"). It decides nothing, releases nothing, and writes
+# nothing to the repository: no issue, no status, no comment. Its token can only read.
+#
+# Call it from a small workflow of your own that starts when your release workflow finishes:
+#
+#   on:
+#     workflow_run:
+#       workflows: ["<the name of your release workflow>"]
+#       types: [completed]
+#   jobs:
+#     beside:
+#       if: github.event.workflow_run.event == 'push'
+#       permissions: {contents: read, actions: read, issues: read}
+#       uses: theaiengineers/factory/.github/workflows/release-gate-beside.yml@<commit>
+#       with:
+#         factory_ref: <the same commit>
+#         line: api
+#         run_id: ${{ github.event.workflow_run.id }}
+#         release_job: "<the exact name of the job that releases>"
+#
+# SAFETY. Nothing from the repository is checked out or run here except, when the factory file names one, the
+# repository's own judge, fetched from the commit the run was for and run with no token (docs/JUDGE.md).
+
+on:
+  workflow_call:
+    inputs:
+      line:
+        description: The id of the line in factory.yml that your release workflow releases.
+        type: string
+        required: true
+      run_id:
+        description: The id of the finished run of your release workflow to look at.
+        type: string
+        required: true
+      release_job:
+        description: The exact name of the job in your release workflow that releases. It runs when you release and is skipped when you hold.
+        type: string
+        required: true
+      factory_ref:
+        description: The version of the factory to run. Use the same ref as in `uses:`.
+        type: string
+        default: main
+    outputs:
+      same:
+        description: "`true`, `false`, or `none` when the run was not one that can be compared."
+        value: ${{ jobs.beside.outputs.same }}
+
+permissions:
+  contents: read
+  actions: read
+  issues: read
+
+jobs:
+  beside:
+    name: factory-release-gate-beside
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      same: ${{ steps.beside.outputs.same }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install the one dependency, by hash, as a prebuilt wheel only
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: What would the factory's gate have said?
+        id: beside
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LINE: ${{ inputs.line }}
+          RUN: ${{ inputs.run_id }}
+          JOB: ${{ inputs.release_job }}
+          FACTORY_UNATTENDED_RELEASES: ${{ vars.FACTORY_UNATTENDED_RELEASES }}
+        run: python3 -m factory.release beside --line "$LINE" --run "$RUN" --job "$JOB"

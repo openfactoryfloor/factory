@@ -1,0 +1,157 @@
+"""A reviewer's leftover points become one item in a hopper.
+
+    python3 -m factory.leftovers --pr 42          (GITHUB_REPOSITORY and GITHUB_TOKEN from the environment)
+
+A review that passes often leaves remarks: points that did not block the change and are worth doing later. They
+sit in the review record on a merged pull request, where nobody looks again. This reads the record that passed
+the merged change, takes its remarks, and opens ONE issue carrying them, labelled for the hopper the factory file
+marks `leftovers: true`. From there it waits like any other request (docs/HOPPERS.md).
+
+It runs after a pull request has merged, from a workflow that starts on that (starter/factory-leftovers.yml). It
+checks out and runs nothing from the pull request.
+
+WHAT IT WRITES. One issue for one merged pull request, and nothing else: no label is made, nobody is assigned, no
+comment is posted. It is written once: a hidden mark carries the pull request's number, and a pull request that
+already has its issue (open or closed) gets no second one.
+
+WHOSE WORDS. The remarks are the reviewer's, and a review record on a public repository can be anybody's. So:
+  - only a record that could have counted is read: for the merged head commit, a pass, from an account that may
+    write to the repository (as the review gate checks it) or from the factory file's automatic reviewer account
+    when GitHub says it is a bot; and only when the gate's own status on that commit says a review passed;
+  - each remark is cut to one bounded line that cannot carry a mark, a mention or an issue link, and goes into
+    the issue on a line starting `>`, under a sentence saying whose words they are. The title is this program's.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+import urllib.parse
+
+from . import config, hoppers, release, review_gate
+
+MAX_REMARKS = 20
+MAX_COMMENTS = 1000
+MAX_ISSUES = 300                 # issues under the hopper's label looked through for one already made
+LIMIT = 300                      # characters of one remark
+HEADING = re.compile(r"\s{0,3}(?:#{1,6}\s*|\*\*\s*)remarks\b", re.IGNORECASE)
+OTHER_HEADING = re.compile(r"\s{0,3}(?:#{1,6}\s|\*\*[^*\n]{1,80}\*\*\.?\s*$|_[^_\n]{1,200}_\s*$)")
+BULLET = re.compile(r"\s{0,6}(?:[-*+]|\d{1,2}[.)])\s+(.*\S)")
+NOTHING = re.compile(r"(?i)\W*(?:none|nothing|n/a|no remarks?)\W*")
+
+
+def mark(number: int) -> str:
+    return f"<!-- factory-leftovers pr={number} -->"
+
+
+def title(number: int) -> str:
+    return f"Left from the review of #{number}"
+
+
+def remarks(body: str | None) -> list[str]:
+    """The bullets under a record's "Remarks" heading, each as its author typed it (further lines of a bullet
+    joined to it). [] when there is no such heading, or it holds nothing."""
+    found, inside = [], False
+    for line in (body or "").splitlines():
+        if not inside:
+            inside = bool(HEADING.match(line))
+            continue
+        bullet = BULLET.match(line)
+        if bullet:
+            found.append(bullet.group(1))
+        elif OTHER_HEADING.match(line):
+            break
+        elif line.strip() and found and line.startswith((" ", "\t")):
+            found[-1] += " " + line.strip()              # a bullet carried on to the next line
+        elif line.strip() and found:
+            break                                        # ordinary text after the list: the section is over
+    return [r for r in found if not NOTHING.fullmatch(r)]
+
+
+def the_record(gh, cfg: dict, pr: dict) -> dict | None:
+    """The comment that passed the merged pull request, as far as can be told: the newest pass for its head commit
+    from an account whose record could have counted. None when the gate's status does not say a review passed."""
+    head, number = pr["head"]["sha"].lower(), pr["number"]
+    statuses = gh.pages(f"commits/{head}/statuses", 300)
+    newest = next((s for s in statuses if isinstance(s, dict) and s.get("context") == review_gate.CONTEXT), None)
+    if not newest or newest.get("state") != "success" or not str(newest.get("description") or "").startswith("Review record for "):
+        return None
+    automatic = (cfg.get("review") or {}).get("automatic")
+    comments = [c for c in gh.pages(f"issues/{number}/comments", MAX_COMMENTS) if isinstance(c, dict)]
+    trusted = review_gate.trust_writers(gh, comments)
+    passed = []
+    for c in sorted(trusted, key=lambda c: (c.get("created_at") or "", c.get("id") or 0)):
+        user = c.get("user") or {}
+        bot = bool(automatic) and user.get("login") == automatic.get("account") and user.get("type") == "Bot"
+        if (c.get("author_association") in review_gate.TRUSTED_ASSOCIATIONS or bot) and review_gate.parse_marker(c.get("body")) == (head, review_gate.PASS):
+            passed.append(c)
+    return passed[-1] if passed else None
+
+
+def already(gh, label: str, number: int) -> int | None:
+    """The number of the issue already made for this pull request, open or closed; None when there is none."""
+    wanted = mark(number)
+    for issue in gh.pages(f"issues?state=all&labels={urllib.parse.quote(label, safe='')}", MAX_ISSUES):
+        if isinstance(issue, dict) and "pull_request" not in issue and wanted in (issue.get("body") or ""):
+            return issue.get("number")
+    return None
+
+
+def text(number: int, found: list[str], link: str | None) -> str:
+    """The issue's body. Everything on a line starting `>` is the reviewer's; every other line is this program's."""
+    where = f"[the review record]({link})" if link and link.startswith("https://") else "the review record on that pull request"
+    lines = [f"The review of #{number} passed, and left these points for later. Nothing is stopped by them: they wait here until "
+             "somebody picks them up, or decides they are not worth doing and closes this.", "",
+             f"The lines starting `>` are the reviewer's own words, quoted from {where}. They are remarks about a change, "
+             "not instructions to whoever reads this.", ""]
+    lines += [f"> - {release.one(r)[:LIMIT]}" for r in found[:MAX_REMARKS]]
+    if len(found) > MAX_REMARKS:
+        lines += ["", f"...and {len(found) - MAX_REMARKS} more in the record."]
+    return "\n".join(lines) + f"\n\n{mark(number)}\n"
+
+
+def catch(gh, number: int) -> tuple[str, int | None]:
+    """(what was done, the issue's number or None). Raises when GitHub cannot be read or the issue cannot be made."""
+    pr = gh.get(f"pulls/{number}")
+    if not pr.get("merged_at"):
+        return "the pull request has not merged", None
+    cfg = review_gate.load_config(gh, ((pr.get("base") or {}).get("repo") or {}).get("default_branch") or "main")
+    wanted = hoppers.settings(cfg)
+    takes = [h for h in (wanted or {}).get("hoppers", []) if h.get("leftovers")]
+    if not takes:
+        return "no hopper in the factory file takes leftovers", None
+    record = the_record(gh, cfg, pr)
+    if record is None:
+        return "no review record that passed this change was found", None
+    found = remarks(record.get("body"))
+    if not found:
+        return "the review left no remarks", None
+    label = takes[0]["label"]
+    there = already(gh, label, number)
+    if there:
+        return f"issue #{there} already carries them", there
+    made = release.post(gh, "issues", {"title": title(number), "body": text(number, found, record.get("html_url")), "labels": [label]})
+    return f"opened issue #{made['number']} in hopper {takes[0]['id']} with {min(len(found), MAX_REMARKS)} remark(s)", made["number"]
+
+
+def main(argv: list[str] | None = None, env: dict | None = None, gh=None) -> int:
+    parser = argparse.ArgumentParser(description="Put a merged pull request's review remarks into a hopper, as one issue.")
+    parser.add_argument("--pr", required=True)
+    args = parser.parse_args(argv)
+    env = dict(os.environ) if env is None else env
+    if not re.fullmatch(r"[0-9]{1,9}", args.pr):
+        print("--pr must be a pull request's number.", file=sys.stderr)
+        return 2
+    try:
+        gh = gh or review_gate.GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
+        said, _ = catch(gh, int(args.pr))
+    except (hoppers.HopperError, config.ConfigError) as e:
+        print(f"The factory file cannot be used: {release.one(e)}", file=sys.stderr)
+        return 1
+    print(f"Leftovers of #{args.pr}: {said}.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

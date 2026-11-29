@@ -6,7 +6,7 @@ The line starts when a change is proposed. Hoppers and the bin are what comes be
 - **The bin is an output.** Where work lands when the line could not sort it, for a person to decide what happens next.
 - **Nothing goes from the bin back onto the line directly.** A person puts it into a hopper, and it comes in again from there, past that hopper's rule.
 
-**What is built (from version 0.22.0) only reads and reports.** The factory says what is waiting in each hopper, what is in the bin and why, and how long requests take. It starts no work, moves no item and writes nothing to GitHub. Rules for each hopper, an agent that reviews a hopper, and an agent that picks items up are not built.
+**What is built reads and reports** (from version 0.22.0). The factory says what is waiting in each hopper, what is in the bin and why, and how long requests take. It starts no work and moves no item. One optional part writes, and only one thing: [a review's leftover points](#a-reviews-leftover-points) become an issue in a hopper (0.23.0). Rules for each hopper, an agent that reviews a hopper, and an agent that picks items up are not built.
 
 ## Naming them
 
@@ -26,7 +26,7 @@ bin:
   unanswered: 72               # hours a sent-back change may go without a new version before it counts as stuck
 ```
 
-A hopper is a GitHub label you already use, given a name. Nothing has to be created or moved: label an issue and it is in the hopper. An issue carrying two hoppers' labels waits in the first one listed. `bin: {}` takes the three numbers as shown; `bin:` with nothing after it is refused, as a slip.
+A hopper is a GitHub label you already use, given a name. Nothing has to be created or moved: label an issue and it is in the hopper. An issue carrying two hoppers' labels waits in the first one listed. A hopper may also say `leftovers: true` (below). `bin: {}` takes the three numbers as shown; `bin:` with nothing after it is refused, as a slip.
 
 One bin for now. The factory file takes `bin`, not a list, until there is real use to say how bins should be split.
 
@@ -72,6 +72,30 @@ In the last 7 days: 6 requests done, typically 2 days from asked to done; 4
 - **Done** is a request closed in the window, other than as "not planned".
 - **Asked to live** follows a request to the pull request whose description closes it in GitHub's own words (`Fixes #31`), and that pull request to the release that carried it ([releases in the record](EVENTS.md#releases)). A request closed by hand, or closed from another repository, counts as done and is not traced. With no release line named, nothing is traced.
 
+## A review's leftover points
+
+A review that passes often leaves remarks: points that did not block the change and are worth doing later. They sit in the review record on a merged pull request, where nobody looks again. This puts them in a hopper.
+
+Mark one hopper, and add the workflow:
+
+```yaml
+hoppers:
+  - id: bugs
+    label: bug
+    leftovers: true            # the remarks a passing review leaves become one issue here
+```
+
+Copy `starter/factory-leftovers.yml` to `.github/workflows/factory-leftovers.yml` and replace `COMMIT` with the factory version's commit id, in both places. The label must already exist in the repository.
+
+After each pull request merges, the factory reads the record that passed it, takes the bullets under its "Remarks" heading, and opens **one issue** titled "Left from the review of #N" with them quoted, labelled for that hopper. From there it waits like any other request.
+
+- **Once.** A pull request that already has its issue, open or closed, gets no second one. Close the issue as "not planned" when the points are not worth doing, and it stays closed.
+- **Only a record that could have counted is read**: a pass for the merged commit, from an account that may write to the repository or from the factory file's automatic reviewer when GitHub says it is that bot, and only when the gate's own status says a review passed. A stranger's comment is not read, however it is dressed.
+- **The remarks are quoted.** Each is cut to one line of at most 300 characters that cannot carry a mention, an issue link or one of the factory's marks, and goes on a line starting `>` under a sentence saying whose words they are. The first twenty are carried; the issue says when there were more.
+- **Nothing else is written.** Nobody is assigned, no label is made, no comment is posted. No remarks, no hopper marked, or a pull request that skipped review: nothing happens.
+- **It needs** `issues: write`, with `pull-requests: read`, `statuses: read` and `contents: read`. It never checks out or runs the pull request's code.
+- It reads the newest passing record. Remarks in an earlier record on the same pull request, since answered or not, are not carried.
+
 ## What to know
 
 - **It reads issues as GitHub has them now.** Up to 1,000 open issues and pull requests; with more, the report says the lists may be short. At most 100 closed requests are read for each hopper in the window.
@@ -88,6 +112,5 @@ In the last 7 days: 6 requests done, typically 2 days from asked to done; 4
 - A rule for each hopper: what may be picked up without a person.
 - A hopper review: an agent that reads a hopper and suggests what to do next.
 - Anything that picks an item up and builds it.
-- A reviewer's leftover points becoming items by themselves.
 - Hoppers fed from anywhere but GitHub issues.
 - More than one bin.

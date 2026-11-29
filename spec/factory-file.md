@@ -58,10 +58,10 @@ bin:
 
 | Key | Meaning |
 |---|---|
-| `hoppers` | A list. Each hopper is an input: an `id` (letters, digits, `-` and `_`) and the `label` whose open issues are waiting in it |
+| `hoppers` | A list. Each hopper is an input: an `id` (letters, digits, `-` and `_`) and the `label` whose open issues are waiting in it. One hopper may say `leftovers: true`: the remarks a passing review leaves become one issue there (version 0.23.0) |
 | `bin` | The output for work the line could not sort. `label` (optional) lets a person put an issue there by hand. `held_after` and `unanswered` are hours, `sent_back` a number of times: when a held release, or a sent-back change, counts as in the bin |
 
-Both are optional, and from version 0.22.0 they are only read and reported ([hoppers and the bin](../docs/HOPPERS.md)). Any other key under them is refused.
+Both are optional. From version 0.22.0 they are read and reported, and `leftovers` is the one thing that writes ([hoppers and the bin](../docs/HOPPERS.md)). Any other key under them is refused.
 
 ## `risk`: what needs extra care
 

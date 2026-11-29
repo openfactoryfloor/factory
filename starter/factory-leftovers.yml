@@ -1,0 +1,26 @@
+name: factory-leftovers
+
+# Starter: a merged pull request's review remarks become one issue in a hopper (the factory's docs/HOPPERS.md).
+# Copy to `.github/workflows/factory-leftovers.yml` and replace COMMIT, in both places, with the full commit id of
+# the factory version you use (0.23.0 or later). In factory.yml, mark one hopper `leftovers: true`.
+#
+# It starts when a pull request closes and does something only when it merged. It never checks out or runs the
+# pull request's code.
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: read
+  issues: write
+
+jobs:
+  leftovers:
+    if: github.event.pull_request.merged == true
+    uses: theaiengineers/factory/.github/workflows/hopper-leftovers.yml@COMMIT
+    with:
+      factory_ref: COMMIT
+      pr: ${{ github.event.pull_request.number }}

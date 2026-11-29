@@ -55,7 +55,7 @@ people:
 
 **Owner decides** what goes under `changed`. What each key means: [the factory file](../spec/factory-file.md). What the rules do with them: [the release gate](RELEASE_GATE.md).
 
-Use factory version 0.19.0 or later for everything in this guide, and the same version in every workflow that reads `factory.yml`, stage 1's included: an older version refuses keys it does not know.
+Use factory version 0.20.0 or later for everything in this guide (the starter files for the release half arrived in it), and the same version in every workflow that reads `factory.yml`, stage 1's included: an older version refuses keys it does not know.
 
 ## Step 3. The release workflow
 

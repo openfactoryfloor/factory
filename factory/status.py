@@ -396,7 +396,7 @@ def hopper_lines(found, days: int) -> list[str]:
             lines.append(f"    ...and {len(items) - HOPPER_LISTED} more.")
     if used:
         doing, most = len(builder["in_progress"]), builder["at_once"]
-        lines.append(f"  A builder may have {most} item{'s' if most != 1 else ''} in progress at a time; {doing} {'is' if doing == 1 else 'are'} now."
+        lines.append(f"  The builder may have {most} item{'s' if most != 1 else ''} in progress at a time; {doing} {'is' if doing == 1 else 'are'} now."
                      + (f" Next: #{builder['next']}." if builder.get("next") else ""))
     if found["bin"] is not None:
         items = found["bin"]["items"]

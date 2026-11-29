@@ -324,13 +324,16 @@ ASK = "Review the change given on standard input, as your instructions say."
 
 WORK_TOOLS = "Read,Edit,Write,Glob,Grep"      # what the builder's model may use: files in its directory, no commands, no network
 WORK_TURNS = 80
+# Where a running program's environment can be read back as a file. The model's credential is in its program's
+# environment and nowhere on disk, so these are refused to it outright, whatever else it may read.
+OUT_OF_REACH = ("Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)")
 
 
 def claude_command(binary: str, model: str | None, system: str | None = None, ask: str = ASK, work: bool = False) -> list[str]:
     """One model call with no project settings and no saved session. Ordinarily the model has no tools and one
     turn. With `work` (the builder) it may read and edit files in the directory it is run in, and nothing else:
     no commands, no network, and only the (empty) user settings, so nothing the directory holds is run as a hook."""
-    command = [binary, "--print", "--output-format", "json", "--tools", WORK_TOOLS if work else "", "--disallowedTools", "mcp__*",
+    command = [binary, "--print", "--output-format", "json", "--tools", WORK_TOOLS if work else "", "--disallowedTools", "mcp__*", *(OUT_OF_REACH if work else ()),
                "--strict-mcp-config", "--setting-sources", "user" if work else "project,local", "--no-session-persistence",
                "--max-turns", str(WORK_TURNS if work else 1), "--system-prompt", SYSTEM if system is None else system]
     command += ["--permission-mode", "acceptEdits"] if work else []

@@ -6,7 +6,7 @@ The line starts when a change is proposed. Hoppers and the bin are what comes be
 - **The bin is an output.** Where work lands when the line could not sort it, for a person to decide what happens next.
 - **Nothing goes from the bin back onto the line directly.** A person puts it into a hopper, and it comes in again from there, past that hopper's rule.
 
-**What is built.** The factory says what is waiting in each hopper, what is in the bin and why, and how long requests take (version 0.22.0). [A review's leftover points](#a-reviews-leftover-points) become an issue in a hopper (0.23.0). [Each hopper has a rule](#each-hoppers-rule) for whether work may start without a person, and a [hopper review](HOPPER_REVIEW.md) suggests what to do next (0.24.0). Each part is switched on separately, and a project that names its hoppers and nothing else gets a report and no more.
+**What is built.** The factory says what is waiting in each hopper, what is in the bin and why, and how long requests take (version 0.22.0). [A review's leftover points](#a-reviews-leftover-points) become an issue in a hopper (0.23.0). [Each hopper has a rule](#each-hoppers-rule) for whether work may start without a person, and a [hopper review](HOPPER_REVIEW.md) suggests what to do next (0.24.0). [The builder](BUILDER.md) picks an item up and builds it (0.25.0). Each part is switched on separately, and a project that names its hoppers and nothing else gets a report and no more.
 
 ## Naming them
 
@@ -71,10 +71,10 @@ Waiting to be worked on
   features (each waits for a person's go-ahead): 2 waiting, the oldest for 6 days.
     #5: waiting 6 days.
     #6: waiting 4 days. A person gave it the go-ahead.
-  A builder may have 1 item in progress at a time; 1 is now.
+  The builder may have 1 item in progress at a time; 1 is now.
 ```
 
-Setting the rule starts nothing. The part that would pick an item up and build it is not built yet (see the end of this page); until it is, the rule is shown in the report and acted on by nobody.
+Setting the rule starts nothing by itself. Work starts only where [the builder](BUILDER.md) is also installed (0.25.0); without it the rule is shown in the report and acted on by nobody.
 
 ## What lands in the bin
 
@@ -156,6 +156,6 @@ After each pull request merges, the factory reads the record that passed it, tak
 
 ## What is not built
 
-- Anything that picks an item up and builds it.
+- A builder that takes a sent-back change up again. Today a built change that is sent back waits for a person.
 - Hoppers fed from anywhere but GitHub issues.
 - More than one bin.

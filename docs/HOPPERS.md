@@ -74,6 +74,8 @@ Waiting to be worked on
   The builder may have 1 item in progress at a time; 1 is now.
 ```
 
+Every factory workflow that reads the hoppers (the leftovers workflow, the hopper review, the builder) must be on version 0.24.0 or later before you add these keys: an older one refuses a key it does not know.
+
 Setting the rule starts nothing by itself. Work starts only where [the builder](BUILDER.md) is also installed (0.25.0); without it the rule is shown in the report and acted on by nobody.
 
 ## What lands in the bin

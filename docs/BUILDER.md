@@ -27,7 +27,7 @@ A built change that is **closed without being accepted** leaves its branch behin
 ## What a built change may not touch
 
 - Anything under `.github/` (your workflows), and `factory.yml`: the rules the change will be judged by.
-- More than 40 files, or more than about 300,000 characters of change.
+- More than 40 files, or more than about 60,000 characters of change.
 - Anything but ordinary text files: no binary file, no link, no submodule.
 
 A change that breaks one of these is not used, and the item goes to the bin. They are checked twice, once by each job.
@@ -50,7 +50,9 @@ The starter runs hourly and whenever you start it by hand, optionally for one it
 - **The same model family builds and reviews.** The automatic reviewer is a fresh model that has seen nothing but the change, and its pass counts only for the levels your factory file says (`passes`); a high-risk change still needs a person. If you want a person to look at every built change, require a person's review in your branch rules.
 - **A `go` label is a person vouching for the request as it reads then.** If its author rewrites it afterwards, the builder builds what it says now. The result is still only a pull request, judged like any other.
 - **The two jobs.** The job that asks the model holds the model's credential and can only read your repository. The job that pushes the branch and opens the pull request never holds the credential, checks the first job's result again, and asks the hopper's rule again before it writes anything. The workflow's token cannot change workflow files, whatever a change says.
-- **A failed model call leaves the item where it is,** with a warning on the run, and the next run tries again.
+- **A build that comes to nothing is not repeated.** If the model runs out of steps or time, or does not finish properly, a build has been spent, so the item goes to the bin and a person decides whether it is tried again. Only a failure that cost nothing (no credential, a refused credential, the provider failing) leaves the item waiting for the next run, with a warning on that run.
+- **One stuck change stops the builder.** With `at_once: 1`, a built change that is sent back and left open counts as in progress, so nothing else is built until a person fixes or closes it.
+- **If a workflow named in `start` cannot be started,** the pull request is still opened and the run fails saying which, so you can start it by hand and add its `workflow_dispatch:` trigger.
 - If your main branch moves while an item is being built and the change no longer fits, nothing is opened and the next run builds it again.
 
 ## What is not built

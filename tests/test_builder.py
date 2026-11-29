@@ -101,10 +101,23 @@ class Build(unittest.TestCase):
             self.assertEqual((result["action"], result["kind"]), ("bin", kind))
         self.assertEqual(builder.build(Site(issues=[BUG], branches=["factory/item-3"]), ENV, repo(), CFG, now=NOW, call=model())["kind"], "tried")
 
-    def test_a_failed_model_call_or_a_leak_leaves_the_item_where_it_is(self):
-        for call in (model(reviewer.ReviewerError("The model call failed")), model("not a form"), model({**FORM, "title": "sk-secret-credential"})):
+    def test_a_build_spent_for_nothing_goes_to_the_bin_and_only_one_that_cost_nothing_is_tried_again(self):
+        # Out of steps or time, no form at the end, a result carrying the credential: a build was spent.
+        for call in (model(reviewer.ReviewerError("The model did not answer in time")), model("not a form"), model({**FORM, "title": "sk-secret-credential"})):
+            result = builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=call)
+            self.assertEqual((result["action"], result["kind"]), ("bin", "unfinished"))
+        for call in (model(reviewer.NotAsked("The model call failed (status 529)")), model(reviewer.CredentialRefused("refused"))):
             result = builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=call)
             self.assertEqual((result["action"], result["warn"]), ("skip", True))
+
+    def test_a_sentence_before_the_form_is_allowed_and_the_result_must_fit_the_hand_over(self):
+        def chatty(prompt, environ, model, system=None, ask=None, seconds=0, work=None):
+            (pathlib.Path(work) / "till.py").write_text("total = 2\n")
+            return "All done. Here is the form:\n" + json.dumps(FORM) + "\n"
+        self.assertEqual(builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=chatty)["action"], "build")
+        wide = model(edit=lambda w: (pathlib.Path(w) / "t.txt").write_text("\u00e9" * 40_000))      # each becomes six characters as JSON
+        self.assertEqual(builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=wide)["kind"], "too-large")
+        self.assertLess(builder.MAX_RESULT, 131_072)
         self.assertEqual(builder.build(Site(issues=[BUG]), {"PATH": ""}, repo(), CFG, now=NOW, call=model())["action"], "skip")       # no credential
         self.assertEqual(builder.build(Site(issues=[]), ENV, repo(), CFG, now=NOW, call=model())["action"], "skip")
 
@@ -162,6 +175,27 @@ class Record(unittest.TestCase):
         self.assertEqual((p1, labels, p2), ("issues/3/labels", {"labels": ["factory-bin"]}, "issues/3/comments"))
         self.assertIn("the builder judged it could not build this as asked", comment["body"])
         self.assertIn("> `Too 'vague' <! -- x -- >`", comment["body"])
+
+    def test_a_pull_request_github_refuses_leaves_no_branch_and_a_check_that_cannot_start_is_said(self):
+        class Refusing(Site):
+            def _request(self, method, path, body=None):
+                if (method, path) == ("POST", "pulls") or "nothing.yml" in path:
+                    raise urllib.error.HTTPError("u", 403, "no", {}, io.BytesIO(b""))
+                return super()._request(method, path, body)
+        with self.assertRaises(builder.BuilderError) as stopped:
+            self.record(self.built(), Refusing(issues=[BUG]))
+        self.assertIn("Allow GitHub Actions to create", str(stopped.exception))
+
+        class Halfway(Site):
+            def _request(self, method, path, body=None):
+                if "nothing.yml" in path:
+                    raise urllib.error.HTTPError("u", 404, "no", {}, io.BytesIO(b""))
+                return super()._request(method, path, body)
+        gh = Halfway(issues=[BUG])
+        with self.assertRaises(builder.BuilderError) as stopped:
+            self.record(self.built(), gh, start=["nothing.yml", "tests.yml"])
+        self.assertIn("as pull request #60, but could not start nothing.yml", str(stopped.exception))
+        self.assertEqual([w[1] for w in gh.wrote], ["pulls", "actions/workflows/tests.yml/dispatches"])     # the rest still started
 
     def test_a_result_that_cannot_be_read_writes_nothing(self):
         for bad in (None, {"action": "build", "item": 3}, {"action": "bin", "item": 3, "kind": "because", "said": ""}, {"action": "build", "item": "3", "patch": "x", "title": "", "untested": "", "summary": []}):

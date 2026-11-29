@@ -44,7 +44,9 @@ import urllib.parse
 from . import config, hoppers, review_gate, reviewer
 
 MARK = "<!-- factory-builder item=%d -->"
-MAX_PATCH = 300_000              # characters of a patch; a job's result has to fit in a megabyte
+MAX_PATCH = 60_000               # characters of a patch
+MAX_RESULT = 100_000             # characters of the whole result as JSON: it is handed to the record job in one
+                                 # environment variable, and Linux refuses one over 131,072 bytes
 MAX_FILES = 40                   # files one built change may touch
 MODEL_SECONDS = 2400             # one build
 TEXT = 3000                      # characters of the item's text given to the model
@@ -58,8 +60,9 @@ WHY = {
     "declined": "the builder judged it could not build this as asked",
     "nothing": "the builder finished without changing any file",
     "off-limits": "the change it made touched the workflows or the factory file, which a built change may not",
-    "too-large": f"the change it made was too large (more than {MAX_FILES} files, or too much text)",
+    "too-large": f"the change it made was too large (more than {MAX_FILES} files, or more than about {MAX_PATCH:,} characters)",
     "not-text": "the change it made carried something other than ordinary text files",
+    "unfinished": "the builder did not finish: it ran out of steps or time, or did not end with the form it was asked for",
     "tried": "it was built once already (the branch is still there) and that change was not accepted",
 }
 
@@ -93,7 +96,9 @@ class BuilderError(RuntimeError):
 
 
 def git(work: str, *args: str, feed: str | None = None, run=subprocess.run) -> str:
-    done = run(["git", "-C", work, *args], input=feed, capture_output=True, text=True, timeout=300)
+    """git in `work`, which the model may have edited: it is never handed a credential from this process."""
+    env = {k: v for k, v in os.environ.items() if k not in reviewer.CREDENTIALS + ("GITHUB_TOKEN", "FACTORY_REVIEWER_KEY")}
+    done = run(["git", "-C", work, *args], input=feed, capture_output=True, text=True, timeout=300, env=env)
     if done.returncode != 0:
         raise BuilderError(f"git {args[0]} failed")
     return done.stdout
@@ -142,6 +147,21 @@ def build_prompt(issue: dict, fence: str | None = None) -> str:
     ])
 
 
+def read_form(text):
+    """The closing form in the model's reply. After a long session it often says a sentence first, so the last
+    JSON object in the reply is taken when the reply as a whole is not one."""
+    try:
+        return reviewer.read_object(text)
+    except reviewer.ReviewerError:
+        at = text.rfind('{"built"') if isinstance(text, str) else -1
+        if at < 0:
+            raise
+        try:
+            return json.JSONDecoder().raw_decode(text[at:])[0]
+        except json.JSONDecodeError as e:
+            raise reviewer.ReviewerError("The model did not finish with the form it was asked for") from e
+
+
 def check_form(answer) -> dict:
     """The model's closing form, checked and bounded. Raises ReviewerError when it is not the form."""
     if not isinstance(answer, dict) or type(answer.get("built")) is not bool:
@@ -183,9 +203,16 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
         return {"action": "bin", "item": number, "kind": "tried", "said": ""}
     try:
         reviewer.credential(environ)
-        form = check_form(reviewer.read_object(call(build_prompt(issue), environ, model, system=SYSTEM, ask=ASK, seconds=MODEL_SECONDS, work=work)))
     except reviewer.ReviewerError as e:
-        return {"action": "skip", "why": str(e), "warn": True}          # the item stays where it is, for the next run
+        return {"action": "skip", "why": str(e), "warn": True}
+    try:
+        form = check_form(read_form(call(build_prompt(issue), environ, model, system=SYSTEM, ask=ASK, seconds=MODEL_SECONDS, work=work)))
+    except (reviewer.NotAsked, reviewer.CredentialRefused) as e:
+        return {"action": "skip", "why": str(e), "warn": True}          # no work was done: the item stays, for the next run
+    except reviewer.ReviewerError:
+        # A build was spent and came to nothing. Trying again every run would spend another each time, so the
+        # item goes to the bin, and a person decides whether it is tried again.
+        return {"action": "bin", "item": number, "kind": "unfinished", "said": ""}
     if not form["built"]:
         return {"action": "bin", "item": number, "kind": "declined", "said": form["why_not"]}
     why, patch = staged(work, run)
@@ -194,7 +221,9 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
     result = {"action": "build", "item": number, "base": git(work, "rev-parse", "HEAD", run=run).strip(), "patch": patch,
               "title": form["title"], "summary": form["summary"], "untested": form["untested"], "model": model or ""}
     if reviewer.leaks(json.dumps(result), environ):
-        return {"action": "skip", "why": "the result carried a credential and was thrown away", "warn": True}
+        return {"action": "bin", "item": number, "kind": "unfinished", "said": ""}
+    if len(json.dumps(result)) > MAX_RESULT:
+        return {"action": "bin", "item": number, "kind": "too-large", "said": ""}
     return result
 
 
@@ -268,15 +297,29 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
     title = result["title"] or f"Item #{number}"
     git(work, *BOT, "commit", "-q", "-m", f"{title}\n\nFixes #{number}\nBuilt by the factory's builder.", run=run)
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
-    made = json.loads(gh._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result)}))
+    try:
+        made = json.loads(gh._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result)}))
+    except urllib.error.HTTPError as e:
+        # The branch would otherwise be left behind and read, next run, as a change that was built and not accepted.
+        gh._request("DELETE", f"git/refs/heads/{name}")
+        raise BuilderError(f"GitHub would not open the pull request (status {e.code}), so nothing was left behind and the item is still waiting. Check the "
+                           "repository setting \"Allow GitHub Actions to create and approve pull requests\" (Settings, Actions, General).") from e
     # A pull request opened with a workflow's own token starts no other workflow. So the project's checks are
     # started here, by name, and the review gate is run here, as the automatic reviewer's record step runs it.
-    for workflow in start:
-        gh._request("POST", f"actions/workflows/{workflow}/dispatches", {"ref": name})
-    for workflow in start_with_pr:
-        gh._request("POST", f"actions/workflows/{workflow}/dispatches", {"ref": branch, "inputs": {"pr": str(made["number"])}})
+    wanted = [(w, {"ref": name}) for w in start] + [(w, {"ref": branch, "inputs": {"pr": str(made["number"])}}) for w in start_with_pr]
+    failed = []
+    for workflow, body in wanted:
+        try:
+            gh._request("POST", f"actions/workflows/{workflow}/dispatches", body)
+        except urllib.error.HTTPError:
+            failed.append(workflow)
     code = (run_gate or (lambda: review_gate.main(["--pr", str(made["number"])])))()
-    return f"Built #{number} as pull request #{made['number']}" + (", but the review gate did not finish: re-run it" if code else ".")
+    said = f"Built #{number} as pull request #{made['number']}"
+    if failed or code:
+        raise BuilderError(said + ", but " + " and ".join(
+            ([f"could not start {', '.join(failed)} (each needs a `workflow_dispatch:` trigger): start {'them' if len(failed) > 1 else 'it'} by hand"] if failed else [])
+            + (["the review gate did not finish: re-run it"] if code else [])) + ".")
+    return said + "."
 
 
 def workflows(text: str) -> list[str]:

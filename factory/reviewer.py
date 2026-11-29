@@ -80,6 +80,10 @@ class ReviewerError(RuntimeError):
     """The model could not be asked, or its answer cannot be used. The message is safe to print."""
 
 
+class NotAsked(ReviewerError):
+    """The model did no work: its program is missing, or its provider failed. Asking again costs nothing lost."""
+
+
 class CredentialRefused(ReviewerError):
     """The provider would not accept the credential. Asking again cannot help until a person replaces it."""
 
@@ -325,8 +329,9 @@ ASK = "Review the change given on standard input, as your instructions say."
 WORK_TOOLS = "Read,Edit,Write,Glob,Grep"      # what the builder's model may use: files in its directory, no commands, no network
 WORK_TURNS = 80
 # Where a running program's environment can be read back as a file. The model's credential is in its program's
-# environment and nowhere on disk, so these are refused to it outright, whatever else it may read.
-OUT_OF_REACH = ("Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)")
+# environment and nowhere on disk, so these are refused to it outright, whatever else it may read. So is writing
+# under .git/, where a setting could make git run a command.
+OUT_OF_REACH = ("Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)", "Edit(.git/**)", "Write(.git/**)")
 
 
 def claude_command(binary: str, model: str | None, system: str | None = None, ask: str = ASK, work: bool = False) -> list[str]:
@@ -354,7 +359,7 @@ def call_claude(prompt: str, environ, model: str | None = None, binary: str = "c
             done = run(claude_command(binary, model, system, ask, bool(work)), input=prompt, capture_output=True, text=True,
                        cwd=work or empty, env=env, timeout=seconds)
         except FileNotFoundError as e:
-            raise ReviewerError("The claude program is not installed") from e
+            raise NotAsked("The claude program is not installed") from e
         except subprocess.TimeoutExpired as e:
             raise ReviewerError("The model did not answer in time") from e
     try:
@@ -367,8 +372,8 @@ def call_claude(prompt: str, environ, model: str | None = None, binary: str = "c
         status = status if isinstance(status, int) and not isinstance(status, bool) else None
         if status in REFUSED_STATUSES:
             raise CredentialRefused(f"The model's provider refused the credential (status {status})")
-        raise ReviewerError(f"The model call failed (exit code {done.returncode}, {kind or 'no reason given'}"
-                            + (f", status {status})" if status else ")"))
+        raise (NotAsked if status else ReviewerError)(f"The model call failed (exit code {done.returncode}, {kind or 'no reason given'}"
+                                                      + (f", status {status})" if status else ")"))
     if isinstance(envelope.get("result"), str) and leaks(envelope["result"], environ):
         raise ReviewerError("The model's answer carried a credential and was thrown away")
     return envelope.get("result")

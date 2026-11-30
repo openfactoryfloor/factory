@@ -16,15 +16,15 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 
 | On the floor | What it is |
 |---|---|
-| Funnels at the top left | The [hoppers](HOPPERS.md): where requests wait. Each holds its requests as outlined crates, with a count. A green valve opens by itself (an agent may start on these); an amber one waits for a person |
+| Funnels at the top left | The [hoppers](HOPPERS.md): where work comes in. Each of yours holds its requests as outlined crates, with a count; a green valve opens by itself (an agent may start on these), an amber one waits for a person. The last funnel is the pull-request hopper, the front door for finished work: every project has it, and the number on it is the pull requests open now |
 | The belt | One wide conveyor, the same width everywhere work travels: through the front door, down the right side, back along, and down the left side to each release line. A change is a crate with its number on it (`#12`), riding in the belt |
 | The stations on the belt | The belt runs through each: its name above, a window, and what it does below. Built here, then the tests, then the review. A station pulls work off the belt into its window, holds it a moment, gives it a tick or a cross, and sends it on |
 | The loop over the top | The rework loop: a change that fails its tests or its review goes up and over, back to where it was built |
 | The dashed boxes under stations | Holding bays, where work stops and waits: sent back and waiting to be reworked (under "built here"); needs a person's review (under the review); held for a person (under each line's gate) |
 | "Done: no release needed" | Where accepted work leaves when no release line carries it: a document, a test, a setting. It counts them |
-| The skip at the very bottom, where the belt ends | The [bin](HOPPERS.md): what is waiting for a person to decide. A crate bound for it carries a small bin marker, rides past every station, and drops in at the bottom |
+| The skip at the bottom right, where the belt ends | The [bin](HOPPERS.md): what is waiting for a person to decide. It is the very end of the line: past "completed" the belt runs on down into it. A crate bound for it carries a small bin marker, rides forwards past every station, and drops in at the end |
 | Each release line | The belt carries on through that line's stations, whatever the project's factory file names them (staging, gate, shipping, evaluate; or only a gate). Each takes the work in and ticks it. The gate has a bar across the belt: down and red when a release is held, lifted and green when the line is flowing. Accepted work waits on the line for its next release |
-| "Completed", at the end of each line | Work that has been released, with how many, and a lamp: green when flowing, amber when held, red when stopped or undone |
+| "Completed", at the end of each line | Work that has been released, with how many changes, and a lamp: green when flowing, amber when held, red when stopped or undone |
 
 A crate's colour says how it is doing: plain for on its way, amber for needs a person, red for sent back or failing, green for passed. The key under the drawing says so.
 
@@ -32,13 +32,13 @@ A crate's colour says how it is doing: plain for on its way, amber for needs a p
 
 **Play the history.** Press play once and the last week runs through by itself, as work going through the stations.
 
-- A new change appears in "built here", gets its tick, and rides the belt to the tests, where it is pulled into the station's window.
+- A new change drops out of the pull-request hopper (or, when the builder made it from a request, out of a hopper an agent may start from), rides into "built here", gets its tick, and rides on to the tests, where it is pulled into the station's window.
 - The tests give it a tick, and it rides on into the review; or a cross, and it leaves by the top of the station, goes up and over the rework loop, and drops into the holding bay under "built here".
 - When it is reworked it comes up into "built here" again, gets its tick, and sets off for the tests once more.
 - The review does the same: a tick sends it on to "ready to merge", a cross sends it round the loop.
 - Accepted, it rides to the end, down the right side and back along. If no release line carries it, it leaves at "done: no release needed". Otherwise it rides down to its line and waits.
 - At a release it goes through the line's stations in turn, each pulling it in and ticking it. At the gate, a held release gets a hold mark and drops into the holding bay; one that goes out carries on through the stations after the gate to "completed".
-- A release that fails part-way, or is undone after going out, gets a cross and the bin's marker, and rides down to the bin. The record says that a release failed, not at which station, so the cross is shown where the work stood.
+- A release that fails part-way, or is undone after going out, gets a cross and the bin's marker, and rides on forwards, off the end of its line and down into the bin, where it stays. The record says that a release failed, not at which station, so the cross is shown where the work stood.
 
 Nothing jumps across the floor. Choose a speed (slow to very fast), drag the slider, or move one step at a time; "Back to now" returns to the present. The moment something is sent to the bin is not recorded yet, so that ride is not in the history: the bin shows what is in it now.
 
@@ -46,7 +46,7 @@ Nothing jumps across the floor. Choose a speed (slow to very fast), drag the sli
 
 The history goes back as far as the status report does, and does not yet include the hoppers and the bin: their crates are shown faded, as they are now.
 
-**It fits the window.** The line is laid out to the width there is, and laid out again when the window changes: belts lengthen, machines spread out, queues hold more. Below about 900 pixels wide the whole drawing shrinks to fit.
+**It fits the window.** The line is laid out to the width there is, and laid out again when the window changes. A floor that is only a little too tall for the window is drawn smaller so that all of it shows, with the play bar under it. A floor of many lines keeps its size and scrolls; while the history plays it brings the part each step is about into view, unless you untick "follow the action". Below about 900 pixels wide the whole drawing shrinks to fit.
 
 The building is drawn at once, from the factory file. Today's work is then read from GitHub, which takes up to a minute on a busy project. The page reads when it opens and when you press "Read again", and not by itself ([why](#githubs-hourly-allowance)).
 

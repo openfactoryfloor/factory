@@ -1,0 +1,134 @@
+"""What has happened, kept: the history a reading of GitHub gives is added to what earlier readings gave.
+
+A reading of GitHub (status.py) looks back a week. The app's history was that week and no more, and it forgot
+whatever GitHub no longer says: a request that sat in the bin and was then taken out leaves no trace there. So each
+reading's steps are added to a file on this machine, and the history the app shows is everything in that file:
+
+    steps       each thing that happened, once, however many readings saw it: a change opened, passed, was sent back,
+                accepted; a release held, let go, stopped at a station, undone; a request arriving in a hopper,
+                landing in the bin, leaving
+    titles      of the changes and requests the steps name
+    the last reading, whole, so that the app can show the floor the moment it starts and read GitHub behind it
+
+WHAT IS KEPT is what GitHub said about the project (titles are other people's words), in the person's own cache
+directory, in a file only they can read: the same care as kept.py. The token is never kept. It is a cache of
+GitHub's account and of nothing else: deleting it loses the steps older than a week and nothing more.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import threading
+
+from . import kept
+
+FORMAT = 1
+MAX_STEPS = 20_000               # the oldest go first
+MAX_NAMED = 5_000                # titles kept, of changes and of requests
+LISTED = 8                       # status.HOPPER_LISTED: a hopper showing this many may hold more than it names
+
+
+def key(step: dict) -> str:
+    return "|".join(str(step.get(k) if step.get(k) is not None else "") for k in ("when", "change", "request", "line", "step"))
+
+
+def waiting_steps(report: dict) -> tuple[list[dict], dict, dict, bool]:
+    """(steps, {request: where it waits now}, {request: title and link}, whether every waiting request was named)
+    from a report's hoppers: each request's arrival in its hopper, and each landing in the bin."""
+    found = report.get("hoppers") if isinstance(report.get("hoppers"), dict) else {}
+    steps, where, named, whole = [], {}, {}, not found.get("cut_short")
+    for hopper in found.get("hoppers") or []:
+        listed = hopper.get("waiting") or []
+        whole = whole and len(listed) < LISTED
+        for item in listed:
+            if type(item.get("number")) is int and item.get("since"):
+                steps.append({"when": item["since"], "request": item["number"], "step": "arrived", "hopper": hopper["id"]})
+                where[str(item["number"])] = hopper["id"]
+                named[str(item["number"])] = {"title": item.get("title") or "", "url": item.get("url")}
+    listed = (found.get("bin") or {}).get("items") or []
+    whole = whole and len(listed) < LISTED
+    for item in listed:
+        if type(item.get("number")) is int and item.get("since"):
+            what = "change" if item.get("change") else "request"
+            steps.append({"when": item["since"], what: item["number"], "step": "binned", "why": item.get("why")})
+            if what == "request":
+                where[str(item["number"])] = "bin"
+                named[str(item["number"])] = {"title": item.get("title") or "", "url": item.get("url")}
+    return steps, where, named, whole
+
+
+class History:
+    """One project's kept history. In memory, and in one file when a path is given. A file that cannot be read is
+    treated as empty."""
+
+    def __init__(self, path: pathlib.Path | None = None):
+        self.path, self.lock = path, threading.Lock()
+        self.steps, self.changes, self.requests, self.waiting, self.reading, self.since = {}, {}, {}, {}, None, None
+        if path is not None:
+            try:
+                found = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(found, dict) and found.get("format") == FORMAT:
+                    self.steps = {k: v for k, v in (found.get("steps") or {}).items() if isinstance(v, dict) and isinstance(v.get("when"), str)}
+                    self.changes, self.requests = dict(found.get("changes") or {}), dict(found.get("requests") or {})
+                    self.waiting, self.since = dict(found.get("waiting") or {}), found.get("since")
+                    self.reading = found.get("reading") if isinstance(found.get("reading"), dict) else None
+            except (OSError, ValueError, AttributeError, TypeError):
+                self.steps, self.changes, self.requests, self.waiting, self.reading, self.since = {}, {}, {}, {}, None, None
+
+    def add(self, report: dict, steps: list[dict], changes: dict) -> None:
+        """Add one reading: its steps, the titles it knows, and the report itself."""
+        arrived, where, named, whole = waiting_steps(report)
+        with self.lock:
+            self.since = self.since or report.get("as_of")
+            for step in [*steps, *arrived]:
+                if isinstance(step.get("when"), str):
+                    self.steps.setdefault(key(step), step)
+            # A request that waited last time and is not there now has left: taken up, or closed. Said only when
+            # this reading named everything that waits (a full hopper names its first few), and timed by this
+            # reading: when it left between two readings is not known.
+            if whole:
+                for number in [n for n in self.waiting if n not in where]:
+                    step = {"when": report["as_of"], "request": int(number), "step": "left", "from": self.waiting[number]}
+                    self.steps.setdefault(key(step), step)
+                self.waiting = where
+            else:
+                self.waiting.update(where)
+            self.changes.update({str(n): c for n, c in changes.items()})
+            self.requests.update(named)
+            for held in (self.changes, self.requests):
+                for old in list(held)[:max(0, len(held) - MAX_NAMED)]:
+                    del held[old]
+            if len(self.steps) > MAX_STEPS:
+                for old in sorted(self.steps, key=lambda k: self.steps[k]["when"])[:len(self.steps) - MAX_STEPS]:
+                    del self.steps[old]
+            self.reading = report
+
+    def answer(self, report: dict) -> dict:
+        """The history as the API gives it: every kept step, oldest first."""
+        with self.lock:
+            steps = sorted(self.steps.values(), key=lambda s: s["when"])
+            return {"from": steps[0]["when"] if steps else report["as_of"], "to": report["as_of"], "days": report.get("days"), "steps": steps,
+                    "changes": {int(n): c for n, c in self.changes.items() if n.isdigit()},
+                    "requests": {int(n): c for n, c in self.requests.items() if n.isdigit()},
+                    "kept": self.path is not None, "kept_since": self.since}
+
+    def save(self) -> None:
+        if self.path is None:
+            return
+        with self.lock:
+            text = json.dumps({"format": FORMAT, "since": self.since, "steps": self.steps, "changes": self.changes, "requests": self.requests,
+                               "waiting": self.waiting, "reading": self.reading})
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp = self.path.with_suffix(".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass                                         # a failure to keep it is not a failure of the reading
+
+
+def history_for(project: str, environ=os.environ) -> History:
+    return History(kept.cache_dir(environ) / (project.replace("/", "__") + ".history.json"))

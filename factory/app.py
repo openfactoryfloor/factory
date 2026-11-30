@@ -46,6 +46,7 @@ import urllib.error
 import webbrowser
 
 from . import __version__, config, describe, kept, status
+from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
 ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history)")
@@ -79,20 +80,29 @@ class Projects:
     The interface a hosted server keeps: `names()`, `describe(project)`, `state(project)`. Behind it there may be
     a database; here there is GitHub, asked afresh when an answer is older than KEPT_SECONDS."""
 
-    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None):
+    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None, histories=None, start=None):
         # GitHub is asked through kept.KeptHub: what it said last time is kept on this machine, and it is asked only
         # whether that changed, which GitHub does not count against the login's hourly allowance.
+        # What has happened is kept too (history.py), with the last reading whole: the floor shows at once when
+        # the app starts, and GitHub is read behind it. A hub of the caller's own (a test's) keeps nothing on disk.
+        histories = histories or (kept_history.history_for if hub is None else lambda name: kept_history.History())
         hub = hub or (lambda name, token: kept.KeptHub(name, token, kept.store_for(name)))
         self.hubs = {name: hub(name, token) for name, token in tokens.items()}
+        self.histories = {name: histories(name) for name in tokens}
         self.clock, self.kept, self.lock = clock, {}, threading.Lock()
+        self.start = start or (lambda work: threading.Thread(target=work, daemon=True).start())
+        self.afresh = set()          # projects whose next reading is waited for: the person asked for it
+        self.behind = {}             # project: (when a reading behind the scenes began, why it failed or None, whether it is still going)
 
     def names(self) -> list[str]:
         return sorted(self.hubs)
 
     def forget(self, project: str) -> None:
-        """Drop what is kept about a project, so that the next question reads GitHub afresh. For "Read again"."""
+        """Drop what is kept in memory about a project: the next question reads GitHub afresh and waits for it.
+        For "Read again": the person asked."""
         with self.lock:
             self.kept = {key: held for key, held in self.kept.items() if key[0] != project}
+        self.afresh.add(project)
 
     def _config(self, project: str) -> dict:
         gh = self.hubs[project]
@@ -143,10 +153,50 @@ class Projects:
     def describe(self, project: str) -> dict:
         return self._ask(project, "describe", lambda: describe.describe(self._config(project), project))
 
+    def _read(self, project: str) -> dict:
+        """Read GitHub now (or hand out a reading young enough), and add what it says happened to the kept history."""
+        def work():
+            report = status.gather(self.hubs[project], self._config(project), 7, keep_events=True)
+            found = history(report)
+            self.histories[project].add(report, found["steps"], found["changes"])
+            return report
+        report = self._ask(project, "report", work)
+        self.histories[project].save()
+        return report
+
     def _report(self, project: str) -> dict:
         """The status report with each change's events kept: one reading of GitHub answers both `state` and
-        `history`."""
-        return self._ask(project, "report", lambda: status.gather(self.hubs[project], self._config(project), 7, keep_events=True))
+        `history`. A reading takes a while, so nobody waits for one who need not: when there is an older reading
+        (from before a restart, or one that has aged), that is handed out at once, marked `reading`, and GitHub is
+        read behind it. Asking again a little later gets the new one."""
+        if project not in self.hubs:
+            raise NotFound(project)
+        held = self.kept.get((project, "report"))
+        if held and self.clock() - held[0] < KEPT_SECONDS:
+            return held[1]
+        old = held[1] if held else self.histories[project].reading
+        if project in self.afresh or not isinstance(old, dict) or "as_of" not in old:
+            self.afresh.discard(project)
+            return self._read(project)
+        began, failed, going = self.behind.get(project) or (None, None, False)
+        if not going and (began is None or self.clock() - began >= KEPT_SECONDS):
+            self.behind[project] = (self.clock(), None, True)
+
+            def behind():
+                why = None
+                try:
+                    self._read(project)
+                except CannotAnswer as e:
+                    why = str(e)
+                except Exception as e:  # noqa: BLE001  a reading behind the scenes must not take the server down
+                    why = f"The factory could not work that out ({type(e).__name__})."
+                self.behind[project] = (self.behind[project][0], why, False)
+            self.start(behind)
+            held = self.kept.get((project, "report"))    # a `start` that ran it there and then has it already
+            if held and self.clock() - held[0] < KEPT_SECONDS:
+                return held[1]
+        began, failed, going = self.behind[project]
+        return {**old, "reading": going, "reading_failed": failed}
 
     def state(self, project: str) -> dict:
         report = self._report(project)
@@ -156,7 +206,8 @@ class Projects:
                 "stands": [{"id": key, "label": label} for key, label in status.STANDS]}
 
     def history(self, project: str) -> dict:
-        return history(self._report(project))
+        report = self._report(project)
+        return {**self.histories[project].answer(report), "reading": bool(report.get("reading"))}
 
 
 # What a change's event means for where it is on the floor. The page moves a crate by these words alone.
@@ -165,8 +216,8 @@ STEPS = {("change.opened", None): "opened", ("change.updated", None): "new_versi
 
 def history(report: dict) -> dict:
     """What happened in the report's window, oldest first, as steps a picture can replay: each says when, which
-    change or line, and what (`step`). Worked out from the same events the report was (events.py); nothing is kept
-    between readings yet, so it goes back only as far as the report does, and says nothing of the hoppers."""
+    change or line, and what (`step`). Worked out from the same events the report was (events.py). This is one
+    reading's worth; history.py adds it to what earlier readings gave, and adds the hoppers and the bin."""
     steps, changes = [], {}
     for change in report["open"] + report["accepted"] + report["closed"]:
         changes[change["number"]] = {"title": change.get("title") or "", "url": change.get("url"), "item": change.get("item")}
@@ -186,7 +237,7 @@ def history(report: dict) -> dict:
     for line in report.get("lines") or []:
         for item in line.get("recent") or []:
             steps.append({"when": item["when"], "line": line["line"], "step": item["what"], "carries": item.get("carries") or [],
-                          "by": "a person" if item.get("by_hand") else None, "why": item.get("why")})
+                          "by": "a person" if item.get("by_hand") else None, "why": item.get("why"), "station": item.get("station")})
     steps.sort(key=lambda s: s["when"])
     return {"from": steps[0]["when"] if steps else report["as_of"], "to": report["as_of"], "days": report["days"], "steps": steps, "changes": changes,
             "kept": False}

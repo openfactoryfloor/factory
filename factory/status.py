@@ -322,15 +322,19 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
     # A line that names its workflow is in the report even before its first release. Events are taken in the order
     # of their runs, not of their times: a run that was let go and then watched ends after a later run was held,
     # and the later run is where the line stands.
-    out: dict[str, dict] = {i: {"line": i, "now": None, "last_released": None, "released": 0, "held": 0, "undone": 0, "failed": 0, "recent": [], "before_last": None, "stopped_by": []} for i in named}
+    out: dict[str, dict] = {i: {"line": i, "now": None, "last_released": None, "released": 0, "held": 0, "undone": 0, "failed": 0, "stopped": 0, "recent": [], "before_last": None, "stopped_by": []} for i in named}
     for e in sorted(found, key=lambda e: ((e.get("data") or {}).get("run") or 0, e["time"])):
         what = RELEASE_WORDS.get(e["type"])
+        if what == "failed" and (e.get("reason") or {}).get("code") == "release.before-gate":
+            what = "stopped"         # a station of the project's own stopped the run before the gate: nothing went out
         if not what or e["line"] not in out:
             continue                 # a start is the beginning of a release, not its end
         line = out[e["line"]]
         item = {"what": what, "when": e["time"], "ago": age(e["time"], now), "carries": [n for n in e.get("carries") or [] if type(n) is int][:20],
                 "why": (e.get("reason") or {}).get("text"), "url": e.get("evidence")}
-        if what != "held":
+        if e["type"] == "station.finished":
+            item["station"] = e.get("station")           # where it went wrong, when that could be named
+        if what not in ("held", "stopped"):
             # What a release carried, and who started it, are on the event of its start.
             started = [s for s in found if s["type"] == "shipment.started" and s["line"] == e["line"] and s.get("shipment") == e.get("shipment")]
             item["carries"] = [n for n in (started[-1].get("carries") if started else []) or [] if type(n) is int][:20]
@@ -510,14 +514,16 @@ def render(report: dict) -> str:
             lines.append(f"  WAITING FOR A PERSON for {now_['ago']}: the release of {numbers(now_['carries'])} was held by the gate.")
         elif now_ and now_["what"] == "undone":
             lines.append(f"  UNDONE {now_['ago']} ago ({numbers(now_['carries'])}): {now_['why']}. The branch still holds that change.")
+        elif now_ and now_["what"] == "stopped":
+            lines.append(f"  STOPPED BEFORE THE GATE {now_['ago']} ago ({numbers(now_['carries'])}) at {now_.get('station') or 'a station'}: nothing was released.")
         elif now_ and now_["what"] == "failed":
             lines.append(f"  WENT WRONG {now_['ago']} ago ({numbers(now_['carries'])}): {now_['why']}.")
         if last:
             lines.append(f"  Last released {last['ago']} ago ({numbers(last['carries'])}{', started by hand' if last.get('by_hand') else ''}).")
         else:
             lines.append("  No release is in the runs that were read.")
-        words = {"failed": "went wrong and not undone"}
-        counts = [f"{line[k]} {words.get(k, k)}" for k in ("released", "held", "undone", "failed") if line[k]]
+        words = {"failed": "went wrong and not undone", "stopped": "stopped before the gate"}
+        counts = [f"{line[k]} {words.get(k, k)}" for k in ("released", "held", "undone", "failed", "stopped") if line[k]]
         lines.append(f"  In the last {days} day{'s' if days != 1 else ''}: " + (", ".join(counts) if counts else "nothing") + ".")
     lines += hopper_lines(report.get("hoppers"), days)
     missing = ([] if (report.get("summary") or {}).get("tests_recorded") else ["test results (the factory file has no `uses: checks` station)"]) \

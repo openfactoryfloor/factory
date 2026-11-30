@@ -99,9 +99,25 @@ class Releases(unittest.TestCase):
         self.assertEqual(len({e["id"] for e in export(make())}), 2)
 
     def test_a_run_the_gate_never_answered_in_is_nothing(self):
-        gh = Hub([run(1, A, "failure"), run(2, B, status="in_progress"), run(3, C, head_branch="side"), run(4, D, event="schedule")],
-                 {1: [{"name": "staging", "conclusion": "failure"}], 2: [gate(2)], 3: [gate(3), go(3)], 4: [gate(4), go(4)]})
+        gh = Hub([run(1, A, "cancelled"), run(2, B, status="in_progress"), run(3, C, head_branch="side"), run(4, D, event="schedule")],
+                 {1: [{"name": "staging", "conclusion": "cancelled"}], 2: [gate(2)], 3: [gate(3), go(3)], 4: [gate(4), go(4)]})
         self.assertEqual(export(gh), [])
+
+    def test_a_run_that_failed_before_the_gate_names_the_station_that_stopped_it(self):
+        gh = Hub([run(1, A, "failure")], {1: [{"name": "release / staging", "conclusion": "failure"}, {"name": "build", "conclusion": "success"}]},
+                 commits={f"commits/{A}": message("Fix a thing (#9)")})
+        found = export(gh)
+        self.assertEqual([(e["type"], e["station"], e["outcome"], e["reason"]["code"], e["carries"]) for e in found],
+                         [("station.finished", "staging", "failed", "release.before-gate", [9])])
+        self.assertEqual([p for e in found for p in events.problems(e)], [])
+        # Two failed jobs, or a name that is not plain: nothing is guessed, and nothing is said.
+        for jobs in ([{"name": "staging", "conclusion": "failure"}, {"name": "lint", "conclusion": "failure"}], [{"name": "<b>x</b>", "conclusion": "failure"}]):
+            self.assertEqual(export(Hub([run(1, A, "failure")], {1: jobs})), [])
+
+    def test_a_release_that_failed_part_way_names_the_job_that_failed(self):
+        found = export(Hub([run(1, A, "failure")], {1: [gate(1), go(1), {"name": "release / shipping", "conclusion": "failure", "id": 5}]}))
+        self.assertEqual((found[-1]["station"], found[-1]["outcome"], found[-1]["reason"]["code"]), ("shipping", "failed", "release.failed"))
+        self.assertEqual(events.problems(found[-1]), [])
 
     def test_a_release_the_watch_undid(self):
         watching = {"name": "watch", "conclusion": "failure", "id": 77}

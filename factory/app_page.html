@@ -99,6 +99,7 @@
   #wins .win p { margin: 0 0 6px; overflow-wrap: anywhere; } #wins .win a { color: var(--accent); }
   #wins .win .act { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); } #wins .win .act button { margin: 6px 8px 0 0; } #wins .win .act .go { background: var(--accent); color: var(--card); border-color: var(--accent); font-weight: 600; }
   #wins .win .act .said { margin-top: 10px; font-weight: 600; } #wins .win .act .said.stop { color: var(--stop); }
+  #wins .win ul { margin: 0 0 6px; padding-left: 20px; } #wins .win li { margin: 0 0 3px; overflow-wrap: anywhere; }
   #wins .win .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
   #wins .win .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 3px 0 3px 8px; }
   #wins .win .row:hover { background: var(--floor); } #wins .win .row .n { font: 500 12.5px var(--mono); color: var(--soft); } #wins .win .row .w { margin-left: auto; font-size: 12px; color: var(--soft); white-space: nowrap; }
@@ -214,7 +215,9 @@ function drawer(title, rows, url, list, action, place) {
   for (const [key, value, theirs] of rows) {
     if (value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
     d.append(el("div", "k", key));
-    for (const line of Array.isArray(value) ? value : [value]) d.append(el("p", theirs ? "theirs" : null, String(line)));
+    // Several things under one heading read as a list; one thing reads as a sentence.
+    if (Array.isArray(value) && value.length > 1) { const ul = el("ul", theirs ? "theirs" : null); for (const line of value) ul.append(el("li", null, String(line))); d.append(ul); }
+    else d.append(el("p", theirs ? "theirs" : null, String(Array.isArray(value) ? value[0] : value)));
   }
   if (list && list.items.length) {
     d.append(el("div", "k", list.title));

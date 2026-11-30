@@ -2,7 +2,7 @@
 
 How a factory describes itself, its state and its history, as plain data. [The app](APP.md) is built on it and on nothing else, and so can anything else be: a script, an agent, another page.
 
-Version 1, served by `python3 -m factory.app` on your own machine (`http://127.0.0.1:8787` unless you say otherwise). Every answer is JSON. It only reads, unless the server was started to allow deciding ([Deciding](#deciding)): then it has three requests that write.
+Version 1, served by `python3 -m factory.app` on your own machine (`http://127.0.0.1:8787` unless you say otherwise). Every answer is JSON. It only reads, unless the server was started to allow deciding ([Deciding](#deciding)): then it has five requests that write.
 
 ## The three questions
 
@@ -66,6 +66,8 @@ Off unless the server was started to allow it (`--decide`); `access.deciding` sa
 | Release what a line's gate is holding | `POST /api/v1/projects/OWNER/REPO/release` | `{"line": "<line id>"}` |
 | Give a waiting request the go-ahead | `POST /api/v1/projects/OWNER/REPO/go-ahead` | `{"request": <number>}` |
 | Merge a change that has passed and waits for a person | `POST /api/v1/projects/OWNER/REPO/merge` | `{"change": <number>}` |
+| Send a change back to be altered | `POST /api/v1/projects/OWNER/REPO/send-back` | `{"change": <number>, "reason": "<3 to 600 characters>"}` |
+| Reject a change to the bin | `POST /api/v1/projects/OWNER/REPO/bin` | `{"change": <number>, "reason": "<3 to 600 characters>"}` |
 
 Each answers 200 with what was asked of GitHub (`did`, and the line and what it carries, or the request and the label), or 409 with `error` in words fit to show: nothing is held, the request is not waiting, the server only looks, GitHub refused. Each is one request to GitHub with the person's access, sent once ([`factory/decide.py`](../factory/decide.py)). A POST is taken only from the server's own page: the `Host` must be this machine, `Origin` must match it, and it must carry `Content-Type: application/json` and `X-Factory: decide`, which a page on another site cannot send without a permission this server never gives.
 
@@ -107,6 +109,6 @@ It runs on your own machine today. Four rules are kept so that running it for a 
 3. **Who is asking is its own step.** Today it is you, with the GitHub access you already have, and you may `look`. A hosted server puts a sign-in there and gives each person what they may do. Every route asks it.
 4. **Anything kept is kept behind one interface.** Today that is memory for five minutes, a file of what GitHub said, and a file of the history (`factory/history.py`). Later it can be a database.
 
-Deciding from the app is a small, fixed list of actions ([Deciding](#deciding)), each naming its project, the thing acted on and who is asking, and each one something the factory already does another way. There are three so far: merging a change that has passed, releasing what a gate holds, and giving a go-ahead.
+Deciding from the app is a small, fixed list of actions ([Deciding](#deciding)), each naming its project, the thing acted on and who is asking, and each one something the factory already does another way. There are five so far: merging a change that has passed, sending one back or to the bin with a reason, releasing what a gate holds, and giving a go-ahead.
 
 Other people's words (a title, a review's summary, an issue's title) are handed on exactly as written. Show them as text.

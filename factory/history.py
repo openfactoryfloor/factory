@@ -127,15 +127,16 @@ class History:
     def note(self, step: dict) -> None:
         """Add one step that did not come from a reading: something a person decided from the app."""
         with self.lock:
-            self.steps.setdefault(key(step), step)
+            self.steps.setdefault(key(step) + ("|" + str(step["head"]) if step.get("head") else ""), step)      # one for each version sent back
 
-    def asked_ago(self, what: str, of, now: datetime.datetime | None = None) -> float | None:
+    def asked_ago(self, what: str, of, now: datetime.datetime | None = None, head: str | None = None) -> float | None:
         """How many seconds ago this was last asked for from the app (a release of line `of`, or a go-ahead for
         request `of`), by the notes kept here. None when it never was."""
         now = now or datetime.datetime.now(datetime.timezone.utc)
-        want, field = ("asked_release", "line") if what == "release" else ("asked_merge", "change") if what == "merge" else ("go_ahead", "request")
+        want, field = {"release": ("asked_release", "line"), "merge": ("asked_merge", "change"), "send-back": ("asked_send_back", "change"),
+                       "bin": ("asked_bin", "change")}.get(what, ("go_ahead", "request"))
         with self.lock:
-            times = [s.get("when") for s in self.steps.values() if s.get("step") == want and s.get(field) == of]
+            times = [s.get("when") for s in self.steps.values() if s.get("step") == want and s.get(field) == of and (head is None or s.get("head") == head)]
         read = []
         for t in times:                                  # a note that cannot be read is passed over; it does not hide the others
             try:

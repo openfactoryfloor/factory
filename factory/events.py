@@ -262,8 +262,11 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
             out.add_line("station.finished", when, line["id"], (run["id"], "finished"), shipment=shipment, evidence=link, data=where,
                          station="watch" if ended else broke or "release", outcome="error" if ended == "lost" else "failed", reason={"code": code, "text": text})
 
+    # Each run's jobs are one request; read a few side by side, as the changes are, and not one after another.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(runs) or 1)) as pool:
+        jobs_of = dict(zip([r["id"] for r in runs], pool.map(lambda r: gh.get(f"actions/runs/{r['id']}/jobs?per_page=100"), runs)))
     for run in sorted(runs, key=lambda r: r["run_number"]):
-        jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs") or [] if isinstance(j, dict) and isinstance(j.get("name"), str)]
+        jobs = [j for j in (jobs_of[run["id"]] or {}).get("jobs") or [] if isinstance(j, dict) and isinstance(j.get("name"), str)]
         gate = [j for j in jobs if j["name"].endswith(" / " + release.GATE_JOB) and j.get("conclusion") == "success"]
         if not gate:
             # The gate never answered in this run: nothing was decided. But a run that FAILED before the gate was

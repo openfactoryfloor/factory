@@ -254,6 +254,32 @@ class Recent(unittest.TestCase):
         self.assertIn("14 changes accepted", text)
         self.assertIn("...and 4 more.", text)
 
+    def test_a_change_that_ended_long_ago_and_was_not_touched_is_not_asked_about_again(self):
+        ended = lambda n, at, upd: {**pull(n, state="closed", merged_at=at, closed_at=at), "created_at": "2026-01-13T10:00:00Z", "updated_at": upd}      # noqa: E731
+        long_ago, lately = (NOW - datetime.timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ"), (NOW - datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        prs = [ended(1, long_ago, "u1"), ended(2, long_ago, "u2"), ended(3, lately, "u3"), pull(4)]
+        remembered = {}
+        first = Hub(prs)
+        one = status.gather(first, config.parse(RULES), 7, NOW, keep_events=True, remembered=remembered)
+        self.assertEqual(sorted(remembered), [1, 2, 3])                      # what ended is remembered; what is open is not
+        again = Hub(prs)
+        two = status.gather(again, config.parse(RULES), 7, NOW, keep_events=True, remembered=remembered)
+        about = lambda hub, n: [p for p in hub.asked if f"/{n}/" in p or p.endswith(f"/{n}")]      # noqa: E731
+        self.assertTrue(about(first, 1) and about(first, 2))
+        self.assertEqual((about(again, 1), about(again, 2)), ([], []))       # settled: not asked about
+        self.assertTrue(about(again, 3) and about(again, 4))                 # ended only lately, and still open: read
+        self.assertEqual([c["events"] for c in one["accepted"]], [c["events"] for c in two["accepted"]])
+        self.assertLess(len(again.asked), len(first.asked))
+        # Touched since (a comment, a label): read again.
+        touched = Hub([ended(1, long_ago, "u1-later"), *prs[1:]])
+        status.gather(touched, config.parse(RULES), 7, NOW, keep_events=True, remembered=remembered)
+        self.assertTrue(about(touched, 1))
+        self.assertEqual(about(touched, 2), [])
+        # Without `remembered` everything is read, as before.
+        plain = Hub(prs)
+        status.gather(plain, config.parse(RULES), 7, NOW)
+        self.assertEqual(len(plain.asked), len(first.asked))
+
     def test_a_list_cut_short_is_said(self):
         many = Hub([pull(n) for n in range(1, status.MAX_OPEN + 1)])
         report = gather(many)

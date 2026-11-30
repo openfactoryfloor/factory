@@ -196,9 +196,15 @@ def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str) ->
 
 
 def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, context: str = review_gate.CONTEXT,
-           keep_events: bool = False) -> dict:
+           keep_events: bool = False, remembered: dict | None = None) -> dict:
     """Everything the report says, as plain data. With `keep_events`, each change also carries the events it was
-    worked out from, for a caller that wants more from them without reading GitHub again."""
+    worked out from, for a caller that wants more from them without reading GitHub again.
+
+    `remembered` is for a caller that reads again and again (the app): {number: (updated_at, events)} from the last
+    reading, brought up to date here. A change that was merged or closed more than SETTLED_SECONDS ago, and that
+    GitHub says has not been touched since it was last read, is not asked about again: its events are the ones
+    remembered. That is most of a week's changes, and each costs several requests. A change still open is always
+    read; so is one that ended only lately (a check can still report on it without touching the pull request)."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     since = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -209,8 +215,18 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     listed_closed = gh.get("pulls?state=closed&sort=updated&direction=desc&per_page=100")
     open_prs = [p for p in listed_open if into(p)]
     closed = [p for p in listed_closed if into(p) and (p.get("merged_at") or p.get("closed_at") or "") >= since]
-    numbers = [p["number"] for p in open_prs + closed]
-    by_number = read_changes(gh, cfg, numbers, context, stamp)
+    settled: dict[int, list] = {}
+    if remembered is not None:
+        long_ago = (now - datetime.timedelta(seconds=SETTLED_SECONDS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for p in closed:
+            held = remembered.get(p["number"])
+            if held and p.get("updated_at") and held[0] == p["updated_at"] and (p.get("merged_at") or p.get("closed_at") or "") <= long_ago:
+                settled[p["number"]] = held[1]
+    numbers = [p["number"] for p in open_prs + closed if p["number"] not in settled]
+    by_number = {**read_changes(gh, cfg, numbers, context, stamp), **settled}
+    if remembered is not None:
+        remembered.clear()
+        remembered.update({p["number"]: (p.get("updated_at"), by_number.get(p["number"], [])) for p in closed})
 
     def since_text(when: str | None) -> str | None:
         return when and age(when, now)
@@ -222,7 +238,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
         tested = [e for e in own if events.is_checks(e)]
         on_head = [e for e in tested if (e["change"].get("commit") or "").lower() == head]
         return {"number": pr["number"], "title": one_line(pr.get("title") or "", TITLE_LIMIT), "url": pr.get("html_url"),
-                "draft": bool(pr.get("draft")), "opened": pr.get("created_at"), "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
+                "draft": bool(pr.get("draft")), "opened": pr.get("created_at"), "updated": pr.get("updated_at"), "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
                 "item": hoppers.built_for(pr, gh.repo),      # the request this was built for, when the builder built it
                 # The tests of the version that is there now: "passed", "failed" (with the checks' names, which are
                 # the factory file's own), or None when there is no result yet or no checks station.
@@ -269,6 +285,9 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                       "tests_recorded": bool(events.checks_stations(cfg)),
                       "median_minutes_to_accept": round(statistics.median(took)) if took else None}
     return out
+
+
+SETTLED_SECONDS = 3600           # how long after a change ended it is still read afresh every time
 
 
 RELEASE_WORDS = {"shipment.landed": "released", "shipment.held": "held", "shipment.rolled_back": "undone", "station.finished": "failed"}

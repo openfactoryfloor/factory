@@ -120,6 +120,7 @@ class Projects:
         self.me = False              # False: not asked yet
         self.deciding, self.opener, self.acting = bool(deciding), opener, threading.Lock()
         self.asked = {}              # (project, what was asked): when. The reading goes on saying "held" for a while after.
+        self.settled = {}            # project: what is remembered of its ended changes (status.gather)
         self.joining = set()         # projects whose reading under way is being waited for
         self.afresh = set()          # projects whose next reading is waited for: the person asked for it
         self.behind = {}             # project: (when a reading behind the scenes began, why it failed or None, whether it is still going)
@@ -204,13 +205,22 @@ class Projects:
     def _read(self, project: str) -> dict:
         """Read GitHub now (or hand out a reading young enough), and add what it says happened to the kept history."""
         def work():
-            report = status.gather(self.hubs[project], self._config(project), 7, keep_events=True)
+            report = status.gather(self.hubs[project], self._config(project), 7, keep_events=True, remembered=self._settled(project))
             found = history(report)
             self.histories[project].add(report, found["steps"], found["changes"])
             return report
         report = self._ask(project, "report", work)
         self.histories[project].save()
         return report
+
+    def _settled(self, project: str) -> dict:
+        """What is remembered of the changes that have ended, so that a reading does not ask about them again
+        (status.gather). Begun from the last reading that was kept, so the first reading after a restart is quick too."""
+        if project not in self.settled:
+            kept_one = self.histories[project].reading or {}
+            self.settled[project] = {c["number"]: (c["updated"], c["events"]) for c in [*(kept_one.get("accepted") or []), *(kept_one.get("closed") or [])]
+                                     if isinstance(c, dict) and type(c.get("number")) is int and c.get("updated") and isinstance(c.get("events"), list)}
+        return self.settled[project]
 
     def _report(self, project: str) -> dict:
         """The status report with each change's events kept: one reading of GitHub answers both `state` and

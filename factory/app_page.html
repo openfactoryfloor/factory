@@ -332,7 +332,7 @@ function openGate(line, st) {
 function hit(g, label, open, place) {
   const go = () => { deeper = false; nextPlace = place || placeFor(label); open(); nextPlace = null; };       // from the floor: afresh, and knowing which place this is
   g.setAttribute("class", (g.getAttribute("class") || "") + " hit"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", label);
-  g.append(S("title", null, place && place.startsWith("hopper|") ? "Hopper " + place.slice(7) : label));                       // a name cut short on the floor is read in full here
+  g.append(S("title", null, place === "prs" ? "Hopper pull requests" : place && place.startsWith("hopper|") ? "Hopper " + place.slice(7) : label));                       // a name cut short on the floor is read in full here
   g.addEventListener("click", go); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); return g;
 }
 function plate(x, y, text, width) { const w = width || Math.max(54, text.length * 7.6 + 16), g = S("g"); add(g, S("rect", {class: "plate", x: x - w / 2, y: y, width: w, height: 18, rx: 3}), S("text", {class: "plate-text", x: x, y: y + 13, "text-anchor": "middle"}, text)); return g; }

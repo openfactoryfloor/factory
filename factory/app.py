@@ -110,7 +110,7 @@ class Projects:
         # the app starts, and GitHub is read behind it. A hub of the caller's own (a test's) keeps nothing on disk.
         own = hub is None            # no hub of the caller's: this is the real thing, reading GitHub with the person's access
         histories = histories or (kept_history.history_for if hub is None else lambda name: kept_history.History())
-        hub = hub or (lambda name, token: kept.KeptHub(name, token, kept.store_for(name)))
+        hub = hub or (lambda name, token: kept.KeptHub(name, token, kept.store_for(name), opener=kept.Keepalive()))
         self.hubs = {name: hub(name, token) for name, token in tokens.items()}
         self.histories = {name: histories(name) for name in tokens}
         self.clock, self.kept, self.lock, self.small = clock, {}, threading.Lock(), threading.Lock()

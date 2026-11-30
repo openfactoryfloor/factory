@@ -115,3 +115,110 @@ class Kept(unittest.TestCase):
         self.assertIn("nearly used", str(said.exception))
         self.assertEqual(projects.cost("example/shop"), {"last_reading": {"asked": 3, "free": 2, "paid": 1}, "allowance": {"limit": 5000, "remaining": 400, "resets": 0}})
         json.dumps(projects.cost("example/shop"))
+
+
+class Connections(unittest.TestCase):
+    """The opener that keeps its connection open: one connection for a thread's questions, and urlopen's manners."""
+
+    def setUp(self):
+        import http.server
+        import threading
+        seen = self.seen = {"connections": 0, "requests": 0, "drop_next": False}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                seen["connections"] += 1
+                super().setup()
+
+            def do_GET(self):                            # noqa: N802
+                seen["requests"] += 1
+                if seen["drop_next"]:
+                    seen["drop_next"] = False
+                    self.close_connection = True
+                    self.connection.close()
+                    return
+                code = 304 if self.headers.get("If-None-Match") == '"t"' else 404 if self.path == "/gone" else 302 if self.path == "/moved" else 200
+                body = b"" if code == 304 else json.dumps({"path": self.path}).encode()
+                self.send_response(code)
+                self.send_header("ETag", '"t"')
+                if code == 302:
+                    self.send_header("Location", "/there")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        if not getattr(self, "closed", False):
+            self.server.shutdown()
+            self.server.server_close()
+
+    def ask(self, opener, path, **headers):
+        import urllib.request
+        with opener(urllib.request.Request(self.base + path, headers=headers), timeout=5) as resp:
+            return json.loads(resp.read()), resp.headers.get("ETag")
+
+    def test_a_threads_questions_go_down_one_connection(self):
+        opener = kept.Keepalive()
+        self.addCleanup(opener.close)
+        for n in range(5):
+            self.assertEqual(self.ask(opener, f"/a?n={n}"), ({"path": f"/a?n={n}"}, '"t"'))
+        self.assertEqual((self.seen["connections"], self.seen["requests"]), (1, 5))
+
+    def test_it_has_urlopens_manners(self):
+        import urllib.error
+        opener = kept.Keepalive()
+        self.addCleanup(opener.close)
+        for path, headers, code in (("/gone", {}, 404), ("/a", {"If-None-Match": '"t"'}, 304)):
+            with self.assertRaises(urllib.error.HTTPError) as said:
+                self.ask(opener, path, **headers)
+            self.assertEqual((said.exception.code, said.exception.headers.get("ETag")), (code, '"t"'))
+        self.assertEqual(self.ask(opener, "/moved")[0], {"path": "/there"})      # a redirect is followed, as urlopen follows it
+        self.assertEqual(self.ask(opener, "/after")[0], {"path": "/after"})      # and the kept connection still works
+
+    def test_a_connection_that_went_stale_is_replaced_and_the_question_asked_again(self):
+        opener = kept.Keepalive()
+        self.addCleanup(opener.close)
+        self.ask(opener, "/a")
+        self.seen["drop_next"] = True
+        self.assertEqual(self.ask(opener, "/b")[0], {"path": "/b"})
+        self.assertEqual(self.seen["connections"], 2)
+
+    def test_a_host_that_cannot_be_reached_is_a_urlerror(self):
+        import urllib.error
+        import urllib.request
+        self.server.shutdown()
+        self.server.server_close()
+        with self.assertRaises(urllib.error.URLError):
+            kept.Keepalive()(urllib.request.Request(self.base + "/a"), timeout=2)
+        self.closed = True
+
+    def test_a_machine_behind_a_proxy_goes_the_ordinary_way(self):
+        from unittest import mock
+        import urllib.request
+        opener = kept.Keepalive()
+        self.addCleanup(opener.close)
+        with mock.patch("urllib.request.getproxies", return_value={"http": "http://proxy.invalid:3128"}), mock.patch("urllib.request.proxy_bypass", return_value=False), \
+                mock.patch("urllib.request.urlopen", return_value="the ordinary way") as ordinary:
+            self.assertEqual(opener(urllib.request.Request(self.base + "/a"), timeout=5), "the ordinary way")
+        self.assertEqual((ordinary.call_count, self.seen["requests"]), (1, 0))
+
+    def test_the_kept_hub_reads_through_it(self):
+        from factory import review_gate
+        old, review_gate.API = review_gate.API, self.base
+        try:
+            opener = kept.Keepalive()
+            self.addCleanup(opener.close)
+            hub = kept.KeptHub("o/r", "tok", opener=opener)
+            self.assertEqual(hub.get("x"), {"path": "/repos/o/r/x"})
+            self.assertEqual(hub.get("x"), {"path": "/repos/o/r/x"})         # the second is "not modified", from what was kept
+            self.assertEqual((hub.counts["asked"], hub.counts["free"], self.seen["connections"]), (2, 1, 1))
+        finally:
+            review_gate.API = old

@@ -20,12 +20,15 @@ repository that is private text, on this machine, in a file only its owner can r
 """
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import os
 import pathlib
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import review_gate
@@ -105,6 +108,84 @@ class Store:
 def store_for(project: str, environ=os.environ) -> Store:
     # A repository named "x.history" must not land on the file that keeps the history of "x" (history.py).
     return Store(cache_dir(environ) / (project.replace("/", "__") + ("_" if project.endswith(".history") else "") + ".json"))
+
+
+class _Answer:
+    """What an opener hands back: the body and the headers, usable in a `with`."""
+
+    def __init__(self, body: bytes, headers):
+        self.body, self.headers = body, headers
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self) -> bytes:
+        return self.body
+
+
+class Keepalive:
+    """An opener that keeps its connection to the host open between requests, one for each thread.
+
+    A reading is a few hundred small questions of one host. Asked the ordinary way, each opens a connection of
+    its own, and most of a question's time goes on that. Here a thread asks all its questions down one connection.
+    It behaves as `urllib.request.urlopen` does for what KeptHub needs: the body and headers of a good answer, and
+    `urllib.error.HTTPError` for anything else (including "not modified"). For reading only (GET): a question
+    whose connection has gone stale is asked once more on a new one, which is safe only for a question that
+    changes nothing. A redirect, or anything else unusual, is handed to `urlopen`."""
+
+    def __init__(self):
+        self.local = threading.local()
+
+    def _connection(self, scheme: str, host: str, timeout: float, fresh: bool = False):
+        held = getattr(self.local, "held", None)
+        if held is None:
+            held = self.local.held = {}
+        if fresh and (scheme, host) in held:
+            try:
+                held.pop((scheme, host)).close()
+            except OSError:
+                pass
+        if (scheme, host) not in held:
+            held[(scheme, host)] = (http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection)(host, timeout=timeout)
+        return held[(scheme, host)]
+
+    def close(self) -> None:
+        """Close this thread's connections."""
+        for conn in (getattr(self.local, "held", None) or {}).values():
+            try:
+                conn.close()
+            except OSError:
+                pass
+        self.local.held = {}
+
+    def __call__(self, req, timeout: float = 60):
+        url = urllib.parse.urlsplit(req.full_url)
+        # Anything but a plain read, and any machine that reaches the network through a proxy (which `urlopen`
+        # knows how to use and this does not), goes the ordinary way.
+        if req.get_method() != "GET" or url.scheme not in ("http", "https") or (urllib.request.getproxies().get(url.scheme) and not urllib.request.proxy_bypass(url.hostname or "")):
+            return urllib.request.urlopen(req, timeout=timeout)
+        path = (url.path or "/") + ("?" + url.query if url.query else "")
+        for attempt in (1, 2):
+            conn = self._connection(url.scheme, url.netloc, timeout, fresh=attempt == 2)
+            try:
+                conn.request("GET", path, headers=dict(req.header_items()))
+                resp = conn.getresponse()
+                body = resp.read()
+                break
+            except (http.client.HTTPException, OSError) as e:
+                # A kept connection the host has since closed is worth one more try on a new one. A new connection
+                # that fails too, or a host that is simply slow, is not: the caller has its own patience.
+                if attempt == 2 or isinstance(e, TimeoutError):
+                    self._connection(url.scheme, url.netloc, timeout, fresh=True).close()
+                    raise urllib.error.URLError(e) from e
+        if resp.status in (301, 302, 303, 307, 308):
+            return urllib.request.urlopen(req, timeout=timeout)
+        if resp.status >= 400 or resp.status == 304:
+            raise urllib.error.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, io.BytesIO(body))
+        return _Answer(body, resp.headers)
 
 
 class KeptHub(review_gate.GitHub):

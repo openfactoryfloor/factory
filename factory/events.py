@@ -265,9 +265,37 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
     # Each run's jobs are one request; read a few side by side, as the changes are, and not one after another.
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(runs) or 1)) as pool:
         jobs_of = dict(zip([r["id"] for r in runs], pool.map(lambda r: gh.get(f"actions/runs/{r['id']}/jobs?per_page=100"), runs)))
-    for run in sorted(runs, key=lambda r: r["run_number"]):
+    def parts(run):
+        """A run's jobs, its gate's answer if it gave one, its go job if the gate said go, and whether there was nothing to release."""
         jobs = [j for j in (jobs_of[run["id"]] or {}).get("jobs") or [] if isinstance(j, dict) and isinstance(j.get("name"), str)]
         gate = [j for j in jobs if j["name"].endswith(" / " + release.GATE_JOB) and j.get("conclusion") == "success"]
+        go = [j for j in jobs if j["name"].endswith(" / " + release.go_job(line["id"])) and j.get("conclusion") == "success"]
+        nothing = bool(go) and any(isinstance(s, dict) and s.get("name") == release.NOTHING_STEP and s.get("conclusion") == "success" for s in go[0].get("steps") or [])
+        return jobs, gate, go, nothing
+
+    # What each run carried is a comparison with the release before it, one request each. Which comparisons are
+    # wanted follows from the runs' jobs alone, so they are worked out first and asked side by side (and each once:
+    # a held run and the by-hand run after it are the same comparison).
+    wanted, since = [], None
+    for run in sorted(runs, key=lambda r: r["run_number"]):
+        jobs, gate, go, nothing = parts(run)
+        if not gate:
+            if run.get("conclusion") == "failure" and failed_at(jobs):
+                wanted.append((since, run["head_sha"]))
+            continue
+        if nothing:
+            since = run["head_sha"]
+            continue
+        wanted.append((since, run["head_sha"]))
+        if go and run.get("conclusion") == "success":
+            since = run["head_sha"]
+    wanted = list(dict.fromkeys(wanted))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(wanted) or 1)) as pool:
+        known = dict(zip(wanted, pool.map(lambda pair: carried(gh, *pair), wanted)))
+    carries = lambda a, b: known[(a, b)] if (a, b) in known else carried(gh, a, b)      # noqa: E731
+
+    for run in sorted(runs, key=lambda r: r["run_number"]):
+        jobs, gate, go, nothing = parts(run)
         if not gate:
             # The gate never answered in this run: nothing was decided. But a run that FAILED before the gate was
             # stopped by a station of the project's own (its trial run, say), and that is worth knowing: the work
@@ -275,17 +303,16 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
             broke = failed_at(jobs)
             if run.get("conclusion") == "failure" and broke:
                 link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
-                out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "before-gate"), carries=carried(gh, last, run["head_sha"]), evidence=link,
+                out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "before-gate"), carries=carries(last, run["head_sha"]), evidence=link,
                              data={"commit": run["head_sha"], "run": run["run_number"]}, station=broke, outcome="failed",
                              reason={"code": "release.before-gate", "text": "The release run failed before the gate"})
             continue
-        go = [j for j in jobs if j["name"].endswith(" / " + release.go_job(line["id"])) and j.get("conclusion") == "success"]
         link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
-        if go and any(isinstance(s, dict) and s.get("name") == release.NOTHING_STEP and s.get("conclusion") == "success" for s in go[0].get("steps") or []):
+        if nothing:
             last = run["head_sha"]   # nothing on the line needed releasing: no release, but the gate counts from here
             continue
         where = {"commit": run["head_sha"], "run": run["run_number"]}
-        common = {"carries": carried(gh, last, run["head_sha"]), "evidence": link, "data": where}
+        common = {"carries": carries(last, run["head_sha"]), "evidence": link, "data": where}
         shipment = f"{line['id']}-{run['run_number']}"
         if not go:
             out.add_line("shipment.held", gate[0].get("completed_at"), line["id"], (run["id"], "held"), **common,

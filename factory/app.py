@@ -286,8 +286,9 @@ class Projects:
             # the thing was asked for. Asked once, it is not asked again until GitHub has had time to show it:
             # whether or not GitHub's answer came back.
             before = self.asked.get(mark)
-            if before is not None and self.clock() - before < ASKED_SECONDS:
-                raise decide.Refused(f"This was already asked for from here {max(1, round((self.clock() - before) / 60))} minute(s) ago. Give GitHub a few minutes, "
+            ago = self.clock() - before if before is not None else self.histories[project].asked_ago(what, mark[2])      # the note outlives a restart
+            if ago is not None and 0 <= ago < ASKED_SECONDS:
+                raise decide.Refused(f"This was already asked for from here {max(1, round(ago / 60))} minute(s) ago. Give GitHub a few minutes, "
                                      "then read the project again; look on GitHub if it has not moved.")
             try:
                 if what == "release":

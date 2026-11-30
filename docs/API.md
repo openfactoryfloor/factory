@@ -2,7 +2,7 @@
 
 How a factory describes itself, its state and its history, as plain data. [The app](APP.md) is built on it and on nothing else, and so can anything else be: a script, an agent, another page.
 
-Version 1, read only, served by `python3 -m factory.app` on your own machine (`http://127.0.0.1:8787` unless you say otherwise). Every answer is JSON.
+Version 1, served by `python3 -m factory.app` on your own machine (`http://127.0.0.1:8787` unless you say otherwise). Every answer is JSON. It only reads, unless the server was started to allow deciding ([Deciding](#deciding)): then it has two requests that write.
 
 ## The three questions
 
@@ -53,9 +53,9 @@ Everything the status report says, as data (`python3 -m factory.status --json` g
 
 ## Who is looking
 
-`/me` says who is asking: `login` and `name` as GitHub gives them, `where` (`local`), and `may` (what they may do through this API: today only `look`). On your own machine you are whoever the GitHub access belongs to (`gh auth login`, or the token given); GitHub is asked once.
+`/me` says who is asking: `login` and `name` as GitHub gives them, `where` (`local`), and `may` (what they may do through this API: `look`, and `decide` when the server allows it and GitHub lets them write). On your own machine you are whoever the GitHub access belongs to (`gh auth login`, or the token given); GitHub is asked once, and again after five minutes if it would not say.
 
-`/projects/OWNER/REPO/access` says what GitHub lets that person do on the project: `standing` is `admin`, `write`, `read` or `none`, from the repository's own permissions. `could_decide` is true for `admin` and `write`. Nothing can be decided through the API yet, so `may` is still only `look`: this says what to expect when it can. When the app acts, it will act as the person, so GitHub enforces the standing itself and its record names them; `could_decide` is a courtesy, not the lock.
+`/projects/OWNER/REPO/access` says what GitHub lets that person do on the project: `standing` is `admin`, `write`, `read` or `none`, from the repository's own permissions. `could_decide` is true for `admin` and `write`. `may` carries `decide` only when the server was started to allow it; otherwise this says what to expect. When the app acts, it acts as the person, so GitHub enforces the standing itself and its record names them; `could_decide` is a courtesy, not the lock.
 
 ## Deciding
 
@@ -106,6 +106,6 @@ It runs on your own machine today. Four rules are kept so that running it for a 
 3. **Who is asking is its own step.** Today it is you, with the GitHub access you already have, and you may `look`. A hosted server puts a sign-in there and gives each person what they may do. Every route asks it.
 4. **Anything kept is kept behind one interface.** Today that is memory for five minutes, a file of what GitHub said, and a file of the history (`factory/history.py`). Later it can be a database.
 
-Deciding from the app (giving a go-ahead, releasing what is held) will arrive as a small, fixed list of actions, each naming its project, the thing acted on and who is asking, and each one something the factory already does another way. There are none yet: **version 1 has no request that writes.**
+Deciding from the app is a small, fixed list of actions ([Deciding](#deciding)), each naming its project, the thing acted on and who is asking, and each one something the factory already does another way. There are two so far: releasing what a gate holds, and giving a go-ahead.
 
 Other people's words (a title, a review's summary, an issue's title) are handed on exactly as written. Show them as text.

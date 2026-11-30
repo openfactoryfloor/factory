@@ -65,6 +65,7 @@
   .mark { opacity: 0; transition: opacity .15s; pointer-events: none; } .mark.on { opacity: 1; }
   .mark circle { fill: var(--go); stroke: var(--card); stroke-width: 1.5; } .mark.cross circle { fill: var(--stop); } .mark.hold circle { fill: var(--wait); }
   .mark path { stroke: #fff; stroke-width: 2.2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .crate.draft rect { stroke-dasharray: 4 3; stroke-width: 2; } .key i.k-draft { border-style: dashed; }
   .crate.raw rect { fill: var(--card); stroke: var(--steel-dark); stroke-dasharray: 3 2; } .crate.raw text { fill: var(--soft); }
   .crate:hover rect, .crate:focus rect { filter: brightness(1.12); }
   .dim { opacity: .35; }
@@ -116,7 +117,7 @@
 <div id="stage"><p class="notice" id="reading">Reading the factory's shape…</p></div>
 <div class="key" id="key" hidden>
   <span><i class="k-raw"></i>a request, not started</span><span><i></i>a change, on its way</span><span><i class="k-wait"></i>needs a person</span>
-  <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span>✓ a station passed it · ✗ sent it back</span><span>Hopper valve: green opens by itself, amber waits for a person.</span><span>Click anything to see it in full.</span>
+  <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span><i class="k-draft"></i>a draft</span><span>✓ a station passed it · ✗ sent it back</span><span>Hopper valve: green opens by itself, amber waits for a person.</span><span>Click anything to see it in full.</span>
 </div>
 <div id="history" hidden>
   <button id="play" type="button">▶ Play the history</button>
@@ -184,7 +185,7 @@ function openStep(s) {
 // The panels are windows over the floor, and they stack: one opened from the floor starts afresh; one opened
 // from inside another (a change in a place's history) lies over it, and closing it shows the one underneath
 // again. Each can be dragged aside by its top bar.
-let deeper = false, nextPlace = null;
+let deeper = false, nextPlace = null, gates = {};
 const wins = () => [...document.getElementById("wins").children];
 function closeWin(d) {
   d.remove();
@@ -277,8 +278,8 @@ const asWho = () => access && access.login ? "@" + access.login : "you";
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
 const standLabel = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
 function openChange(c) {
-  drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands", c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
-    ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : null],
+  drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
+    ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : c.stands && (shape.front_door || []).some(st => st.kind === "checks") ? "Not reported yet for this version" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
     ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url, null, null, "change|" + c.number);
 }
@@ -293,14 +294,22 @@ function openRequest(i, where) {
         watchFor("the go-ahead on #" + i.number, st => { const w = ((st.hoppers && st.hoppers.hoppers) || []).flatMap(h => h.waiting).find(x => x.number === i.number); return !w || w.start || w.building; });
         return "The go-ahead is given. The builder takes it up on its next run. This page keeps reading GitHub for a while and shows it when it moves."; }} : null, "request|" + i.number);
 }
+function openStuck(i) {
+  // A change the line could not carry further: it is in the bin, and it is still the change it was at the front door.
+  const c = state && (state.open || []).find(x => x.number === i.number);
+  drawer(i.title || "Change #" + i.number, [["Change", "#" + i.number + (c && c.draft ? " (a draft)" : "")], ["Where it is", "In the bin: the line could not carry it further, and it waits for a person to decide."], ["Why it is here", i.why], ["For", i.waited],
+    ["Where it stood at the front door", c && c.stands ? standLabel(c.stands) : null], ["Tests", c && c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c && c.tests === "passed" ? "Passed" : null],
+    ["Sent back", c && c.sent_back ? plural(c.sent_back, "time") : null], ["The review says", c && c.in_short, true], ["Author", c && c.author ? "@" + c.author : null]], i.url, null, null, "change|" + i.number);
+}
 function openGate(line, st) {
   // The gate's panel. When it is holding a release and this person may decide, the release can be started from here.
   const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null, n = now && now.now && now.now.what === "held" ? now.now : null;
   const titles = n ? n.carries.map(k => { const c = (state.accepted || []).find(x => x.number === k); return "#" + k + (c && c.title ? " “" + short(c.title, 70) + "”" : ""); }) : [];
   drawer("The gate on “" + line.id + "”", [["What it is", "The point where a release either goes out by itself or waits for a person."],
-    ["By its rules", st.gate.unattended ? "It may release without a person." : "A person starts every release."], ["It waits for a person when", st.gate.holds_when.map(h => h.text + (h.paths && h.paths.length ? ": " + h.paths.slice(0, 6).join(", ") : "")).concat(st.gate.always_holds_when)],
-    ["Right now", lineNow(line.id)], ["Held here now", titles], ["Why it was held", n ? n.why : null]], n ? n.url : null,
-    n && !mayDecide() ? {items: [], note: "A person GitHub lets write to this project can release this: on GitHub by running the line's release workflow and typing “release”, or from here when the app is started with --decide."} : null,
+    ["By its rules", st.gate.unattended ? "It releases without a person, unless one of the things below is true: then it holds the release for a person." : "A person starts every release."], ["It waits for a person when", st.gate.holds_when.map(h => h.text + (h.paths && h.paths.length ? ": " + h.paths.slice(0, 6).join(", ") : "")).concat(st.gate.always_holds_when)],
+    ["Right now", lineNow(line.id)], ["Why it was held", n ? n.why : null]], n ? n.url : null,
+    !n ? null : {title: "Held here now", items: n.carries.map(k => ({number: k, title: ((state.accepted || []).find(x => x.number === k) || (past && past.changes[k]) || {}).title, open: () => openMerged(k)})),
+      note: mayDecide() ? null : "A person GitHub lets write to this project can release this: on GitHub by running the line's release workflow and typing “release”, or from here when the app is started with --decide."},
     n && mayDecide() ? {label: "Release " + (n.carries.length === 1 ? "this change" : "these " + n.carries.length + " changes"), yes: "Yes, release",
       confirm: ["The release of line “" + line.id + "” is started by hand on GitHub, as " + asWho() + ": the same as running its release workflow and typing “release”.",
         "It releases everything accepted on this line up to now. As of this reading that is: " + (titles.length ? titles.join("; ") : "see GitHub") + ". Anything accepted since goes out with it.", n.why ? "Why it is held: " + n.why + "." : "The gate held it for a person.", "Your say-so replaces the gate's hold. The line's own stations still run."],
@@ -468,10 +477,11 @@ function build() {
       G.stations[line.id].push({id: st.id, spot: st.kind === "gate" && st.gate ? "in:gate:" + line.id : "in:st:" + line.id + ":" + k, gate: st.kind === "gate" && !!st.gate});
       if (!(st.kind === "gate" && st.gate)) spots["in:st:" + line.id + ":" + k] = inside(x, y, pw, x, null);
       if (st.kind === "gate" && st.gate) {
-        const g = portal(x, y, pw, "gate", st.gate.unattended ? "releases by itself" : "a person releases", "st:gate:" + line.id), arm = S("rect", {class: "arm", x: x + pw / 2 + 5, y: y - 3, width: 7, height: BT + 6, rx: 3});
+        const holding = ((state && state.lines) || []).some(l => l.line === line.id && l.now && l.now.what === "held");
+        const g = portal(x, y, pw, "gate", holding ? "holding for a person" : st.gate.unattended ? "releases by itself" : "a person releases", "st:gate:" + line.id), arm = S("rect", {class: "arm", x: x + pw / 2 + 5, y: y - 3, width: 7, height: BT + 6, rx: 3});
         arms[line.id] = arm;
         svg.append(hit(add(g, arm), "The gate on line " + line.id, () => openGate(line, st)));
-        gateOf[line.id] = st;
+        gateOf[line.id] = st; gates[line.id] = {line, st};
         G.gateX[line.id] = x;
       } else svg.append(hit(portal(x, y, pw, short(st.id, Math.floor(pw / 9)), WHAT[st.id.toLowerCase()] || "", "st:st:" + line.id + ":" + k), "Station " + st.id + " on line " + line.id, () => drawer("Station: " + st.id, [["Line", line.id], ["What it is", "A step of this line's own. The project decides what happens here."]])));
     });
@@ -498,7 +508,7 @@ function build() {
   });
   if (shape.bin) {
     svg.append(skip(G.binX, lastY + BT + 70, 150, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
-      {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => openRequest(i, "the bin")}))})));
+      {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => i.change ? openStuck(i) : openRequest(i, "the bin")}))})));
     spots.bin = {x: G.binX - 56, y: lastY + BT + 76, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
     G.binTop = lastY + BT + 50; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
     svg.append(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 106}, "marked for the bin: drops out here"));
@@ -527,24 +537,25 @@ function placedAt(place) { return liveLayout().filter(c => (c.where === place ||
 function rawCrates(dim) {
   const out = [];
   for (const h of (state && state.hoppers && state.hoppers.hoppers) || []) for (const i of h.waiting) if (!i.building) out.push({id: "r" + i.number, n: i.number, where: "hopper:" + h.id, raw: true, dim, tone: "", data: i, open: () => openRequest(i, h.id)});
-  for (const i of (state && state.hoppers && state.hoppers.bin && state.hoppers.bin.items) || []) out.push({id: (i.change ? "c" : "r") + i.number, n: i.number, where: "bin", raw: !i.change, binned: true, dim, tone: "wait", data: i, open: () => openRequest(i, "the bin")});
+  for (const i of (state && state.hoppers && state.hoppers.bin && state.hoppers.bin.items) || []) out.push({id: (i.change ? "c" : "r") + i.number, n: i.number, where: "bin", raw: !i.change, binned: true, dim, tone: "wait", data: i, open: () => i.change ? openStuck(i) : openRequest(i, "the bin")});
   return out;
 }
 function liveLayout() {
   // Now: from the state. Each crate has a place and a tone.
-  const out = [];
+  const out = [], tested = (shape.front_door || []).some(st => st.kind === "checks");
   if (!state) return out;
   const binned = new Set(((state.hoppers && state.hoppers.bin && state.hoppers.bin.items) || []).filter(i => i.change).map(i => i.number));
   for (const c of state.open || []) {
     if (binned.has(c.number)) continue;                    // stuck: the factory counts it as in the bin, and it is drawn there
-    const failing = c.tests === "failed";
-    const place = failing || c.stands === "sent_back" ? "back" : c.stands === "person" || c.stands === "error" ? "hold:review" : c.stands === "ready" && !c.draft ? "ready" : c.tests == null && c.stands === "quiet" ? "in:tests" : "in:review";
-    out.push({id: "c" + c.number, n: c.number, where: place, tone: failing || c.stands === "sent_back" || c.stands === "error" ? "stop" : c.stands === "person" ? "wait" : c.stands === "ready" ? "go" : "", data: c, open: () => openChange(c)});
+    const failing = c.tests === "failed", unreported = tested && c.tests == null;        // the factory runs tests, and this change's have not reported
+    const place = failing || c.stands === "sent_back" ? "back" : c.stands === "person" || c.stands === "error" ? "hold:review" : unreported ? "in:tests" : c.stands === "ready" && !c.draft ? "ready" : c.tests == null && c.stands === "quiet" ? "in:tests" : "in:review";
+    out.push({id: "c" + c.number, n: c.number, where: place, tone: failing || c.stands === "sent_back" || c.stands === "error" ? "stop" : c.stands === "person" ? "wait" : c.stands === "ready" && !unreported ? "go" : "", draft: !!c.draft, data: c, open: () => openChange(c)});
   }
   out.push(...rawCrates(false));
   for (const l of state.lines || []) {
     const n = l.now, held = n && n.what === "held" ? n.carries.slice(0, 16) : [];
-    for (const k of held) out.push({id: "c" + k, n: k, where: "gate:" + l.line, tone: "wait", data: {number: k}, open: () => openMerged(k)});
+    const gate = gates[l.line];                             // a held crate opens the gate's window: that is where its hold is explained, and released
+    for (const k of held) out.push({id: "c" + k, n: k, where: "gate:" + l.line, tone: "wait", data: {number: k}, open: () => gate ? openGate(gate.line, gate.st) : openMerged(k)});
     // The newest release went out and was undone, or failed part-way: what it carried waits in the red bay.
     const wrong = n && (n.what === "undone" || n.what === "failed") ? n.carries.slice(0, 3) : [];
     for (const k of wrong) out.push({id: "c" + k, n: k, where: "undone:" + l.line, tone: "stop", data: {number: k}, open: () => openMerged(k)});
@@ -613,9 +624,9 @@ function pastLayout(index) {
       for (const k of s.step === "released" ? docked[s.line] : s.carries || []) { at_.set(k, s.step === "released" ? "dock:" + s.line : "gate:" + s.line); tone.set(k, s.step === "released" ? "go" : s.step === "held" ? "wait" : "stop"); }
     }
   }
-  const out = [], open = k => () => { const c = past.changes[k] || {}; drawer(c.title || "Change #" + k, [["Change", "#" + k], ["At this point in the history", STEP_WORDS[lastStep(k, index)] ? "It " + STEP_WORDS[lastStep(k, index)] + "." : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url); };
+  const out = [], open = k => () => openAny(k);            // the change's own window: what it is, and everything that has happened to it
   for (const [n, w] of asked) { const r = (past.requests || {})[n] || {}; out.push({id: "r" + n, n, where: w, raw: true, binned: w === "bin", tone: w === "bin" ? "wait" : "", data: {number: n},
-    open: () => drawer(r.title || "Request #" + n, [["Request", "#" + n], ["At this point in the history", w === "bin" ? "In the bin, waiting for a person to decide." : "Waiting in its hopper."]], r.url && String(r.url).startsWith("https://") ? r.url : null)}); }
+    open: () => drawer(r.title || "Request #" + n, [["Request", "#" + n], ["At this point in the history", w === "bin" ? "In the bin, waiting for a person to decide." : "Waiting in its hopper."]], r.url && String(r.url).startsWith("https://") ? r.url : null, null, null, "request|" + n)}); }
   for (const [k, w] of at_) out.push({id: "c" + k, n: k, where: w, tone: tone.get(k) || "", binned: w === "bin", data: {number: k}, open: open(k)});
   if (leaving != null) out.push({id: "c" + leaving, n: leaving, where: "out", tone: "go", data: {number: leaving}, open: open(leaving)});
   return {crates: out, gates, done: done.length, completed};
@@ -709,7 +720,7 @@ function crateFor(c) {
     add(g, S("rect", {x: 0, y: 0, width: CW, height: CH, rx: 3}), S("text", {x: CW / 2, y: CH - 6}, "#" + c.n), tag, g._mark);
     crateLayer.append(g); crates.set(c.id, g);
   }
-  g.setAttribute("class", "crate" + (c.raw ? " raw" : "") + (c.tone ? " c-" + c.tone : "") + (c.dim ? " dim" : "") + (c.binned ? " binned" : ""));
+  g.setAttribute("class", "crate" + (c.raw ? " raw" : "") + (c.tone ? " c-" + c.tone : "") + (c.dim ? " dim" : "") + (c.binned ? " binned" : "") + (c.draft ? " draft" : ""));
   g.setAttribute("aria-label", (c.raw ? "Request " : "Change ") + c.n);
   const go = () => { deeper = false; c.open(); };
   g.onclick = go; g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } };
@@ -902,7 +913,11 @@ document.getElementById("back").addEventListener("click", () => jump((at == null
 document.getElementById("fwd").addEventListener("click", () => jump((at == null ? past.steps.length - 1 : at) + 1));
 document.getElementById("scrub").addEventListener("input", e => jump(Number(e.target.value)));
 document.getElementById("speed").addEventListener("change", e => { speed = Number(e.target.value) || 1; });
-document.getElementById("live").addEventListener("click", () => { pause(); at = null; snap(); });
+document.getElementById("live").addEventListener("click", () => {
+  pause(); at = null;
+  if (waitingFloor) { const w = waitingFloor; waitingFloor = null; running++; state = w.state; past = w.past; build(); stamp(); writeLog(); }      // what came through while they watched the history
+  snap();
+});
 function writeLog() {
   // The history, to read: every step in words, oldest first. Clicking one sets the floor down as it was then.
   const log = document.getElementById("log");
@@ -928,7 +943,7 @@ function stamp() {
 }
 async function read(again) {
   const button = document.getElementById("refresh");
-  button.disabled = true; pause(); running++; reading = true; clearTimeout(newer); watching = null;
+  button.disabled = true; pause(); running++; reading = true; clearTimeout(newer); watching = null; waitingFloor = null;
   document.getElementById("play").disabled = true;
   if (state) notice("Reading today's work from GitHub again…");
   try {
@@ -967,7 +982,7 @@ async function whoIsLooking() {
 // After a decision the person is waiting to see it come through. For a while, and only then, the page has the
 // server read GitHub again by itself: a reading, a rest, another, until what was decided shows or the time is up.
 // A reading costs little (GitHub is asked only what changed), and this stops by itself.
-let watching = null;
+let watching = null, waitingFloor = null;
 function watchFor(what, shows) {
   watching = {what, shows, until: Date.now() + 12 * 60 * 1000};
   clearTimeout(newer); newer = setTimeout(watchOn, 20000);        // GitHub needs a moment before there is anything to see
@@ -979,7 +994,9 @@ async function watchOn() {
     let fresh = await api("projects/" + project + "/state?watch=1");
     for (let i = 0; fresh.reading && i < 30 && watching; i++) { await sleep(6000); fresh = await api("projects/" + project + "/state"); }
     if (!watching || reading) return;
-    if (!playing && at == null) { const again = await api("projects/" + project + "/history"); running++; state = fresh; past = again; build(); stamp(); writeLog(); snap(); }
+    const again = await api("projects/" + project + "/history");
+    if (!playing && at == null) { waitingFloor = null; running++; state = fresh; past = again; build(); stamp(); writeLog(); snap(); }
+    else waitingFloor = {state: fresh, past: again};         // not swapped under them: kept for "Back to now"
     if (watching.shows(fresh)) { notice(watching.what.charAt(0).toUpperCase() + watching.what.slice(1) + " has come through."); watching = null; return; }
     if (Date.now() > watching.until) { notice("Stopped watching for " + watching.what + ": it has not shown yet. Press “Read again” later, or look on GitHub."); watching = null; return; }
     notice("Watching GitHub for " + watching.what + " to come through…");

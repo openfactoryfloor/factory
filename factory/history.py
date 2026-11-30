@@ -16,6 +16,7 @@ GitHub's account and of nothing else: deleting it loses the steps older than a w
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import pathlib
@@ -107,6 +108,19 @@ class History:
         """Add one step that did not come from a reading: something a person decided from the app."""
         with self.lock:
             self.steps.setdefault(key(step), step)
+
+    def asked_ago(self, what: str, of, now: datetime.datetime | None = None) -> float | None:
+        """How many seconds ago this was last asked for from the app (a release of line `of`, or a go-ahead for
+        request `of`), by the notes kept here. None when it never was."""
+        now = now or datetime.datetime.now(datetime.timezone.utc)
+        want, field = ("asked_release", "line") if what == "release" else ("go_ahead", "request")
+        with self.lock:
+            times = [s["when"] for s in self.steps.values() if s.get("step") == want and s.get(field) == of]
+        try:
+            last = max(datetime.datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) for t in times)
+        except ValueError:
+            return None
+        return (now - last).total_seconds()
 
     def answer(self, report: dict) -> dict:
         """The history as the API gives it: every kept step, oldest first."""

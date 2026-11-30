@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The factory floor</title>
+<style>
+  :root {
+    --paper: #f6f4ee; --card: #fffdf8; --ink: #1d1c1a; --soft: #5f5b52; --rule: #d9d4c6; --track: #b9b2a0;
+    --go: #1f7a4d; --go-bg: #e3f2e9; --wait: #9a5b00; --wait-bg: #fbeed3; --stop: #a8261c; --stop-bg: #fbe3df;
+    --quiet-bg: #ece9df; --accent: #1f4e79;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper: #15161a; --card: #1d1f25; --ink: #ecebe6; --soft: #a3a199; --rule: #33363f; --track: #4a4e5a;
+      --go: #6fcf97; --go-bg: #17301f; --wait: #f2b04a; --wait-bg: #33270f; --stop: #f08a80; --stop-bg: #381714;
+      --quiet-bg: #262931; --accent: #8fbce6; color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.45 var(--sans); }
+  header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: baseline; padding: 18px 24px 12px; border-bottom: 1px solid var(--rule); }
+  h1 { font: 600 20px/1.2 var(--sans); margin: 0; letter-spacing: -0.01em; }
+  .project { font: 500 14px var(--mono); color: var(--accent); }
+  .meta { color: var(--soft); font-size: 13px; margin-left: auto; display: flex; gap: 12px; align-items: center; }
+  button { font: inherit; font-size: 13px; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover { border-color: var(--soft); }
+  button:focus-visible, .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  main { padding: 8px 24px 60px; max-width: 1500px; margin: 0 auto; }
+  section { margin-top: 26px; }
+  h2 { font: 600 12px var(--mono); text-transform: uppercase; letter-spacing: 0.09em; color: var(--soft); margin: 0 0 4px; }
+  .lede { color: var(--soft); font-size: 13px; margin: 0 0 12px; max-width: 75ch; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
+  .box { background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+  .hopper { flex: 1 1 240px; max-width: 420px; }
+  .name { font: 600 14px var(--mono); }
+  .count { font: 600 22px/1 var(--sans); float: right; color: var(--ink); }
+  .pill { display: inline-block; font-size: 12px; border-radius: 99px; padding: 1px 9px; margin: 6px 6px 0 0; background: var(--quiet-bg); color: var(--soft); white-space: nowrap; }
+  .pill.go { background: var(--go-bg); color: var(--go); } .pill.wait { background: var(--wait-bg); color: var(--wait); } .pill.stop { background: var(--stop-bg); color: var(--stop); }
+  .chips { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+  .chip { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; background: transparent; border: 0; border-left: 3px solid var(--track); border-radius: 0; padding: 3px 0 3px 8px; font-size: 13.5px; color: var(--ink); cursor: pointer; }
+  .chip:hover { background: var(--quiet-bg); }
+  .chip.go { border-left-color: var(--go); } .chip.wait { border-left-color: var(--wait); } .chip.stop { border-left-color: var(--stop); }
+  .chip .n { font: 500 12.5px var(--mono); color: var(--soft); flex: none; }
+  .chip .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+  .chip .w { font-size: 12px; color: var(--soft); flex: none; }
+  .more, .none { font-size: 12.5px; color: var(--soft); padding: 3px 0 0 11px; }
+  /* The track: stations joined left to right. */
+  .track { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; row-gap: 12px; }
+  .station { flex: 1 1 190px; min-width: 170px; position: relative; margin-right: 26px; }
+  .station::after { content: ""; position: absolute; right: -27px; top: 22px; width: 26px; border-top: 2px solid var(--track); }
+  .station:last-child { margin-right: 0; } .station:last-child::after { display: none; }
+  .station .name::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--track); margin-right: 7px; vertical-align: 1px; }
+  .station.gate { border-style: dashed; border-color: var(--soft); }
+  .station.gate .name::before { border-radius: 1px; transform: rotate(45deg); }
+  .says { font-size: 12.5px; color: var(--soft); margin-top: 4px; }
+  .line { margin-bottom: 14px; padding: 14px; background: transparent; border: 1px solid var(--rule); border-radius: 10px; }
+  .line-head { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; margin-bottom: 10px; }
+  .line-head .name { font-size: 15px; }
+  .feeds { font: 12px var(--mono); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60ch; }
+  .line-state { margin-left: auto; text-align: right; font-size: 13px; }
+  details { margin-top: 6px; font-size: 12.5px; } summary { cursor: pointer; color: var(--accent); }
+  details ul { margin: 6px 0 0; padding-left: 18px; color: var(--soft); } details code { font: 12px var(--mono); }
+  .notice { background: var(--wait-bg); color: var(--wait); border-radius: 8px; padding: 10px 14px; margin-top: 16px; font-size: 14px; }
+  .notice.stop { background: var(--stop-bg); color: var(--stop); }
+  .reading { color: var(--soft); font-size: 13px; font-style: italic; }
+  /* The drawer: one thing in full. */
+  #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); background: var(--card); border-left: 1px solid var(--rule); padding: 20px 22px; overflow-y: auto; box-shadow: -12px 0 30px rgb(0 0 0 / 0.12); }
+  #drawer[hidden] { display: none; }
+  #drawer h3 { font: 600 17px/1.3 var(--sans); margin: 6px 0 10px; overflow-wrap: anywhere; }
+  #drawer .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: 0.08em; color: var(--soft); margin: 16px 0 3px; }
+  #drawer p { margin: 0 0 6px; overflow-wrap: anywhere; } #drawer a { color: var(--accent); }
+  #drawer .theirs { border-left: 3px solid var(--rule); padding-left: 10px; color: var(--ink); }
+  footer { color: var(--soft); font-size: 12px; padding: 0 24px 30px; max-width: 1500px; margin: 0 auto; }
+  @media (prefers-reduced-motion: no-preference) { #drawer { transition: transform .15s ease-out; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>The factory floor</h1>
+  <span class="project" id="project"></span>
+  <span class="meta"><span id="asof"></span><button id="refresh" type="button">Read again</button></span>
+</header>
+<main id="floor"><p class="reading">Reading the factory's shape…</p></main>
+<aside id="drawer" hidden aria-label="Details"></aside>
+<footer>Read only: this page looks and changes nothing. Titles and review notes are other people's words, shown as written.</footer>
+<script>
+"use strict";
+// Every word that came from a project (a title, a reviewer's note, a label) is put on the page as text, never as markup.
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
+const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) throw new Error(body.error || "The server could not answer."); return body; };
+const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
+const LISTED = 6;
+let shape = null, state = null, project = null;
+
+function chip(number, title, waited, tone, open) {
+  const b = el("button", "chip" + (tone ? " " + tone : ""));
+  b.type = "button";
+  add(b, el("span", "n", "#" + number), el("span", "t", title || "(no title)"), waited ? el("span", "w", waited) : null);
+  b.addEventListener("click", open);
+  return b;
+}
+function chips(items, make) {
+  const box = el("div", "chips");
+  items.slice(0, LISTED).forEach(i => box.append(make(i)));
+  if (items.length > LISTED) box.append(el("div", "more", "and " + (items.length - LISTED) + " more"));
+  return box;
+}
+function drawer(title, rows, url) {
+  const d = document.getElementById("drawer");
+  d.replaceChildren();
+  const close = el("button", null, "Close"); close.type = "button"; close.addEventListener("click", () => { d.hidden = true; });
+  add(d, close, el("h3", null, title));
+  for (const [key, value, theirs] of rows) {
+    if (value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
+    d.append(el("div", "k", key));
+    for (const line of Array.isArray(value) ? value : [value]) d.append(el("p", theirs ? "theirs" : null, String(line)));
+  }
+  if (url && /^https:\/\//.test(url)) { const a = el("a", null, "Open on GitHub"); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; add(d, el("div", "k", "Where"), add(el("p"), a)); }
+  d.hidden = false; close.focus();
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape") document.getElementById("drawer").hidden = true; });
+
+function comingIn() {
+  const s = el("section");
+  add(s, el("h2", null, "Coming in"), el("p", "lede", "Hoppers are where requests wait before anybody works on them. Each hopper says whether work may start by itself."));
+  if (shape.hoppers_error) return add(s, el("div", "notice", "The factory file's hoppers cannot be used: " + shape.hoppers_error));
+  if (!shape.hoppers.length) return add(s, el("p", "none", "This factory names no hoppers. Work arrives at the front door as a pull request."));
+  const row = el("div", "row"), found = state && state.hoppers && state.hoppers.hoppers ? state.hoppers.hoppers : null;
+  for (const h of shape.hoppers) {
+    const box = el("div", "box hopper"), now = found && found.find(f => f.id === h.id), waiting = now ? now.waiting : null;
+    add(box, waiting ? el("span", "count", String(waiting.length)) : null, el("div", "name", h.id),
+        el("span", "pill " + (h.pick_up === "agent" ? "go" : "wait"), h.pick_up === "agent" ? "an agent may start these" : "each waits for a person"),
+        h.takes_leftovers ? el("span", "pill", "takes review leftovers") : null);
+    if (waiting && waiting.length) box.append(chips(waiting, i => chip(i.number, i.title, i.waited, i.building ? "go" : i.start ? "" : "wait", () => drawer(i.title, [
+      ["Hopper", h.id], ["Waiting", i.waited], ["May it start by itself?", i.building ? "It is being built, as #" + i.building : (i.start ? "Yes: " : "No: ") + (i.why || "")]], i.url))));
+    else box.append(el("div", "none", waiting ? "nothing waiting" : state ? "could not be read" : "…"));
+    row.append(box);
+  }
+  return add(s, row);
+}
+
+function frontDoor() {
+  const s = el("section");
+  add(s, el("h2", null, "The front door"), el("p", "lede", "Every change passes these before it may merge, whichever line it is for."));
+  const track = el("div", "track"), open = state ? state.open || [] : null;
+  const failedTests = c => c.tests === "failed", inReview = c => !failedTests(c) && c.stands !== "ready";
+  const label = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
+  const show = c => chip(c.number, c.title, c.waited, failedTests(c) || c.stands === "sent_back" || c.stands === "error" ? "stop" : c.stands === "person" ? "wait" : c.stands === "ready" ? "go" : "", () => drawer(c.title, [
+    ["Where it stands", label(c.stands) + (c.draft ? " (a draft)" : "")], ["For", c.waited], ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : null],
+    ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
+    ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url));
+  for (const st of shape.front_door) {
+    const box = el("div", "box station"), here = open ? open.filter(st.kind === "checks" ? failedTests : st.kind === "review" ? inReview : () => false) : [];
+    add(box, open && here.length ? el("span", "count", String(here.length)) : null, el("div", "name", st.id),
+        el("div", "says", st.kind === "checks" ? "Must pass: " + ((st.requires || []).join(", ") || "nothing named") : st.kind === "review"
+          ? "A reviewer who did not write the change reads it" + (st.automatic_reviewer ? "; an automatic reviewer may pass " + st.automatic_passes.join(", ") + " changes" : "") : "A station of this project's own"));
+    if (open && here.length) box.append(chips(here, show));
+    else if (st.kind !== "other") box.append(el("div", "none", open ? (st.kind === "checks" ? "no change is failing its tests" : "nothing in review") : "…"));
+    track.append(box);
+  }
+  const ready = open ? open.filter(c => c.stands === "ready" && !failedTests(c)) : [], out = el("div", "box station");
+  add(out, open && ready.length ? el("span", "count", String(ready.length)) : null, el("div", "name", "ready to merge"), el("div", "says", "Passed, and waiting for whoever merges"));
+  out.append(open && ready.length ? chips(ready, show) : el("div", "none", open ? "nothing waiting to merge" : "…"));
+  track.append(out);
+  add(s, track);
+  if (state && state.summary) s.append(el("p", "says", "In the last " + plural(state.days, "day") + ": " + plural(state.summary.accepted, "change") + " accepted, "
+    + state.summary.accepted_first_time + " first time; sent back " + plural(state.summary.send_backs, "time") + "."));
+  return s;
+}
+
+function gateBox(g) {
+  const box = el("div", "box station gate");
+  add(box, el("div", "name", "gate"), el("span", "pill " + (g.unattended ? "go" : "wait"), g.unattended ? "releases by itself" : "a person releases"));
+  const d = el("details"), list = el("ul");
+  d.append(el("summary", null, "Waits for a person when… (" + (g.holds_when.length + g.always_holds_when.length) + ")"));
+  for (const h of g.holds_when) { const li = el("li", null, h.text); if (h.paths && h.paths.length) add(li, document.createTextNode(": "), el("code", null, h.paths.slice(0, 6).join(", ") + (h.paths.length > 6 ? ", …" : ""))); list.append(li); }
+  for (const text of g.always_holds_when) list.append(el("li", null, text + " (always)"));
+  return add(box, add(d, list));
+}
+
+function lines() {
+  const s = el("section");
+  add(s, el("h2", null, "The lines"), el("p", "lede", "Each line releases one part of the product. Work that merges travels its line's stations, left to right."));
+  if (shape.lines_error) return add(s, el("div", "notice", "The factory file's lines cannot be used: " + shape.lines_error));
+  if (!shape.lines.length) return add(s, el("p", "none", "This factory names no release lines yet."));
+  for (const line of shape.lines) {
+    const box = el("div", "line"), head = el("div", "line-head"), now = state && state.lines ? state.lines.find(l => l.line === line.id) : null, st = el("div", "line-state");
+    add(head, el("span", "name", line.id), el("span", "feeds", "fed by " + line.feeds.slice(0, 4).join(", ") + (line.feeds.length > 4 ? ", and " + (line.feeds.length - 4) + " more" : "")));
+    if (!line.workflow) st.append(el("span", "pill", "its releases are not followed"));
+    else if (!state) st.append(el("span", "reading", "…"));
+    else if (!now) st.append(el("span", "pill", "its releases could not be read"));
+    else {
+      const stopped = now.stopped_by || [], last = now.last_released, n = now.now;
+      if (stopped.length) st.append(el("span", "pill stop", "stopped by " + stopped.map(x => "#" + x.number).join(", ")));
+      else if (n && n.what === "held") st.append(el("span", "pill wait", "held, " + n.ago + " ago"));
+      else if (n && (n.what === "undone" || n.what === "failed")) st.append(el("span", "pill stop", n.what + ", " + n.ago + " ago"));
+      else if (last) st.append(el("span", "pill go", "flowing"));
+      else st.append(el("span", "pill", "no release seen yet"));
+      if (n && n.what === "held" && n.why) st.append(el("div", "says", n.why));
+      if (last) st.append(el("div", "says", "Last released " + last.ago + " ago" + (last.carries && last.carries.length ? ", carrying " + last.carries.map(x => "#" + x).join(", ") : "") + (last.by_hand ? ", by hand" : "")));
+    }
+    head.append(st);
+    const track = el("div", "track");
+    if (!line.stations.length) track.append(el("p", "none", "No stations are named for this line."));
+    for (const station of line.stations) track.append(station.kind === "gate" && station.gate ? gateBox(station.gate) : add(el("div", "box station"), el("div", "name", station.id)));
+    s.append(add(box, head, track));
+  }
+  return s;
+}
+
+function theBin() {
+  const s = el("section"), bin = state && state.hoppers ? state.hoppers.bin : undefined;
+  add(s, el("h2", null, "The bin"), el("p", "lede", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."));
+  if (!shape.bin) return add(s, el("p", "none", "This factory names no bin."));
+  if (!state) return add(s, el("p", "reading", "…"));
+  if (!bin) return add(s, el("p", "none", "The bin could not be read."));
+  if (!bin.items.length) return add(s, add(el("div", "box"), el("span", "pill go", "empty"), el("span", "says", " nothing is waiting for a person to decide")));
+  return add(s, add(el("div", "box"), el("span", "count", String(bin.items.length)), el("div", "name", "waiting for a person"),
+    chips(bin.items, i => chip(i.number, i.title, i.waited, "wait", () => drawer(i.title, [["Why it is here", i.why], ["For", i.waited]], i.url)))));
+}
+
+function draw(problem) {
+  const floor = document.getElementById("floor");
+  floor.replaceChildren();
+  if (problem) floor.append(el("div", "notice stop", problem));
+  if (!shape) return;
+  if (!state && !problem) floor.append(el("p", "reading", "Reading today's work from GitHub. A busy project takes up to a minute…"));
+  add(floor, comingIn(), frontDoor(), lines(), theBin());
+  document.getElementById("asof").textContent = state ? "as of " + new Date(state.as_of).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "";
+}
+
+async function read() {
+  const button = document.getElementById("refresh");
+  button.disabled = true;
+  try {
+    if (!project) project = (await api("projects")).projects[0].id;
+    document.getElementById("project").textContent = project;
+    shape = await api("projects/" + project + "/describe");
+    draw();
+    state = await api("projects/" + project + "/state");
+    draw();
+  } catch (e) { draw(String(e.message || e)); }
+  button.disabled = false;
+}
+document.getElementById("refresh").addEventListener("click", () => { state = null; read(); });
+read();
+setInterval(() => { if (document.visibilityState === "visible") read(); }, 120000);
+</script>
+</body>
+</html>

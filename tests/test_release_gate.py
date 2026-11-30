@@ -134,7 +134,7 @@ class Settings(unittest.TestCase):
     def test_a_line_with_a_gate_is_read_and_one_without_is_left_out(self):
         cfg, line = setup()
         self.assertEqual([(l["id"], l["gate"] is None) for l in rg.lines(cfg)], [("api", False), ("docs-site", True)])
-        self.assertEqual(line["gate"], {"unattended": True, "risk": True, "changed": ["migrations/**"], "release_path_holds": True,
+        self.assertEqual(line["gate"], {"unattended": True, "risk": True, "changed": ["migrations/**"], "changed_kept": [], "release_path_holds": True,
                                         "open_actions": ["release-failed"], "release_path": [".github/workflows/deploy.yml", "scripts/release/**"],
                                         "wait_while": "previous_watch_running", "not_in_release": []})
         self.assertEqual(rg.lines(config.parse("spec: factory/0.1\n")), [])
@@ -227,6 +227,20 @@ class Decide(unittest.TestCase):
         by = {r["code"]: r for r in got["reasons"]}
         self.assertEqual((by["risk.high"]["text"], by["risk.high"]["files"]), ("high risk: payments", ["api/billing/charge.py"]))
         self.assertEqual(by["changed.release_path"]["files"], ["scripts/release/go.py"])
+
+    def test_a_path_that_holds_unless_its_file_was_only_taken_away(self):
+        rules = RULES.replace("- changed: [migrations/**]", "- changed_unless_removed: [migrations/**]")
+        gone = {"filename": "migrations/3.sql", "status": "removed"}
+        self.assertEqual(decide(gone, changed("api/x.py"), rules=rules)["outcome"], "release")          # the tidy-up after a release
+        for file in (changed("migrations/3.sql"), {"filename": "migrations/3.sql", "status": "added"},
+                     {"filename": "migrations/4.sql", "status": "renamed", "previous_filename": "migrations/3.sql"},
+                     {"filename": "old/3.sql", "status": "renamed", "previous_filename": "migrations/3.sql"}):
+            got = decide(file, changed("api/x.py"), rules=rules)
+            self.assertEqual((got["outcome"], codes(got)), ("hold", ["changed.path"]), file)
+        # The plain rule still holds for a removal, and the new one needs paths.
+        self.assertEqual(codes(decide(gone, changed("api/x.py"))), ["changed.path"])
+        with self.assertRaises(rg.GateError):
+            rg.lines(config.parse(RULES.replace("- changed: [migrations/**]", "- changed_unless_removed: []")))
 
     def test_the_rules_that_judge_always_hold_whatever_hold_when_says(self):
         bare = RULES.split("          hold_when:")[0] + "      - shipping\n"

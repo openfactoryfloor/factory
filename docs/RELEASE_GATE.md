@@ -28,6 +28,7 @@ lines:
 | `unattended` | `false` holds every release for a person. `true` lets one go unless a rule below holds it |
 | `hold_when: risk: high` | Hold when a change that feeds this line touches a risk area |
 | `hold_when: changed` | Hold when any of these paths changed, on this line or not |
+| `hold_when: changed_unless_removed` | As `changed`, but a file that was only deleted does not hold (a rename still does). For a directory of plans or requests whose files are removed once they have been carried out. From version 0.28.0 |
 | `hold_when: changed_release_path` | Hold when anything under `release_path` changed |
 | `release_path` | The release's own machinery: the workflow that releases and what it runs |
 | `hold_when: open_action` | Hold while an action of this kind is open (an earlier release that went wrong) |

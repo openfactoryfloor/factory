@@ -106,7 +106,7 @@ def _gate(value, where: str) -> dict:
         raise GateError(f"{where} has a key it does not know: {unknown[0]}")
     if not isinstance(value.get("unattended"), bool):
         raise GateError(f"{where}.unattended must be true or false")
-    gate = {"unattended": value["unattended"], "risk": False, "changed": [], "release_path_holds": False, "open_actions": [],
+    gate = {"unattended": value["unattended"], "risk": False, "changed": [], "changed_kept": [], "release_path_holds": False, "open_actions": [],
             "release_path": _patterns(value.get("release_path"), f"{where}.release_path"), "wait_while": None,
             "not_in_release": _patterns(value.get("not_in_release"), f"{where}.not_in_release")}
     for named in gate["not_in_release"]:
@@ -131,6 +131,13 @@ def _gate(value, where: str) -> dict:
             if not found:
                 raise GateError(f"{where}.hold_when.changed has no paths")
             gate["changed"] += found
+        elif key == "changed_unless_removed":
+            # As `changed`, for paths where taking a file away is the tidy-up after a release and adding or
+            # altering one is the thing a person should see: a file that was only deleted does not hold.
+            found = _patterns(what, f"{where}.hold_when.changed_unless_removed")
+            if not found:
+                raise GateError(f"{where}.hold_when.changed_unless_removed has no paths")
+            gate["changed_kept"] += found
         elif key == "changed_release_path" and what is True:
             gate["release_path_holds"] = True
         elif key == "open_action" and isinstance(what, str) and KIND.fullmatch(what):
@@ -292,6 +299,11 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, wo
             reasons.append(_reason("changed.release_path", "the release's own machinery changed", hit))
     if gate["changed"]:
         hit = [n for n in every if risk.first_match(n, gate["changed"])]
+        if hit:
+            reasons.append(_reason("changed.path", "a path that always waits for a person changed", hit))
+    if gate.get("changed_kept"):
+        # A rename is not a removal: it is judged under both its names, as everywhere.
+        hit = list(dict.fromkeys(n for f in files if f.get("status") != "removed" for n in names(f) if risk.first_match(n, gate["changed_kept"])))
         if hit:
             reasons.append(_reason("changed.path", "a path that always waits for a person changed", hit))
     # A level of risk that was handed over is looked at on every gate, for what cannot be placed: a judge that failed

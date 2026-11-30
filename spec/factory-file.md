@@ -130,6 +130,7 @@ lines:
 | `unattended` | `true` lets a shipment leave without a person unless a `hold_when` rule matches. `false` holds every shipment |
 | `hold_when: risk` | Hold when anything since the last shipment that feeds this line touches a `risk` area |
 | `hold_when: changed` | Hold when anything since the last shipment touches these paths |
+| `hold_when: changed_unless_removed` | As `changed`, except that a file which was only deleted does not hold: for paths where taking a file away is the tidy-up after a release. A rename still holds. From version 0.28.0 |
 | `hold_when: changed_release_path` | Hold when the release's own machinery (the paths under `release_path`) or this file changed |
 | `release_path` | The paths that are the release's own machinery: the workflow that releases, the scripts it runs. Used by `changed_release_path` |
 | `not_in_release` | Workflows and local actions that take no part in a release: the one that runs the tests, one that publishes a site. Each is one workflow by its exact file name under `.github/workflows/`, or one local action under `.github/actions/` (a file in it, or its folder and `/**`); no other patterns. Where the gate runs in a workflow, a change to any workflow or local action holds unless it is named here. The release workflow itself, and the line's `watch` workflow, hold whatever is named. From version 0.19.0 |

@@ -136,7 +136,8 @@ class KeptHub(review_gate.GitHub):
         headers = {"Authorization": f"Bearer {self.token}", "Accept": accept, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory"}
         if held:
             headers["If-None-Match"] = held[0]
-        req = urllib.request.Request(f"{review_gate.API}/repos/{self.repo}/{path}", method="GET", headers=headers)
+        # An empty path asks about the repository itself.
+        req = urllib.request.Request(f"{review_gate.API}/repos/{self.repo}" + (f"/{path}" if path else ""), method="GET", headers=headers)
         for attempt in range(1, review_gate.ATTEMPTS + 1):
             try:
                 with self.opener(req, timeout=60) as resp:

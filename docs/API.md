@@ -18,6 +18,7 @@ And two about the server itself:
 |---|---|
 | Who is asking, and what may they do? | `GET /api/v1/me` |
 | Which projects do you answer for? | `GET /api/v1/projects` |
+| What may I do on this project? | `GET /api/v1/projects/OWNER/REPO/access` |
 
 ## Describe
 
@@ -49,6 +50,14 @@ Everything the status report says, as data (`python3 -m factory.status --json` g
 | `lines` | For each line that names its workflow: `now`, `last_released`, `recent`, `stopped_by`, and counts. Null when the releases could not be read |
 | `hoppers` | What waits in each hopper, what is in the bin and why, and how long requests take |
 | `github` | What this reading cost: `last_reading` (`asked`, `free`, `paid`) and `allowance` (`limit`, `remaining`, `resets`), or null when not known |
+
+## Who is looking
+
+`/me` says who is asking: `login` and `name` as GitHub gives them, `where` (`local`), and `may` (what they may do through this API: today only `look`). On your own machine you are whoever the GitHub access belongs to (`gh auth login`, or the token given); GitHub is asked once.
+
+`/projects/OWNER/REPO/access` says what GitHub lets that person do on the project: `standing` is `admin`, `write`, `read` or `none`, from the repository's own permissions. `could_decide` is true for `admin` and `write`. Nothing can be decided through the API yet, so `may` is still only `look`: this says what to expect when it can. When the app acts, it will act as the person, so GitHub enforces the standing itself and its record names them; `could_decide` is a courtesy, not the lock.
+
+A hosted server will fill the same two answers from a sign-in with GitHub in place of the machine's own access. Nothing else about the API changes.
 
 ## History
 

@@ -104,6 +104,7 @@ class Projects:
         # whether that changed, which GitHub does not count against the login's hourly allowance.
         # What has happened is kept too (history.py), with the last reading whole: the floor shows at once when
         # the app starts, and GitHub is read behind it. A hub of the caller's own (a test's) keeps nothing on disk.
+        own = hub is None            # no hub of the caller's: this is the real thing, reading GitHub with the person's access
         histories = histories or (kept_history.history_for if hub is None else lambda name: kept_history.History())
         hub = hub or (lambda name, token: kept.KeptHub(name, token, kept.store_for(name)))
         self.hubs = {name: hub(name, token) for name, token in tokens.items()}
@@ -111,7 +112,7 @@ class Projects:
         self.clock, self.kept, self.lock, self.small = clock, {}, threading.Lock(), threading.Lock()
         self.start = start or (lambda work: threading.Thread(target=work, daemon=True).start())
         # Whose access this server reads GitHub with: asked once, when first wanted.
-        self.whoami = whoami or (lambda: github_login(next(iter(tokens.values()))) if hub is None and tokens else None)
+        self.whoami = whoami or (lambda: github_login(next(iter(tokens.values()))) if own and tokens else None)
         self.me = False              # False: not asked yet
         self.afresh = set()          # projects whose next reading is waited for: the person asked for it
         self.behind = {}             # project: (when a reading behind the scenes began, why it failed or None, whether it is still going)

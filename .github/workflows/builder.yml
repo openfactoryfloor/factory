@@ -46,9 +46,8 @@ on:
     secrets:
       builder_token:
         description: >-
-          A token for the account the builder opens pull requests as: a fine-grained personal access token or a
-          GitHub App token with Contents and Pull requests, read and write, on this repository. The record job
-          alone receives it.
+          A token for the account the builder opens pull requests as: a fine-grained personal access token with
+          Contents and Pull requests, read and write, on this repository. The record job alone receives it.
         required: false
       claude_code_oauth_token:
         description: A Claude subscription token from `claude setup-token`.

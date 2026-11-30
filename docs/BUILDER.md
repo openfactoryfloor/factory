@@ -35,9 +35,9 @@ A change that breaks one of these is not used, and the item goes to the bin. The
 ## Setting it up
 
 1. In `factory.yml`, give a hopper `pick_up: agent` (or name a `builder.go` label) and give the bin a `label` ([how](HOPPERS.md#each-hoppers-rule)). Create those labels in the repository.
-2. **Give the builder an account of its own.** Add a repository secret `FACTORY_BUILDER_TOKEN`: a fine-grained personal access token, or a GitHub App's token, with **Contents** and **Pull requests** set to read and write on this repository. A token of your own works, and the built changes then show as opened by you; an account kept for the purpose, or an App, keeps them apart from yours.
+2. **Give the builder an account of its own.** Add a repository secret `FACTORY_BUILDER_TOKEN`: a fine-grained personal access token with **Contents** and **Pull requests** set to read and write on this repository, from an account that may write to it. A token of your own works, and the built changes then show as opened by you; an account kept for the purpose keeps them apart from yours. (A GitHub App's token lasts an hour, so it cannot be stored as a secret; the starter has no step that makes a fresh one.)
 3. Copy `starter/factory-builder.yml` to `.github/workflows/factory-builder.yml` and replace `COMMIT`, in both places, with the commit id of the factory version you use (0.26.0 or later).
-4. That is all the builder needs to start your checks: a change opened by its own account starts your workflows as anybody's does.
+4. That is all the builder needs to start your checks: a change opened by its own account starts the workflows you run on a pull request, as anybody's does.
 5. It needs one repository secret for the model, the same one the [automatic reviewer](AUTOMATIC_REVIEWER.md) uses.
 
 The starter runs hourly and whenever you start it by hand, optionally for one item by number. An item named by hand must still be one its hopper's rule lets start.

@@ -64,8 +64,11 @@ class Hub:
         return self.said
 
 
-def report(held=True, waiting=({"number": 6, "start": False, "building": None},)):
-    return {"as_of": "2026-01-05T00:00:00Z", "lines": [{"line": "api", "now": {"what": "held" if held else "released", "carries": [7, 9]}}],
+HEAD = "a" * 40
+
+
+def report(held=True, waiting=({"number": 6, "start": False, "building": None},), change=None):
+    return {"as_of": "2026-01-05T00:00:00Z", "open": [{"number": 12, "stands": "ready", "draft": False, "tests": None, "head": HEAD, **(change or {})}], "lines": [{"line": "api", "now": {"what": "held" if held else "released", "carries": [7, 9]}}],
             "hoppers": {"hoppers": [{"id": "features", "waiting": list(waiting)}], "bin": {"items": []}}}
 
 
@@ -97,6 +100,32 @@ class TheTwoThings(unittest.TestCase):
             self.assertEqual(sent.seen, [])
         with self.assertRaises(decide.Refused):                       # a factory that names no go-ahead label has none to give
             decide.go_ahead(Hub(), config.parse(RULES.replace("builder:\n  go: factory-go\n", "")), report(), 6, Sent())
+
+    def test_a_change_that_has_passed_is_merged_at_the_version_that_was_read(self):
+        sent = Sent()
+        done = decide.merge(Hub(), CFG, report(), 12, sent)
+        self.assertEqual(sent.seen, [("PUT", "https://api.github.com/repos/example/shop/pulls/12/merge", {"sha": HEAD, "merge_method": "merge"})])
+        self.assertEqual((done["did"], done["change"]), ("merge", 12))
+
+    def test_a_merge_is_refused_for_what_is_not_waiting_to_be_merged(self):
+        tested = config.parse(RULES.replace("intake:\n", "intake:\n  - station: testing\n    uses: checks\n    require: [tests]\n"))
+        for cfg, change, number in ((CFG, {"stands": "sent_back"}, 12), (CFG, {"stands": "person"}, 12), (CFG, {"draft": True}, 12), (CFG, {"head": None}, 12), (CFG, {"head": "nonsense"}, 12),
+                                    (CFG, {}, 13), (tested, {"tests": None}, 12), (tested, {"tests": "failed"}, 12)):
+            sent = Sent()
+            with self.assertRaises(decide.Refused, msg=(change, number)):
+                decide.merge(Hub(), cfg, report(change=change), number, sent)
+            self.assertEqual(sent.seen, [])
+        sent = Sent()
+        decide.merge(Hub(), tested, report(change={"tests": "passed"}), 12, sent)      # with a tests station, passed tests are needed, and enough
+        self.assertEqual(len(sent.seen), 1)
+
+    def test_what_github_says_about_a_merge_it_will_not_make(self):
+        for code, words in ((405, "will not merge"), (409, "changed since")):
+            sent = Sent(fail=code)
+            with self.assertRaises(decide.Refused) as said:
+                decide.merge(Hub(), CFG, report(), 12, sent)
+            self.assertIn(words, str(said.exception))
+            self.assertEqual(len(sent.seen), 1)
 
     def test_what_github_refuses_is_said_and_never_sent_again(self):
         for code in (403, 404, 422, 500, 502):
@@ -179,6 +208,22 @@ class FromTheApp(unittest.TestCase):
         self.assertIn("already asked", body["error"])
         self.assertEqual(app.act(again, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)      # another thing is its own
 
+    def test_a_merge_from_the_app_is_one_request_noted_and_not_asked_twice(self):
+        sent = Sent()
+        deciding = projects(True, sent=sent)
+        code, body = app.act(deciding, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')
+        self.assertEqual((code, body["did"], body["change"]), (200, "merge", 12))
+        self.assertEqual((app.act(deciding, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')[0], len(sent.seen)), (409, 1))
+        self.assertEqual([(s["step"], s["change"], s["by"]) for s in deciding.histories["example/shop"].answer(report())["steps"]], [("asked_merge", 12, "bob")])
+        again = projects(True, sent=sent)                               # and a restart does not forget it
+        again.histories["example/shop"] = deciding.histories["example/shop"]
+        self.assertEqual((app.act(again, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')[0], len(sent.seen)), (409, 1))
+        for body in (b'{"change": "12"}', b'{"change": [12]}', b'{}', b'{"request": 12}'):
+            self.assertEqual(app.act(projects(True, sent=sent), "/api/v1/projects/example/shop/merge", {}, body)[0], 409, body)
+        self.assertEqual(len(sent.seen), 1)
+        looking = projects(False, sent=sent)
+        self.assertEqual((app.act(looking, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')[0], len(sent.seen)), (409, 1))
+
     def test_reading_access_or_an_archived_project_decides_nothing(self):
         for hub in (lambda n, t: Hub(rights={"pull": True}), lambda n, t: Hub(archived=True)):
             sent = Sent()
@@ -190,7 +235,7 @@ class FromTheApp(unittest.TestCase):
         deciding = projects(True)
         self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/release", {}, b"not json")[0], 400)
         self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/release", {}, b"[1]")[0], 400)
-        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/merge", {}, b"{}")[0], 404)
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/undo", {}, b"{}")[0], 404)
         self.assertEqual(app.act(deciding, "/api/v1/projects/example/other/release", {}, b"{}")[0], 404)
         self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": "6"}')[0], 409)
         for body in (b'{"request": [6]}', b'{"request": {"a": 1}}', b'{"request": true}'):

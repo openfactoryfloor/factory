@@ -1,5 +1,8 @@
 """Deciding from the app: the two things a person may do there, done on GitHub as that person.
 
+    merge        merge a change that has passed and is waiting for a person: the same as pressing GitHub's own
+                 merge button, and only the version this app read (GitHub refuses if it has moved since, or if
+                 the project's own rules are not met)
     release      start a line's release by hand, when its gate is holding one for a person: the same as running
                  the line's release workflow on the releasing branch and typing "release" (docs/RELEASE.md)
     go-ahead     give a waiting request the project's go-ahead label, so that the builder may start on it
@@ -39,9 +42,9 @@ class NotKnown(Refused):
     """It was sent, and whether GitHub did it is not known. The message is safe to show."""
 
 
-def send(gh, path: str, body: dict, opener=urllib.request.urlopen) -> None:
-    """One POST to GitHub with the person's access. Once: whatever happens, it is not sent again."""
-    req = urllib.request.Request(f"{review_gate.API}/repos/{gh.repo}/{path}", method="POST", data=json.dumps(body).encode(),
+def send(gh, path: str, body: dict, opener=urllib.request.urlopen, method: str = "POST") -> None:
+    """One request to GitHub that changes something, with the person's access. Once: whatever happens, it is not sent again."""
+    req = urllib.request.Request(f"{review_gate.API}/repos/{gh.repo}/{path}", method=method, data=json.dumps(body).encode(),
                                  headers={"Authorization": f"Bearer {gh.token}", "Accept": "application/vnd.github+json",
                                           "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory", "Content-Type": "application/json"})
     try:
@@ -50,7 +53,9 @@ def send(gh, path: str, body: dict, opener=urllib.request.urlopen) -> None:
     except urllib.error.HTTPError as e:
         if e.code >= 500:
             raise NotKnown(f"GitHub failed while answering (HTTP {e.code}), so it is not known whether this was done. Look on GitHub before trying again.") from e
-        why = {401: "the access is not accepted", 403: "your account may not do this on this project", 404: "it was not found, or your account may not do this here",
+        why = {405: "GitHub will not merge it as it stands (the project's rules are not met, or it cannot be merged cleanly)",
+               409: "it has changed since this page read it: read the project again and look at it once more",
+               401: "the access is not accepted", 403: "your account may not do this on this project", 404: "it was not found, or your account may not do this here",
                422: "GitHub would not accept it as asked (the release workflow may not take a typed word, or the label may not exist)"}.get(e.code, f"HTTP {e.code}")
         raise Refused(f"GitHub refused: {why}. Nothing was changed.") from e
     except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
@@ -93,3 +98,23 @@ def go_ahead(gh, cfg: dict, report: dict, number: int, opener=urllib.request.url
         raise Refused("That request may already start: it needs no go-ahead.")
     send(gh, f"issues/{number}/labels", {"labels": [label]}, opener)
     return {"did": "go-ahead", "request": number, "label": label}
+
+
+def merge(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlopen) -> dict:
+    """Merge change `number`, as the person, at the version the last reading saw. Returns what was asked for."""
+    change = next((c for c in report.get("open") or [] if c.get("number") == number), None)
+    if change is None:
+        raise Refused("That change is not open now. Read the project again: it may have been merged already.")
+    if change.get("draft"):
+        raise Refused("That change is a draft: it is not ready to merge.")
+    if change.get("stands") != "ready":
+        raise Refused("That change has not passed everything it must: it is not waiting to be merged.")
+    tested = any(isinstance(st, dict) and st.get("uses") == "checks" for st in (cfg.get("raw") or {}).get("intake") or [])
+    if tested and change.get("tests") != "passed":
+        raise Refused("That change's tests have not reported as passed for this version.")
+    head = change.get("head")
+    if not (isinstance(head, str) and release_gate.SHA.fullmatch(head)):
+        raise Refused("Which version of that change was read is not known: read the project again.")
+    # `sha` makes GitHub merge exactly the version this was checked against, or refuse.
+    send(gh, f"pulls/{number}/merge", {"sha": head, "merge_method": "merge"}, opener, method="PUT")
+    return {"did": "merge", "change": number, "head": head}

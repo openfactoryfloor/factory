@@ -65,7 +65,7 @@
   .mark { opacity: 0; transition: opacity .15s; pointer-events: none; } .mark.on { opacity: 1; }
   .mark circle { fill: var(--go); stroke: var(--card); stroke-width: 1.5; } .mark.cross circle { fill: var(--stop); } .mark.hold circle { fill: var(--wait); }
   .mark path { stroke: #fff; stroke-width: 2.2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-  .crate.draft rect { stroke-dasharray: 5 2; fill-opacity: .55; } .key i.k-draft { border-style: dashed; opacity: .6; }
+  .crate.draft rect { stroke-dasharray: 4 3; stroke-width: 2; } .key i.k-draft { border-style: dashed; }
   .crate.raw rect { fill: var(--card); stroke: var(--steel-dark); stroke-dasharray: 3 2; } .crate.raw text { fill: var(--soft); }
   .crate:hover rect, .crate:focus rect { filter: brightness(1.12); }
   .dim { opacity: .35; }
@@ -278,8 +278,8 @@ const asWho = () => access && access.login ? "@" + access.login : "you";
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
 const standLabel = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
 function openChange(c) {
-  drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands", c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
-    ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : null],
+  drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
+    ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : c.stands && (shape.front_door || []).some(st => st.kind === "checks") ? "Not reported yet for this version" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
     ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url, null, null, "change|" + c.number);
 }

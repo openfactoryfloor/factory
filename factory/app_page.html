@@ -430,7 +430,7 @@ function route(from, to) {
   // the top, straight onto the loop. Places with no belt between them are a straight line.
   const a = netOf(from.where), b = netOf(to.where), pts = [{x: from.x, y: from.y}];
   const onNet = net => net === "main" ? G.on : net === "over" ? G.overOn : G.lineOn[net.split(":").slice(1).join(":")];
-  const stop = (p, w) => { const s = spots[w]; return s && s.at != null ? s.at - CW / 2 : p.x; };   // where on its belt a place is reached
+  const stop = p => p.x;                                   // a place is reached from the belt straight above or below it
   if (!a || !b || a === "bin") { pts.push({x: to.x, y: to.y}); return pts; }
   if (b === "bin") {
     // Marked for the bin: along the belt past every station, down the right side, back along, and down the left
@@ -447,11 +447,11 @@ function route(from, to) {
   const overTheTop = to.where === "back" && a === "main" && !["back", "bench", "in:built"].includes(from.where);
   if (overTheTop) {
     const ux = (from.where.includes("tests") ? G.tests : G.review) - CW / 2;
-    if (!from.where.startsWith("in:")) pts.push({x: ax, y: ay}, {x: ux, y: ay});
-    pts.push({x: ux, y: G.loop}, {x: home, y: G.loop}, {x: home, y: ay});
+    if (!from.where.startsWith("in:")) pts.push({x: ax, y: ay}, {x: ux, y: ay}); else pts.push({x: from.x, y: G.loop});
+    pts.push({x: ux, y: G.loop}, {x: home, y: G.loop}, {x: home, y: ay}, {x: to.x, y: ay});
   } else {
     pts.push({x: ax, y: ay});
-    if (a === "main" && b === "main") { if (bx < ax - 1 && from.where !== "back") pts.push({x: Math.min(ax, G.review - CW / 2), y: G.loop}, {x: home, y: G.loop}, {x: home, y: ay}); pts.push({x: bx, y: by}); }
+    if (a === "main" && b === "main") { if (bx < ax - 1 && from.where !== "back") pts.push({x: Math.min(ax, G.review - CW / 2), y: ay}, {x: Math.min(ax, G.review - CW / 2), y: G.loop}, {x: home, y: G.loop}, {x: home, y: ay}); pts.push({x: bx, y: by}); }
     else if (a === "main" && b === "over") pts.push({x: rx, y: ay}, {x: rx, y: by}, {x: bx, y: by});
     else if (a === "main") pts.push({x: rx, y: ay}, {x: rx, y: G.overOn}, {x: tx, y: G.overOn}, {x: tx, y: by}, {x: bx, y: by});
     else if (a === "over" && b !== "over" && b !== "main") pts.push({x: tx, y: ay}, {x: tx, y: by}, {x: bx, y: by});

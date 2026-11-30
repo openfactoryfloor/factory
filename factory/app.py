@@ -89,7 +89,7 @@ class Projects:
         hub = hub or (lambda name, token: kept.KeptHub(name, token, kept.store_for(name)))
         self.hubs = {name: hub(name, token) for name, token in tokens.items()}
         self.histories = {name: histories(name) for name in tokens}
-        self.clock, self.kept, self.lock = clock, {}, threading.Lock()
+        self.clock, self.kept, self.lock, self.small = clock, {}, threading.Lock(), threading.Lock()
         self.start = start or (lambda work: threading.Thread(target=work, daemon=True).start())
         self.afresh = set()          # projects whose next reading is waited for: the person asked for it
         self.behind = {}             # project: (when a reading behind the scenes began, why it failed or None, whether it is still going)
@@ -114,12 +114,14 @@ class Projects:
     def _ask(self, project: str, what: str, work) -> dict:
         if project not in self.hubs:
             raise NotFound(project)
-        with self.lock:                                 # one question of GitHub at a time: its hourly allowance is shared
+        # One reading of GitHub at a time: its hourly allowance is shared. The factory's shape is one small question
+        # with a lock of its own, so that drawing the building never waits behind a reading of the week's work.
+        with self.lock if what == "report" else self.small:
             held = self.kept.get((project, what))
             if held and self.clock() - held[0] < KEPT_SECONDS:
                 return held[1]
             gh = self.hubs[project]
-            if hasattr(gh, "start_counting"):
+            if what == "report" and hasattr(gh, "start_counting"):
                 gh.start_counting()
             try:
                 answer = work()

@@ -168,6 +168,17 @@ class FromTheApp(unittest.TestCase):
         app.act(again, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
         self.assertEqual(len(refused.seen), 2)
 
+    def test_a_restart_does_not_forget_what_was_asked(self):
+        first = projects(True)
+        self.assertEqual(app.act(first, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')[0], 200)
+        sent = Sent()
+        again = projects(True, sent=sent)                               # a new run of the app...
+        again.histories["example/shop"] = first.histories["example/shop"]      # ...over the same kept history
+        code, body = app.act(again, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
+        self.assertEqual((code, sent.seen), (409, []))
+        self.assertIn("already asked", body["error"])
+        self.assertEqual(app.act(again, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)      # another thing is its own
+
     def test_reading_access_or_an_archived_project_decides_nothing(self):
         for hub in (lambda n, t: Hub(rights={"pull": True}), lambda n, t: Hub(archived=True)):
             sent = Sent()

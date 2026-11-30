@@ -7,7 +7,7 @@
 <style>
   :root {
     --floor: #efece3; --card: #fffdf8; --ink: #23211d; --soft: #6a655a; --rule: #d6d0c0;
-    --steel: #8f96a3; --steel-dark: #5d6470; --steel-light: #c9ced6; --belt: #3b3f47; --belt-mark: #7a808c;
+    --steel: #8f96a3; --steel-dark: #5d6470; --steel-light: #c9ced6; --belt: #3b3f47; --belt-mark: #7a808c; --on-steel: #3a3d44;
     --crate: #ead9b8; --crate-edge: #9a7b45; --crate-ink: #2c2110;
     --go: #2e9e63; --wait: #e0a12b; --stop: #d2493b; --idle: #a9a59a;
     --plate: #23211d; --plate-ink: #f4f1e8; --accent: #1f4e79;
@@ -15,7 +15,7 @@
   }
   @media (prefers-color-scheme: dark) {
     :root { --floor: #17181c; --card: #1f2127; --ink: #ecebe6; --soft: #a19f97; --rule: #353842;
-      --steel: #6f7684; --steel-dark: #474c57; --steel-light: #969ca8; --belt: #0f1013; --belt-mark: #5a606b;
+      --steel: #6f7684; --steel-dark: #474c57; --steel-light: #969ca8; --belt: #343944; --belt-mark: #8d94a3; --on-steel: #15161a;
       --crate: #d8c39a; --crate-edge: #8a6c3a; --crate-ink: #20180a;
       --plate: #ecebe6; --plate-ink: #17181c; --accent: #8fbce6; color-scheme: dark; }
   }
@@ -36,6 +36,7 @@
   /* The drawing. */
   .steel { fill: var(--steel); } .steel-dark { fill: var(--steel-dark); } .steel-light { fill: var(--steel-light); }
   .outline { stroke: var(--steel-dark); stroke-width: 2; fill: none; stroke-linejoin: round; }
+  .small.on-steel { fill: var(--on-steel); }
   .belt { fill: var(--belt); } .roller { fill: var(--steel-light); stroke: var(--steel-dark); stroke-width: 1.5; }
   .run { stroke: var(--belt-mark); stroke-width: 2.5; stroke-dasharray: 10 14; fill: none; stroke-linecap: round; }
   .glass { fill: color-mix(in srgb, var(--accent) 30%, var(--card)); stroke: var(--steel-dark); stroke-width: 1.5; }
@@ -340,7 +341,7 @@ function portal(x, y, w, name, sub, lampId) {
   const g = S("g"), lamp = S("circle", {class: "lamp idle", cx: x + w / 2 - 12, cy: y - 72, r: 6});
   add(g, S("rect", {class: "steel", x: x - w / 2, y: y - TOP, width: w, height: TOP, rx: 6}), S("rect", {class: "glass", x: x - w / 2 + 6, y: y - 34, width: w - 12, height: 28, rx: 4}),
       S("rect", {class: "steel-light", x: x - w / 2, y: y + BT, width: w, height: sub ? 30 : 10, rx: 5}),
-      plate(x, y - TOP + 6, name, Math.min(w - 12, Math.max(54, name.length * 7.6 + 16))), sub ? S("text", {class: "small", x: x, y: y + BT + 19, "text-anchor": "middle"}, short(sub, Math.floor(w / 6.2))) : null);
+      plate(x, y - TOP + 6, name, Math.min(w - 12, Math.max(54, name.length * 7.6 + 16))), sub ? S("text", {class: "small on-steel", x: x, y: y + BT + 19, "text-anchor": "middle"}, short(sub, Math.floor(w / 6.2))) : null);
   if (lampId !== undefined) { g.append(lamp); if (lampId) lamps[lampId] = lamp; }
   return g;
 }

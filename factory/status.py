@@ -339,6 +339,8 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
             started = [s for s in found if s["type"] == "shipment.started" and s["line"] == e["line"] and s.get("shipment") == e.get("shipment")]
             item["carries"] = [n for n in (started[-1].get("carries") if started else []) or [] if type(n) is int][:20]
             item["by_hand"] = bool(started) and (started[-1].get("actor") or {}).get("kind") == "person"
+            if item["by_hand"] and isinstance(started[-1]["actor"].get("id"), str):
+                item["by"] = one_line(started[-1]["actor"]["id"], 60)          # who started it, as GitHub names them
         item["shipment"] = e.get("shipment")
         if what == "released":
             line["before_last"], line["last_released"] = line["last_released"], item

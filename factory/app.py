@@ -330,7 +330,7 @@ def history(report: dict) -> dict:
     reading's worth; history.py adds it to what earlier readings gave, and adds the hoppers and the bin."""
     steps, changes = [], {}
     for change in report["open"] + report["accepted"] + report["closed"]:
-        changes[change["number"]] = {"title": change.get("title") or "", "url": change.get("url"), "item": change.get("item")}
+        changes[change["number"]] = {"title": change.get("title") or "", "url": change.get("url"), "item": change.get("item"), "author": change.get("author")}
         for e in change.get("events") or []:
             step = STEPS.get((e.get("type"), None))
             if e.get("type") == "station.finished":

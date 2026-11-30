@@ -86,8 +86,13 @@
   #log li button:hover { background: var(--floor); } #log li.on button { background: color-mix(in srgb, var(--accent) 16%, var(--card)); font-weight: 600; }
   #log .t { font: 500 12.5px var(--mono); color: var(--soft); flex: none; width: 5ch; } #log .s { overflow-wrap: anywhere; }
   /* The drawer: one thing in full. */
-  #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(430px, 100vw); background: var(--card); border-left: 1px solid var(--rule); padding: 18px 20px 80px; overflow-y: auto; box-shadow: -12px 0 30px rgb(0 0 0 / .14); z-index: 5; }
+  #shade { position: fixed; inset: 0; background: rgb(0 0 0 / .38); z-index: 5; } #shade[hidden] { display: none; }
+  #drawer { position: fixed; top: 6vh; left: 50%; transform: translateX(-50%); width: min(680px, 94vw); max-height: 86vh; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 18px 22px 24px; overflow-y: auto; box-shadow: 0 18px 50px rgb(0 0 0 / .3); z-index: 6; }
   #drawer[hidden] { display: none; }
+  #drawer .top { display: flex; gap: 8px; } #drawer .top .x { margin-left: auto; }
+  #drawer .hist { display: flex; gap: 12px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 4px 0 4px 8px; font-size: 13.5px; }
+  #drawer button.hist:hover { background: var(--floor); } #drawer .hist .t { font: 500 12px var(--mono); color: var(--soft); white-space: nowrap; min-width: 92px; }
+  #drawer .pager { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 12.5px; color: var(--soft); }
   #drawer h3 { font: 600 17px/1.3 var(--sans); margin: 8px 0 10px; overflow-wrap: anywhere; }
   #drawer .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--soft); margin: 14px 0 3px; }
   #drawer p { margin: 0 0 6px; overflow-wrap: anywhere; } #drawer a { color: var(--accent); }
@@ -121,7 +126,8 @@
   <div id="what"></div>
 </div>
 <section id="logbox" hidden><h2>The history, to read</h2><ol id="log"></ol></section>
-<aside id="drawer" hidden aria-label="Details"></aside>
+<div id="shade" hidden></div>
+<aside id="drawer" hidden role="dialog" aria-modal="true" aria-label="Details"></aside>
 <footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written.</footer>
 <script>
 "use strict";
@@ -139,11 +145,52 @@ let shape = null, state = null, past = null, project = null, at = null, playing 
 let fits = true, svg = null, crateLayer = null, outText = null, crates = new Map(), where = new Map(), spots = {}, arms = {}, lamps = {}, counts = {};
 
 /* ── the drawer ─────────────────────────────────────────────────────────────── */
-function drawer(title, rows, url, list, action) {
-  const d = document.getElementById("drawer");
+// What has happened at each place on the floor, from the kept history: which steps belong to it.
+function happenedAt(place) {
+  if (!past || !place) return [];
+  const [kind, a, b] = place.split("|"), by = carriers(), from = new Map();
+  for (const s of past.steps) if (s.request != null && s.step === "arrived") from.set(s.request, s.hopper);
+  const is = s => kind === "change" ? s.change === Number(a) || (s.line && (s.carries || []).includes(Number(a))) : kind === "request" ? s.request === Number(a)
+    : kind === "hopper" ? s.request != null && (s.hopper === a || s.from === a || (s.step === "go_ahead" && from.get(s.request) === a))
+    : kind === "prs" ? s.step === "opened" : kind === "built" ? s.step === "opened" || s.step === "new_version" : kind === "tests" ? s.step === "tests_passed" || s.step === "tests_failed"
+    : kind === "review" ? s.step === "review_passed" || s.step === "sent_back" : kind === "merge" ? s.step === "merged" : kind === "done" ? s.step === "merged" && !by.has(s.change)
+    : kind === "bin" ? s.step === "binned" || (s.step === "left" && s.from === "bin")
+    : kind === "gate" ? s.line === a && ["held", "asked_release", "released"].includes(s.step)
+    : kind === "station" ? s.line === a && (s.step === "released" || ((s.step === "stopped" || s.step === "failed") && s.station === b))
+    : kind === "completed" ? s.line === a && (s.step === "released" || s.step === "undone" || s.step === "failed") : false;
+  return past.steps.filter(is).reverse();                  // newest first
+}
+const PLACES = [[/^Hopper pull requests$/, () => "prs"], [/^Hopper (.+)$/, m => "hopper|" + m[1]], [/^Where changes are built$/, () => "built"], [/^The tests$/, () => "tests"], [/^The review$/, () => "review"],
+  [/^The merge$/, () => "merge"], [/^Accepted work that needs no release$/, () => "done"], [/^The bin$/, () => "bin"], [/^(?:The gate on line|What the gate on line) (.+?)(?: is holding)?$/, m => "gate|" + m[1]],
+  [/^Station (.+) on line (.+)$/, m => "station|" + m[2] + "|" + m[1]], [/^What has been released on line (.+)$/, m => "completed|" + m[1]]];
+const placeFor = label => { for (const [re, to] of PLACES) { const m = re.exec(label); if (m) return to(m); } return null; };
+const whenWords = t => { const d = new Date(t); return d.toLocaleDateString([], {day: "numeric", month: "short"}) + " " + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}); };
+function openAny(k) {
+  // A change named in the history: as it is now when the reading still has it, otherwise from what was kept.
+  const c = state && [...(state.open || []), ...(state.accepted || []), ...(state.closed || [])].find(x => x.number === k);
+  if (c) return openChange(c);
+  const h = (past && past.changes[k]) || {};
+  drawer(h.title || "Change #" + k, [["Change", "#" + k], ["Author", h.author ? "@" + h.author : null], ["Built by the builder", h.item ? "For request #" + h.item : null]], h.url, null, null, "change|" + k);
+}
+function openStep(s) {
+  // One thing that happened, opened from a place's history: the change or request it was about, or the release.
+  if (s.change != null) return openAny(s.change);
+  if (s.request != null) { const r = (past.requests || {})[s.request] || {}; return drawer(r.title || "Request #" + s.request, [["Request", "#" + s.request]], r.url, null, null, "request|" + s.request); }
+  drawer("Line “" + s.line + "”, " + whenWords(s.when), [["What happened", sentence(s)], ["Why", s.why], ["Where it went wrong", s.station], ["Started by", s.by]], null,
+    {title: "What it carried", items: (s.carries || []).map(k => ({number: k, title: (past.changes[k] || {}).title, open: () => openAny(k)}))});
+}
+let trail = [], shown = null, nextPlace = null;
+function closeDrawer() { document.getElementById("drawer").hidden = true; document.getElementById("shade").hidden = true; trail = []; shown = null; }
+function drawer(title, rows, url, list, action, place) {
+  // The panel, as a window over the floor. Opened from the floor it starts afresh; opened from inside another
+  // (a change in a place's history) it remembers the way back.
+  const d = document.getElementById("drawer"), args = [title, rows, url, list, action, place = place || nextPlace];
+  nextPlace = null; shown = args;
   d.replaceChildren();
-  const close = el("button", null, "Close"); close.type = "button"; close.addEventListener("click", () => { d.hidden = true; });
-  add(d, close, el("h3", null, title));
+  const close = el("button", "x", "Close"), bar = el("div", "top"); close.type = "button"; close.addEventListener("click", closeDrawer);
+  if (trail.length) { const back = el("button", null, "‹ Back"); back.type = "button"; back.addEventListener("click", () => { const to = trail.pop(); drawer(...to); }); bar.append(back); }
+  add(d, add(bar, close), el("h3", null, title));
+  const inside = open => () => { trail.push(args); open(); };      // a step deeper: this panel is where "Back" returns to
   for (const [key, value, theirs] of rows) {
     if (value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
     d.append(el("div", "k", key));
@@ -151,9 +198,28 @@ function drawer(title, rows, url, list, action) {
   }
   if (list && list.items.length) {
     d.append(el("div", "k", list.title));
-    for (const i of list.items) { const b = el("button", "row"); b.type = "button"; add(b, el("span", "n", "#" + i.number), el("span", null, i.title || "(no title)"), el("span", "w", i.waited || "")); b.addEventListener("click", i.open); d.append(b); }
+    for (const i of list.items) { const b = el("button", "row"); b.type = "button"; add(b, el("span", "n", "#" + i.number), el("span", null, i.title || "(no title)"), el("span", "w", i.waited || "")); b.addEventListener("click", inside(i.open)); d.append(b); }
   }
   if (url && /^https:\/\//.test(url)) { const a = el("a", null, "Open on GitHub"); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; add(d, el("div", "k", "Where"), add(el("p"), a)); }
+  const happened = happenedAt(place);
+  if (happened.length) {
+    // What has happened here, newest first, a page at a time. Each opens what it was about.
+    const own = place.startsWith("change|") || place.startsWith("request|"), box = el("div"), PAGE = 8;
+    const show = from => {
+      box.replaceChildren(el("div", "k", own ? "What has happened to it" : "What has happened here"));
+      for (const s of happened.slice(from, from + PAGE)) {
+        const deeper = !own || s.line, row = el(deeper ? "button" : "div", "hist"); if (deeper) { row.type = "button"; row.addEventListener("click", inside(() => openStep(s))); }
+        box.append(add(row, el("span", "t", whenWords(s.when)), el("span", null, sentence(s))));
+      }
+      if (happened.length > PAGE) {
+        const newer = el("button", null, "‹ Newer"), older = el("button", null, "Older ›"); newer.type = older.type = "button";
+        newer.disabled = from === 0; older.disabled = from + PAGE >= happened.length;
+        newer.addEventListener("click", () => show(Math.max(0, from - PAGE))); older.addEventListener("click", () => show(from + PAGE));
+        box.append(add(el("div", "pager"), newer, older, el("span", null, (from + 1) + " to " + Math.min(happened.length, from + PAGE) + " of " + happened.length)));
+      }
+    };
+    show(0); d.append(box);
+  }
   if (action) {
     // Something a person may decide. Nothing is sent until they have read what will happen and said yes, and the
     // yes can be pressed once.
@@ -162,7 +228,7 @@ function drawer(title, rows, url, list, action) {
       box.replaceChildren(el("div", "k", "This will happen"));
       for (const line of action.confirm) box.append(el("p", null, line));
       const yes = el("button", "go", action.yes), no = el("button", null, "Cancel"); yes.type = no.type = "button";
-      no.addEventListener("click", () => { d.hidden = true; });
+      no.addEventListener("click", closeDrawer);
       yes.addEventListener("click", async () => {
         yes.disabled = no.disabled = true; yes.textContent = "Asking GitHub…";
         let said, bad = false, unsure = false;
@@ -173,8 +239,9 @@ function drawer(title, rows, url, list, action) {
     });
     d.append(add(box, first));
   } else if (list && list.note) d.append(el("p", "theirs", list.note));
-  d.hidden = false; close.focus();
+  d.hidden = false; document.getElementById("shade").hidden = false; d.scrollTop = 0; close.focus();
 }
+document.getElementById("shade").addEventListener("click", closeDrawer);
 const send = async (path, body) => {
   let r, said;
   try { r = await fetch("/api/v1/" + path, {method: "POST", headers: {"Content-Type": "application/json", "X-Factory": "decide"}, body: JSON.stringify(body)}); said = await r.json(); }
@@ -184,13 +251,13 @@ const send = async (path, body) => {
 };
 const mayDecide = () => !!(access && access.may && access.may.includes("decide"));
 const asWho = () => access && access.login ? "@" + access.login : "you";
-document.addEventListener("keydown", e => { if (e.key === "Escape") document.getElementById("drawer").hidden = true; });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
 const standLabel = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
 function openChange(c) {
   drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands", c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
     ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
-    ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url);
+    ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url, null, null, "change|" + c.number);
 }
 function openRequest(i, where) {
   const waits = where !== "the bin" && i.start === false && !i.building && shape.builder && shape.builder.go;
@@ -201,7 +268,7 @@ function openRequest(i, where) {
       confirm: ["Request #" + i.number + (i.title ? " “" + short(i.title, 80) + "”" : "") + " gets the label “" + shape.builder.go + "” on GitHub, as " + asWho() + ".", "That is your say-so that the builder may start on it as it reads now. What it builds still goes through the tests, the review and the release gate."],
       run: async () => { await send("projects/" + project + "/go-ahead", {request: i.number});
         watchFor("the go-ahead on #" + i.number, st => { const w = ((st.hoppers && st.hoppers.hoppers) || []).flatMap(h => h.waiting).find(x => x.number === i.number); return !w || w.start || w.building; });
-        return "The go-ahead is given. The builder takes it up on its next run. This page keeps reading GitHub for a while and shows it when it moves."; }} : null);
+        return "The go-ahead is given. The builder takes it up on its next run. This page keeps reading GitHub for a while and shows it when it moves."; }} : null, "request|" + i.number);
 }
 function openGate(line, st) {
   // The gate's panel. When it is holding a release and this person may decide, the release can be started from here.
@@ -219,7 +286,11 @@ function openGate(line, st) {
         return "GitHub has started the release. It takes a few minutes to go through the line. This page keeps reading GitHub for a while and shows it when it comes through."; }} : null);
 }
 /* ── drawing the building ───────────────────────────────────────────────────── */
-function hit(g, label, open) { g.setAttribute("class", (g.getAttribute("class") || "") + " hit"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", label); g.addEventListener("click", open); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }); return g; }
+function hit(g, label, open) {
+  const go = () => { trail = []; nextPlace = placeFor(label); open(); nextPlace = null; };       // from the floor: afresh, and knowing which place this is
+  g.setAttribute("class", (g.getAttribute("class") || "") + " hit"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", label);
+  g.addEventListener("click", go); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); return g;
+}
 function plate(x, y, text, width) { const w = width || Math.max(54, text.length * 7.6 + 16), g = S("g"); add(g, S("rect", {class: "plate", x: x - w / 2, y: y, width: w, height: 18, rx: 3}), S("text", {class: "plate-text", x: x, y: y + 13, "text-anchor": "middle"}, text)); return g; }
 function legs(x1, x2, y, floor) { const g = S("g"); for (const x of [x1, x2]) g.append(S("line", {class: "outline", x1: x, y1: y, x2: x, y2: floor})); return g; }
 function funnel(x, w, name, count, open, pick) {
@@ -379,7 +450,7 @@ function build() {
         svg.append(hit(add(g, arm), "The gate on line " + line.id, () => openGate(line, st)));
         gateOf[line.id] = st;
         G.gateX[line.id] = x;
-      } else svg.append(hit(portal(x, y, pw, short(st.id, Math.floor(pw / 9)), WHAT[st.id.toLowerCase()] || "", "st:st:" + line.id + ":" + k), "Station " + st.id, () => drawer("Station: " + st.id, [["Line", line.id], ["What it is", "A step of this line's own. The project decides what happens here."]])));
+      } else svg.append(hit(portal(x, y, pw, short(st.id, Math.floor(pw / 9)), WHAT[st.id.toLowerCase()] || "", "st:st:" + line.id + ":" + k), "Station " + st.id + " on line " + line.id, () => drawer("Station: " + st.id, [["Line", line.id], ["What it is", "A step of this line's own. The project decides what happens here."]])));
     });
     if (G.gateX[line.id] == null) G.gateX[line.id] = x1 - 60;
     const gx = G.gateX[line.id], bw = Math.min(260, Math.max(150, step - 10));
@@ -458,7 +529,7 @@ function liveLayout() {
   }
   return out;
 }
-function openMerged(n) { const c = state && (state.accepted || []).find(x => x.number === n); if (c) openChange(c); else drawer("Change #" + n, [["Where it stands", "Accepted, and on its release line."]]); }
+function openMerged(n) { const c = state && (state.accepted || []).find(x => x.number === n); if (c) openChange(c); else drawer((past && past.changes[n] || {}).title || "Change #" + n, [["Change", "#" + n], ["Where it stands", "Accepted, and on its release line."], ["Author", past && past.changes[n] && past.changes[n].author ? "@" + past.changes[n].author : null]], past && past.changes[n] ? past.changes[n].url : null, null, null, "change|" + n); }
 const STEP_WORDS = {opened: "was opened", new_version: "was reworked: a new version", tests_passed: "passed its tests", tests_failed: "failed its tests", review_passed: "passed review", sent_back: "was sent back by review", merged: "was accepted", closed: "was closed without being accepted",
   held: "was held at the gate for a person", released: "was released, and completed", undone: "was undone after release: it waits for a person", failed: "failed part-way: it waits for a person", stopped: "was stopped before the gate: nothing was released",
   binned: "was sent to the bin", arrived: "arrived", left: "left: taken up, or closed"};
@@ -617,7 +688,8 @@ function crateFor(c) {
   }
   g.setAttribute("class", "crate" + (c.raw ? " raw" : "") + (c.tone ? " c-" + c.tone : "") + (c.dim ? " dim" : "") + (c.binned ? " binned" : ""));
   g.setAttribute("aria-label", (c.raw ? "Request " : "Change ") + c.n);
-  g.onclick = c.open; g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); c.open(); } };
+  const go = () => { trail = []; c.open(); };
+  g.onclick = go; g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } };
   return g;
 }
 const MARKS = {tick: "M-4 0 l3 3 l5 -6", cross: "M-3 -3 l6 6 M3 -3 l-6 6", hold: "M-2 -3.5 v7 M2 -3.5 v7"};

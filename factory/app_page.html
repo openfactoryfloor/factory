@@ -30,7 +30,7 @@
   button:hover { border-color: var(--soft); } button:disabled { opacity: .5; cursor: default; }
   button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   #stage { padding: 0 12px; }
-  svg { display: block; width: 100%; height: auto; font-family: var(--sans); }
+  svg { display: block; width: 100%; height: auto; margin: 0 auto; font-family: var(--sans); }
   .notice { margin: 8px 22px; background: color-mix(in srgb, var(--wait) 22%, var(--card)); border-radius: 8px; padding: 9px 14px; font-size: 14px; }
   .notice.stop { background: color-mix(in srgb, var(--stop) 22%, var(--card)); }
   /* The drawing. */
@@ -113,6 +113,7 @@
   <label class="speed">Speed <select id="speed"><option value="0.5">slow</option><option value="1" selected>normal</option><option value="2.5">fast</option><option value="6">very fast</option></select></label>
   <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Move through the history">
   <span id="when"></span>
+  <label class="speed" id="followbox" hidden><input type="checkbox" id="followit" checked> follow the action</label>
   <button id="back" type="button">‹ one step back</button><button id="fwd" type="button">one step on ›</button><button id="live" type="button">Back to now</button>
   <div id="what"></div>
 </div>
@@ -129,10 +130,10 @@ const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); f
 const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) throw new Error(body.error || "The server could not answer."); return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
-const BELT = 290, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
+const BELT = 232, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
 const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let shape = null, state = null, past = null, project = null, at = null, playing = false, reading = false, running = 0, speed = 1, W = 1400, G = {};
-let svg = null, crateLayer = null, outText = null, crates = new Map(), where = new Map(), spots = {}, arms = {}, lamps = {}, counts = {};
+let fits = true, svg = null, crateLayer = null, outText = null, crates = new Map(), where = new Map(), spots = {}, arms = {}, lamps = {}, counts = {};
 
 /* ── the drawer ─────────────────────────────────────────────────────────────── */
 function drawer(title, rows, url, list) {
@@ -170,18 +171,18 @@ function hit(g, label, open) { g.setAttribute("class", (g.getAttribute("class") 
 function plate(x, y, text, width) { const w = width || Math.max(54, text.length * 7.6 + 16), g = S("g"); add(g, S("rect", {class: "plate", x: x - w / 2, y: y, width: w, height: 18, rx: 3}), S("text", {class: "plate-text", x: x, y: y + 13, "text-anchor": "middle"}, text)); return g; }
 function legs(x1, x2, y, floor) { const g = S("g"); for (const x of [x1, x2]) g.append(S("line", {class: "outline", x1: x, y1: y, x2: x, y2: floor})); return g; }
 function funnel(x, w, name, count, open, pick) {
-  const g = S("g"), top = 88, neck = 176;
+  const g = S("g"), top = 62, neck = 142;
   add(g, legs(x - w / 2 + 6, x + w / 2 - 6, top + 30, BELT), S("polygon", {class: "funnel", points: `${x - w / 2},${top} ${x + w / 2},${top} ${x + 16},${neck} ${x - 16},${neck}`}),
       S("rect", {class: "steel-dark", x: x - w / 2 - 4, y: top - 7, width: w + 8, height: 9, rx: 3}), S("rect", {class: "steel", x: x - 13, y: neck, width: 26, height: 30}),
       S("rect", {class: "lamp " + (pick === "agent" ? "go" : "wait"), x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("line", {class: "outline", x1: x, y1: neck + 31, x2: x, y2: BELT}),
-      plate(x, top - 30, name, Math.min(w + 6, Math.max(60, name.length * 7.6 + 16))), S("text", {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count)),
+      plate(x, top - 30, name, Math.min(w + 16, Math.max(60, name.length * 7.6 + 16))), S("text", {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count)),
       null);
   return hit(g, "Hopper " + name, open);
 }
 function skip(x, y, w, name, count, open) {
   const g = S("g");
   add(g, S("polygon", {class: "skip", points: `${x - w / 2},${y} ${x + w / 2},${y} ${x + w / 2 - 14},${y + 62} ${x - w / 2 + 14},${y + 62}`}), S("rect", {class: "steel", x: x - w / 2 - 5, y: y - 6, width: w + 10, height: 8, rx: 3}),
-      plate(x, y + 70, name), S("text", {class: "count", x: x + w / 2 + 12, y: y + 20}, count == null ? "" : String(count)));
+      plate(x, y + 70, name), S("text", {class: "count", x: x - w / 2 - 12, y: y + 22, "text-anchor": "end"}, count == null ? "" : String(count)));
   return hit(g, "The bin", open);
 }
 function band(x1, y1, x2, y2, cls) {
@@ -213,29 +214,44 @@ function holdingBay(x, y, w, h, label, tone) {
 function build() {
   // The building, from the factory's shape alone, laid out to the width there is. Where crates may stand is
   // remembered in `spots`, and the belts' geometry in `G`, which is what a crate's journey is routed along.
-  const stage = document.getElementById("stage"), nLines = shape.lines.length, lineGap = 240, STEP = CW + 3, PW = 128;
-  W = Math.max(900, Math.min(1900, Math.round(stage.clientWidth || 1200)));
-  const over = BELT + BT + 200, top2 = over + BT + 36, H = top2 + Math.max(nLines, 1) * lineGap + 30 + (shape.bin ? 120 : 0);
+  const stage = document.getElementById("stage"), nLines = shape.lines.length, lineGap = 222, STEP = CW + 3, PW = 128;
+  // The floor is laid out to the width there is. When it is only a little taller than the room left in the
+  // window, it is drawn wider and scaled down so that the whole of it shows; a floor of many lines keeps its size,
+  // scrolls, and (while the history plays) follows the action.
+  const wide = Math.round(stage.clientWidth || 1200), room = Math.max(360, window.innerHeight - stage.getBoundingClientRect().top - window.scrollY - (document.getElementById("history").offsetHeight || 78) - 8);
+  const tall = BELT + BT + 172 + BT + 28 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 138 : 112), fit = room / tall;
+  fits = fit >= 0.7;
+  W = Math.max(900, Math.min(1900, Math.round(fits && fit < 1 ? wide / fit : wide)));
+  const over = BELT + BT + 172, top2 = over + BT + 28, H = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 138 : 112);
   spots = {}; arms = {}; lamps = {}; counts = {}; crates = new Map(); where = new Map();
-  G = {W, on: BELT + (BT - CH) / 2, loopY: BELT - 158, loop: BELT - 158 + (BT - CH) / 2, over, overOn: over + (BT - CH) / 2, rightX: W - 76, trunkX: 30,
-       bench: W * 0.40, tests: W * 0.55, review: W * 0.70, readyB: W - 96, lineOn: {}, gateX: {}, stations: {}, binX: 30 + BT / 2 + 58};
+  G = {W, on: BELT + (BT - CH) / 2, loopY: BELT - 128, loop: BELT - 128 + (BT - CH) / 2, over, overOn: over + (BT - CH) / 2, rightX: W - 100, lowX: W - 100, trunkX: 30,
+       bench: W * 0.40, tests: W * 0.55, review: W * 0.70, readyB: W - 120, lineOn: {}, gateX: {}, stations: {}, binX: W - 82};
   G.upright = x => x + (BT - CW) / 2;                      // where a crate rides in an upright belt at x
   svg = S("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "A drawing of the factory: hoppers, a conveyor through the stations every change passes, a rework loop, holding bays, the bin, and each release line."});
-  const hoppers = shape.hoppers || [], n = hoppers.length, zoneEnd = Math.max(280, G.bench - PW / 2 - 30), hw = n ? Math.min(150, (zoneEnd - 50) / n - 18) : 0;
+  const hoppers = shape.hoppers || [], n = hoppers.length, zoneEnd = Math.max(280, G.bench - PW / 2 - 30), hw = Math.min(150, (zoneEnd - 50) / (n + 1) - 18);
   add(svg, S("text", {class: "zone", x: 30, y: 20}, "What comes in"));
   // The belts first, so that everything else stands over them: the main belt, down the right side, back along
   // under the front door, and down the left side to each line. One belt, one width, all the way.
-  const lastY = top2 + (Math.max(nLines, 1) - 1) * lineGap + 90;
-  add(svg, band(30, BELT, G.rightX + BT, BELT), band(G.rightX, BELT, G.rightX, over + BT), band(G.rightX + BT, over, G.trunkX, over), band(G.trunkX, over, G.trunkX, lastY + BT + (shape.bin ? 58 : 0)));
+  const lastY = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78;
+  add(svg, band(30, BELT, G.rightX + BT, BELT), band(G.rightX, BELT, G.rightX, over + BT), band(G.rightX + BT, over, G.trunkX, over), band(G.trunkX, over, G.trunkX, lastY + BT));
+  // Past "completed" the belt runs on down the right side to the bin: the very end of the line.
+  if (shape.bin && nLines) svg.append(band(G.lowX, top2 + 78, G.lowX, lastY + BT + 36));
+  G.drop = {};                                               // where work plops out of each hopper onto the belt
   hoppers.forEach((h, i) => {
-    const x = 50 + hw / 2 + i * (hw + 18) + 10, now = state && state.hoppers && state.hoppers.hoppers ? state.hoppers.hoppers.find(f => f.id === h.id) : null, waiting = now ? now.waiting : null;
+    const x = 50 + hw / 2 + i * (hw + 18) + 10; G.drop[h.id] = x; if (h.pick_up === "agent" && G.drop[""] == null) G.drop[""] = x;
+    const now = state && state.hoppers && state.hoppers.hoppers ? state.hoppers.hoppers.find(f => f.id === h.id) : null, waiting = now ? now.waiting : null;
     svg.append(funnel(x, hw, short(h.id, Math.max(4, Math.floor(hw / 9))), waiting ? waiting.length : null, () => drawer("Hopper: " + h.id, [["What it is", "Where requests wait before anybody works on them (the label “" + h.label + "”)."],
       ["Who may start work", h.pick_up === "agent" ? "An agent may start on these by itself (the green valve)." : "Each waits for a person to give the go-ahead (the amber valve)."], ["Also", h.takes_leftovers ? "A review's leftover points land here." : null]], null,
       {title: waiting ? plural(waiting.length, "request") + " waiting" : "Waiting", items: (waiting || []).map(w => ({...w, open: () => openRequest(w, h.id)}))}), h.pick_up));
     const inner = Math.min(hw, 130);
-    spots["hopper:" + h.id] = {x: x - inner / 2 + 6, y: 96, cols: Math.max(1, Math.floor((inner - 8) / STEP)), rows: 3, dx: STEP, dy: CH + 2};
+    spots["hopper:" + h.id] = {x: x - Math.min(inner - 28, 3 * STEP) / 2, y: 69, cols: Math.max(1, Math.min(3, Math.floor((inner - 28) / STEP))), rows: 2, dx: STEP, dy: CH + 2};
   });
-  if (!n) svg.append(S("text", {class: "small", x: 40, y: 150}, "No hoppers named: work arrives as a pull request."));
+  // The pull-request hopper: the front door for finished work. Every project has it, named or not.
+  const px = 50 + hw / 2 + n * (hw + 18) + 10, opened = state ? (state.open || []).length : null;
+  G.drop.pr = px;
+  svg.append(funnel(px, hw, hw < 112 ? "pull reqs" : "pull requests", opened, () => drawer("Hopper: pull requests", [["What it is", "The front door for finished work: a change that a person, their agent, or the factory's builder has written and opened as a pull request. It drops onto the belt here."],
+    ["Who may start work", "Nobody has to: the work is already done. The line takes it from here."], ["The number on it", "Pull requests that are open now."]], null,
+    {title: "Open now", items: ((state && state.open) || []).map(c => ({...c, open: () => openChange(c)}))}), "agent"));
   // The rework loop: over the top, from the tests and the review back to where the work was built.
   const door = shape.front_door.filter(s => s.kind !== "other").slice(0, 2);
   door.forEach((st, i) => { G[st.kind === "checks" ? "tests" : "review"] = door.length === 1 ? (G.tests + G.review) / 2 : i === 0 ? G.tests : G.review; });
@@ -246,10 +262,10 @@ function build() {
   // Built here: where a request becomes a change, and where a change that was sent back is reworked.
   svg.append(hit(portal(G.bench, BELT, PW, "built here", "people and agents", "st:built"), "Where changes are built", () => drawer("Built here", [["What it is", "Where a request becomes a change: a person, or their agent, or the factory's builder writes it and opens a pull request."],
     ["Sent back", "A change that fails its tests or its review comes round the rework loop to here, and waits below until a new version is pushed."]], null, {title: "Sent back, waiting to be reworked", items: placedAt("back").map(c => ({...c, open: () => openChange(c)}))})));
-  svg.append(holdingBay(G.bench, BELT + BT + 44, PW + 30, 54, "sent back: waiting to be reworked", "stop"));
+  svg.append(holdingBay(G.bench, BELT + BT + 40, PW + 30, 52, "sent back: waiting to be reworked", "stop"));
   spots.bench = {x: G.bench - CW / 2, y: G.on, cols: 1, rows: 1, dx: 0, dy: 0};
   spots["in:built"] = inside(G.bench, BELT, PW, G.bench, "bench");
-  spots.back = {x: G.bench - (PW + 30) / 2 + 6, y: BELT + BT + 49, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.bench};
+  spots.back = {x: G.bench - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.bench};
   const queue = (x, leftEdge) => ({x: x - PW / 2 - CW - 6, y: G.on, cols: Math.max(1, Math.min(6, Math.floor((x - PW / 2 - 6 - leftEdge) / STEP))), rows: 4, dx: -STEP, dy: -(CH + 3)});
   door.forEach((st, i) => {
     const kind = st.kind === "checks" ? "tests" : "review", x = G[kind];
@@ -260,29 +276,28 @@ function build() {
       null, {title: "Here now", items: placedAt(kind).concat(kind === "review" ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))})));
     spots[kind] = queue(x, (i === 0 ? G.bench : G.tests) + PW / 2 + 6);
     spots["in:" + kind] = inside(x, BELT, PW, x, kind);
-    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 44, PW + 30, 54, "holding bay: needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 49, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
+    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, PW + 30, 52, "holding bay: needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
   });
   if (!spots.tests) { spots.tests = spots.review || queue(G.tests, G.bench + PW / 2 + 6); spots["in:tests"] = spots["in:review"] || spots.tests; }
   if (!spots.review) { spots.review = spots.tests; spots["in:review"] = spots["in:tests"]; }
   if (!spots["hold:review"]) spots["hold:review"] = spots.review;
   const readyA = lastDoor + PW / 2 + 14;
-  add(svg, S("text", {class: "zone", x: readyA, y: BELT - 12}, "ready to merge"));
-  spots.ready = {x: readyA, y: G.on, cols: Math.max(1, Math.floor((G.readyB - readyA) / STEP)), rows: 3, dx: STEP, dy: -(CH + 3)};
+  add(svg, S("text", {class: "zone", x: readyA, y: BELT - 34}, "ready to merge"));
+  spots.ready = {x: readyA, y: G.on, cols: Math.max(1, Math.floor((G.readyB - readyA) / STEP)), rows: 2, dx: STEP, dy: -(CH + 3)};
   spots.gone = {x: -80, y: BELT, cols: 1, rows: 1, dx: 0, dy: 0};
   const bin = state && state.hoppers ? state.hoppers.bin : null;
   // On the way down: accepted work that no release line carries is done, and leaves here.
-  const outX = Math.max(G.trunkX + 260, W * 0.5);
+  const outX = Math.max(G.trunkX + BT + 110, (G.trunkX + BT + G.bench - (PW + 30) / 2) / 2);      // clear of the bays above it
   outText = S("text", {class: "small", x: outX, y: over + BT + 19, "text-anchor": "middle"}, "");
   add(svg, hit(portal(outX, over, 190, "done: no release needed", " "), "Accepted work that needs no release", () => drawer("Done: no release needed", [["What it is", "A change that was accepted and that no release line carries: a document, a test, a setting. It is finished the moment it is accepted, so it leaves the floor here."],
-    ["Other accepted work", "Rides on down to its release line and waits for that line's next release."]])), outText,
-    S("text", {class: "zone", x: outX + 120, y: over - 10}, "accepted work rides on to its release line"));
+    ["Other accepted work", "Rides on down to its release line and waits for that line's next release."]])), outText);
   spots.out = {x: outX - CW / 2, y: G.overOn, cols: 1, rows: 1, dx: 0, dy: 0};
   if (shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "The factory file's lines cannot be used: " + short(shape.lines_error, 150)));
   if (!nLines && !shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "This factory names no release lines yet."));
   shape.lines.forEach((line, i) => {
-    const y = top2 + i * lineGap + 90, stations = line.stations, liveX = W - 150, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(76, Math.min(PW, step - 22));
+    const y = top2 + i * lineGap + 78, stations = line.stations, liveX = G.lowX - 136, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(76, Math.min(PW, step - 22));
     G.lineOn[line.id] = y + (BT - CH) / 2;
-    add(svg, band(G.trunkX + BT - 6, y, liveX + 10, y), plate(150, y - 34, short(line.id, 16)),
+    add(svg, band(G.trunkX + BT - 6, y, G.lowX + (shape.bin ? 6 : -20), y), plate(150, y - 34, short(line.id, 16)),
         S("text", {class: "small", x: 84, y: y + BT + 16}, "fed by " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), 34)));
     G.stations[line.id] = [];
     stations.forEach((st, k) => {
@@ -290,18 +305,18 @@ function build() {
       G.stations[line.id].push({spot: st.kind === "gate" && st.gate ? "in:gate:" + line.id : "in:st:" + line.id + ":" + k, gate: st.kind === "gate" && !!st.gate});
       if (!(st.kind === "gate" && st.gate)) spots["in:st:" + line.id + ":" + k] = inside(x, y, pw, x, null);
       if (st.kind === "gate" && st.gate) {
-        const g = portal(x, y, pw, "gate", st.gate.unattended ? "releases by itself" : "a person releases"), arm = S("rect", {class: "arm", x: x + pw / 2 + 5, y: y - 3, width: 7, height: BT + 6, rx: 3});
+        const g = portal(x, y, pw, "gate", st.gate.unattended ? "releases by itself" : "a person releases", "st:gate:" + line.id), arm = S("rect", {class: "arm", x: x + pw / 2 + 5, y: y - 3, width: 7, height: BT + 6, rx: 3});
         arms[line.id] = arm;
         svg.append(hit(add(g, arm), "The gate on line " + line.id, () => drawer("The gate on “" + line.id + "”", [["What it is", "The point where a release either goes out by itself or waits for a person."],
           ["By its rules", st.gate.unattended ? "It may release without a person." : "A person starts every release."], ["It waits for a person when", st.gate.holds_when.map(h => h.text + (h.paths && h.paths.length ? ": " + h.paths.slice(0, 6).join(", ") : "")).concat(st.gate.always_holds_when)],
           ["Right now", lineNow(line.id)]], null, {title: "Held here now", items: []})));
         G.gateX[line.id] = x;
-      } else svg.append(hit(portal(x, y, pw, short(st.id, Math.floor(pw / 9)), WHAT[st.id.toLowerCase()] || ""), "Station " + st.id, () => drawer("Station: " + st.id, [["Line", line.id], ["What it is", "A step of this line's own. The project decides what happens here."]])));
+      } else svg.append(hit(portal(x, y, pw, short(st.id, Math.floor(pw / 9)), WHAT[st.id.toLowerCase()] || "", "st:st:" + line.id + ":" + k), "Station " + st.id, () => drawer("Station: " + st.id, [["Line", line.id], ["What it is", "A step of this line's own. The project decides what happens here."]])));
     });
     if (G.gateX[line.id] == null) G.gateX[line.id] = x1 - 60;
     const gx = G.gateX[line.id], bw = Math.min(260, Math.max(150, step - 10));
-    svg.append(holdingBay(gx, y + BT + 44, bw, 54, "holding bay: held for a person", "wait"));
-    spots["gate:" + line.id] = {x: gx - bw / 2 + 6, y: y + BT + 49, cols: Math.max(2, Math.floor((bw - 8) / STEP)), rows: 2, dx: STEP, dy: CH + 3, at: gx};
+    svg.append(holdingBay(gx, y + BT + 40, bw, 52, "holding bay: held for a person", "wait"));
+    spots["gate:" + line.id] = {x: gx - bw / 2 + 6, y: y + BT + 44, cols: Math.max(2, Math.floor((bw - 8) / STEP)), rows: 2, dx: STEP, dy: CH + 3, at: gx};
     spots["in:gate:" + line.id] = inside(gx, y, pw, gx, "wait:" + line.id);
     // Accepted, on this line, and waiting for its next release.
     spots["wait:" + line.id] = {x: 214, y: G.lineOn[line.id], cols: Math.max(1, Math.floor((x0 + step / 2 - pw / 2 - 220) / STEP)), rows: 3, dx: STEP, dy: -(CH + 3)};
@@ -316,16 +331,18 @@ function build() {
     spots["dock:" + line.id] = {x: liveX + 8, y: G.lineOn[line.id], cols: 3, rows: 1, dx: STEP, dy: 0};
   });
   if (shape.bin) {
-    svg.append(skip(G.binX, lastY + BT + 64, 150, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
+    svg.append(skip(G.binX, lastY + BT + 40, 150, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
       {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => openRequest(i, "the bin")}))})));
-    spots.bin = {x: G.binX - 56, y: lastY + BT + 70, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
-    G.binTop = lastY + BT + 40;
-    svg.append(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 84}, "marked for the bin: rides past every station and drops in here"));
+    spots.bin = {x: G.binX - 56, y: lastY + BT + 46, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
+    G.binTop = lastY + BT + 20; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
+    svg.append(S("text", {class: "small", x: G.binX - 92, y: lastY + BT + 70, "text-anchor": "end"}, "marked for the bin: rides past every station, and drops in at the end"));
   }
   crateLayer = S("g");
   svg.append(crateLayer);
+  svg.style.maxHeight = fits ? room + "px" : "";
   stage.replaceChildren(svg);
   document.getElementById("key").hidden = false;
+  document.getElementById("followbox").hidden = fits;
 }
 function lineNow(id) {
   if (!state) return "Still reading…";
@@ -401,8 +418,9 @@ function pastLayout(index) {
     } else if (s.line) {
       gates[s.line] = s.step;
       if (s.step === "released") completed[s.line] = (completed[s.line] || 0) + (s.carries || []).length;
+      if (s.step === "undone") completed[s.line] = Math.max(0, (completed[s.line] || 0) - (s.carries || []).length);
       if (s.step === "undone" || s.step === "failed") { for (const k of s.carries || []) { at_.set(k, "bin"); tone.set(k, "stop"); } continue; }
-      if (s.step === "released") { for (const k of docked[s.line] || []) at_.delete(k); docked[s.line] = (s.carries || []).slice(-3); for (const k of s.carries || []) at_.delete(k); }
+      if (s.step === "released") { for (const k of docked[s.line] || []) if (at_.get(k) === "dock:" + s.line) at_.delete(k); docked[s.line] = (s.carries || []).slice(-3); for (const k of s.carries || []) at_.delete(k); }
       for (const k of s.step === "released" ? docked[s.line] : s.carries || []) { at_.set(k, s.step === "released" ? "dock:" + s.line : "gate:" + s.line); tone.set(k, s.step === "released" ? "go" : s.step === "held" ? "wait" : "stop"); }
     }
   }
@@ -441,14 +459,16 @@ function route(from, to) {
   const stop = p => p.x;                                   // a place is reached from the belt straight above or below it
   if (!a || !b || a === "bin") { pts.push({x: to.x, y: to.y}); return pts; }
   if (b === "bin") {
-    // Marked for the bin: along the belt past every station, down the right side, back along, and down the left
-    // side to the very bottom, where it drops in.
-    const x0 = stop(from, from.where), y0 = onNet(a), right = G.upright(G.rightX), left = G.upright(G.trunkX);
-    pts.push({x: x0, y: y0});
-    if (a === "main") pts.push({x: right, y: y0}, {x: right, y: G.overOn}, {x: left, y: G.overOn});
-    else if (a === "over") pts.push({x: left, y: y0});
-    else pts.push({x: left, y: y0});
-    pts.push({x: left, y: G.binTop}, {x: to.x, y: G.binTop}, {x: to.x, y: to.y});
+    // Marked for the bin, or thrown out by a release that went wrong: always forwards. Along the belt past every
+    // station, down the right side, back along, down the left side, along the last line, and off the end of it
+    // down into the bin. Work already on a line carries on to the end of that line.
+    const y0 = onNet(a), right = G.upright(G.rightX), left = G.upright(G.trunkX), end = G.upright(G.lowX), last = G.lastLine ? G.lineOn[G.lastLine] : null;
+    if (last == null) { pts.push({x: to.x, y: to.y}); return pts; }
+    pts.push({x: from.x, y: y0});
+    if (a === "main") pts.push({x: right, y: y0}, {x: right, y: G.overOn});
+    if (a === "main" || a === "over") pts.push({x: left, y: G.overOn}, {x: left, y: last}, {x: end, y: last});
+    else pts.push({x: end, y: y0});
+    pts.push({x: end, y: G.binTop}, {x: to.x, y: G.binTop}, {x: to.x, y: to.y});
     return pts.filter((p, i) => i === 0 || Math.abs(p.x - pts[i - 1].x) > 0.5 || Math.abs(p.y - pts[i - 1].y) > 0.5);
   }
   const ax = stop(from, from.where), bx = stop(to, to.where), ay = onNet(a), by = onNet(b), rx = G.upright(G.rightX), tx = G.upright(G.trunkX), home = G.bench - CW / 2;
@@ -504,7 +524,7 @@ function crateFor(c) {
 }
 const MARKS = {tick: "M-4 0 l3 3 l5 -6", cross: "M-3 -3 l6 6 M3 -3 l-6 6", hold: "M-2 -3.5 v7 M2 -3.5 v7"};
 function mark(g, kind) { g._mark.setAttribute("class", "mark" + (kind ? " on " + kind : "")); if (kind) g._mark.lastChild.setAttribute("d", MARKS[kind]); }
-function flash(station, kind) { const lamp = lamps["st:" + String(station).replace("in:", "")]; if (lamp) lamp.setAttribute("class", "lamp " + (kind === "tick" ? "go" : kind === "cross" ? "stop" : kind === "hold" ? "wait" : "idle")); }
+function flash(station, kind) { const lamp = lamps["st:" + String(station).replace(/^in:/, "")]; if (lamp) lamp.setAttribute("class", "lamp " + (kind === "tick" ? "go" : kind === "cross" ? "stop" : kind === "hold" ? "wait" : "idle")); }
 const still = ms => sleep(ms / speed);
 const slotOf = (name, i = 0) => { const s = spots[name]; return {x: s.x + (i % s.cols) * s.dx, y: s.y, where: name}; };
 async function verdict(g, kind, station, run, long = 1) {
@@ -512,7 +532,7 @@ async function verdict(g, kind, station, run, long = 1) {
   if (run !== running) return;
   mark(g, kind); flash(station, kind);
   await still((reduced ? 700 : 620) * long);
-  mark(g, null); flash(station, null);
+  mark(g, null);                                           // the mark goes with the crate; the station's lamp keeps its last verdict
 }
 async function journey(g, from, to, s, run, nth = 0) {
   // One step of the history, as work going through a station: pulled off the belt into it, held there a moment,
@@ -536,14 +556,21 @@ async function journey(g, from, to, s, run, nth = 0) {
       const p = slotOf(stations[k].spot, nth);
       if (here) await leg(here, p); else appear(p);
       here = p;
-      if (stations[k].gate && s.step === "held") { await verdict(g, "hold", null, run); return leg(here, to); }
-      await verdict(g, "tick", null, run, stations[k].gate ? 1 : 0.55);
+      if (stations[k].gate && s.step === "held") { await verdict(g, "hold", stations[k].spot, run); return leg(here, to); }
+      await verdict(g, "tick", stations[k].spot, run);
     }
     return here ? leg(here, to) : setAt(g, to.x, to.y);
   }
   const built = slotOf("in:built");
   if (s.step === "opened" || s.step === "new_version") {
-    if (from && s.step === "new_version") await leg(from, built); else appear(built);
+    if (from && s.step === "new_version") await leg(from, built);
+    else {
+      // Where it came in: out of the pull-request hopper, or, when the builder made it from a request, out of
+      // a hopper an agent may start from.
+      const made = past && past.changes[s.change] && past.changes[s.change].item, x = (made && G.drop[""] != null ? G.drop[""] : G.drop.pr) - CW / 2;
+      appear({x, y: 150});
+      await ride(g, [{x, y: 150}, {x, y: G.on}, {x: built.x, y: G.on}, {x: built.x, y: built.y}], run);
+    }
     await still(260);
     await verdict(g, "tick", "in:built", run);
     return leg(built, to);
@@ -586,6 +613,14 @@ function setGates(pastGates) {
 
 /* ── now, and then ──────────────────────────────────────────────────────────── */
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+function follow(step) {
+  // A floor too tall for the window: while the history plays, bring the part a step is about into view. Only when
+  // the person has left "follow the action" ticked, and never when the whole floor fits.
+  if (fits || !document.getElementById("followit").checked || !svg) return;
+  const box = svg.getBoundingClientRect(), scale = box.height / svg.viewBox.baseVal.height, bar = document.getElementById("history").offsetHeight;
+  const y = step.line ? G.lineOn[step.line] : step.step === "merged" ? G.overOn : BELT, top = box.top + (y - 190) * scale, bottom = box.top + (y + 190) * scale;
+  if (top < 0 || bottom > window.innerHeight - bar) window.scrollBy({top: top - 12, behavior: reduced ? "auto" : "smooth"});
+}
 function words() {
   const then = at != null && past && past.steps.length, when = document.getElementById("when"), what = document.getElementById("what"), scrub = document.getElementById("scrub");
   if (then) { const s = past.steps[at]; when.textContent = new Date(s.when).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"}); what.textContent = "Step " + (at + 1) + " of " + past.steps.length + ": " + sentence(s); }
@@ -602,6 +637,7 @@ function words() {
 function snap() {
   // Set the floor down as it was at `at`, or as it is now, with nothing moving.
   running++;
+  for (const key in lamps) if (key.startsWith("st:")) lamps[key].setAttribute("class", "lamp idle");
   const then = at != null && past && past.steps.length, laid = then ? pastLayout(at) : null;
   arrange(then ? laid.crates : liveLayout(), false, running); setGates(then ? laid.gates : null); words(); doneCount(then ? laid.done : null, then ? laid.completed : null);
 }
@@ -612,18 +648,22 @@ async function play() {
   while (playing && run === running && at < past.steps.length - 1) {
     at++;
     const laid = pastLayout(at);
-    setGates(laid.gates); words(); doneCount(laid.done, laid.completed);
+    setGates(laid.gates); words(); follow(past.steps[at]);
     await arrange(laid.crates, true, run, past.steps[at]);
+    if (run === running) doneCount(laid.done, laid.completed);
     if (run === running) await sleep((reduced ? 900 : 140) / speed);
   }
   if (run === running) { playing = false; words(); }
 }
 function pause() { playing = false; }
 function doneCount(n, completed) {
+  // How much has left by each way out. "Completed" counts changes released on a line: in the history, so far;
+  // now, in the days the reading covers.
   if (outText) outText.textContent = n == null ? "" : n ? n + " so far" : "";
   for (const line of shape.lines) {
-    const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null;
-    if (counts[line.id]) counts[line.id].textContent = completed ? String(completed[line.id] || 0) : now ? String(now.released) + (now.released === 1 ? " release" : " releases") : "";
+    let count = completed ? completed[line.id] || 0 : null;
+    if (!completed && past) { count = 0; for (const s of past.steps) if (s.line === line.id) count += s.step === "released" ? (s.carries || []).length : s.step === "undone" ? -(s.carries || []).length : 0; count = Math.max(0, count); }
+    if (counts[line.id]) counts[line.id].textContent = count == null ? "" : plural(count, "change");
   }
 }
 function jump(to) { pause(); if (!past || !past.steps.length) return; at = Math.max(0, Math.min(past.steps.length - 1, to)); snap(); }
@@ -673,13 +713,15 @@ async function read(again) {
 }
 // The line is laid out to the width there is: when the window changes, the building is drawn again to fit, and
 // the floor is set down where it was.
-let resizing = null, lastWidth = 0;
-new ResizeObserver(() => {
+let resizing = null, lastWidth = 0, lastHeight = 0;
+function relayout() {
   const w = Math.round(document.getElementById("stage").clientWidth);
-  if (!shape || Math.abs(w - lastWidth) < 24) return;
-  lastWidth = w; clearTimeout(resizing);
+  if (!shape || (Math.abs(w - lastWidth) < 24 && Math.abs(window.innerHeight - lastHeight) < 24)) return;
+  lastWidth = w; lastHeight = window.innerHeight; clearTimeout(resizing);
   resizing = setTimeout(() => { const was = playing; pause(); running++; build(); snap(); if (was) play(); }, 140);
-}).observe(document.getElementById("stage"));
+}
+new ResizeObserver(relayout).observe(document.getElementById("stage"));
+window.addEventListener("resize", relayout);
 document.getElementById("refresh").addEventListener("click", () => { pause(); at = null; read(true); });
 read();
 // It does not read again by itself. One reading of a busy project is several hundred requests of your hourly

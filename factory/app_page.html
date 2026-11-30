@@ -87,20 +87,20 @@
   #log .t { font: 500 12.5px var(--mono); color: var(--soft); flex: none; width: 5ch; } #log .s { overflow-wrap: anywhere; }
   /* The drawer: one thing in full. */
   #shade { position: fixed; inset: 0; background: rgb(0 0 0 / .38); z-index: 40; } #shade[hidden] { display: none; }
-  #drawer { position: fixed; top: 6vh; left: 50%; transform: translateX(-50%); width: min(680px, 94vw); max-height: 86vh; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 18px 22px 24px; overflow-y: auto; box-shadow: 0 18px 50px rgb(0 0 0 / .3); z-index: 41; }
-  #drawer[hidden] { display: none; }
-  #drawer .top { display: flex; gap: 8px; } #drawer .top .x { margin-left: auto; }
-  #drawer .hist { display: flex; gap: 12px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 4px 0 4px 8px; font-size: 13.5px; }
-  #drawer button.hist:hover { background: var(--floor); } #drawer .hist .t { font: 500 12px var(--mono); color: var(--soft); white-space: nowrap; min-width: 92px; }
-  #drawer .pager { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 12.5px; color: var(--soft); }
-  #drawer h3 { font: 600 17px/1.3 var(--sans); margin: 8px 0 10px; overflow-wrap: anywhere; }
-  #drawer .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--soft); margin: 14px 0 3px; }
-  #drawer p { margin: 0 0 6px; overflow-wrap: anywhere; } #drawer a { color: var(--accent); }
-  #drawer .act { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); } #drawer .act button { margin: 6px 8px 0 0; } #drawer .act .go { background: var(--accent); color: var(--card); border-color: var(--accent); font-weight: 600; }
-  #drawer .act .said { margin-top: 10px; font-weight: 600; } #drawer .act .said.stop { color: var(--stop); }
-  #drawer .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
-  #drawer .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 3px 0 3px 8px; }
-  #drawer .row:hover { background: var(--floor); } #drawer .row .n { font: 500 12.5px var(--mono); color: var(--soft); } #drawer .row .w { margin-left: auto; font-size: 12px; color: var(--soft); white-space: nowrap; }
+  #wins .win { position: fixed; top: 6vh; left: 50%; transform: translateX(-50%); width: min(680px, 94vw); max-height: 86vh; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 18px 22px 24px; overflow-y: auto; box-shadow: 0 18px 50px rgb(0 0 0 / .3); z-index: 41; }
+  #wins:empty { display: none; }
+  #wins .win .top { display: flex; gap: 8px; align-items: center; cursor: move; user-select: none; touch-action: none; margin: -6px -8px 2px; padding: 6px 8px; border-radius: 8px; } #wins .win .top:hover { background: var(--floor); } #wins .win .top .grip { font: 500 11px var(--mono); color: var(--soft); letter-spacing: .06em; text-transform: uppercase; } #wins .win .top .x { margin-left: auto; }
+  #wins .win .hist { display: flex; gap: 12px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 4px 0 4px 8px; font-size: 13.5px; }
+  #wins .win button.hist:hover { background: var(--floor); } #wins .win .hist .t { font: 500 12px var(--mono); color: var(--soft); white-space: nowrap; min-width: 92px; }
+  #wins .win .pager { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 12.5px; color: var(--soft); }
+  #wins .win h3 { font: 600 17px/1.3 var(--sans); margin: 8px 0 10px; overflow-wrap: anywhere; }
+  #wins .win .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--soft); margin: 14px 0 3px; }
+  #wins .win p { margin: 0 0 6px; overflow-wrap: anywhere; } #wins .win a { color: var(--accent); }
+  #wins .win .act { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); } #wins .win .act button { margin: 6px 8px 0 0; } #wins .win .act .go { background: var(--accent); color: var(--card); border-color: var(--accent); font-weight: 600; }
+  #wins .win .act .said { margin-top: 10px; font-weight: 600; } #wins .win .act .said.stop { color: var(--stop); }
+  #wins .win .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
+  #wins .win .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 3px 0 3px 8px; }
+  #wins .win .row:hover { background: var(--floor); } #wins .win .row .n { font: 500 12.5px var(--mono); color: var(--soft); } #wins .win .row .w { margin-left: auto; font-size: 12px; color: var(--soft); white-space: nowrap; }
   footer { color: var(--soft); font-size: 12px; padding: 4px 22px 16px; }
 </style>
 </head>
@@ -127,7 +127,7 @@
 </div>
 <section id="logbox" hidden><h2>The history, to read</h2><ol id="log"></ol></section>
 <div id="shade" hidden></div>
-<aside id="drawer" hidden role="dialog" aria-modal="true" aria-label="Details"></aside>
+<div id="wins"></div>
 <footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written.</footer>
 <script>
 "use strict";
@@ -179,18 +179,37 @@ function openStep(s) {
   drawer("Line “" + s.line + "”, " + whenWords(s.when), [["What happened", sentence(s)], ["Why", s.why], ["Where it went wrong", s.station], ["Started by", s.by]], null,
     {title: "What it carried", items: (s.carries || []).map(k => ({number: k, title: (past.changes[k] || {}).title, open: () => openAny(k)}))});
 }
-let trail = [], shown = null, nextPlace = null;
-function closeDrawer() { document.getElementById("drawer").hidden = true; document.getElementById("shade").hidden = true; trail = []; shown = null; }
+// The panels are windows over the floor, and they stack: one opened from the floor starts afresh; one opened
+// from inside another (a change in a place's history) lies over it, and closing it shows the one underneath
+// again. Each can be dragged aside by its top bar.
+let deeper = false, nextPlace = null;
+const wins = () => [...document.getElementById("wins").children];
+function closeWin(d) {
+  d.remove();
+  const left = wins();
+  if (!left.length) document.getElementById("shade").hidden = true; else { const x = left[left.length - 1].querySelector(".x"); if (x) x.focus(); }
+}
+function closeDrawer() { const open = wins(); if (open.length) closeWin(open[open.length - 1]); }      // the one on top
+function closeAll() { for (const d of wins()) d.remove(); document.getElementById("shade").hidden = true; }
 function drawer(title, rows, url, list, action, place) {
-  // The panel, as a window over the floor. Opened from the floor it starts afresh; opened from inside another
-  // (a change in a place's history) it remembers the way back.
-  const d = document.getElementById("drawer"), args = [title, rows, url, list, action, place = place || nextPlace];
-  nextPlace = null; shown = args;
-  d.replaceChildren();
-  const close = el("button", "x", "Close"), bar = el("div", "top"); close.type = "button"; close.addEventListener("click", closeDrawer);
-  if (trail.length) { const back = el("button", null, "‹ Back"); back.type = "button"; back.addEventListener("click", () => { const to = trail.pop(); drawer(...to); }); bar.append(back); }
-  add(d, add(bar, close), el("h3", null, title));
-  const inside = open => () => { trail.push(args); open(); };      // a step deeper: this panel is where "Back" returns to
+  place = place || nextPlace; nextPlace = null;
+  if (!deeper) closeAll();
+  const n = wins().length, d = el("aside", "win");
+  d.setAttribute("role", "dialog"); d.setAttribute("aria-modal", "true"); d.setAttribute("aria-label", title);
+  d.style.marginTop = n * 30 + "px"; d.style.marginLeft = n * 30 + "px";      // each lies a little down and right of the one under it
+  const close = el("button", "x", "Close"), bar = el("div", "top"); close.type = "button"; close.addEventListener("click", () => closeWin(d));
+  add(d, add(bar, el("span", "grip", n ? "drag to move aside" : ""), close), el("h3", null, title));
+  // Dragged by its top bar, to see the one underneath.
+  bar.addEventListener("pointerdown", e => {
+    if (e.target.closest("button")) return;
+    const box = d.getBoundingClientRect(), dx = e.clientX - box.left, dy = e.clientY - box.top;
+    d.style.transform = "none"; d.style.margin = "0"; d.style.left = box.left + "px"; d.style.top = box.top + "px";
+    bar.setPointerCapture(e.pointerId);
+    const move = m => { d.style.left = Math.max(8 - box.width + 80, Math.min(window.innerWidth - 80, m.clientX - dx)) + "px"; d.style.top = Math.max(0, Math.min(window.innerHeight - 40, m.clientY - dy)) + "px"; };
+    const done = () => { bar.removeEventListener("pointermove", move); bar.removeEventListener("pointerup", done); bar.removeEventListener("pointercancel", done); };
+    bar.addEventListener("pointermove", move); bar.addEventListener("pointerup", done); bar.addEventListener("pointercancel", done);
+  });
+  const inside = open => () => { deeper = true; try { open(); } finally { deeper = false; } };      // a step deeper: opened over this one
   for (const [key, value, theirs] of rows) {
     if (value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
     d.append(el("div", "k", key));
@@ -228,7 +247,7 @@ function drawer(title, rows, url, list, action, place) {
       box.replaceChildren(el("div", "k", "This will happen"));
       for (const line of action.confirm) box.append(el("p", null, line));
       const yes = el("button", "go", action.yes), no = el("button", null, "Cancel"); yes.type = no.type = "button";
-      no.addEventListener("click", closeDrawer);
+      no.addEventListener("click", () => closeWin(d));
       yes.addEventListener("click", async () => {
         yes.disabled = no.disabled = true; yes.textContent = "Asking GitHub…";
         let said, bad = false, unsure = false;
@@ -239,9 +258,9 @@ function drawer(title, rows, url, list, action, place) {
     });
     d.append(add(box, first));
   } else if (list && list.note) d.append(el("p", "theirs", list.note));
-  d.hidden = false; document.getElementById("shade").hidden = false; d.scrollTop = 0; close.focus();
+  document.getElementById("wins").append(d); document.getElementById("shade").hidden = false; close.focus();
 }
-document.getElementById("shade").addEventListener("click", closeDrawer);
+document.getElementById("shade").addEventListener("click", closeDrawer);      // a click outside closes the one on top
 const send = async (path, body) => {
   let r, said;
   try { r = await fetch("/api/v1/" + path, {method: "POST", headers: {"Content-Type": "application/json", "X-Factory": "decide"}, body: JSON.stringify(body)}); said = await r.json(); }
@@ -287,7 +306,7 @@ function openGate(line, st) {
 }
 /* ── drawing the building ───────────────────────────────────────────────────── */
 function hit(g, label, open) {
-  const go = () => { trail = []; nextPlace = placeFor(label); open(); nextPlace = null; };       // from the floor: afresh, and knowing which place this is
+  const go = () => { deeper = false; nextPlace = placeFor(label); open(); nextPlace = null; };       // from the floor: afresh, and knowing which place this is
   g.setAttribute("class", (g.getAttribute("class") || "") + " hit"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", label);
   g.addEventListener("click", go); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); return g;
 }
@@ -688,7 +707,7 @@ function crateFor(c) {
   }
   g.setAttribute("class", "crate" + (c.raw ? " raw" : "") + (c.tone ? " c-" + c.tone : "") + (c.dim ? " dim" : "") + (c.binned ? " binned" : ""));
   g.setAttribute("aria-label", (c.raw ? "Request " : "Change ") + c.n);
-  const go = () => { trail = []; c.open(); };
+  const go = () => { deeper = false; c.open(); };
   g.onclick = go; g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } };
   return g;
 }

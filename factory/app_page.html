@@ -100,6 +100,7 @@
   #wins .win .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--soft); margin: 14px 0 3px; }
   #wins .win p { margin: 0 0 6px; overflow-wrap: anywhere; } #wins .win a { color: var(--accent); }
   #wins .win .act { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); } #wins .win .act button { margin: 6px 8px 0 0; } #wins .win .act .go { background: var(--accent); color: var(--card); border-color: var(--accent); font-weight: 600; }
+  #wins .win .act textarea { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; margin: 4px 0 8px; resize: vertical; }
   #wins .win .act .said { margin-top: 10px; font-weight: 600; } #wins .win .act .said.stop { color: var(--stop); }
   #wins .win ul { margin: 0 0 6px; padding-left: 20px; } #wins .win ul.theirs { padding-left: 30px; } #wins .win li { margin: 0 0 3px; overflow-wrap: anywhere; }
   #wins .win .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
@@ -157,7 +158,7 @@ function happenedAt(place) {
   const is = s => kind === "change" ? s.change === Number(a) || (s.line && (s.carries || []).includes(Number(a))) : kind === "request" ? s.request === Number(a)
     : kind === "hopper" ? s.request != null && (s.hopper === a || s.from === a || (s.step === "go_ahead" && from.get(s.request) === a))
     : kind === "prs" ? s.step === "opened" : kind === "built" ? s.step === "opened" || s.step === "new_version" : kind === "tests" ? s.step === "tests_passed" || s.step === "tests_failed"
-    : kind === "review" ? s.step === "review_passed" || s.step === "sent_back" : kind === "merge" ? s.step === "merged" || s.step === "asked_merge" : kind === "done" ? s.step === "merged" && !by.has(s.change)
+    : kind === "review" ? s.step === "review_passed" || s.step === "sent_back" : kind === "merge" ? ["merged", "asked_merge", "asked_send_back", "asked_bin"].includes(s.step) : kind === "done" ? s.step === "merged" && !by.has(s.change)
     : kind === "bin" ? s.step === "binned" || (s.step === "left" && s.from === "bin")
     : kind === "gate" ? s.line === a && ["held", "asked_release", "released"].includes(s.step)
     : kind === "station" ? s.line === a && (s.step === "released" || ((s.step === "stopped" || s.step === "failed") && s.station === b))
@@ -246,24 +247,35 @@ function drawer(title, rows, url, list, action, place) {
     };
     show(0); d.append(box);
   }
+  if (Array.isArray(action) && !action.length) action = null;
   if (action) {
-    // Something a person may decide. Nothing is sent until they have read what will happen and said yes, and the
-    // yes can be pressed once.
-    const box = el("div", "act"), first = el("button", "go", action.label); first.type = "button";
-    first.addEventListener("click", () => {
-      box.replaceChildren(el("div", "k", "This will happen"));
-      for (const line of action.confirm) box.append(el("p", null, line));
-      const yes = el("button", "go", action.yes), no = el("button", null, "Cancel"); yes.type = no.type = "button";
-      no.addEventListener("click", () => closeWin(d));
-      yes.addEventListener("click", async () => {
-        yes.disabled = no.disabled = true; yes.textContent = "Asking GitHub…";
-        let said, bad = false, unsure = false;
-        try { said = await action.run(); } catch (e) { said = String(e.message || e); bad = true; unsure = !!e.notKnown; }
-        box.replaceChildren(el("div", "k", unsure ? "Not known" : bad ? "Not done" : "Asked of GitHub"), el("p", "said" + (bad ? " stop" : ""), said));
+    // Something a person may decide: one thing, or a few to choose between. Nothing is sent until they have read
+    // what will happen and said yes, and the yes can be pressed once. One that needs a reason asks for it first.
+    const box = el("div", "act"), all = Array.isArray(action) ? action : [action];
+    for (const act of all) {
+      const first = el("button", act.plain ? null : "go", act.label); first.type = "button";
+      first.addEventListener("click", () => {
+        box.replaceChildren(el("div", "k", "This will happen"));
+        for (const line of act.confirm) box.append(el("p", null, line));
+        const yes = el("button", "go", act.yes), no = el("button", null, "Cancel"); yes.type = no.type = "button";
+        let why = null;
+        if (act.reason) {
+          why = el("textarea"); why.rows = 4; why.maxLength = 600; why.setAttribute("aria-label", act.reason); why.placeholder = act.reason;
+          box.append(el("div", "k", "Your reason"), why);
+          yes.disabled = true; why.addEventListener("input", () => { yes.disabled = why.value.trim().length < 3; });
+        }
+        no.addEventListener("click", () => closeWin(d));
+        yes.addEventListener("click", async () => {
+          yes.disabled = no.disabled = true; if (why) why.disabled = true; yes.textContent = "Asking GitHub…";
+          let said, bad = false, unsure = false;
+          try { said = await act.run(why ? why.value.trim() : undefined); } catch (e) { said = String(e.message || e); bad = true; unsure = !!e.notKnown; }
+          box.replaceChildren(el("div", "k", unsure ? "Not known" : bad ? "Not done" : "Asked of GitHub"), el("p", "said" + (bad ? " stop" : ""), said));
+        });
+        add(box, yes, no); (why || yes).focus();
       });
-      add(box, yes, no); yes.focus();
-    });
-    d.append(add(box, first));
+      box.append(first);
+    }
+    d.append(box);
   } else if (list && list.note) d.append(el("p", "theirs", list.note));
   document.getElementById("wins").append(d); document.getElementById("shade").hidden = false; close.focus();
 }
@@ -296,13 +308,27 @@ function openChange(c) {
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
     ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url,
     waits && !mayDecide() ? {items: [], note: "A person GitHub lets write to this project can merge this: on GitHub, or from here when the app is started with --decide."} : null,
-    waits && mayDecide() ? {label: "Merge this change", yes: "Yes, merge",
+    !mayDecide() || !c.stands ? null : [
+      ...(waits ? [{label: "Merge this change", yes: "Yes, merge",
       confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + (c.author ? ", by @" + c.author : "") + ", is merged into “" + (shape.branch || "the main branch") + "” on GitHub, as " + asWho() + ": the same as pressing GitHub's own merge button.",
         "Only the version this page read is merged. If it has changed since, or the project's own rules are not met, GitHub refuses and nothing happens.",
         "It has passed " + (tested ? "its tests and " : "") + "its review. Once merged it rides to the line that releases it, or it is done."],
       run: async () => { await send("projects/" + project + "/merge", {change: c.number});
         watchFor("the merge of #" + c.number, st => !(st.open || []).some(x => x.number === c.number));
-        return "GitHub has merged it. This page keeps reading GitHub for a while and shows it move on."; }} : null, "change|" + c.number);
+        return "GitHub has merged it. This page keeps reading GitHub for a while and shows it move on."; }}] : []),
+      // A person at the merge point may also say no: send it back to be altered, or reject it outright.
+      ...((c.stands === "ready" || c.stands === "person") && shape.front_door.some(st => st.kind === "review") ? [{label: "Send back…", plain: true, yes: "Yes, send it back", reason: "What needs altering before this can be merged?",
+      confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + " is sent back to be altered. Your reason is posted on it on GitHub, as " + asWho() + ", as a review that found something.",
+        "It goes round the rework loop to whoever built it" + (c.item ? " (the builder, which reads your reason and makes a new version)" : "") + ", and comes back through the tests and the review."],
+      run: async why => { await send("projects/" + project + "/send-back", {change: c.number, reason: why});
+        watchFor("#" + c.number + " being sent back", st => { const x = (st.open || []).find(y => y.number === c.number); return !x || x.stands === "sent_back"; });
+        return "It is sent back, with your reason. This page keeps reading GitHub for a while and shows it go round the rework loop."; }}] : []),
+      ...(shape.bin && shape.bin.label ? [{label: "Reject: send to the bin…", plain: true, yes: "Yes, send it to the bin", reason: "Why is this rejected?",
+      confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + " is rejected as it stands: it gets the bin's label “" + shape.bin.label + "” on GitHub, as " + asWho() + ", and your reason is posted on it.",
+        "It leaves the line and sits in the bin until a person decides what happens to it. It is not closed or deleted, and cannot be merged from here while it is there."],
+      run: async why => { const said = await send("projects/" + project + "/bin", {change: c.number, reason: why});
+        watchFor("#" + c.number + " landing in the bin", st => ((st.hoppers && st.hoppers.bin && st.hoppers.bin.items) || []).some(i => i.change && i.number === c.number) || !(st.open || []).some(x => x.number === c.number));
+        return said.note || "It is in the bin, with your reason. This page keeps reading GitHub for a while and shows it there."; }}] : [])], "change|" + c.number);
 }
 function openRequest(i, where) {
   const waits = where !== "the bin" && i.start === false && !i.building && shape.builder && shape.builder.go;
@@ -606,6 +632,9 @@ function sentence(s) {
     return s.step === "arrived" ? name + (s.from === "bin" ? " was taken out of the bin, back to the “" : " arrived in the “") + s.hopper + "” hopper." : s.step === "binned" ? name + " landed in the bin" + (s.why ? " (" + short(s.why, 60) + ")" : "") + "."
       : name + " left " + (s.from === "bin" ? "the bin" : "its hopper") + ": taken up, or closed.";
   }
+  if (s.step === "asked_send_back" || s.step === "asked_bin") { const t = (past.changes[s.change] || {}).title, name = "#" + s.change + (t ? " “" + short(t, 48) + "”" : ""), what = s.step === "asked_bin" ? "sent to the bin" : "sent back";
+    return s.unsure ? name + ": it was asked from the app that it be " + what + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was."
+      : name + " was " + what + " from the app" + (s.by ? ", by @" + s.by : "") + (s.why ? ": “" + short(s.why, 90) + "”" : "") + "."; }
   if (s.step === "asked_merge") { const t = (past.changes[s.change] || {}).title; return "#" + s.change + (t ? " “" + short(t, 48) + "”" : "") + (s.unsure ? ": its merge was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was merged."
     : " was merged from the app" + (s.by ? ", by @" + s.by : "") + "."); }
   if (s.step === "asked_release" && s.unsure) return "The release of “" + s.line + "” was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it started.";
@@ -627,7 +656,7 @@ function pastLayout(index) {
   const at_ = new Map(), tone = new Map(), gates = {}, docked = {}, completed = {}, by = carriers(), done = [], asked = new Map();
   let leaving = null;
   for (const s of past.steps.slice(0, index + 1)) {
-    if (s.step === "go_ahead" || s.step === "asked_release" || s.step === "asked_merge") continue;      // a person's say-so: what it led to shows in the steps after it
+    if (["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin"].includes(s.step)) continue;      // a person's say-so: what it led to shows in the steps after it
     if (s.request != null) {
       // A request: into its hopper, perhaps on into the bin, and away when it is taken up or closed.
       if (s.step === "arrived") asked.set(s.request, "hopper:" + s.hopper); else if (s.step === "binned") asked.set(s.request, "bin"); else asked.delete(s.request);
@@ -854,7 +883,7 @@ async function journey(g, from, to, s, run, nth = 0) {
 function arrange(layout, moving, run, step) {
   // Put every crate where the layout says. With `moving`, each rides there along the belt, and the crate a step is
   // about goes through its station on the way; otherwise everything is set down.
-  const next = slots(layout), rides = [], about = new Set(!step || step.step === "go_ahead" || step.step === "asked_release" || step.step === "asked_merge" ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
+  const next = slots(layout), rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
   for (const [id, to] of next) {
     const known = crates.has(id), g = crateFor(to.crate), was = where.get(id), from = known && was ? {x: g._x, y: g._y, where: was.where} : null;
     mark(g, null);
@@ -1027,7 +1056,7 @@ async function whoIsLooking() {
     const can = {admin: "an admin of this project", write: "may change this project", read: "may read this project", none: "no standing on this project"}[access.standing] || "";
     const who = document.getElementById("who");
     who.textContent = (access.login ? "@" + access.login : "your GitHub access") + (can ? " · " + can : "");
-    if (mayDecide()) { who.textContent += " · can decide from here"; document.getElementById("foot").textContent = "This page can decide: it merges a change that has passed, releases what a gate holds, or gives a request the go-ahead, when you press and confirm. Each is done on GitHub as you. It does nothing by itself."; }
+    if (mayDecide()) { who.textContent += " · can decide from here"; document.getElementById("foot").textContent = "This page can decide: it merges a change that has passed, sends one back or to the bin with your reason, releases what a gate holds, or gives a request the go-ahead, when you press and confirm. Each is done on GitHub as you. It does nothing by itself."; }
     who.title = mayDecide() ? "The app was started with --decide and GitHub lets you write to this project. Click a change waiting to be merged to merge it, the gate to release what is held, or a waiting request to give it the go-ahead."
       : access.standing === "none" ? "GitHub gives this account no standing on this project." : access.archived ? "This project is archived: nobody can change it." : access.could_decide ? "GitHub lets you write to this project, so you will be able to decide from here (release what is held, give a go-ahead) when the app is started with --decide. As started, it only looks."
       : "GitHub lets you read this project. Deciding from here is for people GitHub lets write to it.";

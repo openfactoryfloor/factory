@@ -3,6 +3,11 @@
     merge        merge a change that has passed and is waiting for a person: the same as pressing GitHub's own
                  merge button, and only the version this app read (GitHub refuses if it has moved since, or if
                  the project's own rules are not met)
+    send back    send a change back with the person's reason for what needs altering: a review record with open
+                 findings, in the person's own name and words, which the review gate reads like any other
+                 (docs/REVIEW_STANDARD.md). It goes round the rework loop to whoever built it.
+    bin          reject a change outright: the bin's label, and the person's reason as a comment. It lands in
+                 the bin, where a person decides what happens next (docs/HOPPERS.md).
     release      start a line's release by hand, when its gate is holding one for a person: the same as running
                  the line's release workflow on the releasing branch and typing "release" (docs/RELEASE.md)
     go-ahead     give a waiting request the project's go-ahead label, so that the builder may start on it
@@ -113,9 +118,74 @@ def merge(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlope
     tested = any(isinstance(st, dict) and st.get("uses") == "checks" for st in (cfg.get("raw") or {}).get("intake") or [])
     if tested and change.get("tests") != "passed":
         raise Refused("That change's tests have not reported as passed for this version.")
+    try:
+        binned = ((hoppers.settings(cfg) or {}).get("bin") or {}).get("label")
+    except hoppers.HopperError:
+        binned = None
+    if binned and binned.lower() in (change.get("labels") or []):
+        raise Refused("That change is in the bin: a person rejected it. Take it out of the bin on GitHub before merging it.")
     head = change.get("head")
     if not (isinstance(head, str) and release_gate.SHA.fullmatch(head)):
         raise Refused("Which version of that change was read is not known: read the project again.")
     # `sha` makes GitHub merge exactly the version this was checked against, or refuse.
     send(gh, f"pulls/{number}/merge", {"sha": head, "merge_method": "merge"}, opener, method="PUT")
     return {"did": "merge", "change": number, "head": head}
+
+
+REASON = (3, 600)                # a reason is the person's own words: at least a word, at most a short paragraph
+
+
+def reason_lines(reason) -> list[str]:
+    """The person's reason, as lines fit for a record: each on one line, none of them able to look like a marker
+    or end the list. Refused when there is none."""
+    if not isinstance(reason, str) or not REASON[0] <= len(reason.strip()) <= REASON[1]:
+        raise Refused(f"Say why, in your own words ({REASON[0]} to {REASON[1]} characters): it is what the builder or the author will read.")
+    lines = [" ".join(line.replace("<!--", "< !--").split()) for line in reason.strip().splitlines()]
+    return [line for line in lines if line][:8]
+
+
+def open_change(report: dict, number: int) -> dict:
+    change = next((c for c in report.get("open") or [] if c.get("number") == number), None)
+    if change is None:
+        raise Refused("That change is not open now. Read the project again.")
+    head = change.get("head")
+    if not (isinstance(head, str) and release_gate.SHA.fullmatch(head)):
+        raise Refused("Which version of that change was read is not known: read the project again.")
+    return change
+
+
+def send_back(gh, cfg: dict, report: dict, number: int, reason, who: str | None, opener=urllib.request.urlopen) -> dict:
+    """Send change `number` back with the person's reason. One comment: a review record with open findings for
+    the version the reading saw, saying plainly that a person sent it back from the app, with their words as its
+    "In short". The review gate and the builder read it as they read any review that found something."""
+    if not cfg.get("review"):
+        raise Refused("This factory has no review station, so there is nothing that reads a send-back.")
+    change, lines = open_change(report, number), reason_lines(reason)
+    if change.get("stands") == "sent_back":
+        raise Refused("That change is already sent back and waiting for a new version.")
+    body = "\n".join([f"<!-- independent-review sha={change['head']} verdict=findings -->", "",
+                      f"Sent back by {'@' + who if who else 'a person'}, who looked at this change in the factory app and decided it needs altering before it is merged.",
+                      "", "**In short**", *[f"- {line}" for line in lines]])
+    send(gh, f"issues/{number}/comments", {"body": body}, opener)
+    return {"did": "send-back", "change": number, "head": change["head"]}
+
+
+def to_the_bin(gh, cfg: dict, report: dict, number: int, reason, who: str | None, opener=urllib.request.urlopen) -> dict:
+    """Reject change `number` outright: the bin's label, then the person's reason as a comment. Two requests, each
+    once: the label is the act, and if the reason then cannot be posted the person is told so."""
+    try:
+        wanted = hoppers.settings(cfg)
+    except hoppers.HopperError as e:
+        raise Refused(f"The factory file's hoppers cannot be used: {e}") from e
+    label = ((wanted or {}).get("bin") or {}).get("label")
+    if not label:
+        raise Refused("This factory names no label for its bin (`bin.label`), so a change cannot be sent there by hand.")
+    change, lines = open_change(report, number), reason_lines(reason)
+    if label.lower() in (change.get("labels") or []):
+        raise Refused("That change is already in the bin.")
+    send(gh, f"issues/{number}/labels", {"labels": [label]}, opener)
+    try:
+        send(gh, f"issues/{number}/comments", {"body": "\n".join([f"Sent to the bin by {'@' + who if who else 'a person'} from the factory app: rejected as it stands.", "", *[f"- {line}" for line in lines]])}, opener)
+    except Refused as e:
+        return {"did": "bin", "change": number, "label": label, "reason_posted": False, "note": f"It is in the bin, but your reason could not be posted ({e}) Add it on GitHub."}
+    return {"did": "bin", "change": number, "label": label, "reason_posted": True}

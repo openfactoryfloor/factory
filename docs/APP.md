@@ -33,12 +33,14 @@ A crate's colour says how it is doing: plain for on its way, amber for needs a p
 
 **Who is looking.** The top of the page names the GitHub account the app is reading as, and what GitHub lets that account do on this project (admin, may change it, may read it).
 
-**Deciding from the page.** Started as usual, the app only looks. Started with `--decide`, it lets a person GitHub allows to write to the project do three things from the floor:
+**Deciding from the page.** Started as usual, the app only looks. Started with `--decide`, it lets a person GitHub allows to write to the project do five things from the floor:
 
 | Where | The button | What it does on GitHub |
 |---|---|---|
 | The gate, or its holding bay, when a release is held for a person | "Release these N changes" | Starts that line's release by hand: the same as running the line's release workflow on the releasing branch and typing "release" ([the release gate](RELEASE.md)). It releases everything waiting on that line |
 | A change in the green bay under "merge" (passed, waiting for a person) | "Merge this change" | Merges it, the same as pressing GitHub's own merge button, and only at the version the page read: GitHub refuses if it has changed since, or if the project's own rules are not met |
+| The same change, or one waiting for a person's review | "Send back…" | Asks for your reason (what needs altering), then posts it on the change as a review that found something, in your name. The change goes round the rework loop to whoever built it; the builder reads your reason |
+| The same | "Reject: send to the bin…" | Asks for your reason, then gives the change the bin's label and posts your reason. It leaves the line and sits in the bin until a person decides; it is not closed, and cannot be merged from the app while it is there |
 | A request waiting in a hopper whose valve is amber | "Give the go-ahead" | Adds the project's go-ahead label (`builder.go`) to the request, so the builder may start on it ([hoppers](HOPPERS.md)) |
 
 Pressing the button sends nothing. It shows what will happen in plain words: the line, each change by number and title, why the gate held it, and the account it will be done as. "Yes" can be pressed once; the page then says what GitHub answered. It is one request to GitHub, sent once and never tried again by itself.
@@ -47,7 +49,7 @@ The app has no powers of its own. Each is done with your own GitHub access, so G
 
 **After you decide, the page watches for it.** It has GitHub read again by itself, a reading and then a rest, until what you decided shows on the floor (the release is no longer held; the request may start) or twelve minutes have passed, and says which. This is the only time the page reads GitHub without a press; each reading asks GitHub only what changed.
 
-Someone who may only read sees the same panels with no button and a line saying who can decide. Sending a change back, deciding about the bin, and sign-in for a hosted copy come later.
+Someone who may only read sees the same panels with no button and a line saying who can decide. Taking something out of the bin, and sign-in for a hosted copy, come later.
 
 **Click anything** (a crate, a funnel, a machine, a gate, the bin, "completed") and a window opens over the floor: what it is, what is there now, and **what has happened there**, newest first with its date and time, eight at a time with "Older" and "Newer". For a machine that is what it ticked and crossed; for a gate, what it held and let go; for "completed", each release; for a hopper, what arrived and left.
 
@@ -75,7 +77,7 @@ The building is drawn at once, from the factory file. The floor is shown at once
 
 ## What it does and does not do
 
-- **Started as usual it looks, and changes nothing.** Only when started with `--decide` does it have buttons, and then three: merge a change that has passed, release what a gate holds, and give a request the go-ahead ([above](#what-you-see)). Each is done on GitHub as you, after you confirm it.
+- **Started as usual it looks, and changes nothing.** Only when started with `--decide` does it have buttons, and then five: merge a change that has passed, send one back or to the bin with a reason, release what a gate holds, and give a request the go-ahead ([above](#what-you-see)). Each is done on GitHub as you, after you confirm it.
 - **It runs for you alone.** The server listens on this machine only (127.0.0.1) and reads GitHub with the access you already have: `GITHUB_TOKEN` if it is set, otherwise the one `gh` is signed in with. The token stays in the server; the page never sees it.
 - **It keeps what GitHub said, on your machine, so that asking again is nearly free** (below). The file is in your own cache directory (`~/.cache/factory/`), readable by you alone, and holds what GitHub said about the project: for a private repository that is private text. Your token is never kept. Delete the file whenever you like; it is only a cache.
 - **It shows one project.**

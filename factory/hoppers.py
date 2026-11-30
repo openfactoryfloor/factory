@@ -203,6 +203,11 @@ def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now:
         elif the_bin["label"] and the_bin["label"].lower() in _labels(issue):
             found.append(_item(issue, kind="by_hand", why="given the bin's label"))
     for change in open_changes:
+        if the_bin["label"] and the_bin["label"].lower() in (change.get("labels") or []):
+            # A person rejected it outright: given the bin's label, like a request. It is in the bin whatever its standing.
+            found.append({"number": change["number"], "title": change.get("title") or "", "since": change.get("since") or change.get("opened"),
+                          "url": change.get("url"), "kind": "by_hand", "why": "given the bin's label", "change": True})
+            continue
         times = change.get("sent_back") or 0
         # Sent back many times and still not through: a change that has since passed review is not stuck.
         why = (f"sent back {times} times" if times >= the_bin["sent_back"] and change.get("stands") not in ("ready", "person") else

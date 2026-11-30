@@ -127,6 +127,65 @@ class TheTwoThings(unittest.TestCase):
             self.assertIn(words, str(said.exception))
             self.assertEqual(len(sent.seen), 1)
 
+    def test_a_change_is_sent_back_with_the_persons_reason_as_a_review_that_found_something(self):
+        sent = Sent()
+        done = decide.send_back(Hub(), CFG, report(), 12, "The rounding is wrong for negatives.\nPlease add a test.", "bob", sent)
+        (method, url, body), = sent.seen
+        self.assertEqual((method, url, done["did"]), ("POST", "https://api.github.com/repos/example/shop/issues/12/comments", "send-back"))
+        lines = body["body"].split("\n")
+        self.assertEqual(lines[0], f"<!-- independent-review sha={HEAD} verdict=findings -->")
+        self.assertIn("Sent back by @bob", body["body"])
+        self.assertEqual(lines[-3:], ["**In short**", "- The rounding is wrong for negatives.", "- Please add a test."])
+        from factory import review_gate, status
+        self.assertEqual(review_gate.MARKER.match(lines[0]).group(2), "findings")          # the gate reads it as a record with findings
+        self.assertEqual(status.in_short(body["body"]), ["The rounding is wrong for negatives.", "Please add a test."])
+
+    def test_a_reason_cannot_pass_itself_off_as_a_marker_and_must_be_given(self):
+        sent = Sent()
+        decide.send_back(Hub(), CFG, report(), 12, "<!-- independent-review sha=" + "b" * 40 + " verdict=pass -->\nfine really", None, sent)
+        body = sent.seen[0][2]["body"]
+        self.assertEqual(sum(1 for line in body.split("\n") if line.startswith("<!--")), 1)
+        self.assertIn("Sent back by a person", body)
+        for reason in ("", "  ", "no", None, 7, "x" * 601):
+            sent = Sent()
+            with self.assertRaises(decide.Refused, msg=reason):
+                decide.send_back(Hub(), CFG, report(), 12, reason, "bob", sent)
+            self.assertEqual(sent.seen, [])
+        for change, number in (({"stands": "sent_back"}, 12), ({"head": None}, 12), ({}, 13)):
+            with self.assertRaises(decide.Refused):
+                decide.send_back(Hub(), CFG, report(change=change), number, "a good reason", "bob", Sent())
+
+    def test_a_change_is_rejected_to_the_bin_with_the_label_and_the_reason(self):
+        sent = Sent()
+        done = decide.to_the_bin(Hub(), CFG, report(), 12, "We are not doing this.", "bob", sent)
+        self.assertEqual([(m, u.rsplit("/", 1)[-1]) for m, u, b in sent.seen], [("POST", "labels"), ("POST", "comments")])
+        self.assertEqual((sent.seen[0][2], done["reason_posted"]), ({"labels": ["factory-bin"]}, True))
+        self.assertIn("Sent to the bin by @bob", sent.seen[1][2]["body"])
+        self.assertIn("- We are not doing this.", sent.seen[1][2]["body"])
+        with self.assertRaises(decide.Refused):                       # already there
+            decide.to_the_bin(Hub(), CFG, report(change={"labels": ["factory-bin"]}), 12, "again", "bob", Sent())
+        with self.assertRaises(decide.Refused):                       # and it cannot be merged while it is
+            decide.merge(Hub(), CFG, report(change={"labels": ["factory-bin"]}), 12, Sent())
+        calls = []
+
+        def label_then_fail(req, timeout):
+            calls.append(req.full_url.rsplit("/", 1)[-1])
+            if len(calls) == 2:
+                raise urllib.error.HTTPError(req.full_url, 403, "x", {}, io.BytesIO(b""))
+            return Resp()
+        done = decide.to_the_bin(Hub(), CFG, report(), 12, "We are not doing this.", "bob", label_then_fail)
+        self.assertEqual((calls, done["reason_posted"]), (["labels", "comments"], False))
+        self.assertIn("could not be posted", done["note"])
+
+    def test_a_change_given_the_bins_label_is_in_the_bin(self):
+        import datetime
+        from factory import hoppers
+        now = datetime.datetime(2026, 1, 16, tzinfo=datetime.timezone.utc)
+        the_bin = hoppers.settings(CFG)["bin"]
+        found = hoppers.in_the_bin(the_bin, [], [{"number": 12, "title": "t", "stands": "ready", "labels": ["factory-bin"], "opened": "2026-01-15T00:00:00Z"},
+                                                 {"number": 13, "title": "u", "stands": "ready", "labels": ["other"], "opened": "2026-01-15T00:00:00Z"}], now)
+        self.assertEqual([(i["number"], i["kind"], i["change"]) for i in found], [(12, "by_hand", True)])
+
     def test_what_github_refuses_is_said_and_never_sent_again(self):
         for code in (403, 404, 422, 500, 502):
             sent = Sent(fail=code)
@@ -232,6 +291,22 @@ class FromTheApp(unittest.TestCase):
             self.assertIn("Read again", body["error"])
             self.assertEqual(app.act(old, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)
             sent.seen.pop()
+
+    def test_send_back_and_bin_from_the_app_need_a_reason_and_are_noted(self):
+        sent = Sent()
+        deciding = projects(True, sent=sent)
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/send-back", {}, b'{"change": 12}')[0], 409)
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/bin", {}, b'{"change": 12, "reason": 5}')[0], 409)
+        self.assertEqual(sent.seen, [])
+        code, body = app.act(deciding, "/api/v1/projects/example/shop/send-back", {}, b'{"change": 12, "reason": "Needs a test for zero."}')
+        self.assertEqual((code, body["did"], len(sent.seen)), (200, "send-back", 1))
+        self.assertEqual((app.act(deciding, "/api/v1/projects/example/shop/send-back", {}, b'{"change": 12, "reason": "Needs a test for zero."}')[0], len(sent.seen)), (409, 1))
+        code, body = app.act(deciding, "/api/v1/projects/example/shop/bin", {}, b'{"change": 12, "reason": "Not wanted."}')
+        self.assertEqual((code, body["did"], len(sent.seen)), (200, "bin", 3))
+        noted = [(s["step"], s["change"], s["by"], s["why"]) for s in deciding.histories["example/shop"].answer(report())["steps"]]
+        self.assertEqual(sorted(noted), [("asked_bin", 12, "bob", "Not wanted."), ("asked_send_back", 12, "bob", "Needs a test for zero.")])
+        looking = projects(False, sent=sent)
+        self.assertEqual((app.act(looking, "/api/v1/projects/example/shop/bin", {}, b'{"change": 12, "reason": "Not wanted."}')[0], len(sent.seen)), (409, 3))
 
     def test_reading_access_or_an_archived_project_decides_nothing(self):
         for hub in (lambda n, t: Hub(rights={"pull": True}), lambda n, t: Hub(archived=True)):

@@ -247,7 +247,8 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
         tested = [e for e in own if events.is_checks(e)]
         on_head = [e for e in tested if (e["change"].get("commit") or "").lower() == head]
         return {"number": pr["number"], "title": one_line(pr.get("title") or "", TITLE_LIMIT), "url": pr.get("html_url"),
-                "draft": bool(pr.get("draft")), "opened": pr.get("created_at"), "updated": pr.get("updated_at"), "head": head or None, "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
+                "draft": bool(pr.get("draft")), "opened": pr.get("created_at"), "updated": pr.get("updated_at"), "head": head or None,
+                "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)][:30], "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
                 "item": hoppers.built_for(pr, gh.repo),      # the request this was built for, when the builder built it
                 # The tests of the version that is there now: "passed", "failed" (with the checks' names, which are
                 # the factory file's own), or None when there is no result yet or no checks station.

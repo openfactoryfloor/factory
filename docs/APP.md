@@ -18,11 +18,11 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 |---|---|
 | Funnels at the top left | The [hoppers](HOPPERS.md): where requests wait. Each holds its requests as outlined crates, with a count. A green valve opens by itself (an agent may start on these); an amber one waits for a person |
 | The belt | One wide conveyor, the same width everywhere work travels: through the front door, down the right side, back along, and down the left side to each release line. A change is a crate with its number on it (`#12`), riding in the belt |
-| The stations on the belt | The belt runs through each: its name above, what it does below. Built here, then the tests, then the review |
+| The stations on the belt | The belt runs through each: its name above, a window, and what it does below. Built here, then the tests, then the review. A station pulls work off the belt into its window, holds it a moment, gives it a tick or a cross, and sends it on |
 | The loop over the top | The rework loop: a change that fails its tests or its review goes up and over, back to where it was built |
 | The dashed boxes under stations | Holding bays, where work stops and waits: sent back and waiting to be reworked (under "built here"); needs a person's review (under the review); held for a person (under each line's gate) |
 | "Done: no release needed" | Where accepted work leaves when no release line carries it: a document, a test, a setting. It counts them |
-| The skip at the left | The [bin](HOPPERS.md): what is waiting for a person to decide |
+| The skip at the very bottom, where the belt ends | The [bin](HOPPERS.md): what is waiting for a person to decide. A crate bound for it carries a small bin marker, rides past every station, and drops in at the bottom |
 | Each release line | The belt carries on through that line's stations. The gate has a bar across the belt: down and red when a release is held, lifted and green when the line is flowing. Accepted work waits on the line for its next release |
 | The box at the end of each line | What is live, with a lamp: green when flowing, amber when held, red when stopped or undone |
 
@@ -30,7 +30,16 @@ A crate's colour says how it is doing: plain for on its way, amber for needs a p
 
 **Click anything** (a crate, a funnel, a machine, a gate, the bin, a bay) to see it in full: what it is, what is there, where a change stands and what its review said, with a link to it on GitHub.
 
-**Play the history.** Press play once and the last week runs through by itself: crates ride the belt as the work did. A new change appears at "built here" and rides to the tests; one that is sent back goes up and over the rework loop and drops into the holding bay under "built here", then comes up and goes through again when it is reworked; one that is accepted rides to the end, down the right side and back along, and either leaves at "done: no release needed" or carries on down to its line, where it waits for the next release, drops into the gate's holding bay if that release is held, and rides through to "live" when it goes out. Nothing jumps across the floor. Choose a speed (slow to very fast), drag the slider, or move one step at a time; "Back to now" returns to the present.
+**Play the history.** Press play once and the last week runs through by itself, as work going through the stations.
+
+- A new change appears in "built here", gets its tick, and rides the belt to the tests, where it is pulled into the station's window.
+- The tests give it a tick, and it rides on into the review; or a cross, and it leaves by the top of the station, goes up and over the rework loop, and drops into the holding bay under "built here".
+- When it is reworked it comes up into "built here" again, gets its tick, and sets off for the tests once more.
+- The review does the same: a tick sends it on to "ready to merge", a cross sends it round the loop.
+- Accepted, it rides to the end, down the right side and back along. If no release line carries it, it leaves at "done: no release needed". Otherwise it rides down to its line and waits.
+- At a release it is pulled into the gate. Held, it gets a hold mark and drops into the gate's holding bay; released, it gets a tick and rides through to "live".
+
+Nothing jumps across the floor. Choose a speed (slow to very fast), drag the slider, or move one step at a time; "Back to now" returns to the present. The moment something is sent to the bin is not recorded yet, so that ride is not in the history: the bin shows what is in it now.
 
 **The history, to read.** Under the drawing every step is written out in words, oldest first, with its time: "#20 “Add Fahrenheit to Kelvin” was sent back by review, by the automatic reviewer." The step being played is highlighted, and clicking any line sets the floor down as it was then.
 

@@ -26,7 +26,6 @@ from . import kept
 FORMAT = 1
 MAX_STEPS = 20_000               # the oldest go first
 MAX_NAMED = 5_000                # titles kept, of changes and of requests
-LISTED = 8                       # status.HOPPER_LISTED: a hopper showing this many may hold more than it names
 
 
 def key(step: dict) -> str:
@@ -37,17 +36,17 @@ def waiting_steps(report: dict) -> tuple[list[dict], dict, dict, bool]:
     """(steps, {request: where it waits now}, {request: title and link}, whether every waiting request was named)
     from a report's hoppers: each request's arrival in its hopper, and each landing in the bin."""
     found = report.get("hoppers") if isinstance(report.get("hoppers"), dict) else {}
-    steps, where, named, whole = [], {}, {}, not found.get("cut_short")
+    # A reading in which the hoppers could not be read (GitHub failed on that part, or the file's hoppers cannot be
+    # used) names nothing, and that is not the same as nothing waiting: it is not whole, and nothing has "left".
+    steps, where, named, whole = [], {}, {}, isinstance(found.get("hoppers"), list) and not found.get("error") and not found.get("cut_short")
     for hopper in found.get("hoppers") or []:
         listed = hopper.get("waiting") or []
-        whole = whole and len(listed) < LISTED
         for item in listed:
             if type(item.get("number")) is int and item.get("since"):
                 steps.append({"when": item["since"], "request": item["number"], "step": "arrived", "hopper": hopper["id"]})
                 where[str(item["number"])] = hopper["id"]
                 named[str(item["number"])] = {"title": item.get("title") or "", "url": item.get("url")}
     listed = (found.get("bin") or {}).get("items") or []
-    whole = whole and len(listed) < LISTED
     for item in listed:
         if type(item.get("number")) is int and item.get("since"):
             what = "change" if item.get("change") else "request"
@@ -85,7 +84,7 @@ class History:
                 if isinstance(step.get("when"), str):
                     self.steps.setdefault(key(step), step)
             # A request that waited last time and is not there now has left: taken up, or closed. Said only when
-            # this reading named everything that waits (a full hopper names its first few), and timed by this
+            # this reading named everything that waits, and timed by this
             # reading: when it left between two readings is not known.
             if whole:
                 for number in [n for n in self.waiting if n not in where]:

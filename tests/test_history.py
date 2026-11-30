@@ -40,6 +40,21 @@ class Steps(unittest.TestCase):
         h.add(report("2026-01-06T00:00:00Z", waiting=(2,), cut=True), [], {})
         self.assertNotIn("left", [s["step"] for s in h.answer(report("x"))["steps"]])
 
+    def test_a_reading_that_could_not_read_the_hoppers_says_nothing_has_left(self):
+        for broken in (None, {"error": "the hoppers cannot be used"}, {"hoppers": None}):
+            h = history.History()
+            h.add(report("2026-01-05T00:00:00Z", waiting=(1, 2, 3)), [], {})
+            h.add({**report("2026-01-06T00:00:00Z"), "hoppers": broken}, [], {})
+            self.assertNotIn("left", [s["step"] for s in h.answer(report("x"))["steps"]], broken)
+            h.add(report("2026-01-07T00:00:00Z", waiting=(1, 3)), [], {})
+            self.assertEqual([(s["step"], s["request"]) for s in h.answer(report("x"))["steps"] if s["step"] == "left"], [("left", 2)])
+
+    def test_a_long_hopper_still_says_what_left(self):
+        h = history.History()
+        h.add(report("2026-01-05T00:00:00Z", waiting=tuple(range(1, 10))), [], {})
+        h.add(report("2026-01-06T00:00:00Z", waiting=tuple(range(2, 10))), [], {})
+        self.assertEqual([s["request"] for s in h.answer(report("x"))["steps"] if s["step"] == "left"], [1])
+
     def test_it_is_kept_in_a_file_only_its_owner_can_read_and_a_spoiled_file_is_empty(self):
         with tempfile.TemporaryDirectory() as d:
             path = pathlib.Path(d) / "deep" / "example__shop.history.json"

@@ -748,7 +748,7 @@ async function read(again) {
 // reading when it has: at once if the person is looking at "now", otherwise when they come back to it.
 let newer = null, tries = 0;
 async function lookForNewer() {
-  if (reading || ++tries > 40) return;
+  if (reading || ++tries > 36) return;      // under five minutes in all: the server never starts a second reading for these asks
   try {
     const fresh = await api("projects/" + project + "/state");
     if (fresh.reading) { newer = setTimeout(lookForNewer, 8000); return; }

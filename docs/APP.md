@@ -103,7 +103,7 @@ Several people each running the app on their own machine each use their own allo
 
 - **A line's releases are followed only when the line names its `workflow`** in the factory file, and only for releases the factory's own gate decided. A project that releases with its own tooling sees "no release seen yet" on that line.
 - **"Releases by itself" is what the factory file says the gate may do.** Where a project's own tooling still decides releases, the factory file is a restatement of it.
-- **A reading takes a while on a busy project** (about 25 seconds for a week of some forty changes), behind the scenes. A change that has been read at least an hour after it was merged or closed, and has not been touched since, is not asked about again; what is open, what ended lately, the release runs and the hoppers are. (A test that first reports more than an hour after its change was merged is not picked up.) You see the last reading meanwhile.
+- **A reading takes a while on a busy project** (about 11 seconds for a week of some forty changes), behind the scenes. A change that has been read at least an hour after it was merged or closed, and has not been touched since, is not asked about again; what is open, what ended lately, the release runs and the hoppers are. (A test that first reports more than an hour after its change was merged is not picked up.) You see the last reading meanwhile.
 - **The numbers on the hoppers and the bin are today's,** also while the history plays.
 
 ## What comes next

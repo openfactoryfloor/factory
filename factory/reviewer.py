@@ -544,7 +544,7 @@ def check_result(result) -> dict:
 
 def leaks(text: str, environ) -> bool:
     """True when the text carries a credential this process holds."""
-    held = [environ[n] for n in CREDENTIALS + ("GITHUB_TOKEN", "FACTORY_REVIEWER_KEY") if len(environ.get(n) or "") >= 8]
+    held = [environ[n] for n in CREDENTIALS + ("GITHUB_TOKEN", "FACTORY_REVIEWER_KEY", "FACTORY_BUILDER_TOKEN") if len(environ.get(n) or "") >= 8]
     return any(v in text for v in held)
 
 

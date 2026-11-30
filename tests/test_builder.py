@@ -115,6 +115,7 @@ class Build(unittest.TestCase):
             (pathlib.Path(work) / "till.py").write_text("total = 2\n")
             return "All done. Here is the form:\n" + json.dumps(FORM) + "\n"
         self.assertEqual(builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=chatty)["action"], "build")
+        self.assertTrue(builder.read_form("Done.\n{\n  \"built\": true,\n  \"title\": \"x\"\n}\n")["built"])       # set out over lines
         wide = model(edit=lambda w: (pathlib.Path(w) / "t.txt").write_text("\u00e9" * 40_000))      # each becomes six characters as JSON
         self.assertEqual(builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=wide)["kind"], "too-large")
         self.assertLess(builder.MAX_RESULT, 131_072)
@@ -149,6 +150,12 @@ class Record(unittest.TestCase):
         self.assertEqual(review[1:], ("actions/workflows/factory-reviewer.yml/dispatches", {"ref": "main", "inputs": {"pr": "60"}}))
         log = subprocess.run(["git", "-C", work, "log", "-1", "--format=%an|%s"], capture_output=True, text=True).stdout.strip()
         self.assertEqual(log, "github-actions[bot]|Fix refund totals")
+
+    def test_with_an_account_of_its_own_the_pull_request_is_opened_by_it_and_nothing_is_started_here(self):
+        own = Site(issues=[BUG])
+        said, gh, pushed, _ = self.record(self.built(), start=["tests.yml"], start_with_pr=["factory-reviewer.yml"], opener=own)
+        self.assertEqual((said, pushed), ("Built #3 as pull request #60.", ["HEAD:refs/heads/factory/item-3"]))
+        self.assertEqual(([w[1] for w in own.wrote], gh.wrote), (["pulls"], []))
 
     def test_the_rule_is_asked_again_by_the_job_that_can_write(self):
         # The result names an item the builder may not start: a stranger's, or one that has been closed or binned since.

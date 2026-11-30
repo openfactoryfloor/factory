@@ -97,7 +97,7 @@ class BuilderError(RuntimeError):
 
 def git(work: str, *args: str, feed: str | None = None, run=subprocess.run) -> str:
     """git in `work`, which the model may have edited: it is never handed a credential from this process."""
-    env = {k: v for k, v in os.environ.items() if k not in reviewer.CREDENTIALS + ("GITHUB_TOKEN", "FACTORY_REVIEWER_KEY")}
+    env = {k: v for k, v in os.environ.items() if k not in reviewer.CREDENTIALS + ("GITHUB_TOKEN", "FACTORY_REVIEWER_KEY", "FACTORY_BUILDER_TOKEN")}
     done = run(["git", "-C", work, *args], input=feed, capture_output=True, text=True, timeout=300, env=env)
     if done.returncode != 0:
         raise BuilderError(f"git {args[0]} failed")
@@ -147,17 +147,20 @@ def build_prompt(issue: dict, fence: str | None = None) -> str:
     ])
 
 
+FORM = re.compile(r'\{\s*"built"')
+
+
 def read_form(text):
     """The closing form in the model's reply. After a long session it often says a sentence first, so the last
     JSON object in the reply is taken when the reply as a whole is not one."""
     try:
         return reviewer.read_object(text)
     except reviewer.ReviewerError:
-        at = text.rfind('{"built"') if isinstance(text, str) else -1
-        if at < 0:
+        found = list(FORM.finditer(text)) if isinstance(text, str) else []
+        if not found:
             raise
         try:
-            return json.JSONDecoder().raw_decode(text[at:])[0]
+            return json.JSONDecoder().raw_decode(text[found[-1].start():])[0]
         except json.JSONDecodeError as e:
             raise reviewer.ReviewerError("The model did not finish with the form it was asked for") from e
 
@@ -273,8 +276,14 @@ def to_the_bin(gh, number: int, label: str, kind: str, said: str) -> str:
 
 
 def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (), start_with_pr: list[str] = (), now: datetime.datetime | None = None,
-           run=subprocess.run, run_gate=None) -> str:
-    """The record step. Returns one line saying what it did."""
+           run=subprocess.run, run_gate=None, opener=None) -> str:
+    """The record step. Returns one line saying what it did.
+
+    `opener` is the same repository reached with the builder's own account (the `builder_token` secret), when
+    the project gave it one. The pull request is then opened by that account, and the project's workflows start
+    on it by themselves, as they do for anybody's. Without it the pull request is opened with the workflow's
+    token: GitHub then holds the pull request's own workflow runs for a person's approval, every time, so the
+    named workflows are started here instead."""
     result = check_result(result)
     if result["action"] == "skip":
         return "Nothing to record."
@@ -298,15 +307,17 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
     git(work, *BOT, "commit", "-q", "-m", f"{title}\n\nFixes #{number}\nBuilt by the factory's builder.", run=run)
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
     try:
-        made = json.loads(gh._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result)}))
+        made = json.loads((opener or gh)._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result)}))
     except urllib.error.HTTPError as e:
         # The branch would otherwise be left behind and read, next run, as a change that was built and not accepted.
         gh._request("DELETE", f"git/refs/heads/{name}")
-        raise BuilderError(f"GitHub would not open the pull request (status {e.code}), so nothing was left behind and the item is still waiting. Check the "
-                           "repository setting \"Allow GitHub Actions to create and approve pull requests\" (Settings, Actions, General).") from e
+        raise BuilderError(f"GitHub would not open the pull request (status {e.code}), so nothing was left behind and the item is still waiting. "
+                           + ("Check that the builder's token may open pull requests in this repository." if opener else
+                              "Check the repository setting \"Allow GitHub Actions to create and approve pull requests\" (Settings, Actions, General).")) from e
     # A pull request opened with a workflow's own token starts no other workflow. So the project's checks are
     # started here, by name, and the review gate is run here, as the automatic reviewer's record step runs it.
-    wanted = [(w, {"ref": name}) for w in start] + [(w, {"ref": branch, "inputs": {"pr": str(made["number"])}}) for w in start_with_pr]
+    # With an account of its own the pull request starts them all itself, and nothing is started here.
+    wanted = [] if opener else [(w, {"ref": name}) for w in start] + [(w, {"ref": branch, "inputs": {"pr": str(made["number"])}}) for w in start_with_pr]
     failed = []
     for workflow, body in wanted:
         try:
@@ -360,7 +371,9 @@ def main(argv: list[str] | None = None) -> int:
                 result = json.load(f)
             except json.JSONDecodeError:
                 result = None
-        print(record(gh, result, args.work, cfg, args.branch, workflows(args.start), workflows(args.start_with_pr)))
+        own = os.environ.get("FACTORY_BUILDER_TOKEN") or ""
+        print(record(gh, result, args.work, cfg, args.branch, workflows(args.start), workflows(args.start_with_pr),
+                     opener=review_gate.GitHub(os.environ["GITHUB_REPOSITORY"], own) if own else None))
     except (reviewer.ReviewerError, BuilderError, hoppers.HopperError, config.ConfigError) as e:
         print(str(e), file=sys.stderr)
         return 1

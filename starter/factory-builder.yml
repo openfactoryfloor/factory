@@ -3,12 +3,14 @@
 #   https://github.com/theaiengineers/factory/blob/main/docs/BUILDER.md
 #
 # Replace COMMIT, in BOTH places, with the full 40-character commit id of the factory version you are adopting
-# (v0.25.0 or later). It also needs:
+# (v0.26.0 or later). It also needs:
 #   1. In factory.yml: a hopper that says `pick_up: agent` (or a `builder.go` label) and a `bin.label`.
-#   2. The repository setting "Allow GitHub Actions to create and approve pull requests".
+#   2. An account for the builder to open pull requests as: a repository secret FACTORY_BUILDER_TOKEN (BUILDER.md
+#      says what kind of token). Without it, switch on the repository setting "Allow GitHub Actions to create and
+#      approve pull requests", and expect to approve the tests on every built change by hand.
 #   3. One repository secret for the model: CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. Keep the line that matches.
-#   4. `start`: the file names of your test workflows, each with a `workflow_dispatch:` trigger. A pull request
-#      opened by a workflow starts no other workflow by itself, so the builder starts them by name.
+#   4. Only without FACTORY_BUILDER_TOKEN: `start`, the file names of your test workflows, each with a
+#      `workflow_dispatch:` trigger, which the builder then starts by name.
 
 name: factory-builder
 
@@ -38,5 +40,6 @@ jobs:
       start: tests.yml
       start_with_pr: factory-reviewer.yml
     secrets:
+      builder_token: ${{ secrets.FACTORY_BUILDER_TOKEN }}
       claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}

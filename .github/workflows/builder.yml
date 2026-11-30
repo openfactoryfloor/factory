@@ -15,8 +15,10 @@ name: builder
 #            asks the hopper's rule again before it writes anything.
 # The workflow's token cannot change workflow files, whatever a patch says.
 #
-# IT NEEDS the repository setting "Allow GitHub Actions to create and approve pull requests" (Settings, Actions,
-# General). Pin `uses:` and `factory_ref` to the same full commit id.
+# GIVE IT AN ACCOUNT OF ITS OWN (the `builder_token` secret) and a built change goes through with nobody touching
+# it. Without one it opens the pull request with the workflow's token, which needs the repository setting "Allow
+# GitHub Actions to create and approve pull requests", and GitHub then holds that pull request's own workflow runs
+# until a person approves them, every time. Pin `uses:` and `factory_ref` to the same full commit id.
 
 on:
   workflow_call:
@@ -42,6 +44,11 @@ on:
         type: string
         default: ""
     secrets:
+      builder_token:
+        description: >-
+          A token for the account the builder opens pull requests as: a fine-grained personal access token with
+          Contents and Pull requests, read and write, on this repository. The record job alone receives it.
+        required: false
       claude_code_oauth_token:
         description: A Claude subscription token from `claude setup-token`.
         required: false
@@ -127,6 +134,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: work
+          token: ${{ secrets.builder_token || github.token }}       # the branch is pushed as whoever this is
       - name: Install PyYAML, by hash, as a prebuilt wheel only
         working-directory: factory
         run: |
@@ -135,6 +143,7 @@ jobs:
         working-directory: factory
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_BUILDER_TOKEN: ${{ secrets.builder_token }}
           RESULT: ${{ needs.build.outputs.result }}
           BRANCH: ${{ github.event.repository.default_branch }}
           START: ${{ inputs.start }}

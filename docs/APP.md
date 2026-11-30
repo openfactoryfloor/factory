@@ -31,22 +31,36 @@ A crate's colour says how it is doing: plain for on its way, amber for needs a p
 
 **Run the history.** The bar under the drawing replays what happened, step by step: press play, or drag the slider, and the crates move as they did (opened, tested, sent back, round again, accepted, held at the gate, released). Each step says in words what it was. "Now" returns to the present. The history goes back as far as the status report does, seven days, and does not yet include the hoppers and the bin, which are shown as they are now.
 
-The building is drawn at once, from the factory file. Today's work is then read from GitHub, which takes up to a minute on a busy project. **The page reads when it opens and when you press "Read again", and not by itself:** one reading of a busy project is several hundred requests, and GitHub gives each person 5,000 an hour for everything they do.
+The building is drawn at once, from the factory file. Today's work is then read from GitHub, which takes up to a minute on a busy project. The page reads when it opens and when you press "Read again", and not by itself ([why](#githubs-hourly-allowance)).
 
 ## What it does and does not do
 
 - **It looks, and changes nothing.** There is no button that releases, approves, labels or starts anything. The API it uses has no request that writes.
 - **It runs for you alone.** The server listens on this machine only (127.0.0.1) and reads GitHub with the access you already have: `GITHUB_TOKEN` if it is set, otherwise the one `gh` is signed in with. The token stays in the server; the page never sees it.
-- **It keeps nothing.** Answers are held in memory for five minutes, to spare GitHub's hourly allowance, and are gone when you stop it. "Read again" reads afresh.
+- **It keeps what GitHub said, on your machine, so that asking again is nearly free** (below). The file is in your own cache directory (`~/.cache/factory/`), readable by you alone, and holds what GitHub said about the project: for a private repository that is private text. Your token is never kept. Delete the file whenever you like; it is only a cache.
 - **It shows one project.**
 
 Titles and review notes are other people's words. The page shows them as text, exactly as written.
+
+## GitHub's hourly allowance
+
+GitHub gives each login 5,000 requests an hour, shared by everything that login does. One reading of a busy project is several hundred. Without care, a few people reading a few times would use it all, and then nothing else they do on GitHub works until the hour is up.
+
+So the app pays for each answer once:
+
+- **It keeps every answer with GitHub's tag for it, and next time asks only "has this changed?".** GitHub answers "not modified" when it has not, and does not count that against the allowance. A reading of a project where little has changed costs little: only what changed is paid for.
+- **The kept answers survive a restart,** so the first reading after one is cheap too.
+- **It reads when it opens and when you press "Read again",** never by itself. Between readings it hands out what it has for five minutes.
+- **It will not spend the last tenth of the allowance.** When it is that low, the page says so and when it refills. It still asks whether things changed, which is free when they have not.
+- **The page says what each reading cost** and how much of the hour's allowance is left, beside the time at the top.
+
+Several people each running the app on their own machine each use their own allowance, and each pays only for what changed. A server shared by a team reads once for everybody who looks: that is one of the reasons to host it, when hosting is built.
 
 ## What to know
 
 - **A line's releases are followed only when the line names its `workflow`** in the factory file, and only for releases the factory's own gate decided. A project that releases with its own tooling sees "no release seen yet" on that line.
 - **"Releases by itself" is what the factory file says the gate may do.** Where a project's own tooling still decides releases, the factory file is a restatement of it.
-- **Slow on a busy project.** Reading where every open and recently accepted change stands takes many requests. Keeping what was read, so that it loads at once, is planned.
+- **Slow on a busy project.** Asking whether each thing changed is free, but it is still a question for each, so a reading takes up to a minute. Not asking at all about what cannot have changed is planned.
 
 ## What comes next
 

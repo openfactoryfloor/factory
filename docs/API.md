@@ -9,7 +9,7 @@ Version 1, read only, served by `python3 -m factory.app` on your own machine (`h
 | Question | Request | Answered from |
 |---|---|---|
 | What are you? | `GET /api/v1/projects/OWNER/REPO/describe` | The factory file alone. The same until the file changes |
-| What are you doing now? | `GET /api/v1/projects/OWNER/REPO/state` | GitHub, as the [status report](STATUS.md) reads it. Kept for five minutes; `?fresh=1` reads again |
+| What are you doing now? | `GET /api/v1/projects/OWNER/REPO/state` | GitHub, as the [status report](STATUS.md) reads it. Kept for five minutes; `?fresh=1` reads again, paying only for what changed ([how](APP.md#githubs-hourly-allowance)) |
 | What has happened? | `GET /api/v1/projects/OWNER/REPO/history` | The [event record](EVENTS.md) of the same reading, as steps a picture can replay |
 
 And two about the server itself:
@@ -48,6 +48,7 @@ Everything the status report says, as data (`python3 -m factory.status --json` g
 | `accepted`, `closed`, `summary` | What merged or closed lately, and the counts |
 | `lines` | For each line that names its workflow: `now`, `last_released`, `recent`, `stopped_by`, and counts. Null when the releases could not be read |
 | `hoppers` | What waits in each hopper, what is in the bin and why, and how long requests take |
+| `github` | What this reading cost: `last_reading` (`asked`, `free`, `paid`) and `allowance` (`limit`, `remaining`, `resets`), or null when not known |
 
 ## History
 
@@ -77,7 +78,7 @@ It runs on your own machine today. Four rules are kept so that running it for a 
 1. **The app only talks to the API.** The page reads no file and borrows no login from the machine it is shown on.
 2. **Every request names its project.** There is one today, and nothing assumes there always will be.
 3. **Who is asking is its own step.** Today it is you, with the GitHub access you already have, and you may `look`. A hosted server puts a sign-in there and gives each person what they may do. Every route asks it.
-4. **Anything kept is kept behind one interface.** Today that is memory, for five minutes. Later it can be a database.
+4. **Anything kept is kept behind one interface.** Today that is memory for five minutes, and a file of what GitHub said. Later it can be a database.
 
 Deciding from the app (giving a go-ahead, releasing what is held) will arrive as a small, fixed list of actions, each naming its project, the thing acted on and who is asking, and each one something the factory already does another way. There are none yet: **version 1 has no request that writes.**
 

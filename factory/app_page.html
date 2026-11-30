@@ -422,7 +422,9 @@ async function read(again) {
     state = fresh; build();
     past = await api("projects/" + project + "/history");
     notice(state.open_cut_short ? "This project has more open changes than were read: the floor shows the newest." : "");
-    document.getElementById("asof").textContent = "as of " + new Date(state.as_of).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+    const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left this hour" : "";
+    document.getElementById("asof").textContent = "as of " + new Date(state.as_of).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
+      + (g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "");
     show();
   } catch (e) { notice(String(e.message || e), true); }
   button.disabled = false;

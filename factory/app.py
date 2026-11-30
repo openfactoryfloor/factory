@@ -22,7 +22,8 @@ shared by a team, or as a service, by adding to this and not rewriting it:
   2. Every request names its project. Here there is one, and nothing assumes there will only ever be one.
   3. Who is asking is its own step (`who`). Here it is you, with the GitHub access you already have, and you may
      look. A hosted server puts a sign-in there, and gives each person what they may do.
-  4. Anything kept is kept behind one interface (`Projects`). Here answers are held in memory for five minutes.
+  4. Anything kept is kept behind one interface (`Projects`). Here answers are held in memory for five minutes,
+     and what GitHub said is kept in a file of your own (kept.py), so that asking again costs almost nothing.
 
 WHOSE WORDS. A change's title, a reviewer's summary and an issue's title are written by other people. The API hands
 them on as data, and the page shows them as text: it never builds a page out of them.
@@ -44,7 +45,7 @@ import time
 import urllib.error
 import webbrowser
 
-from . import __version__, config, describe, review_gate, status
+from . import __version__, config, describe, kept, status
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
 ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history)")
@@ -78,7 +79,10 @@ class Projects:
     The interface a hosted server keeps: `names()`, `describe(project)`, `state(project)`. Behind it there may be
     a database; here there is GitHub, asked afresh when an answer is older than KEPT_SECONDS."""
 
-    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=review_gate.GitHub):
+    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None):
+        # GitHub is asked through kept.KeptHub: what it said last time is kept on this machine, and it is asked only
+        # whether that changed, which GitHub does not count against the login's hourly allowance.
+        hub = hub or (lambda name, token: kept.KeptHub(name, token, kept.store_for(name)))
         self.hubs = {name: hub(name, token) for name, token in tokens.items()}
         self.clock, self.kept, self.lock = clock, {}, threading.Lock()
 
@@ -104,8 +108,13 @@ class Projects:
             held = self.kept.get((project, what))
             if held and self.clock() - held[0] < KEPT_SECONDS:
                 return held[1]
+            gh = self.hubs[project]
+            if hasattr(gh, "start_counting"):
+                gh.start_counting()
             try:
                 answer = work()
+            except kept.LowAllowance as e:
+                raise CannotAnswer(str(e)) from e
             except urllib.error.HTTPError as e:
                 raise CannotAnswer(f"No {config.FILE} on the default branch, or the repository cannot be read with this access." if e.code == 404
                                    else f"GitHub failed on a request (HTTP {e.code}); try again shortly." if e.code >= 500
@@ -116,8 +125,17 @@ class Projects:
                 raise
             except Exception as e:  # noqa: BLE001
                 raise CannotAnswer(f"The factory could not work that out ({type(e).__name__}). Try reading again.") from e
+            if hasattr(gh, "store"):
+                gh.store.save()
             self.kept[(project, what)] = (self.clock(), answer)
             return answer
+
+    def cost(self, project: str) -> dict | None:
+        """What the last reading of GitHub cost, and what is left of the login's hourly allowance, as far as known."""
+        gh = self.hubs.get(project)
+        if gh is None or not hasattr(gh, "counts"):
+            return None
+        return {"last_reading": dict(gh.counts), "allowance": dict(gh.allowance) if gh.allowance else None}
 
     def describe(self, project: str) -> dict:
         return self._ask(project, "describe", lambda: describe.describe(self._config(project), project))
@@ -132,7 +150,7 @@ class Projects:
         strip = lambda changes: [{k: v for k, v in c.items() if k != "events"} for c in changes]      # noqa: E731
         # The words for where an open change stands are the report's own; the page shows them, it does not coin them.
         return {**report, "open": strip(report["open"]), "accepted": strip(report["accepted"]), "closed": strip(report["closed"]),
-                "stands": [{"id": key, "label": label} for key, label in status.STANDS]}
+                "stands": [{"id": key, "label": label} for key, label in status.STANDS], "github": self.cost(project)}
 
     def history(self, project: str) -> dict:
         return history(self._report(project))

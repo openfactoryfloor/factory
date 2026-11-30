@@ -200,6 +200,16 @@ class Connections(unittest.TestCase):
             kept.Keepalive()(urllib.request.Request(self.base + "/a"), timeout=2)
         self.closed = True
 
+    def test_a_machine_behind_a_proxy_goes_the_ordinary_way(self):
+        from unittest import mock
+        import urllib.request
+        opener = kept.Keepalive()
+        self.addCleanup(opener.close)
+        with mock.patch("urllib.request.getproxies", return_value={"http": "http://proxy.invalid:3128"}), mock.patch("urllib.request.proxy_bypass", return_value=False), \
+                mock.patch("urllib.request.urlopen", return_value="the ordinary way") as ordinary:
+            self.assertEqual(opener(urllib.request.Request(self.base + "/a"), timeout=5), "the ordinary way")
+        self.assertEqual((ordinary.call_count, self.seen["requests"]), (1, 0))
+
     def test_the_kept_hub_reads_through_it(self):
         from factory import review_gate
         old, review_gate.API = review_gate.API, self.base

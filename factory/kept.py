@@ -163,7 +163,9 @@ class Keepalive:
 
     def __call__(self, req, timeout: float = 60):
         url = urllib.parse.urlsplit(req.full_url)
-        if req.get_method() != "GET" or url.scheme not in ("http", "https"):
+        # Anything but a plain read, and any machine that reaches the network through a proxy (which `urlopen`
+        # knows how to use and this does not), goes the ordinary way.
+        if req.get_method() != "GET" or url.scheme not in ("http", "https") or (urllib.request.getproxies().get(url.scheme) and not urllib.request.proxy_bypass(url.hostname or "")):
             return urllib.request.urlopen(req, timeout=timeout)
         path = (url.path or "/") + ("?" + url.query if url.query else "")
         for attempt in (1, 2):
@@ -174,7 +176,9 @@ class Keepalive:
                 body = resp.read()
                 break
             except (http.client.HTTPException, OSError) as e:
-                if attempt == 2:                         # a new connection failed too: the host cannot be reached
+                # A kept connection the host has since closed is worth one more try on a new one. A new connection
+                # that fails too, or a host that is simply slow, is not: the caller has its own patience.
+                if attempt == 2 or isinstance(e, TimeoutError):
                     self._connection(url.scheme, url.netloc, timeout, fresh=True).close()
                     raise urllib.error.URLError(e) from e
         if resp.status in (301, 302, 303, 307, 308):

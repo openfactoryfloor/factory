@@ -276,7 +276,7 @@ function build() {
       null, {title: "Here now", items: placedAt(kind).concat(kind === "review" ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))})));
     spots[kind] = queue(x, (i === 0 ? G.bench : G.tests) + PW / 2 + 6);
     spots["in:" + kind] = inside(x, BELT, PW, x, kind);
-    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, PW + 30, 52, "needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
+    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, PW + 30, 52, W * 0.14 < 200 ? "needs a person" : "needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
   });
   if (!spots.tests) { spots.tests = spots.review || queue(G.tests, G.bench + PW / 2 + 6); spots["in:tests"] = spots["in:review"] || spots.tests; }
   if (!spots.review) { spots.review = spots.tests; spots["in:review"] = spots["in:tests"]; }
@@ -286,7 +286,7 @@ function build() {
   svg.append(hit(portal(G.merge, BELT, PW, "merge", "accepted", "st:merge"), "The merge", () => drawer("Merge", [["What it is", "Where a change that has passed is accepted onto the branch. From here it rides to the line that releases it, or it is done."],
     ["Waiting below", "Changes that have passed their tests and their review, and are waiting for a person to merge them. The factory does not merge by itself."],
     ["When nothing waits", "A change merged as soon as it passed (by a person, or by GitHub's own auto-merge where the project has switched it on) goes straight through this station and never sits in the bay."]], null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))})));
-  svg.append(holdingBay(G.merge, BELT + BT + 40, PW + 30, 52, "waiting for a person to merge", "go"));
+  svg.append(holdingBay(G.merge, BELT + BT + 40, PW + 30, 52, W * 0.14 < 200 ? "waits for a person" : "waiting for a person to merge", "go"));
   spots.ready = {x: G.merge - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.merge};
   spots["in:merge"] = inside(G.merge, BELT, PW, G.merge, "ready");
   spots.gone = {x: -80, y: BELT, cols: 1, rows: 1, dx: 0, dy: 0};
@@ -387,7 +387,10 @@ function liveLayout() {
   for (const l of state.lines || []) {
     const n = l.now, held = n && n.what === "held" ? n.carries.slice(0, 16) : [];
     for (const k of held) out.push({id: "c" + k, n: k, where: "gate:" + l.line, tone: "wait", data: {number: k}, open: () => openMerged(k)});
-    if (l.last_released) for (const k of l.last_released.carries.slice(-3)) if (!held.includes(k)) out.push({id: "c" + k, n: k, where: "dock:" + l.line, tone: "go", data: {number: k}, open: () => openMerged(k)});
+    // The newest release went out and was undone, or failed part-way: what it carried waits in the red bay.
+    const wrong = n && (n.what === "undone" || n.what === "failed") ? n.carries.slice(0, 3) : [];
+    for (const k of wrong) out.push({id: "c" + k, n: k, where: "undone:" + l.line, tone: "stop", data: {number: k}, open: () => openMerged(k)});
+    if (l.last_released) for (const k of l.last_released.carries.slice(-3)) if (!held.includes(k) && !wrong.includes(k)) out.push({id: "c" + k, n: k, where: "dock:" + l.line, tone: "go", data: {number: k}, open: () => openMerged(k)});
   }
   return out;
 }
@@ -582,7 +585,11 @@ async function journey(g, from, to, s, run, nth = 0) {
       const p = slotOf(stations[k].spot, nth);
       if (here && !(k === sat)) await leg(here, p); else if (!here) appear(p);
       here = p;
-      if (k === wentWrong) { await verdict(g, "cross", stations[k].spot, run); return leg(here, to); }      // stays there (stopped), or goes to wait for a person (failed)
+      if (k === wentWrong) {
+        await verdict(g, "cross", stations[k].spot, run);
+        if (s.step === "failed" && run === running) { mark(g, "cross"); await leg(here, to); return mark(g, null); }      // it passes the later machines with its cross showing: they are not for it
+        return leg(here, to);
+      }      // stays there (stopped), or goes to wait for a person (failed)
       if (stations[k].gate && s.step === "held") { await verdict(g, "hold", stations[k].spot, run); return leg(here, to); }
       await verdict(g, "tick", stations[k].spot, run);
     }
@@ -629,6 +636,7 @@ function arrange(layout, moving, run, step) {
     mark(g, null);
     if (moving && about.has(id) && kindOf(to.where) !== "still") rides.push(journey(g, from, to, step, run, step.carries ? Math.max(0, step.carries.indexOf(to.crate.n)) : 0));
     else if (!from) { if (moving && kindOf(to.where) !== "still") { const start = slotOf("in:built"); setAt(g, start.x, start.y); rides.push(ride(g, route(start, to), run)); } else setAt(g, to.x, to.y); }
+    else if (moving && was.where === to.where) { if (Math.abs(was.x - to.x) > 0.5 || Math.abs(was.y - to.y) > 0.5) rides.push(ride(g, [{x: from.x, y: from.y}, {x: to.x, y: from.y}, {x: to.x, y: to.y}], run)); }
     else if (moving && (was.where !== to.where || Math.abs(was.x - to.x) > 0.5 || Math.abs(was.y - to.y) > 0.5)) rides.push(ride(g, route(from, to), run));
     else if (!moving) setAt(g, to.x, to.y);
     where.set(id, {x: to.x, y: to.y, where: to.where});

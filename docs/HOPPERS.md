@@ -87,7 +87,7 @@ Nobody has to put these there. They are in the bin because of what they are:
 | A release that went wrong | An issue from [the watch](WATCH.md), or from a release that did not finish, is open | Something passed every check and was wrong when live, or the release broke part-way |
 | A release held and not answered | A "waiting for a person" issue has been open for `held_after` hours | The gate asked, and nobody has said yes or no |
 | A change that is stuck | An open pull request has been sent back `sent_back` times, or was sent back and has had no new version for `unanswered` hours | Sending it back again would be a loop, or its author has gone |
-| Anything a person puts there | An open issue carries the bin's `label` | They said so |
+| Anything given the bin's label | An open issue carries the bin's `label` | A person put it there, or [the builder](BUILDER.md) could not build it and said why in a comment |
 
 A change that fails its tests or a review once is not in the bin. It goes back to whoever built it, on the same pull request, as it always has.
 

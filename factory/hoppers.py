@@ -201,7 +201,7 @@ def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now:
         elif own(issue) and HOLD.search(body) and hours(issue.get("created_at")) >= the_bin["held_after"]:
             found.append(_item(issue, kind="held", why=f"a release on line {HOLD.search(body).group(1)} has waited for a person, unanswered"))
         elif the_bin["label"] and the_bin["label"].lower() in _labels(issue):
-            found.append(_item(issue, kind="by_hand", why="put in the bin by a person"))
+            found.append(_item(issue, kind="by_hand", why="given the bin's label"))
     for change in open_changes:
         times = change.get("sent_back") or 0
         # Sent back many times and still not through: a change that has since passed review is not stuck.

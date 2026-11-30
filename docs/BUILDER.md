@@ -35,12 +35,16 @@ A change that breaks one of these is not used, and the item goes to the bin. The
 ## Setting it up
 
 1. In `factory.yml`, give a hopper `pick_up: agent` (or name a `builder.go` label) and give the bin a `label` ([how](HOPPERS.md#each-hoppers-rule)). Create those labels in the repository.
-2. Switch on **Settings, Actions, General, "Allow GitHub Actions to create and approve pull requests"**. Without it the builder cannot open one.
-3. Copy `starter/factory-builder.yml` to `.github/workflows/factory-builder.yml` and replace `COMMIT`, in both places, with the commit id of the factory version you use (0.25.0 or later).
-4. In it, set `start:` to the file names of your test workflows, and give each of those a `workflow_dispatch:` trigger. A pull request opened by a workflow starts no other workflow by itself (GitHub's rule), so the builder starts yours by name. `start_with_pr:` does the same for the automatic reviewer, which already takes a pull request's number.
+2. **Give the builder an account of its own.** Add a repository secret `FACTORY_BUILDER_TOKEN`: a fine-grained personal access token, or a GitHub App's token, with **Contents** and **Pull requests** set to read and write on this repository. A token of your own works, and the built changes then show as opened by you; an account kept for the purpose, or an App, keeps them apart from yours.
+3. Copy `starter/factory-builder.yml` to `.github/workflows/factory-builder.yml` and replace `COMMIT`, in both places, with the commit id of the factory version you use (0.26.0 or later).
+4. That is all the builder needs to start your checks: a change opened by its own account starts your workflows as anybody's does.
 5. It needs one repository secret for the model, the same one the [automatic reviewer](AUTOMATIC_REVIEWER.md) uses.
 
 The starter runs hourly and whenever you start it by hand, optionally for one item by number. An item named by hand must still be one its hopper's rule lets start.
+
+### Without an account of its own
+
+It works, with a person in the loop. Switch on **Settings, Actions, General, "Allow GitHub Actions to create and approve pull requests"**, and set `start:` in the starter to the file names of your test workflows, each with a `workflow_dispatch:` trigger. The builder opens the pull request with the workflow's own token and starts those workflows by name. But GitHub holds the pull request's own workflow runs until a person presses "Approve workflows to run", on every built change, and while they are held a required check does not count as passed. Found on the first real builds: approving once does not lift it for the next.
 
 ## What to know
 
@@ -52,7 +56,7 @@ The starter runs hourly and whenever you start it by hand, optionally for one it
 - **The two jobs.** The job that asks the model holds the model's credential and can only read your repository. The job that pushes the branch and opens the pull request never holds the credential, checks the first job's result again, and asks the hopper's rule again before it writes anything. The workflow's token cannot change workflow files, whatever a change says.
 - **A build that comes to nothing is not repeated.** If the model runs out of steps or time, or does not finish properly, a build has been spent, so the item goes to the bin and a person decides whether it is tried again. Only a failure that cost nothing (no credential, a refused credential, the provider failing) leaves the item waiting for the next run, with a warning on that run.
 - **One stuck change stops the builder.** With `at_once: 1`, a built change that is sent back and left open counts as in progress, so nothing else is built until a person fixes or closes it.
-- **If a workflow named in `start` cannot be started,** the pull request is still opened and the run fails saying which, so you can start it by hand and add its `workflow_dispatch:` trigger.
+- **Without an account of its own, if a workflow named in `start` cannot be started,** the pull request is still opened and the run fails saying which, so you can start it by hand and add its `workflow_dispatch:` trigger.
 - If your main branch moves while an item is being built and the change no longer fits, nothing is opened and the next run builds it again.
 
 ## What is not built

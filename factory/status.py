@@ -220,8 +220,8 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     open_prs = [p for p in listed_open if into(p)]
     closed = [p for p in listed_closed if into(p) and (p.get("merged_at") or p.get("closed_at") or "") >= since]
     settled: dict[int, list] = {}
+    rules = hashlib.sha256(json.dumps(raw, sort_keys=True, default=str).encode()).hexdigest()      # which factory file this was worked out under
     if remembered is not None:
-        rules = hashlib.sha256(json.dumps(raw, sort_keys=True, default=str).encode()).hexdigest()
         if remembered.get("rules") != rules:
             remembered.clear()                           # the factory file changed: what was worked out under the old one is not kept
             remembered["rules"] = rules
@@ -255,7 +255,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 "tests_failed": list(on_head[-1]["data"]["factory"]["checks"]["failed"]) if on_head else [],
                 "test_failures": sum(1 for e in tested if e["outcome"] == "failed")}
 
-    out = {"repository": gh.repo, "as_of": stamp, "days": days, "open": [], "accepted": [], "closed": [], "review_station": bool(cfg.get("review")),
+    out = {"repository": gh.repo, "as_of": stamp, "days": days, "rules": rules, "open": [], "accepted": [], "closed": [], "review_station": bool(cfg.get("review")),
            "note": NOTE,
            # Whether GitHub's list came back full, before anything is left out of it here: a full list means there
            # may be more that was never read, whatever the branch or the dates of the ones that were.

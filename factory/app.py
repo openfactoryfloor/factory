@@ -220,6 +220,8 @@ class Projects:
             kept_one = self.histories[project].reading or {}
             self.settled[project] = {c["number"]: (c["updated"], c["events"], kept_one.get("as_of") or "") for c in [*(kept_one.get("accepted") or []), *(kept_one.get("closed") or [])]
                                      if isinstance(c, dict) and type(c.get("number")) is int and c.get("updated") and isinstance(c.get("events"), list)}
+            if isinstance(kept_one.get("rules"), str):
+                self.settled[project]["rules"] = kept_one["rules"]      # under which factory file the kept reading was worked out
         return self.settled[project]
 
     def _report(self, project: str) -> dict:

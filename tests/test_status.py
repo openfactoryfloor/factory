@@ -286,6 +286,11 @@ class Recent(unittest.TestCase):
         third = Hub(soon)
         status.gather(third, config.parse(RULES), 7, at(180), keep_events=True, remembered=memory)
         self.assertEqual(about(third, 9), [])                                # now it was read two hours after: settled
+        # What a kept reading says it was worked out under is enough to carry the memory across a restart.
+        carried = {9: memory[9], "rules": status.gather(Hub(soon), config.parse(RULES), 7, at(181))["rules"]}
+        restarted = Hub(soon)
+        status.gather(restarted, config.parse(RULES), 7, at(200), keep_events=True, remembered=carried)
+        self.assertEqual(about(restarted, 9), [])
         # The factory file changing drops what was remembered under the old one.
         other = Hub(soon)
         status.gather(other, config.parse(RULES.replace("factory: example", "factory: another")), 7, at(240), keep_events=True, remembered=memory)

@@ -200,7 +200,7 @@ function drawer(title, rows, url, list, action, place) {
   if (!deeper) closeAll();
   const n = wins().length, d = el("aside", "win");
   d.setAttribute("role", "dialog"); d.setAttribute("aria-modal", "true"); d.setAttribute("aria-label", title);
-  d.style.marginTop = (n % 6) * 44 + "px"; d.style.marginLeft = (n % 6) * -22 + "px";      // each lies lower than the one under it, whose top bar and Close stay in view
+  d.style.marginTop = (n % 6) * 44 + Math.floor(n / 6) * 16 + "px"; d.style.marginLeft = (n % 6) * -22 + Math.floor(n / 6) * 70 + "px";      // each lies lower than the one under it, whose top bar and Close stay in view
   const close = el("button", "x", "Close"), bar = el("div", "top"); close.type = "button"; close.addEventListener("click", () => closeWin(d));
   add(d, add(bar, el("span", "grip", n ? "drag to move aside" : ""), close), el("h3", null, title));
   // Dragged by its top bar, to see the one underneath.
@@ -385,7 +385,8 @@ function build() {
   // The floor is laid out to the width there is. When it is only a little taller than the room left in the
   // window, it is drawn wider and scaled down so that the whole of it shows; a floor of many lines keeps its size,
   // scrolls, and (while the history plays) follows the action.
-  const wide = Math.round(stage.clientWidth || 1200), room = Math.max(360, window.innerHeight - stage.getBoundingClientRect().top - window.scrollY - (document.getElementById("history").offsetHeight || 78) - 8);
+  const keyBox = document.getElementById("key"); keyBox.hidden = false;      // measured as it will be: it must show above the play bar too
+  const wide = Math.round(stage.clientWidth || 1200), room = Math.max(360, window.innerHeight - stage.getBoundingClientRect().top - window.scrollY - (document.getElementById("history").offsetHeight || 78) - (keyBox.offsetHeight || 30) - 8);
   const tall = BELT + BT + 172 + BT + 28 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 176 : 112), fit = room / tall;
   fits = fit >= 0.68;
   W = Math.max(900, Math.min(1900, Math.round(fits && fit < 1 ? wide / fit : wide)));
@@ -413,7 +414,10 @@ function build() {
       ["Who may start work", h.pick_up === "agent" ? "An agent may start on these by itself (the green valve)." : "Each waits for a person to give the go-ahead (the amber valve)."], ["Also", h.takes_leftovers ? "A review's leftover points land here." : null]], null,
       {title: waiting ? plural(waiting.length, "request") + " waiting" : "Waiting", items: (waiting || []).map(w => ({...w, open: () => openRequest(w, h.id)}))}), h.pick_up, "hopper|" + h.id));
     const inner = Math.min(hw, 130);
-    spots["hopper:" + h.id] = {x: x - Math.min(inner - 28, 3 * STEP) / 2, y: 69, cols: Math.max(1, Math.min(3, Math.floor((inner - 28) / STEP))), rows: inner >= 128 ? 2 : 1, dx: STEP, dy: CH + 2};
+    // What fits inside the funnel: one row across its top, or, where it is wide, two rows of one fewer (the funnel
+    // narrows as it goes down).
+    const across = Math.max(1, Math.min(3, Math.floor((inner - 28) / STEP))), two = inner >= 128 && across > 1, hcols = two ? across - 1 : across;
+    spots["hopper:" + h.id] = {x: x - (hcols * STEP - 3) / 2, y: 69, cols: hcols, rows: two ? 2 : 1, dx: STEP, dy: CH + 2};
   });
   // The pull-request hopper: the front door for finished work. Every project has it, named or not.
   const px = 50 + hw / 2 + n * (hw + 18) + 10, opened = state ? (state.open || []).length : null;

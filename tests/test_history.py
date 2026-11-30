@@ -101,6 +101,17 @@ class AtOnce(unittest.TestCase):
         self.assertEqual((said["as_of"], said["reading"], said["reading_failed"]), ("2026-01-05T00:00:00Z", False, "GitHub could not be reached."))
         self.assertEqual(len(waiting), 1)
 
+    def test_watching_after_a_decision_reads_again_behind_however_young_the_reading(self):
+        waiting = []
+        projects = app.Projects({"example/shop": "t"}, hub=lambda n, t: object(), histories=lambda n: history.History(), start=waiting.append)
+        projects.kept[("example/shop", "report")] = (projects.clock(), report("2026-01-05T00:00:00Z"))
+        self.assertNotIn("reading", projects.state("example/shop"))            # young: handed out, nothing read
+        self.assertEqual(waiting, [])
+        said = app.answer(projects, "/api/v1/projects/example/shop/state?watch=1", {})[1]
+        self.assertEqual((said["as_of"], said["reading"], len(waiting)), ("2026-01-05T00:00:00Z", True, 1))
+        app.answer(projects, "/api/v1/projects/example/shop/state?watch=1", {})  # while that one is going, no second is begun
+        self.assertEqual(len(waiting), 1)
+
     def test_read_again_waits_for_github(self):
         kept_one = history.History()
         kept_one.reading = report("2026-01-05T00:00:00Z")

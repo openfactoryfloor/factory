@@ -87,7 +87,7 @@ What has happened, oldest first, as steps: everything the readings so far have s
 
 One reading of GitHub answers both `state` and `history`.
 
-**Nobody waits for a reading who need not.** A reading takes up to a minute. When the server has an older one (kept from before a restart, or aged past five minutes), it hands that out at once with `reading: true`, and reads GitHub behind it; ask again a little later and the new one is there. If that reading fails, `reading_failed` on `state` says why, and it is not tried again for five minutes. Only the first reading ever, and `?fresh=1`, wait for GitHub. `left` is timed by the reading that noticed it: when between two readings a request left is not known.
+**Nobody waits for a reading who need not.** A reading takes up to a minute. When the server has an older one (kept from before a restart, or aged past five minutes), it hands that out at once with `reading: true`, and reads GitHub behind it; ask again a little later and the new one is there. If that reading fails, `reading_failed` on `state` says why, and it is not tried again for five minutes. Only the first reading ever, and `?fresh=1`, wait for GitHub. `?watch=1` on `state` starts a reading behind the scenes however young the last one is (one at a time) and hands out what there is: the page uses it for a few minutes after a decision. `left` is timed by the reading that noticed it: when between two readings a request left is not known.
 
 ## When it cannot answer
 

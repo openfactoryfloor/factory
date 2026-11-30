@@ -1,0 +1,163 @@
+"""Deciding from the app: off unless switched on, one request once, as the person, and only what makes sense."""
+import io
+import json
+import unittest
+import urllib.error
+
+from factory import app, config, decide
+
+RULES = """
+spec: factory/0.1
+factory: example
+building: example/shop
+branch: main
+intake:
+  - station: qa
+    uses: independent-review
+    standard: docs/REVIEW_STANDARD.md
+lines:
+  - id: api
+    feeds: [api/**]
+    workflow: deploy.yml
+    stations:
+      - gate:
+          unattended: true
+hoppers:
+  - id: features
+    label: feature
+bin:
+  label: factory-bin
+builder:
+  go: factory-go
+"""
+
+
+class Resp:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return b""
+
+
+class Sent:
+    def __init__(self, fail=None):
+        self.seen, self.fail = [], fail
+
+    def __call__(self, req, timeout):
+        self.seen.append((req.get_method(), req.full_url, json.loads(req.data)))
+        if self.fail:
+            raise urllib.error.HTTPError(req.full_url, self.fail, "x", {}, io.BytesIO(b""))
+        return Resp()
+
+
+class Hub:
+    repo, token = "example/shop", "tok"
+
+    def __init__(self, name=None, token=None, archived=False, rights=None):
+        self.said = {"permissions": {"push": True, "pull": True} if rights is None else rights, "archived": archived}
+
+    def get(self, path):
+        return self.said
+
+
+def report(held=True, waiting=({"number": 6, "start": False, "building": None},)):
+    return {"as_of": "2026-01-05T00:00:00Z", "lines": [{"line": "api", "now": {"what": "held" if held else "released", "carries": [7, 9]}}],
+            "hoppers": {"hoppers": [{"id": "features", "waiting": list(waiting)}], "bin": {"items": []}}}
+
+
+CFG = config.parse(RULES)
+
+
+class TheTwoThings(unittest.TestCase):
+    def test_a_held_release_is_started_by_hand_once_as_a_person_would(self):
+        sent = Sent()
+        done = decide.release_held(Hub(), CFG, report(), "api", sent)
+        self.assertEqual(sent.seen, [("POST", "https://api.github.com/repos/example/shop/actions/workflows/deploy.yml/dispatches", {"ref": "main", "inputs": {"release": "release"}})])
+        self.assertEqual((done["did"], done["line"], done["carries"]), ("release", "api", [7, 9]))
+
+    def test_a_release_is_refused_when_nothing_is_held_or_the_line_is_not_one(self):
+        for rep, line in ((report(held=False), "api"), (report(), "web"), (report(), "")):
+            sent = Sent()
+            with self.assertRaises(decide.Refused):
+                decide.release_held(Hub(), CFG, rep, line, sent)
+            self.assertEqual(sent.seen, [])
+
+    def test_a_go_ahead_is_the_label_and_only_for_a_request_that_waits_for_one(self):
+        sent = Sent()
+        self.assertEqual(decide.go_ahead(Hub(), CFG, report(), 6, sent)["label"], "factory-go")
+        self.assertEqual(sent.seen, [("POST", "https://api.github.com/repos/example/shop/issues/6/labels", {"labels": ["factory-go"]})])
+        for waiting, number in (((), 6), (({"number": 6, "start": True, "building": None},), 6), (({"number": 6, "start": False, "building": 12},), 6), (({"number": 6, "start": False},), 7)):
+            sent = Sent()
+            with self.assertRaises(decide.Refused):
+                decide.go_ahead(Hub(), CFG, report(waiting=waiting), number, sent)
+            self.assertEqual(sent.seen, [])
+        with self.assertRaises(decide.Refused):                       # a factory that names no go-ahead label has none to give
+            decide.go_ahead(Hub(), config.parse(RULES.replace("builder:\n  go: factory-go\n", "")), report(), 6, Sent())
+
+    def test_what_github_refuses_is_said_and_never_sent_again(self):
+        for code in (403, 404, 422, 500):
+            sent = Sent(fail=code)
+            with self.assertRaises(decide.Refused) as said:
+                decide.release_held(Hub(), CFG, report(), "api", sent)
+            self.assertEqual(len(sent.seen), 1, code)
+            self.assertNotIn("tok", str(said.exception))
+
+        def unreachable(req, timeout):
+            raise urllib.error.URLError("down")
+        with self.assertRaises(decide.Refused) as said:
+            decide.release_held(Hub(), CFG, report(), "api", unreachable)
+        self.assertIn("not known whether", str(said.exception))
+
+
+def projects(deciding, hub=Hub, sent=None):
+    made = app.Projects({"example/shop": "t"}, hub=hub, whoami=lambda: {"login": "bob", "name": None}, deciding=deciding, opener=sent or Sent())
+    made._report = lambda project: report()
+    made._config = lambda project: CFG
+    return made
+
+
+class FromTheApp(unittest.TestCase):
+    def test_it_only_looks_unless_it_was_started_to_decide(self):
+        sent = Sent()
+        looking = projects(False, sent=sent)
+        self.assertEqual((looking.access("example/shop")["may"], looking.access("example/shop")["could_decide"]), (["look"], True))
+        code, body = app.act(looking, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
+        self.assertEqual((code, sent.seen), (409, []))
+        self.assertIn("--decide", body["error"])
+        self.assertTrue(app.answer(looking, "/api/v1/me", {})[1]["read_only"])
+        self.assertFalse(app.answer(projects(True), "/api/v1/me", {})[1]["read_only"])
+
+    def test_started_to_decide_a_person_who_may_write_releases_and_gives_a_go_ahead(self):
+        sent = Sent()
+        deciding = projects(True, sent=sent)
+        self.assertEqual(deciding.access("example/shop")["may"], ["look", "decide"])
+        code, body = app.act(deciding, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
+        self.assertEqual((code, body["did"], body["carries"]), (200, "release", [7, 9]))
+        code, body = app.act(deciding, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')
+        self.assertEqual((code, body["did"]), (200, "go-ahead"))
+        self.assertEqual([s[1].rsplit("/", 1)[-1] for s in sent.seen], ["dispatches", "labels"])
+        noted = [(s["step"], s.get("by")) for s in deciding.histories["example/shop"].answer(report())["steps"]]
+        self.assertEqual(sorted(noted), [("asked_release", "bob"), ("go_ahead", "bob")])
+
+    def test_reading_access_or_an_archived_project_decides_nothing(self):
+        for hub in (lambda n, t: Hub(rights={"pull": True}), lambda n, t: Hub(archived=True)):
+            sent = Sent()
+            made = projects(True, hub=hub, sent=sent)
+            self.assertEqual(made.access("example/shop")["may"], ["look"])
+            self.assertEqual((app.act(made, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')[0], sent.seen), (409, []))
+
+    def test_what_cannot_be_read_or_found_is_turned_away(self):
+        deciding = projects(True)
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/release", {}, b"not json")[0], 400)
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/release", {}, b"[1]")[0], 400)
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/merge", {}, b"{}")[0], 404)
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/other/release", {}, b"{}")[0], 404)
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": "6"}')[0], 409)
+
+
+if __name__ == "__main__":
+    unittest.main()

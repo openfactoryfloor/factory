@@ -31,7 +31,20 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 
 A crate's colour says how it is doing: plain for on its way, amber for needs a person, red for sent back or failing, green for passed. The key under the drawing says so.
 
-**Who is looking.** The top of the page names the GitHub account the app is reading as, and what GitHub lets that account do on this project (admin, may change it, may read it). It only looks today; when the app can release what is held or give a go-ahead, that will be for people GitHub lets write to the project, and done as them.
+**Who is looking.** The top of the page names the GitHub account the app is reading as, and what GitHub lets that account do on this project (admin, may change it, may read it).
+
+**Deciding from the page.** Started as usual, the app only looks. Started with `--decide`, it lets a person GitHub allows to write to the project do two things from the floor:
+
+| Where | The button | What it does on GitHub |
+|---|---|---|
+| The gate, or its holding bay, when a release is held for a person | "Release these N changes" | Starts that line's release by hand: the same as running the line's release workflow on the releasing branch and typing "release" ([the release gate](RELEASE.md)). It releases everything waiting on that line |
+| A request waiting in a hopper whose valve is amber | "Give the go-ahead" | Adds the project's go-ahead label (`builder.go`) to the request, so the builder may start on it ([hoppers](HOPPERS.md)) |
+
+Pressing the button sends nothing. It shows what will happen in plain words: the line, each change by number and title, why the gate held it, and the account it will be done as. "Yes" can be pressed once; the page then says what GitHub answered. It is one request to GitHub, sent once and never tried again by itself.
+
+The app has no powers of its own. Each is done with your own GitHub access, so GitHub decides whether you may, and its record names you: a release run you started, a label you added. The factory already takes those as a person's decision. The buttons show only for someone GitHub lets write, on a project that is not archived; if one showed wrongly, GitHub would still refuse. The app also notes what you decided in the history it keeps, so the replay says who.
+
+Someone who may only read sees the same panels with no button and a line saying who can decide. Merging a passed change, deciding about the bin, and sign-in for a hosted copy come later.
 
 **Click anything** (a crate, a funnel, a machine, a gate, the bin, a bay) to see it in full: what it is, what is there, where a change stands and what its review said, with a link to it on GitHub.
 
@@ -72,7 +85,7 @@ So the app pays for each answer once:
 
 - **It keeps every answer with GitHub's tag for it, and next time asks only "has this changed?".** GitHub answers "not modified" when it has not, and does not count that against the allowance. A reading of a project where little has changed costs little: only what changed is paid for.
 - **The kept answers survive a restart,** so the first reading after one is cheap too.
-- **It reads when it opens and when you press "Read again",** never by itself. Between readings it hands out what it has for five minutes.
+- **It reads when it opens and when you press "Read again",** never by itself. With `--decide` it also writes, only when you press and confirm. Between readings it hands out what it has for five minutes.
 - **It will not spend the last tenth of the allowance.** When it is that low, the page says so and when it refills. It still asks whether things changed, which is free when they have not.
 - **The page says what each reading cost** and how much of the hour's allowance is left, beside the time at the top.
 

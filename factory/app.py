@@ -45,7 +45,7 @@ import time
 import urllib.error
 import webbrowser
 
-from . import __version__, config, describe, kept, review_gate, status
+from . import __version__, config, decide, describe, kept, review_gate, status
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
@@ -53,7 +53,11 @@ ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe
 PAGE = pathlib.Path(__file__).with_name("app_page.html")
 KEPT_SECONDS = 300               # how long an answer worked out from GitHub is handed out again. A reading of a busy
                                  # project is several hundred requests, and a person has 5,000 an hour for everything
-LOOK = "look"                    # the one thing anybody may do in this version; deciding comes later
+LOOK = "look"                    # what anybody may do
+ASKED_SECONDS = 900              # how long the same thing is not asked of GitHub a second time from here
+DECIDE = "decide"                # release what is held, give a go-ahead: only when the app was started to allow it,
+                                 # and only for someone GitHub lets write to the project (decide.py)
+ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead)")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
 
@@ -99,7 +103,7 @@ class Projects:
     The interface a hosted server keeps: `names()`, `describe(project)`, `state(project)`. Behind it there may be
     a database; here there is GitHub, asked afresh when an answer is older than KEPT_SECONDS."""
 
-    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None, histories=None, start=None, whoami=None):
+    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None, histories=None, start=None, whoami=None, deciding=False, opener=urllib.request.urlopen):
         # GitHub is asked through kept.KeptHub: what it said last time is kept on this machine, and it is asked only
         # whether that changed, which GitHub does not count against the login's hourly allowance.
         # What has happened is kept too (history.py), with the last reading whole: the floor shows at once when
@@ -114,6 +118,8 @@ class Projects:
         # Whose access this server reads GitHub with: asked once, when first wanted.
         self.whoami = whoami or (lambda: github_login(next(iter(tokens.values()))) if own and tokens else None)
         self.me = False              # False: not asked yet
+        self.deciding, self.opener, self.acting = bool(deciding), opener, threading.Lock()
+        self.asked = {}              # (project, what was asked): when. The reading goes on saying "held" for a while after.
         self.afresh = set()          # projects whose next reading is waited for: the person asked for it
         self.behind = {}             # project: (when a reading behind the scenes began, why it failed or None, whether it is still going)
 
@@ -224,12 +230,15 @@ class Projects:
         return {**old, "reading": going, "reading_failed": failed}
 
     def login(self) -> dict | None:
-        if self.me is False:
-            try:
-                self.me = self.whoami()
-            except Exception:  # noqa: BLE001  not knowing who is asking must not stop anybody looking
-                self.me = None
-        return self.me
+        if not self.me:              # not asked yet, or GitHub would not say last time: a blip at the start is not for ever
+            last = getattr(self, "asked_who", None)
+            if self.me is False or last is None or self.clock() - last >= KEPT_SECONDS:
+                self.asked_who = self.clock()
+                try:
+                    self.me = self.whoami()
+                except Exception:  # noqa: BLE001  not knowing who is asking must not stop anybody looking
+                    self.me = None
+        return self.me or None
 
     def access(self, project: str) -> dict:
         """What the person this server reads GitHub as may do on a project, as GitHub says: `standing` is admin,
@@ -239,10 +248,54 @@ class Projects:
             said = self.hubs[project].get("")
             rights = said.get("permissions") if isinstance(said, dict) and isinstance(said.get("permissions"), dict) else {}
             standing = next((to for key, to in STANDINGS if rights.get(key) is True), "none")
-            me = self.login() or {}
-            return {"project": project, "login": me.get("login"), "name": me.get("name"), "standing": standing, "may": [LOOK],
-                    "could_decide": standing in ("admin", "write")}
-        return self._ask(project, "access", work)
+            # No `permissions` in the answer says nothing about standing: the project was read, so reading is allowed.
+            if standing == "none" and not rights:
+                standing = "read"
+            archived = isinstance(said, dict) and said.get("archived") is True      # nobody writes to an archived repository
+            could = standing in ("admin", "write") and not archived
+            return {"project": project, "standing": standing, "archived": archived, "could_decide": could,
+                    "deciding": self.deciding, "may": [LOOK, DECIDE] if could and self.deciding else [LOOK]}
+        me = self.login() or {}      # asked outside the lock: a slow answer must not hold up drawing the building
+        return {**self._ask(project, "access", work), "login": me.get("login"), "name": me.get("name")}
+
+    def act(self, project: str, what: str, asked: dict) -> dict:
+        """Do one thing a person pressed a button for (decide.py), as them, once. Refused unless the app was
+        started to allow deciding and GitHub lets this person write. One at a time."""
+        if project not in self.hubs:
+            raise NotFound(project)
+        if not self.deciding:
+            raise decide.Refused("This app was started to look only. Start it with --decide to decide from it.")
+        if DECIDE not in self.access(project)["may"]:
+            raise decide.Refused("GitHub does not let your account change this project, so there is nothing to decide from here.")
+        with self.acting:
+            report, cfg, gh = self._report(project), self._config(project), self.hubs[project]
+            number = asked.get("request")
+            mark = (project, "release", str(asked.get("line") or "")) if what == "release" else (project, "go-ahead", number)
+            # The reading this is checked against is a few minutes old, and goes on saying "held" or "waiting" after
+            # the thing was asked for. Asked once, it is not asked again until GitHub has had time to show it:
+            # whether or not GitHub's answer came back.
+            before = self.asked.get(mark)
+            if before is not None and self.clock() - before < ASKED_SECONDS:
+                raise decide.Refused(f"This was already asked for from here {max(1, round((self.clock() - before) / 60))} minute(s) ago. Give GitHub a few minutes, "
+                                     "then read the project again; look on GitHub if it has not moved.")
+            try:
+                if what == "release":
+                    done = decide.release_held(gh, cfg, report, mark[2], self.opener)
+                    note = {"line": done["line"], "step": "asked_release", "carries": done["carries"]}
+                else:
+                    if type(number) is not int:
+                        raise decide.Refused("Which request?")
+                    done = decide.go_ahead(gh, cfg, report, number, self.opener)
+                    note = {"request": number, "step": "go_ahead"}
+            except decide.NotKnown:
+                self.asked[mark] = self.clock()          # it may have been done: not sent again in a hurry
+                raise
+            self.asked[mark] = self.clock()
+            # Noted in the kept history, so that the replay says who decided. GitHub's own record is the proof.
+            when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.histories[project].note({**note, "when": when, "by": (self.login() or {}).get("login")})
+            self.histories[project].save()
+            return {**done, "when": when}
 
     def state(self, project: str) -> dict:
         report = self._report(project)
@@ -298,7 +351,8 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
     path = path.rstrip("/")
     if path == "/api/v1/me":
         me = (projects.login() or {}) if asker["where"] == "local" else {}      # on your own machine, you are whoever the GitHub access is
-        return 200, {**asker, "login": asker["login"] or me.get("login"), "name": me.get("name"), "factory_version": __version__, "read_only": True}
+        return 200, {**asker, "login": asker["login"] or me.get("login"), "name": me.get("name"), "factory_version": __version__,
+                     "read_only": not getattr(projects, "deciding", False)}
     if path == "/api/v1/projects":
         return 200, {"projects": [{"id": name} for name in projects.names()]}
     route = ROUTE.fullmatch(path)
@@ -313,6 +367,30 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
     except CannotAnswer as e:
         return 503, {"error": str(e)}
     return 200, body
+
+
+def act(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]:
+    """(status, body) for a POST: one of the two things a person may decide. Every route asks who is asking first."""
+    asker = who(headers)
+    if LOOK not in asker["may"]:
+        return 403, {"error": "You may not do this."}
+    route = ACT.fullmatch(path.rstrip("/"))
+    if not route or not PROJECT.fullmatch(route["project"]):
+        return 404, {"error": "There is nothing at that address."}
+    try:
+        asked = json.loads(body.decode("utf-8")) if body else {}
+        if not isinstance(asked, dict):
+            raise ValueError
+    except (ValueError, UnicodeDecodeError):
+        return 400, {"error": "The request could not be read."}
+    try:
+        return 200, projects.act(route["project"], route["what"], asked)
+    except NotFound:
+        return 404, {"error": "This server does not answer for that project."}
+    except decide.NotKnown as e:
+        return 409, {"error": str(e), "not_known": True}
+    except (decide.Refused, CannotAnswer) as e:
+        return 409, {"error": str(e)}
 
 
 def handler(projects: Projects, page: bytes):
@@ -338,6 +416,24 @@ def handler(projects: Projects, page: bytes):
             if self.path.split("?", 1)[0] in ("/", "/index.html"):
                 return self._send(200, "text/html; charset=utf-8", page)
             code, body = answer(projects, self.path, self.headers)
+            self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
+
+        def do_POST(self):                               # noqa: N802
+            # Deciding. Only from this server's own page: the address must be this machine's, the request must say
+            # it comes from this page's own origin, and it must carry a header that a page on another website
+            # cannot send without asking first (which this server never grants).
+            host = (self.headers.get("Host") or "").lower()
+            origin = (self.headers.get("Origin") or "").lower()
+            if host.rsplit(":", 1)[0] not in LOCAL_HOSTS or origin != "http://" + host or self.headers.get("X-Factory") != "decide" \
+                    or not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                return self._send(403, "application/json; charset=utf-8", b'{"error": "Only this server\'s own page may decide."}')
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if not 0 <= length <= 4096:
+                return self._send(400, "application/json; charset=utf-8", b'{"error": "The request could not be read."}')
+            code, body = act(projects, self.path, self.headers, self.rfile.read(length))
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
 
         def log_message(self, *args):                    # quiet: the terminal is for the address and for failures
@@ -374,6 +470,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", default="", help="OWNER/REPO (default: GITHUB_REPOSITORY, or this checkout's origin)")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--no-open", action="store_true", help="do not open the browser")
+    parser.add_argument("--decide", action="store_true", help="allow deciding from the page: releasing what a gate holds, giving a request the go-ahead. "
+                        "Each is done on GitHub as you, after you confirm it. Without this the app only looks.")
     args = parser.parse_args(argv)
     project = args.repo if PROJECT.fullmatch(args.repo or "") else find_project(os.environ)
     token = find_token(os.environ)
@@ -384,13 +482,14 @@ def main(argv: list[str] | None = None) -> int:
         print("No GitHub access found: sign in with `gh auth login`, or set GITHUB_TOKEN to a token that can read the repository.", file=sys.stderr)
         return 2
     try:
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler(Projects({project: token}), PAGE.read_bytes()))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler(Projects({project: token}, deciding=args.decide), PAGE.read_bytes()))
     except OSError:
         print(f"Port {args.port} is in use on this machine: give another with --port.", file=sys.stderr)
         return 2
     address = f"http://127.0.0.1:{args.port}/"
     print(f"The factory app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
-    print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It reads GitHub with your access and changes nothing.")
+    print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It reads GitHub with your access" + (", and with --decide it will release what is held or give a go-ahead "
+          "when you press and confirm it on the page: as you, on GitHub." if args.decide else " and changes nothing."))
     if not args.no_open:
         threading.Timer(0.4, lambda: webbrowser.open(address)).start()
     try:

@@ -57,6 +57,19 @@ Everything the status report says, as data (`python3 -m factory.status --json` g
 
 `/projects/OWNER/REPO/access` says what GitHub lets that person do on the project: `standing` is `admin`, `write`, `read` or `none`, from the repository's own permissions. `could_decide` is true for `admin` and `write`. Nothing can be decided through the API yet, so `may` is still only `look`: this says what to expect when it can. When the app acts, it will act as the person, so GitHub enforces the standing itself and its record names them; `could_decide` is a courtesy, not the lock.
 
+## Deciding
+
+Off unless the server was started to allow it (`--decide`); `access.deciding` says which, and `access.may` then carries `decide` for someone GitHub lets write to a project that is not archived.
+
+| | Request | Body |
+|---|---|---|
+| Release what a line's gate is holding | `POST /api/v1/projects/OWNER/REPO/release` | `{"line": "<line id>"}` |
+| Give a waiting request the go-ahead | `POST /api/v1/projects/OWNER/REPO/go-ahead` | `{"request": <number>}` |
+
+Each answers 200 with what was asked of GitHub (`did`, and the line and what it carries, or the request and the label), or 409 with `error` in words fit to show: nothing is held, the request is not waiting, the server only looks, GitHub refused. Each is one request to GitHub with the person's access, sent once ([`factory/decide.py`](../factory/decide.py)). A POST is taken only from the server's own page: the `Host` must be this machine, `Origin` must match it, and it must carry `Content-Type: application/json` and `X-Factory: decide`, which a page on another site cannot send without a permission this server never gives.
+
+What was decided is added to the kept history as a step (`asked_release` with `line` and `carries`, or `go_ahead` with `request`; `by` is the login). GitHub's own record is the proof; these say who in the replay.
+
 A hosted server will fill the same two answers from a sign-in with GitHub in place of the machine's own access. Nothing else about the API changes.
 
 ## History

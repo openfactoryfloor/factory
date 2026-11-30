@@ -103,6 +103,11 @@ class History:
                     del self.steps[old]
             self.reading = report
 
+    def note(self, step: dict) -> None:
+        """Add one step that did not come from a reading: something a person decided from the app."""
+        with self.lock:
+            self.steps.setdefault(key(step), step)
+
     def answer(self, report: dict) -> dict:
         """The history as the API gives it: every kept step, oldest first."""
         with self.lock:

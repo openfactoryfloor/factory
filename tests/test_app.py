@@ -194,7 +194,7 @@ class WhoIsLooking(unittest.TestCase):
         class Repo:
             def __init__(self, name, token):
                 self.rights = {"example/admin": {"admin": True, "push": True, "pull": True}, "example/write": {"push": True, "pull": True},
-                               "example/read": {"pull": True}, "example/none": {}}[name]
+                               "example/read": {"pull": True}, "example/none": {"pull": False}, "example/unsaid": {}}[name]
 
             def get(self, path):
                 assert path == ""
@@ -204,6 +204,7 @@ class WhoIsLooking(unittest.TestCase):
         projects = app.Projects({n: "t" for n in names}, hub=Repo, whoami=lambda: asked.append(1) or {"login": "bob", "name": None})
         said = {n: projects.access(n) for n in names}
         self.assertEqual([said[n]["standing"] for n in names], ["admin", "write", "read", "none"])
+        self.assertEqual(app.Projects({"example/unsaid": "t"}, hub=Repo, whoami=lambda: None).access("example/unsaid")["standing"], "read")
         self.assertEqual([said[n]["could_decide"] for n in names], [True, True, False, False])
         self.assertEqual({tuple(said[n]["may"]) for n in names}, {("look",)})           # nothing can be decided from the app yet
         self.assertEqual((said["example/read"]["login"], len(asked)), ("bob", 1))       # GitHub is asked who once

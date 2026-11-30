@@ -1,0 +1,95 @@
+"""Deciding from the app: the two things a person may do there, done on GitHub as that person.
+
+    release      start a line's release by hand, when its gate is holding one for a person: the same as running
+                 the line's release workflow on the releasing branch and typing "release" (docs/RELEASE.md)
+    go-ahead     give a waiting request the project's go-ahead label, so that the builder may start on it
+                 (docs/HOPPERS.md)
+
+THE APP HAS NO POWERS OF ITS OWN. Each is one request to GitHub with the person's own access, so GitHub decides
+whether it is allowed and GitHub's record names the person. The factory already reads those records: its release
+gate takes a release a person started as that person's decision, and the builder takes the label as a person
+vouching for the request. Nothing here is a new rule to trust.
+
+ONE REQUEST, ONCE. A person pressed a button once: the request is sent once and never tried again by itself
+(review_gate.GitHub retries, which is right for reading and wrong for starting a release twice). What GitHub
+answers is what the person is told.
+
+Each is refused here first when it makes no sense: no release is held on that line, the request is not waiting,
+the factory file names no workflow or no go-ahead label. Those refusals are a courtesy to the person, read from
+the last reading; GitHub is the lock.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import hoppers, release, release_gate, review_gate
+
+INPUT = "release"                # the release workflow's input a person types into (the starter's name for it)
+
+
+class Refused(Exception):
+    """This will not be done, or GitHub would not do it. The message is safe to show."""
+
+
+class NotKnown(Refused):
+    """It was sent, and whether GitHub did it is not known. The message is safe to show."""
+
+
+def send(gh, path: str, body: dict, opener=urllib.request.urlopen) -> None:
+    """One POST to GitHub with the person's access. Once: whatever happens, it is not sent again."""
+    req = urllib.request.Request(f"{review_gate.API}/repos/{gh.repo}/{path}", method="POST", data=json.dumps(body).encode(),
+                                 headers={"Authorization": f"Bearer {gh.token}", "Accept": "application/vnd.github+json",
+                                          "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory", "Content-Type": "application/json"})
+    try:
+        with opener(req, timeout=60) as resp:
+            resp.read()
+    except urllib.error.HTTPError as e:
+        if e.code >= 500:
+            raise NotKnown(f"GitHub failed while answering (HTTP {e.code}), so it is not known whether this was done. Look on GitHub before trying again.") from e
+        why = {401: "the access is not accepted", 403: "your account may not do this on this project", 404: "it was not found, or your account may not do this here",
+               422: "GitHub would not accept it as asked (the release workflow may not take a typed word, or the label may not exist)"}.get(e.code, f"HTTP {e.code}")
+        raise Refused(f"GitHub refused: {why}. Nothing was changed.") from e
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
+        raise NotKnown("GitHub could not be reached, so it is not known whether this was done. Look on GitHub before trying again.") from e
+
+
+def release_held(gh, cfg: dict, report: dict, line_id: str, opener=urllib.request.urlopen) -> dict:
+    """Start the release of what `line_id`'s gate is holding. Returns what was asked for."""
+    try:
+        line = next((ln for ln in release_gate.lines(cfg) if ln["id"] == line_id), None)
+    except release_gate.GateError as e:
+        raise Refused(f"The factory file's lines cannot be used: {e}") from e
+    if line is None or not line.get("workflow"):
+        raise Refused("That line is not one this factory releases by a workflow it names.")
+    now = next((ln.get("now") for ln in report.get("lines") or [] if ln.get("line") == line_id), None)
+    if not now or now.get("what") != "held":
+        raise Refused("Nothing is held on that line now. Read the project again: it may have been released already.")
+    raw = cfg.get("raw") or {}
+    branch = raw["branch"] if isinstance(raw.get("branch"), str) and raw["branch"] else "main"
+    send(gh, f"actions/workflows/{urllib.parse.quote(line['workflow'], safe='')}/dispatches", {"ref": branch, "inputs": {INPUT: release.TYPED}}, opener)
+    return {"did": "release", "line": line_id, "carries": [n for n in now.get("carries") or [] if type(n) is int], "workflow": line["workflow"], "branch": branch}
+
+
+def go_ahead(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlopen) -> dict:
+    """Give request `number` the go-ahead label. Returns what was asked for."""
+    try:
+        wanted = hoppers.settings(cfg)
+    except hoppers.HopperError as e:
+        raise Refused(f"The factory file's hoppers cannot be used: {e}") from e
+    label = ((wanted or {}).get("builder") or {}).get("go")
+    if not label:
+        raise Refused("This factory names no go-ahead label (`builder.go`), so there is nothing to give.")
+    found = report.get("hoppers") if isinstance(report.get("hoppers"), dict) else {}
+    item = next((i for h in found.get("hoppers") or [] for i in h.get("waiting") or [] if i.get("number") == number), None)
+    if item is None:
+        raise Refused("That request is not waiting in a hopper now. Read the project again.")
+    if item.get("building"):
+        raise Refused("That request is already being built.")
+    if item.get("start"):
+        raise Refused("That request may already start: it needs no go-ahead.")
+    send(gh, f"issues/{number}/labels", {"labels": [label]}, opener)
+    return {"did": "go-ahead", "request": number, "label": label}

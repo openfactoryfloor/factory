@@ -506,7 +506,7 @@ const MARKS = {tick: "M-4 0 l3 3 l5 -6", cross: "M-3 -3 l6 6 M3 -3 l-6 6", hold:
 function mark(g, kind) { g._mark.setAttribute("class", "mark" + (kind ? " on " + kind : "")); if (kind) g._mark.lastChild.setAttribute("d", MARKS[kind]); }
 function flash(station, kind) { const lamp = lamps["st:" + String(station).replace("in:", "")]; if (lamp) lamp.setAttribute("class", "lamp " + (kind === "tick" ? "go" : kind === "cross" ? "stop" : kind === "hold" ? "wait" : "idle")); }
 const still = ms => sleep(ms / speed);
-const slotOf = name => { const s = spots[name]; return {x: s.x, y: s.y, where: name}; };
+const slotOf = (name, i = 0) => { const s = spots[name]; return {x: s.x + (i % s.cols) * s.dx, y: s.y, where: name}; };
 async function verdict(g, kind, station, run, long = 1) {
   // The station says what it found: a tick, a cross, or (at a gate) a hold. The crate waits there while it does.
   if (run !== running) return;
@@ -514,7 +514,7 @@ async function verdict(g, kind, station, run, long = 1) {
   await still((reduced ? 700 : 620) * long);
   mark(g, null); flash(station, null);
 }
-async function journey(g, from, to, s, run) {
+async function journey(g, from, to, s, run, nth = 0) {
   // One step of the history, as work going through a station: pulled off the belt into it, held there a moment,
   // given its tick or its cross, and sent on to wherever that leads.
   const leg = (a, b) => ride(g, route(a, b), run), appear = p => { setAt(g, p.x, p.y); g.style.opacity = "0"; requestAnimationFrame(() => { g.style.opacity = ""; }); };
@@ -529,9 +529,11 @@ async function journey(g, from, to, s, run) {
     }
     const stations = G.stations[s.line] || [], gateAt = stations.findIndex(st => st.gate), past_gate = from && from.where === "gate:" + s.line;
     let here = from;
+    const places = stations.length ? spots[stations[0].spot].cols : 1;
+    if (nth >= places) await still(1500 * Math.floor(nth / places));       // the station takes three at a time: the rest follow
     for (let k = 0; k < stations.length; k++) {
       if (past_gate && k < gateAt) continue;                 // it was held at the gate: the stations before it are behind it
-      const p = slotOf(stations[k].spot);
+      const p = slotOf(stations[k].spot, nth);
       if (here) await leg(here, p); else appear(p);
       here = p;
       if (stations[k].gate && s.step === "held") { await verdict(g, "hold", null, run); return leg(here, to); }
@@ -558,7 +560,7 @@ function arrange(layout, moving, run, step) {
   for (const [id, to] of next) {
     const known = crates.has(id), g = crateFor(to.crate), was = where.get(id), from = known && was ? {x: g._x, y: g._y, where: was.where} : null;
     mark(g, null);
-    if (moving && about.has(id) && kindOf(to.where) !== "still") rides.push(journey(g, from, to, step, run));
+    if (moving && about.has(id) && kindOf(to.where) !== "still") rides.push(journey(g, from, to, step, run, step.carries ? Math.max(0, step.carries.indexOf(to.crate.n)) : 0));
     else if (!from) { if (moving && kindOf(to.where) !== "still") { const start = slotOf("in:built"); setAt(g, start.x, start.y); rides.push(ride(g, route(start, to), run)); } else setAt(g, to.x, to.y); }
     else if (moving && (was.where !== to.where || Math.abs(was.x - to.x) > 0.5 || Math.abs(was.y - to.y) > 0.5)) rides.push(ride(g, route(from, to), run));
     else if (!moving) setAt(g, to.x, to.y);

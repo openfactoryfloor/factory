@@ -11,6 +11,7 @@ puts today's work on it. docs/APP.md. The app talks to the API below and to noth
     GET /api/v1/projects                             the projects this server answers for
     GET /api/v1/projects/OWNER/REPO/describe         what the factory is (describe.py)
     GET /api/v1/projects/OWNER/REPO/state            what it is doing now (status.py)
+    GET /api/v1/projects/OWNER/REPO/history          what happened lately, as steps a picture can replay
 
 READ ONLY. This version answers questions. It changes nothing on GitHub: there is no request that writes.
 
@@ -21,7 +22,8 @@ shared by a team, or as a service, by adding to this and not rewriting it:
   2. Every request names its project. Here there is one, and nothing assumes there will only ever be one.
   3. Who is asking is its own step (`who`). Here it is you, with the GitHub access you already have, and you may
      look. A hosted server puts a sign-in there, and gives each person what they may do.
-  4. Anything kept is kept behind one interface (`Projects`). Here answers are held in memory for a minute.
+  4. Anything kept is kept behind one interface (`Projects`). Here answers are held in memory for five minutes,
+     and what GitHub said is kept in a file of your own (kept.py), so that asking again costs almost nothing.
 
 WHOSE WORDS. A change's title, a reviewer's summary and an issue's title are written by other people. The API hands
 them on as data, and the page shows them as text: it never builds a page out of them.
@@ -43,12 +45,13 @@ import time
 import urllib.error
 import webbrowser
 
-from . import __version__, config, describe, review_gate, status
+from . import __version__, config, describe, kept, status
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
-ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state)")
+ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history)")
 PAGE = pathlib.Path(__file__).with_name("app_page.html")
-KEPT_SECONDS = 60                # how long an answer worked out from GitHub is handed out again
+KEPT_SECONDS = 300               # how long an answer worked out from GitHub is handed out again. A reading of a busy
+                                 # project is several hundred requests, and a person has 5,000 an hour for everything
 LOOK = "look"                    # the one thing anybody may do in this version; deciding comes later
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
@@ -76,12 +79,20 @@ class Projects:
     The interface a hosted server keeps: `names()`, `describe(project)`, `state(project)`. Behind it there may be
     a database; here there is GitHub, asked afresh when an answer is older than KEPT_SECONDS."""
 
-    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=review_gate.GitHub):
+    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None):
+        # GitHub is asked through kept.KeptHub: what it said last time is kept on this machine, and it is asked only
+        # whether that changed, which GitHub does not count against the login's hourly allowance.
+        hub = hub or (lambda name, token: kept.KeptHub(name, token, kept.store_for(name)))
         self.hubs = {name: hub(name, token) for name, token in tokens.items()}
         self.clock, self.kept, self.lock = clock, {}, threading.Lock()
 
     def names(self) -> list[str]:
         return sorted(self.hubs)
+
+    def forget(self, project: str) -> None:
+        """Drop what is kept about a project, so that the next question reads GitHub afresh. For "Read again"."""
+        with self.lock:
+            self.kept = {key: held for key, held in self.kept.items() if key[0] != project}
 
     def _config(self, project: str) -> dict:
         gh = self.hubs[project]
@@ -97,26 +108,85 @@ class Projects:
             held = self.kept.get((project, what))
             if held and self.clock() - held[0] < KEPT_SECONDS:
                 return held[1]
+            gh = self.hubs[project]
+            if hasattr(gh, "start_counting"):
+                gh.start_counting()
             try:
                 answer = work()
+            except kept.LowAllowance as e:
+                raise CannotAnswer(str(e)) from e
             except urllib.error.HTTPError as e:
                 raise CannotAnswer(f"No {config.FILE} on the default branch, or the repository cannot be read with this access." if e.code == 404
                                    else f"GitHub failed on a request (HTTP {e.code}); try again shortly." if e.code >= 500
                                    else f"GitHub refused a request (HTTP {e.code}): the access may not cover this repository, or has reached its hourly limit.") from e
             except (OSError, http.client.HTTPException, json.JSONDecodeError) as e:
                 raise CannotAnswer("GitHub could not be reached, or its answer could not be read.") from e
+            except CannotAnswer:
+                raise
+            except Exception as e:  # noqa: BLE001
+                raise CannotAnswer(f"The factory could not work that out ({type(e).__name__}). Try reading again.") from e
+            if hasattr(gh, "store"):
+                gh.store.save()
             self.kept[(project, what)] = (self.clock(), answer)
             return answer
+
+    def cost(self, project: str) -> dict | None:
+        """What the last reading of GitHub cost, and what is left of the login's hourly allowance, as far as known."""
+        gh = self.hubs.get(project)
+        if gh is None or not hasattr(gh, "counts"):
+            return None
+        return {"last_reading": dict(gh.counts), "allowance": dict(gh.allowance) if gh.allowance else None}
 
     def describe(self, project: str) -> dict:
         return self._ask(project, "describe", lambda: describe.describe(self._config(project), project))
 
+    def _report(self, project: str) -> dict:
+        """The status report with each change's events kept: one reading of GitHub answers both `state` and
+        `history`."""
+        return self._ask(project, "report", lambda: status.gather(self.hubs[project], self._config(project), 7, keep_events=True))
+
     def state(self, project: str) -> dict:
-        def work():
-            report = status.gather(self.hubs[project], self._config(project), 7)
-            # The words for where an open change stands are the report's own; the page shows them, it does not coin them.
-            return {**report, "stands": [{"id": key, "label": label} for key, label in status.STANDS]}
-        return self._ask(project, "state", work)
+        report = self._report(project)
+        strip = lambda changes: [{k: v for k, v in c.items() if k != "events"} for c in changes]      # noqa: E731
+        # The words for where an open change stands are the report's own; the page shows them, it does not coin them.
+        return {**report, "open": strip(report["open"]), "accepted": strip(report["accepted"]), "closed": strip(report["closed"]),
+                "stands": [{"id": key, "label": label} for key, label in status.STANDS], "github": self.cost(project)}
+
+    def history(self, project: str) -> dict:
+        return history(self._report(project))
+
+
+# What a change's event means for where it is on the floor. The page moves a crate by these words alone.
+STEPS = {("change.opened", None): "opened", ("change.updated", None): "new_version", ("change.merged", None): "merged", ("change.closed", None): "closed"}
+
+
+def history(report: dict) -> dict:
+    """What happened in the report's window, oldest first, as steps a picture can replay: each says when, which
+    change or line, and what (`step`). Worked out from the same events the report was (events.py); nothing is kept
+    between readings yet, so it goes back only as far as the report does, and says nothing of the hoppers."""
+    steps, changes = [], {}
+    for change in report["open"] + report["accepted"] + report["closed"]:
+        changes[change["number"]] = {"title": change.get("title") or "", "url": change.get("url"), "item": change.get("item")}
+        for e in change.get("events") or []:
+            step = STEPS.get((e.get("type"), None))
+            if e.get("type") == "station.finished":
+                tests = status.events.is_checks(e)
+                step = {"pass": "tests_passed" if tests else "review_passed", "failed": "tests_failed", "sent_back": "sent_back",
+                        "skipped": "review_passed"}.get(e.get("outcome"))
+            if step:
+                actor = e.get("actor") or {}
+                steps.append({"when": e["time"], "change": change["number"], "step": step,
+                              "by": "the automatic reviewer" if step in ("review_passed", "sent_back") and actor.get("kind") == "agent"
+                              else "a person" if actor.get("kind") == "person" else None})
+        if change.get("ended") and not any(s["change"] == change["number"] and s["step"] in ("merged", "closed") for s in steps):
+            steps.append({"when": change["ended"], "change": change["number"], "step": "merged" if change in report["accepted"] else "closed", "by": None})
+    for line in report.get("lines") or []:
+        for item in line.get("recent") or []:
+            steps.append({"when": item["when"], "line": line["line"], "step": item["what"], "carries": item.get("carries") or [],
+                          "by": "a person" if item.get("by_hand") else None, "why": item.get("why")})
+    steps.sort(key=lambda s: s["when"])
+    return {"from": steps[0]["when"] if steps else report["as_of"], "to": report["as_of"], "days": report["days"], "steps": steps, "changes": changes,
+            "kept": False}
 
 
 def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
@@ -124,7 +194,8 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
     asker = who(headers)
     if LOOK not in asker["may"]:
         return 403, {"error": "You may not look at this."}
-    path = path.split("?", 1)[0].rstrip("/")
+    path, _, query = path.partition("?")
+    path = path.rstrip("/")
     if path == "/api/v1/me":
         return 200, {**asker, "factory_version": __version__, "read_only": True}
     if path == "/api/v1/projects":
@@ -133,7 +204,9 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
     if not route or not PROJECT.fullmatch(route["project"]):
         return 404, {"error": "There is nothing at that address."}
     try:
-        body = projects.describe(route["project"]) if route["what"] == "describe" else projects.state(route["project"])
+        if query == "fresh=1" and route["what"] == "state":     # the page's "Read again": the person asked for it
+            projects.forget(route["project"])
+        body = getattr(projects, route["what"])(route["project"])
     except NotFound:
         return 404, {"error": "This server does not answer for that project."}
     except CannotAnswer as e:

@@ -6,108 +6,116 @@
 <title>The factory floor</title>
 <style>
   :root {
-    --paper: #f6f4ee; --card: #fffdf8; --ink: #1d1c1a; --soft: #5f5b52; --rule: #d9d4c6; --track: #b9b2a0;
-    --go: #1f7a4d; --go-bg: #e3f2e9; --wait: #9a5b00; --wait-bg: #fbeed3; --stop: #a8261c; --stop-bg: #fbe3df;
-    --quiet-bg: #ece9df; --accent: #1f4e79;
-    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --floor: #efece3; --card: #fffdf8; --ink: #23211d; --soft: #6a655a; --rule: #d6d0c0;
+    --steel: #8f96a3; --steel-dark: #5d6470; --steel-light: #c9ced6; --belt: #3b3f47; --belt-mark: #7a808c;
+    --crate: #ead9b8; --crate-edge: #9a7b45; --crate-ink: #2c2110;
+    --go: #2e9e63; --wait: #e0a12b; --stop: #d2493b; --idle: #a9a59a;
+    --plate: #23211d; --plate-ink: #f4f1e8; --accent: #1f4e79;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace; --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --paper: #15161a; --card: #1d1f25; --ink: #ecebe6; --soft: #a3a199; --rule: #33363f; --track: #4a4e5a;
-      --go: #6fcf97; --go-bg: #17301f; --wait: #f2b04a; --wait-bg: #33270f; --stop: #f08a80; --stop-bg: #381714;
-      --quiet-bg: #262931; --accent: #8fbce6; color-scheme: dark; }
+    :root { --floor: #17181c; --card: #1f2127; --ink: #ecebe6; --soft: #a19f97; --rule: #353842;
+      --steel: #6f7684; --steel-dark: #474c57; --steel-light: #969ca8; --belt: #0f1013; --belt-mark: #5a606b;
+      --crate: #d8c39a; --crate-edge: #8a6c3a; --crate-ink: #20180a;
+      --plate: #ecebe6; --plate-ink: #17181c; --accent: #8fbce6; color-scheme: dark; }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.45 var(--sans); }
-  header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: baseline; padding: 18px 24px 12px; border-bottom: 1px solid var(--rule); }
-  h1 { font: 600 20px/1.2 var(--sans); margin: 0; letter-spacing: -0.01em; }
-  .project { font: 500 14px var(--mono); color: var(--accent); }
-  .meta { color: var(--soft); font-size: 13px; margin-left: auto; display: flex; gap: 12px; align-items: center; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--floor); color: var(--ink); font: 15px/1.45 var(--sans); }
+  header { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; padding: 14px 22px 10px; }
+  h1 { font: 600 19px/1.2 var(--sans); margin: 0; }
+  .project { font: 500 13.5px var(--mono); color: var(--accent); }
+  .meta { color: var(--soft); font-size: 13px; margin-left: auto; display: flex; gap: 10px; align-items: center; }
   button { font: inherit; font-size: 13px; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-  button:hover { border-color: var(--soft); }
-  button:focus-visible, .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  main { padding: 8px 24px 60px; max-width: 1500px; margin: 0 auto; }
-  section { margin-top: 26px; }
-  h2 { font: 600 12px var(--mono); text-transform: uppercase; letter-spacing: 0.09em; color: var(--soft); margin: 0 0 4px; }
-  .lede { color: var(--soft); font-size: 13px; margin: 0 0 12px; max-width: 75ch; }
-  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
-  .box { background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 12px 14px; min-width: 0; }
-  .hopper { flex: 1 1 240px; max-width: 420px; }
-  .name { font: 600 14px var(--mono); }
-  .count { font: 600 22px/1 var(--sans); float: right; color: var(--ink); }
-  .pill { display: inline-block; font-size: 12px; border-radius: 99px; padding: 1px 9px; margin: 6px 6px 0 0; background: var(--quiet-bg); color: var(--soft); white-space: nowrap; }
-  .pill.go { background: var(--go-bg); color: var(--go); } .pill.wait { background: var(--wait-bg); color: var(--wait); } .pill.stop { background: var(--stop-bg); color: var(--stop); }
-  .chips { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
-  .chip { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; background: transparent; border: 0; border-left: 3px solid var(--track); border-radius: 0; padding: 3px 0 3px 8px; font-size: 13.5px; color: var(--ink); cursor: pointer; }
-  .chip:hover { background: var(--quiet-bg); }
-  .chip.go { border-left-color: var(--go); } .chip.wait { border-left-color: var(--wait); } .chip.stop { border-left-color: var(--stop); }
-  .chip .n { font: 500 12.5px var(--mono); color: var(--soft); flex: none; }
-  .chip .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
-  .chip .w { font-size: 12px; color: var(--soft); flex: none; }
-  .more, .none { font-size: 12.5px; color: var(--soft); padding: 3px 0 0 11px; }
-  /* The track: stations joined left to right. */
-  .track { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; row-gap: 12px; }
-  .station { flex: 1 1 190px; min-width: 170px; position: relative; margin-right: 26px; }
-  .station::after { content: ""; position: absolute; right: -27px; top: 22px; width: 26px; border-top: 2px solid var(--track); }
-  .station:last-child { margin-right: 0; } .station:last-child::after { display: none; }
-  .station .name::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--track); margin-right: 7px; vertical-align: 1px; }
-  .station.gate { border-style: dashed; border-color: var(--soft); }
-  .station.gate .name::before { border-radius: 1px; transform: rotate(45deg); }
-  .says { font-size: 12.5px; color: var(--soft); margin-top: 4px; }
-  .line { margin-bottom: 14px; padding: 14px; background: transparent; border: 1px solid var(--rule); border-radius: 10px; }
-  .line-head { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; margin-bottom: 10px; }
-  .line-head .name { font-size: 15px; }
-  .feeds { font: 12px var(--mono); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60ch; }
-  .line-state { margin-left: auto; text-align: right; font-size: 13px; }
-  details { margin-top: 6px; font-size: 12.5px; } summary { cursor: pointer; color: var(--accent); }
-  details ul { margin: 6px 0 0; padding-left: 18px; color: var(--soft); } details code { font: 12px var(--mono); }
-  .notice { background: var(--wait-bg); color: var(--wait); border-radius: 8px; padding: 10px 14px; margin-top: 16px; font-size: 14px; }
-  .notice.stop { background: var(--stop-bg); color: var(--stop); }
-  .reading { color: var(--soft); font-size: 13px; font-style: italic; }
+  button:hover { border-color: var(--soft); } button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #stage { padding: 0 12px; overflow-x: auto; }
+  svg { display: block; width: 100%; min-width: 980px; height: auto; font-family: var(--sans); }
+  .notice { margin: 8px 22px; background: color-mix(in srgb, var(--wait) 22%, var(--card)); border-radius: 8px; padding: 9px 14px; font-size: 14px; }
+  .notice.stop { background: color-mix(in srgb, var(--stop) 22%, var(--card)); }
+  /* The drawing. */
+  .steel { fill: var(--steel); } .steel-dark { fill: var(--steel-dark); } .steel-light { fill: var(--steel-light); }
+  .outline { stroke: var(--steel-dark); stroke-width: 2; fill: none; stroke-linejoin: round; }
+  .belt { fill: var(--belt); } .roller { fill: var(--steel-light); stroke: var(--steel-dark); stroke-width: 1.5; }
+  .run { stroke: var(--belt-mark); stroke-width: 3; stroke-dasharray: 10 14; fill: none; stroke-linecap: round; }
+  .glass { fill: color-mix(in srgb, var(--accent) 30%, var(--card)); stroke: var(--steel-dark); stroke-width: 1.5; }
+  .plate { fill: var(--plate); } .plate-text { fill: var(--plate-ink); font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+  .sign { fill: var(--ink); font: 600 12px var(--mono); } .small { fill: var(--soft); font-size: 11px; } .zone { fill: var(--soft); font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; }
+  .count { fill: var(--ink); font: 700 17px var(--sans); }
+  .lamp { stroke: var(--steel-dark); stroke-width: 1.5; } .go { fill: var(--go); } .wait { fill: var(--wait); } .stop { fill: var(--stop); } .idle { fill: var(--idle); }
+  .hit { cursor: pointer; } .hit:hover .steel, .hit:hover .funnel { filter: brightness(1.08); }
+  .funnel { fill: var(--steel-light); stroke: var(--steel-dark); stroke-width: 2; stroke-linejoin: round; }
+  .skip { fill: var(--steel-dark); stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: round; }
+  .arm { stroke: var(--stop); stroke-width: 6; stroke-linecap: round; transition: transform .5s ease; transform-box: fill-box; transform-origin: 0% 50%; }
+  .arm.up { transform: rotate(-78deg); stroke: var(--go); }
+  .crate { cursor: pointer; transition: transform .55s cubic-bezier(.4,.1,.3,1), opacity .4s; }
+  .crate rect { fill: var(--crate); stroke: var(--crate-edge); stroke-width: 1.5; }
+  .crate text { fill: var(--crate-ink); font: 600 9px var(--mono); text-anchor: middle; pointer-events: none; }
+  .crate.c-stop rect { fill: color-mix(in srgb, var(--stop) 55%, var(--card)); stroke: var(--stop); stroke-width: 2; }
+  .crate.c-wait rect { fill: color-mix(in srgb, var(--wait) 70%, var(--card)); stroke: color-mix(in srgb, var(--wait) 60%, var(--ink)); stroke-width: 2; }
+  .crate.c-go rect { fill: color-mix(in srgb, var(--go) 45%, var(--card)); stroke: var(--go); stroke-width: 2; }
+  .crate.raw rect { fill: var(--card); stroke: var(--steel-dark); stroke-dasharray: 3 2; } .crate.raw text { fill: var(--soft); }
+  .crate:hover rect, .crate:focus rect { filter: brightness(1.12); }
+  .dim { opacity: .35; }
+  @media (prefers-reduced-motion: no-preference) {
+    .run { animation: roll 1.1s linear infinite; } .run.back { animation-direction: reverse; } .paused .run { animation-play-state: paused; }
+    @keyframes roll { to { stroke-dashoffset: -24; } }
+  }
+  /* The history bar. */
+  #history { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 22px; background: var(--card); border-top: 1px solid var(--rule); }
+  #history input[type=range] { flex: 1 1 260px; accent-color: var(--accent); }
+  #when { font: 600 13px var(--mono); min-width: 14ch; } #what { flex: 1 1 100%; font-size: 13.5px; color: var(--ink); min-height: 1.4em; overflow-wrap: anywhere; }
+  .key { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 2px 22px 10px; font-size: 12.5px; color: var(--soft); }
+  .key i { display: inline-block; width: 14px; height: 11px; border-radius: 2px; background: var(--crate); border: 2px solid var(--crate-edge); vertical-align: -1px; margin-right: 5px; }
+  .key i.k-stop { border-color: var(--stop); background: color-mix(in srgb, var(--stop) 55%, var(--card)); } .key i.k-wait { border-color: color-mix(in srgb, var(--wait) 60%, var(--ink)); background: color-mix(in srgb, var(--wait) 70%, var(--card)); } .key i.k-go { border-color: var(--go); background: color-mix(in srgb, var(--go) 45%, var(--card)); } .key i.k-raw { background: var(--card); border: 1.5px dashed var(--steel-dark); }
   /* The drawer: one thing in full. */
-  #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); background: var(--card); border-left: 1px solid var(--rule); padding: 20px 22px; overflow-y: auto; box-shadow: -12px 0 30px rgb(0 0 0 / 0.12); }
+  #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(430px, 100vw); background: var(--card); border-left: 1px solid var(--rule); padding: 18px 20px 80px; overflow-y: auto; box-shadow: -12px 0 30px rgb(0 0 0 / .14); z-index: 5; }
   #drawer[hidden] { display: none; }
-  #drawer h3 { font: 600 17px/1.3 var(--sans); margin: 6px 0 10px; overflow-wrap: anywhere; }
-  #drawer .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: 0.08em; color: var(--soft); margin: 16px 0 3px; }
+  #drawer h3 { font: 600 17px/1.3 var(--sans); margin: 8px 0 10px; overflow-wrap: anywhere; }
+  #drawer .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--soft); margin: 14px 0 3px; }
   #drawer p { margin: 0 0 6px; overflow-wrap: anywhere; } #drawer a { color: var(--accent); }
-  #drawer .theirs { border-left: 3px solid var(--rule); padding-left: 10px; color: var(--ink); }
-  footer { color: var(--soft); font-size: 12px; padding: 0 24px 30px; max-width: 1500px; margin: 0 auto; }
-  @media (prefers-reduced-motion: no-preference) { #drawer { transition: transform .15s ease-out; } }
+  #drawer .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
+  #drawer .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 3px 0 3px 8px; }
+  #drawer .row:hover { background: var(--floor); } #drawer .row .n { font: 500 12.5px var(--mono); color: var(--soft); } #drawer .row .w { margin-left: auto; font-size: 12px; color: var(--soft); white-space: nowrap; }
+  footer { color: var(--soft); font-size: 12px; padding: 4px 22px 16px; }
 </style>
 </head>
 <body>
 <header>
   <h1>The factory floor</h1>
   <span class="project" id="project"></span>
-  <span class="meta"><span id="asof"></span><button id="refresh" type="button">Read again</button></span>
+  <span class="meta"><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button></span>
 </header>
-<main id="floor"><p class="reading">Reading the factory's shape…</p></main>
+<div id="notices"></div>
+<div id="stage"><p class="notice" id="reading">Reading the factory's shape…</p></div>
+<div class="key" id="key" hidden>
+  <span><i class="k-raw"></i>a request, not started</span><span><i></i>a change, on its way</span><span><i class="k-wait"></i>needs a person</span>
+  <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span>Click anything to see it in full.</span>
+</div>
+<div id="history" hidden>
+  <button id="play" type="button">▶ Run the history</button><button id="back" type="button" aria-label="One step back">◀</button><button id="fwd" type="button" aria-label="One step on">▶</button>
+  <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Move through the history">
+  <span id="when"></span><button id="live" type="button">Now</button>
+  <div id="what"></div>
+</div>
 <aside id="drawer" hidden aria-label="Details"></aside>
 <footer>Read only: this page looks and changes nothing. Titles and review notes are other people's words, shown as written.</footer>
 <script>
 "use strict";
 // Every word that came from a project (a title, a reviewer's note, a label) is put on the page as text, never as markup.
+const NS = "http://www.w3.org/2000/svg";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
+const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
 const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) throw new Error(body.error || "The server could not answer."); return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
-const LISTED = 6;
-let shape = null, state = null, project = null;
+const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
+const W = 1400, BELT = 232, BACK = 318, CW = 26, CH = 20;
+let shape = null, state = null, past = null, project = null, at = null, timer = null;
+let svg = null, crateLayer = null, crates = new Map(), spots = {}, arms = {}, lamps = {};
 
-function chip(number, title, waited, tone, open) {
-  const b = el("button", "chip" + (tone ? " " + tone : ""));
-  b.type = "button";
-  add(b, el("span", "n", "#" + number), el("span", "t", title || "(no title)"), waited ? el("span", "w", waited) : null);
-  b.addEventListener("click", open);
-  return b;
-}
-function chips(items, make) {
-  const box = el("div", "chips");
-  items.slice(0, LISTED).forEach(i => box.append(make(i)));
-  if (items.length > LISTED) box.append(el("div", "more", "and " + (items.length - LISTED) + " more"));
-  return box;
-}
-function drawer(title, rows, url) {
+/* ── the drawer ─────────────────────────────────────────────────────────────── */
+function drawer(title, rows, url, list) {
   const d = document.getElementById("drawer");
   d.replaceChildren();
   const close = el("button", null, "Close"); close.type = "button"; close.addEventListener("click", () => { d.hidden = true; });
@@ -117,136 +125,314 @@ function drawer(title, rows, url) {
     d.append(el("div", "k", key));
     for (const line of Array.isArray(value) ? value : [value]) d.append(el("p", theirs ? "theirs" : null, String(line)));
   }
+  if (list && list.items.length) {
+    d.append(el("div", "k", list.title));
+    for (const i of list.items) { const b = el("button", "row"); b.type = "button"; add(b, el("span", "n", "#" + i.number), el("span", null, i.title || "(no title)"), el("span", "w", i.waited || "")); b.addEventListener("click", i.open); d.append(b); }
+  }
   if (url && /^https:\/\//.test(url)) { const a = el("a", null, "Open on GitHub"); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; add(d, el("div", "k", "Where"), add(el("p"), a)); }
   d.hidden = false; close.focus();
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape") document.getElementById("drawer").hidden = true; });
-
-function comingIn() {
-  const s = el("section");
-  add(s, el("h2", null, "Coming in"), el("p", "lede", "Hoppers are where requests wait before anybody works on them. Each hopper says whether work may start by itself."));
-  if (shape.hoppers_error) return add(s, el("div", "notice", "The factory file's hoppers cannot be used: " + shape.hoppers_error));
-  if (!shape.hoppers.length) return add(s, el("p", "none", "This factory names no hoppers. Work arrives at the front door as a pull request."));
-  const row = el("div", "row"), found = state && state.hoppers && state.hoppers.hoppers ? state.hoppers.hoppers : null;
-  for (const h of shape.hoppers) {
-    const box = el("div", "box hopper"), now = found && found.find(f => f.id === h.id), waiting = now ? now.waiting : null;
-    add(box, waiting ? el("span", "count", String(waiting.length)) : null, el("div", "name", h.id),
-        el("span", "pill " + (h.pick_up === "agent" ? "go" : "wait"), h.pick_up === "agent" ? "an agent may start these" : "each waits for a person"),
-        h.takes_leftovers ? el("span", "pill", "takes review leftovers") : null);
-    if (waiting && waiting.length) box.append(chips(waiting, i => chip(i.number, i.title, i.waited, i.building ? "go" : i.start ? "" : "wait", () => drawer(i.title, [
-      ["Hopper", h.id], ["Waiting", i.waited], ["May it start by itself?", i.building ? "It is being built, as #" + i.building : (i.start ? "Yes: " : "No: ") + (i.why || "")]], i.url))));
-    else box.append(el("div", "none", waiting ? "nothing waiting" : state ? "could not be read" : "…"));
-    row.append(box);
-  }
-  return add(s, row);
-}
-
-function frontDoor() {
-  const s = el("section");
-  add(s, el("h2", null, "The front door"), el("p", "lede", "Every change passes these before it may merge, whichever line it is for."));
-  const track = el("div", "track"), open = state ? state.open || [] : null;
-  const failedTests = c => c.tests === "failed", inReview = c => !failedTests(c) && c.stands !== "ready";
-  const label = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
-  const show = c => chip(c.number, c.title, c.waited, failedTests(c) || c.stands === "sent_back" || c.stands === "error" ? "stop" : c.stands === "person" ? "wait" : c.stands === "ready" ? "go" : "", () => drawer(c.title, [
-    ["Where it stands", label(c.stands) + (c.draft ? " (a draft)" : "")], ["For", c.waited], ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : null],
+const standLabel = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
+function openChange(c) {
+  drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands", c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
+    ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
-    ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url));
-  for (const st of shape.front_door) {
-    const box = el("div", "box station"), here = open ? open.filter(st.kind === "checks" ? failedTests : st.kind === "review" ? inReview : () => false) : [];
-    add(box, open && here.length ? el("span", "count", String(here.length)) : null, el("div", "name", st.id),
-        el("div", "says", st.kind === "checks" ? "Must pass: " + ((st.requires || []).join(", ") || "nothing named") : st.kind === "review"
-          ? "A reviewer who did not write the change reads it" + (st.automatic_reviewer ? "; an automatic reviewer may pass " + st.automatic_passes.join(", ") + " changes" : "") : "A station of this project's own"));
-    if (open && here.length) box.append(chips(here, show));
-    else if (st.kind !== "other") box.append(el("div", "none", open ? (st.kind === "checks" ? "no change is failing its tests" : "nothing in review") : "…"));
-    track.append(box);
+    ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url);
+}
+function openRequest(i, where) {
+  drawer(i.title || "Request #" + i.number, [["Request", "#" + i.number], ["Waiting in", where], ["For", i.waited],
+    ["May work start by itself?", i.building ? "It is being built, as change #" + i.building : i.start === undefined ? null : (i.start ? "Yes: " : "No: ") + (i.why || "")], ["Why it is here", i.kind ? i.why : null]], i.url);
+}
+
+/* ── drawing the building ───────────────────────────────────────────────────── */
+function hit(g, label, open) { g.setAttribute("class", (g.getAttribute("class") || "") + " hit"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", label); g.addEventListener("click", open); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }); return g; }
+function plate(x, y, text, width) { const w = width || Math.max(54, text.length * 7.6 + 16), g = S("g"); add(g, S("rect", {class: "plate", x: x - w / 2, y: y, width: w, height: 18, rx: 3}), S("text", {class: "plate-text", x: x, y: y + 13, "text-anchor": "middle"}, text)); return g; }
+function belt(x1, x2, y, back) {
+  const g = S("g");
+  add(g, S("rect", {class: "belt", x: x1, y: y, width: x2 - x1, height: 14, rx: 7}), S("line", {class: "run" + (back ? " back" : ""), x1: x1 + 8, y1: y + 7, x2: x2 - 8, y2: y + 7}));
+  for (let x = x1 + 16; x < x2 - 6; x += 46) g.append(S("circle", {class: "roller", cx: x, cy: y + 19, r: 5}));
+  return g;
+}
+function legs(x1, x2, y, floor) { const g = S("g"); for (const x of [x1, x2]) g.append(S("line", {class: "outline", x1: x, y1: y, x2: x, y2: floor})); return g; }
+function machine(x, y, w, name, kind, lamp) {
+  // A machine the belt runs through: a housing, a window, a lamp on top.
+  const g = S("g"), top = y - 64;
+  add(g, S("rect", {class: "steel-dark", x: x - w / 2 + 8, y: top - 10, width: w - 16, height: 12, rx: 3}), S("rect", {class: "steel", x: x - w / 2, y: top, width: w, height: 86, rx: 6}),
+      S("rect", {class: "glass", x: x - w / 2 + 12, y: top + 30, width: w - 24, height: 30, rx: 3}), S("rect", {class: "belt", x: x - w / 2 - 2, y: y, width: w + 4, height: 14}),
+      S("circle", {class: "lamp " + (lamp || "idle"), cx: x + w / 2 - 14, cy: top - 16, r: 7, id: null}), plate(x, top + 6, name, w - 16));
+  if (kind === "checks") add(g, S("path", {class: "outline", d: `M${x - 14} ${top + 52} a14 14 0 0 1 28 0`}), S("line", {class: "outline", x1: x, y1: top + 52, x2: x + 8, y2: top + 40}));
+  if (kind === "review") add(g, S("ellipse", {class: "outline", cx: x, cy: top + 45, rx: 15, ry: 8}), S("circle", {class: "steel-dark", cx: x, cy: top + 45, r: 4}));
+  return g;
+}
+function funnel(x, w, name, count, open, pick) {
+  const g = S("g"), top = 62, neck = 150;
+  add(g, legs(x - w / 2 + 6, x + w / 2 - 6, top + 30, BELT + 14), S("polygon", {class: "funnel", points: `${x - w / 2},${top} ${x + w / 2},${top} ${x + 16},${neck} ${x - 16},${neck}`}),
+      S("rect", {class: "steel-dark", x: x - w / 2 - 4, y: top - 7, width: w + 8, height: 9, rx: 3}), S("rect", {class: "steel", x: x - 13, y: neck, width: 26, height: 30}),
+      S("rect", {class: "lamp " + (pick === "agent" ? "go" : "wait"), x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("line", {class: "outline", x1: x, y1: neck + 31, x2: x, y2: BELT - 4}),
+      plate(x, top - 30, name, Math.min(w + 6, Math.max(60, name.length * 7.6 + 16))), S("text", {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count)),
+      S("text", {class: "small", x: x, y: BELT + 42, "text-anchor": "middle"}, pick === "agent" ? "opens by itself" : "a person opens it"));
+  return hit(g, "Hopper " + name, open);
+}
+function skip(x, y, w, name, count, open) {
+  const g = S("g");
+  add(g, S("polygon", {class: "skip", points: `${x - w / 2},${y} ${x + w / 2},${y} ${x + w / 2 - 14},${y + 62} ${x - w / 2 + 14},${y + 62}`}), S("rect", {class: "steel", x: x - w / 2 - 5, y: y - 6, width: w + 10, height: 8, rx: 3}),
+      plate(x, y + 70, name), S("text", {class: "count", x: x + w / 2 + 12, y: y + 20}, count == null ? "" : String(count)));
+  return hit(g, "The bin", open);
+}
+function barrier(x, y, id, open) {
+  const g = S("g"), arm = S("line", {class: "arm", x1: x, y1: y - 26, x2: x + 58, y2: y - 26});
+  add(g, S("rect", {class: "steel-dark", x: x - 7, y: y - 40, width: 14, height: 54, rx: 3}), S("circle", {class: "steel-light", cx: x, cy: y - 26, r: 6}), arm, plate(x + 20, y - 70, "gate"));
+  arms[id] = arm;
+  return hit(g, "The gate on line " + id, open);
+}
+function dock(x, y, id, open) {
+  const g = S("g"), lamp = S("circle", {class: "lamp idle", cx: x + 118, cy: y - 58, r: 7});
+  add(g, S("rect", {class: "steel-dark", x: x, y: y - 46, width: 130, height: 60, rx: 4}), S("rect", {class: "glass", x: x + 10, y: y - 36, width: 110, height: 34, rx: 3}), S("polygon", {class: "steel", points: `${x - 6},${y - 46} ${x + 136},${y - 46} ${x + 124},${y - 62} ${x + 6},${y - 62}`}),
+      lamp, plate(x + 65, y + 22, "live"));
+  lamps[id] = lamp;
+  return hit(g, "What is live on line " + id, open);
+}
+
+function build() {
+  // The building, from the factory's shape alone. Where crates may stand is remembered in `spots`.
+  const stage = document.getElementById("stage"), nLines = shape.lines.length, top2 = 520, lineGap = 150, H = top2 + Math.max(nLines, 1) * lineGap + 20;
+  spots = {}; arms = {}; lamps = {}; crates = new Map();
+  svg = S("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "A drawing of the factory: hoppers, a conveyor through the stations every change passes, a return belt, the bin, and each release line."});
+  const hoppers = shape.hoppers || [], n = hoppers.length, zone = 560, hw = n ? Math.min(150, (zone - 60) / n - 18) : 0;
+  add(svg, S("text", {class: "zone", x: 30, y: 20}, "What comes in"), S("text", {class: "zone", x: 640, y: 20}, "The front door: every change passes these"));
+  // The main belt and the return belt under it.
+  add(svg, belt(30, 1300, BELT), belt(180, 1150, BACK, true), S("text", {class: "small", x: 660, y: BACK + 42, "text-anchor": "middle"}, "sent back: round again to whoever built it"));
+  for (const x of [180, 1150]) svg.append(legs(x + 10, x + 10, BELT + 14, BACK));
+  hoppers.forEach((h, i) => {
+    const x = 60 + hw / 2 + i * (hw + 18) + 10, now = state && state.hoppers && state.hoppers.hoppers ? state.hoppers.hoppers.find(f => f.id === h.id) : null, waiting = now ? now.waiting : null;
+    svg.append(funnel(x, hw, short(h.id, 14), waiting ? waiting.length : null, () => drawer("Hopper: " + h.id, [["What it is", "Where requests wait before anybody works on them (the label “" + h.label + "”)."],
+      ["Who may start work", h.pick_up === "agent" ? "An agent may start on these by itself." : "Each waits for a person to give the go-ahead."], ["Also", h.takes_leftovers ? "A review's leftover points land here." : null]], null,
+      {title: waiting ? plural(waiting.length, "request") + " waiting" : "Waiting", items: (waiting || []).map(w => ({...w, open: () => openRequest(w, h.id)}))}), h.pick_up));
+    spots["hopper:" + h.id] = {x: x - Math.min(hw, 110) / 2 + 8, y: 70, cols: Math.max(2, Math.floor((Math.min(hw, 110) - 12) / (CW + 2))), rows: 3, dx: CW + 2, dy: CH + 2};
+  });
+  if (!n) svg.append(S("text", {class: "small", x: 40, y: 150}, "No hoppers named: work arrives as a pull request."));
+  // The bench, where a request becomes a change.
+  const bench = S("g");
+  add(bench, S("rect", {class: "steel", x: 600, y: BELT - 34, width: 84, height: 34, rx: 4}), S("line", {class: "outline", x1: 628, y1: BELT - 34, x2: 648, y2: BELT - 70}), S("line", {class: "outline", x1: 648, y1: BELT - 70, x2: 676, y2: BELT - 50}), S("circle", {class: "steel-dark", cx: 648, cy: BELT - 70, r: 5}), plate(642, BELT - 98, "built here"));
+  svg.append(bench);
+  spots.bench = {x: 606, y: BELT - CH - 2, cols: 3, rows: 1, dx: CW + 1, dy: 0};
+  // The front door's machines, in the file's order.
+  const door = shape.front_door.filter(s => s.kind !== "other"), mx = [800, 1000];
+  door.slice(0, 2).forEach((st, i) => {
+    const x = door.length === 1 ? 900 : mx[i], g = machine(x, BELT, 124, st.kind === "checks" ? "tests" : "review", st.kind);
+    hit(g, st.kind === "checks" ? "The tests" : "The review", () => drawer(st.kind === "checks" ? "Tests (“" + st.id + "”)" : "Review (“" + st.id + "”)", st.kind === "checks"
+      ? [["What it does", "Runs the project's checks on every change."], ["Must pass", st.requires], ["A change that fails", "Goes round again on the return belt, back to whoever built it."]]
+      : [["What it does", "A reviewer who did not write the change reads it."], ["Automatic reviewer", st.automatic_reviewer ? "Yes. Its pass counts for: " + st.automatic_passes.join(", ") + ". A higher-risk change still needs a person." : "No: a person or their agent records each review."],
+         ["Skipped for", st.skipped_when_only && st.skipped_when_only.length ? "Changes that touch only: " + st.skipped_when_only.slice(0, 8).join(", ") : null], ["Sent back", "Goes round again on the return belt."]],
+      null, {title: "Here now", items: placedAt(st.kind === "checks" ? "tests" : "review").map(c => ({...c, open: () => openChange(c)}))}));
+    svg.append(g);
+    spots[st.kind === "checks" ? "tests" : "review"] = {x: x - 62 - CW - 6, y: BELT - CH - 2, cols: 4, rows: 3, dx: -(CW + 2), dy: -(CH + 2)};
+    svg.append(S("line", {class: "outline", "stroke-dasharray": "4 4", x1: x + 30, y1: BELT + 26, x2: x + 30, y2: BACK - 2}));
+  });
+  if (!spots.tests) spots.tests = spots.review || {x: 760, y: BELT - CH - 2, cols: 4, rows: 2, dx: -(CW + 2), dy: -(CH + 2)};
+  if (!spots.review) spots.review = spots.tests;
+  add(svg, plate(1195, BELT - 60, "ready to merge"), S("rect", {class: "steel-light", x: 1120, y: BELT - 6, width: 150, height: 6}));
+  spots.ready = {x: 1124, y: BELT - CH - 8, cols: 5, rows: 3, dx: CW + 2, dy: -(CH + 2)};
+  spots.back = {x: 1100, y: BACK - CH - 2, cols: 30, rows: 1, dx: -(CW + 3), dy: 0};
+  spots.merged = {x: 1260, y: top2 - 40 - CH - 6, cols: 36, rows: 1, dx: -(CW + 3), dy: 0};
+  spots.gone = {x: -60, y: BACK, cols: 1, rows: 1, dx: 0, dy: 0};
+  // The bin, at the end of the return belt.
+  const bin = state && state.hoppers ? state.hoppers.bin : null;
+  if (shape.bin) {
+    svg.append(skip(100, BACK + 24, 130, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
+      {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => openRequest(i, "the bin")}))})));
+    spots.bin = {x: 100 - 44, y: BACK + 30, cols: 3, rows: 2, dx: CW + 3, dy: CH + 3};
   }
-  const ready = open ? open.filter(c => c.stands === "ready" && !failedTests(c)) : [], out = el("div", "box station");
-  add(out, open && ready.length ? el("span", "count", String(ready.length)) : null, el("div", "name", "ready to merge"), el("div", "says", "Passed, and waiting for whoever merges"));
-  out.append(open && ready.length ? chips(ready, show) : el("div", "none", open ? "nothing waiting to merge" : "…"));
-  track.append(out);
-  add(s, track);
-  if (state && state.summary) s.append(el("p", "says", "In the last " + plural(state.days, "day") + ": " + plural(state.summary.accepted, "change") + " accepted, "
-    + state.summary.accepted_first_time + " first time; sent back " + plural(state.summary.send_backs, "time") + "."));
-  return s;
+  // From merged, an overhead belt carries work down and across to the lines.
+  add(svg, S("path", {class: "outline", "stroke-width": 10, d: `M1310 ${BELT + 14} V${top2 - 40} H44 V${top2 + (Math.max(nLines, 1) - 1) * lineGap + 70}`}),
+      S("path", {class: "run", d: `M1310 ${BELT + 18} V${top2 - 40} H44 V${top2 + (Math.max(nLines, 1) - 1) * lineGap + 70}`}),
+      S("text", {class: "zone", x: 70, y: top2 - 50}, "Merged work travels its release line"));
+  if (shape.lines_error) svg.append(S("text", {class: "small", x: 70, y: top2 + 20}, "The factory file's lines cannot be used: " + short(shape.lines_error, 150)));
+  if (!nLines && !shape.lines_error) svg.append(S("text", {class: "small", x: 70, y: top2 + 20}, "This factory names no release lines yet."));
+  shape.lines.forEach((line, i) => {
+    const y = top2 + i * lineGap + 70, stations = line.stations, x0 = 250, x1 = 1040, step = stations.length ? (x1 - x0) / stations.length : 0;
+    add(svg, S("line", {class: "outline", "stroke-width": 10, x1: 44, y1: y + 7, x2: 110, y2: y + 7}), belt(100, 1215, y), plate(150, y - 70, short(line.id, 16)),
+        S("text", {class: "small", x: 100, y: y + 44}, "fed by " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), 70)));
+    stations.forEach((st, k) => {
+      const x = x0 + step * k + step / 2;
+      if (st.kind === "gate" && st.gate) {
+        svg.append(barrier(x, y, line.id, () => drawer("The gate on “" + line.id + "”", [["What it is", "The point where a release either goes out by itself or waits for a person."],
+          ["By its rules", st.gate.unattended ? "It may release without a person." : "A person starts every release."], ["It waits for a person when", st.gate.holds_when.map(h => h.text + (h.paths && h.paths.length ? ": " + h.paths.slice(0, 6).join(", ") : "")).concat(st.gate.always_holds_when)],
+          ["Right now", lineNow(line.id)]])));
+        spots["gate:" + line.id] = {x: x - CW - 12, y: y - CH - 2, cols: 8, rows: 2, dx: -(CW + 2), dy: -(CH + 2)};
+      } else svg.append(hit(machine(x, y, Math.min(120, step - 30), short(st.id, 12), "station"), "Station " + st.id, () => drawer("Station: " + st.id, [["Line", line.id], ["What it is", "A step of this line's own. The project decides what happens here."]])));
+    });
+    if (!stations.some(s => s.kind === "gate")) spots["gate:" + line.id] = {x: 1090, y: y - CH - 2, cols: 6, rows: 2, dx: -(CW + 2), dy: -(CH + 2)};
+    svg.append(dock(1225, y, line.id, () => { const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null;
+      drawer("Line “" + line.id + "”: what is live", [["Fed by", line.feeds.slice(0, 12)], ["Right now", lineNow(line.id)], ["Last released", now && now.last_released ? now.last_released.ago + " ago" + (now.last_released.by_hand ? ", started by a person" : "") + (now.last_released.carries.length ? ", carrying " + now.last_released.carries.map(x => "#" + x).join(", ") : "") : null],
+        ["In the last " + (state ? state.days : 7) + " days", now ? plural(now.released, "release") + ", " + now.held + " held, " + now.undone + " undone, " + now.failed + " failed" : null],
+        ["Watched afterwards", line.watch ? "Yes, by " + line.watch : "No watch is named for this line."]], now && now.now ? now.now.url : null); }));
+    if (line.watch) add(svg, S("rect", {class: "steel-dark", x: 1090, y: y - 86, width: 6, height: 86}), S("rect", {class: "steel", x: 1078, y: y - 104, width: 30, height: 20, rx: 3}), S("circle", {class: "glass", cx: 1093, cy: y - 94, r: 5}), S("text", {class: "small", x: 1093, y: y - 110, "text-anchor": "middle"}, "watch"));
+    spots["dock:" + line.id] = {x: 1235, y: y - 34, cols: 4, rows: 1, dx: CW + 1, dy: 0};
+  });
+  crateLayer = S("g");
+  svg.append(crateLayer);
+  stage.replaceChildren(svg);
+  document.getElementById("key").hidden = false;
+}
+function lineNow(id) {
+  if (!state) return "Still reading…";
+  const now = (state.lines || []).find(l => l.line === id), line = shape.lines.find(l => l.id === id);
+  if (!line.workflow) return "This line's releases are not followed (the factory file names no workflow for it).";
+  if (!now) return "Its releases could not be read.";
+  if (now.stopped_by === null) return "Whether an alert is stopping it could not be read.";
+  if (now.stopped_by.length) return "Stopped: an alert is open (" + now.stopped_by.map(x => "#" + x.number).join(", ") + "). Nothing more goes out by itself until a person closes it.";
+  if (now.now && now.now.what === "held") return "Held for a person, " + now.now.ago + " ago" + (now.now.carries.length ? ", carrying " + now.now.carries.map(x => "#" + x).join(", ") : "") + ". " + (now.now.why || "");
+  if (now.now && (now.now.what === "undone" || now.now.what === "failed")) return "The last release was " + now.now.what + ", " + now.now.ago + " ago.";
+  return now.last_released ? "Flowing." : "No release decided by the factory's gate has been seen yet.";
 }
 
-function gateBox(g) {
-  const box = el("div", "box station gate");
-  add(box, el("div", "name", "gate"), el("span", "pill " + (g.unattended ? "go" : "wait"), g.unattended ? "releases by itself" : "a person releases"));
-  const d = el("details"), list = el("ul");
-  d.append(el("summary", null, "Waits for a person when… (" + (g.holds_when.length + g.always_holds_when.length) + ")"));
-  for (const h of g.holds_when) { const li = el("li", null, h.text); if (h.paths && h.paths.length) add(li, document.createTextNode(": "), el("code", null, h.paths.slice(0, 6).join(", ") + (h.paths.length > 6 ? ", …" : ""))); list.append(li); }
-  for (const text of g.always_holds_when) list.append(el("li", null, text + " (always)"));
-  return add(box, add(d, list));
+/* ── where each crate is ────────────────────────────────────────────────────── */
+function placedAt(where) { return liveLayout().filter(c => c.where === where).map(c => c.data); }
+function liveLayout() {
+  // Now: from the state. Each crate has a place and a tone.
+  const out = [];
+  if (!state) return out;
+  for (const c of state.open || []) {
+    const failing = c.tests === "failed";
+    const where = failing || c.stands === "sent_back" ? "back" : c.stands === "ready" && !c.draft ? "ready" : c.tests == null && c.stands === "quiet" ? "tests" : "review";
+    out.push({id: "c" + c.number, n: c.number, where, tone: failing || c.stands === "sent_back" || c.stands === "error" ? "stop" : c.stands === "person" ? "wait" : c.stands === "ready" ? "go" : "", data: c, open: () => openChange(c)});
+  }
+  for (const h of (state.hoppers && state.hoppers.hoppers) || []) for (const i of h.waiting) if (!i.building) out.push({id: "r" + i.number, n: i.number, where: "hopper:" + h.id, raw: true, tone: "", data: i, open: () => openRequest(i, h.id)});
+  for (const i of (state.hoppers && state.hoppers.bin && state.hoppers.bin.items) || []) if (!i.change) out.push({id: "r" + i.number, n: i.number, where: "bin", raw: true, tone: "wait", data: i, open: () => openRequest(i, "the bin")});
+  for (const l of state.lines || []) {
+    const n = l.now;
+    if (n && n.what === "held") for (const k of n.carries.slice(0, 12)) out.push({id: "c" + k, n: k, where: "gate:" + l.line, tone: "wait", data: {number: k}, open: () => openMerged(k)});
+    else if (l.last_released) for (const k of l.last_released.carries.slice(0, 4)) out.push({id: "c" + k, n: k, where: "dock:" + l.line, tone: "go", data: {number: k}, open: () => openMerged(k)});
+  }
+  return out;
 }
-
-function lines() {
-  const s = el("section");
-  add(s, el("h2", null, "The lines"), el("p", "lede", "Each line releases one part of the product. Work that merges travels its line's stations, left to right."));
-  if (shape.lines_error) return add(s, el("div", "notice", "The factory file's lines cannot be used: " + shape.lines_error));
-  if (!shape.lines.length) return add(s, el("p", "none", "This factory names no release lines yet."));
-  for (const line of shape.lines) {
-    const box = el("div", "line"), head = el("div", "line-head"), now = state && state.lines ? state.lines.find(l => l.line === line.id) : null, st = el("div", "line-state");
-    add(head, el("span", "name", line.id), el("span", "feeds", "fed by " + line.feeds.slice(0, 4).join(", ") + (line.feeds.length > 4 ? ", and " + (line.feeds.length - 4) + " more" : "")));
-    if (!line.workflow) st.append(el("span", "pill", "its releases are not followed"));
-    else if (!state) st.append(el("span", "reading", "…"));
-    else if (!now) st.append(el("span", "pill", "its releases could not be read"));
-    else {
-      const stopped = now.stopped_by || [], last = now.last_released, n = now.now;
-      if (stopped.length) st.append(el("span", "pill stop", "stopped by " + stopped.map(x => "#" + x.number).join(", ")));
-      else if (n && n.what === "held") st.append(el("span", "pill wait", "held, " + n.ago + " ago"));
-      else if (n && (n.what === "undone" || n.what === "failed")) st.append(el("span", "pill stop", n.what + ", " + n.ago + " ago"));
-      else if (last) st.append(el("span", "pill go", "flowing"));
-      else st.append(el("span", "pill", "no release seen yet"));
-      if (n && n.what === "held" && n.why) st.append(el("div", "says", n.why));
-      if (last) st.append(el("div", "says", "Last released " + last.ago + " ago" + (last.carries && last.carries.length ? ", carrying " + last.carries.map(x => "#" + x).join(", ") : "") + (last.by_hand ? ", by hand" : "")));
+function openMerged(n) { const c = state && (state.accepted || []).find(x => x.number === n); if (c) openChange(c); else drawer("Change #" + n, [["Where it stands", "Accepted, and on its release line."]]); }
+const STEP_WORDS = {opened: "was opened", new_version: "got a new version", tests_passed: "passed its tests", tests_failed: "failed its tests", review_passed: "passed review", sent_back: "was sent back", merged: "was accepted", closed: "was closed without being accepted",
+  held: "was held at the gate for a person", released: "was released", undone: "was undone after release", failed: "failed part-way"};
+function pastLayout(index) {
+  // Then: replay the steps up to `index`. A change is wherever its last step put it.
+  const where = new Map(), tone = new Map(), gates = {};
+  for (const s of past.steps.slice(0, index + 1)) {
+    if (s.change != null) {
+      const k = s.change;
+      if (s.step === "opened" || s.step === "new_version") { where.set(k, "tests"); tone.set(k, ""); }
+      else if (s.step === "tests_passed") { if (where.get(k) === "tests" || !where.has(k)) { where.set(k, "review"); tone.set(k, ""); } }
+      else if (s.step === "tests_failed" || s.step === "sent_back") { where.set(k, "back"); tone.set(k, "stop"); }
+      else if (s.step === "review_passed") { where.set(k, "ready"); tone.set(k, "go"); }
+      else if (s.step === "merged") { where.set(k, "merged"); tone.set(k, "go"); }
+      else if (s.step === "closed") where.delete(k);
+    } else if (s.line) {
+      gates[s.line] = s.step;
+      for (const k of s.carries || []) { where.set(k, s.step === "released" ? "dock:" + s.line : "gate:" + s.line); tone.set(k, s.step === "released" ? "go" : s.step === "held" ? "wait" : "stop"); }
     }
-    head.append(st);
-    const track = el("div", "track");
-    if (!line.stations.length) track.append(el("p", "none", "No stations are named for this line."));
-    for (const station of line.stations) track.append(station.kind === "gate" && station.gate ? gateBox(station.gate) : add(el("div", "box station"), el("div", "name", station.id)));
-    s.append(add(box, head, track));
   }
-  return s;
+  const out = [];
+  for (const [k, w] of where) if (w !== "merged" || true) out.push({id: "c" + k, n: k, where: w, tone: tone.get(k) || "", data: {number: k}, open: () => { const c = past.changes[k] || {}; drawer(c.title || "Change #" + k, [["Change", "#" + k], ["At this point in the history", STEP_WORDS[lastStep(k, index)] ? "It " + STEP_WORDS[lastStep(k, index)] + "." : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url); }});
+  return {crates: out, gates};
+}
+function lastStep(k, index) { let found = null; for (const s of past.steps.slice(0, index + 1)) if (s.change === k || (s.carries || []).includes(k)) found = s.step; return found; }
+
+function place(layout) {
+  // Put every crate where the layout says; ones that are new appear, ones that are gone leave.
+  const seen = new Set(), used = {};
+  for (const c of layout) {
+    const spot = spots[c.where] || spots.gone, k = used[c.where] = (used[c.where] || 0) + 1, cap = spot.cols * spot.rows;
+    if (k > cap) continue;                                 // the count on the plate says how many there really are
+    const i = k - 1, x = spot.x + (i % spot.cols) * spot.dx, y = spot.y + Math.floor(i / spot.cols) * spot.dy;
+    let g = crates.get(c.id);
+    if (!g) {
+      g = S("g", {tabindex: "0", role: "button"});
+      add(g, S("rect", {x: 0, y: 0, width: CW, height: CH, rx: 3}), S("text", {x: CW / 2, y: CH - 6}, String(c.n)));
+      g.style.opacity = "0"; g.style.transform = `translate(${x}px, ${y - 14}px)`;
+      crateLayer.append(g); crates.set(c.id, g);
+      requestAnimationFrame(() => { g.style.opacity = "1"; });
+    }
+    g.setAttribute("class", "crate" + (c.raw ? " raw" : "") + (c.tone ? " c-" + c.tone : ""));
+    g.setAttribute("aria-label", (c.raw ? "Request " : "Change ") + c.n);
+    g.onclick = c.open; g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); c.open(); } };
+    requestAnimationFrame(() => { g.style.transform = `translate(${x}px, ${y}px)`; });
+    seen.add(c.id);
+  }
+  for (const [id, g] of crates) if (!seen.has(id)) { g.style.opacity = "0"; crates.delete(id); setTimeout(() => g.remove(), 450); }
+}
+function setGates(pastGates) {
+  for (const line of shape.lines) {
+    const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null, arm = arms[line.id], lamp = lamps[line.id];
+    let tone = "idle", up = false;
+    if (pastGates) { const s = pastGates[line.id]; tone = s === "released" ? "go" : s === "held" ? "wait" : s ? "stop" : "idle"; up = s === "released"; }
+    else if (now) {
+      const stopped = now.stopped_by === null || (now.stopped_by || []).length, n = now.now;
+      tone = stopped || (n && (n.what === "undone" || n.what === "failed")) ? "stop" : n && n.what === "held" ? "wait" : now.last_released ? "go" : "idle";
+      up = tone === "go";
+    }
+    if (arm) arm.setAttribute("class", "arm" + (up ? " up" : ""));
+    if (lamp) lamp.setAttribute("class", "lamp " + tone);
+  }
 }
 
-function theBin() {
-  const s = el("section"), bin = state && state.hoppers ? state.hoppers.bin : undefined;
-  add(s, el("h2", null, "The bin"), el("p", "lede", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."));
-  if (!shape.bin) return add(s, el("p", "none", "This factory names no bin."));
-  if (!state) return add(s, el("p", "reading", "…"));
-  if (!bin) return add(s, el("p", "none", "The bin could not be read."));
-  if (!bin.items.length) return add(s, add(el("div", "box"), el("span", "pill go", "empty"), el("span", "says", " nothing is waiting for a person to decide")));
-  return add(s, add(el("div", "box"), el("span", "count", String(bin.items.length)), el("div", "name", "waiting for a person"),
-    chips(bin.items, i => chip(i.number, i.title, i.waited, "wait", () => drawer(i.title, [["Why it is here", i.why], ["For", i.waited]], i.url)))));
+/* ── now, and then ──────────────────────────────────────────────────────────── */
+function show() {
+  const bar = document.getElementById("history"), scrub = document.getElementById("scrub"), when = document.getElementById("when"), what = document.getElementById("what");
+  const then = at != null && past && past.steps.length;
+  svg.classList.toggle("paused", !!then && !timer);
+  for (const key in spots) if (key.startsWith("hopper:") || key === "bin") { /* the hoppers' own history is not kept yet */ }
+  if (then) {
+    const s = past.steps[at], laid = pastLayout(at);
+    place(laid.crates); setGates(laid.gates);
+    when.textContent = new Date(s.when).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"});
+    const title = s.change != null ? (past.changes[s.change] || {}).title : null;
+    what.textContent = "Step " + (at + 1) + " of " + past.steps.length + ": " + (s.change != null ? "change #" + s.change + (title ? " (" + short(title, 60) + ")" : "") + " " + STEP_WORDS[s.step] + (s.by ? ", by " + s.by : "")
+      : "a release on line “" + s.line + "” " + STEP_WORDS[s.step] + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + (s.by ? ", started by " + s.by : "")) + ". Hoppers and the bin are not shown in the history yet.";
+  } else {
+    place(liveLayout()); setGates(null);
+    when.textContent = "now";
+    what.textContent = past ? (past.steps.length ? plural(past.steps.length, "step") + " recorded since " + new Date(past.from).toLocaleDateString([], {weekday: "long", day: "numeric", month: "short"}) + ". Press play to watch them run." : "Nothing has happened in the last " + plural(past.days, "day") + ".") : "";
+  }
+  bar.hidden = !past;
+  if (past) { scrub.max = String(Math.max(0, past.steps.length - 1)); scrub.value = String(then ? at : past.steps.length - 1); scrub.disabled = !past.steps.length; }
+  document.getElementById("play").textContent = timer ? "❚❚ Pause" : "▶ Run the history";
+  document.getElementById("live").disabled = !then;
 }
+function stop() { if (timer) { clearInterval(timer); timer = null; } }
+function go(to) { if (!past || !past.steps.length) return; at = Math.max(0, Math.min(past.steps.length - 1, to)); show(); }
+document.getElementById("play").addEventListener("click", () => {
+  if (timer) { stop(); show(); return; }
+  if (!past || !past.steps.length) return;
+  if (at == null || at >= past.steps.length - 1) at = -1;
+  timer = setInterval(() => { if (at >= past.steps.length - 1) { stop(); show(); } else go(at + 1); }, 650);
+  go(at + 1);
+});
+document.getElementById("back").addEventListener("click", () => { stop(); go((at == null ? past.steps.length - 1 : at) - 1); });
+document.getElementById("fwd").addEventListener("click", () => { stop(); go((at == null ? past.steps.length - 1 : at) + 1); });
+document.getElementById("scrub").addEventListener("input", e => { stop(); go(Number(e.target.value)); });
+document.getElementById("live").addEventListener("click", () => { stop(); at = null; show(); });
 
-function draw(problem) {
-  const floor = document.getElementById("floor");
-  floor.replaceChildren();
-  if (problem) floor.append(el("div", "notice stop", problem));
-  if (!shape) return;
-  if (!state && !problem) floor.append(el("p", "reading", "Reading today's work from GitHub. A busy project takes up to a minute…"));
-  add(floor, comingIn(), frontDoor(), lines(), theBin());
-  document.getElementById("asof").textContent = state ? "as of " + new Date(state.as_of).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : "";
-}
-
-async function read() {
+function notice(text, stopTone) { const box = document.getElementById("notices"); box.replaceChildren(); if (text) box.append(el("div", "notice" + (stopTone ? " stop" : ""), text)); }
+async function read(again) {
   const button = document.getElementById("refresh");
   button.disabled = true;
   try {
     if (!project) project = (await api("projects")).projects[0].id;
     document.getElementById("project").textContent = project;
-    shape = await api("projects/" + project + "/describe");
-    draw();
-    state = await api("projects/" + project + "/state");
-    draw();
-  } catch (e) { draw(String(e.message || e)); }
+    if (!shape) { shape = await api("projects/" + project + "/describe"); build(); }
+    if (!state) notice("Reading today's work from GitHub. A busy project takes up to a minute…");
+    const fresh = await api("projects/" + project + "/state" + (again ? "?fresh=1" : ""));
+    state = fresh; build();
+    past = await api("projects/" + project + "/history");
+    notice(state.open_cut_short ? "This project has more open changes than were read: the floor shows the newest." : "");
+    const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left this hour" : "";
+    document.getElementById("asof").textContent = "as of " + new Date(state.as_of).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
+      + (g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "");
+    show();
+  } catch (e) { notice(String(e.message || e), true); }
   button.disabled = false;
 }
-document.getElementById("refresh").addEventListener("click", () => { state = null; read(); });
+document.getElementById("refresh").addEventListener("click", () => { stop(); at = null; read(true); });
 read();
-setInterval(() => { if (document.visibilityState === "visible") read(); }, 120000);
+// It does not read again by itself. One reading of a busy project is several hundred requests of your hourly
+// GitHub allowance, so the page reads when it opens and when you press "Read again".
 </script>
 </body>
 </html>

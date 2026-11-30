@@ -202,6 +202,15 @@ class AtOnce(unittest.TestCase):
         app.answer(projects, "/api/v1/projects/example/shop/state?watch=1", {})
         self.assertEqual(len(waiting), 2)
 
+    def test_what_is_remembered_of_ended_changes_begins_from_the_kept_reading(self):
+        kept_one = history.History()
+        kept_one.reading = {**report("2026-01-05T00:00:00Z"), "rules": "abc", "accepted": [{"number": 9, "updated": "u9", "events": [{"type": "change.merged"}]}, {"number": 8, "events": []}],
+                            "closed": [{"number": 7, "updated": "u7", "events": []}]}
+        projects = app.Projects({"example/shop": "t", "example/other": "t"}, hub=lambda n, t: object(), histories=lambda n: kept_one if n == "example/shop" else history.History())
+        seeded = projects._settled("example/shop")
+        self.assertEqual(seeded, {9: ("u9", [{"type": "change.merged"}], "2026-01-05T00:00:00Z"), 7: ("u7", [], "2026-01-05T00:00:00Z"), "rules": "abc"})
+        self.assertEqual(projects._settled("example/other"), {})             # each project its own; a kept reading without `updated` seeds nothing
+
     def test_read_again_waits_for_github(self):
         kept_one = history.History()
         kept_one.reading = report("2026-01-05T00:00:00Z")

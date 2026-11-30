@@ -254,6 +254,52 @@ class Recent(unittest.TestCase):
         self.assertIn("14 changes accepted", text)
         self.assertIn("...and 4 more.", text)
 
+    def test_a_change_that_ended_long_ago_and_was_not_touched_is_not_asked_about_again(self):
+        ended = lambda n, at, upd: {**pull(n, state="closed", merged_at=at, closed_at=at), "created_at": "2026-01-13T10:00:00Z", "updated_at": upd}      # noqa: E731
+        long_ago, lately = (NOW - datetime.timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ"), (NOW - datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        prs = [ended(1, long_ago, "u1"), ended(2, long_ago, "u2"), ended(3, lately, "u3"), pull(4)]
+        remembered = {}
+        first = Hub(prs)
+        one = status.gather(first, config.parse(RULES), 7, NOW, keep_events=True, remembered=remembered)
+        self.assertEqual(sorted(n for n in remembered if n != "rules"), [1, 2, 3])      # what ended is remembered; what is open is not
+        again = Hub(prs)
+        two = status.gather(again, config.parse(RULES), 7, NOW, keep_events=True, remembered=remembered)
+        about = lambda hub, n: [p for p in hub.asked if f"/{n}/" in p or p.endswith(f"/{n}")]      # noqa: E731
+        self.assertTrue(about(first, 1) and about(first, 2))
+        self.assertEqual((about(again, 1), about(again, 2)), ([], []))       # settled: not asked about
+        self.assertTrue(about(again, 3) and about(again, 4))                 # ended only lately, and still open: read
+        self.assertEqual([c["events"] for c in one["accepted"]], [c["events"] for c in two["accepted"]])
+        self.assertLess(len(again.asked), len(first.asked))
+        # Touched since (a comment, a label): read again.
+        touched = Hub([ended(1, long_ago, "u1-later"), *prs[1:]])
+        status.gather(touched, config.parse(RULES), 7, NOW, keep_events=True, remembered=remembered)
+        self.assertTrue(about(touched, 1))
+        self.assertEqual(about(touched, 2), [])
+        # A change last read soon after it ended is read again, however long ago that now is: a check still
+        # running at the merge reports without touching the pull request.
+        at = lambda minutes: NOW + datetime.timedelta(minutes=minutes)      # noqa: E731
+        soon, memory = [ended(9, (NOW - datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"), "u9")], {}
+        status.gather(Hub(soon), config.parse(RULES), 7, NOW, keep_events=True, remembered=memory)
+        later_on = Hub(soon)
+        status.gather(later_on, config.parse(RULES), 7, at(120), keep_events=True, remembered=memory)
+        self.assertTrue(about(later_on, 9))                                  # read 10 minutes after: not yet settled
+        third = Hub(soon)
+        status.gather(third, config.parse(RULES), 7, at(180), keep_events=True, remembered=memory)
+        self.assertEqual(about(third, 9), [])                                # now it was read two hours after: settled
+        # What a kept reading says it was worked out under is enough to carry the memory across a restart.
+        carried = {9: memory[9], "rules": status.gather(Hub(soon), config.parse(RULES), 7, at(181))["rules"]}
+        restarted = Hub(soon)
+        status.gather(restarted, config.parse(RULES), 7, at(200), keep_events=True, remembered=carried)
+        self.assertEqual(about(restarted, 9), [])
+        # The factory file changing drops what was remembered under the old one.
+        other = Hub(soon)
+        status.gather(other, config.parse(RULES.replace("factory: example", "factory: another")), 7, at(240), keep_events=True, remembered=memory)
+        self.assertTrue(about(other, 9))
+        # Without `remembered` everything is read, as before.
+        plain = Hub(prs)
+        status.gather(plain, config.parse(RULES), 7, NOW)
+        self.assertEqual(len(plain.asked), len(first.asked))
+
     def test_a_list_cut_short_is_said(self):
         many = Hub([pull(n) for n in range(1, status.MAX_OPEN + 1)])
         report = gather(many)

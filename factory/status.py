@@ -24,6 +24,7 @@ import argparse
 import concurrent.futures
 import datetime
 import http.client
+import hashlib
 import json
 import os
 import re
@@ -196,9 +197,18 @@ def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str) ->
 
 
 def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, context: str = review_gate.CONTEXT,
-           keep_events: bool = False) -> dict:
+           keep_events: bool = False, remembered: dict | None = None) -> dict:
     """Everything the report says, as plain data. With `keep_events`, each change also carries the events it was
-    worked out from, for a caller that wants more from them without reading GitHub again."""
+    worked out from, for a caller that wants more from them without reading GitHub again.
+
+    `remembered` is for a caller that reads again and again (the app): {number: (updated_at, events, read_at)}
+    from earlier readings, brought up to date here. A change is settled, and not asked about again, when the events
+    remembered for it were themselves READ at least SETTLED_SECONDS after it was merged or closed, and GitHub says
+    it has not been touched since. That is most of a week's changes, and each costs several requests. A change
+    still open is always read. So is one last read soon after it ended: a check still running at the merge
+    reports without touching the pull request, and a reading taken minutes after the merge has not seen it. What
+    is remembered is dropped whole when the factory file changes, since the events depend on it. A check that
+    first reports more than SETTLED_SECONDS after the change ended is not picked up."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     since = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -209,8 +219,23 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     listed_closed = gh.get("pulls?state=closed&sort=updated&direction=desc&per_page=100")
     open_prs = [p for p in listed_open if into(p)]
     closed = [p for p in listed_closed if into(p) and (p.get("merged_at") or p.get("closed_at") or "") >= since]
-    numbers = [p["number"] for p in open_prs + closed]
-    by_number = read_changes(gh, cfg, numbers, context, stamp)
+    settled: dict[int, list] = {}
+    rules = hashlib.sha256(json.dumps(raw, sort_keys=True, default=str).encode()).hexdigest()      # which factory file this was worked out under
+    if remembered is not None:
+        if remembered.get("rules") != rules:
+            remembered.clear()                           # the factory file changed: what was worked out under the old one is not kept
+            remembered["rules"] = rules
+        for p in closed:
+            held, ended = remembered.get(p["number"]), p.get("merged_at") or p.get("closed_at") or ""
+            if held and len(held) == 3 and p.get("updated_at") and held[0] == p["updated_at"] and ended and held[2] >= later(ended, SETTLED_SECONDS):
+                settled[p["number"]] = held[1]
+    numbers = [p["number"] for p in open_prs + closed if p["number"] not in settled]
+    by_number = {**read_changes(gh, cfg, numbers, context, stamp), **settled}
+    if remembered is not None:
+        fresh = {p["number"]: remembered[p["number"]] if p["number"] in settled else (p.get("updated_at"), by_number.get(p["number"], []), stamp) for p in closed}
+        for number in [n for n in remembered if n != "rules"]:
+            del remembered[number]
+        remembered.update(fresh)                         # a settled change keeps the time its events were really read
 
     def since_text(when: str | None) -> str | None:
         return when and age(when, now)
@@ -222,7 +247,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
         tested = [e for e in own if events.is_checks(e)]
         on_head = [e for e in tested if (e["change"].get("commit") or "").lower() == head]
         return {"number": pr["number"], "title": one_line(pr.get("title") or "", TITLE_LIMIT), "url": pr.get("html_url"),
-                "draft": bool(pr.get("draft")), "opened": pr.get("created_at"), "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
+                "draft": bool(pr.get("draft")), "opened": pr.get("created_at"), "updated": pr.get("updated_at"), "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
                 "item": hoppers.built_for(pr, gh.repo),      # the request this was built for, when the builder built it
                 # The tests of the version that is there now: "passed", "failed" (with the checks' names, which are
                 # the factory file's own), or None when there is no result yet or no checks station.
@@ -230,7 +255,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 "tests_failed": list(on_head[-1]["data"]["factory"]["checks"]["failed"]) if on_head else [],
                 "test_failures": sum(1 for e in tested if e["outcome"] == "failed")}
 
-    out = {"repository": gh.repo, "as_of": stamp, "days": days, "open": [], "accepted": [], "closed": [], "review_station": bool(cfg.get("review")),
+    out = {"repository": gh.repo, "as_of": stamp, "days": days, "rules": rules, "open": [], "accepted": [], "closed": [], "review_station": bool(cfg.get("review")),
            "note": NOTE,
            # Whether GitHub's list came back full, before anything is left out of it here: a full list means there
            # may be more that was never read, whatever the branch or the dates of the ones that were.
@@ -269,6 +294,17 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                       "tests_recorded": bool(events.checks_stations(cfg)),
                       "median_minutes_to_accept": round(statistics.median(took)) if took else None}
     return out
+
+
+def later(when: str, seconds: int) -> str:
+    """The time `seconds` after `when`, in the same form; a far-off time when `when` cannot be read (so nothing settles)."""
+    try:
+        return (datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ") + datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return "9999"
+
+
+SETTLED_SECONDS = 3600           # how long after a change ended it is still read afresh every time
 
 
 RELEASE_WORDS = {"shipment.landed": "released", "shipment.held": "held", "shipment.rolled_back": "undone", "station.finished": "failed"}

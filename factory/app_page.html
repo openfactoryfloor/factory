@@ -37,7 +37,7 @@
   .steel { fill: var(--steel); } .steel-dark { fill: var(--steel-dark); } .steel-light { fill: var(--steel-light); }
   .outline { stroke: var(--steel-dark); stroke-width: 2; fill: none; stroke-linejoin: round; }
   .belt { fill: var(--belt); } .roller { fill: var(--steel-light); stroke: var(--steel-dark); stroke-width: 1.5; }
-  .run { stroke: var(--belt-mark); stroke-width: 3; stroke-dasharray: 10 14; fill: none; stroke-linecap: round; }
+  .run { stroke: var(--belt-mark); stroke-width: 2.5; stroke-dasharray: 10 14; fill: none; stroke-linecap: round; }
   .glass { fill: color-mix(in srgb, var(--accent) 30%, var(--card)); stroke: var(--steel-dark); stroke-width: 1.5; }
   .plate { fill: var(--plate); } .plate-text { fill: var(--plate-ink); font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
   .sign { fill: var(--ink); font: 600 12px var(--mono); } .small { fill: var(--soft); font-size: 11px; } .zone { fill: var(--soft); font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; }
@@ -46,8 +46,13 @@
   .hit { cursor: pointer; } .hit:hover .steel, .hit:hover .funnel { filter: brightness(1.08); }
   .funnel { fill: var(--steel-light); stroke: var(--steel-dark); stroke-width: 2; stroke-linejoin: round; }
   .skip { fill: var(--steel-dark); stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: round; }
-  .arm { stroke: var(--stop); stroke-width: 6; stroke-linecap: round; transition: transform .5s ease; transform-box: fill-box; transform-origin: 0% 50%; }
-  .arm.up { transform: rotate(-78deg); stroke: var(--go); }
+  .arm { fill: var(--stop); transition: transform .5s ease, fill .5s; }
+  .arm.up { transform: translateY(-46px); fill: var(--go); }
+  .belt.rework { fill: color-mix(in srgb, var(--stop) 38%, var(--belt)); }
+  .bay { fill: color-mix(in srgb, var(--wait) 16%, var(--floor)); stroke: var(--wait); stroke-width: 1.5; stroke-dasharray: 6 4; } .bay.stop { fill: color-mix(in srgb, var(--stop) 13%, var(--floor)); stroke: var(--stop); }
+  .bay-line { stroke: var(--wait); stroke-width: 2; stroke-dasharray: 3 3; } .bay-line.stop { stroke: var(--stop); }
+  .bay-text { fill: color-mix(in srgb, var(--wait) 70%, var(--ink)); font: 600 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; } .bay-text.stop { fill: color-mix(in srgb, var(--stop) 75%, var(--ink)); }
+  .livebox { fill: color-mix(in srgb, var(--go) 16%, var(--card)); stroke: var(--go); stroke-width: 2; }
   .crate { cursor: pointer; transition: opacity .4s; }
   .crate rect { fill: var(--crate); stroke: var(--crate-edge); stroke-width: 1.5; }
   .crate text { fill: var(--crate-ink); font: 600 10px var(--mono); text-anchor: middle; pointer-events: none; }
@@ -70,7 +75,7 @@
   .key i.k-stop { border-color: var(--stop); background: color-mix(in srgb, var(--stop) 55%, var(--card)); } .key i.k-wait { border-color: color-mix(in srgb, var(--wait) 60%, var(--ink)); background: color-mix(in srgb, var(--wait) 70%, var(--card)); } .key i.k-go { border-color: var(--go); background: color-mix(in srgb, var(--go) 45%, var(--card)); } .key i.k-raw { background: var(--card); border: 1.5px dashed var(--steel-dark); }
   .speed { font-size: 13px; color: var(--soft); } .speed select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 3px 6px; }
   #logbox { padding: 6px 22px 18px; } #logbox h2 { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .12em; color: var(--soft); margin: 10px 0 6px; }
-  #log { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--card); }
+  #log { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; position: relative; border: 1px solid var(--rule); border-radius: 8px; background: var(--card); }
   #log li.day { position: sticky; top: 0; background: var(--card); font: 600 12px var(--sans); color: var(--soft); padding: 6px 12px 4px; border-bottom: 1px solid var(--rule); }
   #log li button { display: flex; gap: 12px; width: 100%; text-align: left; border: 0; border-radius: 0; background: transparent; padding: 4px 12px; font-size: 13.5px; }
   #log li button:hover { background: var(--floor); } #log li.on button { background: color-mix(in srgb, var(--accent) 16%, var(--card)); font-weight: 600; }
@@ -97,7 +102,7 @@
 <div id="stage"><p class="notice" id="reading">Reading the factory's shape…</p></div>
 <div class="key" id="key" hidden>
   <span><i class="k-raw"></i>a request, not started</span><span><i></i>a change, on its way</span><span><i class="k-wait"></i>needs a person</span>
-  <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span>Click anything to see it in full.</span>
+  <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span>Hopper valve: green opens by itself, amber waits for a person.</span><span>Click anything to see it in full.</span>
 </div>
 <div id="history" hidden>
   <button id="play" type="button">▶ Play the history</button>
@@ -120,10 +125,10 @@ const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); f
 const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) throw new Error(body.error || "The server could not answer."); return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
-const BELT = 232, BACK = 318, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
+const BELT = 270, BT = 36, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
 const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-let shape = null, state = null, past = null, project = null, at = null, playing = false, running = 0, speed = 1, W = 1400, G = {};
-let svg = null, crateLayer = null, crates = new Map(), where = new Map(), spots = {}, arms = {}, lamps = {};
+let shape = null, state = null, past = null, project = null, at = null, playing = false, reading = false, running = 0, speed = 1, W = 1400, G = {};
+let svg = null, crateLayer = null, outText = null, crates = new Map(), where = new Map(), spots = {}, arms = {}, lamps = {};
 
 /* ── the drawer ─────────────────────────────────────────────────────────────── */
 function drawer(title, rows, url, list) {
@@ -159,30 +164,14 @@ function openRequest(i, where) {
 /* ── drawing the building ───────────────────────────────────────────────────── */
 function hit(g, label, open) { g.setAttribute("class", (g.getAttribute("class") || "") + " hit"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", label); g.addEventListener("click", open); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }); return g; }
 function plate(x, y, text, width) { const w = width || Math.max(54, text.length * 7.6 + 16), g = S("g"); add(g, S("rect", {class: "plate", x: x - w / 2, y: y, width: w, height: 18, rx: 3}), S("text", {class: "plate-text", x: x, y: y + 13, "text-anchor": "middle"}, text)); return g; }
-function belt(x1, x2, y, back) {
-  const g = S("g");
-  add(g, S("rect", {class: "belt", x: x1, y: y, width: x2 - x1, height: 14, rx: 7}), S("line", {class: "run" + (back ? " back" : ""), x1: x1 + 8, y1: y + 7, x2: x2 - 8, y2: y + 7}));
-  for (let x = x1 + 16; x < x2 - 6; x += 46) g.append(S("circle", {class: "roller", cx: x, cy: y + 19, r: 5}));
-  return g;
-}
 function legs(x1, x2, y, floor) { const g = S("g"); for (const x of [x1, x2]) g.append(S("line", {class: "outline", x1: x, y1: y, x2: x, y2: floor})); return g; }
-function machine(x, y, w, name, kind, lamp) {
-  // A machine the belt runs through: a housing, a window, a lamp on top.
-  const g = S("g"), top = y - 64;
-  add(g, S("rect", {class: "steel-dark", x: x - w / 2 + 8, y: top - 10, width: w - 16, height: 12, rx: 3}), S("rect", {class: "steel", x: x - w / 2, y: top, width: w, height: 86, rx: 6}),
-      S("rect", {class: "glass", x: x - w / 2 + 12, y: top + 30, width: w - 24, height: 30, rx: 3}), S("rect", {class: "belt", x: x - w / 2 - 2, y: y, width: w + 4, height: 14}),
-      S("circle", {class: "lamp " + (lamp || "idle"), cx: x + w / 2 - 14, cy: top - 16, r: 7, id: null}), plate(x, top + 6, name, w - 16));
-  if (kind === "checks") add(g, S("path", {class: "outline", d: `M${x - 14} ${top + 52} a14 14 0 0 1 28 0`}), S("line", {class: "outline", x1: x, y1: top + 52, x2: x + 8, y2: top + 40}));
-  if (kind === "review") add(g, S("ellipse", {class: "outline", cx: x, cy: top + 45, rx: 15, ry: 8}), S("circle", {class: "steel-dark", cx: x, cy: top + 45, r: 4}));
-  return g;
-}
 function funnel(x, w, name, count, open, pick) {
-  const g = S("g"), top = 62, neck = 150;
-  add(g, legs(x - w / 2 + 6, x + w / 2 - 6, top + 30, BELT + 14), S("polygon", {class: "funnel", points: `${x - w / 2},${top} ${x + w / 2},${top} ${x + 16},${neck} ${x - 16},${neck}`}),
+  const g = S("g"), top = 88, neck = 176;
+  add(g, legs(x - w / 2 + 6, x + w / 2 - 6, top + 30, BELT), S("polygon", {class: "funnel", points: `${x - w / 2},${top} ${x + w / 2},${top} ${x + 16},${neck} ${x - 16},${neck}`}),
       S("rect", {class: "steel-dark", x: x - w / 2 - 4, y: top - 7, width: w + 8, height: 9, rx: 3}), S("rect", {class: "steel", x: x - 13, y: neck, width: 26, height: 30}),
-      S("rect", {class: "lamp " + (pick === "agent" ? "go" : "wait"), x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("line", {class: "outline", x1: x, y1: neck + 31, x2: x, y2: BELT - 4}),
+      S("rect", {class: "lamp " + (pick === "agent" ? "go" : "wait"), x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("line", {class: "outline", x1: x, y1: neck + 31, x2: x, y2: BELT}),
       plate(x, top - 30, name, Math.min(w + 6, Math.max(60, name.length * 7.6 + 16))), S("text", {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count)),
-      S("text", {class: "small", x: x, y: BELT + 42, "text-anchor": "middle"}, pick === "agent" ? "opens by itself" : "a person opens it"));
+      null);
   return hit(g, "Hopper " + name, open);
 }
 function skip(x, y, w, name, count, open) {
@@ -191,104 +180,129 @@ function skip(x, y, w, name, count, open) {
       plate(x, y + 70, name), S("text", {class: "count", x: x + w / 2 + 12, y: y + 20}, count == null ? "" : String(count)));
   return hit(g, "The bin", open);
 }
-function barrier(x, y, id, open) {
-  const g = S("g"), arm = S("line", {class: "arm", x1: x, y1: y - 26, x2: x + 58, y2: y - 26});
-  add(g, S("rect", {class: "steel-dark", x: x - 7, y: y - 40, width: 14, height: 54, rx: 3}), S("circle", {class: "steel-light", cx: x, cy: y - 26, r: 6}), arm, plate(x + 20, y - 70, "gate"));
-  arms[id] = arm;
-  return hit(g, "The gate on line " + id, open);
+function band(x1, y1, x2, y2, cls) {
+  // A conveyor: the same wide belt wherever work travels, level or upright, with a moving centre line.
+  const g = S("g"), level = Math.abs(y2 - y1) < 1, x = Math.min(x1, x2), y = Math.min(y1, y2);
+  add(g, S("rect", {class: "belt" + (cls ? " " + cls : ""), x: level ? x : x1, y: level ? y1 : y, width: level ? Math.abs(x2 - x1) : BT, height: level ? BT : Math.abs(y2 - y1), rx: 6}),
+      S("line", {class: "run", x1: level ? x1 + (x2 > x1 ? 8 : -8) : x1 + BT / 2, y1: level ? y1 + BT / 2 : y1 + (y2 > y1 ? 8 : -8), x2: level ? x2 - (x2 > x1 ? 8 : -8) : x1 + BT / 2, y2: level ? y1 + BT / 2 : y2 - (y2 > y1 ? 8 : -8)}));
+  return g;
 }
-function dock(x, y, id, open) {
-  const g = S("g"), lamp = S("circle", {class: "lamp idle", cx: x + 118, cy: y - 58, r: 7});
-  add(g, S("rect", {class: "steel-dark", x: x, y: y - 46, width: 130, height: 60, rx: 4}), S("rect", {class: "glass", x: x + 10, y: y - 36, width: 110, height: 34, rx: 3}), S("polygon", {class: "steel", points: `${x - 6},${y - 46} ${x + 136},${y - 46} ${x + 124},${y - 62} ${x + 6},${y - 62}`}),
-      lamp, plate(x + 65, y + 22, "live"));
-  lamps[id] = lamp;
-  return hit(g, "What is live on line " + id, open);
+function portal(x, y, w, name, sub, lampId) {
+  // A station: the belt runs through it. Its name above the belt, what it does below.
+  const g = S("g"), lamp = S("circle", {class: "lamp idle", cx: x + w / 2 - 12, cy: y - 54, r: 6});
+  add(g, S("rect", {class: "steel", x: x - w / 2, y: y - 46, width: w, height: 46, rx: 6}), S("rect", {class: "steel-light", x: x - w / 2, y: y + BT, width: w, height: sub ? 30 : 10, rx: 5}),
+      plate(x, y - 34, name, Math.min(w - 12, Math.max(54, name.length * 7.6 + 16))), sub ? S("text", {class: "small", x: x, y: y + BT + 19, "text-anchor": "middle"}, short(sub, Math.floor(w / 6.2))) : null);
+  if (lampId !== undefined) { g.append(lamp); if (lampId) lamps[lampId] = lamp; }
+  return g;
 }
-
+function holdingBay(x, y, w, h, label, tone) {
+  const g = S("g");
+  add(g, S("line", {class: "bay-line " + tone, x1: x, y1: y - 14, x2: x, y2: y}), S("rect", {class: "bay " + tone, x: x - w / 2, y: y, width: w, height: h, rx: 6}), S("text", {class: "bay-text " + tone, x: x, y: y + h + 14, "text-anchor": "middle"}, label));
+  return g;
+}
 function build() {
   // The building, from the factory's shape alone, laid out to the width there is. Where crates may stand is
   // remembered in `spots`, and the belts' geometry in `G`, which is what a crate's journey is routed along.
-  const stage = document.getElementById("stage"), nLines = shape.lines.length, lineGap = 150;
+  const stage = document.getElementById("stage"), nLines = shape.lines.length, lineGap = 210, STEP = CW + 3, PW = 128;
   W = Math.max(900, Math.min(1900, Math.round(stage.clientWidth || 1200)));
-  const top2 = 520, H = top2 + Math.max(nLines, 1) * lineGap + 20, STEP = CW + 3;
+  const over = BELT + BT + 200, top2 = over + BT + 36, H = top2 + Math.max(nLines, 1) * lineGap + 10;
   spots = {}; arms = {}; lamps = {}; crates = new Map(); where = new Map();
-  G = {W, top2, right: W - 70, duct: W - 56, over: top2 - 40, mainY: BELT - CH - 1, backY: BACK - CH - 1, overY: top2 - 40 - CH - 5, manifold: 44,
-       bench: W * 0.43, tests: W * 0.56, review: W * 0.70, readyA: W * 0.785, readyB: W * 0.91, backA: W * 0.12, lineY: {}, gateX: {}};
-  G.backB = G.review + 70;
-  svg = S("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "A drawing of the factory: hoppers, a conveyor through the stations every change passes, a return belt, the bin, and each release line."});
-  const hoppers = shape.hoppers || [], n = hoppers.length, zoneEnd = Math.max(300, W * 0.36), hw = n ? Math.min(150, (zoneEnd - 50) / n - 18) : 0;
-  add(svg, S("text", {class: "zone", x: 30, y: 20}, "What comes in"), S("text", {class: "zone", x: G.bench - 40, y: 20}, "The front door: every change passes these"));
-  add(svg, belt(30, G.right, BELT), belt(G.backA, G.backB, BACK, true), S("text", {class: "small", x: (G.backA + G.backB) / 2, y: BACK + 42, "text-anchor": "middle"}, "sent back: round again to whoever built it"));
-  for (const x of [G.backA + 10, G.backB - 10]) svg.append(legs(x, x, BELT + 14, BACK));
+  G = {W, on: BELT + (BT - CH) / 2, loopY: BELT - 140, loop: BELT - 140 + (BT - CH) / 2, over, overOn: over + (BT - CH) / 2, rightX: W - 76, trunkX: 30,
+       bench: W * 0.40, tests: W * 0.55, review: W * 0.70, readyB: W - 96, lineOn: {}, gateX: {}};
+  G.upright = x => x + (BT - CW) / 2;                      // where a crate rides in an upright belt at x
+  svg = S("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "A drawing of the factory: hoppers, a conveyor through the stations every change passes, a rework loop, holding bays, the bin, and each release line."});
+  const hoppers = shape.hoppers || [], n = hoppers.length, zoneEnd = Math.max(280, G.bench - PW / 2 - 30), hw = n ? Math.min(150, (zoneEnd - 50) / n - 18) : 0;
+  add(svg, S("text", {class: "zone", x: 30, y: 20}, "What comes in"));
+  // The belts first, so that everything else stands over them: the main belt, down the right side, back along
+  // under the front door, and down the left side to each line. One belt, one width, all the way.
+  const lastY = top2 + (Math.max(nLines, 1) - 1) * lineGap + 70;
+  add(svg, band(30, BELT, G.rightX + BT, BELT), band(G.rightX, BELT, G.rightX, over + BT), band(G.rightX + BT, over, G.trunkX, over), band(G.trunkX, over, G.trunkX, lastY + BT));
   hoppers.forEach((h, i) => {
     const x = 50 + hw / 2 + i * (hw + 18) + 10, now = state && state.hoppers && state.hoppers.hoppers ? state.hoppers.hoppers.find(f => f.id === h.id) : null, waiting = now ? now.waiting : null;
     svg.append(funnel(x, hw, short(h.id, Math.max(4, Math.floor(hw / 9))), waiting ? waiting.length : null, () => drawer("Hopper: " + h.id, [["What it is", "Where requests wait before anybody works on them (the label “" + h.label + "”)."],
-      ["Who may start work", h.pick_up === "agent" ? "An agent may start on these by itself." : "Each waits for a person to give the go-ahead."], ["Also", h.takes_leftovers ? "A review's leftover points land here." : null]], null,
+      ["Who may start work", h.pick_up === "agent" ? "An agent may start on these by itself (the green valve)." : "Each waits for a person to give the go-ahead (the amber valve)."], ["Also", h.takes_leftovers ? "A review's leftover points land here." : null]], null,
       {title: waiting ? plural(waiting.length, "request") + " waiting" : "Waiting", items: (waiting || []).map(w => ({...w, open: () => openRequest(w, h.id)}))}), h.pick_up));
-    const inner = Math.min(hw, 120);
-    spots["hopper:" + h.id] = {x: x - inner / 2 + 8, y: 70, cols: Math.max(1, Math.floor((inner - 12) / STEP)), rows: 3, dx: STEP, dy: CH + 2};
+    const inner = Math.min(hw, 130);
+    spots["hopper:" + h.id] = {x: x - inner / 2 + 6, y: 96, cols: Math.max(1, Math.floor((inner - 8) / STEP)), rows: 3, dx: STEP, dy: CH + 2};
   });
   if (!n) svg.append(S("text", {class: "small", x: 40, y: 150}, "No hoppers named: work arrives as a pull request."));
-  // The bench, where a request becomes a change, and where a change sent back is reworked.
-  const bx = G.bench, bench = S("g");
-  add(bench, S("rect", {class: "steel", x: bx - 42, y: BELT - 34, width: 84, height: 34, rx: 4}), S("line", {class: "outline", x1: bx - 14, y1: BELT - 34, x2: bx + 6, y2: BELT - 70}), S("line", {class: "outline", x1: bx + 6, y1: BELT - 70, x2: bx + 34, y2: BELT - 50}), S("circle", {class: "steel-dark", cx: bx + 6, cy: BELT - 70, r: 5}), plate(bx, BELT - 98, "built here"));
-  svg.append(bench);
-  spots.bench = {x: bx - 36, y: G.mainY, cols: 2, rows: 1, dx: STEP, dy: 0};
-  const queue = (machineX, leftEdge) => ({x: machineX - 62 - CW - 6, y: G.mainY, cols: Math.max(1, Math.min(6, Math.floor((machineX - 62 - 6 - leftEdge) / STEP))), rows: 3, dx: -STEP, dy: -(CH + 2)});
+  // The rework loop: over the top, from the tests and the review back to where the work was built.
   const door = shape.front_door.filter(s => s.kind !== "other").slice(0, 2);
+  door.forEach((st, i) => { G[st.kind === "checks" ? "tests" : "review"] = door.length === 1 ? (G.tests + G.review) / 2 : i === 0 ? G.tests : G.review; });
+  const lastDoor = door.length ? Math.max(...door.map(st => G[st.kind === "checks" ? "tests" : "review"])) : G.review, lx = x => x - BT / 2;
+  add(svg, band(lx(lastDoor) + BT, G.loopY, lx(G.bench), G.loopY, "rework"), band(lx(G.bench), G.loopY, lx(G.bench), BELT - 46, "rework"));
+  for (const st of door) { const x = G[st.kind === "checks" ? "tests" : "review"]; svg.append(band(lx(x), BELT - 46, lx(x), G.loopY, "rework")); }
+  svg.append(S("text", {class: "bay-text stop", x: (G.bench + lastDoor) / 2, y: G.loopY - 10, "text-anchor": "middle"}, "← rework loop: sent back, round again to whoever built it"));
+  // Built here: where a request becomes a change, and where a change that was sent back is reworked.
+  svg.append(hit(portal(G.bench, BELT, PW, "built here", "people and agents"), "Where changes are built", () => drawer("Built here", [["What it is", "Where a request becomes a change: a person, or their agent, or the factory's builder writes it and opens a pull request."],
+    ["Sent back", "A change that fails its tests or its review comes round the rework loop to here, and waits below until a new version is pushed."]], null, {title: "Sent back, waiting to be reworked", items: placedAt("back").map(c => ({...c, open: () => openChange(c)}))})));
+  svg.append(holdingBay(G.bench, BELT + BT + 44, PW + 30, 54, "sent back: waiting to be reworked", "stop"));
+  spots.bench = {x: G.bench - CW / 2, y: G.on, cols: 1, rows: 1, dx: 0, dy: 0};
+  spots.back = {x: G.bench - (PW + 30) / 2 + 6, y: BELT + BT + 49, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.bench};
+  const queue = (x, leftEdge) => ({x: x - PW / 2 - CW - 6, y: G.on, cols: Math.max(1, Math.min(6, Math.floor((x - PW / 2 - 6 - leftEdge) / STEP))), rows: 4, dx: -STEP, dy: -(CH + 3)});
   door.forEach((st, i) => {
-    const kind = st.kind === "checks" ? "tests" : "review", x = door.length === 1 ? (G.tests + G.review) / 2 : i === 0 ? G.tests : G.review, g = machine(x, BELT, 124, kind, st.kind);
-    G[kind] = x; G[kind + "Chute"] = x + 30;
-    hit(g, kind === "tests" ? "The tests" : "The review", () => drawer(kind === "tests" ? "Tests (“" + st.id + "”)" : "Review (“" + st.id + "”)", kind === "tests"
-      ? [["What it does", "Runs the project's checks on every change."], ["Must pass", st.requires], ["A change that fails", "Goes round again on the return belt, back to whoever built it."]]
+    const kind = st.kind === "checks" ? "tests" : "review", x = G[kind];
+    svg.append(hit(portal(x, BELT, PW, kind, kind === "tests" ? "automated tests" : "independent review"), kind === "tests" ? "The tests" : "The review", () => drawer(kind === "tests" ? "Tests (“" + st.id + "”)" : "Review (“" + st.id + "”)", kind === "tests"
+      ? [["What it does", "Runs the project's checks on every change."], ["Must pass", st.requires], ["A change that fails", "Goes round the rework loop, back to whoever built it."]]
       : [["What it does", "A reviewer who did not write the change reads it."], ["Automatic reviewer", st.automatic_reviewer ? "Yes. Its pass counts for: " + st.automatic_passes.join(", ") + ". A higher-risk change still needs a person." : "No: a person or their agent records each review."],
-         ["Skipped for", st.skipped_when_only && st.skipped_when_only.length ? "Changes that touch only: " + st.skipped_when_only.slice(0, 8).join(", ") : null], ["Sent back", "Goes round again on the return belt."]],
-      null, {title: "Here now", items: placedAt(kind).map(c => ({...c, open: () => openChange(c)}))}));
-    svg.append(g);
-    spots[kind] = queue(x, i === 0 ? G.bench + 50 : G.tests + 70);
-    svg.append(S("line", {class: "outline", "stroke-dasharray": "4 4", x1: x + 30, y1: BELT + 26, x2: x + 30, y2: BACK - 2}));
+         ["Skipped for", st.skipped_when_only && st.skipped_when_only.length ? "Changes that touch only: " + st.skipped_when_only.slice(0, 8).join(", ") : null], ["Sent back", "Goes round the rework loop."]],
+      null, {title: "Here now", items: placedAt(kind).concat(kind === "review" ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))})));
+    spots[kind] = queue(x, (i === 0 ? G.bench : G.tests) + PW / 2 + 6);
+    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 44, PW + 30, 54, "holding bay: needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 49, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
   });
-  if (!spots.tests) { spots.tests = spots.review || queue(G.tests, G.bench + 50); G.testsChute = G.reviewChute || G.tests + 30; }
-  if (!spots.review) { spots.review = spots.tests; G.reviewChute = G.testsChute; }
-  add(svg, plate((G.readyA + G.readyB) / 2, BELT - 60, "ready to merge"), S("rect", {class: "steel-light", x: G.readyA, y: BELT - 6, width: G.readyB - G.readyA, height: 6}));
-  spots.ready = {x: G.readyA + 4, y: G.mainY - 6, cols: Math.max(1, Math.floor((G.readyB - G.readyA - 4) / STEP)), rows: 3, dx: STEP, dy: -(CH + 2)};
-  spots.back = {x: G.backB - 50, y: G.backY, cols: Math.max(2, Math.floor((G.backB - 50 - G.backA - 40) / STEP)), rows: 2, dx: -STEP, dy: -(CH + 2)};
-  spots.merged = {x: W - 120, y: G.overY, cols: Math.max(2, Math.floor((W - 120 - 80) / STEP)), rows: 1, dx: -STEP, dy: 0};
-  spots.gone = {x: -80, y: BACK, cols: 1, rows: 1, dx: 0, dy: 0};
+  if (!spots.tests) spots.tests = spots.review || queue(G.tests, G.bench + PW / 2 + 6);
+  if (!spots.review) spots.review = spots.tests;
+  if (!spots["hold:review"]) spots["hold:review"] = spots.review;
+  const readyA = lastDoor + PW / 2 + 14;
+  add(svg, S("text", {class: "zone", x: readyA, y: BELT - 12}, "ready to merge"));
+  spots.ready = {x: readyA, y: G.on, cols: Math.max(1, Math.floor((G.readyB - readyA) / STEP)), rows: 3, dx: STEP, dy: -(CH + 3)};
+  spots.gone = {x: -80, y: BELT, cols: 1, rows: 1, dx: 0, dy: 0};
   const bin = state && state.hoppers ? state.hoppers.bin : null;
   if (shape.bin) {
-    svg.append(skip(100, BACK + 24, 130, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
+    svg.append(skip(104, BELT + BT + 34, 130, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
       {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => openRequest(i, "the bin")}))})));
-    spots.bin = {x: 100 - 50, y: BACK + 30, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
+    spots.bin = {x: 104 - 54, y: BELT + BT + 40, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
   }
-  // From merged, an overhead belt carries work down and across to the lines.
-  const bottom = top2 + (Math.max(nLines, 1) - 1) * lineGap + 70;
-  add(svg, S("path", {class: "outline", "stroke-width": 10, d: `M${G.duct} ${BELT + 14} V${G.over} H${G.manifold} V${bottom}`}), S("path", {class: "run", d: `M${G.duct} ${BELT + 18} V${G.over} H${G.manifold} V${bottom}`}),
-      S("line", {class: "outline", "stroke-width": 10, x1: G.right - 8, y1: BELT + 7, x2: G.duct, y2: BELT + 7}), S("text", {class: "zone", x: 70, y: G.over - 34}, "Merged work travels its release line"));
-  if (shape.lines_error) svg.append(S("text", {class: "small", x: 70, y: top2 + 20}, "The factory file's lines cannot be used: " + short(shape.lines_error, 150)));
-  if (!nLines && !shape.lines_error) svg.append(S("text", {class: "small", x: 70, y: top2 + 20}, "This factory names no release lines yet."));
+  // On the way down: accepted work that no release line carries is done, and leaves here.
+  const outX = Math.max(G.trunkX + 260, W * 0.5);
+  outText = S("text", {class: "small", x: outX, y: over + BT + 19, "text-anchor": "middle"}, "");
+  add(svg, hit(portal(outX, over, 190, "done: no release needed", " "), "Accepted work that needs no release", () => drawer("Done: no release needed", [["What it is", "A change that was accepted and that no release line carries: a document, a test, a setting. It is finished the moment it is accepted, so it leaves the floor here."],
+    ["Other accepted work", "Rides on down to its release line and waits for that line's next release."]])), outText,
+    S("text", {class: "zone", x: outX + 120, y: over - 10}, "accepted work rides on to its release line"));
+  spots.out = {x: outX - CW / 2, y: G.overOn, cols: 1, rows: 1, dx: 0, dy: 0};
+  if (shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "The factory file's lines cannot be used: " + short(shape.lines_error, 150)));
+  if (!nLines && !shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "This factory names no release lines yet."));
   shape.lines.forEach((line, i) => {
-    const y = top2 + i * lineGap + 70, stations = line.stations, x0 = 250, x1 = W - 360, step = stations.length ? (x1 - x0) / stations.length : 0, dockX = W - 185;
-    G.lineY[line.id] = y - CH - 1;
-    add(svg, S("line", {class: "outline", "stroke-width": 10, x1: G.manifold, y1: y + 7, x2: 110, y2: y + 7}), belt(100, W - 195, y), plate(150, y - 70, short(line.id, 16)),
-        S("text", {class: "small", x: 100, y: y + 44}, "fed by " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), Math.floor(W / 20))));
+    const y = top2 + i * lineGap + 70, stations = line.stations, liveX = W - 150, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(76, Math.min(PW, step - 22));
+    G.lineOn[line.id] = y + (BT - CH) / 2;
+    add(svg, band(G.trunkX + BT - 6, y, liveX + 10, y), plate(150, y - 34, short(line.id, 16)),
+        S("text", {class: "small", x: 84, y: y + BT + 16}, "fed by " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), 34)));
     stations.forEach((st, k) => {
       const x = x0 + step * k + step / 2;
       if (st.kind === "gate" && st.gate) {
-        svg.append(barrier(x, y, line.id, () => drawer("The gate on “" + line.id + "”", [["What it is", "The point where a release either goes out by itself or waits for a person."],
+        const g = portal(x, y, pw, "gate", st.gate.unattended ? "releases by itself" : "a person releases"), arm = S("rect", {class: "arm", x: x + pw / 2 + 5, y: y - 3, width: 7, height: BT + 6, rx: 3});
+        arms[line.id] = arm;
+        svg.append(hit(add(g, arm), "The gate on line " + line.id, () => drawer("The gate on “" + line.id + "”", [["What it is", "The point where a release either goes out by itself or waits for a person."],
           ["By its rules", st.gate.unattended ? "It may release without a person." : "A person starts every release."], ["It waits for a person when", st.gate.holds_when.map(h => h.text + (h.paths && h.paths.length ? ": " + h.paths.slice(0, 6).join(", ") : "")).concat(st.gate.always_holds_when)],
-          ["Right now", lineNow(line.id)]])));
+          ["Right now", lineNow(line.id)]], null, {title: "Held here now", items: []})));
         G.gateX[line.id] = x;
-      } else svg.append(hit(machine(x, y, Math.max(70, Math.min(120, step - 30)), short(st.id, 12), "station"), "Station " + st.id, () => drawer("Station: " + st.id, [["Line", line.id], ["What it is", "A step of this line's own. The project decides what happens here."]])));
+      } else svg.append(hit(portal(x, y, pw, short(st.id, Math.floor(pw / 9)), ""), "Station " + st.id, () => drawer("Station: " + st.id, [["Line", line.id], ["What it is", "A step of this line's own. The project decides what happens here."]])));
     });
-    if (G.gateX[line.id] == null) G.gateX[line.id] = W - 330;
-    spots["gate:" + line.id] = {x: G.gateX[line.id] - CW - 12, y: y - CH - 1, cols: Math.max(2, Math.min(10, Math.floor((G.gateX[line.id] - 12 - 120) / STEP))), rows: 2, dx: -STEP, dy: -(CH + 2)};
-    svg.append(dock(dockX, y, line.id, () => { const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null;
+    if (G.gateX[line.id] == null) G.gateX[line.id] = x1 - 60;
+    const gx = G.gateX[line.id], bw = Math.min(260, Math.max(150, step - 10));
+    svg.append(holdingBay(gx, y + BT + 44, bw, 54, "holding bay: held for a person", "wait"));
+    spots["gate:" + line.id] = {x: gx - bw / 2 + 6, y: y + BT + 49, cols: Math.max(2, Math.floor((bw - 8) / STEP)), rows: 2, dx: STEP, dy: CH + 3, at: gx};
+    // Accepted, on this line, and waiting for its next release.
+    spots["wait:" + line.id] = {x: 214, y: G.lineOn[line.id], cols: Math.max(1, Math.floor((x0 + step / 2 - pw / 2 - 220) / STEP)), rows: 3, dx: STEP, dy: -(CH + 3)};
+    const lamp = S("circle", {class: "lamp idle", cx: liveX + 108, cy: y - 14, r: 6}), live = S("g");
+    lamps[line.id] = lamp;
+    add(live, S("rect", {class: "livebox", x: liveX, y: y - 26, width: 122, height: BT + 52, rx: 8}), plate(liveX + 50, y - 20, "live", 60), lamp,
+        line.watch ? S("text", {class: "small", x: liveX + 61, y: y + BT + 20, "text-anchor": "middle"}, "watched after release") : null);
+    svg.append(hit(live, "What is live on line " + line.id, () => { const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null;
       drawer("Line “" + line.id + "”: what is live", [["Fed by", line.feeds.slice(0, 12)], ["Right now", lineNow(line.id)], ["Last released", now && now.last_released ? now.last_released.ago + " ago" + (now.last_released.by_hand ? ", started by a person" : "") + (now.last_released.carries.length ? ", carrying " + now.last_released.carries.map(x => "#" + x).join(", ") : "") : null],
         ["In the last " + (state ? state.days : 7) + " days", now ? plural(now.released, "release") + ", " + now.held + " held, " + now.undone + " undone, " + now.failed + " failed" : null],
         ["Watched afterwards", line.watch ? "Yes, by " + line.watch : "No watch is named for this line."]], now && now.now ? now.now.url : null); }));
-    if (line.watch) { const wx = W - 250; add(svg, S("rect", {class: "steel-dark", x: wx - 3, y: y - 86, width: 6, height: 86}), S("rect", {class: "steel", x: wx - 15, y: y - 104, width: 30, height: 20, rx: 3}), S("circle", {class: "glass", cx: wx, cy: y - 94, r: 5}), S("text", {class: "small", x: wx, y: y - 110, "text-anchor": "middle"}, "watch")); }
-    spots["dock:" + line.id] = {x: dockX + 10, y: y - 34, cols: 3, rows: 1, dx: STEP, dy: 0};
+    spots["dock:" + line.id] = {x: liveX + 8, y: G.lineOn[line.id], cols: 3, rows: 1, dx: STEP, dy: 0};
   });
   crateLayer = S("g");
   svg.append(crateLayer);
@@ -321,7 +335,7 @@ function liveLayout() {
   if (!state) return out;
   for (const c of state.open || []) {
     const failing = c.tests === "failed";
-    const place = failing || c.stands === "sent_back" ? "back" : c.stands === "ready" && !c.draft ? "ready" : c.tests == null && c.stands === "quiet" ? "tests" : "review";
+    const place = failing || c.stands === "sent_back" ? "back" : c.stands === "person" || c.stands === "error" ? "hold:review" : c.stands === "ready" && !c.draft ? "ready" : c.tests == null && c.stands === "quiet" ? "tests" : "review";
     out.push({id: "c" + c.number, n: c.number, where: place, tone: failing || c.stands === "sent_back" || c.stands === "error" ? "stop" : c.stands === "person" ? "wait" : c.stands === "ready" ? "go" : "", data: c, open: () => openChange(c)});
   }
   out.push(...rawCrates(false));
@@ -340,9 +354,17 @@ function sentence(s) {
   return s.change != null ? "#" + s.change + (title ? " “" + short(title, 48) + "”" : "") + " " + STEP_WORDS[s.step] + (s.by ? ", by " + s.by : "") + "."
     : "A release on “" + s.line + "” " + STEP_WORDS[s.step] + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + (s.by ? ", started by " + s.by : "") + ".";
 }
+function carriers() {
+  // Which line's release carried each change, anywhere in the recorded history. A change no release carried
+  // needed none (it feeds no line that is followed), or was accepted before the record begins.
+  const by = new Map();
+  for (const s of past.steps) if (s.line) for (const k of s.carries || []) if (!by.has(k)) by.set(k, s.line);
+  return by;
+}
 function pastLayout(index) {
   // Then: replay the steps up to `index`. A change is wherever its last step put it.
-  const at_ = new Map(), tone = new Map(), gates = {}, docked = {};
+  const at_ = new Map(), tone = new Map(), gates = {}, docked = {}, by = carriers(), done = [];
+  let leaving = null;
   for (const s of past.steps.slice(0, index + 1)) {
     if (s.change != null) {
       const k = s.change;
@@ -350,7 +372,11 @@ function pastLayout(index) {
       else if (s.step === "tests_passed") { if (at_.get(k) !== "ready") { at_.set(k, "review"); tone.set(k, ""); } }
       else if (s.step === "tests_failed" || s.step === "sent_back") { at_.set(k, "back"); tone.set(k, "stop"); }
       else if (s.step === "review_passed") { at_.set(k, "ready"); tone.set(k, "go"); }
-      else if (s.step === "merged") { at_.set(k, "merged"); tone.set(k, "go"); }
+      else if (s.step === "merged") {
+        tone.set(k, "go");
+        // Accepted. If a release carries it, it rides to that line and waits for the release; if none does, it is done.
+        if (by.has(k)) at_.set(k, "wait:" + by.get(k)); else { at_.delete(k); done.push(k); leaving = s === past.steps[index] ? k : null; }
+      }
       else if (s.step === "closed") at_.delete(k);
     } else if (s.line) {
       gates[s.line] = s.step;
@@ -358,9 +384,10 @@ function pastLayout(index) {
       for (const k of s.step === "released" ? docked[s.line] : s.carries || []) { at_.set(k, s.step === "released" ? "dock:" + s.line : "gate:" + s.line); tone.set(k, s.step === "released" ? "go" : s.step === "held" ? "wait" : "stop"); }
     }
   }
-  const out = rawCrates(true);
-  for (const [k, w] of at_) out.push({id: "c" + k, n: k, where: w, tone: tone.get(k) || "", data: {number: k}, open: () => { const c = past.changes[k] || {}; drawer(c.title || "Change #" + k, [["Change", "#" + k], ["At this point in the history", STEP_WORDS[lastStep(k, index)] ? "It " + STEP_WORDS[lastStep(k, index)] + "." : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url); }});
-  return {crates: out, gates};
+  const out = rawCrates(true), open = k => () => { const c = past.changes[k] || {}; drawer(c.title || "Change #" + k, [["Change", "#" + k], ["At this point in the history", STEP_WORDS[lastStep(k, index)] ? "It " + STEP_WORDS[lastStep(k, index)] + "." : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url); };
+  for (const [k, w] of at_) out.push({id: "c" + k, n: k, where: w, tone: tone.get(k) || "", data: {number: k}, open: open(k)});
+  if (leaving != null) out.push({id: "c" + leaving, n: leaving, where: "out", tone: "go", data: {number: leaving}, open: open(leaving)});
+  return {crates: out, gates, done: done.length};
 }
 function lastStep(k, index) { let found = null; for (const s of past.steps.slice(0, index + 1)) if (s.change === k || (s.carries || []).includes(k)) found = s.step; return found; }
 
@@ -376,22 +403,27 @@ function slots(layout) {
   }
   return out;
 }
-const kindOf = w => !w ? "new" : w === "bench" || w === "tests" || w === "review" || w === "ready" ? "main" : w === "back" ? "back" : w === "merged" ? "over" : w.startsWith("gate:") || w.startsWith("dock:") ? "line" : "still";
+const netOf = w => !w ? null : w === "bench" || w === "tests" || w === "review" || w === "ready" || w === "back" || w === "hold:review" ? "main" : w === "out" ? "over" : w.startsWith("gate:") || w.startsWith("dock:") || w.startsWith("wait:") ? "line:" + w.split(":")[1] : null;
+const kindOf = w => netOf(w) ? "belt" : "still";
 function route(from, to) {
-  // The way from one place to another, as a crate would ride it: along a belt, down a chute, round the return
-  // belt and up again, down the overhead belt to a line. Places with no belt between them are a straight line.
-  const a = kindOf(from.where), b = kindOf(to.where), half = CW / 2, pts = [{x: from.x, y: from.y}];
-  const lineOf = w => w.split(":")[1], ly = w => G.lineY[lineOf(w)];
-  const downDuct = () => pts.push({x: from.x, y: G.mainY}, {x: G.duct - half, y: G.mainY}, {x: G.duct - half, y: G.overY});
-  const downManifold = w => pts.push({x: G.manifold - half, y: G.overY}, {x: G.manifold - half, y: ly(w)}, {x: to.x, y: ly(w)});
-  if (a === "main" && b === "main") pts.push({x: from.x, y: G.mainY}, {x: to.x, y: G.mainY});
-  else if (a === "main" && b === "back") { const cx = (from.where === "tests" ? G.testsChute : G.reviewChute) - half; pts.push({x: from.x, y: G.mainY}, {x: cx, y: G.mainY}, {x: cx, y: G.backY}, {x: to.x, y: G.backY}); }
-  else if (a === "back" && b === "main") { const ux = G.backA + 10 - half; pts.push({x: from.x, y: G.backY}, {x: ux, y: G.backY}, {x: ux, y: G.mainY}, {x: G.bench - half, y: G.mainY}, {x: to.x, y: G.mainY}); }
-  else if (a === "main" && b === "over") { downDuct(); pts.push({x: to.x, y: G.overY}); }
-  else if (a === "main" && b === "line") { downDuct(); downManifold(to.where); }
-  else if (a === "over" && b === "line") { pts.push({x: from.x, y: G.overY}); downManifold(to.where); }
-  else if (a === "line" && b === "line" && lineOf(from.where) === lineOf(to.where)) pts.push({x: from.x, y: ly(from.where)}, {x: to.x, y: ly(to.where)});
-  else if (a === "back" && (b === "over" || b === "line")) { const ux = G.backA + 10 - half; pts.push({x: ux, y: G.backY}, {x: ux, y: G.mainY}); from = {x: ux, y: G.mainY, where: "bench"}; downDuct(); if (b === "line") downManifold(to.where); else pts.push({x: to.x, y: G.overY}); }
+  // The way from one place to another, as a crate would ride it: along a belt, up and over the rework loop, down
+  // the right side and back along to a line. A crate in a holding bay first comes up to its belt, and one bound
+  // for a bay rides to the station and drops in. Places with no belt between them are a straight line.
+  const a = netOf(from.where), b = netOf(to.where), pts = [{x: from.x, y: from.y}];
+  const onNet = net => net === "main" ? G.on : net === "over" ? G.overOn : G.lineOn[net.split(":")[1]];
+  const stop = (p, w) => { const s = spots[w]; return s && s.at != null ? s.at - CW / 2 : p.x; };   // where on its belt a place is reached
+  if (!a || !b) { pts.push({x: to.x, y: to.y}); return pts; }
+  const ax = stop(from, from.where), bx = stop(to, to.where), ay = onNet(a), by = onNet(b), rx = G.upright(G.rightX), tx = G.upright(G.trunkX);
+  pts.push({x: ax, y: ay});
+  if (a === "main" && b === "main") {
+    // Sent back: over the top, never backwards along the belt.
+    if (to.where === "back" && from.where !== "back" && from.where !== "bench") { const up = from.where === "tests" ? G.tests : G.review, ux = up - CW / 2; pts.push({x: ux, y: ay}, {x: ux, y: G.loop}, {x: G.bench - CW / 2, y: G.loop}, {x: G.bench - CW / 2, y: ay}); }
+    else if (bx < ax - 1 && from.where !== "back") { const ux = Math.min(ax, G.review - CW / 2); pts.push({x: ux, y: ay}, {x: ux, y: G.loop}, {x: G.bench - CW / 2, y: G.loop}, {x: G.bench - CW / 2, y: ay}); }
+    pts.push({x: bx, y: by});
+  } else if (a === "main" && b === "over") pts.push({x: rx, y: ay}, {x: rx, y: by}, {x: bx, y: by});
+  else if (a === "main") pts.push({x: rx, y: ay}, {x: rx, y: G.overOn}, {x: tx, y: G.overOn}, {x: tx, y: by}, {x: bx, y: by});
+  else if (a === "over" && b !== "over" && b !== "main") pts.push({x: tx, y: ay}, {x: tx, y: by}, {x: bx, y: by});
+  else if (a === b) pts.push({x: bx, y: by});
   pts.push({x: to.x, y: to.y});
   return pts.filter((p, i) => i === 0 || Math.abs(p.x - pts[i - 1].x) > 0.5 || Math.abs(p.y - pts[i - 1].y) > 0.5);
 }
@@ -432,8 +464,8 @@ function arrange(layout, moving, run) {
   for (const [id, to] of next) {
     const known = crates.has(id), g = crateFor(to.crate), from = where.get(id);
     if (!known || !from) {
-      if (moving && kindOf(to.where) !== "still") { const start = {x: G.bench - CW / 2, y: G.mainY - 46, where: null}; setAt(g, start.x, start.y); g.style.opacity = "0"; requestAnimationFrame(() => { g.style.opacity = ""; });
-        rides.push(ride(g, [start, {x: start.x, y: G.mainY}, ...route({x: start.x, y: G.mainY, where: "bench"}, to).slice(1)], run)); }
+      if (moving && kindOf(to.where) !== "still") { const start = {x: G.bench - CW / 2, y: G.on, where: "bench"}; setAt(g, start.x, start.y); g.style.opacity = "0"; requestAnimationFrame(() => { g.style.opacity = ""; });
+        rides.push(ride(g, route(start, to), run)); }
       else setAt(g, to.x, to.y);
     } else if (moving && (from.where !== to.where || Math.abs(from.x - to.x) > 0.5 || Math.abs(from.y - to.y) > 0.5)) rides.push(ride(g, route({x: g._x, y: g._y, where: from.where}, to), run));
     else if (!moving) setAt(g, to.x, to.y);
@@ -467,29 +499,32 @@ function words() {
   if (past) { scrub.max = String(Math.max(0, past.steps.length - 1)); scrub.value = String(then ? at : past.steps.length - 1); scrub.disabled = !past.steps.length; }
   document.getElementById("play").textContent = playing ? "❚❚ Pause" : "▶ Play the history";
   document.getElementById("live").disabled = !then;
-  for (const li of document.querySelectorAll("#log li")) { const on = then && Number(li.dataset.i) === at; li.classList.toggle("on", on); if (on && playing) li.scrollIntoView({block: "nearest"}); }
+  for (const li of document.querySelectorAll("#log li")) { const on = then && Number(li.dataset.i) === at; li.classList.toggle("on", on);
+    // Only the history's own box scrolls: the floor stays where the person put it.
+    if (on) { const box = document.getElementById("log"); if (li.offsetTop < box.scrollTop + 30 || li.offsetTop + li.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = Math.max(0, li.offsetTop - box.clientHeight / 2); } }
   if (svg) svg.classList.toggle("paused", !!then && !playing);
 }
 function snap() {
   // Set the floor down as it was at `at`, or as it is now, with nothing moving.
   running++;
   const then = at != null && past && past.steps.length, laid = then ? pastLayout(at) : null;
-  arrange(then ? laid.crates : liveLayout(), false, running); setGates(then ? laid.gates : null); words();
+  arrange(then ? laid.crates : liveLayout(), false, running); setGates(then ? laid.gates : null); words(); doneCount(then ? laid.done : null);
 }
 async function play() {
-  if (!past || !past.steps.length) return;
+  if (reading || !past || !past.steps.length) return;
   if (at == null || at >= past.steps.length - 1) { at = -1; running++; arrange(rawCrates(true), false, running); setGates({}); }
   playing = true; const run = ++running;
   while (playing && run === running && at < past.steps.length - 1) {
     at++;
     const laid = pastLayout(at);
-    setGates(laid.gates); words();
+    setGates(laid.gates); words(); doneCount(laid.done);
     await arrange(laid.crates, true, run);
-    if (run === running) await sleep(140 / speed);
+    if (run === running) await sleep((reduced ? 900 : 140) / speed);
   }
   if (run === running) { playing = false; words(); }
 }
 function pause() { playing = false; }
+function doneCount(n) { if (outText) outText.textContent = n == null ? "" : n ? n + " so far" : ""; }
 function jump(to) { pause(); if (!past || !past.steps.length) return; at = Math.max(0, Math.min(past.steps.length - 1, to)); snap(); }
 document.getElementById("play").addEventListener("click", () => { if (playing) { pause(); running++; snap(); } else play(); });
 document.getElementById("back").addEventListener("click", () => jump((at == null ? past.steps.length - 1 : at) - 1));
@@ -516,7 +551,9 @@ function writeLog() {
 function notice(text, stopTone) { const box = document.getElementById("notices"); box.replaceChildren(); if (text) box.append(el("div", "notice" + (stopTone ? " stop" : ""), text)); }
 async function read(again) {
   const button = document.getElementById("refresh");
-  button.disabled = true; pause();
+  button.disabled = true; pause(); running++; reading = true;
+  document.getElementById("play").disabled = true;
+  if (state) notice("Reading today's work from GitHub again…");
   try {
     if (!project) project = (await api("projects")).projects[0].id;
     document.getElementById("project").textContent = project;
@@ -531,7 +568,7 @@ async function read(again) {
       + (g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "");
     writeLog(); snap();
   } catch (e) { notice(String(e.message || e), true); }
-  button.disabled = false;
+  button.disabled = false; reading = false; document.getElementById("play").disabled = false;
 }
 // The line is laid out to the width there is: when the window changes, the building is drawn again to fit, and
 // the floor is set down where it was.

@@ -204,5 +204,6 @@ class Page(unittest.TestCase):
         self.assertNotIn(' src="', page)
         self.assertIn('fetch("/api/v1/" + path)', page)
         self.assertNotIn("setInterval", page)                        # it never reads GitHub by itself, and nothing ticks
-        for needed in ("function route(", "function ride(", "ResizeObserver", 'id="log"', '"#" + c.n'):
+        for needed in ("function route(", "function ride(", "ResizeObserver", 'id="log"', '"#" + c.n', "function holdingBay(", "rework loop", "scrollTop"):
             self.assertIn(needed, page, needed)                      # crates ride the belts; the line fits the window; the history can be read
+        self.assertNotIn("scrollIntoView", page)                     # playing never moves the page: only the history's own box scrolls

@@ -193,6 +193,18 @@ class FromTheApp(unittest.TestCase):
         self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/merge", {}, b"{}")[0], 404)
         self.assertEqual(app.act(deciding, "/api/v1/projects/example/other/release", {}, b"{}")[0], 404)
         self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": "6"}')[0], 409)
+        for body in (b'{"request": [6]}', b'{"request": {"a": 1}}', b'{"request": true}'):
+            self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/go-ahead", {}, body)[0], 409, body)
+        for body in (b'{"line": ["api"]}', b'{"line": {"a": 1}}', b'{}'):
+            self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/release", {}, body)[0], 409, body)
+
+    def test_an_answer_that_was_lost_is_remembered_across_a_restart(self):
+        first = projects(True, sent=Sent(fail=502))
+        self.assertEqual(app.act(first, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')[1].get("not_known"), True)
+        sent = Sent()
+        again = projects(True, sent=sent)
+        again.histories["example/shop"] = first.histories["example/shop"]
+        self.assertEqual((app.act(again, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')[0], sent.seen), (409, []))
 
 
 if __name__ == "__main__":

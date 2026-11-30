@@ -228,6 +228,20 @@ class Decide(unittest.TestCase):
         self.assertEqual((by["risk.high"]["text"], by["risk.high"]["files"]), ("high risk: payments", ["api/billing/charge.py"]))
         self.assertEqual(by["changed.release_path"]["files"], ["scripts/release/go.py"])
 
+    def test_a_path_that_holds_unless_its_file_was_only_taken_away(self):
+        rules = RULES.replace("- changed: [migrations/**]", "- changed_unless_removed: [migrations/**]")
+        gone = {"filename": "migrations/3.sql", "status": "removed"}
+        self.assertEqual(decide(gone, changed("api/x.py"), rules=rules)["outcome"], "release")          # the tidy-up after a release
+        for file in (changed("migrations/3.sql"), {"filename": "migrations/3.sql", "status": "added"},
+                     {"filename": "migrations/4.sql", "status": "renamed", "previous_filename": "migrations/3.sql"},
+                     {"filename": "old/3.sql", "status": "renamed", "previous_filename": "migrations/3.sql"}):
+            got = decide(file, changed("api/x.py"), rules=rules)
+            self.assertEqual((got["outcome"], codes(got)), ("hold", ["changed.path"]), file)
+        # The plain rule still holds for a removal, and the new one needs paths.
+        self.assertEqual(codes(decide(gone, changed("api/x.py"))), ["changed.path"])
+        with self.assertRaises(rg.GateError):
+            rg.lines(config.parse(RULES.replace("- changed: [migrations/**]", "- changed_unless_removed: []")))
+
     def test_the_rules_that_judge_always_hold_whatever_hold_when_says(self):
         bare = RULES.split("          hold_when:")[0] + "      - shipping\n"
         judged = bare.replace("    skip_when_only:", "    judge: {run: ci/judge.py, with: [ci/rules.py]}\n    skip_when_only:")

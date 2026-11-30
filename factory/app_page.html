@@ -813,7 +813,17 @@ function arrange(layout, moving, run, step) {
     else if (!moving) setAt(g, to.x, to.y);
     where.set(id, {x: to.x, y: to.y, where: to.where});
   }
-  for (const [id, g] of crates) if (!next.has(id)) { g.style.opacity = "0"; crates.delete(id); where.delete(id); setTimeout(() => g.remove(), 420); }
+  for (const [id, g] of crates) if (!next.has(id)) {
+    const was = where.get(id);
+    crates.delete(id); where.delete(id);
+    if (moving && step && step.step === "released" && about.has(id) && was && spots["dock:" + step.line]) {
+      // Released, but "completed" keeps only the last few crates in view. It still goes out with the rest: through
+      // every station to "completed", and only there does it leave the floor.
+      g.setAttribute("class", g.getAttribute("class").replace(/\bc-(wait|stop)\b/g, "").trim() + " c-go");
+      rides.push(journey(g, {x: g._x, y: g._y, where: was.where}, slotOf("dock:" + step.line), step, run, Math.max(0, step.carries.indexOf(Number(id.slice(1)))))
+        .then(() => { g.style.opacity = "0"; setTimeout(() => g.remove(), 420); }));
+    } else { g.style.opacity = "0"; setTimeout(() => g.remove(), 420); }
+  }
   return Promise.all(rides);
 }
 function setGates(pastGates) {

@@ -160,7 +160,7 @@ function happenedAt(place) {
     : kind === "completed" ? s.line === a && (s.step === "released" || s.step === "undone" || s.step === "failed") : false;
   return past.steps.filter(is).reverse();                  // newest first
 }
-const PLACES = [[/^Hopper pull requests$/, () => "prs"], [/^Hopper (.+)$/, m => "hopper|" + m[1]], [/^Where changes are built$/, () => "built"], [/^The tests$/, () => "tests"], [/^The review$/, () => "review"],
+const PLACES = [[/^Where changes are built$/, () => "built"], [/^The tests$/, () => "tests"], [/^The review$/, () => "review"],
   [/^The merge$/, () => "merge"], [/^Accepted work that needs no release$/, () => "done"], [/^The bin$/, () => "bin"], [/^(?:The gate on line|What the gate on line) (.+?)(?: is holding)?$/, m => "gate|" + m[1]],
   [/^Station (.+) on line (.+)$/, m => "station|" + m[2] + "|" + m[1]], [/^What has been released on line (.+)$/, m => "completed|" + m[1]]];
 const placeFor = label => { for (const [re, to] of PLACES) { const m = re.exec(label); if (m) return to(m); } return null; };
@@ -305,21 +305,21 @@ function openGate(line, st) {
         return "GitHub has started the release. It takes a few minutes to go through the line. This page keeps reading GitHub for a while and shows it when it comes through."; }} : null);
 }
 /* ── drawing the building ───────────────────────────────────────────────────── */
-function hit(g, label, open) {
-  const go = () => { deeper = false; nextPlace = placeFor(label); open(); nextPlace = null; };       // from the floor: afresh, and knowing which place this is
+function hit(g, label, open, place) {
+  const go = () => { deeper = false; nextPlace = place || placeFor(label); open(); nextPlace = null; };       // from the floor: afresh, and knowing which place this is
   g.setAttribute("class", (g.getAttribute("class") || "") + " hit"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", label);
   g.addEventListener("click", go); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); return g;
 }
 function plate(x, y, text, width) { const w = width || Math.max(54, text.length * 7.6 + 16), g = S("g"); add(g, S("rect", {class: "plate", x: x - w / 2, y: y, width: w, height: 18, rx: 3}), S("text", {class: "plate-text", x: x, y: y + 13, "text-anchor": "middle"}, text)); return g; }
 function legs(x1, x2, y, floor) { const g = S("g"); for (const x of [x1, x2]) g.append(S("line", {class: "outline", x1: x, y1: y, x2: x, y2: floor})); return g; }
-function funnel(x, w, name, count, open, pick) {
+function funnel(x, w, name, count, open, pick, place) {
   const g = S("g"), top = 62, neck = 142;
   add(g, legs(x - w / 2 + 6, x + w / 2 - 6, top + 30, BELT), S("polygon", {class: "funnel", points: `${x - w / 2},${top} ${x + w / 2},${top} ${x + 16},${neck} ${x - 16},${neck}`}),
       S("rect", {class: "steel-dark", x: x - w / 2 - 4, y: top - 7, width: w + 8, height: 9, rx: 3}), S("rect", {class: "steel", x: x - 13, y: neck, width: 26, height: 30}),
       S("rect", {class: "lamp " + (pick === "agent" ? "go" : "wait"), x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("line", {class: "outline", x1: x, y1: neck + 31, x2: x, y2: BELT}),
       plate(x, top - 30, name, Math.min(w + 16, Math.max(60, name.length * 7.6 + 16))), S("text", {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count)),
       null);
-  return hit(g, "Hopper " + name, open);
+  return hit(g, "Hopper " + name, open, place);      // the place is the hopper itself, whatever is drawn of its name
 }
 function skip(x, y, w, name, count, open) {
   const g = S("g");
@@ -385,7 +385,7 @@ function build() {
     const now = state && state.hoppers && state.hoppers.hoppers ? state.hoppers.hoppers.find(f => f.id === h.id) : null, waiting = now ? now.waiting : null;
     svg.append(funnel(x, hw, short(h.id, Math.max(4, Math.floor(hw / 9))), waiting ? waiting.length : null, () => drawer("Hopper: " + h.id, [["What it is", "Where requests wait before anybody works on them (the label “" + h.label + "”)."],
       ["Who may start work", h.pick_up === "agent" ? "An agent may start on these by itself (the green valve)." : "Each waits for a person to give the go-ahead (the amber valve)."], ["Also", h.takes_leftovers ? "A review's leftover points land here." : null]], null,
-      {title: waiting ? plural(waiting.length, "request") + " waiting" : "Waiting", items: (waiting || []).map(w => ({...w, open: () => openRequest(w, h.id)}))}), h.pick_up));
+      {title: waiting ? plural(waiting.length, "request") + " waiting" : "Waiting", items: (waiting || []).map(w => ({...w, open: () => openRequest(w, h.id)}))}), h.pick_up, "hopper|" + h.id));
     const inner = Math.min(hw, 130);
     spots["hopper:" + h.id] = {x: x - Math.min(inner - 28, 3 * STEP) / 2, y: 69, cols: Math.max(1, Math.min(3, Math.floor((inner - 28) / STEP))), rows: 2, dx: STEP, dy: CH + 2};
   });
@@ -394,7 +394,7 @@ function build() {
   G.drop.pr = px;
   svg.append(funnel(px, hw, hw < 112 ? "pull reqs" : "pull requests", opened, () => drawer("Hopper: pull requests", [["What it is", "The front door for finished work: a change that a person, their agent, or the factory's builder has written and opened as a pull request. It drops onto the belt here."],
     ["Who may start work", "Nobody has to: the work is already done. The line takes it from here."], ["The number on it", "Pull requests that are open now."]], null,
-    {title: "Open now", items: ((state && state.open) || []).map(c => ({...c, open: () => openChange(c)}))}), "agent"));
+    {title: "Open now", items: ((state && state.open) || []).map(c => ({...c, open: () => openChange(c)}))}), "agent", "prs"));
   // The rework loop: over the top, from the tests and the review back to where the work was built.
   const door = shape.front_door.filter(s => s.kind !== "other").slice(0, 2);
   door.forEach((st, i) => { G[st.kind === "checks" ? "tests" : "review"] = door.length === 1 ? (G.tests + G.review) / 2 : i === 0 ? G.tests : G.review; });

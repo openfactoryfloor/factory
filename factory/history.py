@@ -68,6 +68,7 @@ class History:
         self.path, self.lock = path, threading.Lock()
         self.steps, self.changes, self.requests, self.waiting, self.reading, self.since = {}, {}, {}, {}, None, None
         if path is not None:
+            kept.sweep(path)
             try:
                 found = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(found, dict) and found.get("format") == FORMAT:
@@ -97,6 +98,8 @@ class History:
                         continue
                     if was_in is not None:
                         step = {**step, "when": report["as_of"], "from": was_in}
+                    elif any(s.get("request") == step["request"] and s.get("step") == "left" for s in self.steps.values()):
+                        step = {**step, "when": report["as_of"]}      # it had left and waits again (reopened): noticed now
                 held = self.steps.get(key(step))
                 if held and str(held.get("by") or "").startswith("@") and step.get("by") == "a person":
                     step = {**step, "by": held["by"]}    # a reading that could not name the person does not unname them

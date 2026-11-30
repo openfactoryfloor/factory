@@ -127,6 +127,9 @@ class Projects:
                 raise CannotAnswer(f"The factory could not work that out ({type(e).__name__}). Try reading again.") from e
             if hasattr(gh, "store"):
                 gh.store.save()
+            if what == "report":
+                # What THIS reading cost, kept with it: the counters go on to count the next question of any kind.
+                answer = {**answer, "github": self.cost(project)}
             self.kept[(project, what)] = (self.clock(), answer)
             return answer
 
@@ -150,7 +153,7 @@ class Projects:
         strip = lambda changes: [{k: v for k, v in c.items() if k != "events"} for c in changes]      # noqa: E731
         # The words for where an open change stands are the report's own; the page shows them, it does not coin them.
         return {**report, "open": strip(report["open"]), "accepted": strip(report["accepted"]), "closed": strip(report["closed"]),
-                "stands": [{"id": key, "label": label} for key, label in status.STANDS], "github": self.cost(project)}
+                "stands": [{"id": key, "label": label} for key, label in status.STANDS]}
 
     def history(self, project: str) -> dict:
         return history(self._report(project))

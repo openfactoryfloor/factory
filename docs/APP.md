@@ -17,7 +17,7 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 | On the floor | What it is |
 |---|---|
 | Funnels at the top left | The [hoppers](HOPPERS.md): where requests wait. Each holds its requests as outlined crates, with a count. A green valve opens by itself (an agent may start on these); an amber one waits for a person |
-| The long belt | The front door every change passes. A change is a crate with its number on it |
+| The long belt | The front door every change passes. A change is a crate with its number on it (`#12`) |
 | The two machines on the belt | The tests, then the review. Crates queue in front of the one they are waiting at |
 | The lower belt, running the other way | Sent back: a change that failed its tests or its review goes round again to whoever built it |
 | The platform at the end | Ready to merge |
@@ -29,7 +29,13 @@ A crate's colour says how it is doing: plain for on its way, amber for needs a p
 
 **Click anything** (a crate, a funnel, a machine, a gate, the bin, a bay) to see it in full: what it is, what is there, where a change stands and what its review said, with a link to it on GitHub.
 
-**Run the history.** The bar under the drawing replays what happened, step by step: press play, or drag the slider, and the crates move as they did (opened, tested, sent back, round again, accepted, held at the gate, released). Each step says in words what it was. "Now" returns to the present. The history goes back as far as the status report does, seven days, and does not yet include the hoppers and the bin, which are shown as they are now.
+**Play the history.** Press play once and the last week runs through by itself: crates ride the belts as the work did. A new change appears at the bench and rides to the tests; one that is sent back drops down the chute, rides the return belt round, comes up again at the bench and goes through once more; one that is accepted rides to the end of the belt, down the overhead belt to its line, and waits at the gate or goes through to the bay. Nothing jumps across the floor. Choose a speed (slow to very fast), drag the slider, or move one step at a time; "Back to now" returns to the present.
+
+**The history, to read.** Under the drawing every step is written out in words, oldest first, with its time: "#20 “Add Fahrenheit to Kelvin” was sent back by review, by the automatic reviewer." The step being played is highlighted, and clicking any line sets the floor down as it was then.
+
+The history goes back as far as the status report does, and does not yet include the hoppers and the bin: their crates are shown faded, as they are now.
+
+**It fits the window.** The line is laid out to the width there is, and laid out again when the window changes: belts lengthen, machines spread out, queues hold more. Below about 900 pixels wide the whole drawing shrinks to fit.
 
 The building is drawn at once, from the factory file. Today's work is then read from GitHub, which takes up to a minute on a busy project. The page reads when it opens and when you press "Read again", and not by itself ([why](#githubs-hourly-allowance)).
 

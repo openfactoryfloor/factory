@@ -203,4 +203,6 @@ class Page(unittest.TestCase):
         self.assertEqual(page.count("<script"), 1)
         self.assertNotIn(' src="', page)
         self.assertIn('fetch("/api/v1/" + path)', page)
-        self.assertNotIn("setInterval(() => { if (document.visibilityState", page)      # it never reads GitHub by itself
+        self.assertNotIn("setInterval", page)                        # it never reads GitHub by itself, and nothing ticks
+        for needed in ("function route(", "function ride(", "ResizeObserver", 'id="log"', '"#" + c.n'):
+            self.assertIn(needed, page, needed)                      # crates ride the belts; the line fits the window; the history can be read

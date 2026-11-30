@@ -20,7 +20,9 @@ Anybody else's request waits for a person. One item is built each time the build
 3. **The line judges it.** The builder starts your test workflows and the automatic reviewer on it. From here it is an ordinary change: it merges when your rules let it, by whoever merges for you.
 4. **Or it goes to the bin.** If the model judges the request too large or too unclear, or what it made cannot be used, the item is given the bin's label with the reason as a comment, for a person to decide. Take the label off to have it tried again.
 
-A built change that is **sent back** by its tests or its review waits, as any sent-back change does, and lands in the bin when it has waited `unanswered` hours. The builder does not yet take a sent-back change up again: a person fixes it, or closes it.
+A built change that is **sent back** goes back to its builder first. Before it starts anything new, each run looks at the changes the builder has open; one whose tests failed, or whose review found problems, is taken up again: the model is given the request, its own earlier change, and why it was sent back (which checks failed, or the review record), and a new version is pushed onto the same pull request, with a comment saying what it changed. The tests and the review then judge that version afresh.
+
+It stops there after `bin.sent_back` versions in all (three unless you say otherwise): a change sent back that often is left for a person, and the report lists it in the bin. If a try comes to nothing (the model cannot see what is wrong, runs out of steps, or makes something that cannot be used) the pull request is given the bin's label with the reason, and the builder leaves it alone until a person takes the label off.
 
 A built change that is **closed without being accepted** leaves its branch behind. The builder will not build that item twice: it goes to the bin. Delete the branch to have it tried again.
 
@@ -36,7 +38,7 @@ A change that breaks one of these is not used, and the item goes to the bin. The
 
 1. In `factory.yml`, give a hopper `pick_up: agent` (or name a `builder.go` label) and give the bin a `label` ([how](HOPPERS.md#each-hoppers-rule)). Create those labels in the repository.
 2. **Give the builder an account of its own.** Add a repository secret `FACTORY_BUILDER_TOKEN`: a fine-grained personal access token with **Contents** and **Pull requests** set to read and write on this repository, from an account that may write to it. A token of your own works, and the built changes then show as opened by you; an account kept for the purpose keeps them apart from yours. (A GitHub App's token lasts an hour, so it cannot be stored as a secret; the starter has no step that makes a fresh one.)
-3. Copy `starter/factory-builder.yml` to `.github/workflows/factory-builder.yml` and replace `COMMIT`, in both places, with the commit id of the factory version you use (0.26.0 or later).
+3. Copy `starter/factory-builder.yml` to `.github/workflows/factory-builder.yml` and replace `COMMIT`, in both places, with the commit id of the factory version you use (0.27.0 or later).
 4. That is all the builder needs to start your checks: a change opened by its own account starts the workflows you run on a pull request, as anybody's does.
 5. It needs one repository secret for the model, the same one the [automatic reviewer](AUTOMATIC_REVIEWER.md) uses.
 
@@ -55,12 +57,14 @@ It works, with a person in the loop. Switch on **Settings, Actions, General, "Al
 - **A `go` label is a person vouching for the request as it reads then.** If its author rewrites it afterwards, the builder builds what it says now. The result is still only a pull request, judged like any other.
 - **The two jobs.** The job that asks the model holds the model's credential and can only read your repository. The job that pushes the branch and opens the pull request never holds the credential, checks the first job's result again, and asks the hopper's rule again before it writes anything. The workflow's token cannot change workflow files, whatever a change says.
 - **A build that comes to nothing is not repeated.** If the model runs out of steps or time, or does not finish properly, a build has been spent, so the item goes to the bin and a person decides whether it is tried again. Only a failure that cost nothing (no credential, a refused credential, the provider failing) leaves the item waiting for the next run, with a warning on that run.
-- **One stuck change stops the builder.** With `at_once: 1`, a built change that is sent back and left open counts as in progress, so nothing else is built until a person fixes or closes it.
+- **One stuck change stops the builder.** With `at_once: 1`, a built change that has used up its tries, or is marked with the bin's label, still counts as in progress, so nothing else is built until a person fixes or closes it.
+- **For a failed check the model is told which check failed, not shown its output.** It reads its change and the tests again. A project whose test failures are hard to guess from the code will see it give up, and say so.
+- **A new version costs a build,** like the first. The limit of `bin.sent_back` versions is what bounds it.
 - **Without an account of its own, if a workflow named in `start` cannot be started,** the pull request is still opened and the run fails saying which, so you can start it by hand and add its `workflow_dispatch:` trigger.
 - If your main branch moves while an item is being built and the change no longer fits, nothing is opened and the next run builds it again.
 
 ## What is not built
 
-- Taking a sent-back change up again.
+- Showing the model the output of a failed check.
 - Running your tests before opening the pull request.
 - Building more than one item in a run.

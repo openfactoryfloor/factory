@@ -3,7 +3,7 @@
 #   https://github.com/theaiengineers/factory/blob/main/docs/BUILDER.md
 #
 # Replace COMMIT, in BOTH places, with the full 40-character commit id of the factory version you are adopting
-# (v0.26.0 or later). It also needs:
+# (v0.27.0 or later). It also needs:
 #   1. In factory.yml: a hopper that says `pick_up: agent` (or a `builder.go` label) and a `bin.label`.
 #   2. An account for the builder to open pull requests as: a repository secret FACTORY_BUILDER_TOKEN (BUILDER.md
 #      says what kind of token). Without it, switch on the repository setting "Allow GitHub Actions to create and

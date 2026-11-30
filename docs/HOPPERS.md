@@ -158,6 +158,5 @@ After each pull request merges, the factory reads the record that passed it, tak
 
 ## What is not built
 
-- A builder that takes a sent-back change up again. Today a built change that is sent back waits for a person.
 - Hoppers fed from anywhere but GitHub issues.
 - More than one bin.

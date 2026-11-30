@@ -216,6 +216,111 @@ class Record(unittest.TestCase):
             builder.workflows("../../dispatches")
 
 
+def built_pr(number=60, item=3, head="b" * 40, commits=1, labels=()):
+    return {**pull(number), "head": {"sha": head, "ref": f"factory/item-{item}", "repo": {"full_name": "example/shop"}}, "commits": commits,
+            "labels": [{"name": n} for n in labels], "user": {"login": "github-actions[bot]", "type": "Bot"}}
+
+
+FOUND = "<!-- independent-review sha=%s verdict=findings -->\n**In short**\n- Refunds are counted twice.\n" % ("b" * 40)
+
+
+class Again(Site):
+    """A shop with one built change open, which the tests failed or a review sent back."""
+
+    def __init__(self, pr, failed=(), record=None, **kw):
+        super().__init__(prs=[pr], issues=[BUG], **kw)
+        self.failed = failed
+        self.comments = {pr["number"]: [{"id": 1, "body": record, "created_at": "2026-01-15T14:00:00Z", "author_association": "OWNER",
+                                         "user": ALICE}] if record else []}
+
+    def get(self, path):
+        if path.startswith("pulls/"):
+            return self.prs[int(path.split("/")[1])]
+        if "/check-runs" in path:
+            return {"check_runs": [{"name": "tests", "status": "completed", "conclusion": "failure" if "tests" in self.failed else "success",
+                                    "check_suite": {"id": 1}, "started_at": "2026-01-15T13:00:00Z", "id": 1}]}
+        if path.endswith("/status?per_page=100"):
+            return {"statuses": []}
+        if path.startswith("commits/"):
+            return {"commit": {"committer": {"date": "2026-01-15T12:00:00Z"}}}
+        return super().get(path)
+
+    def pages(self, path, limit):
+        if path.startswith("issues/") and path.endswith("/comments"):
+            return self.comments.get(int(path.split("/")[1]), [])
+        return super().pages(path, limit)
+
+
+class TakenUpAgain(unittest.TestCase):
+    def build(self, gh, call=None, **kw):
+        fetched = []
+        result = builder.build(gh, ENV, repo(), CFG, now=NOW, call=call or model(), fetch=lambda work, branch, environ: fetched.append(branch), **kw)
+        return result, fetched
+
+    def test_a_built_change_sent_back_is_taken_up_before_anything_new_is_started(self):
+        for gh, told in ((Again(built_pr(), failed=["tests"]), "These required checks FAILED on your change: tests"),
+                         (Again(built_pr(), record=FOUND), "Refunds are counted twice.")):
+            call = model()
+            result, fetched = self.build(gh, call)
+            self.assertEqual((result["action"], result["pr"], result["item"], result["base"]), ("revise", 60, 3, "b" * 40))
+            self.assertEqual(fetched, ["factory/item-3"])
+            self.assertIn("YOU HAVE BUILT THIS BEFORE", call.prompt)
+            self.assertIn(told, call.prompt)
+            self.assertIn("Take refunds off the total.", call.prompt)          # the request itself, again
+
+    def test_one_that_passed_is_waiting_or_has_had_its_tries_is_left_alone(self):
+        for gh in (Again(built_pr()),                                          # nothing wrong with it: it is in progress
+                   Again(built_pr(commits=3), failed=["tests"]),               # sent back as often as the bin allows: a person's now
+                   Again(built_pr(labels=["factory-bin"]), failed=["tests"]),  # marked as stuck
+                   Again({**built_pr(), "draft": True}, failed=["tests"])):
+            result, fetched = self.build(gh)
+            self.assertEqual((result["action"], fetched), ("skip", []))
+            self.assertIn("in progress already", result["why"])
+
+    def test_a_try_that_comes_to_nothing_marks_the_change_for_a_person_and_is_not_repeated(self):
+        result, _ = self.build(Again(built_pr(), failed=["tests"]), model({**FORM, "built": False, "why_not": "I cannot see why it fails."}))
+        self.assertEqual((result["action"], result["pr"], result["kind"]), ("stuck", 60, "declined"))
+        result, _ = self.build(Again(built_pr(), failed=["tests"]), model(reviewer.ReviewerError("The model did not answer in time")))
+        self.assertEqual((result["action"], result["kind"]), ("stuck", "unfinished"))
+        gh = Again(built_pr(), failed=["tests"])
+        said = builder.record(gh, {"action": "stuck", "pr": 60, "item": 3, "kind": "declined", "said": "I cannot see why."}, "/nowhere", CFG, "main", now=NOW)
+        self.assertIn("marked for a person", said)
+        (_, p1, labels), (_, p2, comment) = gh.wrote
+        self.assertEqual((p1, labels, p2), ("issues/60/labels", {"labels": ["factory-bin"]}, "issues/60/comments"))
+        self.assertIn("> `I cannot see why.`", comment["body"])
+
+    def test_the_new_version_is_pushed_onto_the_same_branch_and_said_on_the_pull_request(self):
+        work = repo()
+        head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        gh = Again(built_pr(head=head), failed=["tests"])
+        result = builder.build(gh, ENV, work, CFG, now=NOW, call=model(), fetch=lambda *a: None)
+        subprocess.run(["git", "-C", work, "reset", "-q", "--hard"], check=True)          # the record job starts from a clean checkout
+        pushed, old = [], builder.fetch_branch
+        builder.fetch_branch = lambda work, branch, environ=None, run=None: None
+
+        def run(command, **more):
+            if "push" in command:
+                pushed.append(command[-1])
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.run(command, **more)
+        try:
+            said = builder.record(gh, result, work, CFG, "main", now=NOW, run=run, run_gate=lambda: 0, start=["tests.yml"], start_with_pr=["factory-reviewer.yml"])
+        finally:
+            builder.fetch_branch = old
+        self.assertEqual((said, pushed), ("Pushed a new version of pull request #60.", ["HEAD:refs/heads/factory/item-3"]))
+        self.assertEqual([w[1] for w in gh.wrote], ["issues/60/comments", "actions/workflows/tests.yml/dispatches", "actions/workflows/factory-reviewer.yml/dispatches"])
+        self.assertIn("took this up again", gh.wrote[0][2]["body"])
+        # A change that moved on meanwhile gets nothing.
+        moved = Again(built_pr(head="c" * 40), failed=["tests"])
+        self.assertIn("moved on", builder.record(moved, result, work, CFG, "main", now=NOW, run=run, run_gate=lambda: 0))
+        self.assertEqual(moved.wrote, [])
+
+    def test_an_item_asked_for_by_number_is_built_whatever_is_sent_back(self):
+        gh = Again(built_pr(item=9), failed=["tests"])
+        result, fetched = self.build(gh, only=3)
+        self.assertEqual(fetched, [])
+
+
 class Reviewed(unittest.TestCase):
     def test_the_model_call_for_building_has_file_tools_only_and_the_reviewers_has_none(self):
         work, plain = reviewer.claude_command("claude", None, "s", "a", work=True), reviewer.claude_command("claude", None, "s", "a")

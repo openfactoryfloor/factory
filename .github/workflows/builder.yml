@@ -71,6 +71,8 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
+      checks: read               # to see whether a built change's checks failed (needed in a private repository)
+      statuses: read
     outputs:
       result: ${{ steps.build.outputs.result }}
     steps:

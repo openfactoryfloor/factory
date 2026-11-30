@@ -497,7 +497,9 @@ def render(report: dict) -> str:
     if not report["review_station"]:
         lines += ["This repository's factory file has no independent-review station, so nothing is reviewed and there is "
                   "nothing to report on beyond what was merged.", ""]
-    live = [c for c in report["open"] if not c["draft"]]
+    # A change a person put in the bin is told with the bin, not also among the open changes.
+    binned = {i.get("number") for i in (((report.get("hoppers") or {}).get("bin") or {}).get("items") or []) if i.get("change") and i.get("kind") == "by_hand"}
+    live = [c for c in report["open"] if not c["draft"] and c["number"] not in binned]
     drafts = [c for c in report["open"] if c["draft"]]
     if not report["open"]:
         lines += ["No changes are open.", ""]

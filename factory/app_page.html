@@ -159,7 +159,7 @@ function happenedAt(place) {
     : kind === "hopper" ? s.request != null && (s.hopper === a || s.from === a || (s.step === "go_ahead" && from.get(s.request) === a))
     : kind === "prs" ? s.step === "opened" : kind === "built" ? s.step === "opened" || s.step === "new_version" : kind === "tests" ? s.step === "tests_passed" || s.step === "tests_failed"
     : kind === "review" ? s.step === "review_passed" || s.step === "sent_back" : kind === "merge" ? ["merged", "asked_merge", "asked_send_back", "asked_bin"].includes(s.step) : kind === "done" ? s.step === "merged" && !by.has(s.change)
-    : kind === "bin" ? s.step === "binned" || (s.step === "left" && s.from === "bin")
+    : kind === "bin" ? s.step === "binned" || s.step === "asked_bin" || s.step === "asked_unbin" || (s.step === "left" && s.from === "bin")
     : kind === "gate" ? s.line === a && ["held", "asked_release", "released"].includes(s.step)
     : kind === "station" ? s.line === a && (s.step === "released" || ((s.step === "stopped" || s.step === "failed") && s.station === b))
     : kind === "completed" ? s.line === a && (s.step === "released" || s.step === "undone" || s.step === "failed") : false;
@@ -340,14 +340,24 @@ function openRequest(i, where) {
       confirm: ["Request #" + i.number + (i.title ? " “" + short(i.title, 80) + "”" : "") + " gets the label “" + shape.builder.go + "” on GitHub, as " + asWho() + ".", "That is your say-so that the builder may start on it as it reads now. What it builds still goes through the tests, the review and the release gate."],
       run: async () => { await send("projects/" + project + "/go-ahead", {request: i.number});
         watchFor("the go-ahead on #" + i.number, st => { const w = ((st.hoppers && st.hoppers.hoppers) || []).flatMap(h => h.waiting).find(x => x.number === i.number); return !w || w.start || w.building; });
-        return "The go-ahead is given. The builder takes it up on its next run. This page keeps reading GitHub for a while and shows it when it moves."; }} : null, "request|" + i.number);
+        return "The go-ahead is given. The builder takes it up on its next run. This page keeps reading GitHub for a while and shows it when it moves."; }} : where === "the bin" ? outOfBin(i) : null, "request|" + i.number);
+}
+function outOfBin(i) {
+  // Something a person put in the bin can be taken out again by a person, when deciding is allowed.
+  if (!mayDecide() || i.kind !== "by_hand" || !(shape.bin && shape.bin.label)) return null;
+  return {label: "Take out of the bin", plain: true, yes: "Yes, take it out",
+    confirm: [(i.change ? "Change #" : "Request #") + i.number + (i.title ? " “" + short(i.title, 80) + "”" : "") + " loses the bin's label “" + shape.bin.label + "” on GitHub, as " + asWho() + ".",
+      i.change ? "It goes back onto the line where it stood: it can be merged, sent back or rejected again." : "It goes back to the hopper its other label puts it in, to wait there as before."],
+    run: async () => { await send("projects/" + project + "/unbin", {item: i.number});
+      watchFor("#" + i.number + " leaving the bin", st => !((st.hoppers && st.hoppers.bin && st.hoppers.bin.items) || []).some(x => x.number === i.number));
+      return "It is out of the bin. This page keeps reading GitHub for a while and shows where it goes."; }};
 }
 function openStuck(i) {
   // A change the line could not carry further: it is in the bin, and it is still the change it was at the front door.
   const c = state && (state.open || []).find(x => x.number === i.number);
   drawer(i.title || "Change #" + i.number, [["Change", "#" + i.number + (c && c.draft ? " (a draft)" : "")], ["Where it is", "In the bin: the line could not carry it further, and it waits for a person to decide."], ["Why it is here", i.why], ["For", i.waited],
     ["Where it stood at the front door", c && c.stands ? standLabel(c.stands) : null], ["Tests", c && c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c && c.tests === "passed" ? "Passed" : null],
-    ["Sent back", c && c.sent_back ? plural(c.sent_back, "time") : null], ["The review says", c && c.in_short, true], ["Author", c && c.author ? "@" + c.author : null]], i.url, null, null, "change|" + i.number);
+    ["Sent back", c && c.sent_back ? plural(c.sent_back, "time") : null], ["The review says", c && c.in_short, true], ["Author", c && c.author ? "@" + c.author : null]], i.url, null, outOfBin(i), "change|" + i.number);
 }
 function openGate(line, st) {
   // The gate's panel. When it is holding a release and this person may decide, the release can be started from here.
@@ -383,7 +393,7 @@ function funnel(x, w, name, count, open, pick, place) {
       null);
   tally[place || name]._now = count;
   const made = hit(g, "Hopper " + name, open, place);      // the place is the hopper itself, whatever is drawn of its name
-  made.querySelector("title").textContent += pick === "agent" ? ". Green valve: work here may start by itself." : ". Amber valve: each waits for a person's go-ahead.";
+  made.querySelector("title").textContent += place === "prs" ? ". Finished work comes in here, as pull requests." : pick === "agent" ? ". Green valve: work here may start by itself." : ". Amber valve: each waits for a person's go-ahead.";
   return made;
 }
 function skip(x, y, w, name, count, open) {
@@ -633,6 +643,8 @@ function sentence(s) {
     return s.step === "arrived" ? name + (s.from === "bin" ? " was taken out of the bin, back to the “" : " arrived in the “") + s.hopper + "” hopper." : s.step === "binned" ? name + " landed in the bin" + (s.why ? " (" + short(s.why, 60) + ")" : "") + "."
       : name + " left " + (s.from === "bin" ? "the bin" : "its hopper") + ": taken up, or closed.";
   }
+  if (s.step === "asked_unbin") return "#" + s.item + (s.unsure ? ": it was asked from the app that it be taken out of the bin" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was."
+    : " was taken out of the bin from the app" + (s.by ? ", by @" + s.by : "") + ".");
   if (s.step === "asked_send_back" || s.step === "asked_bin") { const t = (past.changes[s.change] || {}).title, name = "#" + s.change + (t ? " “" + short(t, 48) + "”" : ""), what = s.step === "asked_bin" ? "sent to the bin" : "sent back";
     return s.unsure ? name + ": it was asked from the app that it be " + what + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was."
       : name + " was " + what + " from the app" + (s.by ? ", by @" + s.by : "") + (s.why ? ": “" + short(s.why, 90) + "”" : "") + "."; }
@@ -657,7 +669,7 @@ function pastLayout(index) {
   const at_ = new Map(), tone = new Map(), gates = {}, docked = {}, completed = {}, by = carriers(), done = [], asked = new Map();
   let leaving = null;
   for (const s of past.steps.slice(0, index + 1)) {
-    if (["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin"].includes(s.step)) continue;      // a person's say-so: what it led to shows in the steps after it
+    if (["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin"].includes(s.step)) continue;      // a person's say-so: what it led to shows in the steps after it
     if (s.request != null) {
       // A request: into its hopper, perhaps on into the bin, and away when it is taken up or closed.
       if (s.step === "arrived") asked.set(s.request, "hopper:" + s.hopper); else if (s.step === "binned") asked.set(s.request, "bin"); else asked.delete(s.request);
@@ -884,7 +896,7 @@ async function journey(g, from, to, s, run, nth = 0) {
 function arrange(layout, moving, run, step) {
   // Put every crate where the layout says. With `moving`, each rides there along the belt, and the crate a step is
   // about goes through its station on the way; otherwise everything is set down.
-  const next = slots(layout), rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
+  const next = slots(layout), rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
   for (const [id, to] of next) {
     const known = crates.has(id), g = crateFor(to.crate), was = where.get(id), from = known && was ? {x: g._x, y: g._y, where: was.where} : null;
     mark(g, null);

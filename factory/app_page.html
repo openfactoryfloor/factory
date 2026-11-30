@@ -60,6 +60,7 @@
   .crate text { fill: var(--crate-ink); font: 600 10px var(--mono); text-anchor: middle; pointer-events: none; }
   .crate.c-stop rect { fill: color-mix(in srgb, var(--stop) 55%, var(--card)); stroke: var(--stop); stroke-width: 2; }
   .crate.c-wait rect { fill: color-mix(in srgb, var(--wait) 70%, var(--card)); stroke: color-mix(in srgb, var(--wait) 60%, var(--ink)); stroke-width: 2; }
+  @media (prefers-color-scheme: dark) { .crate.c-go text, .crate.c-stop text { fill: var(--ink); } }      /* their crates are dark there: a light number */
   .crate.c-go rect { fill: color-mix(in srgb, var(--go) 45%, var(--card)); stroke: var(--go); stroke-width: 2; }
   .tag { display: none; } .crate.binned .tag { display: inline; } .tag polygon { fill: var(--steel-dark); stroke: var(--card); stroke-width: 1; } .tag line { stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
   .mark { opacity: 0; transition: opacity .15s; pointer-events: none; } .mark.on { opacity: 1; }
@@ -100,7 +101,7 @@
   #wins .win p { margin: 0 0 6px; overflow-wrap: anywhere; } #wins .win a { color: var(--accent); }
   #wins .win .act { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); } #wins .win .act button { margin: 6px 8px 0 0; } #wins .win .act .go { background: var(--accent); color: var(--card); border-color: var(--accent); font-weight: 600; }
   #wins .win .act .said { margin-top: 10px; font-weight: 600; } #wins .win .act .said.stop { color: var(--stop); }
-  #wins .win ul { margin: 0 0 6px; padding-left: 20px; } #wins .win li { margin: 0 0 3px; overflow-wrap: anywhere; }
+  #wins .win ul { margin: 0 0 6px; padding-left: 20px; } #wins .win ul.theirs { padding-left: 30px; } #wins .win li { margin: 0 0 3px; overflow-wrap: anywhere; }
   #wins .win .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
   #wins .win .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 3px 0 3px 8px; }
   #wins .win .row:hover { background: var(--floor); } #wins .win .row .n { font: 500 12.5px var(--mono); color: var(--soft); } #wins .win .row .w { margin-left: auto; font-size: 12px; color: var(--soft); white-space: nowrap; }
@@ -117,7 +118,7 @@
 <div id="stage"><p class="notice" id="reading">Reading the factory's shape…</p></div>
 <div class="key" id="key" hidden>
   <span><i class="k-raw"></i>a request, not started</span><span><i></i>a change, on its way</span><span><i class="k-wait"></i>needs a person</span>
-  <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span><i class="k-draft"></i>a draft</span><span>✓ a station passed it · ✗ sent it back</span><span>Hopper valve: green opens by itself, amber waits for a person.</span><span>Click anything to see it in full.</span>
+  <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span><i class="k-draft"></i>a draft</span><span>✓ a station passed it · ✗ sent it back</span><span>Valve: green opens by itself, amber waits for a person.</span>
 </div>
 <div id="history" hidden>
   <button id="play" type="button">▶ Play the history</button>
@@ -199,7 +200,7 @@ function drawer(title, rows, url, list, action, place) {
   if (!deeper) closeAll();
   const n = wins().length, d = el("aside", "win");
   d.setAttribute("role", "dialog"); d.setAttribute("aria-modal", "true"); d.setAttribute("aria-label", title);
-  d.style.marginTop = n * 30 + "px"; d.style.marginLeft = n * 30 + "px";      // each lies a little down and right of the one under it
+  d.style.marginTop = (n % 6) * 44 + Math.floor(n / 6) * 16 + "px"; d.style.marginLeft = (n % 6) * -22 + Math.floor(n / 6) * 70 + "px";      // each lies lower than the one under it, whose top bar and Close stay in view
   const close = el("button", "x", "Close"), bar = el("div", "top"); close.type = "button"; close.addEventListener("click", () => closeWin(d));
   add(d, add(bar, el("span", "grip", n ? "drag to move aside" : ""), close), el("h3", null, title));
   // Dragged by its top bar, to see the one underneath.
@@ -208,7 +209,7 @@ function drawer(title, rows, url, list, action, place) {
     const box = d.getBoundingClientRect(), dx = e.clientX - box.left, dy = e.clientY - box.top;
     d.style.transform = "none"; d.style.margin = "0"; d.style.left = box.left + "px"; d.style.top = box.top + "px";
     bar.setPointerCapture(e.pointerId);
-    const move = m => { d.style.left = Math.max(8 - box.width + 80, Math.min(window.innerWidth - 80, m.clientX - dx)) + "px"; d.style.top = Math.max(0, Math.min(window.innerHeight - 40, m.clientY - dy)) + "px"; };
+    const move = m => { d.style.left = Math.max(170 - box.width, Math.min(window.innerWidth - 170, m.clientX - dx)) + "px"; d.style.top = Math.max(0, Math.min(window.innerHeight - 40, m.clientY - dy)) + "px"; };
     const done = () => { bar.removeEventListener("pointermove", move); bar.removeEventListener("pointerup", done); bar.removeEventListener("pointercancel", done); };
     bar.addEventListener("pointermove", move); bar.addEventListener("pointerup", done); bar.addEventListener("pointercancel", done);
   });
@@ -222,13 +223,14 @@ function drawer(title, rows, url, list, action, place) {
   }
   if (list && list.items.length) {
     d.append(el("div", "k", list.title));
-    for (const i of list.items) { const b = el("button", "row"); b.type = "button"; add(b, el("span", "n", "#" + i.number), el("span", null, i.title || "(no title)"), el("span", "w", i.waited || "")); b.addEventListener("click", inside(i.open)); d.append(b); }
+    for (const i of list.items) { const b = el("button", "row"); b.type = "button"; add(b, el("span", "n", "#" + i.number), el("span", null, i.title || "(no title)"), el("span", "w", i.waited ? "waiting " + i.waited : "")); b.addEventListener("click", inside(i.open)); d.append(b); }
   }
   if (url && /^https:\/\//.test(url)) { const a = el("a", null, "Open on GitHub"); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; add(d, el("div", "k", "Where"), add(el("p"), a)); }
-  const happened = happenedAt(place);
+  const own = !!place && (place.startsWith("change|") || place.startsWith("request|")), happened = own ? happenedAt(place).reverse() : happenedAt(place);
   if (happened.length) {
-    // What has happened here, newest first, a page at a time. Each opens what it was about.
-    const own = place.startsWith("change|") || place.startsWith("request|"), box = el("div"), PAGE = 8;
+    // What has happened here, newest first, a page at a time; a change's or a request's own story, oldest first.
+    // Each opens what it was about.
+    const box = el("div"), PAGE = 8;
     const show = from => {
       box.replaceChildren(el("div", "k", own ? "What has happened to it" : "What has happened here"));
       for (const s of happened.slice(from, from + PAGE)) {
@@ -236,7 +238,7 @@ function drawer(title, rows, url, list, action, place) {
         box.append(add(row, el("span", "t", whenWords(s.when)), el("span", null, sentence(s))));
       }
       if (happened.length > PAGE) {
-        const newer = el("button", null, "‹ Newer"), older = el("button", null, "Older ›"); newer.type = older.type = "button";
+        const newer = el("button", null, own ? "‹ Earlier" : "‹ Newer"), older = el("button", null, own ? "Later ›" : "Older ›"); newer.type = older.type = "button";
         newer.disabled = from === 0; older.disabled = from + PAGE >= happened.length;
         newer.addEventListener("click", () => show(Math.max(0, from - PAGE))); older.addEventListener("click", () => show(from + PAGE));
         box.append(add(el("div", "pager"), newer, older, el("span", null, (from + 1) + " to " + Math.min(happened.length, from + PAGE) + " of " + happened.length)));
@@ -265,6 +267,15 @@ function drawer(title, rows, url, list, action, place) {
   } else if (list && list.note) d.append(el("p", "theirs", list.note));
   document.getElementById("wins").append(d); document.getElementById("shade").hidden = false; close.focus();
 }
+document.addEventListener("keydown", e => {
+  // While windows are open, Tab moves among the things in the one on top and does not wander onto the floor behind.
+  const open = wins();
+  if (e.key !== "Tab" || !open.length) return;
+  const top = open[open.length - 1], can = [...top.querySelectorAll("button, a[href]")].filter(x => !x.disabled);
+  if (!can.length) return;
+  const at = can.indexOf(document.activeElement);
+  if (at < 0 || (e.shiftKey && at === 0) || (!e.shiftKey && at === can.length - 1)) { e.preventDefault(); can[e.shiftKey ? (at <= 0 ? can.length - 1 : at - 1) : (at < 0 ? 0 : 0)].focus(); }
+});
 document.getElementById("shade").addEventListener("click", closeDrawer);      // a click outside closes the one on top
 const send = async (path, body) => {
   let r, said;
@@ -321,6 +332,7 @@ function openGate(line, st) {
 function hit(g, label, open, place) {
   const go = () => { deeper = false; nextPlace = place || placeFor(label); open(); nextPlace = null; };       // from the floor: afresh, and knowing which place this is
   g.setAttribute("class", (g.getAttribute("class") || "") + " hit"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", label);
+  g.append(S("title", null, place && place.startsWith("hopper|") ? "Hopper " + place.slice(7) : label));                       // a name cut short on the floor is read in full here
   g.addEventListener("click", go); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); return g;
 }
 function plate(x, y, text, width) { const w = width || Math.max(54, text.length * 7.6 + 16), g = S("g"); add(g, S("rect", {class: "plate", x: x - w / 2, y: y, width: w, height: 18, rx: 3}), S("text", {class: "plate-text", x: x, y: y + 13, "text-anchor": "middle"}, text)); return g; }
@@ -369,7 +381,7 @@ function holdingBay(x, y, w, h, label, tone) {
 function build() {
   // The building, from the factory's shape alone, laid out to the width there is. Where crates may stand is
   // remembered in `spots`, and the belts' geometry in `G`, which is what a crate's journey is routed along.
-  const stage = document.getElementById("stage"), nLines = shape.lines.length, lineGap = 222, STEP = CW + 3, PW = 128;
+  const stage = document.getElementById("stage"), nLines = shape.lines.length, lineGap = 222, STEP = CW + 3;
   // The floor is laid out to the width there is. When it is only a little taller than the room left in the
   // window, it is drawn wider and scaled down so that the whole of it shows; a floor of many lines keeps its size,
   // scrolls, and (while the history plays) follows the action.
@@ -377,6 +389,7 @@ function build() {
   const tall = BELT + BT + 172 + BT + 28 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 176 : 112), fit = room / tall;
   fits = fit >= 0.68;
   W = Math.max(900, Math.min(1900, Math.round(fits && fit < 1 ? wide / fit : wide)));
+  const PW = Math.max(96, Math.min(128, Math.round(W * 0.12 - 46))), BAYW = Math.min(PW + 30, Math.round(W * 0.12) - 8);       // a machine and its bay always clear the next
   const over = BELT + BT + 172, top2 = over + BT + 28, H = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 176 : 112);
   spots = {}; arms = {}; lamps = {}; counts = {}; crates = new Map(); where = new Map();
   G = {W, on: BELT + (BT - CH) / 2, loopY: BELT - 128, loop: BELT - 128 + (BT - CH) / 2, over, overOn: over + (BT - CH) / 2, rightX: W - 100, lowX: W - 100, trunkX: 30,
@@ -384,7 +397,7 @@ function build() {
   G.upright = x => x + (BT - CW) / 2;                      // where a crate rides in an upright belt at x
   svg = S("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "A drawing of the factory: hoppers, a conveyor through the stations every change passes, a rework loop, holding bays, the bin, and each release line."});
   const hoppers = shape.hoppers || [], n = hoppers.length, zoneEnd = Math.max(280, G.bench - PW / 2 - 30), hw = Math.min(150, (zoneEnd - 50) / (n + 1) - 18);
-  add(svg, S("text", {class: "zone", x: 30, y: 20}, "What comes in"));
+  add(svg, S("text", {class: "zone", x: 30, y: 20}, "What comes in: hoppers, where requests wait"));
   // The belts first, so that everything else stands over them: the main belt, down the right side, back along
   // under the front door, and down the left side to each line. One belt, one width, all the way.
   const lastY = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78, liveX = G.lowX - 136, boxTop = top2 + 78 - 26;
@@ -400,7 +413,10 @@ function build() {
       ["Who may start work", h.pick_up === "agent" ? "An agent may start on these by itself (the green valve)." : "Each waits for a person to give the go-ahead (the amber valve)."], ["Also", h.takes_leftovers ? "A review's leftover points land here." : null]], null,
       {title: waiting ? plural(waiting.length, "request") + " waiting" : "Waiting", items: (waiting || []).map(w => ({...w, open: () => openRequest(w, h.id)}))}), h.pick_up, "hopper|" + h.id));
     const inner = Math.min(hw, 130);
-    spots["hopper:" + h.id] = {x: x - Math.min(inner - 28, 3 * STEP) / 2, y: 69, cols: Math.max(1, Math.min(3, Math.floor((inner - 28) / STEP))), rows: 2, dx: STEP, dy: CH + 2};
+    // What fits inside the funnel: one row across its top, or, where it is wide, two rows of one fewer (the funnel
+    // narrows as it goes down).
+    const across = Math.max(1, Math.min(3, Math.floor((inner - 28) / STEP))), two = inner >= 128 && across > 1, hcols = two ? across - 1 : across;
+    spots["hopper:" + h.id] = {x: x - (hcols * STEP - 3) / 2, y: 69, cols: hcols, rows: two ? 2 : 1, dx: STEP, dy: CH + 2};
   });
   // The pull-request hopper: the front door for finished work. Every project has it, named or not.
   const px = 50 + hw / 2 + n * (hw + 18) + 10, opened = state ? (state.open || []).length : null;
@@ -418,10 +434,10 @@ function build() {
   // Built here: where a request becomes a change, and where a change that was sent back is reworked.
   svg.append(hit(portal(G.bench, BELT, PW, "built here", "people and agents", "st:built"), "Where changes are built", () => drawer("Built here", [["What it is", "Where a request becomes a change: a person, or their agent, or the factory's builder writes it and opens a pull request."],
     ["Sent back", "A change that fails its tests or its review comes round the rework loop to here, and waits below until a new version is pushed."]], null, {title: "Sent back, waiting to be reworked", items: placedAt("back").map(c => ({...c, open: () => openChange(c)}))})));
-  svg.append(holdingBay(G.bench, BELT + BT + 40, PW + 30, 52, "sent back: waiting to be reworked", "stop"));
+  svg.append(holdingBay(G.bench, BELT + BT + 40, BAYW, 52, "sent back: waiting to be reworked", "stop"));
   spots.bench = {x: G.bench - CW / 2, y: G.on, cols: 1, rows: 1, dx: 0, dy: 0};
   spots["in:built"] = inside(G.bench, BELT, PW, G.bench, "bench");
-  spots.back = {x: G.bench - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.bench};
+  spots.back = {x: G.bench - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.bench};
   const queue = (x, leftEdge) => ({x: x - PW / 2 - CW - 6, y: G.on, cols: Math.max(1, Math.min(6, Math.floor((x - PW / 2 - 6 - leftEdge) / STEP))), rows: 4, dx: -STEP, dy: -(CH + 3)});
   door.forEach((st, i) => {
     const kind = st.kind === "checks" ? "tests" : "review", x = G[kind];
@@ -432,7 +448,7 @@ function build() {
       null, {title: "Here now", items: placedAt(kind).concat(kind === "review" ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))})));
     spots[kind] = queue(x, (i === 0 ? G.bench : G.tests) + PW / 2 + 6);
     spots["in:" + kind] = inside(x, BELT, PW, x, kind);
-    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, PW + 30, 52, W * 0.12 < 187 ? "needs a person" : "needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
+    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, BAYW, 52, W * 0.12 < 187 ? "needs a person" : "needs a person's review", "wait")); spots["hold:review"] = {x: x - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
   });
   if (!spots.tests) { spots.tests = spots.review || queue(G.tests, G.bench + PW / 2 + 6); spots["in:tests"] = spots["in:review"] || spots.tests; }
   if (!spots.review) { spots.review = spots.tests; spots["in:review"] = spots["in:tests"]; }
@@ -442,8 +458,8 @@ function build() {
   svg.append(hit(portal(G.merge, BELT, PW, "merge", "accepted", "st:merge"), "The merge", () => drawer("Merge", [["What it is", "Where a change that has passed is accepted onto the branch. From here it rides to the line that releases it, or it is done."],
     ["Waiting below", "Changes that have passed their tests and their review, and are waiting for a person to merge them. The factory does not merge by itself."],
     ["When nothing waits", "A change merged as soon as it passed (by a person, or by GitHub's own auto-merge where the project has switched it on) goes straight through this station and never sits in the bay."]], null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))})));
-  svg.append(holdingBay(G.merge, BELT + BT + 40, PW + 30, 52, W * 0.12 < 187 ? "waits for a person" : "waiting for a person to merge", "go"));
-  spots.ready = {x: G.merge - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.merge};
+  svg.append(holdingBay(G.merge, BELT + BT + 40, BAYW, 52, W * 0.12 < 187 ? "waits for a person" : "waiting for a person to merge", "go"));
+  spots.ready = {x: G.merge - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.merge};
   spots["in:merge"] = inside(G.merge, BELT, PW, G.merge, "ready");
   spots.gone = {x: -80, y: BELT, cols: 1, rows: 1, dx: 0, dy: 0};
   const bin = state && state.hoppers ? state.hoppers.bin : null;
@@ -503,15 +519,16 @@ function build() {
     spots["dock:" + line.id] = {x: liveX + 8, y: G.lineOn[line.id], cols: 3, rows: 1, dx: STEP, dy: 0};
     // A release that went out and was undone, or failed part-way, is not binned: it waits here for a person.
     // It drops out of the bottom of "completed" into a bay that hangs off the box.
-    svg.append(holdingBay(liveX + 30, y + BT + 46, 122, 28, "undone: needs a person", "stop"));
-    spots["undone:" + line.id] = {x: liveX - 23, y: y + BT + 50, cols: 3, rows: 1, dx: STEP, dy: 0, at: liveX + 30};
+    const boxMid = (liveX + G.rightX + BT + 10) / 2;
+    svg.append(holdingBay(boxMid, y + BT + 46, 122, 28, "undone: needs a person", "stop"));
+    spots["undone:" + line.id] = {x: boxMid - 53, y: y + BT + 50, cols: 3, rows: 1, dx: STEP, dy: 0, at: boxMid};
   });
   if (shape.bin) {
     svg.append(skip(G.binX, lastY + BT + 70, 150, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
       {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => i.change ? openStuck(i) : openRequest(i, "the bin")}))})));
     spots.bin = {x: G.binX - 56, y: lastY + BT + 76, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
     G.binTop = lastY + BT + 50; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
-    svg.append(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 106}, "marked for the bin: drops out here"));
+    if (W >= 1150) svg.append(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 106}, "marked for the bin: drops out here"));
   }
   crateLayer = S("g");
   svg.append(crateLayer);
@@ -860,12 +877,13 @@ function follow(step) {
   if (fits || !document.getElementById("followit").checked || !svg) return;
   const box = svg.getBoundingClientRect(), scale = box.height / svg.viewBox.baseVal.height, bar = document.getElementById("history").offsetHeight;
   const y = step.line ? G.lineOn[step.line] : step.step === "merged" ? G.overOn : BELT, top = box.top + (y - 190) * scale, bottom = box.top + (y + 190) * scale;
-  if (top < 0 || bottom > window.innerHeight - bar) window.scrollBy({top: top - 12, behavior: reduced ? "auto" : "smooth"});
+  const room = window.innerHeight - bar, by = top < 0 ? top - 12 : bottom > room ? Math.min(top - 12, bottom - room + 12) : 0;      // no further than it must
+  if (by) window.scrollBy({top: by, behavior: reduced ? "auto" : "smooth"});
 }
 function words() {
   const then = at != null && past && past.steps.length, when = document.getElementById("when"), what = document.getElementById("what"), scrub = document.getElementById("scrub");
   if (then) { const s = past.steps[at]; when.textContent = new Date(s.when).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"}); what.textContent = "Step " + (at + 1) + " of " + past.steps.length + ": " + sentence(s); }
-  else { when.textContent = "now"; what.textContent = past ? (past.steps.length ? plural(past.steps.length, "step") + " recorded since " + new Date(past.from).toLocaleDateString([], {weekday: "long", day: "numeric", month: "short"}) + ". Press play to watch them run, or read them below." : "Nothing has happened in the last " + plural(past.days, "day") + ".") : ""; }
+  else { when.textContent = "now"; what.textContent = past ? (past.steps.length ? plural(past.steps.length, "step") + " recorded since " + new Date(past.from).toLocaleDateString([], {weekday: "long", day: "numeric", month: "short"}) + ". Press play to watch them run, read them below, or click anything on the floor to see it in full." : "Nothing has happened in the last " + plural(past.days, "day") + ".") : ""; }
   document.getElementById("history").hidden = !past;
   if (past) { scrub.max = String(Math.max(0, past.steps.length - 1)); scrub.value = String(then ? at : past.steps.length - 1); scrub.disabled = !past.steps.length; }
   document.getElementById("play").textContent = playing ? "❚❚ Pause" : "▶ Play the history";

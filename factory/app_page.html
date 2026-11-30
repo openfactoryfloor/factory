@@ -201,7 +201,7 @@ function drawer(title, rows, url, list, action, place) {
   if (!deeper) closeAll();
   const n = wins().length, d = el("aside", "win");
   d.setAttribute("role", "dialog"); d.setAttribute("aria-modal", "true"); d.setAttribute("aria-label", title);
-  d.style.marginTop = (n % 6) * 44 + Math.floor(n / 6) * 16 + "px"; d.style.marginLeft = (window.innerWidth < 760 ? 0 : (n % 6) * -22 + Math.floor(n / 6) * 70) + "px";      // each lies lower than the one under it, whose top bar and Close stay in view
+  d.style.marginTop = (n % 6) * 44 + Math.floor(n / 6) * 16 + "px"; d.style.marginLeft = (window.innerWidth < 920 ? 0 : (n % 6) * -22 + Math.floor(n / 6) * 70) + "px";      // each lies lower than the one under it, whose top bar and Close stay in view
   const close = el("button", "x", "Close"), bar = el("div", "top"); close.type = "button"; close.addEventListener("click", () => closeWin(d));
   add(d, add(bar, el("span", "grip", n ? "drag to move aside" : ""), close), el("h3", null, title));
   // Dragged by its top bar, to see the one underneath.
@@ -802,7 +802,7 @@ function crateFor(c) {
     g._mark = add(S("g", {class: "mark", transform: `translate(${CW - 2} 1)`}), S("circle", {r: 8}), S("path", {d: ""}));
     // The bin's marker: a crate carrying it rides past every station and drops into the bin at the bottom.
     const tag = add(S("g", {class: "tag", transform: "translate(-3 -5)"}), S("polygon", {points: "0,0 13,0 11,10 2,10"}), S("line", {x1: -1.5, y1: 0, x2: 14.5, y2: 0}));
-    add(g, S("rect", {x: 0, y: 0, width: CW, height: CH, rx: 3}), S("text", {x: CW / 2, y: CH - 6}, "#" + c.n), tag, g._mark);
+    add(g, S("rect", {x: 0, y: 0, width: CW, height: CH, rx: 3}), S("text", String(c.n).length > 3 ? {x: CW / 2, y: CH - 6, style: "font-size:" + (String(c.n).length > 4 ? 8 : 9.5) + "px"} : {x: CW / 2, y: CH - 6}, "#" + c.n), tag, g._mark);      // a long number is set smaller, to stay inside its crate
     crateLayer.append(g); crates.set(c.id, g);
   }
   g.setAttribute("class", "crate" + (c.raw ? " raw" : "") + (c.tone ? " c-" + c.tone : "") + (c.dim ? " dim" : "") + (c.binned ? " binned" : "") + (c.draft ? " draft" : ""));

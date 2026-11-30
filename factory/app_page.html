@@ -15,7 +15,7 @@
   }
   @media (prefers-color-scheme: dark) {
     :root { --floor: #17181c; --card: #1f2127; --ink: #ecebe6; --soft: #a19f97; --rule: #353842;
-      --steel: #6f7684; --steel-dark: #474c57; --steel-light: #969ca8; --belt: #343944; --belt-mark: #8d94a3; --on-steel: #15161a;
+      --steel: #6f7684; --steel-dark: #474c57; --steel-light: #969ca8; --belt: #3f4552; --belt-mark: #9aa1b0; --on-steel: #15161a;
       --crate: #d8c39a; --crate-edge: #8a6c3a; --crate-ink: #20180a;
       --plate: #ecebe6; --plate-ink: #17181c; --accent: #8fbce6; color-scheme: dark; }
   }
@@ -118,7 +118,7 @@
 <div id="stage"><p class="notice" id="reading">Reading the factory's shape…</p></div>
 <div class="key" id="key" hidden>
   <span><i class="k-raw"></i>a request, not started</span><span><i></i>a change, on its way</span><span><i class="k-wait"></i>needs a person</span>
-  <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span><i class="k-draft"></i>a draft</span><span>✓ a station passed it · ✗ sent it back</span><span>Valve: green opens by itself, amber waits for a person.</span>
+  <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span><i class="k-draft"></i>a draft</span><span>✓ a station passed it · ✗ sent it back</span>
 </div>
 <div id="history" hidden>
   <button id="play" type="button">▶ Play the history</button>
@@ -332,7 +332,7 @@ function openGate(line, st) {
 function hit(g, label, open, place) {
   const go = () => { deeper = false; nextPlace = place || placeFor(label); open(); nextPlace = null; };       // from the floor: afresh, and knowing which place this is
   g.setAttribute("class", (g.getAttribute("class") || "") + " hit"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", label);
-  g.append(S("title", null, place && place.startsWith("hopper|") ? "Hopper " + place.slice(7) : label));                       // a name cut short on the floor is read in full here
+  g.append(S("title", null, place === "prs" ? "Hopper pull requests" : place && place.startsWith("hopper|") ? "Hopper " + place.slice(7) : label));                       // a name cut short on the floor is read in full here
   g.addEventListener("click", go); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); return g;
 }
 function plate(x, y, text, width) { const w = width || Math.max(54, text.length * 7.6 + 16), g = S("g"); add(g, S("rect", {class: "plate", x: x - w / 2, y: y, width: w, height: 18, rx: 3}), S("text", {class: "plate-text", x: x, y: y + 13, "text-anchor": "middle"}, text)); return g; }
@@ -342,10 +342,12 @@ function funnel(x, w, name, count, open, pick, place) {
   add(g, legs(x - w / 2 + 6, x + w / 2 - 6, top + 30, BELT), S("polygon", {class: "funnel", points: `${x - w / 2},${top} ${x + w / 2},${top} ${x + 16},${neck} ${x - 16},${neck}`}),
       S("rect", {class: "steel-dark", x: x - w / 2 - 4, y: top - 7, width: w + 8, height: 9, rx: 3}), S("rect", {class: "steel", x: x - 13, y: neck, width: 26, height: 30}),
       S("rect", {class: "lamp " + (pick === "agent" ? "go" : "wait"), x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("line", {class: "outline", x1: x, y1: neck + 31, x2: x, y2: BELT}),
-      plate(x, top - 30, name, Math.min(w + 16, Math.max(60, name.length * 7.6 + 16))), (tally[place || name] = S("text", {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count))),
+      plate(x, top - 30, name, Math.min(w + 16, Math.max(60, name.length * 7.6 + 16))), (tally[place || name] = S("text", w < 96 ? {class: "count", x: x, y: top + 62, "text-anchor": "middle"} : {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count))),
       null);
   tally[place || name]._now = count;
-  return hit(g, "Hopper " + name, open, place);      // the place is the hopper itself, whatever is drawn of its name
+  const made = hit(g, "Hopper " + name, open, place);      // the place is the hopper itself, whatever is drawn of its name
+  made.querySelector("title").textContent += pick === "agent" ? ". Green valve: work here may start by itself." : ". Amber valve: each waits for a person's go-ahead.";
+  return made;
 }
 function skip(x, y, w, name, count, open) {
   const g = S("g");
@@ -589,10 +591,12 @@ const STEP_WORDS = {opened: "was opened", new_version: "was reworked: a new vers
 function sentence(s) {
   if (s.request != null) {
     const title = ((past.requests || {})[s.request] || {}).title, name = "Request #" + s.request + (title ? " “" + short(title, 48) + "”" : "");
-    if (s.step === "go_ahead") return name + " was given the go-ahead from the app" + (s.by ? ", by @" + s.by : "") + ".";
+    if (s.step === "go_ahead") return s.unsure ? name + ": the go-ahead was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was given."
+      : name + " was given the go-ahead from the app" + (s.by ? ", by @" + s.by : "") + ".";
     return s.step === "arrived" ? name + (s.from === "bin" ? " was taken out of the bin, back to the “" : " arrived in the “") + s.hopper + "” hopper." : s.step === "binned" ? name + " landed in the bin" + (s.why ? " (" + short(s.why, 60) + ")" : "") + "."
       : name + " left " + (s.from === "bin" ? "the bin" : "its hopper") + ": taken up, or closed.";
   }
+  if (s.step === "asked_release" && s.unsure) return "The release of “" + s.line + "” was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it started.";
   if (s.step === "asked_release") return "The release of “" + s.line + "” was started from the app" + (s.by ? ", by @" + s.by : "") + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + ".";
   const title = s.change != null ? (past.changes[s.change] || {}).title : null, where = s.station && (s.step === "stopped" || s.step === "failed") ? " at “" + short(s.station, 30) + "”" : "";
   return s.change != null ? "#" + s.change + (title ? " “" + short(title, 48) + "”" : "") + " " + STEP_WORDS[s.step] + (s.step === "binned" && s.why ? " (" + short(s.why, 60) + ")" : "") + (s.by ? ", by " + s.by : "") + "."
@@ -921,7 +925,7 @@ function tallies(waited) {
 }
 async function play() {
   if (reading || !past || !past.steps.length) return;
-  if (at == null || at >= past.steps.length - 1) { at = -1; running++; arrange(rawCrates(true), false, running); setGates({}); }
+  if (at == null || at >= past.steps.length - 1) { at = -1; running++; arrange(rawCrates(true), false, running); setGates({}); tallies({}); doneCount(0, {}); }
   playing = true; const run = ++running;
   while (playing && run === running && at < past.steps.length - 1) {
     at++;

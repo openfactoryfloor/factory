@@ -51,6 +51,24 @@ class Steps(unittest.TestCase):
         self.assertEqual(told, [("2026-01-01T10:00:00Z", "arrived", None, "bugs"), ("2026-01-10T00:00:00Z", "binned", "bugs", None),
                                 ("2026-01-12T00:00:00Z", "arrived", "bin", "bugs")])
 
+    def test_a_request_that_left_and_waits_again_is_timed_by_the_reading_that_saw_it_back(self):
+        h = history.History()
+        h.add(report("2026-01-05T00:00:00Z", waiting=(1,)), [], {})
+        h.add(report("2026-01-06T00:00:00Z"), [], {})                                # gone: closed
+        h.add(report("2026-01-08T00:00:00Z", waiting=(1,)), [], {})                  # reopened
+        self.assertEqual([(s["when"], s["step"]) for s in h.answer(report("x"))["steps"]],
+                         [("2026-01-01T10:00:00Z", "arrived"), ("2026-01-06T00:00:00Z", "left"), ("2026-01-08T00:00:00Z", "arrived")])
+
+    def test_a_temporary_file_left_by_a_run_that_was_stopped_is_swept(self):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "example__shop.history.json"
+            old, new = path.with_suffix(".123.tmp"), path.with_suffix(".456.tmp")
+            old.write_text("x"); new.write_text("y")
+            os.utime(old, (0, 0))
+            history.History(path)
+            self.assertEqual((old.exists(), new.exists()), (False, True))
+
     def test_a_request_first_seen_in_the_bin_is_timed_by_when_it_was_made(self):
         h = history.History()
         h.add(report("2026-01-10T00:00:00Z", binned=((4, False),)), [], {})

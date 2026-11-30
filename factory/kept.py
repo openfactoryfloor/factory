@@ -45,6 +45,16 @@ def cache_dir(environ=os.environ) -> pathlib.Path:
     return pathlib.Path(base) / "factory"
 
 
+def sweep(path: pathlib.Path, older: float = 3600.0) -> None:
+    """Remove temporary files a run of the app left beside `path` when it was stopped in the middle of saving."""
+    try:
+        for stale in path.parent.glob(path.stem + ".*.tmp"):
+            if time.time() - stale.stat().st_mtime > older:
+                stale.unlink()
+    except OSError:
+        pass
+
+
 class Store:
     """Answers kept for one project: {key: [tag, body, when last used]}. Kept in memory, and in one file when a
     path is given. A file that cannot be read is treated as empty: it is a cache, and losing it loses nothing."""
@@ -52,6 +62,7 @@ class Store:
     def __init__(self, path: pathlib.Path | None = None):
         self.path, self.lock, self.kept, self.dirty = path, threading.Lock(), {}, False
         if path is not None:
+            sweep(path)
             try:
                 found = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(found, dict) and found.get("format") == FORMAT and isinstance(found.get("kept"), dict):

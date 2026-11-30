@@ -23,8 +23,8 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 | The dashed boxes under stations | Holding bays, where work stops and waits: sent back and waiting to be reworked (under "built here"); needs a person's review (under the review); held for a person (under each line's gate) |
 | "Done: no release needed" | Where accepted work leaves when no release line carries it: a document, a test, a setting. It counts them |
 | The skip at the very bottom, where the belt ends | The [bin](HOPPERS.md): what is waiting for a person to decide. A crate bound for it carries a small bin marker, rides past every station, and drops in at the bottom |
-| Each release line | The belt carries on through that line's stations. The gate has a bar across the belt: down and red when a release is held, lifted and green when the line is flowing. Accepted work waits on the line for its next release |
-| The box at the end of each line | What is live, with a lamp: green when flowing, amber when held, red when stopped or undone |
+| Each release line | The belt carries on through that line's stations, whatever the project's factory file names them (staging, gate, shipping, evaluate; or only a gate). Each takes the work in and ticks it. The gate has a bar across the belt: down and red when a release is held, lifted and green when the line is flowing. Accepted work waits on the line for its next release |
+| "Completed", at the end of each line | Work that has been released, with how many, and a lamp: green when flowing, amber when held, red when stopped or undone |
 
 A crate's colour says how it is doing: plain for on its way, amber for needs a person, red for sent back or failing, green for passed. The key under the drawing says so.
 
@@ -37,7 +37,8 @@ A crate's colour says how it is doing: plain for on its way, amber for needs a p
 - When it is reworked it comes up into "built here" again, gets its tick, and sets off for the tests once more.
 - The review does the same: a tick sends it on to "ready to merge", a cross sends it round the loop.
 - Accepted, it rides to the end, down the right side and back along. If no release line carries it, it leaves at "done: no release needed". Otherwise it rides down to its line and waits.
-- At a release it is pulled into the gate. Held, it gets a hold mark and drops into the gate's holding bay; released, it gets a tick and rides through to "live".
+- At a release it goes through the line's stations in turn, each pulling it in and ticking it. At the gate, a held release gets a hold mark and drops into the holding bay; one that goes out carries on through the stations after the gate to "completed".
+- A release that fails part-way, or is undone after going out, gets a cross and the bin's marker, and rides down to the bin. The record says that a release failed, not at which station, so the cross is shown where the work stood.
 
 Nothing jumps across the floor. Choose a speed (slow to very fast), drag the slider, or move one step at a time; "Back to now" returns to the present. The moment something is sent to the bin is not recorded yet, so that ride is not in the history: the bin shows what is in it now.
 

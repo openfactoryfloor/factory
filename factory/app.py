@@ -133,6 +133,17 @@ class Projects:
             self.kept = {key: held for key, held in self.kept.items() if key[0] != project}
         self.afresh.add(project)
 
+    def watch(self, project: str) -> None:
+        """Have GitHub read again behind the scenes now, however young the last reading: the person has just
+        decided something and is waiting to see it come through. Nobody waits for it; one reading at a time."""
+        if project not in self.hubs:
+            raise NotFound(project)
+        held = self.kept.get((project, "report"))
+        began, failed, going = self.behind.get(project) or (None, None, False)
+        if held and not going:
+            self.kept[(project, "report")] = (float("-inf"), held[1])      # as old as can be: the next ask starts a reading
+            self.behind.pop(project, None)
+
     def _config(self, project: str) -> dict:
         gh = self.hubs[project]
         try:
@@ -361,6 +372,8 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
     try:
         if query == "fresh=1" and route["what"] == "state":     # the page's "Read again": the person asked for it
             projects.forget(route["project"])
+        if query == "watch=1" and route["what"] == "state":     # after a decision: read again behind, and hand out what there is
+            projects.watch(route["project"])
         body = getattr(projects, route["what"])(route["project"])
     except NotFound:
         return 404, {"error": "This server does not answer for that project."}

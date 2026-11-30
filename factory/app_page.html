@@ -199,7 +199,9 @@ function openRequest(i, where) {
     waits && !mayDecide() ? {items: [], note: "A person GitHub lets write to this project can give this the go-ahead: on GitHub with the “" + shape.builder.go + "” label, or from here when the app is started with --decide."} : null,
     waits && mayDecide() ? {label: "Give the go-ahead", yes: "Yes, give the go-ahead",
       confirm: ["Request #" + i.number + (i.title ? " “" + short(i.title, 80) + "”" : "") + " gets the label “" + shape.builder.go + "” on GitHub, as " + asWho() + ".", "That is your say-so that the builder may start on it as it reads now. What it builds still goes through the tests, the review and the release gate."],
-      run: async () => { await send("projects/" + project + "/go-ahead", {request: i.number}); return "The go-ahead is given. The builder takes it up on its next run; press “Read again” to see it move."; }} : null);
+      run: async () => { await send("projects/" + project + "/go-ahead", {request: i.number});
+        watchFor("the go-ahead on #" + i.number, st => { const w = ((st.hoppers && st.hoppers.hoppers) || []).flatMap(h => h.waiting).find(x => x.number === i.number); return !w || w.start || w.building; });
+        return "The go-ahead is given. The builder takes it up on its next run. This page keeps reading GitHub for a while and shows it when it moves."; }} : null);
 }
 function openGate(line, st) {
   // The gate's panel. When it is holding a release and this person may decide, the release can be started from here.
@@ -212,7 +214,9 @@ function openGate(line, st) {
     n && mayDecide() ? {label: "Release " + (n.carries.length === 1 ? "this change" : "these " + n.carries.length + " changes"), yes: "Yes, release",
       confirm: ["The release of line “" + line.id + "” is started by hand on GitHub, as " + asWho() + ": the same as running its release workflow and typing “release”.",
         "It releases everything accepted on this line up to now. As of this reading that is: " + (titles.length ? titles.join("; ") : "see GitHub") + ". Anything accepted since goes out with it.", n.why ? "Why it is held: " + n.why + "." : "The gate held it for a person.", "Your say-so replaces the gate's hold. The line's own stations still run."],
-      run: async () => { await send("projects/" + project + "/release", {line: line.id}); return "GitHub has started the release. It takes a few minutes to go through the line; press “Read again” to watch it."; }} : null);
+      run: async () => { await send("projects/" + project + "/release", {line: line.id});
+        watchFor("the release of “" + line.id + "”", st => { const l = (st.lines || []).find(x => x.line === line.id); return !l || !l.now || l.now.what !== "held"; });
+        return "GitHub has started the release. It takes a few minutes to go through the line. This page keeps reading GitHub for a while and shows it when it comes through."; }} : null);
 }
 /* ── drawing the building ───────────────────────────────────────────────────── */
 function hit(g, label, open) { g.setAttribute("class", (g.getAttribute("class") || "") + " hit"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", label); g.addEventListener("click", open); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }); return g; }
@@ -819,7 +823,7 @@ function stamp() {
 }
 async function read(again) {
   const button = document.getElementById("refresh");
-  button.disabled = true; pause(); running++; reading = true; clearTimeout(newer);
+  button.disabled = true; pause(); running++; reading = true; clearTimeout(newer); watching = null;
   document.getElementById("play").disabled = true;
   if (state) notice("Reading today's work from GitHub again…");
   try {
@@ -854,6 +858,28 @@ async function whoIsLooking() {
       : access.standing === "none" ? "GitHub gives this account no standing on this project." : access.archived ? "This project is archived: nobody can change it." : access.could_decide ? "GitHub lets you write to this project, so you will be able to decide from here (release what is held, give a go-ahead) when the app is started with --decide. As started, it only looks."
       : "GitHub lets you read this project. Deciding from here is for people GitHub lets write to it.";
   } catch (e) { access = {}; }
+}
+// After a decision the person is waiting to see it come through. For a while, and only then, the page has the
+// server read GitHub again by itself: a reading, a rest, another, until what was decided shows or the time is up.
+// A reading costs little (GitHub is asked only what changed), and this stops by itself.
+let watching = null;
+function watchFor(what, shows) {
+  watching = {what, shows, until: Date.now() + 12 * 60 * 1000};
+  clearTimeout(newer); newer = setTimeout(watchOn, 20000);        // GitHub needs a moment before there is anything to see
+  notice("Watching GitHub for " + what + " to come through…");
+}
+async function watchOn() {
+  if (!watching || reading) return;
+  try {
+    let fresh = await api("projects/" + project + "/state?watch=1");
+    for (let i = 0; fresh.reading && i < 30 && watching; i++) { await sleep(6000); fresh = await api("projects/" + project + "/state"); }
+    if (!watching || reading) return;
+    if (!playing && at == null) { const again = await api("projects/" + project + "/history"); running++; state = fresh; past = again; build(); stamp(); writeLog(); snap(); }
+    if (watching.shows(fresh)) { notice(watching.what.charAt(0).toUpperCase() + watching.what.slice(1) + " has come through."); watching = null; return; }
+    if (Date.now() > watching.until) { notice("Stopped watching for " + watching.what + ": it has not shown yet. Press “Read again” later, or look on GitHub."); watching = null; return; }
+    notice("Watching GitHub for " + watching.what + " to come through…");
+    newer = setTimeout(watchOn, 30000);
+  } catch (e) { notice("Stopped watching for " + watching.what + ": " + String(e.message || e), true); watching = null; }
 }
 async function lookForNewer() {
   if (reading || ++tries > 36) return;      // under five minutes in all: the server never starts a second reading for these asks

@@ -44,6 +44,8 @@ Pressing the button sends nothing. It shows what will happen in plain words: the
 
 The app has no powers of its own. Each is done with your own GitHub access, so GitHub decides whether you may, and its record names you: a release run you started, a label you added. The factory already takes those as a person's decision. The buttons show only for someone GitHub lets write, on a project that is not archived; if one showed wrongly, GitHub would still refuse. The app also notes what you decided in the history it keeps, so the replay says who.
 
+**After you decide, the page watches for it.** It has GitHub read again by itself, a reading and then a rest, until what you decided shows on the floor (the release is no longer held; the request may start) or twelve minutes have passed, and says which. This is the only time the page reads GitHub without a press; each reading asks GitHub only what changed.
+
 Someone who may only read sees the same panels with no button and a line saying who can decide. Merging a passed change, deciding about the bin, and sign-in for a hosted copy come later.
 
 **Click anything** (a crate, a funnel, a machine, a gate, the bin, a bay) to see it in full: what it is, what is there, where a change stands and what its review said, with a link to it on GitHub.
@@ -85,7 +87,7 @@ So the app pays for each answer once:
 
 - **It keeps every answer with GitHub's tag for it, and next time asks only "has this changed?".** GitHub answers "not modified" when it has not, and does not count that against the allowance. A reading of a project where little has changed costs little: only what changed is paid for.
 - **The kept answers survive a restart,** so the first reading after one is cheap too.
-- **It reads when it opens and when you press "Read again",** never by itself. With `--decide` it also writes, only when you press and confirm. Between readings it hands out what it has for five minutes.
+- **It reads when it opens and when you press "Read again",** and for up to twelve minutes after you decide something, to show it coming through. Otherwise never by itself. With `--decide` it also writes, only when you press and confirm. Between readings it hands out what it has for five minutes.
 - **It will not spend the last tenth of the allowance.** When it is that low, the page says so and when it refills. It still asks whether things changed, which is free when they have not.
 - **The page says what each reading cost** and how much of the hour's allowance is left, beside the time at the top.
 

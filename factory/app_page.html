@@ -157,7 +157,7 @@ function happenedAt(place) {
   const is = s => kind === "change" ? s.change === Number(a) || (s.line && (s.carries || []).includes(Number(a))) : kind === "request" ? s.request === Number(a)
     : kind === "hopper" ? s.request != null && (s.hopper === a || s.from === a || (s.step === "go_ahead" && from.get(s.request) === a))
     : kind === "prs" ? s.step === "opened" : kind === "built" ? s.step === "opened" || s.step === "new_version" : kind === "tests" ? s.step === "tests_passed" || s.step === "tests_failed"
-    : kind === "review" ? s.step === "review_passed" || s.step === "sent_back" : kind === "merge" ? s.step === "merged" : kind === "done" ? s.step === "merged" && !by.has(s.change)
+    : kind === "review" ? s.step === "review_passed" || s.step === "sent_back" : kind === "merge" ? s.step === "merged" || s.step === "asked_merge" : kind === "done" ? s.step === "merged" && !by.has(s.change)
     : kind === "bin" ? s.step === "binned" || (s.step === "left" && s.from === "bin")
     : kind === "gate" ? s.line === a && ["held", "asked_release", "released"].includes(s.step)
     : kind === "station" ? s.line === a && (s.step === "released" || ((s.step === "stopped" || s.step === "failed") && s.station === b))
@@ -289,10 +289,20 @@ const asWho = () => access && access.login ? "@" + access.login : "you";
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
 const standLabel = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
 function openChange(c) {
+  // A change that has passed everything and waits for a person can be merged from here, when deciding is allowed.
+  const tested = (shape.front_door || []).some(st => st.kind === "checks"), waits = c.stands === "ready" && !c.draft && (!tested || c.tests === "passed");
   drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
     ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : c.stands && (shape.front_door || []).some(st => st.kind === "checks") ? "Not reported yet for this version" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
-    ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url, null, null, "change|" + c.number);
+    ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url,
+    waits && !mayDecide() ? {items: [], note: "A person GitHub lets write to this project can merge this: on GitHub, or from here when the app is started with --decide."} : null,
+    waits && mayDecide() ? {label: "Merge this change", yes: "Yes, merge",
+      confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + (c.author ? ", by @" + c.author : "") + ", is merged into “" + (shape.branch || "the main branch") + "” on GitHub, as " + asWho() + ": the same as pressing GitHub's own merge button.",
+        "Only the version this page read is merged. If it has changed since, or the project's own rules are not met, GitHub refuses and nothing happens.",
+        "It has passed " + (tested ? "its tests and " : "") + "its review. Once merged it rides to the line that releases it, or it is done."],
+      run: async () => { await send("projects/" + project + "/merge", {change: c.number});
+        watchFor("the merge of #" + c.number, st => !(st.open || []).some(x => x.number === c.number));
+        return "GitHub has merged it. This page keeps reading GitHub for a while and shows it move on."; }} : null, "change|" + c.number);
 }
 function openRequest(i, where) {
   const waits = where !== "the bin" && i.start === false && !i.building && shape.builder && shape.builder.go;
@@ -596,6 +606,8 @@ function sentence(s) {
     return s.step === "arrived" ? name + (s.from === "bin" ? " was taken out of the bin, back to the “" : " arrived in the “") + s.hopper + "” hopper." : s.step === "binned" ? name + " landed in the bin" + (s.why ? " (" + short(s.why, 60) + ")" : "") + "."
       : name + " left " + (s.from === "bin" ? "the bin" : "its hopper") + ": taken up, or closed.";
   }
+  if (s.step === "asked_merge") { const t = (past.changes[s.change] || {}).title; return "#" + s.change + (t ? " “" + short(t, 48) + "”" : "") + (s.unsure ? ": its merge was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was merged."
+    : " was merged from the app" + (s.by ? ", by @" + s.by : "") + "."); }
   if (s.step === "asked_release" && s.unsure) return "The release of “" + s.line + "” was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it started.";
   if (s.step === "asked_release") return "The release of “" + s.line + "” was started from the app" + (s.by ? ", by @" + s.by : "") + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + ".";
   const title = s.change != null ? (past.changes[s.change] || {}).title : null, where = s.station && (s.step === "stopped" || s.step === "failed") ? " at “" + short(s.station, 30) + "”" : "";
@@ -615,7 +627,7 @@ function pastLayout(index) {
   const at_ = new Map(), tone = new Map(), gates = {}, docked = {}, completed = {}, by = carriers(), done = [], asked = new Map();
   let leaving = null;
   for (const s of past.steps.slice(0, index + 1)) {
-    if (s.step === "go_ahead" || s.step === "asked_release") continue;      // a person's say-so: what it led to shows in the steps after it
+    if (s.step === "go_ahead" || s.step === "asked_release" || s.step === "asked_merge") continue;      // a person's say-so: what it led to shows in the steps after it
     if (s.request != null) {
       // A request: into its hopper, perhaps on into the bin, and away when it is taken up or closed.
       if (s.step === "arrived") asked.set(s.request, "hopper:" + s.hopper); else if (s.step === "binned") asked.set(s.request, "bin"); else asked.delete(s.request);
@@ -842,7 +854,7 @@ async function journey(g, from, to, s, run, nth = 0) {
 function arrange(layout, moving, run, step) {
   // Put every crate where the layout says. With `moving`, each rides there along the belt, and the crate a step is
   // about goes through its station on the way; otherwise everything is set down.
-  const next = slots(layout), rides = [], about = new Set(!step || step.step === "go_ahead" || step.step === "asked_release" ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
+  const next = slots(layout), rides = [], about = new Set(!step || step.step === "go_ahead" || step.step === "asked_release" || step.step === "asked_merge" ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
   for (const [id, to] of next) {
     const known = crates.has(id), g = crateFor(to.crate), was = where.get(id), from = known && was ? {x: g._x, y: g._y, where: was.where} : null;
     mark(g, null);
@@ -1015,8 +1027,8 @@ async function whoIsLooking() {
     const can = {admin: "an admin of this project", write: "may change this project", read: "may read this project", none: "no standing on this project"}[access.standing] || "";
     const who = document.getElementById("who");
     who.textContent = (access.login ? "@" + access.login : "your GitHub access") + (can ? " · " + can : "");
-    if (mayDecide()) { who.textContent += " · can decide from here"; document.getElementById("foot").textContent = "This page can decide: it releases what a gate holds, or gives a request the go-ahead, when you press and confirm. Each is done on GitHub as you. It does nothing by itself."; }
-    who.title = mayDecide() ? "The app was started with --decide and GitHub lets you write to this project. Click the gate's holding bay to release what is held, or a waiting request to give it the go-ahead."
+    if (mayDecide()) { who.textContent += " · can decide from here"; document.getElementById("foot").textContent = "This page can decide: it merges a change that has passed, releases what a gate holds, or gives a request the go-ahead, when you press and confirm. Each is done on GitHub as you. It does nothing by itself."; }
+    who.title = mayDecide() ? "The app was started with --decide and GitHub lets you write to this project. Click a change waiting to be merged to merge it, the gate to release what is held, or a waiting request to give it the go-ahead."
       : access.standing === "none" ? "GitHub gives this account no standing on this project." : access.archived ? "This project is archived: nobody can change it." : access.could_decide ? "GitHub lets you write to this project, so you will be able to decide from here (release what is held, give a go-ahead) when the app is started with --decide. As started, it only looks."
       : "GitHub lets you read this project. Deciding from here is for people GitHub lets write to it.";
   } catch (e) { access = {}; }

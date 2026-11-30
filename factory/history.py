@@ -133,7 +133,7 @@ class History:
         """How many seconds ago this was last asked for from the app (a release of line `of`, or a go-ahead for
         request `of`), by the notes kept here. None when it never was."""
         now = now or datetime.datetime.now(datetime.timezone.utc)
-        want, field = ("asked_release", "line") if what == "release" else ("go_ahead", "request")
+        want, field = ("asked_release", "line") if what == "release" else ("asked_merge", "change") if what == "merge" else ("go_ahead", "request")
         with self.lock:
             times = [s.get("when") for s in self.steps.values() if s.get("step") == want and s.get(field) == of]
         read = []

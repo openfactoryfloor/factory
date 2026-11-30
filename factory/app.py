@@ -55,9 +55,9 @@ KEPT_SECONDS = 300               # how long an answer worked out from GitHub is 
                                  # project is several hundred requests, and a person has 5,000 an hour for everything
 LOOK = "look"                    # what anybody may do
 ASKED_SECONDS = 900              # how long the same thing is not asked of GitHub a second time from here
-DECIDE = "decide"                # release what is held, give a go-ahead: only when the app was started to allow it,
+DECIDE = "decide"                # merge what has passed, release what is held, give a go-ahead: only when the app was started to allow it,
                                  # and only for someone GitHub lets write to the project (decide.py)
-ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead)")
+ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge)")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
 
@@ -302,10 +302,10 @@ class Projects:
             raise decide.Refused("GitHub does not let your account change this project, so there is nothing to decide from here.")
         with self.acting:
             report, cfg, gh = self._report(project), self._config(project), self.hubs[project]
-            number, line = asked.get("request"), asked.get("line")
+            number, line = asked.get("change") if what == "merge" else asked.get("request"), asked.get("line")
             if (what == "release" and not isinstance(line, str)) or (what != "release" and type(number) is not int):
-                raise decide.Refused("Which line?" if what == "release" else "Which request?")
-            mark = (project, "release", line) if what == "release" else (project, "go-ahead", number)
+                raise decide.Refused("Which line?" if what == "release" else "Which change?" if what == "merge" else "Which request?")
+            mark = (project, "release", line) if what == "release" else (project, what, number)
             # The reading this is checked against is a few minutes old, and goes on saying "held" or "waiting" after
             # the thing was asked for. Asked once, it is not asked again until GitHub has had time to show it:
             # whether or not GitHub's answer came back.
@@ -318,6 +318,14 @@ class Projects:
                 if what == "release":
                     done = decide.release_held(gh, cfg, report, mark[2], self.opener)
                     note = {"line": done["line"], "step": "asked_release", "carries": done["carries"]}
+                elif what == "merge":
+                    # A merge is judged by what the reading says has passed, so the reading must be a young one:
+                    # one handed out while a newer is being made may be minutes old, or from before a restart, and
+                    # a review may have gone against the change since without its version moving.
+                    if report.get("reading") or report.get("reading_failed"):
+                        raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Read again”, look at the change once more, then merge.")
+                    done = decide.merge(gh, cfg, report, number, self.opener)
+                    note = {"change": number, "step": "asked_merge"}
                 else:
                     if type(number) is not int:
                         raise decide.Refused("Which request?")
@@ -326,7 +334,8 @@ class Projects:
             except decide.NotKnown:
                 self.asked[mark] = self.clock()          # it may have been done: not sent again in a hurry,
                 when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" else {"request": number, "step": "go_ahead"}
+                unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" else {"change": number, "step": "asked_merge"} if what == "merge" \
+                    else {"request": number, "step": "go_ahead"}
                 self.histories[project].note({**unsure, "when": when, "by": (self.login() or {}).get("login"), "unsure": True})
                 self.histories[project].save()           # ...nor after a restart
                 raise
@@ -523,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", default="", help="OWNER/REPO (default: GITHUB_REPOSITORY, or this checkout's origin)")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--no-open", action="store_true", help="do not open the browser")
-    parser.add_argument("--decide", action="store_true", help="allow deciding from the page: releasing what a gate holds, giving a request the go-ahead. "
+    parser.add_argument("--decide", action="store_true", help="allow deciding from the page: merging a change that has passed, releasing what a gate holds, giving a request the go-ahead. "
                         "Each is done on GitHub as you, after you confirm it. Without this the app only looks.")
     args = parser.parse_args(argv)
     project = args.repo if PROJECT.fullmatch(args.repo or "") else find_project(os.environ)

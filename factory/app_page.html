@@ -186,7 +186,7 @@ function openStep(s) {
 // The panels are windows over the floor, and they stack: one opened from the floor starts afresh; one opened
 // from inside another (a change in a place's history) lies over it, and closing it shows the one underneath
 // again. Each can be dragged aside by its top bar.
-let deeper = false, nextPlace = null, gates = {};
+let deeper = false, nextPlace = null, gates = {}, tally = {}, leavingNow = new Set();
 const wins = () => [...document.getElementById("wins").children];
 function closeWin(d) {
   d.remove();
@@ -342,14 +342,16 @@ function funnel(x, w, name, count, open, pick, place) {
   add(g, legs(x - w / 2 + 6, x + w / 2 - 6, top + 30, BELT), S("polygon", {class: "funnel", points: `${x - w / 2},${top} ${x + w / 2},${top} ${x + 16},${neck} ${x - 16},${neck}`}),
       S("rect", {class: "steel-dark", x: x - w / 2 - 4, y: top - 7, width: w + 8, height: 9, rx: 3}), S("rect", {class: "steel", x: x - 13, y: neck, width: 26, height: 30}),
       S("rect", {class: "lamp " + (pick === "agent" ? "go" : "wait"), x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("line", {class: "outline", x1: x, y1: neck + 31, x2: x, y2: BELT}),
-      plate(x, top - 30, name, Math.min(w + 16, Math.max(60, name.length * 7.6 + 16))), S("text", {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count)),
+      plate(x, top - 30, name, Math.min(w + 16, Math.max(60, name.length * 7.6 + 16))), (tally[place || name] = S("text", {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count))),
       null);
+  tally[place || name]._now = count;
   return hit(g, "Hopper " + name, open, place);      // the place is the hopper itself, whatever is drawn of its name
 }
 function skip(x, y, w, name, count, open) {
   const g = S("g");
   add(g, S("polygon", {class: "skip", points: `${x - w / 2},${y} ${x + w / 2},${y} ${x + w / 2 - 14},${y + 62} ${x - w / 2 + 14},${y + 62}`}), S("rect", {class: "steel", x: x - w / 2 - 5, y: y - 6, width: w + 10, height: 8, rx: 3}),
-      plate(x, y + 70, name), S("text", {class: "count", x: x - w / 2 - 12, y: y + 22, "text-anchor": "end"}, count == null ? "" : String(count)));
+      plate(x, y + 70, name), (tally.bin = S("text", {class: "count", x: x - w / 2 - 12, y: y + 22, "text-anchor": "end"}, count == null ? "" : String(count))));
+  tally.bin._now = count;
   return hit(g, "The bin", open);
 }
 function band(x1, y1, x2, y2, cls) {
@@ -637,8 +639,9 @@ function pastLayout(index) {
       if (s.step === "released") completed[s.line] = (completed[s.line] || 0) + (s.carries || []).length;
       if (s.step === "undone") completed[s.line] = Math.max(0, (completed[s.line] || 0) - (s.carries || []).length);
       if (s.step === "undone" || s.step === "failed") { for (const k of s.carries || []) { at_.set(k, "undone:" + s.line); tone.set(k, "stop"); } continue; }
-      if (s.step === "released") { for (const k of docked[s.line] || []) if (at_.get(k) === "dock:" + s.line) at_.delete(k); docked[s.line] = (s.carries || []).slice(-3); for (const k of s.carries || []) at_.delete(k); }
-      for (const k of s.step === "released" ? docked[s.line] : s.carries || []) { at_.set(k, s.step === "released" ? "dock:" + s.line : "gate:" + s.line); tone.set(k, s.step === "released" ? "go" : s.step === "held" ? "wait" : "stop"); }
+      if (s.step === "released") { for (const k of docked[s.line] || []) if (at_.get(k) === "dock:" + s.line) at_.delete(k); const here = (s.carries || []).filter(k => !String(at_.get(k) || "").startsWith("dock:") || at_.get(k) === "dock:" + s.line);      // not what another line already released: that stays in its box
+        docked[s.line] = here.slice(-3); for (const k of here) at_.delete(k); }
+      for (const k of s.step === "released" ? docked[s.line] : (s.carries || []).filter(k => !String(at_.get(k) || "").startsWith("dock:"))) { at_.set(k, s.step === "released" ? "dock:" + s.line : "gate:" + s.line); tone.set(k, s.step === "released" ? "go" : s.step === "held" ? "wait" : "stop"); }
     }
   }
   const out = [], open = k => () => openAny(k);            // the change's own window: what it is, and everything that has happened to it
@@ -646,7 +649,11 @@ function pastLayout(index) {
     open: () => drawer(r.title || "Request #" + n, [["Request", "#" + n], ["At this point in the history", w === "bin" ? "In the bin, waiting for a person to decide." : "Waiting in its hopper."]], r.url && String(r.url).startsWith("https://") ? r.url : null, null, null, "request|" + n)}); }
   for (const [k, w] of at_) out.push({id: "c" + k, n: k, where: w, tone: tone.get(k) || "", binned: w === "bin", data: {number: k}, open: open(k)});
   if (leaving != null) out.push({id: "c" + leaving, n: leaving, where: "out", tone: "go", data: {number: leaving}, open: open(leaving)});
-  return {crates: out, gates, done: done.length, completed};
+  // How many waited in each hopper and in the bin then, and how many pull requests were open.
+  const waited = {prs: 0, bin: 0};
+  for (const w of asked.values()) { const k = w === "bin" ? "bin" : "hopper|" + w.slice(7); waited[k] = (waited[k] || 0) + 1; }
+  for (const w of at_.values()) { if (w === "bin") waited.bin++; if (["in:tests", "in:review", "back", "ready", "bin"].includes(w)) waited.prs++; }
+  return {crates: out, gates, done: done.length, completed, waited};
 }
 function lastStep(k, index) { let found = null; for (const s of past.steps.slice(0, index + 1)) if (s.change === k || (s.carries || []).includes(k)) found = s.step; return found; }
 
@@ -802,7 +809,7 @@ async function journey(g, from, to, s, run, nth = 0) {
       // Where it came in: out of the pull-request hopper, or, when the builder made it from a request, out of
       // a hopper an agent may start from.
       const made = past && past.changes[s.change] && past.changes[s.change].item, x = (made && G.drop[""] != null ? G.drop[""] : G.drop.pr) - CW / 2;
-      appear({x, y: 150});
+      setAt(g, x, 150); g.style.opacity = "";              // solid from the spout: it is seen to come out of the hopper
       await ride(g, [{x, y: 150}, {x, y: G.on}, {x: built.x, y: G.on}, {x: built.x, y: built.y}], run);
     }
     await still(260);
@@ -823,8 +830,9 @@ async function journey(g, from, to, s, run, nth = 0) {
     return leg(m, to);
   }
   if (!from) return appear(to);
-  if (s.step === "tests_passed" || s.step === "review_passed") await verdict(g, "tick", from.where, run);
-  else if (s.step === "tests_failed" || s.step === "sent_back") await verdict(g, "cross", from.where, run);
+  const gave = s.step.startsWith("tests") ? "in:tests" : "in:review";      // steps can arrive out of order: the lamp is the station's own
+  if (s.step === "tests_passed" || s.step === "review_passed") await verdict(g, "tick", gave, run);
+  else if (s.step === "tests_failed" || s.step === "sent_back") await verdict(g, "cross", gave, run);
   return leg(from, to);
 }
 function arrange(layout, moving, run, step) {
@@ -834,7 +842,8 @@ function arrange(layout, moving, run, step) {
   for (const [id, to] of next) {
     const known = crates.has(id), g = crateFor(to.crate), was = where.get(id), from = known && was ? {x: g._x, y: g._y, where: was.where} : null;
     mark(g, null);
-    if (moving && about.has(id) && kindOf(to.where) !== "still") rides.push(journey(g, from, to, step, run, step.carries ? Math.max(0, step.carries.indexOf(to.crate.n)) : 0));
+    const elsewhere = step && step.line && to.where.startsWith("dock:") && to.where !== "dock:" + step.line;      // released on another line already: it stays in that box
+    if (moving && about.has(id) && !elsewhere && kindOf(to.where) !== "still") rides.push(journey(g, from, to, step, run, step.carries ? Math.max(0, step.carries.indexOf(to.crate.n)) : 0));
     else if (!from) { if (moving && kindOf(to.where) !== "still") { const start = slotOf("in:built"); setAt(g, start.x, start.y); rides.push(ride(g, route(start, to), run)); } else setAt(g, to.x, to.y); }
     else if (moving && was.where === to.where) { if (Math.abs(was.x - to.x) > 0.5 || Math.abs(was.y - to.y) > 0.5) rides.push(ride(g, [{x: from.x, y: from.y}, {x: to.x, y: from.y}, {x: to.x, y: to.y}], run)); }
     else if (moving && (was.where !== to.where || Math.abs(was.x - to.x) > 0.5 || Math.abs(was.y - to.y) > 0.5)) rides.push(ride(g, route(from, to), run));
@@ -848,8 +857,9 @@ function arrange(layout, moving, run, step) {
       // Released, but "completed" keeps only the last few crates in view. It still goes out with the rest: through
       // every station to "completed", and only there does it leave the floor.
       g.setAttribute("class", g.getAttribute("class").replace(/\bc-(wait|stop)\b/g, "").trim() + " c-go");
+      leavingNow.add(g);
       rides.push(journey(g, {x: g._x, y: g._y, where: was.where}, slotOf("dock:" + step.line), step, run, Math.max(0, step.carries.indexOf(Number(id.slice(1)))))
-        .then(() => { g.style.opacity = "0"; setTimeout(() => g.remove(), 420); }));
+        .then(() => { leavingNow.delete(g); g.style.opacity = "0"; setTimeout(() => g.remove(), 420); }));
     } else { g.style.opacity = "0"; setTimeout(() => g.remove(), 420); }
   }
   return Promise.all(rides);
@@ -898,7 +908,16 @@ function snap() {
   running++;
   for (const key in lamps) if (key.startsWith("st:")) lamps[key].setAttribute("class", "lamp idle");
   const then = at != null && past && past.steps.length, laid = then ? pastLayout(at) : null;
-  arrange(then ? laid.crates : liveLayout(), false, running); setGates(then ? laid.gates : null); words(); doneCount(then ? laid.done : null, then ? laid.completed : null);
+  for (const g of leavingNow) g.remove();                   // crates that were on their way out when the floor was set down afresh
+  leavingNow.clear();
+  arrange(then ? laid.crates : liveLayout(), false, running); setGates(then ? laid.gates : null); words();
+  // Now, the count of what needed no release is the kept history's (everything accepted that no release carried).
+  doneCount(then ? laid.done : past && past.steps.length ? pastLayout(past.steps.length - 1).done : null, then ? laid.completed : null);
+  tallies(then ? laid.waited : null);
+}
+function tallies(waited) {
+  // The numbers on the hoppers and the bin: today's, or what waited at the point of the history shown.
+  for (const key in tally) tally[key].textContent = waited ? String(waited[key] || 0) : tally[key]._now == null ? "" : String(tally[key]._now);
 }
 async function play() {
   if (reading || !past || !past.steps.length) return;
@@ -909,7 +928,7 @@ async function play() {
     const laid = pastLayout(at);
     setGates(laid.gates); words(); follow(past.steps[at]);
     await arrange(laid.crates, true, run, past.steps[at]);
-    if (run === running) doneCount(laid.done, laid.completed);
+    if (run === running) { doneCount(laid.done, laid.completed); tallies(laid.waited); }
     if (run === running) await sleep((reduced ? 900 : 140) / speed);
   }
   if (run === running) { playing = false; words(); }

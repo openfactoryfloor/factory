@@ -1,3 +1,3 @@
 """Factory: run a repository as a software factory. See README.md and spec/."""
 
-__version__ = "0.49.1"
+__version__ = "0.50.1"

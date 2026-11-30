@@ -278,7 +278,7 @@ function build() {
       null, {title: "Here now", items: placedAt(kind).concat(kind === "review" ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))})));
     spots[kind] = queue(x, (i === 0 ? G.bench : G.tests) + PW / 2 + 6);
     spots["in:" + kind] = inside(x, BELT, PW, x, kind);
-    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, PW + 30, 52, W * 0.12 < 178 ? "needs a person" : "needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
+    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, PW + 30, 52, W * 0.12 < 187 ? "needs a person" : "needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
   });
   if (!spots.tests) { spots.tests = spots.review || queue(G.tests, G.bench + PW / 2 + 6); spots["in:tests"] = spots["in:review"] || spots.tests; }
   if (!spots.review) { spots.review = spots.tests; spots["in:review"] = spots["in:tests"]; }
@@ -288,7 +288,7 @@ function build() {
   svg.append(hit(portal(G.merge, BELT, PW, "merge", "accepted", "st:merge"), "The merge", () => drawer("Merge", [["What it is", "Where a change that has passed is accepted onto the branch. From here it rides to the line that releases it, or it is done."],
     ["Waiting below", "Changes that have passed their tests and their review, and are waiting for a person to merge them. The factory does not merge by itself."],
     ["When nothing waits", "A change merged as soon as it passed (by a person, or by GitHub's own auto-merge where the project has switched it on) goes straight through this station and never sits in the bay."]], null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))})));
-  svg.append(holdingBay(G.merge, BELT + BT + 40, PW + 30, 52, W * 0.12 < 178 ? "waits for a person" : "waiting for a person to merge", "go"));
+  svg.append(holdingBay(G.merge, BELT + BT + 40, PW + 30, 52, W * 0.12 < 187 ? "waits for a person" : "waiting for a person to merge", "go"));
   spots.ready = {x: G.merge - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.merge};
   spots["in:merge"] = inside(G.merge, BELT, PW, G.merge, "ready");
   spots.gone = {x: -80, y: BELT, cols: 1, rows: 1, dx: 0, dy: 0};

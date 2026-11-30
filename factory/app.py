@@ -218,7 +218,7 @@ class Projects:
         (status.gather). Begun from the last reading that was kept, so the first reading after a restart is quick too."""
         if project not in self.settled:
             kept_one = self.histories[project].reading or {}
-            self.settled[project] = {c["number"]: (c["updated"], c["events"]) for c in [*(kept_one.get("accepted") or []), *(kept_one.get("closed") or [])]
+            self.settled[project] = {c["number"]: (c["updated"], c["events"], kept_one.get("as_of") or "") for c in [*(kept_one.get("accepted") or []), *(kept_one.get("closed") or [])]
                                      if isinstance(c, dict) and type(c.get("number")) is int and c.get("updated") and isinstance(c.get("events"), list)}
         return self.settled[project]
 

@@ -261,7 +261,7 @@ class Recent(unittest.TestCase):
         remembered = {}
         first = Hub(prs)
         one = status.gather(first, config.parse(RULES), 7, NOW, keep_events=True, remembered=remembered)
-        self.assertEqual(sorted(remembered), [1, 2, 3])                      # what ended is remembered; what is open is not
+        self.assertEqual(sorted(n for n in remembered if n != "rules"), [1, 2, 3])      # what ended is remembered; what is open is not
         again = Hub(prs)
         two = status.gather(again, config.parse(RULES), 7, NOW, keep_events=True, remembered=remembered)
         about = lambda hub, n: [p for p in hub.asked if f"/{n}/" in p or p.endswith(f"/{n}")]      # noqa: E731
@@ -275,6 +275,21 @@ class Recent(unittest.TestCase):
         status.gather(touched, config.parse(RULES), 7, NOW, keep_events=True, remembered=remembered)
         self.assertTrue(about(touched, 1))
         self.assertEqual(about(touched, 2), [])
+        # A change last read soon after it ended is read again, however long ago that now is: a check still
+        # running at the merge reports without touching the pull request.
+        at = lambda minutes: NOW + datetime.timedelta(minutes=minutes)      # noqa: E731
+        soon, memory = [ended(9, (NOW - datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"), "u9")], {}
+        status.gather(Hub(soon), config.parse(RULES), 7, NOW, keep_events=True, remembered=memory)
+        later_on = Hub(soon)
+        status.gather(later_on, config.parse(RULES), 7, at(120), keep_events=True, remembered=memory)
+        self.assertTrue(about(later_on, 9))                                  # read 10 minutes after: not yet settled
+        third = Hub(soon)
+        status.gather(third, config.parse(RULES), 7, at(180), keep_events=True, remembered=memory)
+        self.assertEqual(about(third, 9), [])                                # now it was read two hours after: settled
+        # The factory file changing drops what was remembered under the old one.
+        other = Hub(soon)
+        status.gather(other, config.parse(RULES.replace("factory: example", "factory: another")), 7, at(240), keep_events=True, remembered=memory)
+        self.assertTrue(about(other, 9))
         # Without `remembered` everything is read, as before.
         plain = Hub(prs)
         status.gather(plain, config.parse(RULES), 7, NOW)

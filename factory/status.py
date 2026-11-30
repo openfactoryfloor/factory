@@ -24,6 +24,7 @@ import argparse
 import concurrent.futures
 import datetime
 import http.client
+import hashlib
 import json
 import os
 import re
@@ -200,11 +201,14 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     """Everything the report says, as plain data. With `keep_events`, each change also carries the events it was
     worked out from, for a caller that wants more from them without reading GitHub again.
 
-    `remembered` is for a caller that reads again and again (the app): {number: (updated_at, events)} from the last
-    reading, brought up to date here. A change that was merged or closed more than SETTLED_SECONDS ago, and that
-    GitHub says has not been touched since it was last read, is not asked about again: its events are the ones
-    remembered. That is most of a week's changes, and each costs several requests. A change still open is always
-    read; so is one that ended only lately (a check can still report on it without touching the pull request)."""
+    `remembered` is for a caller that reads again and again (the app): {number: (updated_at, events, read_at)}
+    from earlier readings, brought up to date here. A change is settled, and not asked about again, when the events
+    remembered for it were themselves READ at least SETTLED_SECONDS after it was merged or closed, and GitHub says
+    it has not been touched since. That is most of a week's changes, and each costs several requests. A change
+    still open is always read. So is one last read soon after it ended: a check still running at the merge
+    reports without touching the pull request, and a reading taken minutes after the merge has not seen it. What
+    is remembered is dropped whole when the factory file changes, since the events depend on it. A check that
+    first reports more than SETTLED_SECONDS after the change ended is not picked up."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     since = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -217,16 +221,21 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     closed = [p for p in listed_closed if into(p) and (p.get("merged_at") or p.get("closed_at") or "") >= since]
     settled: dict[int, list] = {}
     if remembered is not None:
-        long_ago = (now - datetime.timedelta(seconds=SETTLED_SECONDS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rules = hashlib.sha256(json.dumps(raw, sort_keys=True, default=str).encode()).hexdigest()
+        if remembered.get("rules") != rules:
+            remembered.clear()                           # the factory file changed: what was worked out under the old one is not kept
+            remembered["rules"] = rules
         for p in closed:
-            held = remembered.get(p["number"])
-            if held and p.get("updated_at") and held[0] == p["updated_at"] and (p.get("merged_at") or p.get("closed_at") or "") <= long_ago:
+            held, ended = remembered.get(p["number"]), p.get("merged_at") or p.get("closed_at") or ""
+            if held and len(held) == 3 and p.get("updated_at") and held[0] == p["updated_at"] and ended and held[2] >= later(ended, SETTLED_SECONDS):
                 settled[p["number"]] = held[1]
     numbers = [p["number"] for p in open_prs + closed if p["number"] not in settled]
     by_number = {**read_changes(gh, cfg, numbers, context, stamp), **settled}
     if remembered is not None:
-        remembered.clear()
-        remembered.update({p["number"]: (p.get("updated_at"), by_number.get(p["number"], [])) for p in closed})
+        fresh = {p["number"]: remembered[p["number"]] if p["number"] in settled else (p.get("updated_at"), by_number.get(p["number"], []), stamp) for p in closed}
+        for number in [n for n in remembered if n != "rules"]:
+            del remembered[number]
+        remembered.update(fresh)                         # a settled change keeps the time its events were really read
 
     def since_text(when: str | None) -> str | None:
         return when and age(when, now)
@@ -285,6 +294,14 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                       "tests_recorded": bool(events.checks_stations(cfg)),
                       "median_minutes_to_accept": round(statistics.median(took)) if took else None}
     return out
+
+
+def later(when: str, seconds: int) -> str:
+    """The time `seconds` after `when`, in the same form; a far-off time when `when` cannot be read (so nothing settles)."""
+    try:
+        return (datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ") + datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return "9999"
 
 
 SETTLED_SECONDS = 3600           # how long after a change ended it is still read afresh every time

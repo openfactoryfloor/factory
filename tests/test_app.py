@@ -139,7 +139,7 @@ class History(unittest.TestCase):
         self.assertEqual((h["from"], h["to"], h["kept"]), ("2026-01-14T09:00:00Z", "2026-01-16T12:00:00Z", False))
         by = {(s.get("change") or s.get("line"), s["step"]): s for s in h["steps"]}
         self.assertEqual((by[(12, "sent_back")]["by"], by[(9, "review_passed")]["by"], by[("api", "released")]["by"]), ("the automatic reviewer", "a person", "a person"))
-        self.assertEqual((by[("api", "held")]["carries"], h["changes"][9]), ([9], {"title": "Done one", "url": "https://github.test/9", "item": 4}))
+        self.assertEqual((by[("api", "held")]["carries"], h["changes"][9]), ([9], {"title": "Done one", "url": "https://github.test/9", "item": 4, "author": None}))
         json.dumps(h)
 
     def test_nothing_happened_is_an_empty_history_and_read_again_forgets_what_was_kept(self):
@@ -262,6 +262,6 @@ class Page(unittest.TestCase):
         self.assertNotIn(' src="', page)
         self.assertIn('fetch("/api/v1/" + path)', page)
         self.assertNotIn("setInterval", page)                        # it never reads GitHub by itself, and nothing ticks
-        for needed in ("function route(", "function ride(", "ResizeObserver", 'id="log"', '"#" + c.n', "function holdingBay(", "rework loop", "scrollTop", "async function journey(", "async function verdict(", "binned", "pull requests", "function follow(", "function relayout(", "async function lookForNewer(", "landed in the bin", "s.step === \"stopped\""):
+        for needed in ("function route(", "function ride(", "ResizeObserver", 'id="log"', '"#" + c.n', "function holdingBay(", "rework loop", "scrollTop", "async function journey(", "async function verdict(", "binned", "pull requests", "function follow(", "function relayout(", "async function lookForNewer(", "function happenedAt(", "function closeDrawer(", "function closeWin(", 'id="shade"', 'id="wins"', "landed in the bin", "s.step === \"stopped\""):
             self.assertIn(needed, page, needed)                      # crates ride the belts; the line fits the window; the history can be read
         self.assertNotIn("scrollIntoView", page)                     # playing never moves the page: only the history's own box scrolls

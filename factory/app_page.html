@@ -60,6 +60,7 @@
   .crate text { fill: var(--crate-ink); font: 600 10px var(--mono); text-anchor: middle; pointer-events: none; }
   .crate.c-stop rect { fill: color-mix(in srgb, var(--stop) 55%, var(--card)); stroke: var(--stop); stroke-width: 2; }
   .crate.c-wait rect { fill: color-mix(in srgb, var(--wait) 70%, var(--card)); stroke: color-mix(in srgb, var(--wait) 60%, var(--ink)); stroke-width: 2; }
+  @media (prefers-color-scheme: dark) { .crate.c-go text, .crate.c-stop text { fill: var(--ink); } }      /* their crates are dark there: a light number */
   .crate.c-go rect { fill: color-mix(in srgb, var(--go) 45%, var(--card)); stroke: var(--go); stroke-width: 2; }
   .tag { display: none; } .crate.binned .tag { display: inline; } .tag polygon { fill: var(--steel-dark); stroke: var(--card); stroke-width: 1; } .tag line { stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
   .mark { opacity: 0; transition: opacity .15s; pointer-events: none; } .mark.on { opacity: 1; }

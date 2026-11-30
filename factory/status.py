@@ -347,7 +347,9 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
         elif what == "undone" and (line["last_released"] or {}).get("shipment") == e.get("shipment"):
             # Undone by a watch in a workflow of its own, after the release had finished: it is no longer what is live.
             line["last_released"] = line["before_last"]
-        line["now"] = item           # the newest run's news is where the line stands
+        if not (what == "stopped" and (line["now"] or {}).get("what") == "held"):
+            line["now"] = item       # the newest run's news is where the line stands; but a run stopped before the gate
+                                     # released nothing, so a release still held for a person is still where it stands
         if e["time"] >= since:
             line[what] += 1
             line["recent"].append(item)

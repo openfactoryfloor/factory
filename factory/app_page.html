@@ -571,7 +571,7 @@ function sentence(s) {
   if (s.request != null) {
     const title = ((past.requests || {})[s.request] || {}).title, name = "Request #" + s.request + (title ? " “" + short(title, 48) + "”" : "");
     if (s.step === "go_ahead") return name + " was given the go-ahead from the app" + (s.by ? ", by @" + s.by : "") + ".";
-    return s.step === "arrived" ? name + " arrived in the “" + s.hopper + "” hopper." : s.step === "binned" ? name + " landed in the bin" + (s.why ? " (" + short(s.why, 60) + ")" : "") + "."
+    return s.step === "arrived" ? name + (s.from === "bin" ? " was taken out of the bin, back to the “" : " arrived in the “") + s.hopper + "” hopper." : s.step === "binned" ? name + " landed in the bin" + (s.why ? " (" + short(s.why, 60) + ")" : "") + "."
       : name + " left " + (s.from === "bin" ? "the bin" : "its hopper") + ": taken up, or closed.";
   }
   if (s.step === "asked_release") return "The release of “" + s.line + "” was started from the app" + (s.by ? ", by @" + s.by : "") + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + ".";
@@ -955,7 +955,8 @@ async function read(again) {
     const fresh = await api("projects/" + project + "/state" + (again ? "?fresh=1" : ""));
     state = fresh; at = null; build();
     past = await api("projects/" + project + "/history");
-    notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : state.open_cut_short ? "This project has more open changes than were read: the floor shows the newest." : "", !!state.reading_failed);
+    notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : state.open_cut_short ? "This project has more open changes than were read: the floor shows the newest."
+      : state.hoppers && state.hoppers.cut_short ? "This project has more waiting requests than were read: the hoppers show the first of them." : "", !!state.reading_failed);
     stamp(); writeLog(); snap();
     if (state.reading) { tries = 0; newer = setTimeout(lookForNewer, 8000); }
   } catch (e) { notice(String(e.message || e), true); }

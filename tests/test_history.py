@@ -38,8 +38,41 @@ class Steps(unittest.TestCase):
         h.add(report("2026-01-10T00:00:00Z", waiting=(2,), binned=((1, False), (7, True))), [], {})
         h.add(report("2026-01-11T00:00:00Z", waiting=(2,)), [], {})
         told = [(s["step"], s.get("request"), s.get("change")) for s in h.answer(report("2026-01-11T00:00:00Z"))["steps"]]
-        self.assertEqual(told, [("arrived", 1, None), ("arrived", 2, None), ("binned", 1, None), ("binned", None, 7), ("left", 1, None)])
+        self.assertEqual(told, [("arrived", 1, None), ("arrived", 2, None), ("binned", None, 7), ("binned", 1, None), ("left", 1, None)])
         self.assertEqual(h.answer(report("x"))["requests"][1]["title"], "binned 1")
+
+    def test_a_request_moved_between_a_hopper_and_the_bin_is_timed_by_the_reading_that_saw_it(self):
+        h = history.History()
+        h.add(report("2026-01-05T00:00:00Z", waiting=(1,)), [], {})
+        h.add(report("2026-01-10T00:00:00Z", binned=((1, False),)), [], {})          # into the bin, some time before this reading
+        h.add(report("2026-01-11T00:00:00Z", binned=((1, False),)), [], {})          # still there: nothing new
+        h.add(report("2026-01-12T00:00:00Z", waiting=(1,)), [], {})                  # and back to its hopper
+        told = [(s["when"], s["step"], s.get("from"), s.get("hopper")) for s in h.answer(report("x"))["steps"]]
+        self.assertEqual(told, [("2026-01-01T10:00:00Z", "arrived", None, "bugs"), ("2026-01-10T00:00:00Z", "binned", "bugs", None),
+                                ("2026-01-12T00:00:00Z", "arrived", "bin", "bugs")])
+
+    def test_a_request_first_seen_in_the_bin_is_timed_by_when_it_was_made(self):
+        h = history.History()
+        h.add(report("2026-01-10T00:00:00Z", binned=((4, False),)), [], {})
+        h.add(report("2026-01-11T00:00:00Z", binned=((4, False),)), [], {})
+        self.assertEqual([(s["when"], s["step"]) for s in h.answer(report("x"))["steps"]], [("2026-01-09T10:00:00Z", "binned")])
+
+    def test_a_reading_that_cannot_name_the_person_does_not_unname_them(self):
+        h = history.History()
+        step = {"when": "2026-01-08T09:00:00Z", "line": "api", "step": "released", "carries": [3]}
+        h.add(report("2026-01-08T10:00:00Z"), [{**step, "by": "@bob"}], {})
+        h.add(report("2026-01-09T10:00:00Z"), [{**step, "by": "a person"}], {})
+        self.assertEqual([s["by"] for s in h.answer(report("x"))["steps"]], ["@bob"])
+
+    def test_a_note_that_cannot_be_read_does_not_hide_one_that_can(self):
+        import datetime
+        h = history.History()
+        h.note({"when": "nonsense", "line": "api", "step": "asked_release"})
+        h.note({"when": 7, "line": "api", "step": "asked_release"})
+        h.note({"when": "2026-01-08T09:00:00Z", "line": "api", "step": "asked_release"})
+        now = datetime.datetime(2026, 1, 8, 9, 3, tzinfo=datetime.timezone.utc)
+        self.assertEqual(h.asked_ago("release", "api", now), 180.0)
+        self.assertIsNone(h.asked_ago("release", "web", now))
 
     def test_a_reading_that_did_not_name_everything_says_nothing_has_left(self):
         h = history.History()
@@ -118,6 +151,38 @@ class AtOnce(unittest.TestCase):
         self.assertEqual((said["as_of"], said["reading"], len(waiting)), ("2026-01-05T00:00:00Z", True, 1))
         app.answer(projects, "/api/v1/projects/example/shop/state?watch=1", {})  # while that one is going, no second is begun
         self.assertEqual(len(waiting), 1)
+
+    def test_read_again_while_a_reading_is_under_way_waits_for_that_one(self):
+        kept_one = history.History()
+        kept_one.reading = report("2026-01-05T00:00:00Z")
+        waiting, read = [], []
+        projects = app.Projects({"example/shop": "t"}, hub=lambda n, t: object(), histories=lambda n: kept_one, start=waiting.append)
+        projects._read = lambda project: read.append(project) or projects.kept.__setitem__((project, "report"), (projects.clock(), report("2026-01-06T00:00:00Z")))
+        projects.state("example/shop")                                       # a reading begins behind the scenes
+        projects.forget("example/shop")                                      # "Read again" while it is going
+        waiting[0]()                                                         # it finishes
+        self.assertEqual(projects.state("example/shop")["as_of"], "2026-01-06T00:00:00Z")
+        self.assertEqual(len(read), 1)                                       # one reading, not two
+
+    def test_a_watch_does_not_read_again_straight_after_a_reading_that_failed(self):
+        kept_one = history.History()
+        kept_one.reading = report("2026-01-05T00:00:00Z")
+        now, waiting = [0.0], []
+        projects = app.Projects({"example/shop": "t"}, clock=lambda: now[0], hub=lambda n, t: object(), histories=lambda n: kept_one, start=waiting.append)
+
+        def fails(project):
+            raise app.CannotAnswer("GitHub could not be reached.")
+        projects._read = fails
+        projects.kept[("example/shop", "report")] = (0.0, report("2026-01-05T00:00:00Z"))
+        for path in ("state?watch=1", "state"):
+            app.answer(projects, "/api/v1/projects/example/shop/" + path, {})
+        waiting[0]()
+        now[0] = 30.0
+        app.answer(projects, "/api/v1/projects/example/shop/state?watch=1", {})
+        self.assertEqual(len(waiting), 1)                                    # half a minute after a failure: not again
+        now[0] = 100.0
+        app.answer(projects, "/api/v1/projects/example/shop/state?watch=1", {})
+        self.assertEqual(len(waiting), 2)
 
     def test_read_again_waits_for_github(self):
         kept_one = history.History()

@@ -120,6 +120,7 @@ class Projects:
         self.me = False              # False: not asked yet
         self.deciding, self.opener, self.acting = bool(deciding), opener, threading.Lock()
         self.asked = {}              # (project, what was asked): when. The reading goes on saying "held" for a while after.
+        self.joining = set()         # projects whose reading under way is being waited for
         self.afresh = set()          # projects whose next reading is waited for: the person asked for it
         self.behind = {}             # project: (when a reading behind the scenes began, why it failed or None, whether it is still going)
 
@@ -131,7 +132,11 @@ class Projects:
         For "Read again": the person asked."""
         with self.lock:
             self.kept = {key: held for key, held in self.kept.items() if key[0] != project}
-        self.afresh.add(project)
+        going = (self.behind.get(project) or (None, None, False))[2]
+        if going:
+            self.joining.add(project)                    # a reading is under way: that one is the fresh one, wait for it
+        else:
+            self.afresh.add(project)
 
     def watch(self, project: str) -> None:
         """Have GitHub read again behind the scenes now, however young the last reading: the person has just
@@ -140,6 +145,8 @@ class Projects:
             raise NotFound(project)
         held = self.kept.get((project, "report"))
         began, failed, going = self.behind.get(project) or (None, None, False)
+        if failed and began is not None and self.clock() - began < 60:
+            return                                       # the last reading behind the scenes failed a moment ago: not again at once
         if held and not going:
             self.kept[(project, "report")] = (float("-inf"), held[1])      # as old as can be: the next ask starts a reading
             self.behind.pop(project, None)
@@ -213,6 +220,10 @@ class Projects:
         read behind it. Asking again a little later gets the new one."""
         if project not in self.hubs:
             raise NotFound(project)
+        if project in self.joining:
+            self.joining.discard(project)
+            with self.lock:                              # the reading under way holds this until it is done
+                pass
         held = self.kept.get((project, "report"))
         if held and self.clock() - held[0] < KEPT_SECONDS:
             return held[1]
@@ -280,8 +291,10 @@ class Projects:
             raise decide.Refused("GitHub does not let your account change this project, so there is nothing to decide from here.")
         with self.acting:
             report, cfg, gh = self._report(project), self._config(project), self.hubs[project]
-            number = asked.get("request")
-            mark = (project, "release", str(asked.get("line") or "")) if what == "release" else (project, "go-ahead", number)
+            number, line = asked.get("request"), asked.get("line")
+            if (what == "release" and not isinstance(line, str)) or (what != "release" and type(number) is not int):
+                raise decide.Refused("Which line?" if what == "release" else "Which request?")
+            mark = (project, "release", line) if what == "release" else (project, "go-ahead", number)
             # The reading this is checked against is a few minutes old, and goes on saying "held" or "waiting" after
             # the thing was asked for. Asked once, it is not asked again until GitHub has had time to show it:
             # whether or not GitHub's answer came back.
@@ -300,7 +313,11 @@ class Projects:
                     done = decide.go_ahead(gh, cfg, report, number, self.opener)
                     note = {"request": number, "step": "go_ahead"}
             except decide.NotKnown:
-                self.asked[mark] = self.clock()          # it may have been done: not sent again in a hurry
+                self.asked[mark] = self.clock()          # it may have been done: not sent again in a hurry,
+                when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" else {"request": number, "step": "go_ahead"}
+                self.histories[project].note({**unsure, "when": when, "by": (self.login() or {}).get("login"), "unsure": True})
+                self.histories[project].save()           # ...nor after a restart
                 raise
             self.asked[mark] = self.clock()
             # Noted in the kept history, so that the replay says who decided. GitHub's own record is the proof.
@@ -434,7 +451,10 @@ def handler(projects: Projects, page: bytes):
                 return self._send(403, "text/plain; charset=utf-8", b"This server answers on this machine only.\n")
             if self.path.split("?", 1)[0] in ("/", "/index.html"):
                 return self._send(200, "text/html; charset=utf-8", page)
-            code, body = answer(projects, self.path, self.headers)
+            try:
+                code, body = answer(projects, self.path, self.headers)
+            except Exception as e:  # noqa: BLE001  whatever went wrong, the page is told in words
+                code, body = 503, {"error": f"The factory could not work that out ({type(e).__name__}). Try reading again."}
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
 
         def do_POST(self):                               # noqa: N802
@@ -452,7 +472,10 @@ def handler(projects: Projects, page: bytes):
                 length = -1
             if not 0 <= length <= 4096:
                 return self._send(400, "application/json; charset=utf-8", b'{"error": "The request could not be read."}')
-            code, body = act(projects, self.path, self.headers, self.rfile.read(length))
+            try:
+                code, body = act(projects, self.path, self.headers, self.rfile.read(length))
+            except Exception as e:  # noqa: BLE001  it may or may not have been sent: say so, never just hang up
+                code, body = 409, {"error": f"Something went wrong here ({type(e).__name__}), so it is not known whether this was done. Look on GitHub before trying again.", "not_known": True}
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
 
         def log_message(self, *args):                    # quiet: the terminal is for the address and for failures

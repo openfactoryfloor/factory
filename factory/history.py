@@ -51,6 +51,8 @@ def waiting_steps(report: dict) -> tuple[list[dict], dict, dict, bool]:
     for item in listed:
         if type(item.get("number")) is int and item.get("since"):
             what = "change" if item.get("change") else "request"
+            # `since` is when the item was made, which is all GitHub's listing says. A request's landing in the
+            # bin is timed by History.add, which knows where it waited at the last reading.
             steps.append({"when": item["since"], what: item["number"], "step": "binned", "why": item.get("why")})
             if what == "request":
                 where[str(item["number"])] = "bin"
@@ -82,8 +84,23 @@ class History:
         with self.lock:
             self.since = self.since or report.get("as_of")
             for step in [*steps, *arrived]:
-                if isinstance(step.get("when"), str):
-                    self.steps[key(step)] = step         # the newest reading's account of a step stands (it may know more: who did it)
+                if not isinstance(step.get("when"), str):
+                    continue
+                if step.get("request") is not None and step["step"] in ("arrived", "binned"):
+                    # A request's moves between a hopper and the bin are told by where it waited at the last
+                    # reading. Nothing new when it is where it was. Seen for the first time, it is timed by when it
+                    # was made (all that is known). Moved since the last reading, it is timed by this reading, and
+                    # says where it came from: out of a hopper into the bin, or out of the bin back to a hopper.
+                    number, now_in = str(step["request"]), "bin" if step["step"] == "binned" else step.get("hopper")
+                    was_in = self.waiting.get(number)
+                    if was_in == now_in:
+                        continue
+                    if was_in is not None:
+                        step = {**step, "when": report["as_of"], "from": was_in}
+                held = self.steps.get(key(step))
+                if held and str(held.get("by") or "").startswith("@") and step.get("by") == "a person":
+                    step = {**step, "by": held["by"]}    # a reading that could not name the person does not unname them
+                self.steps[key(step)] = step             # otherwise the newest reading's account of a step stands (it may know more)
             # A request that waited last time and is not there now has left: taken up, or closed. Said only when
             # this reading named everything that waits, and timed by this
             # reading: when it left between two readings is not known.
@@ -115,12 +132,14 @@ class History:
         now = now or datetime.datetime.now(datetime.timezone.utc)
         want, field = ("asked_release", "line") if what == "release" else ("go_ahead", "request")
         with self.lock:
-            times = [s["when"] for s in self.steps.values() if s.get("step") == want and s.get(field) == of]
-        try:
-            last = max(datetime.datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) for t in times)
-        except ValueError:
-            return None
-        return (now - last).total_seconds()
+            times = [s.get("when") for s in self.steps.values() if s.get("step") == want and s.get(field) == of]
+        read = []
+        for t in times:                                  # a note that cannot be read is passed over; it does not hide the others
+            try:
+                read.append(datetime.datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc))
+            except (ValueError, TypeError):
+                pass
+        return (now - max(read)).total_seconds() if read else None
 
     def answer(self, report: dict) -> dict:
         """The history as the API gives it: every kept step, oldest first."""
@@ -139,7 +158,7 @@ class History:
                                "waiting": self.waiting, "reading": self.reading})
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            tmp = self.path.with_suffix(".tmp")
+            tmp = self.path.with_suffix(f".{os.getpid()}.tmp")      # two copies of the app on one project each write their own
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(text)

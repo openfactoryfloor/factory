@@ -82,7 +82,7 @@ class Store:
             text, self.dirty = json.dumps({"format": FORMAT, "kept": self.kept}), False
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            tmp = self.path.with_suffix(".tmp")
+            tmp = self.path.with_suffix(f".{os.getpid()}.tmp")      # two copies of the app on one project each write their own
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -92,7 +92,8 @@ class Store:
 
 
 def store_for(project: str, environ=os.environ) -> Store:
-    return Store(cache_dir(environ) / (project.replace("/", "__") + ".json"))
+    # A repository named "x.history" must not land on the file that keeps the history of "x" (history.py).
+    return Store(cache_dir(environ) / (project.replace("/", "__") + ("_" if project.endswith(".history") else "") + ".json"))
 
 
 class KeptHub(review_gate.GitHub):

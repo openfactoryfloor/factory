@@ -205,7 +205,7 @@ function openGate(line, st) {
     n && !mayDecide() ? {items: [], note: "A person GitHub lets write to this project can release this: on GitHub by running the line's release workflow and typing “release”, or from here when the app is started with --decide."} : null,
     n && mayDecide() ? {label: "Release " + (n.carries.length === 1 ? "this change" : "these " + n.carries.length + " changes"), yes: "Yes, release",
       confirm: ["The release of line “" + line.id + "” is started by hand on GitHub, as " + asWho() + ": the same as running its release workflow and typing “release”.",
-        "It releases everything waiting on this line: " + (titles.length ? titles.join("; ") : "see GitHub") + ".", n.why ? "The gate held it because: " + n.why + "." : "The gate held it for a person.", "Your say-so replaces the gate's hold. The line's own stations still run."],
+        "It releases everything waiting on this line: " + (titles.length ? titles.join("; ") : "see GitHub") + ".", n.why ? "Why it is held: " + n.why + "." : "The gate held it for a person.", "Your say-so replaces the gate's hold. The line's own stations still run."],
       run: async () => { await send("projects/" + project + "/release", {line: line.id}); return "GitHub has started the release. It takes a few minutes to go through the line; press “Read again” to watch it."; }} : null);
 }
 /* ── drawing the building ───────────────────────────────────────────────────── */

@@ -229,6 +229,18 @@ def watches_apart(gh, line: dict, branch: str, limit: int) -> dict:
     return found
 
 
+JOB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
+
+
+def failed_at(jobs: list) -> str | None:
+    """The one job of a run that failed, by its own name (what follows the last " / "), when there is exactly one
+    and its name is plain. The name is the workflow file's, written by someone who may change the repository's
+    automation. None when no job failed, several did, or the name is not plain: then nothing is guessed."""
+    names = [str(j.get("name") or "").rsplit(" / ", 1)[-1].strip() for j in jobs if isinstance(j, dict) and j.get("conclusion") == "failure"]
+    # The factory's own jobs (its gate, its watch) are not stations of the project's: what they said is read elsewhere.
+    return names[0] if len(names) == 1 and JOB_NAME.fullmatch(names[0]) and names[0] not in (release.GATE_JOB, "watch") else None
+
+
 def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None:
     """One line's releases, from GitHub's account of the runs of its release workflow: for each run in which the
     factory's gate decided, whether it held, and if it let the release go, how the run ended. Read as the gate
@@ -239,7 +251,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
             and type(r.get("id")) is int and type(r.get("run_number")) is int and isinstance(r.get("head_sha"), str) and release_gate.SHA.fullmatch(r["head_sha"])]
     last, apart = None, watches_apart(gh, line, branch, limit) if line.get("watch") else {}
 
-    def watch_news(run, shipment, where, ended, when, link):
+    def watch_news(run, shipment, where, ended, when, link, broke=None):
         """How a release ended when it did not end well: undone, or one of the ways it was not."""
         ended = ended if ended in WATCH_ENDS else None      # words a later watch might use are not guessed at
         code, text = WATCH_ENDS.get(ended, ("release.failed", "The release did not finish"))
@@ -248,13 +260,22 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
                          data=where, reason={"code": code, "text": text})
         else:
             out.add_line("station.finished", when, line["id"], (run["id"], "finished"), shipment=shipment, evidence=link, data=where,
-                         station="watch" if ended else "release", outcome="error" if ended == "lost" else "failed", reason={"code": code, "text": text})
+                         station="watch" if ended else broke or "release", outcome="error" if ended == "lost" else "failed", reason={"code": code, "text": text})
 
     for run in sorted(runs, key=lambda r: r["run_number"]):
         jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs") or [] if isinstance(j, dict) and isinstance(j.get("name"), str)]
         gate = [j for j in jobs if j["name"].endswith(" / " + release.GATE_JOB) and j.get("conclusion") == "success"]
         if not gate:
-            continue                 # the gate never answered in this run: nothing was decided
+            # The gate never answered in this run: nothing was decided. But a run that FAILED before the gate was
+            # stopped by a station of the project's own (its trial run, say), and that is worth knowing: the work
+            # it carried was sent back to wait. Nothing was released, and the gate still counts from where it did.
+            broke = failed_at(jobs)
+            if run.get("conclusion") == "failure" and broke:
+                link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
+                out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "before-gate"), carries=carried(gh, last, run["head_sha"]), evidence=link,
+                             data={"commit": run["head_sha"], "run": run["run_number"]}, station=broke, outcome="failed",
+                             reason={"code": "release.before-gate", "text": "The release run failed before the gate"})
+            continue
         go = [j for j in jobs if j["name"].endswith(" / " + release.go_job(line["id"])) and j.get("conclusion") == "success"]
         link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
         if go and any(isinstance(s, dict) and s.get("name") == release.NOTHING_STEP and s.get("conclusion") == "success" for s in go[0].get("steps") or []):
@@ -281,7 +302,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
         if watched:
             watch_news(run, shipment, where, *watched)
         else:
-            watch_news(run, shipment, where, watch_ended(gh, jobs, line["id"]), run.get("updated_at"), link)
+            watch_news(run, shipment, where, watch_ended(gh, jobs, line["id"]), run.get("updated_at"), link, failed_at(jobs))
 
 
 def export_releases(gh, cfg: dict, limit: int = 20, recorded: str | None = None, settle: int = SETTLE_SECONDS) -> list[dict]:

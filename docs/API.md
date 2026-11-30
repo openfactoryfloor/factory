@@ -52,16 +52,20 @@ Everything the status report says, as data (`python3 -m factory.status --json` g
 
 ## History
 
-What happened in the last seven days, oldest first, as steps.
+What has happened, oldest first, as steps: everything the readings so far have seen, kept on the machine the server runs on. Each reading looks back seven days and adds what it finds to what earlier readings found, so the history grows longer than a week the longer the app is used, and keeps what GitHub itself forgets (a request that was in the bin and then left it).
 
 | Key | What it is |
 |---|---|
-| `from`, `to`, `days` | The first step's time, when it was read, and how far back it looks |
-| `steps` | Each has `when` and `step`. For a change: `change` (its number), `step` one of `opened`, `new_version`, `tests_passed`, `tests_failed`, `review_passed`, `sent_back`, `merged`, `closed`, and `by` (`a person`, `the automatic reviewer`, or null). For a release: `line`, `step` one of `held`, `released`, `undone`, `failed`, `carries` (the changes in it), `by`, `why` |
+| `from`, `to`, `days` | The first step's time, when it was last read, and how far back one reading looks |
+| `steps` | Each has `when` and `step`. For a change: `change` (its number), `step` one of `opened`, `new_version`, `tests_passed`, `tests_failed`, `review_passed`, `sent_back`, `merged`, `closed`, and `by` (`a person`, `the automatic reviewer`, or null). For a release: `line`, `step` one of `held`, `released`, `undone`, `failed`, `stopped` (a station of the project's own stopped the run before the gate: nothing was released), `carries` (the changes in it), `by`, `why`, and `station` (where a `failed` or `stopped` release went wrong, when one job failed and could be named). For a request: `request` (its number), `step` one of `arrived` (with `hopper`), `binned` (with `why`), `left` (taken up or closed; with `from`). A change the line could not carry further has `binned` too |
 | `changes` | For each change named in a step: its `title`, `url`, and `item` (the request the builder built it for) |
-| `kept` | False: nothing is stored between readings yet, so this goes back only as far as one reading does, and says nothing of the hoppers or the bin |
+| `requests` | For each request named in a step: its `title` and `url` |
+| `kept`, `kept_since` | Whether the steps are kept in a file between runs (true for the app on your machine), and when the first reading was added |
+| `reading` | True while the server is reading GitHub behind an older reading it has handed out (below) |
 
 One reading of GitHub answers both `state` and `history`.
+
+**Nobody waits for a reading who need not.** A reading takes up to a minute. When the server has an older one (kept from before a restart, or aged past five minutes), it hands that out at once with `reading: true`, and reads GitHub behind it; ask again a little later and the new one is there. If that reading fails, `reading_failed` on `state` says why, and it is not tried again for five minutes. Only the first reading ever, and `?fresh=1`, wait for GitHub. `left` is timed by the reading that noticed it: when between two readings a request left is not known.
 
 ## When it cannot answer
 
@@ -78,7 +82,7 @@ It runs on your own machine today. Four rules are kept so that running it for a 
 1. **The app only talks to the API.** The page reads no file and borrows no login from the machine it is shown on.
 2. **Every request names its project.** There is one today, and nothing assumes there always will be.
 3. **Who is asking is its own step.** Today it is you, with the GitHub access you already have, and you may `look`. A hosted server puts a sign-in there and gives each person what they may do. Every route asks it.
-4. **Anything kept is kept behind one interface.** Today that is memory for five minutes, and a file of what GitHub said. Later it can be a database.
+4. **Anything kept is kept behind one interface.** Today that is memory for five minutes, a file of what GitHub said, and a file of the history (`factory/history.py`). Later it can be a database.
 
 Deciding from the app (giving a go-ahead, releasing what is held) will arrive as a small, fixed list of actions, each naming its project, the thing acted on and who is asking, and each one something the factory already does another way. There are none yet: **version 1 has no request that writes.**
 

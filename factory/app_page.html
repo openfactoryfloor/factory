@@ -302,7 +302,7 @@ function build() {
     G.stations[line.id] = [];
     stations.forEach((st, k) => {
       const x = x0 + step * k + step / 2;
-      G.stations[line.id].push({spot: st.kind === "gate" && st.gate ? "in:gate:" + line.id : "in:st:" + line.id + ":" + k, gate: st.kind === "gate" && !!st.gate});
+      G.stations[line.id].push({id: st.id, spot: st.kind === "gate" && st.gate ? "in:gate:" + line.id : "in:st:" + line.id + ":" + k, gate: st.kind === "gate" && !!st.gate});
       if (!(st.kind === "gate" && st.gate)) spots["in:st:" + line.id + ":" + k] = inside(x, y, pw, x, null);
       if (st.kind === "gate" && st.gate) {
         const g = portal(x, y, pw, "gate", st.gate.unattended ? "releases by itself" : "a person releases", "st:gate:" + line.id), arm = S("rect", {class: "arm", x: x + pw / 2 + 5, y: y - 3, width: 7, height: BT + 6, rx: 3});
@@ -385,11 +385,18 @@ function liveLayout() {
 }
 function openMerged(n) { const c = state && (state.accepted || []).find(x => x.number === n); if (c) openChange(c); else drawer("Change #" + n, [["Where it stands", "Accepted, and on its release line."]]); }
 const STEP_WORDS = {opened: "was opened", new_version: "was reworked: a new version", tests_passed: "passed its tests", tests_failed: "failed its tests", review_passed: "passed review", sent_back: "was sent back by review", merged: "was accepted", closed: "was closed without being accepted",
-  held: "was held at the gate for a person", released: "was released, and completed", undone: "was undone after release, and sent to the bin", failed: "failed part-way, and was sent to the bin"};
+  held: "was held at the gate for a person", released: "was released, and completed", undone: "was undone after release, and sent to the bin", failed: "failed part-way, and was sent to the bin", stopped: "was stopped before the gate: nothing was released",
+  binned: "was sent to the bin", arrived: "arrived", left: "left: taken up, or closed"};
 function sentence(s) {
-  const title = s.change != null ? (past.changes[s.change] || {}).title : null;
-  return s.change != null ? "#" + s.change + (title ? " “" + short(title, 48) + "”" : "") + " " + STEP_WORDS[s.step] + (s.by ? ", by " + s.by : "") + "."
-    : "A release on “" + s.line + "” " + STEP_WORDS[s.step] + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + (s.by ? ", started by " + s.by : "") + ".";
+  if (s.request != null) {
+    const title = ((past.requests || {})[s.request] || {}).title, name = "Request #" + s.request + (title ? " “" + short(title, 48) + "”" : "");
+    return s.step === "arrived" ? name + " arrived in the “" + s.hopper + "” hopper." : s.step === "binned" ? name + " landed in the bin" + (s.why ? " (" + short(s.why, 60) + ")" : "") + "."
+      : name + " left " + (s.from === "bin" ? "the bin" : "its hopper") + ": taken up, or closed.";
+  }
+  const title = s.change != null ? (past.changes[s.change] || {}).title : null, where = s.station && (s.step === "stopped" || s.step === "failed") ? " at “" + short(s.station, 30) + "”" : "";
+  return s.change != null ? "#" + s.change + (title ? " “" + short(title, 48) + "”" : "") + " " + STEP_WORDS[s.step] + (s.step === "binned" && s.why ? " (" + short(s.why, 60) + ")" : "") + (s.by ? ", by " + s.by : "") + "."
+    : "A release on “" + s.line + "” " + (s.step === "stopped" ? "was stopped" + where + ", before the gate: nothing was released" : s.step === "failed" ? "failed" + where + ", and was sent to the bin" : STEP_WORDS[s.step])
+      + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + (s.by ? ", started by " + s.by : "") + ".";
 }
 function carriers() {
   // Which line's release carried each change, anywhere in the recorded history. A change no release carried
@@ -400,12 +407,16 @@ function carriers() {
 }
 function pastLayout(index) {
   // Then: replay the steps up to `index`. A change is wherever its last step put it.
-  const at_ = new Map(), tone = new Map(), gates = {}, docked = {}, completed = {}, by = carriers(), done = [];
+  const at_ = new Map(), tone = new Map(), gates = {}, docked = {}, completed = {}, by = carriers(), done = [], asked = new Map();
   let leaving = null;
   for (const s of past.steps.slice(0, index + 1)) {
-    if (s.change != null) {
+    if (s.request != null) {
+      // A request: into its hopper, perhaps on into the bin, and away when it is taken up or closed.
+      if (s.step === "arrived") asked.set(s.request, "hopper:" + s.hopper); else if (s.step === "binned") asked.set(s.request, "bin"); else asked.delete(s.request);
+    } else if (s.change != null) {
       const k = s.change;
-      if (s.step === "opened" || s.step === "new_version") { at_.set(k, "in:tests"); tone.set(k, ""); }
+      if (s.step === "binned") { if (at_.has(k)) { at_.set(k, "bin"); tone.set(k, "wait"); } }
+      else if (s.step === "opened" || s.step === "new_version") { at_.set(k, "in:tests"); tone.set(k, ""); }
       else if (s.step === "tests_passed") { if (at_.get(k) !== "ready") { at_.set(k, "in:review"); tone.set(k, ""); } }
       else if (s.step === "tests_failed" || s.step === "sent_back") { at_.set(k, "back"); tone.set(k, "stop"); }
       else if (s.step === "review_passed") { at_.set(k, "ready"); tone.set(k, "go"); }
@@ -416,6 +427,12 @@ function pastLayout(index) {
       }
       else if (s.step === "closed") at_.delete(k);
     } else if (s.line) {
+      if (s.step === "stopped") {
+        // Stopped by a station before the gate: the work stays in that station, crossed, until a later release takes it on.
+        const k0 = (G.stations[s.line] || []).findIndex(st => !st.gate && st.id === s.station);
+        for (const k of s.carries || []) { at_.set(k, k0 >= 0 ? "in:st:" + s.line + ":" + k0 : "wait:" + s.line); tone.set(k, "stop"); }
+        continue;
+      }
       gates[s.line] = s.step;
       if (s.step === "released") completed[s.line] = (completed[s.line] || 0) + (s.carries || []).length;
       if (s.step === "undone") completed[s.line] = Math.max(0, (completed[s.line] || 0) - (s.carries || []).length);
@@ -424,7 +441,9 @@ function pastLayout(index) {
       for (const k of s.step === "released" ? docked[s.line] : s.carries || []) { at_.set(k, s.step === "released" ? "dock:" + s.line : "gate:" + s.line); tone.set(k, s.step === "released" ? "go" : s.step === "held" ? "wait" : "stop"); }
     }
   }
-  const out = rawCrates(true), open = k => () => { const c = past.changes[k] || {}; drawer(c.title || "Change #" + k, [["Change", "#" + k], ["At this point in the history", STEP_WORDS[lastStep(k, index)] ? "It " + STEP_WORDS[lastStep(k, index)] + "." : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url); };
+  const out = [], open = k => () => { const c = past.changes[k] || {}; drawer(c.title || "Change #" + k, [["Change", "#" + k], ["At this point in the history", STEP_WORDS[lastStep(k, index)] ? "It " + STEP_WORDS[lastStep(k, index)] + "." : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url); };
+  for (const [n, w] of asked) { const r = (past.requests || {})[n] || {}; out.push({id: "r" + n, n, where: w, raw: true, binned: w === "bin", tone: w === "bin" ? "wait" : "", data: {number: n},
+    open: () => drawer(r.title || "Request #" + n, [["Request", "#" + n], ["At this point in the history", w === "bin" ? "In the bin, waiting for a person to decide." : "Waiting in its hopper."]], r.url && String(r.url).startsWith("https://") ? r.url : null)}); }
   for (const [k, w] of at_) out.push({id: "c" + k, n: k, where: w, tone: tone.get(k) || "", binned: w === "bin", data: {number: k}, open: open(k)});
   if (leaving != null) out.push({id: "c" + leaving, n: leaving, where: "out", tone: "go", data: {number: leaving}, open: open(leaving)});
   return {crates: out, gates, done: done.length, completed};
@@ -542,24 +561,33 @@ async function journey(g, from, to, s, run, nth = 0) {
     // A release: the work goes through the line's stations in order, each taking it in and ticking it. At the
     // gate a held release stops and drops into the holding bay. One that fails, or is undone after going out,
     // gets a cross and the bin's marker, and rides down to the bin.
-    if (s.step === "undone" || s.step === "failed") {
+    const stations = G.stations[s.line] || [], gateAt = stations.findIndex(st => st.gate), past_gate = from && from.where === "gate:" + s.line;
+    const wentWrong = s.step === "failed" || s.step === "stopped" ? stations.findIndex(st => !st.gate && st.id === s.station) : -1;
+    const sat = from && from.where.startsWith("in:st:" + s.line + ":") ? Number(from.where.split(":")[3]) : -1;       // stopped in a station earlier: it goes on from there
+    if (s.step === "undone" || ((s.step === "failed" || s.step === "stopped") && wentWrong < 0)) {
       if (!from) return setAt(g, to.x, to.y);
       await verdict(g, "cross", null, run);
       return leg(from, to);
     }
-    const stations = G.stations[s.line] || [], gateAt = stations.findIndex(st => st.gate), past_gate = from && from.where === "gate:" + s.line;
     let here = from;
     const places = stations.length ? spots[stations[0].spot].cols : 1;
     if (nth >= places) await still(1500 * Math.floor(nth / places));       // the station takes three at a time: the rest follow
     for (let k = 0; k < stations.length; k++) {
-      if (past_gate && k < gateAt) continue;                 // it was held at the gate: the stations before it are behind it
+      if ((past_gate && k < gateAt) || k < sat) continue;    // the stations it has been through are behind it
       const p = slotOf(stations[k].spot, nth);
-      if (here) await leg(here, p); else appear(p);
+      if (here && !(k === sat)) await leg(here, p); else if (!here) appear(p);
       here = p;
+      if (k === wentWrong) { await verdict(g, "cross", stations[k].spot, run); return leg(here, to); }      // stays there (stopped), or rides to the bin (failed)
       if (stations[k].gate && s.step === "held") { await verdict(g, "hold", stations[k].spot, run); return leg(here, to); }
       await verdict(g, "tick", stations[k].spot, run);
     }
     return here ? leg(here, to) : setAt(g, to.x, to.y);
+  }
+  if (s.request != null) {
+    // A request bound for the bin drops out of its hopper onto the belt and rides the whole way round to it.
+    if (!from || s.step !== "binned") return appear(to);
+    await ride(g, [{x: from.x, y: from.y}, {x: from.x, y: G.on}], run);
+    return leg({x: from.x, y: G.on, where: "bench"}, to);
   }
   const built = slotOf("in:built");
   if (s.step === "opened" || s.step === "new_version") {
@@ -583,7 +611,7 @@ async function journey(g, from, to, s, run, nth = 0) {
 function arrange(layout, moving, run, step) {
   // Put every crate where the layout says. With `moving`, each rides there along the belt, and the crate a step is
   // about goes through its station on the way; otherwise everything is set down.
-  const next = slots(layout), rides = [], about = new Set(!step ? [] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
+  const next = slots(layout), rides = [], about = new Set(!step ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
   for (const [id, to] of next) {
     const known = crates.has(id), g = crateFor(to.crate), was = where.get(id), from = known && was ? {x: g._x, y: g._y, where: was.where} : null;
     mark(g, null);
@@ -690,9 +718,15 @@ function writeLog() {
 }
 
 function notice(text, stopTone) { const box = document.getElementById("notices"); box.replaceChildren(); if (text) box.append(el("div", "notice" + (stopTone ? " stop" : ""), text)); }
+function stamp() {
+  const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left this hour" : "";
+  const d = new Date(state.as_of), today = d.toDateString() === new Date().toDateString();
+  document.getElementById("asof").textContent = "as of " + (today ? "" : d.toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"}) + " ") + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
+    + (state.reading ? " · reading GitHub for anything newer…" : g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "");
+}
 async function read(again) {
   const button = document.getElementById("refresh");
-  button.disabled = true; pause(); running++; reading = true;
+  button.disabled = true; pause(); running++; reading = true; clearTimeout(newer);
   document.getElementById("play").disabled = true;
   if (state) notice("Reading today's work from GitHub again…");
   try {
@@ -703,13 +737,27 @@ async function read(again) {
     const fresh = await api("projects/" + project + "/state" + (again ? "?fresh=1" : ""));
     state = fresh; at = null; build();
     past = await api("projects/" + project + "/history");
-    notice(state.open_cut_short ? "This project has more open changes than were read: the floor shows the newest." : "");
-    const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left this hour" : "";
-    document.getElementById("asof").textContent = "as of " + new Date(state.as_of).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
-      + (g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "");
-    writeLog(); snap();
+    notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : state.open_cut_short ? "This project has more open changes than were read: the floor shows the newest." : "", !!state.reading_failed);
+    stamp(); writeLog(); snap();
+    if (state.reading) { tries = 0; newer = setTimeout(lookForNewer, 8000); }
   } catch (e) { notice(String(e.message || e), true); }
   button.disabled = false; reading = false; document.getElementById("play").disabled = false;
+}
+// The floor was shown from the last reading that was kept, and this page's own server is reading GitHub behind
+// it. Ask the server (never GitHub) whether that has finished, a bounded number of times, and show the newer
+// reading when it has: at once if the person is looking at "now", otherwise when they come back to it.
+let newer = null, tries = 0;
+async function lookForNewer() {
+  if (reading || ++tries > 36) return;      // under five minutes in all: the server never starts a second reading for these asks
+  try {
+    const fresh = await api("projects/" + project + "/state");
+    if (fresh.reading) { newer = setTimeout(lookForNewer, 8000); return; }
+    if (playing || at != null) { newer = setTimeout(lookForNewer, 8000); return; }      // not while they watch the history: nothing jumps under them
+    const again = await api("projects/" + project + "/history");
+    running++; state = fresh; past = again; build();
+    notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : "", !!state.reading_failed);
+    stamp(); writeLog(); snap();
+  } catch (e) { /* the next press of "Read again" says what is wrong */ }
 }
 // The line is laid out to the width there is: when the window changes, the building is drawn again to fit, and
 // the floor is set down where it was.

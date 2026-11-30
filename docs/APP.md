@@ -40,15 +40,15 @@ A crate's colour says how it is doing: plain for on its way, amber for needs a p
 - At a release it goes through the line's stations in turn, each pulling it in and ticking it. At the gate, a held release gets a hold mark and drops into the holding bay; one that goes out carries on through the stations after the gate to "completed".
 - A release that fails part-way, or is undone after going out, gets a cross and the bin's marker, and rides on forwards, off the end of its line and down into the bin, where it stays. The record says that a release failed, not at which station, so the cross is shown where the work stood.
 
-Nothing jumps across the floor. Choose a speed (slow to very fast), drag the slider, or move one step at a time; "Back to now" returns to the present. The moment something is sent to the bin is not recorded yet, so that ride is not in the history: the bin shows what is in it now.
+Nothing jumps across the floor. Choose a speed (slow to very fast), drag the slider, or move one step at a time; "Back to now" returns to the present. A request arrives in its hopper, and one sent to the bin drops out onto the belt and rides round to it. A release that a station stopped before the gate (a trial run that failed, say) is ticked at the stations before, crossed at that one, and stays in its window until a later release takes it on.
 
 **The history, to read.** Under the drawing every step is written out in words, oldest first, with its time: "#20 “Add Fahrenheit to Kelvin” was sent back by review, by the automatic reviewer." The step being played is highlighted, and clicking any line sets the floor down as it was then.
 
-The history goes back as far as the status report does, and does not yet include the hoppers and the bin: their crates are shown faded, as they are now.
+**The history is kept.** Each reading looks back a week and adds what it finds to a file on your machine (`~/.cache/factory/OWNER__REPO.history.json`, readable by you alone), so the history grows longer than a week the longer you use the app, and keeps what GitHub forgets, such as a request that was in the bin and then left. It begins a week before the first time you opened the app; when exactly a request left its hopper is known only to the nearest reading. Delete the file and you lose the steps older than a week, nothing else.
 
 **It fits the window.** The line is laid out to the width there is, and laid out again when the window changes. A floor that is only a little too tall for the window is drawn smaller so that all of it shows, with the play bar under it. A floor of many lines keeps its size and scrolls; while the history plays it brings the part each step is about into view, unless you untick "follow the action". Below about 900 pixels wide the whole drawing shrinks to fit.
 
-The building is drawn at once, from the factory file. Today's work is then read from GitHub, which takes up to a minute on a busy project. The page reads when it opens and when you press "Read again", and not by itself ([why](#githubs-hourly-allowance)).
+The building is drawn at once, from the factory file. The floor is shown at once too, from the last reading that was kept (the top of the page says when it was made), while GitHub is read behind it; the newer reading replaces it when it is ready, unless you are watching the history, when it waits until you are back at "now". Only the very first reading, and "Read again", make you wait: up to a minute on a busy project. The page reads GitHub when it opens and when you press "Read again", and not by itself ([why](#githubs-hourly-allowance)).
 
 ## What it does and does not do
 
@@ -77,8 +77,9 @@ Several people each running the app on their own machine each use their own allo
 
 - **A line's releases are followed only when the line names its `workflow`** in the factory file, and only for releases the factory's own gate decided. A project that releases with its own tooling sees "no release seen yet" on that line.
 - **"Releases by itself" is what the factory file says the gate may do.** Where a project's own tooling still decides releases, the factory file is a restatement of it.
-- **Slow on a busy project.** Asking whether each thing changed is free, but it is still a question for each, so a reading takes up to a minute. Not asking at all about what cannot have changed is planned.
+- **A reading still takes up to a minute on a busy project,** behind the scenes: asking whether each thing changed is free, but it is still a question for each. You see the last reading meanwhile.
+- **The numbers on the hoppers and the bin are today's,** also while the history plays.
 
 ## What comes next
 
-This is the start of a larger design: history that is kept and goes further back, the hoppers' own history, and for people who are allowed, deciding from the app (giving a go-ahead, releasing what is held). It is built so that the same app can later be hosted for a team. [The API](API.md) says how.
+This is the start of a larger design: for people who are allowed, deciding from the app (giving a go-ahead, releasing what is held). It is built so that the same app can later be hosted for a team. [The API](API.md) says how.

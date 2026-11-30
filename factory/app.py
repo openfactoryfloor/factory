@@ -130,13 +130,12 @@ class Projects:
     def forget(self, project: str) -> None:
         """Drop what is kept in memory about a project: the next question reads GitHub afresh and waits for it.
         For "Read again": the person asked."""
+        if (self.behind.get(project) or (None, None, False))[2]:
+            self.joining.add(project)                    # a reading is under way: that one is the fresh one, wait for it
+            return                                       # (looked at before the lock: the lock is what that reading holds)
         with self.lock:
             self.kept = {key: held for key, held in self.kept.items() if key[0] != project}
-        going = (self.behind.get(project) or (None, None, False))[2]
-        if going:
-            self.joining.add(project)                    # a reading is under way: that one is the fresh one, wait for it
-        else:
-            self.afresh.add(project)
+        self.afresh.add(project)
 
     def watch(self, project: str) -> None:
         """Have GitHub read again behind the scenes now, however young the last reading: the person has just

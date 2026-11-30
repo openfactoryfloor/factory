@@ -134,7 +134,7 @@ class Settings(unittest.TestCase):
     def test_a_line_with_a_gate_is_read_and_one_without_is_left_out(self):
         cfg, line = setup()
         self.assertEqual([(l["id"], l["gate"] is None) for l in rg.lines(cfg)], [("api", False), ("docs-site", True)])
-        self.assertEqual(line["gate"], {"unattended": True, "risk": True, "changed": ["migrations/**"], "release_path_holds": True,
+        self.assertEqual(line["gate"], {"unattended": True, "risk": True, "changed": ["migrations/**"], "changed_kept": [], "release_path_holds": True,
                                         "open_actions": ["release-failed"], "release_path": [".github/workflows/deploy.yml", "scripts/release/**"],
                                         "wait_while": "previous_watch_running", "not_in_release": []})
         self.assertEqual(rg.lines(config.parse("spec: factory/0.1\n")), [])

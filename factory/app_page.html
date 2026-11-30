@@ -86,8 +86,8 @@
   #log li button:hover { background: var(--floor); } #log li.on button { background: color-mix(in srgb, var(--accent) 16%, var(--card)); font-weight: 600; }
   #log .t { font: 500 12.5px var(--mono); color: var(--soft); flex: none; width: 5ch; } #log .s { overflow-wrap: anywhere; }
   /* The drawer: one thing in full. */
-  #shade { position: fixed; inset: 0; background: rgb(0 0 0 / .38); z-index: 5; } #shade[hidden] { display: none; }
-  #drawer { position: fixed; top: 6vh; left: 50%; transform: translateX(-50%); width: min(680px, 94vw); max-height: 86vh; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 18px 22px 24px; overflow-y: auto; box-shadow: 0 18px 50px rgb(0 0 0 / .3); z-index: 6; }
+  #shade { position: fixed; inset: 0; background: rgb(0 0 0 / .38); z-index: 40; } #shade[hidden] { display: none; }
+  #drawer { position: fixed; top: 6vh; left: 50%; transform: translateX(-50%); width: min(680px, 94vw); max-height: 86vh; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 18px 22px 24px; overflow-y: auto; box-shadow: 0 18px 50px rgb(0 0 0 / .3); z-index: 41; }
   #drawer[hidden] { display: none; }
   #drawer .top { display: flex; gap: 8px; } #drawer .top .x { margin-left: auto; }
   #drawer .hist { display: flex; gap: 12px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 4px 0 4px 8px; font-size: 13.5px; }

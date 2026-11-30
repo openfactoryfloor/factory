@@ -226,7 +226,7 @@ function build() {
   const over = BELT + BT + 172, top2 = over + BT + 28, H = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 176 : 112);
   spots = {}; arms = {}; lamps = {}; counts = {}; crates = new Map(); where = new Map();
   G = {W, on: BELT + (BT - CH) / 2, loopY: BELT - 128, loop: BELT - 128 + (BT - CH) / 2, over, overOn: over + (BT - CH) / 2, rightX: W - 100, lowX: W - 100, trunkX: 30,
-       bench: W * 0.36, tests: W * 0.50, review: W * 0.64, merge: W * 0.78, readyB: W - 120, lineOn: {}, gateX: {}, stations: {}, binX: 30 + BT / 2 + 58};
+       bench: W * 0.34, tests: W * 0.46, review: W * 0.58, merge: W * 0.70, done: W * 0.83, readyB: W - 120, lineOn: {}, gateX: {}, stations: {}, binX: 30 + BT / 2 + 58};
   G.upright = x => x + (BT - CW) / 2;                      // where a crate rides in an upright belt at x
   svg = S("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "A drawing of the factory: hoppers, a conveyor through the stations every change passes, a rework loop, holding bays, the bin, and each release line."});
   const hoppers = shape.hoppers || [], n = hoppers.length, zoneEnd = Math.max(280, G.bench - PW / 2 - 30), hw = Math.min(150, (zoneEnd - 50) / (n + 1) - 18);
@@ -234,7 +234,7 @@ function build() {
   // The belts first, so that everything else stands over them: the main belt, down the right side, back along
   // under the front door, and down the left side to each line. One belt, one width, all the way.
   const lastY = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78, liveX = G.lowX - 136, boxTop = top2 + 78 - 26;
-  add(svg, band(30, BELT, G.rightX + BT, BELT), band(G.rightX, BELT, G.rightX, boxTop + 14), band(G.rightX + BT, over, G.trunkX, over), band(G.trunkX, over, G.trunkX, lastY + BT + (shape.bin ? 50 : 0)));
+  add(svg, band(30, BELT, G.rightX + BT, BELT), band(G.rightX, BELT, G.rightX, boxTop), band(G.rightX + BT, over, G.trunkX, over), band(G.trunkX, over, G.trunkX, lastY + BT + (shape.bin ? 50 : 0)));
   // Where the right side meets the return belt, the belt divides: work that needs no release carries straight on
   // down into "completed"; everything else turns back along the return belt and round to its release line. The
   // bin is under the left side, past where the lines begin: what is bound for it drops out there.
@@ -278,7 +278,7 @@ function build() {
       null, {title: "Here now", items: placedAt(kind).concat(kind === "review" ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))})));
     spots[kind] = queue(x, (i === 0 ? G.bench : G.tests) + PW / 2 + 6);
     spots["in:" + kind] = inside(x, BELT, PW, x, kind);
-    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, PW + 30, 52, W * 0.14 < 200 ? "needs a person" : "needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
+    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, PW + 30, 52, W * 0.12 < 190 ? "needs a person" : "needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
   });
   if (!spots.tests) { spots.tests = spots.review || queue(G.tests, G.bench + PW / 2 + 6); spots["in:tests"] = spots["in:review"] || spots.tests; }
   if (!spots.review) { spots.review = spots.tests; spots["in:review"] = spots["in:tests"]; }
@@ -288,7 +288,7 @@ function build() {
   svg.append(hit(portal(G.merge, BELT, PW, "merge", "accepted", "st:merge"), "The merge", () => drawer("Merge", [["What it is", "Where a change that has passed is accepted onto the branch. From here it rides to the line that releases it, or it is done."],
     ["Waiting below", "Changes that have passed their tests and their review, and are waiting for a person to merge them. The factory does not merge by itself."],
     ["When nothing waits", "A change merged as soon as it passed (by a person, or by GitHub's own auto-merge where the project has switched it on) goes straight through this station and never sits in the bay."]], null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))})));
-  svg.append(holdingBay(G.merge, BELT + BT + 40, PW + 30, 52, W * 0.14 < 200 ? "waits for a person" : "waiting for a person to merge", "go"));
+  svg.append(holdingBay(G.merge, BELT + BT + 40, PW + 30, 52, W * 0.12 < 190 ? "waits for a person" : "waiting for a person to merge", "go"));
   spots.ready = {x: G.merge - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.merge};
   spots["in:merge"] = inside(G.merge, BELT, PW, G.merge, "ready");
   spots.gone = {x: -80, y: BELT, cols: 1, rows: 1, dx: 0, dy: 0};
@@ -297,21 +297,24 @@ function build() {
   // "Completed": one box at the end, under the right side. Every release line runs into it from the left, and
   // work that needed no release drops into it from above.
   add(svg, S("rect", {class: "livebox", x: liveX, y: boxTop, width: G.rightX + BT + 10 - liveX, height: lastY + BT + 32 - boxTop, rx: 8}), plate(liveX + 52, boxTop + 6, "completed", 88));
-  outText = S("text", {class: "small", x: G.rightX - 110, y: over + BT + 58, "text-anchor": "middle"}, "");
-  add(svg, hit(plate(G.rightX - 110, over + BT + 20, "done: no release needed", 196), "Accepted work that needs no release", () => drawer("Done: no release needed", [["What it is", "A change that was accepted and that no release line carries: a document, a test, a setting. It is finished the moment it is accepted, so at the turntable it carries straight on down into “completed”."],
-    ["Other accepted work", "Turns back along the return belt, round to its release line, and waits for that line's next release."]])), outText);
+  // "No release needed": a station of its own, after the merge. Accepted work that no release line carries is
+  // taken in, ticked as done, and sent on down the right side into "completed". Everything else rides past it.
+  outText = S("text", {class: "small", x: G.done, y: BELT + BT + 50, "text-anchor": "middle"}, "");
+  add(svg, hit(portal(G.done, BELT, PW, "no release", "nothing to ship", "st:done"), "Accepted work that needs no release", () => drawer("Done: no release needed", [["What it is", "A change that was accepted and that no release line carries: a document, a test, a setting. It is finished the moment it is accepted: this station takes it in, ticks it as done, and it carries straight on down the right side into “completed”."],
+    ["Other accepted work", "Rides past, is turned back along the return belt at the turntable, and goes round to its release line to wait for that line's next release."]])), outText);
+  spots["in:done"] = inside(G.done, BELT, PW, G.done, null);
   spots.out = {x: G.upright(G.rightX), y: boxTop + 20, cols: 1, rows: 1, dx: 0, dy: 0};
   // Turntables: the places where the belt divides and each piece of work is sent one way or the other.
   const turn = (cx, cy, title, ways) => { const g = S("g", {class: "turntable"}); add(g, S("circle", {cx, cy, r: BT / 2 + 5}), S("circle", {class: "hub", cx, cy, r: 4}), S("path", {d: `M${cx - 11} ${cy - 5} a12 12 0 0 1 22 0 M${cx + 11} ${cy + 5} a12 12 0 0 1 -22 0`}));
     svg.append(hit(g, "Turntable: " + title, () => drawer("Turntable: " + title, [["What it is", "A place where the belt divides. Each piece of work is turned one way or the other here."], ...ways]))); };
-  turn(G.rightX + BT / 2, over + BT / 2, "release, or no release", [["Straight on, down", "Accepted work that no release line carries: it is done, and drops into “completed”."], ["Turned back along the return belt", "Accepted work a release line carries, on its way to that line; and work marked for the bin."]]);
+  turn(G.rightX + BT / 2, over + BT / 2, "release, or no release", [["Straight on, down", "Accepted work that no release line carries: it is done, and drops into “completed”."], ["Turned back along the return belt", "Accepted work a release line carries, on its way to that line" + (shape.bin ? "; and work marked for the bin." : ".")]]);
   shape.lines.forEach((line, i) => { if (i < nLines - 1 || shape.bin) turn(G.trunkX + BT / 2, top2 + i * lineGap + 78 + BT / 2, "line “" + line.id + "”, or onwards", [["Turned onto the line", "Accepted work that this line releases (it is fed by " + line.feeds.slice(0, 4).join(", ") + ")."], ["Straight on, down", i < nLines - 1 ? "Work for the lines below" + (shape.bin ? ", and work marked for the bin." : ".") : "Work marked for the bin."]]); });
   if (shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "The factory file's lines cannot be used: " + short(shape.lines_error, 150)));
   if (!nLines && !shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "This factory names no release lines yet."));
   shape.lines.forEach((line, i) => {
     const y = top2 + i * lineGap + 78, stations = line.stations, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(76, Math.min(PW, step - 22));
     G.lineOn[line.id] = y + (BT - CH) / 2;
-    add(svg, band(G.trunkX + BT - 6, y, G.lowX + (shape.bin ? 6 : -20), y), plate(150, y - 34, short(line.id, 16)),
+    add(svg, band(G.trunkX + BT - 6, y, G.lowX - 136, y), plate(150, y - 34, short(line.id, 16)),
         S("text", {class: "small", x: 84, y: y + BT + 16}, "fed by " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), 34)));
     G.stations[line.id] = [];
     stations.forEach((st, k) => {
@@ -353,7 +356,7 @@ function build() {
       {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => openRequest(i, "the bin")}))})));
     spots.bin = {x: G.binX - 56, y: lastY + BT + 76, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
     G.binTop = lastY + BT + 50; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
-    svg.append(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 106}, "marked for the bin: drops out here, and never reaches a gate"));
+    svg.append(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 106}, "marked for the bin: drops out here"));
   }
   crateLayer = S("g");
   svg.append(crateLayer);
@@ -486,7 +489,7 @@ function slots(layout) {
   return out;
 }
 const lineId = w => w.startsWith("in:gate:") ? w.slice(8) : w.startsWith("in:st:") ? w.split(":")[2] : w.split(":")[1];
-const netOf = w => !w ? null : ["bench", "tests", "review", "ready", "back", "hold:review", "in:built", "in:tests", "in:review", "in:merge"].includes(w) ? "main" : w === "out" ? "drop"
+const netOf = w => !w ? null : ["bench", "tests", "review", "ready", "back", "hold:review", "in:built", "in:tests", "in:review", "in:merge", "in:done"].includes(w) ? "main" : w === "out" ? "drop"
   : w === "bin" ? "bin" : w.startsWith("gate:") || w.startsWith("dock:") || w.startsWith("wait:") || w.startsWith("in:gate:") || w.startsWith("in:st:") || w.startsWith("undone:") ? "line:" + lineId(w) : null;
 const kindOf = w => netOf(w) ? "belt" : "still";
 function route(from, to) {
@@ -634,6 +637,12 @@ async function journey(g, from, to, s, run, nth = 0) {
     const m = slotOf("in:merge");
     if (from) await ride(g, [{x: from.x, y: from.y}, {x: from.x, y: G.on}, {x: m.x, y: G.on}, {x: m.x, y: m.y}], run); else appear(m);
     await verdict(g, "tick", "in:merge", run);
+    if (to.where === "out") {                              // no release carries it: on into the next station, ticked as done, and down
+      const d = slotOf("in:done");
+      await leg(m, d);
+      await verdict(g, "tick", "in:done", run);
+      return leg(d, to);
+    }
     return leg(m, to);
   }
   if (!from) return appear(to);

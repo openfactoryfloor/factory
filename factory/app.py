@@ -54,6 +54,7 @@ PAGE = pathlib.Path(__file__).with_name("app_page.html")
 KEPT_SECONDS = 300               # how long an answer worked out from GitHub is handed out again. A reading of a busy
                                  # project is several hundred requests, and a person has 5,000 an hour for everything
 LOOK = "look"                    # what anybody may do
+ASKED_SECONDS = 900              # how long the same thing is not asked of GitHub a second time from here
 DECIDE = "decide"                # release what is held, give a go-ahead: only when the app was started to allow it,
                                  # and only for someone GitHub lets write to the project (decide.py)
 ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead)")
@@ -118,6 +119,7 @@ class Projects:
         self.whoami = whoami or (lambda: github_login(next(iter(tokens.values()))) if own and tokens else None)
         self.me = False              # False: not asked yet
         self.deciding, self.opener, self.acting = bool(deciding), opener, threading.Lock()
+        self.asked = {}              # (project, what was asked): when. The reading goes on saying "held" for a while after.
         self.afresh = set()          # projects whose next reading is waited for: the person asked for it
         self.behind = {}             # project: (when a reading behind the scenes began, why it failed or None, whether it is still going)
 
@@ -267,15 +269,28 @@ class Projects:
             raise decide.Refused("GitHub does not let your account change this project, so there is nothing to decide from here.")
         with self.acting:
             report, cfg, gh = self._report(project), self._config(project), self.hubs[project]
-            if what == "release":
-                done = decide.release_held(gh, cfg, report, str(asked.get("line") or ""), self.opener)
-                note = {"line": done["line"], "step": "asked_release", "carries": done["carries"]}
-            else:
-                number = asked.get("request")
-                if type(number) is not int:
-                    raise decide.Refused("Which request?")
-                done = decide.go_ahead(gh, cfg, report, number, self.opener)
-                note = {"request": number, "step": "go_ahead"}
+            number = asked.get("request")
+            mark = (project, "release", str(asked.get("line") or "")) if what == "release" else (project, "go-ahead", number)
+            # The reading this is checked against is a few minutes old, and goes on saying "held" or "waiting" after
+            # the thing was asked for. Asked once, it is not asked again until GitHub has had time to show it:
+            # whether or not GitHub's answer came back.
+            before = self.asked.get(mark)
+            if before is not None and self.clock() - before < ASKED_SECONDS:
+                raise decide.Refused(f"This was already asked for from here {max(1, round((self.clock() - before) / 60))} minute(s) ago. Give GitHub a few minutes, "
+                                     "then read the project again; look on GitHub if it has not moved.")
+            try:
+                if what == "release":
+                    done = decide.release_held(gh, cfg, report, mark[2], self.opener)
+                    note = {"line": done["line"], "step": "asked_release", "carries": done["carries"]}
+                else:
+                    if type(number) is not int:
+                        raise decide.Refused("Which request?")
+                    done = decide.go_ahead(gh, cfg, report, number, self.opener)
+                    note = {"request": number, "step": "go_ahead"}
+            except decide.NotKnown:
+                self.asked[mark] = self.clock()          # it may have been done: not sent again in a hurry
+                raise
+            self.asked[mark] = self.clock()
             # Noted in the kept history, so that the replay says who decided. GitHub's own record is the proof.
             when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             self.histories[project].note({**note, "when": when, "by": (self.login() or {}).get("login")})
@@ -372,6 +387,8 @@ def act(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
         return 200, projects.act(route["project"], route["what"], asked)
     except NotFound:
         return 404, {"error": "This server does not answer for that project."}
+    except decide.NotKnown as e:
+        return 409, {"error": str(e), "not_known": True}
     except (decide.Refused, CannotAnswer) as e:
         return 409, {"error": str(e)}
 

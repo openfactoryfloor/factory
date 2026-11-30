@@ -165,9 +165,9 @@ function drawer(title, rows, url, list, action) {
       no.addEventListener("click", () => { d.hidden = true; });
       yes.addEventListener("click", async () => {
         yes.disabled = no.disabled = true; yes.textContent = "Asking GitHub…";
-        let said, bad = false;
-        try { said = await action.run(); } catch (e) { said = String(e.message || e); bad = true; }
-        box.replaceChildren(el("div", "k", bad ? "Not done" : "Done"), el("p", "said" + (bad ? " stop" : ""), said));
+        let said, bad = false, unsure = false;
+        try { said = await action.run(); } catch (e) { said = String(e.message || e); bad = true; unsure = !!e.notKnown; }
+        box.replaceChildren(el("div", "k", unsure ? "Not known" : bad ? "Not done" : "Asked of GitHub"), el("p", "said" + (bad ? " stop" : ""), said));
       });
       add(box, yes, no); yes.focus();
     });
@@ -175,7 +175,13 @@ function drawer(title, rows, url, list, action) {
   } else if (list && list.note) d.append(el("p", "theirs", list.note));
   d.hidden = false; close.focus();
 }
-const send = async (path, body) => { const r = await fetch("/api/v1/" + path, {method: "POST", headers: {"Content-Type": "application/json", "X-Factory": "decide"}, body: JSON.stringify(body)}); const said = await r.json(); if (!r.ok) throw new Error(said.error || "It could not be done."); return said; };
+const send = async (path, body) => {
+  let r, said;
+  try { r = await fetch("/api/v1/" + path, {method: "POST", headers: {"Content-Type": "application/json", "X-Factory": "decide"}, body: JSON.stringify(body)}); said = await r.json(); }
+  catch (e) { const lost = new Error("The app did not answer, so it is not known whether this was done. Look on GitHub before trying again."); lost.notKnown = true; throw lost; }
+  if (!r.ok) { const no = new Error(said.error || "It could not be done."); no.notKnown = !!said.not_known; throw no; }
+  return said;
+};
 const mayDecide = () => !!(access && access.may && access.may.includes("decide"));
 const asWho = () => access && access.login ? "@" + access.login : "you";
 document.addEventListener("keydown", e => { if (e.key === "Escape") document.getElementById("drawer").hidden = true; });
@@ -205,7 +211,7 @@ function openGate(line, st) {
     n && !mayDecide() ? {items: [], note: "A person GitHub lets write to this project can release this: on GitHub by running the line's release workflow and typing “release”, or from here when the app is started with --decide."} : null,
     n && mayDecide() ? {label: "Release " + (n.carries.length === 1 ? "this change" : "these " + n.carries.length + " changes"), yes: "Yes, release",
       confirm: ["The release of line “" + line.id + "” is started by hand on GitHub, as " + asWho() + ": the same as running its release workflow and typing “release”.",
-        "It releases everything waiting on this line: " + (titles.length ? titles.join("; ") : "see GitHub") + ".", n.why ? "Why it is held: " + n.why + "." : "The gate held it for a person.", "Your say-so replaces the gate's hold. The line's own stations still run."],
+        "It releases everything accepted on this line up to now. As of this reading that is: " + (titles.length ? titles.join("; ") : "see GitHub") + ". Anything accepted since goes out with it.", n.why ? "Why it is held: " + n.why + "." : "The gate held it for a person.", "Your say-so replaces the gate's hold. The line's own stations still run."],
       run: async () => { await send("projects/" + project + "/release", {line: line.id}); return "GitHub has started the release. It takes a few minutes to go through the line; press “Read again” to watch it."; }} : null);
 }
 /* ── drawing the building ───────────────────────────────────────────────────── */

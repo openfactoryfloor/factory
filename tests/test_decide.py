@@ -99,7 +99,7 @@ class TheTwoThings(unittest.TestCase):
             decide.go_ahead(Hub(), config.parse(RULES.replace("builder:\n  go: factory-go\n", "")), report(), 6, Sent())
 
     def test_what_github_refuses_is_said_and_never_sent_again(self):
-        for code in (403, 404, 422, 500):
+        for code in (403, 404, 422, 500, 502):
             sent = Sent(fail=code)
             with self.assertRaises(decide.Refused) as said:
                 decide.release_held(Hub(), CFG, report(), "api", sent)
@@ -142,6 +142,31 @@ class FromTheApp(unittest.TestCase):
         self.assertEqual([s[1].rsplit("/", 1)[-1] for s in sent.seen], ["dispatches", "labels"])
         noted = [(s["step"], s.get("by")) for s in deciding.histories["example/shop"].answer(report())["steps"]]
         self.assertEqual(sorted(noted), [("asked_release", "bob"), ("go_ahead", "bob")])
+
+    def test_the_same_thing_is_not_asked_twice_in_a_hurry_even_when_the_answer_was_lost(self):
+        now, sent = [0.0], Sent()
+        deciding = projects(True, sent=sent)
+        deciding.clock = lambda: now[0]
+        ask = lambda: app.act(deciding, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')      # noqa: E731
+        self.assertEqual(ask()[0], 200)
+        code, body = ask()                                              # the reading still says "held"
+        self.assertEqual((code, len(sent.seen)), (409, 1))
+        self.assertIn("already asked", body["error"])
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)      # another thing is its own
+        now[0] = app.ASKED_SECONDS + 1
+        self.assertEqual((ask()[0], len(sent.seen)), (200, 3))
+
+        lost = Sent(fail=502)
+        unsure = projects(True, sent=lost)
+        code, body = app.act(unsure, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
+        self.assertEqual((code, body.get("not_known")), (409, True))
+        self.assertIn("not known whether", body["error"])
+        self.assertEqual((app.act(unsure, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')[0], len(lost.seen)), (409, 1))
+        refused = Sent(fail=403)                                         # a plain refusal changed nothing: it may be tried again
+        again = projects(True, sent=refused)
+        app.act(again, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
+        app.act(again, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
+        self.assertEqual(len(refused.seen), 2)
 
     def test_reading_access_or_an_archived_project_decides_nothing(self):
         for hub in (lambda n, t: Hub(rights={"pull": True}), lambda n, t: Hub(archived=True)):

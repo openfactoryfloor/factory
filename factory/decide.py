@@ -20,6 +20,7 @@ the last reading; GitHub is the lock.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -34,6 +35,10 @@ class Refused(Exception):
     """This will not be done, or GitHub would not do it. The message is safe to show."""
 
 
+class NotKnown(Refused):
+    """It was sent, and whether GitHub did it is not known. The message is safe to show."""
+
+
 def send(gh, path: str, body: dict, opener=urllib.request.urlopen) -> None:
     """One POST to GitHub with the person's access. Once: whatever happens, it is not sent again."""
     req = urllib.request.Request(f"{review_gate.API}/repos/{gh.repo}/{path}", method="POST", data=json.dumps(body).encode(),
@@ -43,11 +48,13 @@ def send(gh, path: str, body: dict, opener=urllib.request.urlopen) -> None:
         with opener(req, timeout=60) as resp:
             resp.read()
     except urllib.error.HTTPError as e:
+        if e.code >= 500:
+            raise NotKnown(f"GitHub failed while answering (HTTP {e.code}), so it is not known whether this was done. Look on GitHub before trying again.") from e
         why = {401: "the access is not accepted", 403: "your account may not do this on this project", 404: "it was not found, or your account may not do this here",
                422: "GitHub would not accept it as asked (the release workflow may not take a typed word, or the label may not exist)"}.get(e.code, f"HTTP {e.code}")
         raise Refused(f"GitHub refused: {why}. Nothing was changed.") from e
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise Refused("GitHub could not be reached, so it is not known whether this was done. Look on GitHub before trying again.") from e
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
+        raise NotKnown("GitHub could not be reached, so it is not known whether this was done. Look on GitHub before trying again.") from e
 
 
 def release_held(gh, cfg: dict, report: dict, line_id: str, opener=urllib.request.urlopen) -> dict:

@@ -65,7 +65,10 @@ class Fake:
     """Projects, without GitHub."""
 
     def __init__(self, fail=None):
-        self.fail = fail
+        self.fail, self.forgot = fail, []
+
+    def forget(self, project):
+        self.forgot.append(project)
 
     def names(self):
         return ["example/shop"]
@@ -79,6 +82,9 @@ class Fake:
         if self.fail:
             raise app.CannotAnswer(self.fail)
         return {"open": []}
+
+    def history(self, project):
+        return {"steps": []}
 
 
 class Answers(unittest.TestCase):
@@ -104,6 +110,40 @@ class Answers(unittest.TestCase):
             app.who = original
 
 
+class History(unittest.TestCase):
+    REPORT = {"as_of": "2026-01-16T12:00:00Z", "days": 7, "closed": [],
+              "open": [{"number": 12, "title": "Open one", "url": "https://github.test/12", "item": None, "events": [
+                  {"type": "change.opened", "time": "2026-01-15T10:00:00Z", "actor": {"kind": "person"}},
+                  {"type": "station.finished", "station": "testing", "outcome": "failed", "time": "2026-01-15T10:01:00Z", "uses": "checks", "data": {"factory": {"checks": {"failed": ["tests"]}}}},
+                  {"type": "change.updated", "time": "2026-01-15T10:05:00Z"},
+                  {"type": "station.finished", "station": "qa", "outcome": "sent_back", "time": "2026-01-15T10:09:00Z", "actor": {"kind": "agent"}}]}],
+              "accepted": [{"number": 9, "title": "Done one", "url": "https://github.test/9", "item": 4, "ended": "2026-01-14T09:30:00Z", "events": [
+                  {"type": "change.opened", "time": "2026-01-14T09:00:00Z"},
+                  {"type": "station.finished", "station": "qa", "outcome": "pass", "time": "2026-01-14T09:20:00Z", "actor": {"kind": "person"}}]}],
+              "lines": [{"line": "api", "recent": [{"what": "held", "when": "2026-01-14T09:31:00Z", "carries": [9], "why": "high risk"},
+                                                    {"what": "released", "when": "2026-01-14T10:00:00Z", "carries": [9], "by_hand": True}]}]}
+
+    def test_what_happened_is_given_oldest_first_as_steps_a_picture_can_replay(self):
+        h = app.history(self.REPORT)
+        self.assertEqual([(s.get("change") or s.get("line"), s["step"]) for s in h["steps"]],
+                         [(9, "opened"), (9, "review_passed"), (9, "merged"), ("api", "held"), ("api", "released"),
+                          (12, "opened"), (12, "tests_failed"), (12, "new_version"), (12, "sent_back")])
+        self.assertEqual((h["from"], h["to"], h["kept"]), ("2026-01-14T09:00:00Z", "2026-01-16T12:00:00Z", False))
+        by = {(s.get("change") or s.get("line"), s["step"]): s for s in h["steps"]}
+        self.assertEqual((by[(12, "sent_back")]["by"], by[(9, "review_passed")]["by"], by[("api", "released")]["by"]), ("the automatic reviewer", "a person", "a person"))
+        self.assertEqual((by[("api", "held")]["carries"], h["changes"][9]), ([9], {"title": "Done one", "url": "https://github.test/9", "item": 4}))
+        json.dumps(h)
+
+    def test_nothing_happened_is_an_empty_history_and_read_again_forgets_what_was_kept(self):
+        empty = app.history({"as_of": "2026-01-16T12:00:00Z", "days": 7, "open": [], "accepted": [], "closed": [], "lines": None})
+        self.assertEqual((empty["steps"], empty["from"]), ([], "2026-01-16T12:00:00Z"))
+        fake = Fake()
+        self.assertEqual(app.answer(fake, "/api/v1/projects/example/shop/history", {})[0], 200)
+        app.answer(fake, "/api/v1/projects/example/shop/state?fresh=1", {})
+        app.answer(fake, "/api/v1/projects/example/shop/describe?fresh=1", {})
+        self.assertEqual(fake.forgot, ["example/shop"])
+
+
 class Hub:
     """GitHub, as far as the factory file: counts how often it is asked."""
     asked = 0
@@ -119,7 +159,7 @@ class Hub:
 
 
 class Kept(unittest.TestCase):
-    def test_an_answer_is_handed_out_again_for_a_minute_and_then_worked_out_afresh(self):
+    def test_an_answer_is_handed_out_again_for_a_while_and_then_worked_out_afresh(self):
         now, Hub.asked = [0.0], 0
         projects = app.Projects({"example/shop": "t"}, clock=lambda: now[0], hub=Hub)
         first = projects.describe("example/shop")
@@ -128,6 +168,9 @@ class Kept(unittest.TestCase):
         now[0] = app.KEPT_SECONDS + 1
         projects.describe("example/shop")
         self.assertEqual(Hub.asked, 2)
+        projects.forget("example/shop")
+        projects.describe("example/shop")
+        self.assertEqual(Hub.asked, 3)
 
     def test_a_project_it_does_not_answer_for_and_one_github_will_not_show(self):
         projects = app.Projects({"example/gone": "t"}, hub=Hub)
@@ -156,7 +199,8 @@ class Page(unittest.TestCase):
     def test_the_page_is_one_file_that_fetches_only_from_its_own_server_and_writes_their_words_as_text(self):
         page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
         self.assertNotIn("innerHTML", page)
-        self.assertNotIn("http://", page.replace("http://127.0.0.1", ""))
+        self.assertNotIn("http://", page.replace("http://www.w3.org/2000/svg", ""))       # the drawing's namespace is a name, not a fetch
         self.assertEqual(page.count("<script"), 1)
         self.assertNotIn(' src="', page)
         self.assertIn('fetch("/api/v1/" + path)', page)
+        self.assertNotIn("setInterval(() => { if (document.visibilityState", page)      # it never reads GitHub by itself

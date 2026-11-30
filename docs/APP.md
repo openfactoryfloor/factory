@@ -12,24 +12,32 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 
 ## What you see
 
-**The factory floor**, top to bottom, in the order work travels.
+**The factory, drawn as a factory.** People know what one looks like, so the page shows one.
 
-| Part | What it shows |
+| On the floor | What it is |
 |---|---|
-| Coming in | Each [hopper](HOPPERS.md): whether an agent may start on its items or each waits for a person, how many are waiting, and the first few |
-| The front door | The stations every change passes before it may merge, with today's open changes placed where they stand: failing their tests, in review, or ready to merge |
-| The lines | Each release line drawn left to right with its stations. A gate says whether it releases by itself, and opens to show what makes it wait for a person. Each line says whether it is flowing, held or stopped, and what it last released |
-| The bin | What is waiting for a person to decide |
+| Funnels at the top left | The [hoppers](HOPPERS.md): where requests wait. Each holds its requests as outlined crates, with a count. A green valve opens by itself (an agent may start on these); an amber one waits for a person |
+| The long belt | The front door every change passes. A change is a crate with its number on it |
+| The two machines on the belt | The tests, then the review. Crates queue in front of the one they are waiting at |
+| The lower belt, running the other way | Sent back: a change that failed its tests or its review goes round again to whoever built it |
+| The platform at the end | Ready to merge |
+| The skip under the belts | The [bin](HOPPERS.md): what is waiting for a person to decide |
+| The belts below | One for each release line, with its stations as machines and its gate as a barrier. The arm is up when the line is flowing and down when a release is held. Held work queues at the barrier |
+| The bay at the end of each line | What is live: the lamp is green when flowing, amber when held, red when stopped or undone |
 
-Click anything with a number to see it in full: where it stands, how long for, what the review said, and a link to it on GitHub.
+A crate's colour says how it is doing: plain for on its way, amber for needs a person, red for sent back or failing, green for passed. The key under the drawing says so.
 
-The shape is drawn at once, from the factory file. Today's work is then read from GitHub, which takes up to a minute on a busy project; the page says so while it waits, reads again every two minutes, and has a button to read now.
+**Click anything** (a crate, a funnel, a machine, a gate, the bin, a bay) to see it in full: what it is, what is there, where a change stands and what its review said, with a link to it on GitHub.
+
+**Run the history.** The bar under the drawing replays what happened, step by step: press play, or drag the slider, and the crates move as they did (opened, tested, sent back, round again, accepted, held at the gate, released). Each step says in words what it was. "Now" returns to the present. The history goes back as far as the status report does, seven days, and does not yet include the hoppers and the bin, which are shown as they are now.
+
+The building is drawn at once, from the factory file. Today's work is then read from GitHub, which takes up to a minute on a busy project. **The page reads when it opens and when you press "Read again", and not by itself:** one reading of a busy project is several hundred requests, and GitHub gives each person 5,000 an hour for everything they do.
 
 ## What it does and does not do
 
 - **It looks, and changes nothing.** There is no button that releases, approves, labels or starts anything. The API it uses has no request that writes.
 - **It runs for you alone.** The server listens on this machine only (127.0.0.1) and reads GitHub with the access you already have: `GITHUB_TOKEN` if it is set, otherwise the one `gh` is signed in with. The token stays in the server; the page never sees it.
-- **It keeps nothing.** Answers are held in memory for a minute, to spare GitHub's hourly allowance, and are gone when you stop it.
+- **It keeps nothing.** Answers are held in memory for five minutes, to spare GitHub's hourly allowance, and are gone when you stop it. "Read again" reads afresh.
 - **It shows one project.**
 
 Titles and review notes are other people's words. The page shows them as text, exactly as written.
@@ -42,4 +50,4 @@ Titles and review notes are other people's words. The page shows them as text, e
 
 ## What comes next
 
-This is the first step of a larger design: a change's whole journey, history, and for people who are allowed, deciding from the app (giving a go-ahead, releasing what is held). It is built so that the same app can later be hosted for a team. [The API](API.md) says how.
+This is the start of a larger design: history that is kept and goes further back, the hoppers' own history, and for people who are allowed, deciding from the app (giving a go-ahead, releasing what is held). It is built so that the same app can later be hosted for a team. [The API](API.md) says how.

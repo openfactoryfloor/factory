@@ -25,6 +25,8 @@ The record of every step. One command writes out what happened to each change (o
 
 Hoppers and the bin. Where requests wait before they become a change, and where work lands when the line could not sort it, named in `factory.yml` and reported, each hopper with its own rule for whether work may start without a person. A [hopper review](docs/HOPPER_REVIEW.md) has a model suggest what to do next, and [the builder](docs/BUILDER.md) picks up an item its hopper lets start and opens a pull request for the line to judge. See [docs/HOPPERS.md](docs/HOPPERS.md).
 
+Seeing the factory. `python3 -m factory.app` opens a page on your own machine that draws the factory's floor (what comes in, the front door, each release line with its stations and gate) and puts today's work on it. It looks and changes nothing, and is built on an API by which the factory describes itself and its state. See [docs/APP.md](docs/APP.md) and [docs/API.md](docs/API.md).
+
 How the factory is getting on. One command says, in plain words, what is waiting for review, what was sent back and why, and what was accepted lately; an agent can run it to answer the question. See [docs/STATUS.md](docs/STATUS.md).
 
 Asking from an agent. A small connector (an MCP server that runs on your own machine and only reads) lets your agent answer "how's the factory getting on?", tell the story of one change, and say what was sent back and why. See [docs/CONNECTOR.md](docs/CONNECTOR.md).

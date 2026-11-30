@@ -1,0 +1,162 @@
+"""The factory describes itself, and the local API and app hand that on: read only, one project, this machine."""
+import json
+import pathlib
+import unittest
+import urllib.error
+import io
+
+from factory import app, config, describe
+from test_events import RULES
+from test_hoppers import RULED
+
+LINES = """
+lines:
+  - id: api
+    workflow: deploy.yml
+    watch: release-watch.yml
+    feeds: [api/**]
+    stations:
+      - staging
+      - gate:
+          unattended: true
+          hold_when:
+            - risk: high
+            - changed: [migrations/**]
+            - changed_unless_removed: [plans/**]
+            - changed_release_path: true
+            - open_action: watch-failed
+          release_path: [scripts/release/**]
+          not_in_release: [.github/workflows/tests.yml]
+      - shipping
+  - id: site
+    feeds: [site/**]
+    stations: [publish]
+people:
+  action_needed: [alice]
+"""
+
+
+class Describes(unittest.TestCase):
+    def test_the_shape_is_the_factory_files_own_in_the_order_it_gives(self):
+        d = describe.describe(config.parse(RULED + LINES), "example/shop")
+        self.assertEqual((d["version"], d["project"]), (1, "example/shop"))
+        self.assertEqual([(s["id"], s["kind"]) for s in d["front_door"]][-1][1], "review")
+        api, site = d["lines"]
+        self.assertEqual([(s["id"], s["kind"]) for s in api["stations"]], [("staging", "station"), ("gate", "gate"), ("shipping", "station")])
+        self.assertEqual((api["workflow"], api["watch"], api["unattended"], site["has_gate"], site["unattended"]), ("deploy.yml", "release-watch.yml", True, False, False))
+        gate = api["stations"][1]["gate"]
+        self.assertEqual([h["when"] for h in gate["holds_when"]], ["risk", "changed", "changed_unless_removed", "release_path", "open_action"])
+        self.assertEqual((gate["unattended"], gate["not_in_release"]), (True, [".github/workflows/tests.yml"]))
+        self.assertTrue(gate["always_holds_when"])
+        self.assertEqual([(h["id"], h["pick_up"]) for h in d["hoppers"]], [("bugs", "agent"), ("features", "person")])
+        self.assertEqual((d["bin"]["label"], d["told_when_a_person_is_needed"]), ("factory-bin", ["alice"]))
+        json.dumps(d)                                            # plain data, all of it
+
+    def test_a_file_that_names_little_is_described_as_little_and_a_part_that_cannot_be_used_says_why(self):
+        d = describe.describe(config.parse(RULES), "example/shop")
+        self.assertEqual((d["lines"], d["hoppers"], d["bin"], d["lines_error"], d["hoppers_error"]), ([], [], None, None, None))
+        broken = describe.describe(config.parse(RULES + "lines:\n  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: perhaps}\nhoppers: yes\n"), "example/shop")
+        self.assertEqual(broken["lines"], [])
+        self.assertIn("unattended", broken["lines_error"])
+        self.assertIn("hoppers", broken["hoppers_error"])
+
+
+class Fake:
+    """Projects, without GitHub."""
+
+    def __init__(self, fail=None):
+        self.fail = fail
+
+    def names(self):
+        return ["example/shop"]
+
+    def describe(self, project):
+        if project != "example/shop":
+            raise app.NotFound(project)
+        return {"project": project}
+
+    def state(self, project):
+        if self.fail:
+            raise app.CannotAnswer(self.fail)
+        return {"open": []}
+
+
+class Answers(unittest.TestCase):
+    def test_the_three_questions_and_who_is_asking(self):
+        me = app.answer(Fake(), "/api/v1/me", {})[1]
+        self.assertEqual((me["where"], me["may"], me["read_only"]), ("local", ["look"], True))
+        self.assertEqual(app.answer(Fake(), "/api/v1/projects", {}), (200, {"projects": [{"id": "example/shop"}]}))
+        self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/describe", {}), (200, {"project": "example/shop"}))
+        self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/state?x=1", {})[0], 200)
+
+    def test_what_is_not_there_and_what_cannot_be_answered_are_said_plainly(self):
+        for path in ("/api/v1/nothing", "/api/v1/projects/example/shop/delete", "/api/v1/projects/example/describe", "/api/v1/projects/a b/c/describe"):
+            self.assertEqual(app.answer(Fake(), path, {})[0], 404, path)
+        self.assertEqual(app.answer(Fake(), "/api/v1/projects/other/thing/describe", {}), (404, {"error": "This server does not answer for that project."}))
+        self.assertEqual(app.answer(Fake("GitHub could not be reached."), "/api/v1/projects/example/shop/state", {}), (503, {"error": "GitHub could not be reached."}))
+
+    def test_someone_who_may_not_look_is_told_so_on_every_route(self):
+        original, app.who = app.who, lambda headers: {"login": "x", "where": "hosted", "may": []}
+        try:
+            for path in ("/api/v1/me", "/api/v1/projects", "/api/v1/projects/example/shop/state"):
+                self.assertEqual(app.answer(Fake(), path, {})[0], 403)
+        finally:
+            app.who = original
+
+
+class Hub:
+    """GitHub, as far as the factory file: counts how often it is asked."""
+    asked = 0
+
+    def __init__(self, repo, token):
+        self.repo = repo
+
+    def _request(self, method, path, body=None, accept=None):
+        Hub.asked += 1
+        if self.repo == "example/gone":
+            raise urllib.error.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
+        return (RULED + LINES).encode()
+
+
+class Kept(unittest.TestCase):
+    def test_an_answer_is_handed_out_again_for_a_minute_and_then_worked_out_afresh(self):
+        now, Hub.asked = [0.0], 0
+        projects = app.Projects({"example/shop": "t"}, clock=lambda: now[0], hub=Hub)
+        first = projects.describe("example/shop")
+        self.assertIs(projects.describe("example/shop"), first)
+        self.assertEqual(Hub.asked, 1)
+        now[0] = app.KEPT_SECONDS + 1
+        projects.describe("example/shop")
+        self.assertEqual(Hub.asked, 2)
+
+    def test_a_project_it_does_not_answer_for_and_one_github_will_not_show(self):
+        projects = app.Projects({"example/gone": "t"}, hub=Hub)
+        with self.assertRaises(app.NotFound):
+            projects.describe("example/shop")
+        with self.assertRaises(app.CannotAnswer) as said:
+            projects.describe("example/gone")
+        self.assertIn("cannot be read", str(said.exception))
+
+
+class Finding(unittest.TestCase):
+    def test_the_project_and_the_access_come_from_what_is_already_there(self):
+        class Ran:
+            def __init__(self, out):
+                self.stdout = out
+        self.assertEqual(app.find_project({"GITHUB_REPOSITORY": "example/shop"}), "example/shop")
+        for url in ("git@github.com:example/shop.git\n", "https://github.com/example/shop\n", "https://github.com/example/shop.git"):
+            self.assertEqual(app.find_project({}, run=lambda *a, **k: Ran(url)), "example/shop", url)
+        self.assertEqual(app.find_project({}, run=lambda *a, **k: Ran("https://gitlab.com/example/shop")), "")
+        self.assertEqual(app.find_token({"GITHUB_TOKEN": "abc"}), "abc")
+        self.assertEqual(app.find_token({}, run=lambda *a, **k: Ran("from-gh\n")), "from-gh")
+        self.assertEqual(app.find_token({}, run=lambda *a, **k: Ran("two words")), "")
+
+
+class Page(unittest.TestCase):
+    def test_the_page_is_one_file_that_fetches_only_from_its_own_server_and_writes_their_words_as_text(self):
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        self.assertNotIn("innerHTML", page)
+        self.assertNotIn("http://", page.replace("http://127.0.0.1", ""))
+        self.assertEqual(page.count("<script"), 1)
+        self.assertNotIn(' src="', page)
+        self.assertIn('fetch("/api/v1/" + path)', page)

@@ -219,10 +219,10 @@ function build() {
   // window, it is drawn wider and scaled down so that the whole of it shows; a floor of many lines keeps its size,
   // scrolls, and (while the history plays) follows the action.
   const wide = Math.round(stage.clientWidth || 1200), room = Math.max(360, window.innerHeight - stage.getBoundingClientRect().top - window.scrollY - (document.getElementById("history").offsetHeight || 78) - 8);
-  const tall = BELT + BT + 172 + BT + 28 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 176 : 112), fit = room / tall;
-  fits = fit >= 0.7;
+  const tall = BELT + BT + 172 + BT + 28 + (Math.max(nLines, 1) - 1) * lineGap + 78 + 156 + BT + (shape.bin ? 122 : 44), fit = room / tall;
+  fits = fit >= 0.64;
   W = Math.max(900, Math.min(1900, Math.round(fits && fit < 1 ? wide / fit : wide)));
-  const over = BELT + BT + 172, top2 = over + BT + 28, H = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 176 : 112);
+  const over = BELT + BT + 172, top2 = over + BT + 28, H = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78 + 156 + BT + (shape.bin ? 122 : 44);
   spots = {}; arms = {}; lamps = {}; counts = {}; crates = new Map(); where = new Map();
   G = {W, on: BELT + (BT - CH) / 2, loopY: BELT - 128, loop: BELT - 128 + (BT - CH) / 2, over, overOn: over + (BT - CH) / 2, rightX: W - 100, lowX: W - 100, trunkX: 30,
        bench: W * 0.36, tests: W * 0.50, review: W * 0.64, merge: W * 0.78, readyB: W - 120, lineOn: {}, gateX: {}, stations: {}, binX: 30 + BT / 2 + 58};
@@ -232,10 +232,12 @@ function build() {
   add(svg, S("text", {class: "zone", x: 30, y: 20}, "What comes in"));
   // The belts first, so that everything else stands over them: the main belt, down the right side, back along
   // under the front door, and down the left side to each line. One belt, one width, all the way.
-  const lastY = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78;
-  add(svg, band(30, BELT, G.rightX + BT, BELT), band(G.rightX, BELT, G.rightX, over + BT), band(G.rightX + BT, over, G.trunkX, over), band(G.trunkX, over, G.trunkX, lastY + BT + (shape.bin ? 50 : 0)));
-  // The bin is under the left side, where the belt comes down to the release lines: what is bound for it drops
-  // out there, before any line's stations. It never reaches a gate.
+  const lastY = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78, laneY = lastY + 156, liveX = G.lowX - 136;
+  G.laneOn = laneY + (BT - CH) / 2;
+  add(svg, band(30, BELT, G.rightX + BT, BELT), band(G.rightX, BELT, G.rightX, over + BT), band(G.rightX + BT, over, G.trunkX, over), band(G.trunkX, over, G.trunkX, laneY + BT + (shape.bin ? 14 : 0)), band(G.trunkX, laneY, liveX + 61, laneY));
+  // Past where the release lines begin, the left side comes down to the last lane: work that needs no release
+  // rides along it, under the lines and their gates, straight into "completed". The bin is under the corner where
+  // that lane begins: what is bound for it drops out there. Neither ever reaches a gate.
   G.drop = {};                                               // where work plops out of each hopper onto the belt
   hoppers.forEach((h, i) => {
     const x = 50 + hw / 2 + i * (hw + 18) + 10; G.drop[h.id] = x; if (h.pick_up === "agent" && G.drop[""] == null) G.drop[""] = x;
@@ -292,15 +294,17 @@ function build() {
   spots.gone = {x: -80, y: BELT, cols: 1, rows: 1, dx: 0, dy: 0};
   const bin = state && state.hoppers ? state.hoppers.bin : null;
   // On the way down: accepted work that no release line carries is done, and leaves here.
-  const outX = Math.max(G.trunkX + BT + 110, (G.trunkX + BT + G.bench - (PW + 30) / 2) / 2);      // clear of the bays above it
-  outText = S("text", {class: "small", x: outX, y: over + BT + 19, "text-anchor": "middle"}, "");
-  add(svg, hit(portal(outX, over, 190, "done: no release needed", " "), "Accepted work that needs no release", () => drawer("Done: no release needed", [["What it is", "A change that was accepted and that no release line carries: a document, a test, a setting. It is finished the moment it is accepted, so it leaves the floor here."],
-    ["Other accepted work", "Rides on down to its release line and waits for that line's next release."]])), outText);
-  spots.out = {x: outX - CW / 2, y: G.overOn, cols: 1, rows: 1, dx: 0, dy: 0};
+  // "Completed": one box at the end, fed by every release line and by the lane for work that needed no release.
+  const boxTop = top2 + 78 - 26;
+  add(svg, S("rect", {class: "livebox", x: liveX, y: boxTop, width: 122, height: laneY + BT + 30 - boxTop, rx: 8}), plate(liveX + 52, boxTop + 6, "completed", 88));
+  outText = S("text", {class: "small", x: liveX + 61, y: laneY + BT + 20, "text-anchor": "middle"}, "");
+  add(svg, hit(plate(G.trunkX + BT + 150, laneY - 24, "done: no release needed", 196), "Accepted work that needs no release", () => drawer("Done: no release needed", [["What it is", "A change that was accepted and that no release line carries: a document, a test, a setting. It is finished the moment it is accepted, so it rides along this lane, under the release lines and their gates, straight into “completed”."],
+    ["Other accepted work", "Turns off onto its release line and waits for that line's next release."]])), outText);
+  spots.out = {x: liveX + 8, y: G.laneOn, cols: 1, rows: 1, dx: 0, dy: 0};
   if (shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "The factory file's lines cannot be used: " + short(shape.lines_error, 150)));
   if (!nLines && !shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "This factory names no release lines yet."));
   shape.lines.forEach((line, i) => {
-    const y = top2 + i * lineGap + 78, stations = line.stations, liveX = G.lowX - 136, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(76, Math.min(PW, step - 22));
+    const y = top2 + i * lineGap + 78, stations = line.stations, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(76, Math.min(PW, step - 22));
     G.lineOn[line.id] = y + (BT - CH) / 2;
     add(svg, band(G.trunkX + BT - 6, y, G.lowX + (shape.bin ? 6 : -20), y), plate(150, y - 34, short(line.id, 16)),
         S("text", {class: "small", x: 84, y: y + BT + 16}, "fed by " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), 34)));
@@ -328,22 +332,23 @@ function build() {
     const lamp = S("circle", {class: "lamp idle", cx: liveX + 108, cy: y - 14, r: 6}), live = S("g");
     lamps[line.id] = lamp;
     counts[line.id] = S("text", {class: "count", x: liveX + 61, y: y + BT + 22, "text-anchor": "middle"}, "");
-    add(live, S("rect", {class: "livebox", x: liveX, y: y - 26, width: 122, height: BT + 58, rx: 8}), plate(liveX + 52, y - 20, "completed", 88), lamp, counts[line.id]);
+    add(live, S("rect", {x: liveX, y: y - 26, width: 122, height: BT + 58, fill: "transparent"}), lamp, counts[line.id]);
     svg.append(hit(live, "What has been released on line " + line.id, () => { const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null;
       drawer("Line “" + line.id + "”: completed", [["Fed by", line.feeds.slice(0, 12)], ["Right now", lineNow(line.id)], ["Last released", now && now.last_released ? now.last_released.ago + " ago" + (now.last_released.by_hand ? ", started by a person" : "") + (now.last_released.carries.length ? ", carrying " + now.last_released.carries.map(x => "#" + x).join(", ") : "") : null],
         ["In the last " + (state ? state.days : 7) + " days", now ? plural(now.released, "release") + ", " + now.held + " held, " + now.undone + " undone, " + now.failed + " failed" : null],
         ["Watched afterwards", line.watch ? "Yes, by " + line.watch : "No watch is named for this line."]], now && now.now ? now.now.url : null); }));
     spots["dock:" + line.id] = {x: liveX + 8, y: G.lineOn[line.id], cols: 3, rows: 1, dx: STEP, dy: 0};
     // A release that went out and was undone, or failed part-way, is not binned: it waits here for a person.
-    svg.append(holdingBay(liveX + 61, y + BT + 48, 122, 28, "undone: needs a person", "stop"));
-    spots["undone:" + line.id] = {x: liveX + 8, y: y + BT + 52, cols: 3, rows: 1, dx: STEP, dy: 0, at: liveX + 61};
+    // It is taken back out of "completed", into a bay just before it.
+    svg.append(holdingBay(liveX - 85, y + BT + 48, 122, 28, "undone: needs a person", "stop"));
+    spots["undone:" + line.id] = {x: liveX - 138, y: y + BT + 52, cols: 3, rows: 1, dx: STEP, dy: 0, at: liveX - 85};
   });
   if (shape.bin) {
-    svg.append(skip(G.binX, lastY + BT + 70, 150, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
+    svg.append(skip(G.binX, laneY + BT + 14, 150, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
       {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => openRequest(i, "the bin")}))})));
-    spots.bin = {x: G.binX - 56, y: lastY + BT + 76, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
-    G.binTop = lastY + BT + 50; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
-    svg.append(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 106}, "marked for the bin: drops out here,"), S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 120}, "before any release line"));
+    spots.bin = {x: G.binX - 56, y: laneY + BT + 20, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
+    G.binTop = G.laneOn; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
+    svg.append(S("text", {class: "small", x: G.binX + 96, y: laneY + BT + 50}, "marked for the bin: drops out here, and never reaches a gate"));
   }
   crateLayer = S("g");
   svg.append(crateLayer);
@@ -476,7 +481,7 @@ function slots(layout) {
   return out;
 }
 const lineId = w => w.startsWith("in:gate:") ? w.slice(8) : w.startsWith("in:st:") ? w.split(":")[2] : w.split(":")[1];
-const netOf = w => !w ? null : ["bench", "tests", "review", "ready", "back", "hold:review", "in:built", "in:tests", "in:review", "in:merge"].includes(w) ? "main" : w === "out" ? "over"
+const netOf = w => !w ? null : ["bench", "tests", "review", "ready", "back", "hold:review", "in:built", "in:tests", "in:review", "in:merge"].includes(w) ? "main" : w === "out" ? "lane"
   : w === "bin" ? "bin" : w.startsWith("gate:") || w.startsWith("dock:") || w.startsWith("wait:") || w.startsWith("in:gate:") || w.startsWith("in:st:") || w.startsWith("undone:") ? "line:" + lineId(w) : null;
 const kindOf = w => netOf(w) ? "belt" : "still";
 function route(from, to) {
@@ -485,7 +490,7 @@ function route(from, to) {
   // and one bound for a station or a bay rides to it and is taken in. A crate sent back leaves its station by
   // the top, straight onto the loop. Places with no belt between them are a straight line.
   const a = netOf(from.where), b = netOf(to.where), pts = [{x: from.x, y: from.y}];
-  const onNet = net => net === "main" ? G.on : net === "over" ? G.overOn : G.lineOn[net.split(":").slice(1).join(":")];
+  const onNet = net => net === "main" ? G.on : net === "over" ? G.overOn : net === "lane" ? G.laneOn : G.lineOn[net.split(":").slice(1).join(":")];
   const stop = p => p.x;                                   // a place is reached from the belt straight above or below it
   if (!a || !b || a === "bin") { pts.push({x: to.x, y: to.y}); return pts; }
   if (b === "bin") {
@@ -666,7 +671,7 @@ function follow(step) {
   // the person has left "follow the action" ticked, and never when the whole floor fits.
   if (fits || !document.getElementById("followit").checked || !svg) return;
   const box = svg.getBoundingClientRect(), scale = box.height / svg.viewBox.baseVal.height, bar = document.getElementById("history").offsetHeight;
-  const y = step.line ? G.lineOn[step.line] : step.step === "merged" ? G.overOn : BELT, top = box.top + (y - 190) * scale, bottom = box.top + (y + 190) * scale;
+  const y = step.line ? G.lineOn[step.line] : step.step === "merged" ? G.laneOn - 150 : BELT, top = box.top + (y - 190) * scale, bottom = box.top + (y + 190) * scale;
   if (top < 0 || bottom > window.innerHeight - bar) window.scrollBy({top: top - 12, behavior: reduced ? "auto" : "smooth"});
 }
 function words() {
@@ -707,7 +712,7 @@ function pause() { playing = false; }
 function doneCount(n, completed) {
   // How much has left by each way out. "Completed" counts changes released on a line: in the history, so far;
   // now, in the days the reading covers.
-  if (outText) outText.textContent = n == null ? "" : n ? n + " so far" : "";
+  if (outText) outText.textContent = n == null ? "" : n ? n + " needed no release" : "";
   for (const line of shape.lines) {
     let count = completed ? completed[line.id] || 0 : null;
     if (!completed && past) { count = 0; for (const s of past.steps) if (s.line === line.id) count += s.step === "released" ? (s.carries || []).length : s.step === "undone" ? -(s.carries || []).length : 0; count = Math.max(0, count); }

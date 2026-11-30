@@ -21,12 +21,12 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 | The stations on the belt | The belt runs through each: its name above, a window, and what it does below. Built here, then the tests, then the review. A station pulls work off the belt into its window, holds it a moment, gives it a tick or a cross, and sends it on |
 | The loop over the top | The rework loop: a change that fails its tests or its review goes up and over, back to where it was built |
 | The dashed boxes under stations | Holding bays, where work stops and waits: sent back and waiting to be reworked (under "built here"); needs a person's review (under the review); held for a person (under each line's gate) |
-| "Done: no release needed" | Where accepted work leaves when no release line carries it: a document, a test, a setting. It counts them |
-| The skip at the bottom left, under where the belt comes down to the release lines | The [bin](HOPPERS.md): what is waiting for a person to decide. A crate bound for it carries a small bin marker, rides past the front door's stations, and drops out here, before any release line: it never reaches a gate |
+| "Done: no release needed", the lowest lane | Where accepted work goes when no release line carries it: a document, a test, a setting. The lane leaves the left side after the release lines begin, runs under them and their gates, and ends in "completed". Its count is the changes that needed no release |
+| The skip at the bottom left, under the corner where the no-release lane begins | The [bin](HOPPERS.md): what is waiting for a person to decide. A crate bound for it carries a small bin marker, rides past the front door's stations, and drops out here, before any release line: it never reaches a gate |
 | "Merge", the last machine on the main belt, and the green bay under it | Where a change that has passed is accepted. Work that has passed everything waits in the bay for a person to merge it (the factory does not merge by itself; a change merged the moment it passed never sits there); then the station takes it in, ticks it, and sends it on to its line |
-| The red bay under "completed" | A release that went out and was then undone, or failed part-way. It is not binned: it waits there for a person |
+| The red bay just before "completed" | A release that went out and was then undone, or failed part-way. It is not binned: it is taken back out and waits there for a person |
 | Each release line | The belt carries on through that line's stations, whatever the project's factory file names them (staging, gate, shipping, evaluate; or only a gate). Each takes the work in and ticks it. The gate has a bar across the belt: down and red when a release is held, lifted and green when the line is flowing. Accepted work waits on the line for its next release |
-| "Completed", at the end of each line | Work that has been released, with how many changes, and a lamp: green when flowing, amber when held, red when stopped or undone |
+| "Completed", the tall box at the right | Where finished work ends up, fed by every release line and by the no-release lane. Beside each line: how many changes it has released, and a lamp (green when flowing, amber when held, red when stopped or undone) |
 
 A crate's colour says how it is doing: plain for on its way, amber for needs a person, red for sent back or failing, green for passed. The key under the drawing says so.
 
@@ -38,7 +38,7 @@ A crate's colour says how it is doing: plain for on its way, amber for needs a p
 - The tests give it a tick, and it rides on into the review; or a cross, and it leaves by the top of the station, goes up and over the rework loop, and drops into the holding bay under "built here".
 - When it is reworked it comes up into "built here" again, gets its tick, and sets off for the tests once more.
 - The review does the same: a tick sends it on to the green bay under "merge", where it waits to be accepted; a cross sends it round the loop. When it is merged, the merge station takes it in, ticks it, and sends it on.
-- Accepted, it rides to the end, down the right side and back along. If no release line carries it, it leaves at "done: no release needed". Otherwise it rides down to its line and waits.
+- Accepted, it rides to the end, down the right side, back along and down the left side. If a release line carries it, it turns onto that line and waits for the release; if none does, it carries on down to the lowest lane and rides along it, under the gates, into "completed".
 - At a release it goes through the line's stations in turn, each pulling it in and ticking it. At the gate, a held release gets a hold mark and drops into the holding bay; one that goes out carries on through the stations after the gate to "completed".
 - A release that is undone after going out really did go out first: it is ticked through its stations and reaches "completed", and when the watch undoes it (often minutes later) it gets a cross and drops into the red bay underneath, where it waits for a person. One that fails part-way is crossed at the station that failed, when that could be named, and goes to the same bay.
 

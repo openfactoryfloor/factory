@@ -22,7 +22,7 @@ Anybody else's request waits for a person. One item is built each time the build
 
 A built change that is **sent back** goes back to its builder first. Before it starts anything new, each run looks at the changes the builder has open; one whose tests failed, or whose review found problems, is taken up again: the model is given the request, its own earlier change, and why it was sent back (which checks failed, or the review record), and a new version is pushed onto the same pull request, with a comment saying what it changed. The tests and the review then judge that version afresh.
 
-It stops there after `bin.sent_back` versions in all (three unless you say otherwise): a change sent back that often is left for a person, and the report lists it in the bin. If a try comes to nothing (the model cannot see what is wrong, runs out of steps, or makes something that cannot be used) the pull request is given the bin's label with the reason, and the builder leaves it alone until a person takes the label off.
+It stops there after `bin.sent_back` versions in all (three unless you say otherwise): a change sent back that often is left for a person. The report lists it in the bin when a review has sent it back that many times, or when it has then waited `unanswered` hours. If a try comes to nothing (the model cannot see what is wrong, runs out of steps, or makes something that cannot be used) the pull request is given the bin's label with the reason, and the builder leaves it alone until a person takes the label off.
 
 A built change that is **closed without being accepted** leaves its branch behind. The builder will not build that item twice: it goes to the bin. Delete the branch to have it tried again.
 
@@ -38,7 +38,7 @@ A change that breaks one of these is not used, and the item goes to the bin. The
 
 1. In `factory.yml`, give a hopper `pick_up: agent` (or name a `builder.go` label) and give the bin a `label` ([how](HOPPERS.md#each-hoppers-rule)). Create those labels in the repository.
 2. **Give the builder an account of its own.** Add a repository secret `FACTORY_BUILDER_TOKEN`: a fine-grained personal access token with **Contents** and **Pull requests** set to read and write on this repository, from an account that may write to it. A token of your own works, and the built changes then show as opened by you; an account kept for the purpose keeps them apart from yours. (A GitHub App's token lasts an hour, so it cannot be stored as a secret; the starter has no step that makes a fresh one.)
-3. Copy `starter/factory-builder.yml` to `.github/workflows/factory-builder.yml` and replace `COMMIT`, in both places, with the commit id of the factory version you use (0.27.0 or later).
+3. Copy `starter/factory-builder.yml` to `.github/workflows/factory-builder.yml` and replace `COMMIT`, in both places, with the commit id of the factory version you use (0.27.0 or later). Coming from an earlier version, also add `checks: read` to the permissions in your copy, as the starter now has: the builder reads a built change's check results, and GitHub refuses the workflow without it.
 4. That is all the builder needs to start your checks: a change opened by its own account starts the workflows you run on a pull request, as anybody's does.
 5. It needs one repository secret for the model, the same one the [automatic reviewer](AUTOMATIC_REVIEWER.md) uses.
 

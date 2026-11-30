@@ -33,6 +33,7 @@ jobs:
       issues: write
       actions: write
       statuses: write
+      checks: read
     uses: theaiengineers/factory/.github/workflows/builder.yml@COMMIT
     with:
       factory_ref: COMMIT

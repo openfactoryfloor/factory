@@ -221,7 +221,9 @@ def sent_back(gh, cfg: dict, pr: dict) -> str | None:
         comments = review_gate.trust_writers(gh, gh.pages(f"issues/{pr['number']}/comments", 10_000), review.get("automatic"), lambda c: True)
         committed_at = gh.get(f"commits/{head}")["commit"]["committer"]["date"]
         if review_gate.latest_record(comments, head, committed_at, automatic_passes=True)["verdict"] == review_gate.FINDINGS:
-            records = [c for c in comments if review_gate.parse_marker(c.get("body")) == (head.lower(), review_gate.FINDINGS)]
+            counted = (review_gate.AUTOMATIC, *review_gate.TRUSTED_ASSOCIATIONS)          # only a record the gate could count
+            records = [c for c in comments if c.get("author_association") in counted
+                       and review_gate.parse_marker(c.get("body")) == (head.lower(), review_gate.FINDINGS)]
             said = (records[-1].get("body") or "")[:FEEDBACK] if records else "A review found problems, and its record could not be read."
     if not failed and not said:
         return None
@@ -449,6 +451,8 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     name = f"factory/item-{result['item']}"
     if pr.get("state") != "open" or hoppers.built_for(pr, gh.repo) != result["item"] or not the_bin.get("label"):
         return f"Pull request #{number} is no longer an open change the builder built: nothing recorded."
+    if result["action"] == "revise" and (pr.get("draft") or the_bin["label"].lower() in hoppers._labels(pr)):
+        return f"Pull request #{number} was made a draft, or marked for a person, while the builder worked on it: nothing recorded."
 
     def stuck(kind: str, said: str) -> str:
         gh._request("POST", f"issues/{number}/labels", {"labels": [the_bin["label"]]})

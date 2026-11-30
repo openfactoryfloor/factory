@@ -68,6 +68,7 @@ Off unless the server was started to allow it (`--decide`); `access.deciding` sa
 | Merge a change that has passed and waits for a person | `POST /api/v1/projects/OWNER/REPO/merge` | `{"change": <number>}` |
 | Send a change back to be altered | `POST /api/v1/projects/OWNER/REPO/send-back` | `{"change": <number>, "reason": "<3 to 600 characters>"}` |
 | Reject a change to the bin | `POST /api/v1/projects/OWNER/REPO/bin` | `{"change": <number>, "reason": "<3 to 600 characters>"}` |
+| Take out of the bin what a person put there | `POST /api/v1/projects/OWNER/REPO/unbin` | `{"item": <number>}` |
 
 Each answers 200 with what was asked of GitHub (`did`, and the line and what it carries, or the request and the label), or 409 with `error` in words fit to show: nothing is held, the request is not waiting, the server only looks, GitHub refused. Each is one request to GitHub with the person's access, sent once ([`factory/decide.py`](../factory/decide.py)). A POST is taken only from the server's own page: the `Host` must be this machine, `Origin` must match it, and it must carry `Content-Type: application/json` and `X-Factory: decide`, which a page on another site cannot send without a permission this server never gives.
 

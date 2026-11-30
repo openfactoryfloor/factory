@@ -47,9 +47,9 @@ class NotKnown(Refused):
     """It was sent, and whether GitHub did it is not known. The message is safe to show."""
 
 
-def send(gh, path: str, body: dict, opener=urllib.request.urlopen, method: str = "POST") -> None:
+def send(gh, path: str, body: dict | None, opener=urllib.request.urlopen, method: str = "POST") -> None:
     """One request to GitHub that changes something, with the person's access. Once: whatever happens, it is not sent again."""
-    req = urllib.request.Request(f"{review_gate.API}/repos/{gh.repo}/{path}", method=method, data=json.dumps(body).encode(),
+    req = urllib.request.Request(f"{review_gate.API}/repos/{gh.repo}/{path}", method=method, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Authorization": f"Bearer {gh.token}", "Accept": "application/vnd.github+json",
                                           "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory", "Content-Type": "application/json"})
     try:
@@ -106,7 +106,17 @@ def go_ahead(gh, cfg: dict, report: dict, number: int, opener=urllib.request.url
     return {"did": "go-ahead", "request": number, "label": label}
 
 
-def merge(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlopen) -> dict:
+MERGE_KINDS = (("allow_merge_commit", "merge"), ("allow_squash_merge", "squash"), ("allow_rebase_merge", "rebase"))
+
+
+def merge_kind(repository) -> str:
+    """How this project merges: a merge commit where it allows one, otherwise the kind it does allow (GitHub's own
+    account of the repository says which). A merge commit when GitHub does not say."""
+    said = repository if isinstance(repository, dict) else {}
+    return next((kind for key, kind in MERGE_KINDS if said.get(key) is True), "merge")
+
+
+def merge(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlopen, kind: str = "merge") -> dict:
     """Merge change `number`, as the person, at the version the last reading saw. Returns what was asked for."""
     change = next((c for c in report.get("open") or [] if c.get("number") == number), None)
     if change is None:
@@ -128,8 +138,8 @@ def merge(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlope
     if not (isinstance(head, str) and release_gate.SHA.fullmatch(head)):
         raise Refused("Which version of that change was read is not known: read the project again.")
     # `sha` makes GitHub merge exactly the version this was checked against, or refuse.
-    send(gh, f"pulls/{number}/merge", {"sha": head, "merge_method": "merge"}, opener, method="PUT")
-    return {"did": "merge", "change": number, "head": head}
+    send(gh, f"pulls/{number}/merge", {"sha": head, "merge_method": kind}, opener, method="PUT")
+    return {"did": "merge", "change": number, "head": head, "kind": kind}
 
 
 REASON = (3, 600)                # a reason is the person's own words: at least a word, at most a short paragraph
@@ -205,3 +215,21 @@ def to_the_bin(gh, cfg: dict, report: dict, number: int, reason, who: str | None
     except Refused as e:
         return {"did": "bin", "change": number, "label": label, "reason_posted": False, "note": f"It is in the bin, but your reason could not be posted ({e}) Add it on GitHub."}
     return {"did": "bin", "change": number, "label": label, "reason_posted": True}
+
+
+def out_of_the_bin(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlopen) -> dict:
+    """Take a request or a change that a person put in the bin back out: remove the bin's label. It goes back to
+    its hopper, or back onto the line. Only for what is there by the label; what the factory put in the bin
+    itself (a release that went wrong, a change sent back too often) leaves when its cause is dealt with."""
+    try:
+        label = ((hoppers.settings(cfg) or {}).get("bin") or {}).get("label")
+    except hoppers.HopperError as e:
+        raise Refused(f"The factory file's hoppers cannot be used: {e}") from e
+    found = report.get("hoppers") if isinstance(report.get("hoppers"), dict) else {}
+    item = next((i for i in (found.get("bin") or {}).get("items") or [] if i.get("number") == number), None)
+    if item is None:
+        raise Refused("That is not in the bin now. Read the project again.")
+    if not label or item.get("kind") != "by_hand":
+        raise Refused("That is in the bin by the factory's own reckoning, not by a person's label: it leaves when what put it there is dealt with.")
+    send(gh, f"issues/{number}/labels/{urllib.parse.quote(label, safe='')}", None, opener, method="DELETE")
+    return {"did": "out-of-the-bin", "number": number, "label": label, "change": bool(item.get("change"))}

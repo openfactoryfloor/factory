@@ -134,7 +134,7 @@ class History:
         request `of`), by the notes kept here. None when it never was."""
         now = now or datetime.datetime.now(datetime.timezone.utc)
         want, field = {"release": ("asked_release", "line"), "merge": ("asked_merge", "change"), "send-back": ("asked_send_back", "change"),
-                       "bin": ("asked_bin", "change")}.get(what, ("go_ahead", "request"))
+                       "bin": ("asked_bin", "change"), "unbin": ("asked_unbin", "item")}.get(what, ("go_ahead", "request"))
         with self.lock:
             times = [s.get("when") for s in self.steps.values() if s.get("step") == want and s.get(field) == of and (head is None or s.get("head") == head)]
         read = []

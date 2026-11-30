@@ -44,11 +44,11 @@ class Resp:
 
 
 class Sent:
-    def __init__(self, fail=None):
+    def __init__(self, fail=None, body=True):
         self.seen, self.fail = [], fail
 
     def __call__(self, req, timeout):
-        self.seen.append((req.get_method(), req.full_url, json.loads(req.data)))
+        self.seen.append((req.get_method(), req.full_url, json.loads(req.data) if req.data else None))
         if self.fail:
             raise urllib.error.HTTPError(req.full_url, self.fail, "x", {}, io.BytesIO(b""))
         return Resp()
@@ -204,6 +204,26 @@ class TheTwoThings(unittest.TestCase):
                                                  {"number": 13, "title": "u", "stands": "ready", "labels": ["other"], "opened": "2026-01-15T00:00:00Z"}], now)
         self.assertEqual([(i["number"], i["kind"], i["change"]) for i in found], [(12, "by_hand", True)])
 
+    def test_what_a_person_put_in_the_bin_can_be_taken_out_and_nothing_else(self):
+        binned = lambda kind, change=False: {**report(), "hoppers": {"hoppers": [], "bin": {"items": [{"number": 12, "kind": kind, **({"change": True} if change else {})}]}}}      # noqa: E731
+        sent = Sent(body=False)
+        done = decide.out_of_the_bin(Hub(), CFG, binned("by_hand", True), 12, sent)
+        self.assertEqual(sent.seen, [("DELETE", "https://api.github.com/repos/example/shop/issues/12/labels/factory-bin", None)])
+        self.assertEqual((done["did"], done["change"]), ("out-of-the-bin", True))
+        for rep, number in ((binned("stuck", True), 12), (binned("went_wrong"), 12), (binned("held"), 12), (binned("by_hand"), 13), (report(), 12)):
+            sent = Sent(body=False)
+            with self.assertRaises(decide.Refused):
+                decide.out_of_the_bin(Hub(), CFG, rep, number, sent)
+            self.assertEqual(sent.seen, [])
+
+    def test_a_merge_is_of_the_kind_the_project_allows(self):
+        self.assertEqual([decide.merge_kind(r) for r in ({"allow_merge_commit": True, "allow_squash_merge": True}, {"allow_merge_commit": False, "allow_squash_merge": True},
+                                                         {"allow_merge_commit": False, "allow_squash_merge": False, "allow_rebase_merge": True}, {}, None, [])],
+                         ["merge", "squash", "rebase", "merge", "merge", "merge"])
+        sent = Sent()
+        decide.merge(Hub(), CFG, report(), 12, sent, kind="squash")
+        self.assertEqual(sent.seen[0][2], {"sha": HEAD, "merge_method": "squash"})
+
     def test_what_github_refuses_is_said_and_never_sent_again(self):
         for code in (403, 404, 422, 500, 502):
             sent = Sent(fail=code)
@@ -330,6 +350,33 @@ class FromTheApp(unittest.TestCase):
         self.assertEqual(sorted(noted), [("asked_bin", 12, "bob", "Not wanted."), ("asked_send_back", 12, "bob", "Needs a test for zero."), ("asked_send_back", 12, "bob", "Still no test.")])
         looking = projects(False, sent=sent)
         self.assertEqual((app.act(looking, "/api/v1/projects/example/shop/bin", {}, b'{"change": 12, "reason": "Not wanted."}')[0], len(sent.seen)), (409, 3))
+
+    def test_taking_out_of_the_bin_from_the_app_and_merging_by_the_projects_own_kind(self):
+        sent = Sent()
+        deciding = projects(True, sent=sent)
+        deciding._report = lambda project: {**report(), "hoppers": {"hoppers": [], "bin": {"items": [{"number": 44, "kind": "by_hand"}]}}}
+        code, body = app.act(deciding, "/api/v1/projects/example/shop/unbin", {}, b'{"item": 44}')
+        self.assertEqual((code, body["did"], sent.seen[0][0]), (200, "out-of-the-bin", "DELETE"))
+        self.assertEqual((app.act(deciding, "/api/v1/projects/example/shop/unbin", {}, b'{"item": 44}')[0], len(sent.seen)), (409, 1))
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/unbin", {}, b'{"item": "44"}')[0], 409)
+        self.assertEqual([(s["step"], s["item"], s["request"]) for s in deciding.histories["example/shop"].answer(report())["steps"]], [("asked_unbin", 44, 44)])
+        class Broken(Hub):
+            def get(self, path):
+                if getattr(self, "asked", 0):
+                    raise urllib.error.HTTPError("u", 502, "x", {}, io.BytesIO(b""))
+                self.asked = 1
+                return self.said
+        before = len(sent.seen)
+        broken = projects(True, hub=lambda n, t: Broken(), sent=sent)
+        broken.access("example/shop")                                  # its standing is known; the next ask of the repository fails
+        code, body = app.act(broken, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')
+        self.assertEqual((code, len(sent.seen), body.get("not_known")), (409, before, None))
+        self.assertIn("nothing was sent", body["error"])
+        self.assertEqual(broken.access("example/shop")["merge_kind"], "merge")
+        squash = projects(True, hub=lambda n, t: Hub(), sent=sent)
+        squash.hubs["example/shop"].said.update(allow_merge_commit=False, allow_squash_merge=True)
+        app.act(squash, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')
+        self.assertEqual(sent.seen[-1][2]["merge_method"], "squash")
 
     def test_reading_access_or_an_archived_project_decides_nothing(self):
         for hub in (lambda n, t: Hub(rights={"pull": True}), lambda n, t: Hub(archived=True)):

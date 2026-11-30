@@ -57,7 +57,7 @@ LOOK = "look"                    # what anybody may do
 ASKED_SECONDS = 900              # how long the same thing is not asked of GitHub a second time from here
 DECIDE = "decide"                # merge what has passed, release what is held, give a go-ahead: only when the app was started to allow it,
                                  # and only for someone GitHub lets write to the project (decide.py)
-ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin)")
+ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin)")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
 
@@ -286,7 +286,7 @@ class Projects:
                 standing = "read"
             archived = isinstance(said, dict) and said.get("archived") is True      # nobody writes to an archived repository
             could = standing in ("admin", "write") and not archived
-            return {"project": project, "standing": standing, "archived": archived, "could_decide": could,
+            return {"project": project, "standing": standing, "archived": archived, "could_decide": could, "merge_kind": decide.merge_kind(said),
                     "deciding": self.deciding, "may": [LOOK, DECIDE] if could and self.deciding else [LOOK]}
         me = self.login() or {}      # asked outside the lock: a slow answer must not hold up drawing the building
         return {**self._ask(project, "access", work), "login": me.get("login"), "name": me.get("name")}
@@ -303,9 +303,9 @@ class Projects:
         with self.acting:
             report, cfg, gh = self._report(project), self._config(project), self.hubs[project]
             of_change = what in ("merge", "send-back", "bin")
-            number, line = asked.get("change") if of_change else asked.get("request"), asked.get("line")
+            number, line = asked.get("change") if of_change else asked.get("item") if what == "unbin" else asked.get("request"), asked.get("line")
             if (what == "release" and not isinstance(line, str)) or (what != "release" and type(number) is not int):
-                raise decide.Refused("Which line?" if what == "release" else "Which change?" if of_change else "Which request?")
+                raise decide.Refused("Which line?" if what == "release" else "Which change?" if of_change else "Which one?" if what == "unbin" else "Which request?")
             # A send-back is of one version: a new version may be sent back again at once.
             version = next((c.get("head") for c in report.get("open") or [] if c.get("number") == number), None) if what == "send-back" else None
             mark = (project, "release", line) if what == "release" else (project, what, number, version) if version else (project, what, number)
@@ -321,6 +321,9 @@ class Projects:
                 if what == "release":
                     done = decide.release_held(gh, cfg, report, mark[2], self.opener)
                     note = {"line": done["line"], "step": "asked_release", "carries": done["carries"]}
+                elif what == "unbin":
+                    done = decide.out_of_the_bin(gh, cfg, report, number, self.opener)
+                    note = {"item": number, "step": "asked_unbin", "change" if done["change"] else "request": number}
                 elif what in ("send-back", "bin"):
                     me = (self.login() or {}).get("login")
                     done = (decide.send_back if what == "send-back" else decide.to_the_bin)(gh, cfg, report, number, asked.get("reason"), me, self.opener)
@@ -332,7 +335,11 @@ class Projects:
                     # a review may have gone against the change since without its version moving.
                     if report.get("reading") or report.get("reading_failed"):
                         raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Read again”, look at the change once more, then merge.")
-                    done = decide.merge(gh, cfg, report, number, self.opener)
+                    try:
+                        kind = decide.merge_kind(gh.get(""))             # the kind of merge this project allows
+                    except Exception as e:  # noqa: BLE001  nothing has been sent yet: say so, in words
+                        raise decide.Refused("GitHub could not be asked how this project merges, so nothing was sent. Try again in a moment.") from e
+                    done = decide.merge(gh, cfg, report, number, self.opener, kind=kind)
                     note = {"change": number, "step": "asked_merge"}
                 else:
                     if type(number) is not int:
@@ -342,7 +349,10 @@ class Projects:
             except decide.NotKnown:
                 self.asked[mark] = self.clock()          # it may have been done: not sent again in a hurry,
                 when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" else {"request": number, "step": "go_ahead"} if not of_change \
+                in_bin = next((i for i in ((report.get("hoppers") or {}).get("bin") or {}).get("items") or [] if i.get("number") == number), {}) if what == "unbin" else {}
+                unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" \
+                    else {"item": number, "step": "asked_unbin", "change" if in_bin.get("change") else "request": number} if what == "unbin" \
+                    else {"request": number, "step": "go_ahead"} if not of_change \
                     else {"change": number, "step": {"merge": "asked_merge", "send-back": "asked_send_back", "bin": "asked_bin"}[what], **({"head": version} if version else {})}
                 self.histories[project].note({**unsure, "when": when, "by": (self.login() or {}).get("login"), "unsure": True})
                 self.histories[project].save()           # ...nor after a restart

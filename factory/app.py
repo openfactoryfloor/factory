@@ -306,12 +306,14 @@ class Projects:
             number, line = asked.get("change") if of_change else asked.get("request"), asked.get("line")
             if (what == "release" and not isinstance(line, str)) or (what != "release" and type(number) is not int):
                 raise decide.Refused("Which line?" if what == "release" else "Which change?" if of_change else "Which request?")
-            mark = (project, "release", line) if what == "release" else (project, what, number)
+            # A send-back is of one version: a new version may be sent back again at once.
+            version = next((c.get("head") for c in report.get("open") or [] if c.get("number") == number), None) if what == "send-back" else None
+            mark = (project, "release", line) if what == "release" else (project, what, number, version) if version else (project, what, number)
             # The reading this is checked against is a few minutes old, and goes on saying "held" or "waiting" after
             # the thing was asked for. Asked once, it is not asked again until GitHub has had time to show it:
             # whether or not GitHub's answer came back.
             before = self.asked.get(mark)
-            ago = self.clock() - before if before is not None else self.histories[project].asked_ago(what, mark[2])      # the note outlives a restart
+            ago = self.clock() - before if before is not None else self.histories[project].asked_ago(what, mark[2], head=version)      # the note outlives a restart
             if ago is not None and 0 <= ago < ASKED_SECONDS:
                 raise decide.Refused(f"This was already asked for from here {max(1, round(ago / 60))} minute(s) ago. Give GitHub a few minutes, "
                                      "then read the project again; look on GitHub if it has not moved.")
@@ -322,7 +324,8 @@ class Projects:
                 elif what in ("send-back", "bin"):
                     me = (self.login() or {}).get("login")
                     done = (decide.send_back if what == "send-back" else decide.to_the_bin)(gh, cfg, report, number, asked.get("reason"), me, self.opener)
-                    note = {"change": number, "step": "asked_send_back" if what == "send-back" else "asked_bin", "why": " ".join(str(asked.get("reason") or "").split())[:200]}
+                    note = {"change": number, "step": "asked_send_back" if what == "send-back" else "asked_bin", "why": " ".join(str(asked.get("reason") or "").split())[:200],
+                            **({"head": version} if version else {})}
                 elif what == "merge":
                     # A merge is judged by what the reading says has passed, so the reading must be a young one:
                     # one handed out while a newer is being made may be minutes old, or from before a restart, and
@@ -340,7 +343,7 @@ class Projects:
                 self.asked[mark] = self.clock()          # it may have been done: not sent again in a hurry,
                 when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" else {"request": number, "step": "go_ahead"} if not of_change \
-                    else {"change": number, "step": {"merge": "asked_merge", "send-back": "asked_send_back", "bin": "asked_bin"}[what]}
+                    else {"change": number, "step": {"merge": "asked_merge", "send-back": "asked_send_back", "bin": "asked_bin"}[what], **({"head": version} if version else {})}
                 self.histories[project].note({**unsure, "when": when, "by": (self.login() or {}).get("login"), "unsure": True})
                 self.histories[project].save()           # ...nor after a restart
                 raise

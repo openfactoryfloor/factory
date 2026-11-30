@@ -151,9 +151,27 @@ class TheTwoThings(unittest.TestCase):
             with self.assertRaises(decide.Refused, msg=reason):
                 decide.send_back(Hub(), CFG, report(), 12, reason, "bob", sent)
             self.assertEqual(sent.seen, [])
-        for change, number in (({"stands": "sent_back"}, 12), ({"head": None}, 12), ({}, 13)):
-            with self.assertRaises(decide.Refused):
-                decide.send_back(Hub(), CFG, report(change=change), number, "a good reason", "bob", Sent())
+        for what in (decide.send_back, decide.to_the_bin):
+            for change, number in (({"stands": "sent_back"}, 12), ({"stands": "quiet"}, 12), ({"stands": "waiting"}, 12), ({"draft": True}, 12), ({"head": None}, 12), ({}, 13)):
+                sent = Sent()
+                with self.assertRaises(decide.Refused, msg=(what.__name__, change)):
+                    what(Hub(), CFG, report(change=change), number, "a good reason", "bob", sent)
+                self.assertEqual(sent.seen, [])
+        # A change the review is skipped for would not be held by a send-back: refused, and the bin is the way.
+        sent = Sent()
+        with self.assertRaises(decide.Refused) as said:
+            decide.send_back(Hub(), CFG, report(change={"review_skipped": True}), 12, "a good reason", "bob", sent)
+        self.assertIn("bin", str(said.exception))
+        self.assertEqual(sent.seen, [])
+        decide.to_the_bin(Hub(), CFG, report(change={"review_skipped": True}), 12, "a good reason", "bob", sent)
+        self.assertEqual(len(sent.seen), 2)
+        # The record says what it is, and when the person is the author.
+        sent = Sent()
+        decide.send_back(Hub(), CFG, report(change={"author": "bob"}), 12, "one\n" * 12, "bob", sent)
+        body = sent.seen[0][2]["body"]
+        self.assertIn("They are also its author.", body)
+        self.assertIn("not an independent review of the code", body)
+        self.assertEqual(body.count("\n- "), 8)                                   # twelve lines: the last four kept on the eighth
 
     def test_a_change_is_rejected_to_the_bin_with_the_label_and_the_reason(self):
         sent = Sent()
@@ -301,10 +319,15 @@ class FromTheApp(unittest.TestCase):
         code, body = app.act(deciding, "/api/v1/projects/example/shop/send-back", {}, b'{"change": 12, "reason": "Needs a test for zero."}')
         self.assertEqual((code, body["did"], len(sent.seen)), (200, "send-back", 1))
         self.assertEqual((app.act(deciding, "/api/v1/projects/example/shop/send-back", {}, b'{"change": 12, "reason": "Needs a test for zero."}')[0], len(sent.seen)), (409, 1))
+        newer = projects(True, sent=sent)                               # a new version of the change may be sent back at once
+        newer.histories["example/shop"] = deciding.histories["example/shop"]
+        newer._report = lambda project: report(change={"head": "c" * 40})
+        self.assertEqual((app.act(newer, "/api/v1/projects/example/shop/send-back", {}, b'{"change": 12, "reason": "Still no test."}')[0], len(sent.seen)), (200, 2))
+        sent.seen.pop()
         code, body = app.act(deciding, "/api/v1/projects/example/shop/bin", {}, b'{"change": 12, "reason": "Not wanted."}')
         self.assertEqual((code, body["did"], len(sent.seen)), (200, "bin", 3))
         noted = [(s["step"], s["change"], s["by"], s["why"]) for s in deciding.histories["example/shop"].answer(report())["steps"]]
-        self.assertEqual(sorted(noted), [("asked_bin", 12, "bob", "Not wanted."), ("asked_send_back", 12, "bob", "Needs a test for zero.")])
+        self.assertEqual(sorted(noted), [("asked_bin", 12, "bob", "Not wanted."), ("asked_send_back", 12, "bob", "Needs a test for zero."), ("asked_send_back", 12, "bob", "Still no test.")])
         looking = projects(False, sent=sent)
         self.assertEqual((app.act(looking, "/api/v1/projects/example/shop/bin", {}, b'{"change": 12, "reason": "Not wanted."}')[0], len(sent.seen)), (409, 3))
 

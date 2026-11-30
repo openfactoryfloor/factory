@@ -140,8 +140,8 @@ def reason_lines(reason) -> list[str]:
     or end the list. Refused when there is none."""
     if not isinstance(reason, str) or not REASON[0] <= len(reason.strip()) <= REASON[1]:
         raise Refused(f"Say why, in your own words ({REASON[0]} to {REASON[1]} characters): it is what the builder or the author will read.")
-    lines = [" ".join(line.replace("<!--", "< !--").split()) for line in reason.strip().splitlines()]
-    return [line for line in lines if line][:8]
+    lines = [line for line in (" ".join(line.replace("<!--", "< !--").split()) for line in reason.strip().splitlines()) if line]
+    return lines if len(lines) <= 8 else [*lines[:7], " ".join(lines[7:])]      # nothing they wrote is dropped
 
 
 def open_change(report: dict, number: int) -> dict:
@@ -154,17 +154,33 @@ def open_change(report: dict, number: int) -> dict:
     return change
 
 
+def at_the_merge_point(change: dict) -> dict:
+    """Sending back and rejecting are for a change that has come as far as a person's decision: passed and waiting
+    to be merged, or waiting for a person's review. Anything earlier is still on its way, or already sent back."""
+    if change.get("draft"):
+        raise Refused("That change is a draft: its author has not offered it yet.")
+    if change.get("stands") == "sent_back":
+        raise Refused("That change is already sent back and waiting for a new version.")
+    if change.get("stands") not in ("ready", "person"):
+        raise Refused("That change has not come as far as a person's decision yet: it is still on its way through the tests and the review.")
+    return change
+
+
 def send_back(gh, cfg: dict, report: dict, number: int, reason, who: str | None, opener=urllib.request.urlopen) -> dict:
     """Send change `number` back with the person's reason. One comment: a review record with open findings for
     the version the reading saw, saying plainly that a person sent it back from the app, with their words as its
     "In short". The review gate and the builder read it as they read any review that found something."""
     if not cfg.get("review"):
         raise Refused("This factory has no review station, so there is nothing that reads a send-back.")
-    change, lines = open_change(report, number), reason_lines(reason)
-    if change.get("stands") == "sent_back":
-        raise Refused("That change is already sent back and waiting for a new version.")
+    change, lines = at_the_merge_point(open_change(report, number)), reason_lines(reason)
+    if change.get("review_skipped"):
+        raise Refused("By this factory's rules that change needs no review (it touches only what the review is skipped for), so a send-back would not hold it: "
+                      "it would stay ready to merge. Reject it to the bin instead, or say what you want on GitHub.")
+    own = bool(who) and who == change.get("author")
     body = "\n".join([f"<!-- independent-review sha={change['head']} verdict=findings -->", "",
-                      f"Sent back by {'@' + who if who else 'a person'}, who looked at this change in the factory app and decided it needs altering before it is merged.",
+                      f"Sent back by {'@' + who if who else 'a person'}, who looked at this change in the factory app and decided it needs altering before it is merged."
+                      + (" They are also its author." if own else ""),
+                      "This is that person's decision, recorded so that the factory holds the change. It is not an independent review of the code: nothing here says what was read or tested.",
                       "", "**In short**", *[f"- {line}" for line in lines]])
     send(gh, f"issues/{number}/comments", {"body": body}, opener)
     return {"did": "send-back", "change": number, "head": change["head"]}
@@ -180,7 +196,7 @@ def to_the_bin(gh, cfg: dict, report: dict, number: int, reason, who: str | None
     label = ((wanted or {}).get("bin") or {}).get("label")
     if not label:
         raise Refused("This factory names no label for its bin (`bin.label`), so a change cannot be sent there by hand.")
-    change, lines = open_change(report, number), reason_lines(reason)
+    change, lines = at_the_merge_point(open_change(report, number)), reason_lines(reason)
     if label.lower() in (change.get("labels") or []):
         raise Refused("That change is already in the bin.")
     send(gh, f"issues/{number}/labels", {"labels": [label]}, opener)

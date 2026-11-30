@@ -302,13 +302,14 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(
 const standLabel = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
 function openChange(c) {
   // A change that has passed everything and waits for a person can be merged from here, when deciding is allowed.
-  const tested = (shape.front_door || []).some(st => st.kind === "checks"), waits = c.stands === "ready" && !c.draft && (!tested || c.tests === "passed");
+  const tested = (shape.front_door || []).some(st => st.kind === "checks"), waits = c.stands === "ready" && !c.draft && (!tested || c.tests === "passed"),
+    atMerge = !c.draft && (c.stands === "ready" || c.stands === "person");      // come as far as a person's decision
   drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
     ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : c.stands && (shape.front_door || []).some(st => st.kind === "checks") ? "Not reported yet for this version" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
     ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url,
     waits && !mayDecide() ? {items: [], note: "A person GitHub lets write to this project can merge this: on GitHub, or from here when the app is started with --decide."} : null,
-    !mayDecide() || !c.stands ? null : [
+    !mayDecide() || !atMerge ? null : [
       ...(waits ? [{label: "Merge this change", yes: "Yes, merge",
       confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + (c.author ? ", by @" + c.author : "") + ", is merged into “" + (shape.branch || "the main branch") + "” on GitHub, as " + asWho() + ": the same as pressing GitHub's own merge button.",
         "Only the version this page read is merged. If it has changed since, or the project's own rules are not met, GitHub refuses and nothing happens.",
@@ -317,7 +318,7 @@ function openChange(c) {
         watchFor("the merge of #" + c.number, st => !(st.open || []).some(x => x.number === c.number));
         return "GitHub has merged it. This page keeps reading GitHub for a while and shows it move on."; }}] : []),
       // A person at the merge point may also say no: send it back to be altered, or reject it outright.
-      ...((c.stands === "ready" || c.stands === "person") && shape.front_door.some(st => st.kind === "review") ? [{label: "Send back…", plain: true, yes: "Yes, send it back", reason: "What needs altering before this can be merged?",
+      ...(shape.front_door.some(st => st.kind === "review") && !c.review_skipped ? [{label: "Send back…", plain: true, yes: "Yes, send it back", reason: "What needs altering before this can be merged?",
       confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + " is sent back to be altered. Your reason is posted on it on GitHub, as " + asWho() + ", as a review that found something.",
         "It goes round the rework loop to whoever built it" + (c.item ? " (the builder, which reads your reason and makes a new version)" : "") + ", and comes back through the tests and the review."],
       run: async why => { await send("projects/" + project + "/send-back", {change: c.number, reason: why});

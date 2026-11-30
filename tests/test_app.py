@@ -239,6 +239,17 @@ class WhoIsLooking(unittest.TestCase):
         self.assertIsNone(app.github_login("tok", lambda req, timeout: Resp(b"[]")))
 
 
+class WhoDidIt(unittest.TestCase):
+    def test_a_person_is_named_when_github_names_them(self):
+        self.assertEqual([app.person(x) for x in ("bob", "edd-dawson", "dependabot[bot]", None, "", "a b", "<b>", 7)],
+                         ["@bob", "@edd-dawson", "@dependabot[bot]", "a person", "a person", "a person", "a person", "a person"])
+        said = app.history({"as_of": "2026-01-16T12:00:00Z", "days": 7, "open": [], "closed": [], "accepted": [
+            {"number": 9, "title": "t", "url": None, "events": [{"type": "change.merged", "time": "2026-01-15T09:00:00Z", "actor": {"kind": "person", "id": "bob"}}]}],
+            "lines": [{"line": "api", "recent": [{"what": "released", "when": "2026-01-15T10:00:00Z", "carries": [9], "by_hand": True, "by": "bob"},
+                                               {"what": "released", "when": "2026-01-15T11:00:00Z", "carries": [], "by_hand": True}]}]})
+        self.assertEqual([s["by"] for s in said["steps"]], ["@bob", "@bob", "a person"])
+
+
 class Finding(unittest.TestCase):
     def test_the_project_and_the_access_come_from_what_is_already_there(self):
         class Ran:

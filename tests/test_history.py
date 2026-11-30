@@ -25,6 +25,13 @@ class Steps(unittest.TestCase):
         self.assertEqual(said["changes"][3]["title"], "A change")
         self.assertEqual((said["from"], said["kept_since"]), ("2026-01-01T09:00:00Z", "2026-01-02T00:00:00Z"))
 
+    def test_a_later_reading_that_knows_who_did_it_says_so(self):
+        h = history.History()
+        was = {"when": "2026-01-08T09:00:00Z", "line": "api", "step": "released", "carries": [3], "by": "a person"}
+        h.add(report("2026-01-08T10:00:00Z"), [was], {})
+        h.add(report("2026-01-09T10:00:00Z"), [{**was, "by": "@bob"}], {})
+        self.assertEqual([s["by"] for s in h.answer(report("x"))["steps"]], ["@bob"])
+
     def test_requests_arrive_land_in_the_bin_and_leave(self):
         h = history.History()
         h.add(report("2026-01-05T00:00:00Z", waiting=(1, 2)), [], {})

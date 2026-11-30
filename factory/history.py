@@ -82,7 +82,7 @@ class History:
             self.since = self.since or report.get("as_of")
             for step in [*steps, *arrived]:
                 if isinstance(step.get("when"), str):
-                    self.steps.setdefault(key(step), step)
+                    self.steps[key(step)] = step         # the newest reading's account of a step stands (it may know more: who did it)
             # A request that waited last time and is not there now has left: taken up, or closed. Said only when
             # this reading named everything that waits, and timed by this
             # reading: when it left between two readings is not known.

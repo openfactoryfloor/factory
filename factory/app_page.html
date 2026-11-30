@@ -389,7 +389,7 @@ function build() {
   const tall = BELT + BT + 172 + BT + 28 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 176 : 112), fit = room / tall;
   fits = fit >= 0.68;
   W = Math.max(900, Math.min(1900, Math.round(fits && fit < 1 ? wide / fit : wide)));
-  const PW = Math.max(96, Math.min(128, Math.round(W * 0.12 - 46))), BAYW = Math.min(BAYW, Math.round(W * 0.12) - 8);       // a machine and its bay always clear the next
+  const PW = Math.max(96, Math.min(128, Math.round(W * 0.12 - 46))), BAYW = Math.min(PW + 30, Math.round(W * 0.12) - 8);       // a machine and its bay always clear the next
   const over = BELT + BT + 172, top2 = over + BT + 28, H = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 176 : 112);
   spots = {}; arms = {}; lamps = {}; counts = {}; crates = new Map(); where = new Map();
   G = {W, on: BELT + (BT - CH) / 2, loopY: BELT - 128, loop: BELT - 128 + (BT - CH) / 2, over, overOn: over + (BT - CH) / 2, rightX: W - 100, lowX: W - 100, trunkX: 30,

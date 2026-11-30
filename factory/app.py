@@ -286,7 +286,7 @@ class Projects:
                 standing = "read"
             archived = isinstance(said, dict) and said.get("archived") is True      # nobody writes to an archived repository
             could = standing in ("admin", "write") and not archived
-            return {"project": project, "standing": standing, "archived": archived, "could_decide": could,
+            return {"project": project, "standing": standing, "archived": archived, "could_decide": could, "merge_kind": decide.merge_kind(said),
                     "deciding": self.deciding, "may": [LOOK, DECIDE] if could and self.deciding else [LOOK]}
         me = self.login() or {}      # asked outside the lock: a slow answer must not hold up drawing the building
         return {**self._ask(project, "access", work), "login": me.get("login"), "name": me.get("name")}
@@ -335,7 +335,11 @@ class Projects:
                     # a review may have gone against the change since without its version moving.
                     if report.get("reading") or report.get("reading_failed"):
                         raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Read again”, look at the change once more, then merge.")
-                    done = decide.merge(gh, cfg, report, number, self.opener, kind=decide.merge_kind(gh.get("")))      # the kind of merge this project allows
+                    try:
+                        kind = decide.merge_kind(gh.get(""))             # the kind of merge this project allows
+                    except Exception as e:  # noqa: BLE001  nothing has been sent yet: say so, in words
+                        raise decide.Refused("GitHub could not be asked how this project merges, so nothing was sent. Try again in a moment.") from e
+                    done = decide.merge(gh, cfg, report, number, self.opener, kind=kind)
                     note = {"change": number, "step": "asked_merge"}
                 else:
                     if type(number) is not int:
@@ -345,7 +349,9 @@ class Projects:
             except decide.NotKnown:
                 self.asked[mark] = self.clock()          # it may have been done: not sent again in a hurry,
                 when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" else {"item": number, "step": "asked_unbin"} if what == "unbin" \
+                in_bin = next((i for i in ((report.get("hoppers") or {}).get("bin") or {}).get("items") or [] if i.get("number") == number), {}) if what == "unbin" else {}
+                unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" \
+                    else {"item": number, "step": "asked_unbin", "change" if in_bin.get("change") else "request": number} if what == "unbin" \
                     else {"request": number, "step": "go_ahead"} if not of_change \
                     else {"change": number, "step": {"merge": "asked_merge", "send-back": "asked_send_back", "bin": "asked_bin"}[what], **({"head": version} if version else {})}
                 self.histories[project].note({**unsure, "when": when, "by": (self.login() or {}).get("login"), "unsure": True})

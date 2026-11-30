@@ -360,6 +360,19 @@ class FromTheApp(unittest.TestCase):
         self.assertEqual((app.act(deciding, "/api/v1/projects/example/shop/unbin", {}, b'{"item": 44}')[0], len(sent.seen)), (409, 1))
         self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/unbin", {}, b'{"item": "44"}')[0], 409)
         self.assertEqual([(s["step"], s["item"], s["request"]) for s in deciding.histories["example/shop"].answer(report())["steps"]], [("asked_unbin", 44, 44)])
+        class Broken(Hub):
+            def get(self, path):
+                if getattr(self, "asked", 0):
+                    raise urllib.error.HTTPError("u", 502, "x", {}, io.BytesIO(b""))
+                self.asked = 1
+                return self.said
+        before = len(sent.seen)
+        broken = projects(True, hub=lambda n, t: Broken(), sent=sent)
+        broken.access("example/shop")                                  # its standing is known; the next ask of the repository fails
+        code, body = app.act(broken, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')
+        self.assertEqual((code, len(sent.seen), body.get("not_known")), (409, before, None))
+        self.assertIn("nothing was sent", body["error"])
+        self.assertEqual(broken.access("example/shop")["merge_kind"], "merge")
         squash = projects(True, hub=lambda n, t: Hub(), sent=sent)
         squash.hubs["example/shop"].said.update(allow_merge_commit=False, allow_squash_merge=True)
         app.act(squash, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')

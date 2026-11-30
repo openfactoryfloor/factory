@@ -311,7 +311,7 @@ function openChange(c) {
     waits && !mayDecide() ? {items: [], note: "A person GitHub lets write to this project can merge this: on GitHub, or from here when the app is started with --decide."} : null,
     !mayDecide() || !atMerge ? null : [
       ...(waits ? [{label: "Merge this change", yes: "Yes, merge",
-      confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + (c.author ? ", by @" + c.author : "") + ", is merged into “" + (shape.branch || "the main branch") + "” on GitHub, as " + asWho() + ": the same as pressing GitHub's own merge button.",
+      confirm: ["Change #" + c.number + (c.title ? " “" + short(c.title, 80) + "”" : "") + (c.author ? ", by @" + c.author : "") + ", is merged into “" + (shape.branch || "the main branch") + "” on GitHub, as " + asWho() + ": the same as pressing GitHub's own merge button" + ({squash: ", squashed into one commit (the kind of merge this project allows)", rebase: ", rebased onto the branch (the kind of merge this project allows)"}[access && access.merge_kind] || "") + ".",
         "Only the version this page read is merged. If it has changed since, or the project's own rules are not met, GitHub refuses and nothing happens.",
         "It has passed " + (tested ? "its tests and " : "") + "its review. Once merged it rides to the line that releases it, or it is done."],
       run: async () => { await send("projects/" + project + "/merge", {change: c.number});
@@ -355,7 +355,7 @@ function outOfBin(i) {
 function openStuck(i) {
   // A change the line could not carry further: it is in the bin, and it is still the change it was at the front door.
   const c = state && (state.open || []).find(x => x.number === i.number);
-  drawer(i.title || "Change #" + i.number, [["Change", "#" + i.number + (c && c.draft ? " (a draft)" : "")], ["Where it is", "In the bin: the line could not carry it further, and it waits for a person to decide."], ["Why it is here", i.why], ["For", i.waited],
+  drawer(i.title || "Change #" + i.number, [["Change", "#" + i.number + (c && c.draft ? " (a draft)" : "")], ["Where it is", i.kind === "by_hand" ? "In the bin: a person rejected it as it stands, and it waits there until a person decides what happens to it." : "In the bin: the line could not carry it further, and it waits for a person to decide."], ["Why it is here", i.why], ["For", i.waited],
     ["Where it stood at the front door", c && c.stands ? standLabel(c.stands) : null], ["Tests", c && c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c && c.tests === "passed" ? "Passed" : null],
     ["Sent back", c && c.sent_back ? plural(c.sent_back, "time") : null], ["The review says", c && c.in_short, true], ["Author", c && c.author ? "@" + c.author : null]], i.url, null, outOfBin(i), "change|" + i.number);
 }
@@ -575,7 +575,7 @@ function build() {
     spots["undone:" + line.id] = {x: boxMid - 53, y: y + BT + 50, cols: 3, rows: 1, dx: STEP, dy: 0, at: boxMid};
   });
   if (shape.bin) {
-    svg.append(skip(G.binX, lastY + BT + 70, 150, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
+    svg.append(skip(G.binX, lastY + BT + 70, 150, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. What a person put here, a person can take out again; what the factory put here leaves when its cause is dealt with."]], null,
       {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => i.change ? openStuck(i) : openRequest(i, "the bin")}))})));
     spots.bin = {x: G.binX - 56, y: lastY + BT + 76, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
     G.binTop = lastY + BT + 50; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
@@ -636,6 +636,11 @@ const STEP_WORDS = {opened: "was opened", new_version: "was reworked: a new vers
   held: "was held at the gate for a person", released: "was released, and completed", undone: "was undone after release: it waits for a person", failed: "failed part-way: it waits for a person", stopped: "was stopped before the gate: nothing was released",
   binned: "was sent to the bin", arrived: "arrived", left: "left: taken up, or closed"};
 function sentence(s) {
+  if (s.step === "asked_unbin") {
+    const title = (s.change != null ? (past.changes[s.change] || {}) : ((past.requests || {})[s.request] || {})).title, name = (s.change != null ? "#" : "Request #") + s.item + (title ? " “" + short(title, 48) + "”" : "");
+    return s.unsure ? name + ": it was asked from the app that it be taken out of the bin" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was."
+      : name + " was taken out of the bin from the app" + (s.by ? ", by @" + s.by : "") + ".";
+  }
   if (s.request != null) {
     const title = ((past.requests || {})[s.request] || {}).title, name = "Request #" + s.request + (title ? " “" + short(title, 48) + "”" : "");
     if (s.step === "go_ahead") return s.unsure ? name + ": the go-ahead was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was given."
@@ -643,8 +648,6 @@ function sentence(s) {
     return s.step === "arrived" ? name + (s.from === "bin" ? " was taken out of the bin, back to the “" : " arrived in the “") + s.hopper + "” hopper." : s.step === "binned" ? name + " landed in the bin" + (s.why ? " (" + short(s.why, 60) + ")" : "") + "."
       : name + " left " + (s.from === "bin" ? "the bin" : "its hopper") + ": taken up, or closed.";
   }
-  if (s.step === "asked_unbin") return "#" + s.item + (s.unsure ? ": it was asked from the app that it be taken out of the bin" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was."
-    : " was taken out of the bin from the app" + (s.by ? ", by @" + s.by : "") + ".");
   if (s.step === "asked_send_back" || s.step === "asked_bin") { const t = (past.changes[s.change] || {}).title, name = "#" + s.change + (t ? " “" + short(t, 48) + "”" : ""), what = s.step === "asked_bin" ? "sent to the bin" : "sent back";
     return s.unsure ? name + ": it was asked from the app that it be " + what + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was."
       : name + " was " + what + " from the app" + (s.by ? ", by @" + s.by : "") + (s.why ? ": “" + short(s.why, 90) + "”" : "") + "."; }

@@ -45,11 +45,11 @@ import time
 import urllib.error
 import webbrowser
 
-from . import __version__, config, describe, kept, status
+from . import __version__, config, describe, kept, review_gate, status
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
-ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history)")
+ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history|access)")
 PAGE = pathlib.Path(__file__).with_name("app_page.html")
 KEPT_SECONDS = 300               # how long an answer worked out from GitHub is handed out again. A reading of a busy
                                  # project is several hundred requests, and a person has 5,000 an hour for everything
@@ -74,23 +74,46 @@ def who(headers) -> dict:
     return {"login": None, "where": "local", "may": [LOOK]}
 
 
+def github_login(token: str, opener=urllib.request.urlopen) -> dict | None:
+    """Whose access this is, as GitHub names them: {"login", "name"}. None when GitHub will not say. One request."""
+    req = urllib.request.Request(f"{review_gate.API}/user", headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                                                       "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory"})
+    try:
+        with opener(req, timeout=30) as resp:
+            found = json.loads(resp.read())
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    login = found.get("login") if isinstance(found, dict) else None
+    return {"login": login, "name": " ".join(str(found.get("name") or "").split())[:80] or None} if isinstance(login, str) and login else None
+
+
+# What a person's standing on the repository lets them do there, in GitHub's own terms. Deciding from the app
+# (releasing what is held, giving a go-ahead) will be for those GitHub lets write: the app will act AS them, so
+# GitHub enforces it; this only says what to expect.
+STANDINGS = (("admin", "admin"), ("maintain", "write"), ("push", "write"), ("triage", "read"), ("pull", "read"))
+
+
 class Projects:
     """The projects this server answers for, and the answers it is keeping. One project, on your own machine.
 
     The interface a hosted server keeps: `names()`, `describe(project)`, `state(project)`. Behind it there may be
     a database; here there is GitHub, asked afresh when an answer is older than KEPT_SECONDS."""
 
-    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None, histories=None, start=None):
+    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None, histories=None, start=None, whoami=None):
         # GitHub is asked through kept.KeptHub: what it said last time is kept on this machine, and it is asked only
         # whether that changed, which GitHub does not count against the login's hourly allowance.
         # What has happened is kept too (history.py), with the last reading whole: the floor shows at once when
         # the app starts, and GitHub is read behind it. A hub of the caller's own (a test's) keeps nothing on disk.
+        own = hub is None            # no hub of the caller's: this is the real thing, reading GitHub with the person's access
         histories = histories or (kept_history.history_for if hub is None else lambda name: kept_history.History())
         hub = hub or (lambda name, token: kept.KeptHub(name, token, kept.store_for(name)))
         self.hubs = {name: hub(name, token) for name, token in tokens.items()}
         self.histories = {name: histories(name) for name in tokens}
         self.clock, self.kept, self.lock, self.small = clock, {}, threading.Lock(), threading.Lock()
         self.start = start or (lambda work: threading.Thread(target=work, daemon=True).start())
+        # Whose access this server reads GitHub with: asked once, when first wanted.
+        self.whoami = whoami or (lambda: github_login(next(iter(tokens.values()))) if own and tokens else None)
+        self.me = False              # False: not asked yet
         self.afresh = set()          # projects whose next reading is waited for: the person asked for it
         self.behind = {}             # project: (when a reading behind the scenes began, why it failed or None, whether it is still going)
 
@@ -200,6 +223,27 @@ class Projects:
         began, failed, going = self.behind[project]
         return {**old, "reading": going, "reading_failed": failed}
 
+    def login(self) -> dict | None:
+        if self.me is False:
+            try:
+                self.me = self.whoami()
+            except Exception:  # noqa: BLE001  not knowing who is asking must not stop anybody looking
+                self.me = None
+        return self.me
+
+    def access(self, project: str) -> dict:
+        """What the person this server reads GitHub as may do on a project, as GitHub says: `standing` is admin,
+        write, read or none. Nothing can be decided from the app yet, so `may` is still only looking;
+        `could_decide` says whether GitHub would let them once the app can act."""
+        def work():
+            said = self.hubs[project].get("")
+            rights = said.get("permissions") if isinstance(said, dict) and isinstance(said.get("permissions"), dict) else {}
+            standing = next((to for key, to in STANDINGS if rights.get(key) is True), "none")
+            me = self.login() or {}
+            return {"project": project, "login": me.get("login"), "name": me.get("name"), "standing": standing, "may": [LOOK],
+                    "could_decide": standing in ("admin", "write")}
+        return self._ask(project, "access", work)
+
     def state(self, project: str) -> dict:
         report = self._report(project)
         strip = lambda changes: [{k: v for k, v in c.items() if k != "events"} for c in changes]      # noqa: E731
@@ -253,7 +297,8 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
     path, _, query = path.partition("?")
     path = path.rstrip("/")
     if path == "/api/v1/me":
-        return 200, {**asker, "factory_version": __version__, "read_only": True}
+        me = (projects.login() or {}) if asker["where"] == "local" else {}      # on your own machine, you are whoever the GitHub access is
+        return 200, {**asker, "login": asker["login"] or me.get("login"), "name": me.get("name"), "factory_version": __version__, "read_only": True}
     if path == "/api/v1/projects":
         return 200, {"projects": [{"id": name} for name in projects.names()]}
     route = ROUTE.fullmatch(path)

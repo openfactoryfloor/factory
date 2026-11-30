@@ -101,7 +101,7 @@
 <header>
   <h1>The factory floor</h1>
   <span class="project" id="project"></span>
-  <span class="meta"><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button></span>
+  <span class="meta"><span id="who"></span><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button></span>
 </header>
 <div id="notices"></div>
 <div id="stage"><p class="notice" id="reading">Reading the factory's shape…</p></div>
@@ -314,8 +314,8 @@ function build() {
   shape.lines.forEach((line, i) => {
     const y = top2 + i * lineGap + 78, stations = line.stations, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(76, Math.min(PW, step - 22));
     G.lineOn[line.id] = y + (BT - CH) / 2;
-    add(svg, band(G.trunkX + BT - 6, y, G.lowX - 136, y), plate(150, y - 34, short(line.id, 16)),
-        S("text", {class: "small", x: 84, y: y + BT + 16}, "fed by " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), 34)));
+    add(svg, band(G.trunkX + BT - 6, y, G.lowX - 136, y), S("text", {class: "zone", x: 96, y: y - 42}, "release line"), plate(150, y - 34, short(line.id, 16)),
+        S("text", {class: "small", x: 84, y: y + BT + 16}, "takes changes to " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), 34)));
     G.stations[line.id] = [];
     stations.forEach((st, k) => {
       const x = x0 + step * k + step / 2;
@@ -776,6 +776,7 @@ async function read(again) {
     if (!project) project = (await api("projects")).projects[0].id;
     document.getElementById("project").textContent = project;
     if (!shape) { shape = await api("projects/" + project + "/describe"); build(); }
+    if (!access) whoIsLooking();
     if (!state) notice("Reading today's work from GitHub. A busy project takes up to a minute…");
     const fresh = await api("projects/" + project + "/state" + (again ? "?fresh=1" : ""));
     state = fresh; at = null; build();
@@ -789,7 +790,19 @@ async function read(again) {
 // The floor was shown from the last reading that was kept, and this page's own server is reading GitHub behind
 // it. Ask the server (never GitHub) whether that has finished, a bounded number of times, and show the newer
 // reading when it has: at once if the person is looking at "now", otherwise when they come back to it.
-let newer = null, tries = 0;
+let newer = null, tries = 0, access = null;
+async function whoIsLooking() {
+  // Who the app is looking as, and what GitHub lets them do on this project. Shown, not yet used: nothing can be
+  // decided from this page. Not knowing never stops anybody looking.
+  try {
+    access = await api("projects/" + project + "/access");
+    const can = {admin: "an admin of this project", write: "may change this project", read: "may read this project", none: "no standing on this project"}[access.standing] || "";
+    const who = document.getElementById("who");
+    who.textContent = (access.login ? "@" + access.login : "your GitHub access") + (can ? " · " + can : "");
+    who.title = access.could_decide ? "GitHub lets you write to this project, so you will be able to decide from here (release what is held, give a go-ahead) once the app can act. Today it only looks."
+      : "GitHub lets you read this project. Deciding from here, when the app can act, will be for people GitHub lets write to it.";
+  } catch (e) { access = {}; }
+}
 async function lookForNewer() {
   if (reading || ++tries > 36) return;      // under five minutes in all: the server never starts a second reading for these asks
   try {

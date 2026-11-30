@@ -86,11 +86,19 @@ class Fake:
     def history(self, project):
         return {"steps": []}
 
+    def login(self):
+        return {"login": "bob", "name": "Bob"}
+
+    def access(self, project):
+        return {"project": project, "login": "bob", "standing": "write", "may": ["look"], "could_decide": True}
+
 
 class Answers(unittest.TestCase):
     def test_the_three_questions_and_who_is_asking(self):
         me = app.answer(Fake(), "/api/v1/me", {})[1]
         self.assertEqual((me["where"], me["may"], me["read_only"]), ("local", ["look"], True))
+        self.assertEqual((me["login"], me["name"]), ("bob", "Bob"))          # on your own machine, you are whoever the GitHub access is
+        self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/access", {})[1]["standing"], "write")
         self.assertEqual(app.answer(Fake(), "/api/v1/projects", {}), (200, {"projects": [{"id": "example/shop"}]}))
         self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/describe", {}), (200, {"project": "example/shop"}))
         self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/state?x=1", {})[0], 200)
@@ -179,6 +187,55 @@ class Kept(unittest.TestCase):
         with self.assertRaises(app.CannotAnswer) as said:
             projects.describe("example/gone")
         self.assertIn("cannot be read", str(said.exception))
+
+
+class WhoIsLooking(unittest.TestCase):
+    def test_what_github_lets_them_do_is_said_and_nothing_more_is_allowed_yet(self):
+        class Repo:
+            def __init__(self, name, token):
+                self.rights = {"example/admin": {"admin": True, "push": True, "pull": True}, "example/write": {"push": True, "pull": True},
+                               "example/read": {"pull": True}, "example/none": {}}[name]
+
+            def get(self, path):
+                assert path == ""
+                return {"permissions": self.rights}
+        names = ("example/admin", "example/write", "example/read", "example/none")
+        asked = []
+        projects = app.Projects({n: "t" for n in names}, hub=Repo, whoami=lambda: asked.append(1) or {"login": "bob", "name": None})
+        said = {n: projects.access(n) for n in names}
+        self.assertEqual([said[n]["standing"] for n in names], ["admin", "write", "read", "none"])
+        self.assertEqual([said[n]["could_decide"] for n in names], [True, True, False, False])
+        self.assertEqual({tuple(said[n]["may"]) for n in names}, {("look",)})           # nothing can be decided from the app yet
+        self.assertEqual((said["example/read"]["login"], len(asked)), ("bob", 1))       # GitHub is asked who once
+
+    def test_not_knowing_who_never_stops_anybody_looking(self):
+        def broken():
+            raise OSError("no network")
+        projects = app.Projects({"example/shop": "t"}, hub=lambda n, t: None, whoami=broken)
+        self.assertIsNone(projects.login())
+        self.assertEqual(app.answer(projects, "/api/v1/me", {})[1]["login"], None)
+
+    def test_github_names_the_login(self):
+        class Resp:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return self.body
+        seen = []
+
+        def opener(req, timeout):
+            seen.append((req.full_url, req.get_header("Authorization")))
+            return Resp(b'{"login": "bob", "name": "Bob  B"}')
+        self.assertEqual(app.github_login("tok", opener), {"login": "bob", "name": "Bob B"})
+        self.assertEqual(seen, [("https://api.github.com/user", "Bearer tok")])
+        self.assertIsNone(app.github_login("tok", lambda req, timeout: Resp(b"[]")))
 
 
 class Finding(unittest.TestCase):

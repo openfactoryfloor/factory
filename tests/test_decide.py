@@ -378,6 +378,26 @@ class FromTheApp(unittest.TestCase):
         app.act(squash, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')
         self.assertEqual(sent.seen[-1][2]["merge_method"], "squash")
 
+    def test_binned_taken_out_and_binned_again_is_not_held_up(self):
+        import time
+        sent = Sent()
+        deciding = projects(True, sent=sent)
+        in_bin = {**report(), "hoppers": {"hoppers": [], "bin": {"items": [{"number": 12, "kind": "by_hand", "change": True}]}}}
+        ask = lambda made, what, body: app.act(made, f"/api/v1/projects/example/shop/{what}", {}, body)[0]      # noqa: E731
+        self.assertEqual(ask(deciding, "bin", b'{"change": 12, "reason": "Not wanted."}'), 200)
+        deciding._report = lambda project: in_bin
+        time.sleep(1.1)                                                  # notes are timed to the second
+        self.assertEqual(ask(deciding, "unbin", b'{"item": 12}'), 200)
+        deciding._report = lambda project: report()
+        time.sleep(1.1)
+        self.assertEqual(ask(deciding, "bin", b'{"change": 12, "reason": "Still not wanted."}'), 200)      # the taking out undid the first
+        self.assertEqual(ask(deciding, "bin", b'{"change": 12, "reason": "Still not wanted."}'), 409)      # but twice running is still refused
+        again = projects(True, sent=sent)                               # and after a restart, by the notes
+        again.histories["example/shop"] = deciding.histories["example/shop"]
+        self.assertEqual(ask(again, "bin", b'{"change": 12, "reason": "Still not wanted."}'), 409)
+        again._report = lambda project: in_bin
+        self.assertEqual(ask(again, "unbin", b'{"item": 12}'), 200)
+
     def test_reading_access_or_an_archived_project_decides_nothing(self):
         for hub in (lambda n, t: Hub(rights={"pull": True}), lambda n, t: Hub(archived=True)):
             sent = Sent()

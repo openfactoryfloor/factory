@@ -135,8 +135,13 @@ class History:
         now = now or datetime.datetime.now(datetime.timezone.utc)
         want, field = {"release": ("asked_release", "line"), "merge": ("asked_merge", "change"), "send-back": ("asked_send_back", "change"),
                        "bin": ("asked_bin", "change"), "unbin": ("asked_unbin", "item")}.get(what, ("go_ahead", "request"))
+        # Putting in the bin and taking out undo each other: what was asked last is what counts.
+        undo = {"bin": "asked_unbin", "unbin": "asked_bin"}.get(what)
         with self.lock:
             times = [s.get("when") for s in self.steps.values() if s.get("step") == want and s.get(field) == of and (head is None or s.get("head") == head)]
+            undone = [s.get("when") for s in self.steps.values() if undo and s.get("step") == undo and (s.get("change") == of or s.get("item") == of)]
+        if times and any(isinstance(u, str) and all(isinstance(t, str) and u > t for t in times) for u in undone):
+            return None
         read = []
         for t in times:                                  # a note that cannot be read is passed over; it does not hide the others
             try:

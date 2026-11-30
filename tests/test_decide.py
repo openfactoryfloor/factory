@@ -223,6 +223,15 @@ class FromTheApp(unittest.TestCase):
         self.assertEqual(len(sent.seen), 1)
         looking = projects(False, sent=sent)
         self.assertEqual((app.act(looking, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')[0], len(sent.seen)), (409, 1))
+        # A reading handed out while a newer one is being made is not merged by; release and go-ahead are not held to that.
+        for stale in ({"reading": True}, {"reading": False, "reading_failed": "GitHub could not be reached."}):
+            old = projects(True, sent=sent)
+            old._report = lambda project, stale=stale: {**report(), **stale}
+            code, body = app.act(old, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')
+            self.assertEqual((code, len(sent.seen)), (409, 1))
+            self.assertIn("Read again", body["error"])
+            self.assertEqual(app.act(old, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)
+            sent.seen.pop()
 
     def test_reading_access_or_an_archived_project_decides_nothing(self):
         for hub in (lambda n, t: Hub(rights={"pull": True}), lambda n, t: Hub(archived=True)):

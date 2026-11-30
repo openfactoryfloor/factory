@@ -319,6 +319,11 @@ class Projects:
                     done = decide.release_held(gh, cfg, report, mark[2], self.opener)
                     note = {"line": done["line"], "step": "asked_release", "carries": done["carries"]}
                 elif what == "merge":
+                    # A merge is judged by what the reading says has passed, so the reading must be a young one:
+                    # one handed out while a newer is being made may be minutes old, or from before a restart, and
+                    # a review may have gone against the change since without its version moving.
+                    if report.get("reading") or report.get("reading_failed"):
+                        raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Read again”, look at the change once more, then merge.")
                     done = decide.merge(gh, cfg, report, number, self.opener)
                     note = {"change": number, "step": "asked_merge"}
                 else:

@@ -1,4 +1,4 @@
-"""Deciding from the app: the two things a person may do there, done on GitHub as that person.
+"""Deciding from the app: the three things a person may do there, done on GitHub as that person.
 
     merge        merge a change that has passed and is waiting for a person: the same as pressing GitHub's own
                  merge button, and only the version this app read (GitHub refuses if it has moved since, or if
@@ -53,10 +53,11 @@ def send(gh, path: str, body: dict, opener=urllib.request.urlopen, method: str =
     except urllib.error.HTTPError as e:
         if e.code >= 500:
             raise NotKnown(f"GitHub failed while answering (HTTP {e.code}), so it is not known whether this was done. Look on GitHub before trying again.") from e
-        why = {405: "GitHub will not merge it as it stands (the project's rules are not met, or it cannot be merged cleanly)",
+        why = {405: "GitHub will not merge it as it stands (the project's rules are not met, it cannot be merged cleanly, or the project allows only another kind of merge)",
                409: "it has changed since this page read it: read the project again and look at it once more",
                401: "the access is not accepted", 403: "your account may not do this on this project", 404: "it was not found, or your account may not do this here",
-               422: "GitHub would not accept it as asked (the release workflow may not take a typed word, or the label may not exist)"}.get(e.code, f"HTTP {e.code}")
+               422: "GitHub would not accept it as asked" + (" (the release workflow may not take a typed word)" if path.endswith("/dispatches")
+                                                               else " (the label may not exist)" if path.endswith("/labels") else "")}.get(e.code, f"HTTP {e.code}")
         raise Refused(f"GitHub refused: {why}. Nothing was changed.") from e
     except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
         raise NotKnown("GitHub could not be reached, so it is not known whether this was done. Look on GitHub before trying again.") from e

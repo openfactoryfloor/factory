@@ -49,9 +49,9 @@
   .arm { fill: var(--stop); transition: transform .5s ease, fill .5s; }
   .arm.up { transform: translateY(-46px); fill: var(--go); }
   .belt.rework { fill: color-mix(in srgb, var(--stop) 38%, var(--belt)); }
-  .bay { fill: color-mix(in srgb, var(--wait) 16%, var(--floor)); stroke: var(--wait); stroke-width: 1.5; stroke-dasharray: 6 4; } .bay.stop { fill: color-mix(in srgb, var(--stop) 13%, var(--floor)); stroke: var(--stop); }
-  .bay-line { stroke: var(--wait); stroke-width: 2; stroke-dasharray: 3 3; } .bay-line.stop { stroke: var(--stop); }
-  .bay-text { fill: color-mix(in srgb, var(--wait) 70%, var(--ink)); font: 600 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; } .bay-text.stop { fill: color-mix(in srgb, var(--stop) 75%, var(--ink)); }
+  .bay { fill: color-mix(in srgb, var(--wait) 16%, var(--floor)); stroke: var(--wait); stroke-width: 1.5; stroke-dasharray: 6 4; } .bay.stop { fill: color-mix(in srgb, var(--stop) 13%, var(--floor)); stroke: var(--stop); } .bay.go { fill: color-mix(in srgb, var(--go) 13%, var(--floor)); stroke: var(--go); }
+  .bay-line { stroke: var(--wait); stroke-width: 2; stroke-dasharray: 3 3; } .bay-line.stop { stroke: var(--stop); } .bay-line.go { stroke: var(--go); }
+  .bay-text { fill: color-mix(in srgb, var(--wait) 70%, var(--ink)); font: 600 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; } .bay-text.stop { fill: color-mix(in srgb, var(--stop) 75%, var(--ink)); } .bay-text.go { fill: color-mix(in srgb, var(--go) 70%, var(--ink)); }
   .livebox { fill: color-mix(in srgb, var(--go) 16%, var(--card)); stroke: var(--go); stroke-width: 2; }
   .crate { cursor: pointer; transition: opacity .4s; }
   .crate rect { fill: var(--crate); stroke: var(--crate-edge); stroke-width: 1.5; }
@@ -219,13 +219,13 @@ function build() {
   // window, it is drawn wider and scaled down so that the whole of it shows; a floor of many lines keeps its size,
   // scrolls, and (while the history plays) follows the action.
   const wide = Math.round(stage.clientWidth || 1200), room = Math.max(360, window.innerHeight - stage.getBoundingClientRect().top - window.scrollY - (document.getElementById("history").offsetHeight || 78) - 8);
-  const tall = BELT + BT + 172 + BT + 28 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 138 : 112), fit = room / tall;
+  const tall = BELT + BT + 172 + BT + 28 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 176 : 112), fit = room / tall;
   fits = fit >= 0.7;
   W = Math.max(900, Math.min(1900, Math.round(fits && fit < 1 ? wide / fit : wide)));
-  const over = BELT + BT + 172, top2 = over + BT + 28, H = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 138 : 112);
+  const over = BELT + BT + 172, top2 = over + BT + 28, H = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 176 : 112);
   spots = {}; arms = {}; lamps = {}; counts = {}; crates = new Map(); where = new Map();
   G = {W, on: BELT + (BT - CH) / 2, loopY: BELT - 128, loop: BELT - 128 + (BT - CH) / 2, over, overOn: over + (BT - CH) / 2, rightX: W - 100, lowX: W - 100, trunkX: 30,
-       bench: W * 0.40, tests: W * 0.55, review: W * 0.70, readyB: W - 120, lineOn: {}, gateX: {}, stations: {}, binX: W - 82};
+       bench: W * 0.36, tests: W * 0.50, review: W * 0.64, merge: W * 0.78, readyB: W - 120, lineOn: {}, gateX: {}, stations: {}, binX: 30 + BT / 2 + 58};
   G.upright = x => x + (BT - CW) / 2;                      // where a crate rides in an upright belt at x
   svg = S("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "A drawing of the factory: hoppers, a conveyor through the stations every change passes, a rework loop, holding bays, the bin, and each release line."});
   const hoppers = shape.hoppers || [], n = hoppers.length, zoneEnd = Math.max(280, G.bench - PW / 2 - 30), hw = Math.min(150, (zoneEnd - 50) / (n + 1) - 18);
@@ -233,9 +233,9 @@ function build() {
   // The belts first, so that everything else stands over them: the main belt, down the right side, back along
   // under the front door, and down the left side to each line. One belt, one width, all the way.
   const lastY = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78;
-  add(svg, band(30, BELT, G.rightX + BT, BELT), band(G.rightX, BELT, G.rightX, over + BT), band(G.rightX + BT, over, G.trunkX, over), band(G.trunkX, over, G.trunkX, lastY + BT));
-  // Past "completed" the belt runs on down the right side to the bin: the very end of the line.
-  if (shape.bin && nLines) svg.append(band(G.lowX, top2 + 78, G.lowX, lastY + BT + 36));
+  add(svg, band(30, BELT, G.rightX + BT, BELT), band(G.rightX, BELT, G.rightX, over + BT), band(G.rightX + BT, over, G.trunkX, over), band(G.trunkX, over, G.trunkX, lastY + BT + (shape.bin ? 50 : 0)));
+  // The bin is under the left side, where the belt comes down to the release lines: what is bound for it drops
+  // out there, before any line's stations. It never reaches a gate.
   G.drop = {};                                               // where work plops out of each hopper onto the belt
   hoppers.forEach((h, i) => {
     const x = 50 + hw / 2 + i * (hw + 18) + 10; G.drop[h.id] = x; if (h.pick_up === "agent" && G.drop[""] == null) G.drop[""] = x;
@@ -276,14 +276,19 @@ function build() {
       null, {title: "Here now", items: placedAt(kind).concat(kind === "review" ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))})));
     spots[kind] = queue(x, (i === 0 ? G.bench : G.tests) + PW / 2 + 6);
     spots["in:" + kind] = inside(x, BELT, PW, x, kind);
-    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, PW + 30, 52, "holding bay: needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
+    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, PW + 30, 52, "needs a person's review", "wait")); spots["hold:review"] = {x: x - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
   });
   if (!spots.tests) { spots.tests = spots.review || queue(G.tests, G.bench + PW / 2 + 6); spots["in:tests"] = spots["in:review"] || spots.tests; }
   if (!spots.review) { spots.review = spots.tests; spots["in:review"] = spots["in:tests"]; }
   if (!spots["hold:review"]) spots["hold:review"] = spots.review;
-  const readyA = lastDoor + PW / 2 + 14;
-  add(svg, S("text", {class: "zone", x: readyA, y: BELT - 34}, "ready to merge"));
-  spots.ready = {x: readyA, y: G.on, cols: Math.max(1, Math.floor((G.readyB - readyA) / STEP)), rows: 2, dx: STEP, dy: -(CH + 3)};
+  // The merge: its own station, the last of the front door. Work that has passed waits in the bay under it until
+  // it is accepted; then the station takes it in, ticks it, and sends it on to its line.
+  svg.append(hit(portal(G.merge, BELT, PW, "merge", "accepted", "st:merge"), "The merge", () => drawer("Merge", [["What it is", "Where a change that has passed is accepted onto the branch. From here it rides to the line that releases it, or it is done."],
+    ["Waiting below", "Changes that have passed their tests and their review, and are waiting for a person to merge them. The factory does not merge by itself."],
+    ["When nothing waits", "A change merged as soon as it passed (by a person, or by GitHub's own auto-merge where the project has switched it on) goes straight through this station and never sits in the bay."]], null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))})));
+  svg.append(holdingBay(G.merge, BELT + BT + 40, PW + 30, 52, "waiting for a person to merge", "go"));
+  spots.ready = {x: G.merge - (PW + 30) / 2 + 6, y: BELT + BT + 44, cols: Math.floor((PW + 22) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.merge};
+  spots["in:merge"] = inside(G.merge, BELT, PW, G.merge, "ready");
   spots.gone = {x: -80, y: BELT, cols: 1, rows: 1, dx: 0, dy: 0};
   const bin = state && state.hoppers ? state.hoppers.bin : null;
   // On the way down: accepted work that no release line carries is done, and leaves here.
@@ -329,13 +334,16 @@ function build() {
         ["In the last " + (state ? state.days : 7) + " days", now ? plural(now.released, "release") + ", " + now.held + " held, " + now.undone + " undone, " + now.failed + " failed" : null],
         ["Watched afterwards", line.watch ? "Yes, by " + line.watch : "No watch is named for this line."]], now && now.now ? now.now.url : null); }));
     spots["dock:" + line.id] = {x: liveX + 8, y: G.lineOn[line.id], cols: 3, rows: 1, dx: STEP, dy: 0};
+    // A release that went out and was undone, or failed part-way, is not binned: it waits here for a person.
+    svg.append(holdingBay(liveX + 61, y + BT + 48, 122, 28, "undone: needs a person", "stop"));
+    spots["undone:" + line.id] = {x: liveX + 8, y: y + BT + 52, cols: 3, rows: 1, dx: STEP, dy: 0, at: liveX + 61};
   });
   if (shape.bin) {
-    svg.append(skip(G.binX, lastY + BT + 40, 150, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
+    svg.append(skip(G.binX, lastY + BT + 70, 150, "the bin", bin ? bin.items.length : null, () => drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. Nothing goes from here back onto a line without passing a hopper."]], null,
       {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => openRequest(i, "the bin")}))})));
-    spots.bin = {x: G.binX - 56, y: lastY + BT + 46, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
-    G.binTop = lastY + BT + 20; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
-    svg.append(S("text", {class: "small", x: G.binX - 92, y: lastY + BT + 70, "text-anchor": "end"}, "marked for the bin: rides past every station, and drops in at the end"));
+    spots.bin = {x: G.binX - 56, y: lastY + BT + 76, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
+    G.binTop = lastY + BT + 50; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
+    svg.append(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 106}, "marked for the bin: drops out here,"), S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 120}, "before any release line"));
   }
   crateLayer = S("g");
   svg.append(crateLayer);
@@ -385,7 +393,7 @@ function liveLayout() {
 }
 function openMerged(n) { const c = state && (state.accepted || []).find(x => x.number === n); if (c) openChange(c); else drawer("Change #" + n, [["Where it stands", "Accepted, and on its release line."]]); }
 const STEP_WORDS = {opened: "was opened", new_version: "was reworked: a new version", tests_passed: "passed its tests", tests_failed: "failed its tests", review_passed: "passed review", sent_back: "was sent back by review", merged: "was accepted", closed: "was closed without being accepted",
-  held: "was held at the gate for a person", released: "was released, and completed", undone: "was undone after release, and sent to the bin", failed: "failed part-way, and was sent to the bin", stopped: "was stopped before the gate: nothing was released",
+  held: "was held at the gate for a person", released: "was released, and completed", undone: "was undone after release: it waits for a person", failed: "failed part-way: it waits for a person", stopped: "was stopped before the gate: nothing was released",
   binned: "was sent to the bin", arrived: "arrived", left: "left: taken up, or closed"};
 function sentence(s) {
   if (s.request != null) {
@@ -395,7 +403,7 @@ function sentence(s) {
   }
   const title = s.change != null ? (past.changes[s.change] || {}).title : null, where = s.station && (s.step === "stopped" || s.step === "failed") ? " at “" + short(s.station, 30) + "”" : "";
   return s.change != null ? "#" + s.change + (title ? " “" + short(title, 48) + "”" : "") + " " + STEP_WORDS[s.step] + (s.step === "binned" && s.why ? " (" + short(s.why, 60) + ")" : "") + (s.by ? ", by " + s.by : "") + "."
-    : "A release on “" + s.line + "” " + (s.step === "stopped" ? "was stopped" + where + ", before the gate: nothing was released" : s.step === "failed" ? "failed" + where + ", and was sent to the bin" : STEP_WORDS[s.step])
+    : "A release on “" + s.line + "” " + (s.step === "stopped" ? "was stopped" + where + ", before the gate: nothing was released" : s.step === "failed" ? "failed" + where + ": it waits for a person" : STEP_WORDS[s.step])
       + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + (s.by ? ", started by " + s.by : "") + ".";
 }
 function carriers() {
@@ -436,7 +444,7 @@ function pastLayout(index) {
       gates[s.line] = s.step;
       if (s.step === "released") completed[s.line] = (completed[s.line] || 0) + (s.carries || []).length;
       if (s.step === "undone") completed[s.line] = Math.max(0, (completed[s.line] || 0) - (s.carries || []).length);
-      if (s.step === "undone" || s.step === "failed") { for (const k of s.carries || []) { at_.set(k, "bin"); tone.set(k, "stop"); } continue; }
+      if (s.step === "undone" || s.step === "failed") { for (const k of s.carries || []) { at_.set(k, "undone:" + s.line); tone.set(k, "stop"); } continue; }
       if (s.step === "released") { for (const k of docked[s.line] || []) if (at_.get(k) === "dock:" + s.line) at_.delete(k); docked[s.line] = (s.carries || []).slice(-3); for (const k of s.carries || []) at_.delete(k); }
       for (const k of s.step === "released" ? docked[s.line] : s.carries || []) { at_.set(k, s.step === "released" ? "dock:" + s.line : "gate:" + s.line); tone.set(k, s.step === "released" ? "go" : s.step === "held" ? "wait" : "stop"); }
     }
@@ -465,8 +473,8 @@ function slots(layout) {
   return out;
 }
 const lineId = w => w.startsWith("in:gate:") ? w.slice(8) : w.startsWith("in:st:") ? w.split(":")[2] : w.split(":")[1];
-const netOf = w => !w ? null : ["bench", "tests", "review", "ready", "back", "hold:review", "in:built", "in:tests", "in:review"].includes(w) ? "main" : w === "out" ? "over"
-  : w === "bin" ? "bin" : w.startsWith("gate:") || w.startsWith("dock:") || w.startsWith("wait:") || w.startsWith("in:gate:") || w.startsWith("in:st:") ? "line:" + lineId(w) : null;
+const netOf = w => !w ? null : ["bench", "tests", "review", "ready", "back", "hold:review", "in:built", "in:tests", "in:review", "in:merge"].includes(w) ? "main" : w === "out" ? "over"
+  : w === "bin" ? "bin" : w.startsWith("gate:") || w.startsWith("dock:") || w.startsWith("wait:") || w.startsWith("in:gate:") || w.startsWith("in:st:") || w.startsWith("undone:") ? "line:" + lineId(w) : null;
 const kindOf = w => netOf(w) ? "belt" : "still";
 function route(from, to) {
   // The way from one place to another, as a crate would ride it: along the belt, up and over the rework loop,
@@ -478,16 +486,13 @@ function route(from, to) {
   const stop = p => p.x;                                   // a place is reached from the belt straight above or below it
   if (!a || !b || a === "bin") { pts.push({x: to.x, y: to.y}); return pts; }
   if (b === "bin") {
-    // Marked for the bin, or thrown out by a release that went wrong: always forwards. Along the belt past every
-    // station, down the right side, back along, down the left side, along the last line, and off the end of it
-    // down into the bin. Work already on a line carries on to the end of that line.
-    const y0 = onNet(a), right = G.upright(G.rightX), left = G.upright(G.trunkX), end = G.upright(G.lowX), last = G.lastLine ? G.lineOn[G.lastLine] : null;
-    if (last == null) { pts.push({x: to.x, y: to.y}); return pts; }
+    // Marked for the bin: along the belt past the front door's stations, down the right side, back along, and
+    // down the left side past where the release lines begin, to drop in. It never enters a line.
+    const y0 = onNet(a), right = G.upright(G.rightX), left = G.upright(G.trunkX);
     pts.push({x: from.x, y: y0});
-    if (a === "main") pts.push({x: right, y: y0}, {x: right, y: G.overOn});
-    if (a === "main" || a === "over") pts.push({x: left, y: G.overOn}, {x: left, y: last}, {x: end, y: last});
-    else pts.push({x: end, y: y0});
-    pts.push({x: end, y: G.binTop}, {x: to.x, y: G.binTop}, {x: to.x, y: to.y});
+    if (a === "main") pts.push({x: right, y: y0}, {x: right, y: G.overOn}, {x: left, y: G.overOn});
+    else pts.push({x: left, y: y0});
+    pts.push({x: left, y: G.binTop}, {x: to.x, y: G.binTop}, {x: to.x, y: to.y});
     return pts.filter((p, i) => i === 0 || Math.abs(p.x - pts[i - 1].x) > 0.5 || Math.abs(p.y - pts[i - 1].y) > 0.5);
   }
   const ax = stop(from, from.where), bx = stop(to, to.where), ay = onNet(a), by = onNet(b), rx = G.upright(G.rightX), tx = G.upright(G.trunkX), home = G.bench - CW / 2;
@@ -560,7 +565,7 @@ async function journey(g, from, to, s, run, nth = 0) {
   if (s.line) {
     // A release: the work goes through the line's stations in order, each taking it in and ticking it. At the
     // gate a held release stops and drops into the holding bay. One that fails, or is undone after going out,
-    // gets a cross and the bin's marker, and rides down to the bin.
+    // gets a cross and drops into the bay under "completed", to wait for a person.
     const stations = G.stations[s.line] || [], gateAt = stations.findIndex(st => st.gate), past_gate = from && from.where === "gate:" + s.line;
     const wentWrong = s.step === "failed" || s.step === "stopped" ? stations.findIndex(st => !st.gate && st.id === s.station) : -1;
     const sat = from && from.where.startsWith("in:st:" + s.line + ":") ? Number(from.where.split(":")[3]) : -1;       // stopped in a station earlier: it goes on from there
@@ -577,7 +582,7 @@ async function journey(g, from, to, s, run, nth = 0) {
       const p = slotOf(stations[k].spot, nth);
       if (here && !(k === sat)) await leg(here, p); else if (!here) appear(p);
       here = p;
-      if (k === wentWrong) { await verdict(g, "cross", stations[k].spot, run); return leg(here, to); }      // stays there (stopped), or rides to the bin (failed)
+      if (k === wentWrong) { await verdict(g, "cross", stations[k].spot, run); return leg(here, to); }      // stays there (stopped), or goes to wait for a person (failed)
       if (stations[k].gate && s.step === "held") { await verdict(g, "hold", stations[k].spot, run); return leg(here, to); }
       await verdict(g, "tick", stations[k].spot, run);
     }
@@ -602,6 +607,13 @@ async function journey(g, from, to, s, run, nth = 0) {
     await still(260);
     await verdict(g, "tick", "in:built", run);
     return leg(built, to);
+  }
+  if (s.step === "merged") {
+    // Accepted: out of the bay, into the merge station, ticked, and on to its line (or done).
+    const m = slotOf("in:merge");
+    if (from) await ride(g, [{x: from.x, y: from.y}, {x: from.x, y: G.on}, {x: m.x, y: G.on}, {x: m.x, y: m.y}], run); else appear(m);
+    await verdict(g, "tick", "in:merge", run);
+    return leg(m, to);
   }
   if (!from) return appear(to);
   if (s.step === "tests_passed" || s.step === "review_passed") await verdict(g, "tick", from.where, run);

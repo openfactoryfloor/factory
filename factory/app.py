@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import http.cookies
+import secrets
 import http.client
 import http.server
 import json
@@ -45,7 +47,7 @@ import time
 import urllib.error
 import webbrowser
 
-from . import __version__, config, decide, describe, kept, review_gate, status
+from . import __version__, config, decide, describe, kept, review_gate, signin, status
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
@@ -469,9 +471,104 @@ def act(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
         return 409, {"error": str(e)}
 
 
-def handler(projects: Projects, page: bytes):
+COOKIE = "factory_session"
+SESSION_SECONDS = 12 * 3600      # how long a sign-in lasts at most; the token's own life ends it sooner
+MAX_SESSIONS = 200
+
+
+class SignIns:
+    """The people signed in to a server that has no access of its own (`--sign-in`), and those part-way through.
+
+    Each person who signs in gets a `Projects` of their own, reading and deciding with THEIR token, and keeping
+    what it reads in memory only: one person's reading is never handed to another. Sessions are named by a long
+    random id in a cookie the page's script cannot read. Tokens live in memory, never on disk or in a log."""
+
+    def __init__(self, client_id: str, project: str, deciding: bool = False, opener=urllib.request.urlopen, clock=time.time, make=None):
+        # The clock is the wall's: a session's twelve hours pass while the machine sleeps too.
+        self.client_id, self.project, self.deciding, self.opener, self.clock = client_id, project, deciding, opener, clock
+        self.make = make or (lambda token: Projects({project: token}, deciding=deciding, whoami=lambda: github_login(token),
+                                                    hub=lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=kept.Keepalive()),
+                                                    histories=lambda name: kept_history.History()))
+        self.lock, self.pending, self.signed = threading.Lock(), {}, {}
+
+    def _sweep(self) -> None:
+        now = self.clock()
+        self.pending = {k: v for k, v in self.pending.items() if v["until"] > now}
+        self.signed = {k: v for k, v in self.signed.items() if v["until"] > now}
+
+    def begin(self) -> tuple[str, dict]:
+        """(a new session id, what the page shows: the code to type and where)."""
+        full = signin.SignInError("Too many people are signing in to this server at once. Try again in a few minutes.")
+        with self.lock:                                  # looked at before GitHub is asked for anything
+            self._sweep()
+            if len(self.pending) + len(self.signed) >= MAX_SESSIONS:
+                raise full
+        found = signin.begin(self.client_id, self.opener)
+        with self.lock:
+            if len(self.pending) + len(self.signed) >= MAX_SESSIONS:
+                raise full
+            sid = secrets.token_urlsafe(32)
+            self.pending[sid] = {"device_code": found["device_code"], "interval": found["interval"], "asked": self.clock(), "until": self.clock() + found["expires_in"]}
+        return sid, {k: found[k] for k in ("user_code", "verification_uri", "interval", "expires_in")}
+
+    def check(self, sid: str | None) -> str:
+        """Has this session's person approved yet? "signed_in", "waiting", "refused" or "expired". GitHub is asked no
+        more often than it said to be."""
+        with self.lock:
+            self._sweep()
+            if sid in self.signed:
+                return "signed_in"
+            wait = self.pending.get(sid)
+            if wait is None:
+                return "expired"
+            if self.clock() - wait["asked"] < wait["interval"]:
+                return "waiting"
+            wait["asked"] = self.clock()
+        how, token, lasts = signin.finish(self.client_id, wait["device_code"], self.opener)
+        with self.lock:
+            if self.pending.get(sid) is not wait:        # signed out, or begun afresh, while GitHub was being asked: the token is let go
+                return "expired"
+            if how == signin.OK:
+                self.pending.pop(sid, None)
+                self.signed[sid] = {"projects": self.make(token), "until": self.clock() + min(SESSION_SECONDS, lasts or SESSION_SECONDS)}
+                return "signed_in"
+            if how == signin.SLOW:
+                wait["interval"] = min(60, wait["interval"] + 5)
+            if how in (signin.EXPIRED, signin.REFUSED):
+                self.pending.pop(sid, None)
+                return how
+        return "waiting"
+
+    def projects_for(self, sid: str | None):
+        with self.lock:
+            self._sweep()
+            held = self.signed.get(sid)
+            return held["projects"] if held else None
+
+    def out(self, sid: str | None) -> None:
+        with self.lock:
+            self.pending.pop(sid, None)
+            self.signed.pop(sid, None)
+
+
+def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None):
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "factory"
+
+        def _sid(self) -> str | None:
+            try:
+                found = http.cookies.SimpleCookie(self.headers.get("Cookie") or "").get(COOKIE)
+            except http.cookies.CookieError:
+                return None
+            return found.value if found else None
+
+        def _mine(self) -> Projects | None:
+            """Whose `Projects` this request is answered from: the server's own, or the signed-in person's."""
+            return projects if signins is None else signins.projects_for(self._sid())
+
+        def _json(self, code: int, body: dict, cookie: str | None = None) -> None:
+            self._cookie = cookie
+            self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
 
         def _send(self, code: int, kind: str, body: bytes) -> None:
             self.send_response(code)
@@ -479,6 +576,9 @@ def handler(projects: Projects, page: bytes):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if getattr(self, "_cookie", None) is not None:      # a session's name: not for the page's script, and only for this site
+                self.send_header("Set-Cookie", f"{COOKIE}={self._cookie}; Path=/; HttpOnly; SameSite=Strict" + ("" if self._cookie else "; Max-Age=0"))
+                self._cookie = None
             # The page runs its own script and styles and fetches only from this server.
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'")
             self.end_headers()
@@ -491,8 +591,16 @@ def handler(projects: Projects, page: bytes):
                 return self._send(403, "text/plain; charset=utf-8", b"This server answers on this machine only.\n")
             if self.path.split("?", 1)[0] in ("/", "/index.html"):
                 return self._send(200, "text/html; charset=utf-8", page)
+            mine = self._mine()
+            if mine is None:
+                # A server people sign in to, and this person has not: it says so, and nothing else.
+                if self.path.split("?", 1)[0].rstrip("/") == "/api/v1/me":
+                    return self._json(200, {"login": None, "where": "sign-in", "may": [], "sign_in": True, "signed_in": False, "factory_version": __version__, "read_only": True})
+                return self._json(401, {"error": "Sign in with GitHub to see this.", "sign_in": True})
             try:
-                code, body = answer(projects, self.path, self.headers)
+                code, body = answer(mine, self.path, self.headers)
+                if signins is not None and self.path.split("?", 1)[0].rstrip("/") == "/api/v1/me":
+                    body = {**body, "where": "sign-in", "sign_in": True, "signed_in": True}
             except Exception as e:  # noqa: BLE001  whatever went wrong, the page is told in words
                 code, body = 503, {"error": f"The factory could not work that out ({type(e).__name__}). Try reading again."}
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
@@ -512,8 +620,26 @@ def handler(projects: Projects, page: bytes):
                 length = -1
             if not 0 <= length <= 4096:
                 return self._send(400, "application/json; charset=utf-8", b'{"error": "The request could not be read."}')
+            sent, where = self.rfile.read(length), self.path.split("?", 1)[0].rstrip("/")
+            if signins is not None and where in ("/api/v1/sign-in", "/api/v1/sign-in/check", "/api/v1/sign-out"):
+                try:
+                    if where == "/api/v1/sign-in":
+                        signins.out(self._sid())
+                        sid, show = signins.begin()
+                        return self._json(200, show, cookie=sid)
+                    if where == "/api/v1/sign-out":
+                        signins.out(self._sid())
+                        return self._json(200, {"signed_in": False}, cookie="")
+                    return self._json(200, {"state": signins.check(self._sid())})
+                except signin.SignInError as e:
+                    return self._json(503, {"error": str(e)})
+                except Exception as e:  # noqa: BLE001
+                    return self._json(503, {"error": f"The sign-in could not be done ({type(e).__name__}). Try again."})
+            mine = self._mine()
+            if mine is None:
+                return self._json(401, {"error": "Sign in with GitHub first.", "sign_in": True})
             try:
-                code, body = act(projects, self.path, self.headers, self.rfile.read(length))
+                code, body = act(mine, self.path, self.headers, sent)
             except Exception as e:  # noqa: BLE001  it may or may not have been sent: say so, never just hang up
                 code, body = 409, {"error": f"Something went wrong here ({type(e).__name__}), so it is not known whether this was done. Look on GitHub before trying again.", "not_known": True}
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
@@ -554,23 +680,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-open", action="store_true", help="do not open the browser")
     parser.add_argument("--decide", action="store_true", help="allow deciding from the page: merging a change that has passed, releasing what a gate holds, giving a request the go-ahead. "
                         "Each is done on GitHub as you, after you confirm it. Without this the app only looks.")
+    parser.add_argument("--sign-in", metavar="CLIENT_ID", default="", help="have each person sign in with GitHub (its device flow) and use THEIR access, in place of "
+                        "this machine's own. CLIENT_ID is the public client id of a GitHub App with device flow enabled, installed on the repository. No secret is needed.")
     args = parser.parse_args(argv)
     project = args.repo if PROJECT.fullmatch(args.repo or "") else find_project(os.environ)
-    token = find_token(os.environ)
+    if args.sign_in and not signin.CLIENT_ID.fullmatch(args.sign_in):
+        print("--sign-in takes the client id of a GitHub App (it starts with Iv), not a secret or a token.", file=sys.stderr)
+        return 2
+    token = "" if args.sign_in else find_token(os.environ)
     if not project:
         print("Which project? Give --repo OWNER/REPO, or run this inside a checkout of it.", file=sys.stderr)
         return 2
-    if not token:
+    if not token and not args.sign_in:
         print("No GitHub access found: sign in with `gh auth login`, or set GITHUB_TOKEN to a token that can read the repository.", file=sys.stderr)
         return 2
     try:
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler(Projects({project: token}, deciding=args.decide), PAGE.read_bytes()))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler(None, PAGE.read_bytes(), SignIns(args.sign_in, project, args.decide)) if args.sign_in
+                                                 else handler(Projects({project: token}, deciding=args.decide), PAGE.read_bytes()))
     except OSError:
         print(f"Port {args.port} is in use on this machine: give another with --port.", file=sys.stderr)
         return 2
     address = f"http://127.0.0.1:{args.port}/"
     print(f"The factory app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
-    print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It reads GitHub with your access" + (", and with --decide it will release what is held or give a go-ahead "
+    if args.sign_in:
+        print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It has no access of its own: each person signs in with GitHub on the page, and it reads"
+              + (" and decides" if args.decide else "") + " as them.")
+    else:
+        print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It reads GitHub with your access" + (", and with --decide it will release what is held or give a go-ahead "
           "when you press and confirm it on the page: as you, on GitHub." if args.decide else " and changes nothing."))
     if not args.no_open:
         threading.Timer(0.4, lambda: webbrowser.open(address)).start()

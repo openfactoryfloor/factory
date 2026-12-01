@@ -56,6 +56,7 @@
   .turntable circle { fill: var(--steel); stroke: var(--card); stroke-width: 2; } .turntable .hub { fill: var(--card); stroke: none; } .turntable path { fill: none; stroke: var(--card); stroke-width: 2; stroke-linecap: round; }
   .livebox { fill: color-mix(in srgb, var(--go) 16%, var(--card)); stroke: var(--go); stroke-width: 2; }
   .crate { cursor: pointer; transition: opacity .4s; }
+  .more { pointer-events: none; } .more rect { fill: var(--card); stroke: var(--soft); stroke-width: 1.5; stroke-dasharray: 2 2; } .more text { fill: var(--ink); font: 700 11px var(--mono); text-anchor: middle; }
   .crate rect { fill: var(--crate); stroke: var(--crate-edge); stroke-width: 1.5; }
   .crate text { fill: var(--crate-ink); font: 600 11px var(--mono); text-anchor: middle; pointer-events: none; }
   .crate.c-stop rect { fill: color-mix(in srgb, var(--stop) 55%, var(--card)); stroke: var(--stop); stroke-width: 2; }
@@ -187,7 +188,7 @@ function openStep(s) {
 // The panels are windows over the floor, and they stack: one opened from the floor starts afresh; one opened
 // from inside another (a change in a place's history) lies over it, and closing it shows the one underneath
 // again. Each can be dragged aside by its top bar.
-let deeper = false, nextPlace = null, gates = {}, tally = {}, leavingNow = new Set();
+let moreLayer = null, deeper = false, nextPlace = null, gates = {}, tally = {}, leavingNow = new Set();
 const wins = () => [...document.getElementById("wins").children];
 function closeWin(d) {
   d.remove();
@@ -581,8 +582,8 @@ function build() {
     G.binTop = lastY + BT + 32; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
     if (W >= 1150) svg.append(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 88}, "marked for the bin: drops out here"));
   }
-  crateLayer = S("g");
-  svg.append(crateLayer);
+  crateLayer = S("g"); moreLayer = S("g");
+  svg.append(crateLayer, moreLayer);
   svg.style.maxHeight = fits ? room + "px" : "";
   stage.replaceChildren(svg);
   document.getElementById("key").hidden = false;
@@ -721,16 +722,30 @@ function lastStep(k, index) { let found = null; for (const s of past.steps.slice
 /* ── moving crates: along the belts, never across the floor ─────────────────── */
 function slots(layout) {
   // The place on the floor for every crate in a layout: {id: {x, y, where, crate}}. A station that is full has
-  // the rest queue on the belt in front of it.
-  const out = new Map(), used = {};
+  // the rest queue on the belt in front of it. A place holding more than it can draw shows as many as fit less
+  // one, and in its last place says how many more there are ("+4"): `more` is those, {place: {x, y, n}}.
+  const out = new Map(), used = {}, put = {};
+  const at = (spot, i) => ({x: spot.x + (i % spot.cols) * spot.dx, y: spot.y + Math.floor(i / spot.cols) * spot.dy});
   for (const c of layout) {
     let name = c.where, spot = spots[name] || spots.gone, k = used[name] = (used[name] || 0) + 1;
     if (k > spot.cols * spot.rows && spot.over) { name = spot.over; spot = spots[name] || spots.gone; k = used[name] = (used[name] || 0) + 1; }
-    if (k > spot.cols * spot.rows) continue;               // the count on the plate says how many there really are
-    const i = k - 1;
-    out.set(c.id, {x: spot.x + (i % spot.cols) * spot.dx, y: spot.y + Math.floor(i / spot.cols) * spot.dy, where: name, crate: c});
+    (put[name] = put[name] || []).push(c);
+  }
+  out.more = {};
+  for (const name in put) {
+    const spot = spots[name] || spots.gone, room = spot.cols * spot.rows, all = put[name], counted = room > 1 && all.length > room && spots[name] && name !== "gone";
+    all.slice(0, counted ? room - 1 : room).forEach((c, i) => out.set(c.id, {...at(spot, i), where: name, crate: c}));
+    if (counted) out.more[name] = {...at(spot, room - 1), n: all.length - (room - 1)};
   }
   return out;
+}
+function showMore(more) {
+  // The "+N" in the last place of whatever is holding more than it can draw.
+  if (!moreLayer) return;
+  moreLayer.replaceChildren();
+  for (const name in more || {}) { const m = more[name], g = S("g", {class: "more", transform: `translate(${m.x.toFixed(1)} ${m.y.toFixed(1)})`});
+    add(g, S("rect", {x: 0, y: 0, width: CW, height: CH, rx: 3}), S("text", {x: CW / 2, y: CH - 6}, "+" + m.n), S("title", null, m.n + " more here: click the place to see them all"));
+    moreLayer.append(g); }
 }
 const lineId = w => w.startsWith("in:gate:") ? w.slice(8) : w.startsWith("in:st:") ? w.split(":")[2] : w.split(":")[1];
 const netOf = w => !w ? null : ["bench", "tests", "review", "ready", "back", "hold:review", "in:built", "in:tests", "in:review", "in:merge", "in:done"].includes(w) ? "main" : w === "out" ? "drop"
@@ -902,7 +917,8 @@ async function journey(g, from, to, s, run, nth = 0) {
 function arrange(layout, moving, run, step) {
   // Put every crate where the layout says. With `moving`, each rides there along the belt, and the crate a step is
   // about goes through its station on the way; otherwise everything is set down.
-  const next = slots(layout), rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
+  const next = slots(layout); showMore(next.more);
+  const rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
   for (const [id, to] of next) {
     const known = crates.has(id), g = crateFor(to.crate), was = where.get(id), from = known && was ? {x: g._x, y: g._y, where: was.where} : null;
     mark(g, null);

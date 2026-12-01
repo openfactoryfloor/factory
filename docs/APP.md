@@ -52,6 +52,8 @@ The app has no powers of its own. Each is done with your own GitHub access, so G
 
 Someone who may only read sees the same panels with no button and a line saying who can decide. Sign-in for a hosted copy comes later.
 
+**When a place holds more than it can draw** (a hopper, a bay, the bin, a queue), its last place says how many more there are: "+4". Click the place to see them all.
+
 **Click anything** (a crate, a funnel, a machine, a gate, the bin, "completed") and a window opens over the floor: what it is, what is there now, and **what has happened there**, newest first with its date and time, eight at a time with "Older" and "Newer". For a machine that is what it ticked and crossed; for a gate, what it held and let go; for "completed", each release; for a hopper, what arrived and left.
 
 Click one of those and the window shows what it was about: the change (its title, author, where it stands, what its review said, a link to it on GitHub, and everything that has happened to it), the request, or the release and what it carried. It opens over the window you were in, a little down and to the right, and that one is still there underneath: "Close", Escape or a click outside closes the one on top and shows it again. Any window can be dragged aside by its top bar, to see what is under it.

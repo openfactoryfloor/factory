@@ -68,6 +68,9 @@ ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]
 LET_IN = {"write": ("admin", "write"), "read": ("admin", "write", "read")}      # whom a hosted server lets in, by their standing on the project
 
 
+SHARED = ipaddress.ip_network("100.64.0.0/10")
+
+
 class Site:
     """Where this server is reached, and so which requests are its own page's.
 
@@ -131,7 +134,9 @@ def caller(forwarded: str | None, peer: str) -> str:
     near = near.ipv4_mapped or near if near is not None and near.version == 6 else near
     # The header is the proxy's word only when the connection is from where a proxy is: inside the private network.
     # A caller who reaches the server straight from the internet is counted by their own address, whatever they wrote.
-    if near is None or near.is_private or near.is_loopback or near.is_link_local:
+    # (The shared range 100.64.0.0/10 is where some platforms' own load balancers connect from; nobody on the
+    # internet can.)
+    if near is None or near.is_private or near.is_loopback or near.is_link_local or near in SHARED:
         found = read((forwarded or "").split(",")[-1])
     found = found or near
     if found is None:
@@ -342,7 +347,23 @@ class Projects:
         if self.room is not None:
             # What is shared is for those GitHub still lets in. Asked again with the person's own access as the
             # session goes on (one small question, kept for a few minutes): access taken away on GitHub ends it here.
-            if self.access(project)["standing"] not in self.room.allowed:
+            try:
+                allowed = self.access(project)["standing"] in self.room.allowed
+                # Remembered only as a yes: a no is forgotten at once, so nothing below can stand in for it.
+                self.let_in_at = self.clock() if allowed else None
+            except CannotAnswer as e:
+                # GitHub saying no is an answer, and ends it. GitHub not answering (unreachable, or failing on its
+                # own side) is not: somebody it said yes to a short while ago goes on being shown the floor for a
+                # while, not for ever. Anything else that goes wrong (the person's allowance used up, among them)
+                # is no reason to show anything.
+                cause, last = e.__cause__, getattr(self, "let_in_at", None)
+                down = (isinstance(cause, urllib.error.HTTPError) and cause.code >= 500) or (isinstance(cause, (OSError, http.client.HTTPException)) and not isinstance(cause, urllib.error.HTTPError))
+                if isinstance(cause, urllib.error.HTTPError) and cause.code < 500:
+                    self.let_in_at = None
+                if not down or last is None or self.clock() - last >= 3 * KEPT_SECONDS:
+                    raise
+                allowed = True
+            if not allowed:
                 raise CannotAnswer("GitHub no longer lets you in to this project, so this factory is no longer open to you. Sign out.")
         held = self.kept.get((project, "report"))
         shared = self.room.newest if self.room is not None else None

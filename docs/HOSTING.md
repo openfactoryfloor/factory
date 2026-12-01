@@ -35,6 +35,25 @@ docker run -p 8080:8080 \
 
 The container listens on port 8080. Point the proxy's health check at `/healthz`, which answers `ok` and nothing else. Without a container the same thing is `python3 -m factory.app --hosted https://floor.example.com --sign-in Iv23... --repo OWNER/REPO`.
 
+## On AWS, the same way every time
+
+[`hosting/aws_floor.py`](../hosting/aws_floor.py) sets a floor up on AWS App Runner by one command, and updates floors by another. It drives the `aws` command you are signed in with (`AWS_PROFILE` and `AWS_REGION` choose the account and region) and holds no secret.
+
+```
+python3 hosting/aws_floor.py image 0.57.0          # build and push the container, at a checkout of that version
+python3 hosting/aws_floor.py create shop --repo OWNER/REPO --address https://shop.floor.example.com \
+                                         --client-id Iv23... --version 0.57.0 --zone ZONE_ID
+python3 hosting/aws_floor.py list
+python3 hosting/aws_floor.py update --all --version 0.58.0
+python3 hosting/aws_floor.py update shop --decide on
+```
+
+- **`create`** makes what a floor needs and nothing more: one small service running one copy, a role that can read and write the floor's own folder of one private bucket in your own account (so one floor cannot read another's history, and a bucket of the same name in somebody else's account is never used), and the address. With `--zone` it writes the DNS records to that Route 53 zone, never over a name that already says something else; without, it prints them for you to add. A floor only looks unless you give `--decide`. Run again, it carries on from where it stopped and makes nothing twice.
+- **`update`** changes the version, or whether a named floor lets people decide, and nothing else: every other setting is read from the running floor and sent back as it was. It looks at every floor before it touches one, and stops if any is not running. After each it reads the floor back, and stops if App Runner has put the old version back. Updating a floor restarts it, which signs everybody out of it.
+- **After `create`** two things are left for a person: installing the GitHub App on the repository, and signing in.
+
+It costs what one small always-on App Runner service costs, for each floor, and a few pence of storage.
+
 ## Who is let in
 
 Signing in proves who somebody is. It does not make them one of the team, and anybody with a GitHub account can sign in to a GitHub App. So a hosted copy asks GitHub one more thing, with the person's own access: what may they do on this project?
@@ -53,9 +72,9 @@ A container's disk goes when the container is replaced, so without more a hosted
 `FACTORY_KEEP` (or `--keep`) names somewhere that outlives the container. The project's history, with the last reading whole, is kept there after each reading and read back at the start. Then the floor shows at once after a restart, and the first reading asks only about what has changed.
 
 - **A directory on a disk that stays**: `FACTORY_KEEP=/var/factory`, a volume mounted into the container and writable by the user it runs as.
-- **An S3 bucket**: `FACTORY_KEEP=s3://BUCKET/PREFIX`. The container uses the AWS access it was given as a container (its task or instance role); give that role `s3:GetObject` and `s3:PutObject` on `BUCKET/PREFIX/*`, and `s3:ListBucket` on the bucket so that "nothing kept yet" is told apart from "not allowed". `AWS_REGION` must say the bucket's region. Nothing else from AWS is used and no AWS library is needed.
+- **An S3 bucket**: `FACTORY_KEEP=s3://BUCKET/PREFIX`. The container uses the AWS access it was given as a container (its task or instance role); give that role `s3:GetObject` and `s3:PutObject` on `BUCKET/PREFIX/*` and nothing else. (Without leave to list the bucket, S3 answers "refused" where it would answer "not there", so the very first start, with nothing kept yet, says once in the log that S3 refused, and carries on.) `AWS_REGION` must say the bucket's region, and the bucket's name must have no dots. The access is read where a container is given it (ECS, Fargate, App Runner) or from the usual `AWS_…` environment variables; a plain EC2 instance profile and EKS pod identity are not read. Nothing else from AWS is used and no AWS library is needed.
 
-**What is kept** is what GitHub said about the project (titles and review notes are other people's words) and the notes of what people decided from the app, with their GitHub names. For a private project that is private text: keep the bucket or the disk private and encrypted, as you would the repository. **No token is ever kept**, and sign-ins are not kept: a restart still signs everybody out. It is a cache: deleting it loses the steps older than a week and nothing more.
+**What is kept** is what GitHub said about the project (titles and review notes are other people's words) and the notes of what people decided from the app, with their GitHub names. For a private project that is private text: keep the bucket or the disk private and encrypted, as you would the repository, and **writable by the app alone**: whoever can write there can change what the floor shows. **No token is ever kept**, and sign-ins are not kept: a restart still signs everybody out. It is a cache: deleting it loses the steps older than a week and nothing more.
 
 If the place cannot be read or written, the app says so once in its log and carries on without it.
 

@@ -360,6 +360,8 @@ class WhoIsCalling(unittest.TestCase):
         self.assertEqual(app.caller("203.0.113.9", "93.184.216.34"), "93.184.216.34")
         self.assertEqual(app.caller("203.0.113.9", "::ffff:93.184.216.34"), "93.184.216.34")
         self.assertEqual(app.caller("203.0.113.9", "127.0.0.1"), "203.0.113.9")
+        self.assertEqual(app.caller("203.0.113.9", "100.64.0.9"), "203.0.113.9")             # a platform's own load balancer
+        self.assertEqual(app.caller("203.0.113.9", "100.128.0.9"), "100.128.0.9")
 
     def test_the_count_lapses_and_the_list_of_callers_cannot_grow_without_end(self):
         now = [0.0]
@@ -440,6 +442,10 @@ class SharedReading(unittest.TestCase):
                 return b"version: 1\n"
 
             def get(self, path):                         # the repository itself: what this person may do there
+                if rights.get(self.token) == "down":
+                    raise OSError("unreachable")
+                if rights.get(self.token) == "gone":
+                    raise urllib.error.HTTPError("u", 404, "gone", {}, None)
                 return {"permissions": rights.get(self.token, {"push": True, "pull": True})}
 
         rights = self.rights = {}
@@ -518,6 +524,44 @@ class SharedReading(unittest.TestCase):
             self.assertIn("no longer", str(said.exception))
         self.assertEqual(a.state("example/shop")["repository"], "example/shop")
         self.assertEqual([who for who, _ in read], ["A", "A"])               # B read nothing, and was handed nothing
+
+    def test_github_not_answering_is_not_github_saying_no(self):
+        now, read = [0.0], []
+        a, b = self.people(app.Room(), now, read)
+        a.state("example/shop")
+        b.state("example/shop")
+        self.rights["B"] = "down"                                            # GitHub cannot be reached for B
+        now[0] = app.KEPT_SECONDS + 1
+        self.assertEqual(b.state("example/shop")["repository"], "example/shop")      # let in a short while ago: still shown
+        now[0] = 3 * app.KEPT_SECONDS + 2
+        with self.assertRaises(app.CannotAnswer):                            # but not for ever
+            b.state("example/shop")
+        self.rights["B"] = {"push": True, "pull": True}
+        self.assertEqual(b.state("example/shop")["repository"], "example/shop")
+        self.rights["B"] = "gone"                                            # GitHub says there is no such project for B: at once
+        now[0] += app.KEPT_SECONDS + 1
+        with self.assertRaises(app.CannotAnswer):
+            b.state("example/shop")
+        c = self.people(app.Room(), now, read)[0]
+        self.rights["A"] = "down"                                            # somebody never let in is not shown anything on a guess
+        with self.assertRaises(app.CannotAnswer):
+            c.state("example/shop")
+
+    def test_a_no_from_github_is_not_forgotten_when_github_then_stops_answering(self):
+        for refusal in ({"pull": True}, "gone"):                             # cut to read on a write door; or the project gone for them
+            now, read = [0.0], []
+            a, b = self.people(app.Room(), now, read)
+            a.state("example/shop")
+            b.state("example/shop")
+            self.rights.update({"B": refusal})
+            now[0] = app.KEPT_SECONDS + 1
+            with self.assertRaises(app.CannotAnswer):
+                b.state("example/shop")
+            self.rights["B"] = "down"                                        # and now GitHub cannot be reached
+            for later in (2, 2.5, 3):
+                now[0] = later * app.KEPT_SECONDS + 5
+                with self.assertRaises(app.CannotAnswer, msg=(refusal, later)):
+                    b.state("example/shop")
 
     def test_without_a_door_nothing_is_shared(self):
         now, read = [0.0], []

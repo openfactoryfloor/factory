@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")                    # one part of a kept thing's name: nothing that needs escaping
-S3 = re.compile(r"s3://([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])((?:/[A-Za-z0-9][A-Za-z0-9._-]*)*)/?")
+S3 = re.compile(r"s3://([a-z0-9][a-z0-9-]{1,61}[a-z0-9])((?:/[A-Za-z0-9][A-Za-z0-9._-]*)*)/?")
 REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d")
 LARGEST = 64 * 1024 * 1024                               # more than this is not something this app kept
 
@@ -162,7 +162,7 @@ def keeper(where: str, environ=os.environ):
         found = S3.fullmatch(where)
         region = environ.get("AWS_REGION") or environ.get("AWS_DEFAULT_REGION") or ""
         if not found:
-            raise KeepError("--keep takes s3://BUCKET or s3://BUCKET/PREFIX, with plain letters, digits, dots and dashes in the prefix.")
+            raise KeepError("--keep takes s3://BUCKET or s3://BUCKET/PREFIX: a bucket name without dots, and plain letters, digits, dots and dashes in the prefix.")
         if not REGION.fullmatch(region):
             raise KeepError("--keep s3://… needs AWS_REGION to say which region the bucket is in.")
         return Bucket(found.group(1), found.group(2), region)

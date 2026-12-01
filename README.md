@@ -27,6 +27,8 @@ Hoppers and the bin. Where requests wait before they become a change, and where 
 
 Seeing the factory. `python3 -m factory.app` opens a page on your own machine that draws the factory as a factory: hoppers as funnels, a conveyor through the tests and the review, a return belt for work sent back, a barrier gate on each release line, the bin, and each change as a crate. It shows today's work and replays the last week's history. It looks and changes nothing, and is built on an API by which the factory describes itself and its state. See [docs/APP.md](docs/APP.md) and [docs/API.md](docs/API.md).
 
+What it costs. `python3 -m factory.cost` says what a project's factory cost to run over the last days: the machine minutes of every workflow, and what the model calls spent, at list prices. See [docs/COST.md](docs/COST.md).
+
 How the factory is getting on. One command says, in plain words, what is waiting for review, what was sent back and why, and what was accepted lately; an agent can run it to answer the question. See [docs/STATUS.md](docs/STATUS.md).
 
 Asking from an agent. A small connector (an MCP server that runs on your own machine and only reads) lets your agent answer "how's the factory getting on?", tell the story of one change, and say what was sent back and why. See [docs/CONNECTOR.md](docs/CONNECTOR.md).

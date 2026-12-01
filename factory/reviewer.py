@@ -345,6 +345,29 @@ def claude_command(binary: str, model: str | None, system: str | None = None, as
     return command + (["--model", model] if model else []) + [ask]
 
 
+SPEND_TITLE = "factory-cost"
+
+
+def spend(envelope) -> dict | None:
+    """What one model call used, as the model's program reports it: whole numbers of tokens, and its own estimate of
+    the cost in US dollars at list prices. Only numbers and a plainly spelt model name are taken: nothing the model
+    wrote. None when the program reported nothing usable."""
+    if not isinstance(envelope, dict):
+        return None
+    count = lambda v: v if type(v) is int and 0 <= v < 10**10 else 0      # noqa: E731
+    used = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
+    out = {"in": count(used.get("input_tokens")), "out": count(used.get("output_tokens")),
+           "cache_read": count(used.get("cache_read_input_tokens")), "cache_write": count(used.get("cache_creation_input_tokens"))}
+    usd = envelope.get("total_cost_usd")
+    if type(usd) in (int, float) and 0 <= usd < 10_000:
+        out["usd"] = round(float(usd), 6)
+    models = envelope.get("modelUsage") if isinstance(envelope.get("modelUsage"), dict) else {}
+    named = sorted(m for m in models if isinstance(m, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,60}", m))
+    if named:
+        out["model"] = named[0]
+    return out if any(v for k, v in out.items() if k != "model") else None
+
+
 def call_claude(prompt: str, environ, model: str | None = None, binary: str = "claude", run=subprocess.run,
                 system: str | None = None, ask: str = ASK, seconds: int = MODEL_SECONDS, work: str | None = None):
     """One model call; returns the reply's text. Raises CredentialRefused when the provider would not accept the
@@ -366,6 +389,9 @@ def call_claude(prompt: str, environ, model: str | None = None, binary: str = "c
         envelope = json.loads(done.stdout)
     except (json.JSONDecodeError, TypeError) as e:
         raise ReviewerError(f"The claude program did not return JSON (exit code {done.returncode})") from e
+    spent = spend(envelope)
+    if spent:                        # for the cost report (docs/COST.md): numbers only, on the run where anyone who can read it can see them
+        print(f"::notice title={SPEND_TITLE}::{json.dumps(spent, sort_keys=True)}", file=sys.stderr, flush=True)
     if not isinstance(envelope, dict) or envelope.get("is_error") or done.returncode != 0:
         kind = envelope.get("subtype") if isinstance(envelope, dict) else None
         status = envelope.get("api_error_status") if isinstance(envelope, dict) else None

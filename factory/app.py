@@ -179,13 +179,23 @@ def github_login(token: str, opener=urllib.request.urlopen) -> dict | None:
 STANDINGS = (("admin", "admin"), ("maintain", "write"), ("push", "write"), ("triage", "read"), ("pull", "read"))
 
 
+class Room:
+    """What the people let in to one hosted project share: its kept history (with the last reading whole), and the
+    newest reading anybody made. Every one of them may read the project (the door asked GitHub), so one person's
+    reading of it is no secret from another. Tokens, and who may do what, are never shared."""
+
+    def __init__(self, allowed: tuple = ("admin", "write")):
+        self.history, self.newest = kept_history.History(), None      # newest: (when by the clock, the report)
+        self.allowed = allowed       # the standings the door lets in: asked of GitHub again as a session goes on
+
+
 class Projects:
     """The projects this server answers for, and the answers it is keeping. One project, on your own machine.
 
     The interface a hosted server keeps: `names()`, `describe(project)`, `state(project)`. Behind it there may be
     a database; here there is GitHub, asked afresh when an answer is older than KEPT_SECONDS."""
 
-    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None, histories=None, start=None, whoami=None, deciding=False, opener=urllib.request.urlopen):
+    def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None, histories=None, start=None, whoami=None, deciding=False, opener=urllib.request.urlopen, room: Room | None = None):
         # GitHub is asked through kept.KeptHub: what it said last time is kept on this machine, and it is asked only
         # whether that changed, which GitHub does not count against the login's hourly allowance.
         # What has happened is kept too (history.py), with the last reading whole: the floor shows at once when
@@ -195,6 +205,9 @@ class Projects:
         hub = hub or (lambda name, token: kept.KeptHub(name, token, kept.store_for(name), opener=kept.Keepalive()))
         self.hubs = {name: hub(name, token) for name, token in tokens.items()}
         self.histories = {name: histories(name) for name in tokens}
+        self.room = room             # hosted, behind a door: the history and the newest reading are everybody's who was let in
+        if room is not None:
+            self.histories = {name: room.history for name in tokens}
         self.clock, self.kept, self.lock, self.small = clock, {}, threading.Lock(), threading.Lock()
         self.start = start or (lambda work: threading.Thread(target=work, daemon=True).start())
         # Whose access this server reads GitHub with: asked once, when first wanted.
@@ -229,6 +242,11 @@ class Projects:
         began, failed, going = self.behind.get(project) or (None, None, False)
         if failed and began is not None and self.clock() - began < 60:
             return                                       # the last reading behind the scenes failed a moment ago: not again at once
+        if self.room is not None and not going:
+            # Something was decided: the reading everybody shares is out of date too. Whether or not this person
+            # has a reading of their own, the next ask finds nothing young and starts one.
+            self.room.newest = None
+            self.behind.pop(project, None)
         if held and not going:
             self.kept[(project, "report")] = (float("-inf"), held[1])      # as old as can be: the next ask starts a reading
             self.behind.pop(project, None)
@@ -293,6 +311,10 @@ class Projects:
             return report
         report = self._ask(project, "report", work)
         self.histories[project].save()
+        if self.room is not None and (self.room.newest is None or self.room.newest[1] is not report):
+            held = self.kept.get((project, "report"))
+            if held and held[1] is report:               # this one's own reading: now everybody's, without what it cost them
+                self.room.newest = (held[0], {k: v for k, v in report.items() if k != "github"})
         return report
 
     def _settled(self, project: str) -> dict:
@@ -317,7 +339,15 @@ class Projects:
             self.joining.discard(project)
             with self.lock:                              # the reading under way holds this until it is done
                 pass
+        if self.room is not None:
+            # What is shared is for those GitHub still lets in. Asked again with the person's own access as the
+            # session goes on (one small question, kept for a few minutes): access taken away on GitHub ends it here.
+            if self.access(project)["standing"] not in self.room.allowed:
+                raise CannotAnswer("GitHub no longer lets you in to this project, so this factory is no longer open to you. Sign out.")
         held = self.kept.get((project, "report"))
+        shared = self.room.newest if self.room is not None else None
+        if shared and self.clock() - shared[0] < KEPT_SECONDS and project not in self.afresh and (not held or shared[0] > held[0]):
+            return shared[1]                             # somebody else read it since: GitHub is not asked again
         if held and self.clock() - held[0] < KEPT_SECONDS:
             return held[1]
         old = held[1] if held else self.histories[project].reading
@@ -576,9 +606,11 @@ class SignIns:
                     return "none"
                 raise
         self.let_in, self.standing = let_in, standing or asked
+        # Behind a door, everybody let in may read the project: they share one history and the newest reading (Room).
+        self.room = Room(LET_IN[let_in]) if let_in else None
         self.make = make or (lambda token: Projects({project: token}, deciding=deciding, whoami=lambda: github_login(token),
                                                     hub=lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=kept.Keepalive()),
-                                                    histories=lambda name: kept_history.History()))
+                                                    histories=lambda name: kept_history.History(), room=self.room))
         self.lock, self.pending, self.signed = threading.Lock(), {}, {}
 
     def _sweep(self) -> None:

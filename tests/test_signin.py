@@ -422,3 +422,108 @@ class HostedStarting(unittest.TestCase):
         self.assertTrue(there.own_page("floor.example.com", "https://floor.example.com"))
         self.assertFalse(there.own_page("floor.example.com", "http://floor.example.com"))
         self.assertFalse(there.own_page("127.0.0.1:8787", "http://127.0.0.1:8787"))
+
+
+class SharedReading(unittest.TestCase):
+    """Behind a door, the people let in share one history and the newest reading: only one of them asks GitHub."""
+
+    REPORT = {"repository": "example/shop", "days": 7, "rules": "r", "open": [], "accepted": [], "closed": [], "lines": None}
+
+    def people(self, room, now, read):
+        from unittest import mock
+
+        class Quiet:
+            def __init__(self, repo, token):
+                self.repo, self.token = repo, token
+
+            def _request(self, method, path, body=None, accept=None):
+                return b"version: 1\n"
+
+            def get(self, path):                         # the repository itself: what this person may do there
+                return {"permissions": rights.get(self.token, {"push": True, "pull": True})}
+
+        rights = self.rights = {}
+
+        def gather(gh, cfg, days, keep_events=True, remembered=None):
+            read.append((gh.token, sorted(k for k in (remembered or {}) if isinstance(k, int))))
+            return {**self.REPORT, "as_of": f"2026-01-16T12:{len(read):02d}:00Z",
+                    "accepted": [{"number": 9, "title": "Done", "url": "u", "item": None, "updated": "2026-01-14T09:30:00Z", "ended": "2026-01-14T09:30:00Z", "events": []}]}
+        self.patches = [mock.patch.object(app.status, "gather", gather), mock.patch.object(app.config, "parse", lambda text: {})]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return [app.Projects({"example/shop": t}, clock=lambda: now[0], hub=Quiet, start=lambda work: work(), room=room) for t in ("A", "B")]
+
+    def test_the_second_person_is_given_the_first_ones_reading_and_github_is_not_asked(self):
+        now, read = [0.0], []
+        a, b = self.people(app.Room(), now, read)
+        first = a.state("example/shop")
+        now[0] = 60
+        second = b.state("example/shop")
+        self.assertEqual([who for who, _ in read], ["A"])
+        self.assertEqual(second["as_of"], first["as_of"])
+        self.assertNotIn("github", second)                                   # what it cost the reader is the reader's own
+        self.assertEqual(len(b.history("example/shop")["steps"]), len(a.history("example/shop")["steps"]))
+
+    def test_when_it_has_aged_whoever_asks_reads_and_is_not_asked_about_what_has_ended(self):
+        now, read = [0.0], []
+        a, b = self.people(app.Room(), now, read)
+        a.state("example/shop")
+        now[0] = app.KEPT_SECONDS + 1
+        b.state("example/shop")
+        self.assertEqual(read, [("A", []), ("B", [9])])                      # B's first reading already knows #9 has ended
+        now[0] += 30
+        a.state("example/shop")                                              # and now A is given B's
+        self.assertEqual(len(read), 2)
+
+    def test_read_again_and_a_decision_are_not_answered_from_what_is_shared(self):
+        now, read = [0.0], []
+        a, b = self.people(app.Room(), now, read)
+        a.state("example/shop")
+        now[0] = 10
+        b.forget("example/shop")                                             # "Read again": the person asked
+        b.state("example/shop")
+        self.assertEqual([who for who, _ in read], ["A", "B"])
+        now[0] = 20
+        a.state("example/shop")
+        a.watch("example/shop")                                              # A has just decided something
+        a.state("example/shop")
+        self.assertEqual([who for who, _ in read], ["A", "B", "A"])
+
+    def test_a_decision_by_someone_who_never_read_for_themselves_brings_a_new_reading(self):
+        now, read = [0.0], []
+        a, b = self.people(app.Room(), now, read)
+        a.state("example/shop")
+        now[0] = 10
+        first = b.state("example/shop")                                      # B is given A's
+        b.watch("example/shop")                                              # B has just decided something
+        now[0] = 30
+        after = b.state("example/shop")
+        self.assertEqual([who for who, _ in read], ["A", "B"])
+        self.assertNotEqual(after["as_of"], first["as_of"])
+        now[0] = 40
+        self.assertEqual(a.state("example/shop")["as_of"], after["as_of"])   # and A is shown it too, young as A's own was
+        self.assertEqual(len(read), 2)
+
+    def test_access_taken_away_on_github_ends_what_is_shown(self):
+        now, read = [0.0], []
+        a, b = self.people(app.Room(), now, read)
+        a.state("example/shop")
+        b.state("example/shop")
+        self.rights["B"] = {"pull": True}                                    # B may now only read; the door lets in those who write
+        now[0] = app.KEPT_SECONDS + 1
+        for ask in (b.state, b.history):
+            with self.assertRaises(app.CannotAnswer) as said:
+                ask("example/shop")
+            self.assertIn("no longer", str(said.exception))
+        self.assertEqual(a.state("example/shop")["repository"], "example/shop")
+        self.assertEqual([who for who, _ in read], ["A", "A"])               # B read nothing, and was handed nothing
+
+    def test_without_a_door_nothing_is_shared(self):
+        now, read = [0.0], []
+        a, b = self.people(None, now, read)
+        a.state("example/shop")
+        b.state("example/shop")
+        self.assertEqual(read, [("A", []), ("B", [])])
+        self.assertIsNone(app.SignIns("Iv1.client", "example/shop").room)
+        self.assertIsNotNone(app.SignIns("Iv1.client", "example/shop", let_in="write").room)

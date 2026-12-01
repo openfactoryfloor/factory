@@ -59,7 +59,7 @@ It costs what one small always-on App Runner service costs, for each floor, and 
 Signing in proves who somebody is. It does not make them one of the team, and anybody with a GitHub account can sign in to a GitHub App. So a hosted copy asks GitHub one more thing, with the person's own access: what may they do on this project?
 
 - **`write` (the default).** Only people GitHub lets write to the project come in. Everybody else is told the factory is not open to them, and nothing of theirs is kept.
-- **`read`.** Anybody GitHub lets read the project. For a private project that is the people it has been shared with. **For a public project it is everybody with a GitHub account.**
+- **`read`.** Anybody GitHub lets read the project. (They share the readings of people who can write, which say a little more than their own would: which waiting requests an agent may start on.) For a private project that is the people it has been shared with. **For a public project it is everybody with a GitHub account.**
 
 If GitHub says there is no such project for them (a private project they cannot see), they are told it is not open to them. If GitHub will not answer at all, nobody comes in on a guess: the person is asked to try again.
 

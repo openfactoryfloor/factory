@@ -241,7 +241,8 @@ class KeptHistory(unittest.TestCase):
     def test_a_kept_reading_that_is_not_one_this_app_wrote_is_read_afresh_and_odd_entries_are_left_out(self):
         good = {"as_of": "2026-01-16T12:00:00Z", "open": [], "accepted": [{"number": 9, "events": []}], "closed": [], "lines": None}
         for reading, kept in ((good, True), ({**good, "accepted": {"number": 9}}, False), ({**good, "open": [3]}, False), ({**good, "closed": [{"number": "9"}]}, False),
-                              ({**good, "as_of": 5}, False), ({**good, "lines": "x"}, False), ({**good, "accepted": [{"number": 9, "events": "x"}]}, False), ("x", False)):
+                              ({**good, "as_of": 5}, False), ({**good, "lines": "x"}, False), ({**good, "accepted": [{"number": 9, "events": "x"}]}, False), ({**good, "closed": [{"number": 9, "events": ["x"]}]}, False),
+                              ({**good, "open": [{"number": 9, "events": [{"type": 4}]}]}, False), ({**good, "open": [{"number": 9, "events": [{"type": "change.opened"}]}]}, True), ("x", False)):
             mem = Memory()
             mem.held["p.json"] = json.dumps({"format": 1, "reading": reading, "waiting": {"4": "bugs", "x": "bugs", "5": 7}, "changes": {"9": {"title": "t"}, "y": {}, "8": 3}})
             h = kept_history.History(keeper=mem, name="p.json")

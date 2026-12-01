@@ -191,6 +191,7 @@ class Room:
 
     def __init__(self, allowed: tuple = ("admin", "write"), history=None):
         self.history, self.newest = history or kept_history.History(), None      # newest: (when by the clock, the report)
+        self.decided = None          # when somebody last decided something: a reading begun before then is not everybody's newest
         self.allowed = allowed       # the standings the door lets in: asked of GitHub again as a session goes on
 
 
@@ -250,7 +251,7 @@ class Projects:
         if self.room is not None and not going:
             # Something was decided: the reading everybody shares is out of date too. Whether or not this person
             # has a reading of their own, the next ask finds nothing young and starts one.
-            self.room.newest = None
+            self.room.newest, self.room.decided = None, self.clock()
             self.behind.pop(project, None)
         if held and not going:
             self.kept[(project, "report")] = (float("-inf"), held[1])      # as old as can be: the next ask starts a reading
@@ -314,11 +315,14 @@ class Projects:
             found = history(report)
             self.histories[project].add(report, found["steps"], found["changes"])
             return report
+        began = self.clock()
         report = self._ask(project, "report", work)
         self.histories[project].save()
         if self.room is not None and (self.room.newest is None or self.room.newest[1] is not report):
             held = self.kept.get((project, "report"))
-            if held and held[1] is report:               # this one's own reading: now everybody's, without what it cost them
+            # This one's own reading: now everybody's, without what it cost them. Not when somebody decided something
+            # after it began: it may show the floor as it was before, and the reading that decision started is coming.
+            if held and held[1] is report and (self.room.decided is None or began >= self.room.decided):
                 self.room.newest = (held[0], {k: v for k, v in report.items() if k != "github"})
         return report
 

@@ -167,14 +167,20 @@ def ensure_shared(aws: Aws, account: str, region: str) -> tuple[str, str]:
     bucket, ours = bucket_name(account), ("--expected-bucket-owner", account)
     # The bucket's name can be guessed, so every question about it says whose it must be: a bucket of that name in
     # somebody else's account is never used.
-    if aws("s3api", "head-bucket", "--bucket", bucket, *ours, missing=("404", "Not Found", "NoSuchBucket")) is None:
+    made = aws("s3api", "head-bucket", "--bucket", bucket, *ours, missing=("404", "Not Found", "NoSuchBucket")) is None
+    if made:
         aws("s3api", "create-bucket", "--bucket", bucket, *(["--create-bucket-configuration", f"LocationConstraint={region}"] if region != "us-east-1" else []))
+    else:
+        # The tag is put on last, so a bucket of ours without it is one whose setting up was cut short: finished now.
+        tags = aws("s3api", "get-bucket-tagging", "--bucket", bucket, *ours, missing=("NoSuchTagSet",)) or {}
+        made = not any(t.get("Key") == "project" and t.get("Value") == "factory" for t in tags.get("TagSet") or [])
+    if made:
         # Private, and old copies kept a fortnight. Set when it is made, and left as its owner has it after that.
         aws("s3api", "put-public-access-block", "--bucket", bucket, *ours, "--public-access-block-configuration", "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true")
-        aws("s3api", "put-bucket-tagging", "--bucket", bucket, *ours, "--tagging", json.dumps({"TagSet": TAGS}))
         aws("s3api", "put-bucket-versioning", "--bucket", bucket, *ours, "--versioning-configuration", "Status=Enabled")
         aws("s3api", "put-bucket-lifecycle-configuration", "--bucket", bucket, *ours, "--lifecycle-configuration",
             json.dumps({"Rules": [{"ID": "old-versions", "Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 14}}]}))
+        aws("s3api", "put-bucket-tagging", "--bucket", bucket, *ours, "--tagging", json.dumps({"TagSet": TAGS}))
         aws.say(f"Made the bucket {bucket}.")
     scaling = [c for c in aws("apprunner", "list-auto-scaling-configurations", "--auto-scaling-configuration-name", ONE_COPY).get("AutoScalingConfigurationSummaryList") or []]
     if scaling:
@@ -246,8 +252,8 @@ def create(aws: Aws, name: str, repo: str, address: str, client: str, version: s
         ensure_role(aws, name, account)                          # its role's leave is brought to what this version gives
         aws.say(f"{name} is already there: carrying on with its address.")
     else:
+        role = ensure_role(aws, name, account)             # first: a role that cannot be used stops it before anything else is made
         one, pull = ensure_shared(aws, account, region)
-        role = ensure_role(aws, name, account)
         env = {"FACTORY_HOSTED": f"https://{host}", "FACTORY_SIGN_IN": client, "GITHUB_REPOSITORY": repo, "FACTORY_KEEP": f"s3://{bucket_name(account)}/{name}", "AWS_REGION": region,
                **({"FACTORY_DECIDE": "1"} if decide else {})}
         asked = ["apprunner", "create-service", "--service-name", PREFIX + name, "--tags", json.dumps(TAGS), "--auto-scaling-configuration-arn", one,
@@ -287,6 +293,17 @@ def image(aws: Aws, version: str, run=subprocess.run) -> int:
     if has_image(aws, version):
         aws.say(f"There is already an image for {version}: left alone.")
         return 0
+    # The image is named by the version for good (the registry does not let a name be reused), so it must be that
+    # version: this checkout says it is, and has nothing in it that is not committed.
+    try:
+        said = re.search(r'__version__ = "([^"]+)"', open("factory/__init__.py", encoding="utf-8").read())
+    except OSError:
+        said = None
+    if not said or said.group(1) != version:
+        raise Stop(f"This checkout is {'version ' + said.group(1) if said else 'not a checkout of the factory'}, not {version}. Run `image` at the top of a checkout of the version you name.")
+    changed = run(["git", "status", "--porcelain", "--", "factory", "hosting", "requirements.txt"], capture_output=True, text=True)
+    if changed.returncode != 0 or changed.stdout.strip():
+        raise Stop("This checkout has changes that are not committed (or is not a git checkout): the image would not be the version it is named for.")
     if aws("ecr", "describe-repositories", "--repository-names", IMAGES, missing=("RepositoryNotFoundException",)) is None:
         aws("ecr", "create-repository", "--repository-name", IMAGES, "--image-scanning-configuration", "scanOnPush=true", "--image-tag-mutability", "IMMUTABLE", "--tags", json.dumps(TAGS))
     registry = f"{account}.dkr.ecr.{region}.amazonaws.com"

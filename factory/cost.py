@@ -6,7 +6,8 @@ It only reads, and it keeps nothing. Two kinds of cost, from two places:
 
 MACHINE MINUTES. Every workflow run in the last `--days`, from GitHub's own list. By default a run counts for the
 time from its start to its end, rounded up to a minute: one question to GitHub for a hundred runs, and close for a
-run whose jobs follow one another, but short for one whose jobs run side by side. `--exact` asks GitHub for each
+run whose jobs follow one another, but short for one whose jobs run side by side, and long for one that waited (for
+a machine, or for a person's approval), whose wait is counted. `--exact` asks GitHub for each
 run's jobs and adds each job's minutes, rounded up as GitHub bills them, by the kind of machine: one more question
 for every run. Minutes are priced with `--linux`, `--windows` and `--macos` (US dollars a minute; the defaults are
 GitHub's list prices for its standard machines in 2026). GITHUB DOES NOT CHARGE A PUBLIC REPOSITORY for standard
@@ -37,7 +38,7 @@ from . import config, review_gate
 from .reviewer import SPEND_TITLE
 
 PRICES = {"linux": 0.006, "windows": 0.010, "macos": 0.062}      # US dollars a minute, standard machines, GitHub's 2026 list
-MAX_PAGES = 30                                                  # 3,000 runs: past that the report says it stopped
+A_SEARCH = 1000                                                 # GitHub gives at most this many runs for one search by date
 OURS = {"factory-reviewer.yml": "the automatic reviewer", "reviewer.yml": "the automatic reviewer", "review.yml": "the automatic reviewer", "factory-builder.yml": "the builder", "builder.yml": "the builder",
         "factory-hopper-review.yml": "the hopper review", "hopper-review.yml": "the hopper review", "factory-leftovers.yml": "leftovers", "hopper-leftovers.yml": "leftovers",
         "factory-gate.yml": "the review gate", "gate.yml": "the review gate", "review-gate.yml": "the review gate",
@@ -81,7 +82,13 @@ def notes(gh, run_id) -> tuple[list[dict], list]:
     for job in jobs:
         if not isinstance(job, dict) or type(job.get("id")) is not int:
             continue
-        for said in gh.get(f"check-runs/{job['id']}/annotations?per_page=100") or []:
+        try:
+            listed = gh.get(f"check-runs/{job['id']}/annotations?per_page=100") or []
+        except urllib.error.HTTPError as e:
+            if e.code != 404:        # a job GitHub no longer has notes for counts as having none; anything else stops the report
+                raise
+            listed = []
+        for said in listed:
             if isinstance(said, dict) and said.get("title") == SPEND_TITLE:
                 try:
                     note = json.loads(said.get("message") or "")
@@ -90,23 +97,36 @@ def notes(gh, run_id) -> tuple[list[dict], list]:
                 if isinstance(note, dict):
                     count = lambda v: v if type(v) is int and 0 <= v < 10**10 else 0      # noqa: E731
                     usd = note.get("usd") if type(note.get("usd")) in (int, float) and 0 <= note["usd"] < 10_000 else 0.0
-                    found.append({"in": count(note.get("in")), "out": count(note.get("out")), "cache_read": count(note.get("cache_read")), "cache_write": count(note.get("cache_write")), "usd": float(usd)})
+                    one = {"in": count(note.get("in")), "out": count(note.get("out")), "cache_read": count(note.get("cache_read")), "cache_write": count(note.get("cache_write")), "usd": float(usd)}
+                    if any(one.values()):                # a note with nothing usable in it is not a call
+                        found.append(one)
     return found, jobs
 
 
 def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: datetime.datetime | None = None) -> dict:
     now = now or datetime.datetime.now(datetime.timezone.utc)
     since = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    known, runs, cut = names(cfg), [], False
-    for page in range(1, MAX_PAGES + 1):
-        got = (gh.get(f"actions/runs?created=%3E%3D{since}&per_page=100&page={page}") or {}).get("workflow_runs") or []
-        runs += [r for r in got if isinstance(r, dict)]
-        if len(got) < 100:
-            break
-    else:
-        cut = True
+    known, runs, cut, seen = names(cfg), [], False, set()
+    # A day at a time: GitHub gives at most a thousand runs for one search by date, and stops there without saying.
+    # A day that reaches the thousand is said to be cut short.
+    start = now - datetime.timedelta(days=days)
+    while start < now:
+        end = min(start + datetime.timedelta(days=1), now)
+        span = f"{start.strftime('%Y-%m-%dT%H:%M:%SZ')}..{end.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+        got_today = 0
+        for page in range(1, A_SEARCH // 100 + 1):
+            got = (gh.get(f"actions/runs?created={span}&per_page=100&page={page}") or {}).get("workflow_runs") or []
+            got_today += len(got)
+            for r in got:
+                if isinstance(r, dict) and r.get("id") not in seen:      # a run made on the second two days meet at is given twice
+                    seen.add(r.get("id"))
+                    runs.append(r)
+            if len(got) < 100:
+                break
+        cut = cut or got_today >= A_SEARCH
+        start = end
     # Whether the repository is public is read off the runs themselves (each names its repository).
-    public = any(isinstance(r.get("repository"), dict) and r["repository"].get("private") is False for r in runs[:1])
+    public = next((r["repository"]["private"] is False for r in runs if isinstance(r.get("repository"), dict) and isinstance(r["repository"].get("private"), bool)), None)
     rows, changes, asked = {}, {}, 0
     for run in runs:
         file = str(run.get("path") or "").rsplit("/", 1)[-1] or "(unnamed)"
@@ -156,13 +176,17 @@ def render(report: dict) -> str:
                + ("" if report["exact"] else " (each run's time from start to end; --exact adds up its jobs)") + ".")
     if report["public"]:
         out.append("  This is a public repository: GitHub does not charge it for standard machines. The figure is what the minutes are worth, not a bill.")
-    else:
+    elif report["public"] is False:
         out.append("  A private repository's plan includes minutes: this is what they are worth at list price, not a bill.")
+    else:
+        out.append("  This is what the minutes are worth at list price, not a bill.")
+    if not report["exact"]:
+        out.append("  A run that waited (for a machine, or for a person's approval) counts its wait here: --exact counts only the time its jobs ran.")
     out.append(f"Model calls: {money(report['model_usd'])} at list price, over {report['model_calls']} calls"
                + (" (no call has left a note yet: notes begin with factory version 0.59.0)" if not report["model_calls"] and report["model_runs_read"] else "") + ".")
     out.append("  On a subscription no call is charged: this is what the same calls would cost on a key.")
     if report["cut_short"]:
-        out.append(f"  STOPPED at {report['runs']} runs: there are more in these {report['days']} days than were read. Ask for fewer days.")
+        out.append(f"  NOT ALL OF IT: on at least one day there were more runs than GitHub will list ({A_SEARCH:,}), so the figures are short.")
     out += ["", f"  {'workflow':<34} {'runs':>5} {'minutes':>8} {'machines':>10} {'calls':>6} {'model':>9}"]
     for r in report["workflows"]:
         label = r["what"] or r["workflow"]

@@ -33,7 +33,9 @@ class Hub:
         self.asked.append(path)
         if path.startswith("actions/runs?"):
             page = int(path.rsplit("page=", 1)[1])
-            return {"workflow_runs": self.runs[(page - 1) * 100:page * 100]}
+            first, last = path.split("created=", 1)[1].split("&", 1)[0].split("..")
+            mine = [r for r in self.runs if first <= r["created_at"] <= last][:1000]      # GitHub gives a thousand for a search, and no more
+            return {"workflow_runs": mine[(page - 1) * 100:page * 100]}
         if path.startswith("actions/runs/"):
             return {"jobs": self.jobs.get(int(path.split("/")[2]), [])}
         if path.startswith("check-runs/"):
@@ -81,8 +83,8 @@ class Costs(unittest.TestCase):
         self.assertEqual((by["deploy.yml"]["what"], by["deploy.yml"]["minutes"]["linux"]), ("the release of “api”", 10))
         self.assertEqual((report["machine_usd"], report["runs"], report["public"], report["model_calls"]), (0.08, 4, False, 0))
         self.assertEqual(report["changes"], [{"change": 7, "runs": 2, "machine_usd": 0.024, "model_usd": 0.0}])
-        self.assertEqual(len(hub.asked), 1)                      # one question for the lot: no run of these asks a model
-        self.assertIn("created=%3E%3D2026-11-24T12:00:00Z", hub.asked[0])
+        self.assertEqual(len(hub.asked), 7)                      # one question for each day: no run of these asks a model
+        self.assertIn("created=2026-11-24T12:00:00Z..2026-11-25T12:00:00Z", hub.asked[0])
 
     def test_exact_adds_up_each_jobs_minutes_by_the_kind_of_machine(self):
         hub = Hub([run(1, "tests.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z")],
@@ -109,14 +111,35 @@ class Costs(unittest.TestCase):
         self.assertFalse(any(p.startswith("actions/runs/2/") for p in hub.asked))      # the tests' run is not asked about
 
     def test_a_public_repository_and_a_list_cut_short_are_said(self):
-        report = cost.gather(Hub([run(n, "tests.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", private=False) for n in range(cost.MAX_PAGES * 100)]), None, 7, self.PRICES, False, NOW)
-        self.assertEqual((report["public"], report["cut_short"], report["runs"]), (True, True, cost.MAX_PAGES * 100))
+        busy = [run(n, "tests.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", private=False) for n in range(2500)]      # one day with more than GitHub will list
+        quiet = [run(9000 + n, "tests.yml", "2026-11-28T10:00:00Z", "2026-11-28T10:01:00Z", private=False) for n in range(150)]
+        report = cost.gather(Hub(busy + quiet), None, 7, self.PRICES, False, NOW)
+        self.assertEqual((report["public"], report["cut_short"], report["runs"]), (True, True, 1150))
         text = cost.render(report)
         self.assertIn("does not charge", text)
-        self.assertIn("STOPPED", text)
+        self.assertIn("NOT ALL OF IT", text)
+        spread = [run(d * 1000 + n, "tests.yml", f"2026-11-{25 + d}T13:00:00Z", f"2026-11-{25 + d}T13:01:00Z") for d in range(6) for n in range(600)]      # 3,600 in the week, no day over the limit
+        whole = cost.gather(Hub(spread), None, 7, self.PRICES, False, NOW)
+        self.assertEqual((whole["runs"], whole["cut_short"]), (3600, False))
         plain = cost.render(cost.gather(Hub([]), None, 7, self.PRICES, False, NOW))
         self.assertIn("$0.00", plain)
         self.assertIn("not a bill", plain)
+        self.assertNotIn("private", plain)                       # nothing was read that says which it is
+        self.assertIn("counts its wait", plain)
+
+    def test_a_run_given_twice_is_counted_once_and_a_job_with_no_notes_left_is_none(self):
+        import urllib.error
+        edge = run(1, "factory-reviewer.yml", "2026-11-30T12:00:00Z", "2026-11-30T12:01:00Z")      # made on the second two days meet at
+        hub = Hub([edge], jobs={1: [{"id": 11}, {"id": 12}]}, annotations={12: [note(usd=0.1), note()]})
+        real = hub.get
+
+        def get(path):
+            if path.startswith("check-runs/11/"):
+                raise urllib.error.HTTPError("u", 404, "gone", {}, None)
+            return real(path)
+        hub.get = get
+        report = cost.gather(hub, None, 7, self.PRICES, False, NOW)
+        self.assertEqual((report["runs"], report["model_calls"], report["model_usd"]), (1, 1, 0.1))
 
 
 class Starting(unittest.TestCase):

@@ -1,0 +1,64 @@
+# Hosting the app for a team
+
+On your own machine the [factory app](APP.md) is yours alone. Hosted, it is one always-on copy at a web address: each person on the team opens the address, signs in with GitHub, and sees and decides with **their own** access. Nobody installs anything.
+
+One hosted copy serves one project. It holds no secret: no token of its own, no client secret, no private key, no database.
+
+## What you need
+
+1. **A GitHub App to sign in with**, registered once, with device flow on and installed on the project's repository. [Signing in with GitHub](APP.md#signing-in-with-github) says how. Its client id is public.
+2. **An https address**, such as `https://floor.example.com`.
+3. **Somewhere that runs a container** behind a proxy or load balancer which holds the certificate for that address, passes requests on over plain http, and adds the caller's address to `X-Forwarded-For`. Every ordinary container service does this.
+
+## Running it
+
+Build the container from the top of this repository, and run **one** copy of it:
+
+```
+docker build -f hosting/Dockerfile -t factory-app .
+
+docker run -p 8080:8080 \
+  -e FACTORY_HOSTED=https://floor.example.com \
+  -e FACTORY_SIGN_IN=Iv23... \
+  -e GITHUB_REPOSITORY=OWNER/REPO \
+  factory-app
+```
+
+| Setting | What it is |
+|---|---|
+| `FACTORY_HOSTED` | The https address people will use. Nothing after the name. |
+| `FACTORY_SIGN_IN` | The GitHub App's public client id. |
+| `GITHUB_REPOSITORY` | The project, as `OWNER/REPO`. |
+| `FACTORY_DECIDE` | `1` lets people decide from the page (merge, send back, release, go-ahead), each as themselves. Without it the app only looks. |
+| `FACTORY_LET_IN` | `write` (the default) or `read`: see below. |
+
+The container listens on port 8080. Point the proxy's health check at `/healthz`, which answers `ok` and nothing else. Without a container the same thing is `python3 -m factory.app --hosted https://floor.example.com --sign-in Iv23... --repo OWNER/REPO`.
+
+## Who is let in
+
+Signing in proves who somebody is. It does not make them one of the team, and anybody with a GitHub account can sign in to a GitHub App. So a hosted copy asks GitHub one more thing, with the person's own access: what may they do on this project?
+
+- **`write` (the default).** Only people GitHub lets write to the project come in. Everybody else is told the factory is not open to them, and nothing of theirs is kept.
+- **`read`.** Anybody GitHub lets read the project. For a private project that is the people it has been shared with. **For a public project it is everybody with a GitHub account.**
+
+If GitHub says there is no such project for them (a private project they cannot see), they are told it is not open to them. If GitHub will not answer at all, nobody comes in on a guess: the person is asked to try again.
+
+Being let in is checked at sign-in. Somebody whose access is taken away on GitHub keeps looking until their session ends (twelve hours at most), but can decide nothing: every decision is done on GitHub as them, and GitHub refuses it.
+
+## What a hosted copy does differently
+
+- **It answers at its own address only.** A request that names it any other way is turned away, and deciding is accepted only from its own page at its https address.
+- **The session cookie is for https and that one name only** (`__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict`).
+- **Beginning a sign-in is limited** to five in ten minutes from one caller. The caller is the address the proxy reports in `X-Forwarded-For`, believed only when the connection comes from inside the private network, where the proxy is. So the container must sit behind **one** proxy and not be reachable around it: a second proxy in front would make the whole team one caller.
+- **The limit slows one caller down; it does not keep a crowd out.** At most 200 people can be signed in or signing in at once, and a few dozen addresses beginning sign-ins they never finish can fill that room, so that nobody new can sign in until the unused codes lapse (fifteen minutes). People already signed in are not affected. If that matters to you, have the proxy admit only the addresses your team comes from.
+- **The page cannot be shown inside another site's page.**
+- **It never opens a browser**, and stops cleanly when the container is stopped.
+
+## What to know
+
+- **Run one copy.** Sign-ins are held in memory. Two copies behind one address would each know only their own.
+- **Restarting it signs everybody out.** That includes every update. People sign in again with a new code.
+- **At most 200 people** can be signed in or signing in at once.
+- **Each person reads GitHub with their own hourly allowance**, and their reading is kept in memory for them alone.
+- **Its log says nothing about who did what.** The record of every decision is on GitHub, under the name of the person who made it.
+- **Updating** is building the container from a newer version and replacing the running copy.

@@ -1,0 +1,26 @@
+# The factory app, hosted for a team: one container, one project. See docs/HOSTING.md.
+# Build from the top of the repository:   docker build -f hosting/Dockerfile -t factory-app .
+#
+# The base image is named by its digest, so the same build gives the same thing. Move it in a reviewed pull request.
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /srv
+
+# The one dependency, by version and by the hash of its file (requirements.txt).
+COPY requirements.txt .
+RUN python3 -m pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements.txt
+
+COPY factory ./factory
+
+# It needs no file of its own and writes none: it runs as nobody in particular.
+USER 65534:65534
+EXPOSE 8080
+
+# What it is told when it is run (none of it secret):
+#   FACTORY_HOSTED     the https address people will use, e.g. https://floor.example.com
+#   FACTORY_SIGN_IN    the public client id of the GitHub App people sign in with
+#   GITHUB_REPOSITORY  OWNER/REPO, the project
+#   FACTORY_DECIDE     1 to allow deciding from the page (optional)
+#   FACTORY_LET_IN     write (the default) or read (optional)
+ENTRYPOINT ["python3", "-m", "factory.app", "--port", "8080"]

@@ -258,3 +258,167 @@ class Starting(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Hosted(unittest.TestCase):
+    """The same handler told it is hosted at an https address, behind a proxy."""
+
+    NAME = "floor.example.com"
+
+    def setUp(self):
+        self.gh, self.standings = GitHub(), {}
+        self.signins = app.SignIns("Iv1.client", "example/shop", opener=self.gh, clock=iter(range(0, 10**6, 60)).__next__, make=People, let_in="write",
+                                   standing=lambda mine: self.standings[mine.token[-1]])
+        self.callers = app.Callers(most=3, seconds=600, clock=lambda: 0.0)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), app.handler(None, b"<p>the page</p>", self.signins, app.Site("https://" + self.NAME), self.callers))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.port = self.server.server_address[1]
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def ask(self, method, path, cookie=None, host=NAME, origin="https://" + NAME, forwarded="203.0.113.9"):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        headers = {"Host": host, **({"Cookie": cookie} if cookie else {}), **({"X-Forwarded-For": forwarded} if forwarded else {})}
+        if method == "POST":
+            headers.update({"Content-Type": "application/json", "X-Factory": "decide", **({"Origin": origin} if origin else {})})
+        conn.request(method, path, body="{}" if method == "POST" else None, headers=headers)
+        resp = conn.getresponse()
+        raw, set_cookie, hsts = resp.read(), resp.getheader("Set-Cookie"), resp.getheader("Strict-Transport-Security")
+        conn.close()
+        return resp.status, (json.loads(raw) if raw.startswith(b"{") else raw), set_cookie, hsts
+
+    def sign_in(self, who, **how):
+        code, _, cookie, _ = self.ask("POST", "/api/v1/sign-in", **how)
+        self.assertEqual(code, 200)
+        pair = cookie.split(";")[0]
+        self.gh.answers = [{"access_token": TOKEN_MARK + who}]
+        return pair, self.ask("POST", "/api/v1/sign-in/check", cookie=pair)[1]["state"]
+
+    def test_it_answers_at_its_own_address_only_and_its_page_is_the_https_one(self):
+        code, _, _, hsts = self.ask("GET", "/")
+        self.assertEqual((code, hsts), (200, "max-age=31536000"))
+        for other in (f"127.0.0.1:{self.port}", "localhost", "evil.example.com", self.NAME + ".evil.example.com", self.NAME + ":8443"):
+            self.assertEqual(self.ask("GET", "/", host=other)[0], 403, other)
+            self.assertEqual(self.ask("GET", "/api/v1/me", host=other)[0], 403, other)
+        self.assertEqual(self.ask("GET", "/healthz", host="10.0.0.7")[:2], (200, b"ok\n"))       # the proxy asks by number: told it is up, nothing more
+        self.assertEqual(self.ask("GET", "/healthz?x", host="10.0.0.7")[0], 403)
+        self.assertEqual(self.ask("GET", "/api/v1/me")[1]["let_in"], "write")
+        for origin in ("http://" + self.NAME, "https://evil.example.com", f"http://127.0.0.1:{self.port}", "null", ""):
+            self.assertEqual(self.ask("POST", "/api/v1/sign-in", origin=origin)[0], 403, origin)
+        self.assertEqual(self.ask("POST", "/api/v1/sign-in", host="evil.example.com", origin="https://evil.example.com")[0], 403)
+
+    def test_the_session_cookie_is_for_https_and_this_name_only(self):
+        self.standings["A"] = "write"
+        pair, state = self.sign_in("A")
+        self.assertEqual(state, "signed_in")
+        cookie = self.ask("POST", "/api/v1/sign-in", forwarded="203.0.113.10")[2]
+        self.assertTrue(cookie.startswith("__Host-factory_session="), cookie)
+        for part in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/"):
+            self.assertIn(part, cookie.split("; "))
+        self.assertNotIn("Domain", cookie)
+        self.assertEqual(self.ask("GET", "/api/v1/projects/example/shop/state", cookie=pair)[0], 200)
+        # the name a local copy uses is not this server's: a cookie under it opens nothing
+        self.assertEqual(self.ask("GET", "/api/v1/projects/example/shop/state", cookie=pair.replace("__Host-", ""))[0], 401)
+
+    def test_only_those_github_lets_write_come_in(self):
+        self.standings.update({"A": "admin", "B": "write", "C": "read", "D": "none"})
+        for n, (who, state) in enumerate((("A", "signed_in"), ("B", "signed_in"), ("C", "not_allowed"), ("D", "not_allowed"), ("E", "unchecked"))):     # nobody knows E's standing
+            pair, said = self.sign_in(who, forwarded=f"203.0.113.{n}")
+            self.assertEqual(said, state, who)
+            self.assertEqual(self.ask("GET", "/api/v1/projects/example/shop/state", cookie=pair)[0], 200 if state == "signed_in" else 401, who)
+        self.assertEqual(len(self.signins.signed), 2)
+        self.assertEqual(self.signins.pending, {})                             # nothing of the three turned away is kept
+
+    def test_a_caller_may_begin_only_so_many_sign_ins(self):
+        for _ in range(3):
+            self.assertEqual(self.ask("POST", "/api/v1/sign-in")[0], 200)
+        asked = len(self.gh.asked) if hasattr(self.gh, "asked") else None
+        code, said, cookie, _ = self.ask("POST", "/api/v1/sign-in")
+        self.assertEqual((code, cookie), (429, None))
+        self.assertIn("Too many", said["error"])
+        if asked is not None:
+            self.assertEqual(len(self.gh.asked), asked)                        # GitHub is not asked for a caller over the limit
+        # a made-up address in front of the proxy's own does not make a new caller; another real caller is not held up
+        self.assertEqual(self.ask("POST", "/api/v1/sign-in", forwarded="198.51.100.77, 203.0.113.9")[0], 429)
+        self.assertEqual(self.ask("POST", "/api/v1/sign-in", forwarded="203.0.113.50")[0], 200)
+
+
+class WhoIsCalling(unittest.TestCase):
+    def test_the_proxys_word_is_taken_and_a_network_is_one_caller(self):
+        self.assertEqual(app.caller("198.51.100.1, 203.0.113.9", "10.0.0.1"), "203.0.113.9")
+        self.assertEqual(app.caller(None, "10.0.0.1"), "10.0.0.1")
+        self.assertEqual(app.caller("", "::ffff:192.0.2.4"), "192.0.2.4")
+        self.assertEqual(app.caller("2001:db8:1:2:aaaa::1", "x"), app.caller("2001:db8:1:2:bbbb::2", "x"))
+        self.assertNotEqual(app.caller("2001:db8:1:2::1", "x"), app.caller("2001:db8:1:3::1", "x"))
+        self.assertEqual(app.caller("not an address", "10.0.0.1"), "10.0.0.1")
+        self.assertEqual(app.caller("not an address", "nor this"), "unknown")
+        self.assertEqual(app.caller("203.0.113.9:5678", "10.0.0.1"), "203.0.113.9")           # a proxy that writes the port too
+        self.assertEqual(app.caller("[2001:db8:1:2::1]:443", "10.0.0.1"), "2001:db8:1:2::/64")
+        # reached straight from the internet, a caller is counted by their own address, whatever they wrote
+        self.assertEqual(app.caller("203.0.113.9", "93.184.216.34"), "93.184.216.34")
+        self.assertEqual(app.caller("203.0.113.9", "::ffff:93.184.216.34"), "93.184.216.34")
+        self.assertEqual(app.caller("203.0.113.9", "127.0.0.1"), "203.0.113.9")
+
+    def test_the_count_lapses_and_the_list_of_callers_cannot_grow_without_end(self):
+        now = [0.0]
+        few = app.Callers(most=2, seconds=600, clock=lambda: now[0], room=3)
+        self.assertEqual([few.allow("a"), few.allow("a"), few.allow("a")], [True, True, False])
+        now[0] = 601
+        self.assertTrue(few.allow("a"))
+        self.assertEqual([few.allow("b"), few.allow("c"), few.allow("d")], [True, True, False])      # full: nobody new until some have aged out
+        now[0] = 1300
+        self.assertTrue(few.allow("d"))
+        self.assertLessEqual(len(few.seen), 3)
+
+
+class HostedStarting(unittest.TestCase):
+    def run_main(self, *argv, env=None):
+        import contextlib, io, os
+        from unittest import mock
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env or {}, clear=True), contextlib.redirect_stderr(err):
+            return app.main(list(argv)), err.getvalue()
+
+    def test_hosted_takes_an_https_name_and_needs_sign_in(self):
+        for bad in ("http://floor.example.com", "https://floor.example.com/path", "https://10.0.0.1", "https://localhost", "floor.example.com", "https://a.example.com@evil.example.com"):
+            code, said = self.run_main("--repo", "example/shop", "--sign-in", "Iv1.abcdef0123456789", "--hosted", bad)
+            self.assertEqual(code, 2, bad)
+            self.assertIn("https address", said)
+        code, said = self.run_main("--repo", "example/shop", "--hosted", "https://floor.example.com", env={"GITHUB_TOKEN": "x" * 20})
+        self.assertEqual(code, 2)
+        self.assertIn("needs --sign-in", said)
+
+    def test_bind_goes_only_with_hosted(self):
+        for more in ((), ("--decide",), ("--sign-in", "Iv1.abcdef0123456789")):
+            code, said = self.run_main("--repo", "example/shop", "--bind", "0.0.0.0", "--no-open", *more, env={"GITHUB_TOKEN": "x" * 20})
+            self.assertEqual(code, 2, more)
+            self.assertIn("--bind goes with --hosted", said)
+
+    def test_a_project_github_says_is_not_there_for_them_is_not_open_to_them(self):
+        import urllib.error
+
+        class Hidden(People):
+            def access(self, project):
+                try:
+                    raise urllib.error.HTTPError("u", self.code, "no", {}, None)
+                except urllib.error.HTTPError as e:
+                    raise app.CannotAnswer("cannot be read") from e
+        for code, state in ((404, "not_allowed"), (502, "unchecked")):
+            gh = GitHub()
+            Hidden.code = code
+            signins = app.SignIns("Iv1.client", "example/shop", opener=gh, clock=iter(range(0, 10**6, 60)).__next__, make=Hidden, let_in="write")
+            sid, _ = signins.begin()
+            gh.answers = [{"access_token": TOKEN_MARK + "A"}]
+            self.assertEqual(signins.check(sid), state, code)
+            self.assertEqual((signins.signed, signins.pending), ({}, {}))
+
+    def test_a_site_knows_its_own_page(self):
+        here, there = app.Site(), app.Site("https://Floor.Example.com/".lower())
+        self.assertTrue(here.own_page("127.0.0.1:8787", "http://127.0.0.1:8787"))
+        self.assertFalse(here.own_page("127.0.0.1:8787", "https://127.0.0.1:8787"))
+        self.assertFalse(here.own_page("floor.example.com", "http://floor.example.com"))
+        self.assertTrue(there.own_page("floor.example.com", "https://floor.example.com"))
+        self.assertFalse(there.own_page("floor.example.com", "http://floor.example.com"))
+        self.assertFalse(there.own_page("127.0.0.1:8787", "http://127.0.0.1:8787"))

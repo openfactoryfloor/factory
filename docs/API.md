@@ -83,10 +83,12 @@ On a server started with `--sign-in`, `/me` answers `sign_in: true` and `signed_
 | | Request | Answer |
 |---|---|---|
 | Begin | `POST /api/v1/sign-in` | `user_code`, `verification_uri`, `interval`, `expires_in`; sets the session cookie |
-| Has the person approved? | `POST /api/v1/sign-in/check` | `state`: `waiting`, `signed_in`, `refused` or `expired` |
+| Has the person approved? | `POST /api/v1/sign-in/check` | `state`: `waiting`, `signed_in`, `refused` or `expired`; on a hosted server also `not_allowed` (GitHub does not let them in to this project) and `unchecked` (GitHub would not say) |
 | End | `POST /api/v1/sign-out` | clears the session |
 
 These are POSTs under the same rules as deciding (the server's own page only). GitHub is asked no more often than it said. The device code and the token never leave the server ([`factory/signin.py`](../factory/signin.py)).
+
+A [hosted server](HOSTING.md) (`--hosted https://NAME`) answers at that address only, expects `Origin: https://NAME` on every POST, names its cookie `__Host-factory_session`, says in `/me` whom it lets in (`let_in`: `write` or `read`), answers 429 to a caller who begins sign-ins too often, and answers `ok` at `/healthz`.
 
 ## History
 
@@ -113,9 +115,9 @@ One reading of GitHub answers both `state` and `history`.
 | 404 | Nothing at that address, or a project this server does not answer for |
 | 503 | A fair question that could not be answered now: GitHub refused or could not be reached, or the factory file cannot be used. `error` says which, in words safe to show |
 
-## Built to be hosted later
+## Built to be hosted
 
-It runs on your own machine today. Four rules are kept so that running it for a team, or as a service, adds to this and does not replace it.
+It runs on your own machine, or [hosted for a team](HOSTING.md), one project to a copy. Four rules are kept so that running it as a service for many projects adds to this and does not replace it.
 
 1. **The app only talks to the API.** The page reads no file and borrows no login from the machine it is shown on.
 2. **Every request names its project.** There is one today, and nothing assumes there always will be.

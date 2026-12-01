@@ -34,8 +34,10 @@ import argparse
 import datetime
 import http.cookies
 import secrets
+import signal
 import http.client
 import http.server
+import ipaddress
 import json
 import os
 import pathlib
@@ -61,6 +63,70 @@ DECIDE = "decide"                # merge what has passed, release what is held, 
                                  # and only for someone GitHub lets write to the project (decide.py)
 ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin)")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+# A hosted server's own address: https, a name (not a bare number), nothing after it. The proxy in front holds the certificate.
+ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?)/?")
+LET_IN = {"write": ("admin", "write"), "read": ("admin", "write", "read")}      # whom a hosted server lets in, by their standing on the project
+
+
+class Site:
+    """Where this server is reached, and so which requests are its own page's.
+
+    On your own machine: any of this machine's names, over http. Hosted (`--hosted https://NAME`): that one name,
+    over https, behind a proxy that holds the certificate; the session cookie is then for https only and for
+    that name only."""
+
+    def __init__(self, address: str = ""):
+        found = ADDRESS.fullmatch(address) if address else None
+        if address and not found:
+            raise ValueError(address)
+        self.hosted, self.host = bool(found), found.group(1) if found else ""
+        self.cookie = "__Host-" + COOKIE if self.hosted else COOKIE
+
+    def named(self, host: str) -> bool:
+        """Is this the address the server answers at?"""
+        host = (host or "").lower()
+        return host == self.host if self.hosted else host.rsplit(":", 1)[0] in LOCAL_HOSTS
+
+    def own_page(self, host: str, origin: str) -> bool:
+        """Does the request say it comes from this server's own page?"""
+        return self.named(host) and (origin or "").lower() == ("https://" if self.hosted else "http://") + (host or "").lower()
+
+
+class Callers:
+    """How often each caller may begin something: `most` times in `seconds`. Kept in memory, and never more than
+    `room` callers at once: past that nobody new is let begin until some have aged out."""
+
+    def __init__(self, most: int = 5, seconds: float = 600, clock=time.monotonic, room: int = 5000):
+        self.most, self.seconds, self.clock, self.room, self.seen, self.lock = most, seconds, clock, room, {}, threading.Lock()
+
+    def allow(self, caller: str) -> bool:
+        with self.lock:
+            now = self.clock()
+            if len(self.seen) >= self.room:
+                self.seen = {k: v for k, v in ((k, [t for t in v if now - t < self.seconds]) for k, v in self.seen.items()) if v}
+            times = [t for t in self.seen.get(caller, []) if now - t < self.seconds]
+            if len(times) >= self.most or (caller not in self.seen and len(self.seen) >= self.room):
+                if times:
+                    self.seen[caller] = times
+                return False
+            self.seen[caller] = times + [now]
+            return True
+
+
+def caller(forwarded: str | None, peer: str) -> str:
+    """Who a hosted server takes a request to be from, for counting: the address the proxy in front says it came
+    from (the LAST one in X-Forwarded-For: the only one the proxy itself wrote), else the connection's own. An
+    IPv6 caller is counted by network (/64), since one caller holds a whole one. What cannot be read counts as one caller."""
+    said = (forwarded or "").split(",")[-1].strip() or peer
+    try:
+        found = ipaddress.ip_address(said)
+    except ValueError:
+        return "unknown"
+    if found.version == 6:
+        if found.ipv4_mapped is None:
+            return str(ipaddress.ip_network(f"{found}/64", strict=False).network_address) + "/64"
+        found = found.ipv4_mapped
+    return str(found)
 
 
 class NotFound(Exception):
@@ -483,9 +549,12 @@ class SignIns:
     what it reads in memory only: one person's reading is never handed to another. Sessions are named by a long
     random id in a cookie the page's script cannot read. Tokens live in memory, never on disk or in a log."""
 
-    def __init__(self, client_id: str, project: str, deciding: bool = False, opener=urllib.request.urlopen, clock=time.time, make=None):
+    def __init__(self, client_id: str, project: str, deciding: bool = False, opener=urllib.request.urlopen, clock=time.time, make=None, let_in: str = "", standing=None):
         # The clock is the wall's: a session's twelve hours pass while the machine sleeps too.
         self.client_id, self.project, self.deciding, self.opener, self.clock = client_id, project, deciding, opener, clock
+        # Whom to let in once GitHub says who they are: "" anybody who signs in (your own machine), "write" those
+        # GitHub lets write to the project, "read" those it lets read it. Asked of GitHub with the person's own access.
+        self.let_in, self.standing = let_in, standing or (lambda mine: mine.access(project)["standing"])
         self.make = make or (lambda token: Projects({project: token}, deciding=deciding, whoami=lambda: github_login(token),
                                                     hub=lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=kept.Keepalive()),
                                                     histories=lambda name: kept_history.History()))
@@ -521,16 +590,31 @@ class SignIns:
             wait = self.pending.get(sid)
             if wait is None:
                 return "expired"
-            if self.clock() - wait["asked"] < wait["interval"]:
+            if wait.get("asking") or self.clock() - wait["asked"] < wait["interval"]:
                 return "waiting"
-            wait["asked"] = self.clock()
-        how, token, lasts = signin.finish(self.client_id, wait["device_code"], self.opener)
+            wait["asked"], wait["asking"] = self.clock(), True      # one asking of GitHub at a time for a session
+        try:
+            how, token, lasts = signin.finish(self.client_id, wait["device_code"], self.opener)
+            mine, verdict = None, ""
+            if how == signin.OK and self.let_in:             # who they are is known: may they come in?
+                with self.lock:
+                    still = self.pending.get(sid) is wait
+                if still:
+                    mine = self.make(token)
+                    try:
+                        verdict = "" if self.standing(mine) in LET_IN[self.let_in] else "not_allowed"
+                    except Exception:  # noqa: BLE001  GitHub would not say: nobody comes in on a guess
+                        verdict = "unchecked"
+        finally:
+            wait["asking"] = False
         with self.lock:
             if self.pending.get(sid) is not wait:        # signed out, or begun afresh, while GitHub was being asked: the token is let go
                 return "expired"
             if how == signin.OK:
                 self.pending.pop(sid, None)
-                self.signed[sid] = {"projects": self.make(token), "until": self.clock() + min(SESSION_SECONDS, lasts or SESSION_SECONDS)}
+                if verdict:                              # the token goes with `mine`: nothing of theirs is kept
+                    return verdict
+                self.signed[sid] = {"projects": mine if mine is not None else self.make(token), "until": self.clock() + min(SESSION_SECONDS, lasts or SESSION_SECONDS)}
                 return "signed_in"
             if how == signin.SLOW:
                 wait["interval"] = min(60, wait["interval"] + 5)
@@ -551,13 +635,17 @@ class SignIns:
             self.signed.pop(sid, None)
 
 
-def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None):
+def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None, site: Site | None = None, callers: Callers | None = None):
+    site = site or Site()
+    callers = callers or (Callers() if site.hosted else None)
+
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "factory"
+        timeout = 30 if site.hosted else None            # a hosted server does not wait for ever on a caller who says nothing
 
         def _sid(self) -> str | None:
             try:
-                found = http.cookies.SimpleCookie(self.headers.get("Cookie") or "").get(COOKIE)
+                found = http.cookies.SimpleCookie(self.headers.get("Cookie") or "").get(site.cookie)
             except http.cookies.CookieError:
                 return None
             return found.value if found else None
@@ -577,25 +665,31 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             if getattr(self, "_cookie", None) is not None:      # a session's name: not for the page's script, and only for this site
-                self.send_header("Set-Cookie", f"{COOKIE}={self._cookie}; Path=/; HttpOnly; SameSite=Strict" + ("" if self._cookie else "; Max-Age=0"))
+                self.send_header("Set-Cookie", f"{site.cookie}={self._cookie}; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if site.hosted else "")
+                                 + ("" if self._cookie else "; Max-Age=0"))
                 self._cookie = None
+            if site.hosted:                              # this address is only ever https
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
             # The page runs its own script and styles and fetches only from this server.
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'")
             self.end_headers()
             self.wfile.write(body)
 
         def do_GET(self):                                # noqa: N802
-            # This server is for the machine it runs on. A page on another site that names this address is turned away.
-            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].lower()
-            if host not in LOCAL_HOSTS:
-                return self._send(403, "text/plain; charset=utf-8", b"This server answers on this machine only.\n")
+            # This server is for the machine it runs on, or hosted for its one address. A page on another site that
+            # names it by another address is turned away.
+            if site.hosted and self.path == "/healthz":      # the proxy in front asks by number whether it is up: told that, and nothing else
+                return self._send(200, "text/plain; charset=utf-8", b"ok\n")
+            if not site.named(self.headers.get("Host")):
+                return self._send(403, "text/plain; charset=utf-8", b"This server answers at its own address only.\n" if site.hosted else b"This server answers on this machine only.\n")
             if self.path.split("?", 1)[0] in ("/", "/index.html"):
                 return self._send(200, "text/html; charset=utf-8", page)
             mine = self._mine()
             if mine is None:
                 # A server people sign in to, and this person has not: it says so, and nothing else.
                 if self.path.split("?", 1)[0].rstrip("/") == "/api/v1/me":
-                    return self._json(200, {"login": None, "where": "sign-in", "may": [], "sign_in": True, "signed_in": False, "factory_version": __version__, "read_only": True})
+                    return self._json(200, {"login": None, "where": "sign-in", "may": [], "sign_in": True, "signed_in": False, "let_in": signins.let_in or None,
+                                            "factory_version": __version__, "read_only": True})
                 return self._json(401, {"error": "Sign in with GitHub to see this.", "sign_in": True})
             try:
                 code, body = answer(mine, self.path, self.headers)
@@ -609,9 +703,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             # Deciding. Only from this server's own page: the address must be this machine's, the request must say
             # it comes from this page's own origin, and it must carry a header that a page on another website
             # cannot send without asking first (which this server never grants).
-            host = (self.headers.get("Host") or "").lower()
-            origin = (self.headers.get("Origin") or "").lower()
-            if host.rsplit(":", 1)[0] not in LOCAL_HOSTS or origin != "http://" + host or self.headers.get("X-Factory") != "decide" \
+            if not site.own_page(self.headers.get("Host"), self.headers.get("Origin")) or self.headers.get("X-Factory") != "decide" \
                     or not (self.headers.get("Content-Type") or "").startswith("application/json"):
                 return self._send(403, "application/json; charset=utf-8", b'{"error": "Only this server\'s own page may decide."}')
             try:
@@ -624,6 +716,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             if signins is not None and where in ("/api/v1/sign-in", "/api/v1/sign-in/check", "/api/v1/sign-out"):
                 try:
                     if where == "/api/v1/sign-in":
+                        if callers is not None and not callers.allow(caller(self.headers.get("X-Forwarded-For"), self.client_address[0])):
+                            return self._json(429, {"error": "Too many sign-ins were begun from where you are. Try again in ten minutes."})
                         signins.out(self._sid())
                         sid, show = signins.begin()
                         return self._json(200, show, cookie=sid)
@@ -682,7 +776,25 @@ def main(argv: list[str] | None = None) -> int:
                         "Each is done on GitHub as you, after you confirm it. Without this the app only looks.")
     parser.add_argument("--sign-in", metavar="CLIENT_ID", default="", help="have each person sign in with GitHub (its device flow) and use THEIR access, in place of "
                         "this machine's own. CLIENT_ID is the public client id of a GitHub App with device flow enabled, installed on the repository. No secret is needed.")
+    parser.add_argument("--hosted", metavar="ADDRESS", default=os.environ.get("FACTORY_HOSTED", ""), help="host it for a team at https://NAME, behind a proxy that holds the certificate "
+                        "and sets X-Forwarded-For. Needs --sign-in. Only people GitHub lets write to the project are let in (see --let-in).")
+    parser.add_argument("--let-in", choices=sorted(LET_IN), default=os.environ.get("FACTORY_LET_IN") or "write", help="with --hosted: whom to let in, by what GitHub lets them do on "
+                        "the project (default: write). `read` on a public project lets in anybody with a GitHub account.")
+    parser.add_argument("--bind", metavar="IP", default="", help="the address to listen on (default: 127.0.0.1, or every address with --hosted)")
     args = parser.parse_args(argv)
+    args.sign_in = args.sign_in or os.environ.get("FACTORY_SIGN_IN", "")
+    args.decide = args.decide or os.environ.get("FACTORY_DECIDE", "") == "1"
+    if args.let_in not in LET_IN:
+        print("FACTORY_LET_IN is `write` or `read`.", file=sys.stderr)
+        return 2
+    try:
+        site = Site(args.hosted)
+    except ValueError:
+        print("--hosted takes the https address people will use, such as https://floor.example.com, with nothing after the name.", file=sys.stderr)
+        return 2
+    if site.hosted and not args.sign_in:
+        print("--hosted needs --sign-in: a hosted server has no access of its own, and each person uses theirs.", file=sys.stderr)
+        return 2
     project = args.repo if PROJECT.fullmatch(args.repo or "") else find_project(os.environ)
     if args.sign_in and not signin.CLIENT_ID.fullmatch(args.sign_in):
         print("--sign-in takes the client id of a GitHub App (it starts with Iv), not a secret or a token.", file=sys.stderr)
@@ -695,21 +807,30 @@ def main(argv: list[str] | None = None) -> int:
         print("No GitHub access found: sign in with `gh auth login`, or set GITHUB_TOKEN to a token that can read the repository.", file=sys.stderr)
         return 2
     try:
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler(None, PAGE.read_bytes(), SignIns(args.sign_in, project, args.decide)) if args.sign_in
+        server = http.server.ThreadingHTTPServer((args.bind or ("0.0.0.0" if site.hosted else "127.0.0.1"), args.port),
+                                                 handler(None, PAGE.read_bytes(), SignIns(args.sign_in, project, args.decide, let_in=args.let_in if site.hosted else ""), site) if args.sign_in
                                                  else handler(Projects({project: token}, deciding=args.decide), PAGE.read_bytes()))
     except OSError:
-        print(f"Port {args.port} is in use on this machine: give another with --port.", file=sys.stderr)
+        print(f"Port {args.port} cannot be listened on here: give another with --port.", file=sys.stderr)
         return 2
     address = f"http://127.0.0.1:{args.port}/"
-    print(f"The factory app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
-    if args.sign_in:
+    if site.hosted:
+        print(f"The factory app for {project} is hosted at https://{site.host}/ (listening on port {args.port}). It has no access of its own: each person signs in with "
+              f"GitHub and it reads{' and decides' if args.decide else ''} as them. Let in: those GitHub lets {args.let_in} to the project.", flush=True)
+    else:
+        print(f"The factory app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
+    if site.hosted:
+        pass
+    elif args.sign_in:
         print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It has no access of its own: each person signs in with GitHub on the page, and it reads"
               + (" and decides" if args.decide else "") + " as them.")
     else:
         print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It reads GitHub with your access" + (", and with --decide it will release what is held or give a go-ahead "
           "when you press and confirm it on the page: as you, on GitHub." if args.decide else " and changes nothing."))
-    if not args.no_open:
+    if not args.no_open and not site.hosted:
         threading.Timer(0.4, lambda: webbrowser.open(address)).start()
+    if site.hosted:                                      # a container is stopped with SIGTERM: stop cleanly, at once
+        signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

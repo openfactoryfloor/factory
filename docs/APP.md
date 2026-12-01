@@ -50,7 +50,7 @@ The app has no powers of its own. Each is done with your own GitHub access, so G
 
 **After you decide, the page watches for it.** It has GitHub read again by itself, a reading and then a rest, until what you decided shows on the floor (the release is no longer held; the request may start) or twelve minutes have passed, and says which. This is the only time the page reads GitHub without a press; each reading asks GitHub only what changed.
 
-Someone who may only read sees the same panels with no button and a line saying who can decide. Sign-in for a hosted copy comes later.
+Someone who may only read sees the same panels with no button and a line saying who can decide. 
 
 **When a place holds more than it can draw** (a hopper, a bay, the bin, a queue), its last place says how many more there are: "+4". Click the place to see them all.
 
@@ -95,8 +95,7 @@ python3 -m factory.app --repo OWNER/REPO --sign-in Iv23...
 - **What a signed-in person can reach.** Only what both they and the GitHub App can. To decide anything, or to read a private project, the App must be installed on the repository (its settings, Install App; no private key is needed for that, whatever its settings page suggests). A public project can be read without installing it.
 - **Whose is what.** Each person has their own reading, kept in memory only and never handed to anyone else. Their token is held in memory by the server while they are signed in (at most twelve hours, or until GitHub's token lapses), is never written to disk or a log, and never reaches the page. The session is a cookie the page's script cannot read.
 - **What the token is good for.** It is that person's access to every repository the GitHub App is installed on that they can reach, not only this project. The server uses it for this project alone. Restarting the server signs everybody out. At most 200 people can be signed in or signing in at once.
-- **Before it is hosted** the session cookie must be marked for https only, the rules that tie requests to this server's own page must name its real address, and beginning a sign-in needs a limit for each caller.
-- **Still this machine only.** The server still answers only on 127.0.0.1. Serving it to a team (an address, https) is the next step; the sign-in is the part that had to come first.
+- **For a team.** Started like this the server still answers only on 127.0.0.1, for the machine it runs on. [Hosting the app for a team](HOSTING.md) puts one copy at a web address, and lets in only the people GitHub lets write to the project.
 
 ## What it does and does not do
 
@@ -130,4 +129,4 @@ Several people each running the app on their own machine each use their own allo
 
 ## What comes next
 
-This is the start of a larger design: for people who are allowed, deciding from the app (giving a go-ahead, releasing what is held). It is built so that the same app can later be hosted for a team. [The API](API.md) says how.
+This is the start of a larger design: for people who are allowed, deciding from the app (giving a go-ahead, releasing what is held). The same app can be [hosted for a team](HOSTING.md). [The API](API.md) says how it is put together.

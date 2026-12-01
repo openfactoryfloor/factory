@@ -122,6 +122,7 @@
 <section id="signin" hidden>
   <h2>Sign in to see this factory</h2>
   <p>This copy of the app has no access of its own. Sign in with GitHub and it shows you the factory with your access, and anything you decide here is done on GitHub as you.</p>
+  <p id="signin-who" hidden></p>
   <button id="signin-go" type="button">Sign in with GitHub</button>
   <div id="signin-code" hidden>
     <p>1. Open <a id="signin-where" target="_blank" rel="noopener noreferrer"></a> and sign in to GitHub if it asks.</p>
@@ -1191,6 +1192,8 @@ document.getElementById("signin-go").addEventListener("click", async () => {
       if (now === "signed_in") { location.reload(); return; }
       if (now === "refused") { said.textContent = "GitHub says the sign-in was refused. Nothing was signed in."; break; }
       if (now === "expired") { said.textContent = "That code has run out. Start again for a new one."; break; }
+      if (now === "not_allowed") { said.textContent = "GitHub knows you, but does not say you may work on this project, so this factory is not open to you. Nothing was signed in. Ask whoever runs the project for access."; break; }
+      if (now === "unchecked") { said.textContent = "GitHub would not say whether this factory is open to you, so nothing was signed in. Start again in a minute."; break; }
     }
   } catch (e) { said.textContent = String(e.message || e); document.getElementById("signin-code").hidden = false; }
   go.disabled = false; go.hidden = false; go.textContent = "Start again";
@@ -1199,7 +1202,11 @@ async function signOut() { try { await send("sign-out", {}); } catch (e) { /* si
 (async () => {
   let me = null;
   try { me = await api("me"); } catch (e) { /* an older or broken server: read as before */ }
-  if (me && me.sign_in && !me.signed_in) return askToSignIn();
+  if (me && me.sign_in && !me.signed_in) {
+    const who = document.getElementById("signin-who");
+    if (me.let_in) { who.textContent = me.let_in === "write" ? "It is open to people GitHub lets write to the project." : "It is open to people GitHub lets read the project."; who.hidden = false; }
+    return askToSignIn();
+  }
   if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.querySelector("header .meta").prepend(out); }
   read();
 })();

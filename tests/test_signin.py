@@ -153,6 +153,34 @@ class Sessions(unittest.TestCase):
         self.assertIsNone(self.signins.projects_for(sid))
 
 
+class LetGo(unittest.TestCase):
+    def test_a_sign_out_while_github_is_being_asked_is_not_undone(self):
+        now, made = [0.0], []
+        gh = GitHub()
+        signins = None
+
+        def opener(req, timeout):
+            if req.full_url == signin.TOKEN:
+                signins.out(sid)                                           # the person signs out while the check is in flight
+                return Resp({"access_token": TOKEN_MARK + "A"})
+            return gh(req, timeout)
+        signins = app.SignIns("Iv1.client", "example/shop", opener=opener, clock=lambda: now[0], make=lambda token: made.append(token) or People(token))
+        sid, _ = signins.begin()
+        now[0] = 6
+        self.assertEqual(signins.check(sid), "expired")
+        self.assertEqual((made, signins.projects_for(sid), signins.signed), ([], None, {}))
+
+    def test_a_full_house_is_not_asked_of_github(self):
+        gh = GitHub()
+        signins = app.SignIns("Iv1.client", "example/shop", opener=gh, clock=lambda: 0.0, make=People)
+        for _ in range(app.MAX_SESSIONS):
+            signins.begin()
+        asked = len(gh.asked)
+        with self.assertRaises(signin.SignInError):
+            signins.begin()
+        self.assertEqual(len(gh.asked), asked)
+
+
 class OverTheWire(unittest.TestCase):
     """The real handler on a port of its own, with made-up GitHub and made-up people."""
 

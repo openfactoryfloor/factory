@@ -483,7 +483,8 @@ class SignIns:
     what it reads in memory only: one person's reading is never handed to another. Sessions are named by a long
     random id in a cookie the page's script cannot read. Tokens live in memory, never on disk or in a log."""
 
-    def __init__(self, client_id: str, project: str, deciding: bool = False, opener=urllib.request.urlopen, clock=time.monotonic, make=None):
+    def __init__(self, client_id: str, project: str, deciding: bool = False, opener=urllib.request.urlopen, clock=time.time, make=None):
+        # The clock is the wall's: a session's twelve hours pass while the machine sleeps too.
         self.client_id, self.project, self.deciding, self.opener, self.clock = client_id, project, deciding, opener, clock
         self.make = make or (lambda token: Projects({project: token}, deciding=deciding, whoami=lambda: github_login(token),
                                                     hub=lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=kept.Keepalive()),
@@ -497,11 +498,15 @@ class SignIns:
 
     def begin(self) -> tuple[str, dict]:
         """(a new session id, what the page shows: the code to type and where)."""
-        found = signin.begin(self.client_id, self.opener)
-        with self.lock:
+        full = signin.SignInError("Too many people are signing in to this server at once. Try again in a few minutes.")
+        with self.lock:                                  # looked at before GitHub is asked for anything
             self._sweep()
             if len(self.pending) + len(self.signed) >= MAX_SESSIONS:
-                raise signin.SignInError("Too many people are signing in to this server at once. Try again in a few minutes.")
+                raise full
+        found = signin.begin(self.client_id, self.opener)
+        with self.lock:
+            if len(self.pending) + len(self.signed) >= MAX_SESSIONS:
+                raise full
             sid = secrets.token_urlsafe(32)
             self.pending[sid] = {"device_code": found["device_code"], "interval": found["interval"], "asked": self.clock(), "until": self.clock() + found["expires_in"]}
         return sid, {k: found[k] for k in ("user_code", "verification_uri", "interval", "expires_in")}
@@ -521,6 +526,8 @@ class SignIns:
             wait["asked"] = self.clock()
         how, token, lasts = signin.finish(self.client_id, wait["device_code"], self.opener)
         with self.lock:
+            if self.pending.get(sid) is not wait:        # signed out, or begun afresh, while GitHub was being asked: the token is let go
+                return "expired"
             if how == signin.OK:
                 self.pending.pop(sid, None)
                 self.signed[sid] = {"projects": self.make(token), "until": self.clock() + min(SESSION_SECONDS, lasts or SESSION_SECONDS)}

@@ -90,6 +90,8 @@ python3 -m factory.app --repo OWNER/REPO --sign-in Iv23...
 - **What `CLIENT_ID` is.** The public client id of a GitHub App you register once (Settings, Developer settings, GitHub Apps) with "Enable Device Flow" ticked, no webhook, and repository permissions for contents, pull requests, issues and actions (read and write) and checks, commit statuses and metadata (read). It is not a secret. No client secret or private key is used by the app.
 - **What a signed-in person can reach.** Only what both they and the GitHub App can: the App must be installed on the repository. Otherwise the page says the project cannot be read.
 - **Whose is what.** Each person has their own reading, kept in memory only and never handed to anyone else. Their token is held in memory by the server while they are signed in (at most twelve hours, or until GitHub's token lapses), is never written to disk or a log, and never reaches the page. The session is a cookie the page's script cannot read.
+- **What the token is good for.** It is that person's access to every repository the GitHub App is installed on that they can reach, not only this project. The server uses it for this project alone. Restarting the server signs everybody out. At most 200 people can be signed in or signing in at once.
+- **Before it is hosted** the session cookie must be marked for https only, the rules that tie requests to this server's own page must name its real address, and beginning a sign-in needs a limit for each caller.
 - **Still this machine only.** The server still answers only on 127.0.0.1. Serving it to a team (an address, https) is the next step; the sign-in is the part that had to come first.
 
 ## What it does and does not do

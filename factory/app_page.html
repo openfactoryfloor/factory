@@ -1166,6 +1166,7 @@ document.getElementById("refresh").addEventListener("click", () => { pause(); at
 // gave; the person approves it at github.com; the page asks its own server (never GitHub) whether that is done,
 // no more often than GitHub said, and for no longer than the code lasts.
 function askToSignIn() {
+  if (state) return location.reload();                     // a session that lapsed: nothing of it stays in the page
   notice("");
   for (const id of ["stage", "key", "history", "logbox"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
   document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = "";

@@ -49,7 +49,7 @@ import time
 import urllib.error
 import webbrowser
 
-from . import __version__, config, decide, describe, kept, review_gate, signin, status
+from . import __version__, config, decide, describe, keep, kept, review_gate, signin, status
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
@@ -184,8 +184,8 @@ class Room:
     newest reading anybody made. Every one of them may read the project (the door asked GitHub), so one person's
     reading of it is no secret from another. Tokens, and who may do what, are never shared."""
 
-    def __init__(self, allowed: tuple = ("admin", "write")):
-        self.history, self.newest = kept_history.History(), None      # newest: (when by the clock, the report)
+    def __init__(self, allowed: tuple = ("admin", "write"), history=None):
+        self.history, self.newest = history or kept_history.History(), None      # newest: (when by the clock, the report)
         self.allowed = allowed       # the standings the door lets in: asked of GitHub again as a session goes on
 
 
@@ -593,7 +593,7 @@ class SignIns:
     what it reads in memory only: one person's reading is never handed to another. Sessions are named by a long
     random id in a cookie the page's script cannot read. Tokens live in memory, never on disk or in a log."""
 
-    def __init__(self, client_id: str, project: str, deciding: bool = False, opener=urllib.request.urlopen, clock=time.time, make=None, let_in: str = "", standing=None):
+    def __init__(self, client_id: str, project: str, deciding: bool = False, opener=urllib.request.urlopen, clock=time.time, make=None, let_in: str = "", standing=None, history=None):
         # The clock is the wall's: a session's twelve hours pass while the machine sleeps too.
         self.client_id, self.project, self.deciding, self.opener, self.clock = client_id, project, deciding, opener, clock
         # Whom to let in once GitHub says who they are: "" anybody who signs in (your own machine), "write" those
@@ -607,7 +607,7 @@ class SignIns:
                 raise
         self.let_in, self.standing = let_in, standing or asked
         # Behind a door, everybody let in may read the project: they share one history and the newest reading (Room).
-        self.room = Room(LET_IN[let_in]) if let_in else None
+        self.room = Room(LET_IN[let_in], history) if let_in else None      # `history`: one kept beyond this run (--keep)
         self.make = make or (lambda token: Projects({project: token}, deciding=deciding, whoami=lambda: github_login(token),
                                                     hub=lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=kept.Keepalive()),
                                                     histories=lambda name: kept_history.History(), room=self.room))
@@ -833,6 +833,8 @@ def main(argv: list[str] | None = None) -> int:
                         "and sets X-Forwarded-For. Needs --sign-in. Only people GitHub lets write to the project are let in (see --let-in).")
     parser.add_argument("--let-in", choices=sorted(LET_IN), default=os.environ.get("FACTORY_LET_IN") or "write", help="with --hosted: whom to let in, by what GitHub lets them do on "
                         "the project (default: write). `read` on a public project lets in anybody with a GitHub account.")
+    parser.add_argument("--keep", metavar="WHERE", default=os.environ.get("FACTORY_KEEP", ""), help="with --hosted: where to keep the project's history so that a restart does not "
+                        "begin from nothing: a directory on a disk that stays, or s3://BUCKET/PREFIX (docs/HOSTING.md)")
     parser.add_argument("--bind", metavar="IP", default="", help="with --hosted: the address to listen on (default: every address). Without --hosted the app listens on 127.0.0.1 only.")
     args = parser.parse_args(argv)
     args.sign_in = args.sign_in or os.environ.get("FACTORY_SIGN_IN", "")
@@ -848,6 +850,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.bind and not site.hosted:
         print("--bind goes with --hosted. Without it the app is for this machine only, and listens only there.", file=sys.stderr)
         return 2
+    if args.keep and not site.hosted:
+        print("--keep goes with --hosted. On your own machine the history is already kept, in your cache directory.", file=sys.stderr)
+        return 2
     if site.hosted and not args.sign_in:
         print("--hosted needs --sign-in: a hosted server has no access of its own, and each person uses theirs.", file=sys.stderr)
         return 2
@@ -862,9 +867,19 @@ def main(argv: list[str] | None = None) -> int:
     if not token and not args.sign_in:
         print("No GitHub access found: sign in with `gh auth login`, or set GITHUB_TOKEN to a token that can read the repository.", file=sys.stderr)
         return 2
+    history = None
+    if args.keep:
+        try:
+            keeper = keep.keeper(args.keep, os.environ)
+        except keep.KeepError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        said = lambda text: print(f"Keeping: {text}", file=sys.stderr, flush=True)      # noqa: E731
+        history = kept_history.History(keeper=keeper, name=keep.name_for(project), say=said)
+        print(f"The history is kept in {keeper}: " + ("what was kept has been read back." if history.reading else "nothing was kept there yet, or it could not be read."), flush=True)
     try:
         server = http.server.ThreadingHTTPServer((args.bind or ("0.0.0.0" if site.hosted else "127.0.0.1"), args.port),
-                                                 handler(None, PAGE.read_bytes(), SignIns(args.sign_in, project, args.decide, let_in=args.let_in if site.hosted else ""), site) if args.sign_in
+                                                 handler(None, PAGE.read_bytes(), SignIns(args.sign_in, project, args.decide, let_in=args.let_in if site.hosted else "", history=history), site) if args.sign_in
                                                  else handler(Projects({project: token}, deciding=args.decide), PAGE.read_bytes()))
     except OSError:
         print(f"Port {args.port} cannot be listened on here: give another with --port.", file=sys.stderr)

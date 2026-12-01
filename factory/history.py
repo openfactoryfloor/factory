@@ -64,20 +64,39 @@ class History:
     """One project's kept history. In memory, and in one file when a path is given. A file that cannot be read is
     treated as empty."""
 
-    def __init__(self, path: pathlib.Path | None = None):
+    def __init__(self, path: pathlib.Path | None = None, keeper=None, name: str = "", say=None):
+        # `keeper` (keep.py), for a hosted copy: kept somewhere that outlives the container, under `name`, in place
+        # of a file here. What goes wrong with it is told to `say` once each way, and never stops a reading.
         self.path, self.lock = path, threading.Lock()
+        self.keeper, self.name, self.say, self.last, self.saving, self.waiting_text, self.told = keeper, name, say or (lambda text: None), None, False, None, set()
         self.steps, self.changes, self.requests, self.waiting, self.reading, self.since = {}, {}, {}, {}, None, None
-        if path is not None:
+        text = None
+        if keeper is not None:
+            try:
+                text = keeper.load(name)
+            except Exception as e:  # noqa: BLE001  begun empty: it is a cache
+                self._tell("load", str(e) if type(e).__name__ == "KeepError" else f"What was kept could not be read back ({type(e).__name__}).")
+        elif path is not None:
             kept.sweep(path)
             try:
-                found = json.loads(path.read_text(encoding="utf-8"))
+                text = path.read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                text = None
+        if text is not None:
+            try:
+                found = json.loads(text)
                 if isinstance(found, dict) and found.get("format") == FORMAT:
                     self.steps = {k: v for k, v in (found.get("steps") or {}).items() if isinstance(v, dict) and isinstance(v.get("when"), str)}
                     self.changes, self.requests = dict(found.get("changes") or {}), dict(found.get("requests") or {})
                     self.waiting, self.since = dict(found.get("waiting") or {}), found.get("since")
                     self.reading = found.get("reading") if isinstance(found.get("reading"), dict) else None
-            except (OSError, ValueError, AttributeError, TypeError):
+            except (ValueError, AttributeError, TypeError):
                 self.steps, self.changes, self.requests, self.waiting, self.reading, self.since = {}, {}, {}, {}, None, None
+
+    def _tell(self, which: str, text: str) -> None:
+        if which not in self.told:
+            self.told.add(which)
+            self.say(text)
 
     def add(self, report: dict, steps: list[dict], changes: dict) -> None:
         """Add one reading: its steps, the titles it knows, and the report itself."""
@@ -160,11 +179,23 @@ class History:
                     "kept": self.path is not None, "kept_since": self.since}
 
     def save(self) -> None:
-        if self.path is None:
+        if self.path is None and self.keeper is None:
             return
         with self.lock:
             text = json.dumps({"format": FORMAT, "since": self.since, "steps": self.steps, "changes": self.changes, "requests": self.requests,
                                "waiting": self.waiting, "reading": self.reading})
+            if self.keeper is not None:
+                # Sent behind the scenes, one at a time, and only when it has changed: nobody waits for it, and a
+                # save asked for while one is being sent goes next, the newest only.
+                if text == self.last:
+                    return
+                self.last = text
+                if self.saving:
+                    self.waiting_text = text
+                    return
+                self.saving = True
+                threading.Thread(target=self._send, args=(text,), daemon=True).start()
+                return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             tmp = self.path.with_suffix(f".{os.getpid()}.tmp")      # two copies of the app on one project each write their own
@@ -174,6 +205,20 @@ class History:
             os.replace(tmp, self.path)
         except OSError:
             pass                                         # a failure to keep it is not a failure of the reading
+
+    def _send(self, text: str) -> None:
+        while text is not None:
+            try:
+                self.keeper.save(self.name, text)
+                self.told.discard("save")
+            except Exception as e:  # noqa: BLE001  a failure to keep it is not a failure of the reading
+                self._tell("save", str(e) if type(e).__name__ == "KeepError" else f"It could not be kept ({type(e).__name__}).")
+                with self.lock:
+                    self.last = None                     # not kept: the next save tries again even if nothing changed
+            with self.lock:
+                text, self.waiting_text = self.waiting_text, None
+                if text is None:
+                    self.saving = False
 
 
 def history_for(project: str, environ=os.environ) -> History:

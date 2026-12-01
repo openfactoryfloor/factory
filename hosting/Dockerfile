@@ -23,4 +23,5 @@ EXPOSE 8080
 #   GITHUB_REPOSITORY  OWNER/REPO, the project
 #   FACTORY_DECIDE     1 to allow deciding from the page (optional)
 #   FACTORY_LET_IN     write (the default) or read (optional)
+#   FACTORY_KEEP       where to keep the history across restarts: a mounted directory, or s3://BUCKET/PREFIX (optional)
 ENTRYPOINT ["python3", "-m", "factory.app", "--port", "8080"]

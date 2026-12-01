@@ -390,7 +390,7 @@ function funnel(x, w, name, count, open, pick, place) {
   add(g, legs(x - w / 2 + 6, x + w / 2 - 6, top + 30, BELT), S("polygon", {class: "funnel", points: `${x - w / 2},${top} ${x + w / 2},${top} ${x + 16},${neck} ${x - 16},${neck}`}),
       S("rect", {class: "steel-dark", x: x - w / 2 - 4, y: top - 7, width: w + 8, height: 9, rx: 3}), S("rect", {class: "steel", x: x - 13, y: neck, width: 26, height: 30}),
       S("rect", {class: "lamp " + (pick === "agent" ? "go" : "wait"), x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("line", {class: "outline", x1: x, y1: neck + 31, x2: x, y2: BELT}),
-      plate(x, top - 30, name, Math.min(w + 16, Math.max(60, name.length * 7.6 + 16))), (tally[place || name] = S("text", w < 96 ? {class: "count", x: x, y: top + 62, "text-anchor": "middle"} : {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count))),
+      plate(x, top - 30, name, Math.min(w + 16, Math.max(60, name.length * 7.6 + 16))), (tally[place || name] = S("text", w < 96 ? {class: "count", x: x, y: top + 74, "text-anchor": "middle", style: "font-size:12px"} : {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count))),
       null);
   tally[place || name]._now = count;
   const made = hit(g, "Hopper " + name, open, place);      // the place is the hopper itself, whatever is drawn of its name
@@ -468,7 +468,7 @@ function build() {
     // What fits inside the funnel: one row across its top, or, where it is wide, two rows of one fewer (the funnel
     // narrows as it goes down).
     const across = Math.max(1, Math.min(3, Math.floor((inner - 28) / STEP))), two = inner >= 128 && across > 1, hcols = two ? across - 1 : across;
-    spots["hopper:" + h.id] = {x: x - (hcols * STEP - 3) / 2, y: 69, cols: hcols, rows: two ? 2 : 1, dx: STEP, dy: CH + 2};
+    spots["hopper:" + h.id] = {x: x - (hcols * STEP - 3) / 2, y: 69, cols: hcols, rows: two ? 2 : 1, dx: STEP, dy: CH + 2, under: true};
   });
   // The pull-request hopper: the front door for finished work. Every project has it, named or not.
   const px = 50 + hw / 2 + n * (hw + 18) + 10, opened = state ? (state.open || []).length : null;
@@ -733,9 +733,10 @@ function slots(layout) {
   }
   out.more = {};
   for (const name in put) {
-    const spot = spots[name] || spots.gone, room = spot.cols * spot.rows, all = put[name], counted = room > 1 && all.length > room && spots[name] && name !== "gone";
-    all.slice(0, counted ? room - 1 : room).forEach((c, i) => out.set(c.id, {...at(spot, i), where: name, crate: c}));
-    if (counted) out.more[name] = {...at(spot, room - 1), n: all.length - (room - 1)};
+    const spot = spots[name] || spots.gone, room = spot.cols * spot.rows, all = put[name], under = room === 1 && spot.under,      // one place, with room beneath it for the count (a narrow hopper)
+      counted = (room > 1 || under) && all.length > room && spots[name] && name !== "gone", shown = counted && !under ? room - 1 : room;
+    all.slice(0, shown).forEach((c, i) => out.set(c.id, {...at(spot, i), where: name, crate: c}));
+    if (counted) out.more[name] = {...(under ? {x: spot.x, y: spot.y + CH + 2} : at(spot, room - 1)), n: all.length - shown};
   }
   return out;
 }

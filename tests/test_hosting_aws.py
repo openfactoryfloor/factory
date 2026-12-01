@@ -1,0 +1,218 @@
+"""hosting/aws_floor.py: floors on AWS made and updated the same way every time. AWS itself is made up here."""
+import contextlib
+import importlib.util
+import io
+import json
+import pathlib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("aws_floor", ROOT / "hosting" / "aws_floor.py")
+floor = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(floor)
+
+ACCOUNT, REGION = "123456789012", "eu-west-2"
+
+
+class Done:
+    def __init__(self, out="", code=0, err=""):
+        self.stdout, self.returncode, self.stderr = out if isinstance(out, str) else json.dumps(out), code, err
+
+
+def service(name, version="0.56.0", status="RUNNING", **env):
+    return {"ServiceName": "factory-floor-" + name, "ServiceArn": "arn:svc/" + name, "Status": status, "SourceConfiguration": {
+        "AuthenticationConfiguration": {"AccessRoleArn": "arn:pull"}, "AutoDeploymentsEnabled": False, "ImageRepository": {
+            "ImageIdentifier": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/factory-app:{version}", "ImageRepositoryType": "ECR", "ImageConfiguration": {"Port": "8080", "RuntimeEnvironmentVariables": {
+                "FACTORY_HOSTED": f"https://{name}.floor.example.com", "FACTORY_SIGN_IN": "Iv23abcdefgh", "GITHUB_REPOSITORY": "example/" + name,
+                "FACTORY_KEEP": f"s3://factory-floor-keep-{ACCOUNT}/{name}", "AWS_REGION": REGION, **env}}}}}
+
+
+class Cloud:
+    """As much of AWS as the tool asks of. Remembers every command that changes something."""
+
+    def __init__(self, *services, images=("0.56.0", "0.57.0")):
+        self.services, self.images, self.did, self.roles, self.bucket, self.zone, self.domains = {s["ServiceName"]: s for s in services}, set(images), [], {"AppRunnerECRAccessRole"}, False, [], {}
+
+    def __call__(self, cmd, capture_output=True, text=True, input=None):
+        a = cmd[1:]
+        arg = lambda flag: a[a.index(flag) + 1]      # noqa: E731
+        what = " ".join(a[:2])
+        if what == "configure get":
+            return Done("")
+        if what == "sts get-caller-identity":
+            return Done(ACCOUNT)
+        if what == "apprunner list-services":
+            return Done({"ServiceSummaryList": [{"ServiceName": n, "ServiceArn": s["ServiceArn"]} for n, s in self.services.items()] + [{"ServiceName": "someone-elses", "ServiceArn": "arn:other"}]})
+        if what == "apprunner describe-service":
+            found = next(s for s in self.services.values() if s["ServiceArn"] == arg("--service-arn"))
+            return Done(found["Status"]) if "--query" in a else Done({"Service": found})
+        if what == "ecr describe-images":
+            return Done({"imageDetails": [{}]}) if arg("--image-ids").split("=")[1] in self.images else Done(code=254, err="An error occurred (ImageNotFoundException)")
+        if what == "s3api head-bucket":
+            return Done() if self.bucket else Done(code=254, err="An error occurred (404) when calling the HeadBucket operation: Not Found")
+        if what == "iam get-role":
+            return Done({"Role": {"Arn": "arn:role/" + arg("--role-name")}}) if arg("--role-name") in self.roles else Done(code=254, err="An error occurred (NoSuchEntity)")
+        if what == "apprunner list-auto-scaling-configurations":
+            return Done({"AutoScalingConfigurationSummaryList": []})
+        if what == "apprunner describe-custom-domains":
+            arn = arg("--service-arn")
+            return Done({"DNSTarget": "abc.awsapprunner.com", "CustomDomains": [{"DomainName": d, "CertificateValidationRecords": [{"Name": "_x." + d + ".", "Type": "CNAME", "Value": "_y.acm-validations.aws."}]}
+                                                                                 for d in self.domains.get(arn, [])]})
+        if what == "route53 list-resource-record-sets":
+            return Done({"ResourceRecordSets": [r for r in self.zone if r["Name"] >= arg("--start-record-name")][:1]})
+        self.did.append(a[:-2])                          # without the trailing --output json
+        if what == "s3api create-bucket":
+            self.bucket = True
+        if what == "iam create-role":
+            self.roles.add(arg("--role-name"))
+            return Done({"Role": {"Arn": "arn:role/" + arg("--role-name")}})
+        if what == "apprunner create-auto-scaling-configuration":
+            return Done({"AutoScalingConfiguration": {"AutoScalingConfigurationArn": "arn:one"}})
+        if what == "apprunner create-service":
+            name = arg("--service-name")
+            self.services[name] = {"ServiceName": name, "ServiceArn": "arn:svc/" + name[len("factory-floor-"):], "Status": "RUNNING", "SourceConfiguration": json.loads(arg("--source-configuration"))}
+            return Done({"Service": self.services[name]})
+        if what == "apprunner associate-custom-domain":
+            self.domains.setdefault(arg("--service-arn"), []).append(arg("--domain-name"))
+        if what == "apprunner update-service":
+            found = next(s for s in self.services.values() if s["ServiceArn"] == arg("--service-arn"))
+            found["SourceConfiguration"] = json.loads(arg("--source-configuration"))
+        return Done({})
+
+
+def run(cloud, *argv):
+    said, err = [], io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code = floor.main(list(argv), floor.Aws(run=cloud, say=said.append, sleep=lambda s: None))
+    return code, "\n".join(said) + err.getvalue()
+
+
+def env_of(cloud, name):
+    return cloud.services["factory-floor-" + name]["SourceConfiguration"]["ImageRepository"]["ImageConfiguration"]["RuntimeEnvironmentVariables"]
+
+
+class Lists(unittest.TestCase):
+    def test_only_floors_are_listed_with_what_matters_about_each(self):
+        code, said = run(Cloud(service("shop"), service("trial", FACTORY_DECIDE="1")), "list")
+        self.assertEqual(code, 0)
+        self.assertNotIn("someone-elses", said)
+        shop, trial = said.splitlines()
+        self.assertIn("looks", shop)
+        self.assertIn("https://shop.floor.example.com", shop)
+        self.assertIn("decides", trial)
+
+
+class Updates(unittest.TestCase):
+    def setUp(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+
+    def test_a_new_version_changes_the_version_and_nothing_else(self):
+        cloud = Cloud(service("shop"), service("trial", FACTORY_DECIDE="1"))
+        before = {n: dict(env_of(cloud, n)) for n in ("shop", "trial")}
+        self.assertEqual(run(cloud, "update", "--all", "--version", "0.57.0")[0], 0)
+        for n in ("shop", "trial"):
+            source = cloud.services["factory-floor-" + n]["SourceConfiguration"]
+            self.assertTrue(source["ImageRepository"]["ImageIdentifier"].endswith(":0.57.0"))
+            self.assertEqual(env_of(cloud, n), before[n])                       # deciding, keeping, the address: all as they were
+            self.assertEqual((source["AuthenticationConfiguration"], source["ImageRepository"]["ImageConfiguration"]["Port"]), ({"AccessRoleArn": "arn:pull"}, "8080"))
+        self.assertEqual([d[1] for d in cloud.did], ["update-service", "update-service"])
+
+    def test_deciding_is_turned_on_and_off_for_named_floors_only(self):
+        cloud = Cloud(service("shop"), service("trial", FACTORY_DECIDE="1"))
+        self.assertEqual(run(cloud, "update", "shop", "--decide", "on")[0], 0)
+        self.assertEqual((env_of(cloud, "shop").get("FACTORY_DECIDE"), env_of(cloud, "trial").get("FACTORY_DECIDE")), ("1", "1"))
+        self.assertEqual(run(cloud, "update", "trial", "--decide", "off")[0], 0)
+        self.assertNotIn("FACTORY_DECIDE", env_of(cloud, "trial"))
+        code, said = run(cloud, "update", "--all", "--decide", "on")
+        self.assertEqual(code, 2)
+        self.assertIn("never for --all", said)
+        self.assertNotIn("FACTORY_DECIDE", env_of(cloud, "trial"))
+
+    def test_nothing_is_touched_when_anything_is_not_as_it_should_be(self):
+        for cloud, argv, words in ((Cloud(service("shop")), ("update", "--all", "--version", "0.99.0"), "no image"),
+                                   (Cloud(service("shop"), service("trial", status="OPERATION_IN_PROGRESS")), ("update", "--all", "--version", "0.57.0"), "not running"),
+                                   (Cloud(service("shop")), ("update", "shop", "nosuch", "--version", "0.57.0"), "No such floor: nosuch"),
+                                   (Cloud(service("shop")), ("update", "--version", "0.57.0"), "Which floors"),
+                                   (Cloud(service("shop")), ("update", "shop"), "Update what"),
+                                   (Cloud(service("shop")), ("update", "shop", "--all", "--version", "0.57.0"), "not both"),
+                                   (Cloud(service("shop")), ("update", "shop", "--version", "latest"), "looks like")):
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did), (2, []), argv)
+            self.assertIn(words, said)
+
+    def test_a_floor_already_so_is_left_alone(self):
+        cloud = Cloud(service("shop"))
+        code, said = run(cloud, "update", "shop", "--version", "0.56.0")
+        self.assertEqual((code, cloud.did), (0, []))
+        self.assertIn("already so", said)
+
+
+class Creates(unittest.TestCase):
+    ARGS = ("create", "shop", "--repo", "example/shop", "--address", "https://shop.floor.example.com", "--client-id", "Iv23abcdefgh", "--version", "0.57.0")
+
+    def setUp(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+
+    def test_a_floor_is_made_with_a_folder_and_a_role_of_its_own_and_one_copy(self):
+        cloud = Cloud()
+        code, said = run(cloud, *self.ARGS)
+        self.assertEqual(code, 0, said)
+        by = {" ".join(d[:2]): d for d in cloud.did}
+        policy = json.loads(by["iam put-role-policy"][by["iam put-role-policy"].index("--policy-document") + 1])
+        self.assertEqual(policy["Statement"][0]["Resource"], f"arn:aws:s3:::factory-floor-keep-{ACCOUNT}/shop/*")
+        self.assertEqual(policy["Statement"][1]["Condition"], {"StringLike": {"s3:prefix": "shop/*"}})
+        self.assertIn("BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true", by["s3api put-public-access-block"])
+        made = by["apprunner create-service"]
+        self.assertEqual(json.loads(made[made.index("--instance-configuration") + 1])["InstanceRoleArn"], "arn:role/factory-floor-shop")
+        self.assertEqual(made[made.index("--auto-scaling-configuration-arn") + 1], "arn:one")
+        self.assertEqual(env_of(cloud, "shop"), {"FACTORY_HOSTED": "https://shop.floor.example.com", "FACTORY_SIGN_IN": "Iv23abcdefgh", "GITHUB_REPOSITORY": "example/shop",
+                                                 "FACTORY_KEEP": f"s3://factory-floor-keep-{ACCOUNT}/shop", "AWS_REGION": REGION})       # it only looks unless asked
+        self.assertIn("CNAME  shop.floor.example.com.  ->  abc.awsapprunner.com", said)      # no zone given: the records are printed
+        self.assertIn("install the GitHub App on example/shop", said)
+        self.assertNotIn("route53 change-resource-record-sets", by)
+
+    def test_run_again_it_carries_on_and_makes_nothing_twice(self):
+        cloud = Cloud()
+        run(cloud, *self.ARGS)
+        first = len(cloud.did)
+        code, said = run(cloud, *self.ARGS, "--zone", "Z0123456789ABC")
+        self.assertEqual(code, 0, said)
+        again = [" ".join(d[:2]) for d in cloud.did[first:]]
+        self.assertEqual(again, ["route53 change-resource-record-sets"])
+        self.assertIn("already there", said)
+
+    def test_a_name_in_the_zone_saying_something_else_is_never_overwritten(self):
+        cloud = Cloud()
+        cloud.zone = [{"Name": "shop.floor.example.com.", "Type": "A", "ResourceRecords": [{"Value": "192.0.2.1"}]}]
+        code, said = run(cloud, *self.ARGS, "--zone", "Z0123456789ABC")
+        self.assertEqual(code, 2)
+        self.assertIn("saying something else", said)
+        self.assertNotIn("route53 change-resource-record-sets", [" ".join(d[:2]) for d in cloud.did])
+
+    def test_a_name_taken_by_another_project_and_bad_words_are_refused_before_anything_is_made(self):
+        taken = Cloud(service("shop"))
+        code, said = run(taken, "create", "shop", "--repo", "example/other", "--address", "https://shop.floor.example.com", "--client-id", "Iv23abcdefgh", "--version", "0.57.0")
+        self.assertEqual((code, taken.did), (2, []))
+        self.assertIn("already a floor called shop", said)
+        for swap, words in ((("shop", "Shop!"), "name is"), (("example/shop", "nope"), "OWNER/REPO"), (("https://shop.floor.example.com", "http://shop.example.com"), "https address"),
+                            (("Iv23abcdefgh", "ghp_secretlooking"), "client id"), (("0.57.0", "0.99.0"), "no image")):
+            cloud = Cloud()
+            code, said = run(cloud, *[swap[1] if a == swap[0] else a for a in self.ARGS])
+            self.assertEqual((code, cloud.did), (2, []), swap)
+            self.assertIn(words, said)
+
+
+class Images(unittest.TestCase):
+    def test_an_image_already_there_is_never_pushed_over(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+        cloud = Cloud()
+        code, said = run(cloud, "image", "0.56.0")
+        self.assertEqual((code, cloud.did), (0, []))
+        self.assertIn("left alone", said)
+
+
+if __name__ == "__main__":
+    unittest.main()

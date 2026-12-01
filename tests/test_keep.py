@@ -142,7 +142,7 @@ class Where(unittest.TestCase):
         self.assertIsInstance(keep.keeper("/var/factory", {}), keep.Files)
         b = keep.keeper("s3://floor-keep/floors/a", {"AWS_REGION": "eu-west-2"})
         self.assertEqual((b.bucket, b.prefix, b.region), ("floor-keep", "floors/a", "eu-west-2"))
-        for bad, env in (("relative/dir", {}), ("s3://floor-keep", {}), ("s3://Bad_Bucket/x", {"AWS_REGION": "eu-west-2"}), ("s3://floor-keep/a b", {"AWS_REGION": "eu-west-2"}),
+        for bad, env in (("relative/dir", {}), ("s3://floor-keep", {}), ("s3://floor.keep/x", {"AWS_REGION": "eu-west-2"}), ("s3://Bad_Bucket/x", {"AWS_REGION": "eu-west-2"}), ("s3://floor-keep/a b", {"AWS_REGION": "eu-west-2"}),
                          ("s3://floor-keep/../x", {"AWS_REGION": "eu-west-2"}), ("s3://floor-keep/x", {"AWS_REGION": "evil.example.com/"})):
             with self.assertRaises(keep.KeepError, msg=bad):
                 keep.keeper(bad, env)
@@ -231,11 +231,25 @@ class KeptHistory(unittest.TestCase):
         self.assertEqual(len(mem.saves), 1)
 
     def test_what_was_kept_is_not_trusted_to_be_well_made(self):
-        for text in ("not json", "[]", '{"format": 99}', '{"format": 1, "steps": 3}'):
+        deep = '{"format": 1, "steps": ' + "[" * 100000 + "]" * 100000 + "}"
+        for text in ("not json", "[]", '{"format": 99}', '{"format": 1, "steps": 3}', deep, '{"format": 1, "waiting": [1], "changes": 4, "requests": "x", "since": 5}'):
             mem = Memory()
             mem.held["p.json"] = text
             h = kept_history.History(keeper=mem, name="p.json")
-            self.assertEqual((h.steps, h.reading), ({}, None), text)
+            self.assertEqual((h.steps, h.reading, h.waiting, h.changes, h.since), ({}, None, {}, {}, None), text[:40])
+
+    def test_a_kept_reading_that_is_not_one_this_app_wrote_is_read_afresh_and_odd_entries_are_left_out(self):
+        good = {"as_of": "2026-01-16T12:00:00Z", "open": [], "accepted": [{"number": 9, "events": []}], "closed": [], "lines": None}
+        for reading, kept in ((good, True), ({**good, "accepted": {"number": 9}}, False), ({**good, "open": [3]}, False), ({**good, "closed": [{"number": "9"}]}, False),
+                              ({**good, "as_of": 5}, False), ({**good, "lines": "x"}, False), ({**good, "accepted": [{"number": 9, "events": "x"}]}, False), ("x", False)):
+            mem = Memory()
+            mem.held["p.json"] = json.dumps({"format": 1, "reading": reading, "waiting": {"4": "bugs", "x": "bugs", "5": 7}, "changes": {"9": {"title": "t"}, "y": {}, "8": 3}})
+            h = kept_history.History(keeper=mem, name="p.json")
+            self.assertEqual(h.reading is not None, kept, reading)
+            self.assertEqual((h.waiting, h.changes), ({"4": "bugs"}, {"9": {"title": "t"}}))
+            found = app.history(REPORT)
+            h.add(REPORT, found["steps"], found["changes"])              # and a reading added to it goes through
+            self.assertEqual(h.answer(REPORT)["to"], REPORT["as_of"])
 
 
 class Starting(unittest.TestCase):
@@ -254,6 +268,7 @@ class Starting(unittest.TestCase):
     def test_the_room_is_given_the_kept_history(self):
         mem = Memory()
         h = kept_history.History(keeper=mem, name="p.json")
+        self.assertEqual((h.answer(REPORT)["kept"], kept_history.History().answer(REPORT)["kept"]), (True, False))
         self.assertIs(app.SignIns("Iv1.client", "example/shop", let_in="write", history=h).room.history, h)
 
 

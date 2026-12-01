@@ -60,6 +60,19 @@ def waiting_steps(report: dict) -> tuple[list[dict], dict, dict, bool]:
     return steps, where, named, whole
 
 
+def well_made(reading):
+    """A kept reading, if it is one this app could have written: the parts the app goes on to use are of the kind
+    it expects. Otherwise None, and GitHub is read afresh."""
+    if not isinstance(reading, dict) or not isinstance(reading.get("as_of"), str):
+        return None
+    for part in ("open", "accepted", "closed"):
+        if not isinstance(reading.get(part), list) or not all(isinstance(c, dict) and type(c.get("number")) is int and isinstance(c.get("events", []), list) for c in reading[part]):
+            return None
+    if not isinstance(reading.get("lines"), (list, type(None))) or not isinstance(reading.get("hoppers"), (dict, type(None))):
+        return None
+    return reading
+
+
 class History:
     """One project's kept history. In memory, and in one file when a path is given. A file that cannot be read is
     treated as empty."""
@@ -83,14 +96,19 @@ class History:
             except (OSError, ValueError):
                 text = None
         if text is not None:
+            # What was kept is not trusted to be well made, wherever it was kept: anything that is not what this
+            # app writes is left out, and whatever goes wrong the history begins empty. It is a cache.
             try:
                 found = json.loads(text)
                 if isinstance(found, dict) and found.get("format") == FORMAT:
-                    self.steps = {k: v for k, v in (found.get("steps") or {}).items() if isinstance(v, dict) and isinstance(v.get("when"), str)}
-                    self.changes, self.requests = dict(found.get("changes") or {}), dict(found.get("requests") or {})
-                    self.waiting, self.since = dict(found.get("waiting") or {}), found.get("since")
-                    self.reading = found.get("reading") if isinstance(found.get("reading"), dict) else None
-            except (ValueError, AttributeError, TypeError):
+                    plain = lambda held: {str(k): v for k, v in held.items()} if isinstance(held, dict) else {}      # noqa: E731
+                    self.steps = {k: v for k, v in plain(found.get("steps")).items() if isinstance(v, dict) and isinstance(v.get("when"), str)}
+                    self.changes = {k: v for k, v in plain(found.get("changes")).items() if k.isdigit() and isinstance(v, dict)}
+                    self.requests = {k: v for k, v in plain(found.get("requests")).items() if k.isdigit() and isinstance(v, dict)}
+                    self.waiting = {k: v for k, v in plain(found.get("waiting")).items() if k.isdigit() and isinstance(v, str)}
+                    self.since = found.get("since") if isinstance(found.get("since"), str) else None
+                    self.reading = well_made(found.get("reading"))
+            except Exception:  # noqa: BLE001  (RecursionError from text nested too deep is one of them)
                 self.steps, self.changes, self.requests, self.waiting, self.reading, self.since = {}, {}, {}, {}, None, None
 
     def _tell(self, which: str, text: str) -> None:
@@ -176,7 +194,7 @@ class History:
             return {"from": steps[0]["when"] if steps else report["as_of"], "to": report["as_of"], "days": report.get("days"), "steps": steps,
                     "changes": {int(n): c for n, c in self.changes.items() if n.isdigit()},
                     "requests": {int(n): c for n, c in self.requests.items() if n.isdigit()},
-                    "kept": self.path is not None, "kept_since": self.since}
+                    "kept": self.path is not None or self.keeper is not None, "kept_since": self.since}
 
     def save(self) -> None:
         if self.path is None and self.keeper is None:

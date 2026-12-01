@@ -279,6 +279,18 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                     if e.code != 404:
                         raise                        # refused or failing is not the same as gone
                     # 404: the record has been deleted since; the report says who and when
+        # A change that has passed may still clash with what has been merged since: GitHub knows, and says so
+        # only when asked about the one change. True: it clashes and cannot be merged as it stands. None: GitHub
+        # has not worked it out yet, or could not be asked.
+        item["clashes"] = None
+        if where == "ready" and not item["draft"]:
+            try:
+                found = gh.get(f"pulls/{pr['number']}")
+                item["clashes"] = True if isinstance(found, dict) and found.get("mergeable") is False and found.get("mergeable_state") == "dirty" else \
+                    False if isinstance(found, dict) and found.get("mergeable") is True else None
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
         item["waited"] = since_text(item["since"])
         out["open"].append({k: v for k, v in item.items() if keep_events or k != "events"})
     for pr in closed:

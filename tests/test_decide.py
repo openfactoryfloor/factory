@@ -116,6 +116,16 @@ class TheTwoThings(unittest.TestCase):
                 decide.merge(Hub(), cfg, report(change=change), number, sent)
             self.assertEqual(sent.seen, [])
         sent = Sent()
+        with self.assertRaises(decide.Refused) as said:                         # it clashes with what was merged since: said before GitHub is asked
+            decide.merge(Hub(), CFG, report(change={"clashes": True}), 12, sent)
+        self.assertIn("clashes", str(said.exception))
+        self.assertEqual(sent.seen, [])
+        for unsure in (False, None):
+            sent = Sent()
+            decide.merge(Hub(), CFG, report(change={"clashes": unsure}), 12, sent)
+            self.assertEqual(len(sent.seen), 1)
+        decide.send_back(Hub(), CFG, report(change={"clashes": True}), 12, "Bring it up to date with main.", "ada", Sent())      # still a person's to send back
+        sent = Sent()
         decide.merge(Hub(), tested, report(change={"tests": "passed"}), 12, sent)      # with a tests station, passed tests are needed, and enough
         self.assertEqual(len(sent.seen), 1)
 

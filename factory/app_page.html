@@ -188,7 +188,7 @@ function openStep(s) {
 // The panels are windows over the floor, and they stack: one opened from the floor starts afresh; one opened
 // from inside another (a change in a place's history) lies over it, and closing it shows the one underneath
 // again. Each can be dragged aside by its top bar.
-let moreLayer = null, deeper = false, nextPlace = null, gates = {}, tally = {}, leavingNow = new Set();
+let moreLayer = null, shownMore = {}, deeper = false, nextPlace = null, gates = {}, tally = {}, leavingNow = new Set();
 const wins = () => [...document.getElementById("wins").children];
 function closeWin(d) {
   d.remove();
@@ -486,7 +486,9 @@ function build() {
   // Built here: where a request becomes a change, and where a change that was sent back is reworked.
   svg.append(hit(portal(G.bench, BELT, PW, "built here", PW < 120 ? "by people, agents" : "people and agents", "st:built"), "Where changes are built", () => drawer("Built here", [["What it is", "Where a request becomes a change: a person, or their agent, or the factory's builder writes it and opens a pull request."],
     ["Sent back", "A change that fails its tests or its review comes round the rework loop to here, and waits below until a new version is pushed."]], null, {title: "Sent back, waiting to be reworked", items: placedAt("back").map(c => ({...c, open: () => openChange(c)}))})));
-  svg.append(holdingBay(G.bench, BELT + BT + 40, BAYW, 52, "sent back: waiting to be reworked", "stop"));
+  // A bay under a machine opens that machine's window, which lists everything waiting in it.
+  const opens = (bay, label, machine) => hit(bay, label, () => { const m = [...svg.querySelectorAll("g.hit")].find(g => g.getAttribute("aria-label") === machine); if (m) m.dispatchEvent(new MouseEvent("click")); });
+  svg.append(opens(holdingBay(G.bench, BELT + BT + 40, BAYW, 52, "sent back: waiting to be reworked", "stop"), "The bay of changes sent back, waiting to be reworked", "Where changes are built"));
   spots.bench = {x: G.bench - CW / 2, y: G.on, cols: 1, rows: 1, dx: 0, dy: 0};
   spots["in:built"] = inside(G.bench, BELT, PW, G.bench, "bench");
   spots.back = {x: G.bench - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.bench};
@@ -500,7 +502,7 @@ function build() {
       null, {title: "Here now", items: placedAt(kind).concat(kind === "review" ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))})));
     spots[kind] = queue(x, (i === 0 ? G.bench : G.tests) + PW / 2 + 6);
     spots["in:" + kind] = inside(x, BELT, PW, x, kind);
-    if (kind === "review") { svg.append(holdingBay(x, BELT + BT + 40, BAYW, 52, W * 0.12 < 187 ? "needs a person" : "needs a person's review", "wait")); spots["hold:review"] = {x: x - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
+    if (kind === "review") { svg.append(opens(holdingBay(x, BELT + BT + 40, BAYW, 52, W * 0.12 < 187 ? "needs a person" : "needs a person's review", "wait"), "The bay of changes that need a person's review", "The review")); spots["hold:review"] = {x: x - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
   });
   if (!spots.tests) { spots.tests = spots.review || queue(G.tests, G.bench + PW / 2 + 6); spots["in:tests"] = spots["in:review"] || spots.tests; }
   if (!spots.review) { spots.review = spots.tests; spots["in:review"] = spots["in:tests"]; }
@@ -510,7 +512,7 @@ function build() {
   svg.append(hit(portal(G.merge, BELT, PW, "merge", "accepted", "st:merge"), "The merge", () => drawer("Merge", [["What it is", "Where a change that has passed is accepted onto the branch. From here it rides to the line that releases it, or it is done."],
     ["Waiting below", "Changes that have passed their tests and their review, and are waiting for a person to merge them. The factory does not merge by itself."],
     ["When nothing waits", "A change merged as soon as it passed (by a person, or by GitHub's own auto-merge where the project has switched it on) goes straight through this station and never sits in the bay."]], null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))})));
-  svg.append(holdingBay(G.merge, BELT + BT + 40, BAYW, 52, W * 0.12 < 187 ? "waits for a person" : "waiting for a person to merge", "go"));
+  svg.append(opens(holdingBay(G.merge, BELT + BT + 40, BAYW, 52, W * 0.12 < 187 ? "waits for a person" : "waiting for a person to merge", "go"), "The bay of changes waiting for a person to merge", "The merge"));
   spots.ready = {x: G.merge - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.merge};
   spots["in:merge"] = inside(G.merge, BELT, PW, G.merge, "ready");
   spots.gone = {x: -80, y: BELT, cols: 1, rows: 1, dx: 0, dy: 0};
@@ -622,7 +624,7 @@ function liveLayout() {
   }
   out.push(...rawCrates(false));
   for (const l of state.lines || []) {
-    const n = l.now, held = n && n.what === "held" ? n.carries.slice(0, 16) : [];
+    const n = l.now, held = n && n.what === "held" ? n.carries : [];      // all of them: the bay draws what fits and counts the rest
     const gate = gates[l.line];                             // a held crate opens the gate's window: that is where its hold is explained, and released
     for (const k of held) out.push({id: "c" + k, n: k, where: "gate:" + l.line, tone: "wait", data: {number: k}, open: () => gate ? openGate(gate.line, gate.st) : openMerged(k)});
     // The newest release went out and was undone, or failed part-way: what it carried waits in the red bay.
@@ -918,13 +920,14 @@ async function journey(g, from, to, s, run, nth = 0) {
 function arrange(layout, moving, run, step) {
   // Put every crate where the layout says. With `moving`, each rides there along the belt, and the crate a step is
   // about goes through its station on the way; otherwise everything is set down.
-  const next = slots(layout); showMore(next.more);
+  const next = slots(layout), had = shownMore; showMore(next.more); shownMore = next.more;
   const rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
   for (const [id, to] of next) {
     const known = crates.has(id), g = crateFor(to.crate), was = where.get(id), from = known && was ? {x: g._x, y: g._y, where: was.where} : null;
     mark(g, null);
     const elsewhere = step && step.line && to.where.startsWith("dock:") && to.where !== "dock:" + step.line;      // released on another line already: it stays in that box
     if (moving && about.has(id) && !elsewhere && kindOf(to.where) !== "still") rides.push(journey(g, from, to, step, run, step.carries ? Math.max(0, step.carries.indexOf(to.crate.n)) : 0));
+    else if (!from && had[to.where]) setAt(g, to.x, to.y);
     else if (!from) { if (moving && kindOf(to.where) !== "still") { const start = slotOf("in:built"); setAt(g, start.x, start.y); rides.push(ride(g, route(start, to), run)); } else setAt(g, to.x, to.y); }
     else if (moving && was.where === to.where) { if (Math.abs(was.x - to.x) > 0.5 || Math.abs(was.y - to.y) > 0.5) rides.push(ride(g, [{x: from.x, y: from.y}, {x: to.x, y: from.y}, {x: to.x, y: to.y}], run)); }
     else if (moving && (was.where !== to.where || Math.abs(was.x - to.x) > 0.5 || Math.abs(was.y - to.y) > 0.5)) rides.push(ride(g, route(from, to), run));

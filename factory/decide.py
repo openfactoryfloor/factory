@@ -127,7 +127,7 @@ def merge(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlope
         raise Refused("That change has not passed everything it must: it is not waiting to be merged.")
     if change.get("clashes"):
         raise Refused("That change clashes with what has been merged since it was made, so GitHub cannot merge it as it stands. "
-                      "Send it back to be brought up to date, or reject it.")
+                      "Send it back to be brought up to date, or reject it. If it has been brought up to date since, read the project again.")
     tested = any(isinstance(st, dict) and st.get("uses") == "checks" for st in (cfg.get("raw") or {}).get("intake") or [])
     if tested and change.get("tests") != "passed":
         raise Refused("That change's tests have not reported as passed for this version.")

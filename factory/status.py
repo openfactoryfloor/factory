@@ -525,6 +525,8 @@ def render(report: dict) -> str:
             who = f" by {c['by']}" if c.get("by") else ""
             how_long = f"opened {c['waited']} ago" if key == "quiet" else f"for {c['waited']}"
             lines += [f"  #{c['number']}: {how_long}{who}{times}."] + their_lines(TITLE, c["title"])
+            if c.get("clashes"):
+                lines.append("      It clashes with what has been merged since: it cannot be merged until it is brought up to date.")
             if c.get("tests") == "failed":
                 lines.append(f"      Its tests are failing on this version ({', '.join(c.get('tests_failed') or []) or 'see the pull request'}).")
             for said in c.get("in_short") or []:

@@ -167,6 +167,13 @@ class Stands(unittest.TestCase):
             return gather(Asked([{**pull(12), **kw}], statuses={A: list(statuses)}))["open"][0]["clashes"]
         self.assertIs(told({"mergeable": False, "mergeable_state": "dirty"}), True)
         self.assertIs(told({"mergeable": True, "mergeable_state": "clean"}), False)
+
+        class Clashing(Hub):
+            def get(self, path):
+                found = super().get(path)
+                return {**found, "mergeable": False, "mergeable_state": "dirty"} if path == "pulls/12" else found
+        said = status.render(gather(Clashing([pull(12)], statuses={A: passed})))
+        self.assertIn("It clashes with what has been merged since", said)                # the text report says it too
         self.assertIs(told({"mergeable": True, "mergeable_state": "blocked"}), False)
         self.assertIsNone(told({"mergeable": None, "mergeable_state": "unknown"}))        # GitHub has not worked it out yet
         self.assertIsNone(told({"mergeable": False, "mergeable_state": "blocked"}))       # not mergeable for another reason: not called a clash

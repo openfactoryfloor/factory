@@ -117,10 +117,24 @@ def caller(forwarded: str | None, peer: str) -> str:
     """Who a hosted server takes a request to be from, for counting: the address the proxy in front says it came
     from (the LAST one in X-Forwarded-For: the only one the proxy itself wrote), else the connection's own. An
     IPv6 caller is counted by network (/64), since one caller holds a whole one. What cannot be read counts as one caller."""
-    said = (forwarded or "").split(",")[-1].strip() or peer
-    try:
-        found = ipaddress.ip_address(said)
-    except ValueError:
+    def read(text):
+        text = (text or "").strip()
+        if text.startswith("["):                         # [v6]:port
+            text = text[1:].split("]", 1)[0]
+        elif text.count(":") == 1:                       # v4:port, as some proxies write it
+            text = text.split(":", 1)[0]
+        try:
+            return ipaddress.ip_address(text)
+        except ValueError:
+            return None
+    found, near = None, read(peer)
+    near = near.ipv4_mapped or near if near is not None and near.version == 6 else near
+    # The header is the proxy's word only when the connection is from where a proxy is: inside the private network.
+    # A caller who reaches the server straight from the internet is counted by their own address, whatever they wrote.
+    if near is None or near.is_private or near.is_loopback or near.is_link_local:
+        found = read((forwarded or "").split(",")[-1])
+    found = found or near
+    if found is None:
         return "unknown"
     if found.version == 6:
         if found.ipv4_mapped is None:
@@ -554,7 +568,14 @@ class SignIns:
         self.client_id, self.project, self.deciding, self.opener, self.clock = client_id, project, deciding, opener, clock
         # Whom to let in once GitHub says who they are: "" anybody who signs in (your own machine), "write" those
         # GitHub lets write to the project, "read" those it lets read it. Asked of GitHub with the person's own access.
-        self.let_in, self.standing = let_in, standing or (lambda mine: mine.access(project)["standing"])
+        def asked(mine):
+            try:
+                return mine.access(project)["standing"]
+            except CannotAnswer as e:                    # GitHub says there is no such project for them: that is an answer
+                if isinstance(e.__cause__, urllib.error.HTTPError) and e.__cause__.code == 404:
+                    return "none"
+                raise
+        self.let_in, self.standing = let_in, standing or asked
         self.make = make or (lambda token: Projects({project: token}, deciding=deciding, whoami=lambda: github_login(token),
                                                     hub=lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=kept.Keepalive()),
                                                     histories=lambda name: kept_history.History()))
@@ -640,7 +661,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
     callers = callers or (Callers() if site.hosted else None)
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        server_version = "factory"
+        server_version, sys_version = "factory", ""      # it does not say what it is built with
         timeout = 30 if site.hosted else None            # a hosted server does not wait for ever on a caller who says nothing
 
         def _sid(self) -> str | None:
@@ -671,7 +692,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             if site.hosted:                              # this address is only ever https
                 self.send_header("Strict-Transport-Security", "max-age=31536000")
             # The page runs its own script and styles and fetches only from this server.
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(body)
 
@@ -780,7 +801,7 @@ def main(argv: list[str] | None = None) -> int:
                         "and sets X-Forwarded-For. Needs --sign-in. Only people GitHub lets write to the project are let in (see --let-in).")
     parser.add_argument("--let-in", choices=sorted(LET_IN), default=os.environ.get("FACTORY_LET_IN") or "write", help="with --hosted: whom to let in, by what GitHub lets them do on "
                         "the project (default: write). `read` on a public project lets in anybody with a GitHub account.")
-    parser.add_argument("--bind", metavar="IP", default="", help="the address to listen on (default: 127.0.0.1, or every address with --hosted)")
+    parser.add_argument("--bind", metavar="IP", default="", help="with --hosted: the address to listen on (default: every address). Without --hosted the app listens on 127.0.0.1 only.")
     args = parser.parse_args(argv)
     args.sign_in = args.sign_in or os.environ.get("FACTORY_SIGN_IN", "")
     args.decide = args.decide or os.environ.get("FACTORY_DECIDE", "") == "1"
@@ -791,6 +812,9 @@ def main(argv: list[str] | None = None) -> int:
         site = Site(args.hosted)
     except ValueError:
         print("--hosted takes the https address people will use, such as https://floor.example.com, with nothing after the name.", file=sys.stderr)
+        return 2
+    if args.bind and not site.hosted:
+        print("--bind goes with --hosted. Without it the app is for this machine only, and listens only there.", file=sys.stderr)
         return 2
     if site.hosted and not args.sign_in:
         print("--hosted needs --sign-in: a hosted server has no access of its own, and each person uses theirs.", file=sys.stderr)

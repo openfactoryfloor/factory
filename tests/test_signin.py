@@ -352,7 +352,14 @@ class WhoIsCalling(unittest.TestCase):
         self.assertEqual(app.caller("", "::ffff:192.0.2.4"), "192.0.2.4")
         self.assertEqual(app.caller("2001:db8:1:2:aaaa::1", "x"), app.caller("2001:db8:1:2:bbbb::2", "x"))
         self.assertNotEqual(app.caller("2001:db8:1:2::1", "x"), app.caller("2001:db8:1:3::1", "x"))
-        self.assertEqual(app.caller("not an address", "10.0.0.1"), "unknown")
+        self.assertEqual(app.caller("not an address", "10.0.0.1"), "10.0.0.1")
+        self.assertEqual(app.caller("not an address", "nor this"), "unknown")
+        self.assertEqual(app.caller("203.0.113.9:5678", "10.0.0.1"), "203.0.113.9")           # a proxy that writes the port too
+        self.assertEqual(app.caller("[2001:db8:1:2::1]:443", "10.0.0.1"), "2001:db8:1:2::/64")
+        # reached straight from the internet, a caller is counted by their own address, whatever they wrote
+        self.assertEqual(app.caller("203.0.113.9", "93.184.216.34"), "93.184.216.34")
+        self.assertEqual(app.caller("203.0.113.9", "::ffff:93.184.216.34"), "93.184.216.34")
+        self.assertEqual(app.caller("203.0.113.9", "127.0.0.1"), "203.0.113.9")
 
     def test_the_count_lapses_and_the_list_of_callers_cannot_grow_without_end(self):
         now = [0.0]
@@ -382,6 +389,30 @@ class HostedStarting(unittest.TestCase):
         code, said = self.run_main("--repo", "example/shop", "--hosted", "https://floor.example.com", env={"GITHUB_TOKEN": "x" * 20})
         self.assertEqual(code, 2)
         self.assertIn("needs --sign-in", said)
+
+    def test_bind_goes_only_with_hosted(self):
+        for more in ((), ("--decide",), ("--sign-in", "Iv1.abcdef0123456789")):
+            code, said = self.run_main("--repo", "example/shop", "--bind", "0.0.0.0", "--no-open", *more, env={"GITHUB_TOKEN": "x" * 20})
+            self.assertEqual(code, 2, more)
+            self.assertIn("--bind goes with --hosted", said)
+
+    def test_a_project_github_says_is_not_there_for_them_is_not_open_to_them(self):
+        import urllib.error
+
+        class Hidden(People):
+            def access(self, project):
+                try:
+                    raise urllib.error.HTTPError("u", self.code, "no", {}, None)
+                except urllib.error.HTTPError as e:
+                    raise app.CannotAnswer("cannot be read") from e
+        for code, state in ((404, "not_allowed"), (502, "unchecked")):
+            gh = GitHub()
+            Hidden.code = code
+            signins = app.SignIns("Iv1.client", "example/shop", opener=gh, clock=iter(range(0, 10**6, 60)).__next__, make=Hidden, let_in="write")
+            sid, _ = signins.begin()
+            gh.answers = [{"access_token": TOKEN_MARK + "A"}]
+            self.assertEqual(signins.check(sid), state, code)
+            self.assertEqual((signins.signed, signins.pending), ({}, {}))
 
     def test_a_site_knows_its_own_page(self):
         here, there = app.Site(), app.Site("https://Floor.Example.com/".lower())

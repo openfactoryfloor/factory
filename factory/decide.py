@@ -58,7 +58,7 @@ def send(gh, path: str, body: dict | None, opener=urllib.request.urlopen, method
     except urllib.error.HTTPError as e:
         if e.code >= 500:
             raise NotKnown(f"GitHub failed while answering (HTTP {e.code}), so it is not known whether this was done. Look on GitHub before trying again.") from e
-        why = {405: "GitHub will not merge it as it stands (the project's rules are not met, it cannot be merged cleanly, or the project allows only another kind of merge)",
+        why = {405: "GitHub will not merge it as it stands. The likeliest reasons, in order: it clashes with what has been merged since it was made; the project's rules for merging are not met; or the project allows only another kind of merge",
                409: "it has changed since this page read it: read the project again and look at it once more",
                401: "the access is not accepted", 403: "your account may not do this on this project", 404: "it was not found, or your account may not do this here",
                422: "GitHub would not accept it as asked" + (" (the release workflow may not take a typed word)" if path.endswith("/dispatches")
@@ -125,6 +125,9 @@ def merge(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlope
         raise Refused("That change is a draft: it is not ready to merge.")
     if change.get("stands") != "ready":
         raise Refused("That change has not passed everything it must: it is not waiting to be merged.")
+    if change.get("clashes"):
+        raise Refused("That change clashes with what has been merged since it was made, so GitHub cannot merge it as it stands. "
+                      "Send it back to be brought up to date, or reject it. If it has been brought up to date since, read the project again.")
     tested = any(isinstance(st, dict) and st.get("uses") == "checks" for st in (cfg.get("raw") or {}).get("intake") or [])
     if tested and change.get("tests") != "passed":
         raise Refused("That change's tests have not reported as passed for this version.")

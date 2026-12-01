@@ -45,7 +45,7 @@ Everything the status report says, as data (`python3 -m factory.status --json` g
 | Key | What it is |
 |---|---|
 | `as_of`, `days` | When it was read, and how far back "lately" goes |
-| `open` | Each open change: `number`, `title`, `url`, `stands`, `waited`, `tests`, `tests_failed`, `sent_back`, `by`, `in_short` (the review's summary), `draft`, `item` (the request the builder built it for) |
+| `open` | Each open change: `number`, `title`, `url`, `stands`, `waited`, `tests`, `tests_failed`, `sent_back`, `by`, `in_short` (the review's summary), `draft`, `item` (the request the builder built it for), `clashes` (`true`: it has passed but clashes with what was merged since, so GitHub cannot merge it; `false`: GitHub can; `null`: not at the merge point, or GitHub has not worked it out) |
 | `accepted`, `closed`, `summary` | What merged or closed lately, and the counts |
 | `lines` | For each line that names its workflow: `now`, `last_released`, `recent`, `stopped_by`, and counts. Null when the releases could not be read |
 | `hoppers` | What waits in each hopper, what is in the bin and why, and how long requests take |

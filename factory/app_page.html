@@ -316,9 +316,9 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(
 const standLabel = id => ((state && state.stands) || []).find(x => x.id === id)?.label || id;
 function openChange(c) {
   // A change that has passed everything and waits for a person can be merged from here, when deciding is allowed.
-  const tested = (shape.front_door || []).some(st => st.kind === "checks"), waits = c.stands === "ready" && !c.draft && (!tested || c.tests === "passed"),
+  const tested = (shape.front_door || []).some(st => st.kind === "checks"), waits = c.stands === "ready" && !c.draft && !c.clashes && (!tested || c.tests === "passed"),
     atMerge = !c.draft && (c.stands === "ready" || c.stands === "person");      // come as far as a person's decision
-  drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
+  drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.clashes ? "Passed review, but it clashes with what has been merged since: it cannot be merged until it is brought up to date" : c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
     ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : c.stands && (shape.front_door || []).some(st => st.kind === "checks") ? "Not reported yet for this version" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
     ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url,
@@ -632,8 +632,9 @@ function liveLayout() {
   for (const c of state.open || []) {
     if (binned.has(c.number)) continue;                    // stuck: the factory counts it as in the bin, and it is drawn there
     const failing = c.tests === "failed", unreported = tested && c.tests == null;        // the factory runs tests, and this change's have not reported
-    const place = failing || c.stands === "sent_back" ? "back" : c.stands === "person" || c.stands === "error" ? "hold:review" : unreported ? "in:tests" : c.stands === "ready" && !c.draft ? "ready" : c.tests == null && c.stands === "quiet" ? "in:tests" : "in:review";
-    out.push({id: "c" + c.number, n: c.number, where: place, tone: failing || c.stands === "sent_back" || c.stands === "error" ? "stop" : c.stands === "person" ? "wait" : c.stands === "ready" && !unreported ? "go" : "", draft: !!c.draft, data: c, open: () => openChange(c)});
+    const clashes = c.stands === "ready" && !c.draft && c.clashes === true;      // passed, but GitHub cannot merge it: it waits to be reworked
+    const place = failing || clashes || c.stands === "sent_back" ? "back" : c.stands === "person" || c.stands === "error" ? "hold:review" : unreported ? "in:tests" : c.stands === "ready" && !c.draft ? "ready" : c.tests == null && c.stands === "quiet" ? "in:tests" : "in:review";
+    out.push({id: "c" + c.number, n: c.number, where: place, tone: failing || clashes || c.stands === "sent_back" || c.stands === "error" ? "stop" : c.stands === "person" ? "wait" : c.stands === "ready" && !unreported ? "go" : "", draft: !!c.draft, data: c, open: () => openChange(c)});
   }
   out.push(...rawCrates(false));
   for (const l of state.lines || []) {

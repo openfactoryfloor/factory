@@ -156,6 +156,33 @@ class Stands(unittest.TestCase):
         for statuses, where in cases:
             self.assertEqual(self.one(statuses)[0]["stands"], where, statuses)
 
+    def test_a_passed_change_that_clashes_with_what_was_merged_since_is_said_to(self):
+        passed = [gate_status("2026-01-15T12:10:00Z", "success", PASS)]
+
+        def told(one, statuses=passed, **kw):
+            class Asked(Hub):
+                def get(self, path):
+                    found = super().get(path)
+                    return {**found, **one} if path == "pulls/12" else found
+            return gather(Asked([{**pull(12), **kw}], statuses={A: list(statuses)}))["open"][0]["clashes"]
+        self.assertIs(told({"mergeable": False, "mergeable_state": "dirty"}), True)
+        self.assertIs(told({"mergeable": True, "mergeable_state": "clean"}), False)
+
+        class Clashing(Hub):
+            def get(self, path):
+                found = super().get(path)
+                return {**found, "mergeable": False, "mergeable_state": "dirty"} if path == "pulls/12" else found
+        said = status.render(gather(Clashing([pull(12)], statuses={A: passed})))
+        self.assertIn("It clashes with what has been merged since", said)                # the text report says it too
+        self.assertIs(told({"mergeable": True, "mergeable_state": "blocked"}), False)
+        self.assertIsNone(told({"mergeable": None, "mergeable_state": "unknown"}))        # GitHub has not worked it out yet
+        self.assertIsNone(told({"mergeable": False, "mergeable_state": "blocked"}))       # not mergeable for another reason: not called a clash
+        self.assertIsNone(told({}))
+        # Only a change that has passed and is offered is said to clash: the rest are not at the merge point.
+        self.assertIsNone(told({"mergeable": False, "mergeable_state": "dirty"}, statuses=[]))
+        self.assertIsNone(told({"mergeable": False, "mergeable_state": "dirty"}, statuses=[gate_status("2026-01-15T12:10:00Z", "failure", PERSON)]))
+        self.assertIsNone(told({"mergeable": False, "mergeable_state": "dirty"}, draft=True))
+
     def test_only_the_present_head_counts(self):
         # Sent back on A, then B pushed and nothing said about B yet: it is waiting on nothing, not "sent back".
         pr = pull(12, head=B)

@@ -91,6 +91,8 @@
   #log .t { font: 500 12.5px var(--mono); color: var(--soft); flex: none; width: 5ch; } #log .s { overflow-wrap: anywhere; }
   /* The drawer: one thing in full. */
   #shade { position: fixed; inset: 0; background: rgb(0 0 0 / .38); z-index: 40; } #shade[hidden] { display: none; }
+  #signin { max-width: 560px; margin: 40px auto; padding: 24px 28px; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; } #signin[hidden] { display: none; } #signin h2 { font: 600 19px var(--sans); margin: 0 0 10px; } #signin a { color: var(--accent); }
+  #signin .code { font: 700 30px var(--mono); letter-spacing: .12em; margin: 10px 0 14px; user-select: all; } #signin button { font-size: 15px; padding: 8px 16px; }
   #wins .win { position: fixed; top: 6vh; left: 50%; transform: translateX(-50%); width: min(680px, 94vw); max-height: 86vh; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 18px 22px 24px; overflow-y: auto; box-shadow: 0 18px 50px rgb(0 0 0 / .3); z-index: 41; }
   #wins:empty { display: none; }
   #wins .win .top { display: flex; gap: 8px; align-items: center; cursor: move; user-select: none; touch-action: none; margin: -6px -8px 2px; padding: 6px 8px; border-radius: 8px; } #wins .win .top:hover { background: var(--floor); } #wins .win .top .grip { font: 500 11px var(--mono); color: var(--soft); letter-spacing: .06em; text-transform: uppercase; } #wins .win .top .x { margin-left: auto; }
@@ -117,6 +119,17 @@
   <span class="meta"><span id="who"></span><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button></span>
 </header>
 <div id="notices"></div>
+<section id="signin" hidden>
+  <h2>Sign in to see this factory</h2>
+  <p>This copy of the app has no access of its own. Sign in with GitHub and it shows you the factory with your access, and anything you decide here is done on GitHub as you.</p>
+  <button id="signin-go" type="button">Sign in with GitHub</button>
+  <div id="signin-code" hidden>
+    <p>1. Open <a id="signin-where" target="_blank" rel="noopener noreferrer"></a> and sign in to GitHub if it asks.</p>
+    <p>2. Type this code there, and approve:</p>
+    <p class="code" id="signin-user"></p>
+    <p id="signin-said">Waiting for you to approve it on GitHub…</p>
+  </div>
+</section>
 <div id="stage"><p class="notice" id="reading">Reading the factory's shape…</p></div>
 <div class="key" id="key" hidden>
   <span><i class="k-raw"></i>a request, not started</span><span><i></i>a change, on its way</span><span><i class="k-wait"></i>needs a person</span>
@@ -142,7 +155,7 @@ const NS = "http://www.w3.org/2000/svg";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
 const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
-const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) throw new Error(body.error || "The server could not answer."); return body; };
+const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; throw no; } return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
 const BELT = 232, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
@@ -1080,7 +1093,7 @@ async function read(again) {
       : state.hoppers && state.hoppers.cut_short ? "This project has more waiting requests than were read: the hoppers show the first of them." : "", !!state.reading_failed);
     stamp(); writeLog(); snap();
     if (state.reading) { tries = 0; newer = setTimeout(lookForNewer, 8000); }
-  } catch (e) { notice(String(e.message || e), true); }
+  } catch (e) { if (e.signIn) askToSignIn(); else notice(String(e.message || e), true); }
   button.disabled = false; reading = false; document.getElementById("play").disabled = false;
 }
 // The floor was shown from the last reading that was kept, and this page's own server is reading GitHub behind
@@ -1149,7 +1162,44 @@ function relayout() {
 new ResizeObserver(relayout).observe(document.getElementById("stage"));
 window.addEventListener("resize", relayout);
 document.getElementById("refresh").addEventListener("click", () => { pause(); at = null; read(true); });
-read();
+// A copy of the app that people sign in to: GitHub's own code-and-approve sign-in. The page shows the code GitHub
+// gave; the person approves it at github.com; the page asks its own server (never GitHub) whether that is done,
+// no more often than GitHub said, and for no longer than the code lasts.
+function askToSignIn() {
+  notice("");
+  for (const id of ["stage", "key", "history", "logbox"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
+  document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = "";
+  document.getElementById("signin").hidden = false; document.getElementById("signin-code").hidden = true; document.getElementById("signin-go").hidden = false;
+}
+document.getElementById("signin-go").addEventListener("click", async () => {
+  const go = document.getElementById("signin-go"), said = document.getElementById("signin-said");
+  go.disabled = true;
+  try {
+    const got = await send("sign-in", {});
+    const where = document.getElementById("signin-where");
+    if (/^https:\/\/github\.com\//.test(got.verification_uri)) { where.href = got.verification_uri; where.textContent = got.verification_uri.replace("https://", ""); }
+    document.getElementById("signin-user").textContent = got.user_code;
+    document.getElementById("signin-code").hidden = false; go.hidden = true;
+    said.textContent = "Waiting for you to approve it on GitHub…";
+    const until = Date.now() + got.expires_in * 1000;
+    while (Date.now() < until) {
+      await sleep((got.interval + 1) * 1000);
+      const now = (await send("sign-in/check", {})).state;
+      if (now === "signed_in") { location.reload(); return; }
+      if (now === "refused") { said.textContent = "GitHub says the sign-in was refused. Nothing was signed in."; break; }
+      if (now === "expired") { said.textContent = "That code has run out. Start again for a new one."; break; }
+    }
+  } catch (e) { said.textContent = String(e.message || e); document.getElementById("signin-code").hidden = false; }
+  go.disabled = false; go.hidden = false; go.textContent = "Start again";
+});
+async function signOut() { try { await send("sign-out", {}); } catch (e) { /* signed out or not, the page starts afresh */ } location.reload(); }
+(async () => {
+  let me = null;
+  try { me = await api("me"); } catch (e) { /* an older or broken server: read as before */ }
+  if (me && me.sign_in && !me.signed_in) return askToSignIn();
+  if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.querySelector("header .meta").prepend(out); }
+  read();
+})();
 // It does not read again by itself. One reading of a busy project is several hundred requests of your hourly
 // GitHub allowance, so the page reads when it opens and when you press "Read again".
 </script>

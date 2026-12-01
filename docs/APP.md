@@ -78,6 +78,20 @@ Nothing jumps across the floor. Choose a speed (slow to very fast), drag the sli
 
 The building is drawn at once, from the factory file. The floor is shown at once too, from the last reading that was kept (the top of the page says when it was made), while GitHub is read behind it; the newer reading replaces it when it is ready, unless you are watching the history, when it waits until you are back at "now". Only the very first reading, and "Read again", make you wait: up to a minute on a busy project. The page reads GitHub when it opens, when you press "Read again", and for up to twelve minutes after you decide something; otherwise not by itself ([why](#githubs-hourly-allowance)).
 
+## Signing in with GitHub
+
+Started as usual, the app uses the GitHub access already on your machine. Started with `--sign-in CLIENT_ID`, it has no access of its own: each person signs in with GitHub on the page, and the app shows them the factory, and does what they decide, with **their** access.
+
+```
+python3 -m factory.app --repo OWNER/REPO --sign-in Iv23...
+```
+
+- **How it goes.** The page shows a short code and a link to github.com. You type the code there and approve; the page notices and shows the floor. "Sign out" ends it. There is no password and no secret anywhere: this is GitHub's device flow.
+- **What `CLIENT_ID` is.** The public client id of a GitHub App you register once (Settings, Developer settings, GitHub Apps) with "Enable Device Flow" ticked, no webhook, and repository permissions for contents, pull requests, issues and actions (read and write) and checks, commit statuses and metadata (read). It is not a secret. No client secret or private key is used by the app.
+- **What a signed-in person can reach.** Only what both they and the GitHub App can: the App must be installed on the repository. Otherwise the page says the project cannot be read.
+- **Whose is what.** Each person has their own reading, kept in memory only and never handed to anyone else. Their token is held in memory by the server while they are signed in (at most twelve hours, or until GitHub's token lapses), is never written to disk or a log, and never reaches the page. The session is a cookie the page's script cannot read.
+- **Still this machine only.** The server still answers only on 127.0.0.1. Serving it to a team (an address, https) is the next step; the sign-in is the part that had to come first.
+
 ## What it does and does not do
 
 - **Started as usual it looks, and changes nothing.** Only when started with `--decide` does it have buttons, and then five: merge a change that has passed, send one back or to the bin with a reason, release what a gate holds, and give a request the go-ahead ([above](#what-you-see)). Each is done on GitHub as you, after you confirm it.

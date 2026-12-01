@@ -76,6 +76,18 @@ What was decided is added to the kept history as a step (`asked_release` with `l
 
 A hosted server will fill the same two answers from a sign-in with GitHub in place of the machine's own access. Nothing else about the API changes.
 
+## Signing in
+
+On a server started with `--sign-in`, `/me` answers `sign_in: true` and `signed_in`. Until a person has signed in every other request answers 401 with `sign_in: true`.
+
+| | Request | Answer |
+|---|---|---|
+| Begin | `POST /api/v1/sign-in` | `user_code`, `verification_uri`, `interval`, `expires_in`; sets the session cookie |
+| Has the person approved? | `POST /api/v1/sign-in/check` | `state`: `waiting`, `signed_in`, `refused` or `expired` |
+| End | `POST /api/v1/sign-out` | clears the session |
+
+These are POSTs under the same rules as deciding (the server's own page only). GitHub is asked no more often than it said. The device code and the token never leave the server ([`factory/signin.py`](../factory/signin.py)).
+
 ## History
 
 What has happened, oldest first, as steps: everything the readings so far have seen, kept on the machine the server runs on. Each reading looks back seven days and adds what it finds to what earlier readings found, so the history grows longer than a week the longer the app is used, and keeps what GitHub itself forgets (a request that was in the bin and then left it).

@@ -31,6 +31,7 @@ docker run -p 8080:8080 \
 | `GITHUB_REPOSITORY` | The project, as `OWNER/REPO`. |
 | `FACTORY_DECIDE` | `1` lets people decide from the page (merge, send back, release, go-ahead), each as themselves. Without it the app only looks. |
 | `FACTORY_LET_IN` | `write` (the default) or `read`: see below. |
+| `FACTORY_KEEP` | Where to keep the history across restarts: see [Keeping the history](#keeping-the-history). Optional. |
 
 The container listens on port 8080. Point the proxy's health check at `/healthz`, which answers `ok` and nothing else. Without a container the same thing is `python3 -m factory.app --hosted https://floor.example.com --sign-in Iv23... --repo OWNER/REPO`.
 
@@ -44,6 +45,19 @@ Signing in proves who somebody is. It does not make them one of the team, and an
 If GitHub says there is no such project for them (a private project they cannot see), they are told it is not open to them. If GitHub will not answer at all, nobody comes in on a guess: the person is asked to try again.
 
 Being let in is checked at sign-in and again every few minutes while somebody is looking, with their own access. Somebody whose access is taken away on GitHub is shown nothing more, and can decide nothing: every decision is done on GitHub as them, and GitHub refuses it.
+
+## Keeping the history
+
+A container's disk goes when the container is replaced, so without more a hosted copy starts every time knowing nothing: the first person in after a restart or an update waits for, and pays for, a full reading of GitHub (several hundred requests on a busy project), and the history older than a week is gone.
+
+`FACTORY_KEEP` (or `--keep`) names somewhere that outlives the container. The project's history, with the last reading whole, is kept there after each reading and read back at the start. Then the floor shows at once after a restart, and the first reading asks only about what has changed.
+
+- **A directory on a disk that stays**: `FACTORY_KEEP=/var/factory`, a volume mounted into the container and writable by the user it runs as.
+- **An S3 bucket**: `FACTORY_KEEP=s3://BUCKET/PREFIX`. The container uses the AWS access it was given as a container (its task or instance role); give that role `s3:GetObject` and `s3:PutObject` on `BUCKET/PREFIX/*`, and `s3:ListBucket` on the bucket so that "nothing kept yet" is told apart from "not allowed". `AWS_REGION` must say the bucket's region. Nothing else from AWS is used and no AWS library is needed.
+
+**What is kept** is what GitHub said about the project (titles and review notes are other people's words) and the notes of what people decided from the app, with their GitHub names. For a private project that is private text: keep the bucket or the disk private and encrypted, as you would the repository. **No token is ever kept**, and sign-ins are not kept: a restart still signs everybody out. It is a cache: deleting it loses the steps older than a week and nothing more.
+
+If the place cannot be read or written, the app says so once in its log and carries on without it.
 
 ## What a hosted copy does differently
 
@@ -59,7 +73,7 @@ Being let in is checked at sign-in and again every few minutes while somebody is
 - **Run one copy.** Sign-ins are held in memory. Two copies behind one address would each know only their own.
 - **Restarting it signs everybody out.** That includes every update. People sign in again with a new code.
 - **At most 200 people** can be signed in or signing in at once.
-- **The people let in share one reading.** Everybody the door lets in may read the project, so the newest reading any of them made, and the history built from the readings, is handed to all of them. Only the first person after a restart pays for a full reading of GitHub (several hundred requests on a busy project, from their own hourly allowance); the others are given it, and when it has aged whoever asks next reads only what has changed. Tokens, who somebody is and what they may do are never shared. "Read again" always reads with your own access.
+- **The people let in share one reading.** Everybody the door lets in may read the project, so the newest reading any of them made, and the history built from the readings, is handed to all of them. Only the first person pays for a full reading of GitHub (several hundred requests on a busy project, from their own hourly allowance), and with [the history kept](#keeping-the-history) only the first person ever; the others are given it, and when it has aged whoever asks next reads only what has changed. Tokens, who somebody is and what they may do are never shared. "Read again" always reads with your own access.
 - **A decision made by one person is known to the others.** Pressing the same thing twice within a quarter of an hour is caught whoever pressed first.
 - **Its log says nothing about who did what.** The record of every decision is on GitHub, under the name of the person who made it.
 - **Updating** is building the container from a newer version and replacing the running copy.

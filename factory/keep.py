@@ -1,0 +1,176 @@
+"""Somewhere for a hosted app to keep what it has read, so that a restart does not begin from nothing.
+
+On your own machine the app keeps its history in a file in your cache directory (history.py). A hosted copy runs
+in a container whose disk goes when it is replaced, so it starts every time knowing nothing, and the first person
+in pays for a full reading of GitHub. `--keep` names somewhere that outlives the container:
+
+    --keep /some/directory           a directory on a disk that stays (a mounted volume)
+    --keep s3://BUCKET/PREFIX        an S3 bucket, written with the access the container itself was given
+
+WHAT IS KEPT is one project's history: what GitHub said about it (titles and review notes are other people's
+words) and the notes of what people decided from the app, with their GitHub names. For a private project that is
+private text: keep it somewhere only the app can read. No token is ever kept, and none is needed to read it back.
+It is a cache: deleting it loses the steps older than a week and nothing more.
+
+S3 is spoken to directly, signed as AWS asks (Signature Version 4), with nothing but the standard library. The
+access comes from where a container is given it: the environment, or the address AWS hands a running container.
+It is held in memory and never printed.
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import re
+import threading
+import urllib.error
+import urllib.request
+
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")                    # one part of a kept thing's name: nothing that needs escaping
+S3 = re.compile(r"s3://([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])((?:/[A-Za-z0-9][A-Za-z0-9._-]*)*)/?")
+REGION = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d")
+LARGEST = 64 * 1024 * 1024                               # more than this is not something this app kept
+
+
+class KeepError(Exception):
+    """It could not be kept, or read back. The message is safe to show: it never holds access or content."""
+
+
+class Files:
+    """Kept as files in one directory, each readable only by whoever runs the app."""
+
+    def __init__(self, directory: pathlib.Path):
+        self.directory = directory
+
+    def __str__(self):
+        return f"the directory {self.directory}"
+
+    def load(self, name: str) -> str | None:
+        try:
+            return (self.directory / name).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            raise KeepError(f"{name} could not be read back ({type(e).__name__}).") from None
+
+    def save(self, name: str, text: str) -> None:
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp = self.directory / f"{name}.{os.getpid()}.tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, self.directory / name)
+        except OSError as e:
+            raise KeepError(f"{name} could not be kept ({type(e).__name__}).") from None
+
+
+def sign(method: str, host: str, path: str, headers: dict, payload_hash: str, region: str, access: dict, now: datetime.datetime) -> dict:
+    """The headers to send, with AWS's signature among them (Signature Version 4, for S3, no query string).
+    `path` is already made only of characters that need no escaping."""
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    sending = {**{k.lower(): " ".join(str(v).split()) for k, v in headers.items()}, "host": host, "x-amz-content-sha256": payload_hash, "x-amz-date": stamp}
+    if access.get("token"):
+        sending["x-amz-security-token"] = access["token"]
+    names = sorted(sending)
+    request = "\n".join([method, path, "", *(f"{n}:{sending[n]}" for n in names), "", ";".join(names), payload_hash])
+    scope = f"{stamp[:8]}/{region}/s3/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(request.encode()).hexdigest()])
+    key = ("AWS4" + access["secret"]).encode()
+    for part in (stamp[:8], region, "s3", "aws4_request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    return {**sending, "Authorization": f"AWS4-HMAC-SHA256 Credential={access['id']}/{scope}, SignedHeaders={';'.join(names)}, Signature={signature}"}
+
+
+def container_access(environ=os.environ, opener=urllib.request.urlopen) -> dict:
+    """The access this container was given: {"id", "secret", "token", "until"}. From the environment, or from the
+    address AWS hands a running container. Never printed, never kept on disk."""
+    if environ.get("AWS_ACCESS_KEY_ID") and environ.get("AWS_SECRET_ACCESS_KEY"):
+        return {"id": environ["AWS_ACCESS_KEY_ID"], "secret": environ["AWS_SECRET_ACCESS_KEY"], "token": environ.get("AWS_SESSION_TOKEN") or "", "until": None}
+    where = environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") or ""
+    if not where and environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"):
+        where = "http://169.254.170.2" + environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]
+    # Only the addresses AWS gives a container for this: its own link-local ones, or this machine. Nowhere else is
+    # ever sent the container's authorisation, whatever the environment says.
+    if not re.fullmatch(r"http://(169\.254\.170\.2|169\.254\.170\.23|127\.0\.0\.1|localhost)(:\d{1,5})?/[!-~]*", where):
+        raise KeepError("This container was given no AWS access to keep things with.")
+    asking = urllib.request.Request(where, headers={"Authorization": environ["AWS_CONTAINER_AUTHORIZATION_TOKEN"]} if environ.get("AWS_CONTAINER_AUTHORIZATION_TOKEN") else {})
+    try:
+        with opener(asking, timeout=10) as resp:
+            found = json.loads(resp.read(65536))
+        until = datetime.datetime.strptime(found["Expiration"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if found.get("Expiration") else None
+        return {"id": str(found["AccessKeyId"]), "secret": str(found["SecretAccessKey"]), "token": str(found.get("Token") or ""), "until": until}
+    except Exception as e:  # noqa: BLE001  whatever went wrong, nothing of the answer is repeated
+        raise KeepError(f"The container's AWS access could not be read ({type(e).__name__}).") from None
+
+
+class Bucket:
+    """Kept as objects in one S3 bucket, under one prefix."""
+
+    def __init__(self, bucket: str, prefix: str, region: str, access=container_access, opener=urllib.request.urlopen, clock=None):
+        self.bucket, self.prefix, self.region, self.access, self.opener = bucket, prefix.strip("/"), region, access, opener
+        self.clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
+        self.held, self.lock = None, threading.Lock()
+
+    def __str__(self):
+        return f"the S3 bucket {self.bucket}" + (f" under {self.prefix}/" if self.prefix else "")
+
+    def _access(self) -> dict:
+        with self.lock:
+            held = self.held
+            if held is None or (held["until"] is not None and held["until"] - self.clock() < datetime.timedelta(minutes=5)):
+                held = self.held = self.access()
+            return held
+
+    def _send(self, method: str, name: str, body: bytes | None = None) -> bytes | None:
+        if not NAME.fullmatch(name):
+            raise KeepError("That is not a name this app keeps things under.")
+        host, path = f"{self.bucket}.s3.{self.region}.amazonaws.com", "/" + (self.prefix + "/" if self.prefix else "") + name
+        headers = {"content-type": "application/json"} if body is not None else {}
+        signed = sign(method, host, path, headers, hashlib.sha256(body or b"").hexdigest(), self.region, self._access(), self.clock())
+        try:
+            with self.opener(urllib.request.Request(f"https://{host}{path}", data=body, method=method, headers=signed), timeout=30) as resp:
+                found = resp.read(LARGEST + 1)
+        except urllib.error.HTTPError as e:
+            if method == "GET" and e.code == 404:
+                return None
+            raise KeepError(f"S3 refused to {'keep' if body is not None else 'give back'} {name} (HTTP {e.code}).") from None
+        except Exception as e:  # noqa: BLE001
+            raise KeepError(f"S3 could not be reached for {name} ({type(e).__name__}).") from None
+        if len(found) > LARGEST:
+            raise KeepError(f"What S3 holds as {name} is too large to be this app's.")
+        return found
+
+    def load(self, name: str) -> str | None:
+        found = self._send("GET", name)
+        try:
+            return None if found is None else found.decode("utf-8")
+        except ValueError:
+            raise KeepError(f"What S3 holds as {name} cannot be read.") from None
+
+    def save(self, name: str, text: str) -> None:
+        self._send("PUT", name, text.encode("utf-8"))
+
+
+def keeper(where: str, environ=os.environ):
+    """`--keep`: a directory, or s3://BUCKET/PREFIX (the region is AWS_REGION's, the container's own)."""
+    if where.startswith("s3:"):
+        found = S3.fullmatch(where)
+        region = environ.get("AWS_REGION") or environ.get("AWS_DEFAULT_REGION") or ""
+        if not found:
+            raise KeepError("--keep takes s3://BUCKET or s3://BUCKET/PREFIX, with plain letters, digits, dots and dashes in the prefix.")
+        if not REGION.fullmatch(region):
+            raise KeepError("--keep s3://… needs AWS_REGION to say which region the bucket is in.")
+        return Bucket(found.group(1), found.group(2), region)
+    path = pathlib.Path(where)
+    if not path.is_absolute():
+        raise KeepError("--keep takes a whole path to a directory (starting with /), or s3://BUCKET/PREFIX.")
+    return Files(path)
+
+
+def name_for(project: str) -> str:
+    return project.replace("/", "__") + ".history.json"

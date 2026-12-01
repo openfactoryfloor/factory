@@ -43,7 +43,7 @@ Signing in proves who somebody is. It does not make them one of the team, and an
 
 If GitHub says there is no such project for them (a private project they cannot see), they are told it is not open to them. If GitHub will not answer at all, nobody comes in on a guess: the person is asked to try again.
 
-Being let in is checked at sign-in. Somebody whose access is taken away on GitHub goes on seeing what the others read until their session ends (twelve hours at most), but can decide nothing: every decision is done on GitHub as them, and GitHub refuses it.
+Being let in is checked at sign-in and again every few minutes while somebody is looking, with their own access. Somebody whose access is taken away on GitHub is shown nothing more, and can decide nothing: every decision is done on GitHub as them, and GitHub refuses it.
 
 ## What a hosted copy does differently
 

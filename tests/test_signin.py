@@ -439,6 +439,11 @@ class SharedReading(unittest.TestCase):
             def _request(self, method, path, body=None, accept=None):
                 return b"version: 1\n"
 
+            def get(self, path):                         # the repository itself: what this person may do there
+                return {"permissions": rights.get(self.token, {"push": True, "pull": True})}
+
+        rights = self.rights = {}
+
         def gather(gh, cfg, days, keep_events=True, remembered=None):
             read.append((gh.token, sorted(k for k in (remembered or {}) if isinstance(k, int))))
             return {**self.REPORT, "as_of": f"2026-01-16T12:{len(read):02d}:00Z",
@@ -484,6 +489,35 @@ class SharedReading(unittest.TestCase):
         a.watch("example/shop")                                              # A has just decided something
         a.state("example/shop")
         self.assertEqual([who for who, _ in read], ["A", "B", "A"])
+
+    def test_a_decision_by_someone_who_never_read_for_themselves_brings_a_new_reading(self):
+        now, read = [0.0], []
+        a, b = self.people(app.Room(), now, read)
+        a.state("example/shop")
+        now[0] = 10
+        first = b.state("example/shop")                                      # B is given A's
+        b.watch("example/shop")                                              # B has just decided something
+        now[0] = 30
+        after = b.state("example/shop")
+        self.assertEqual([who for who, _ in read], ["A", "B"])
+        self.assertNotEqual(after["as_of"], first["as_of"])
+        now[0] = 40
+        self.assertEqual(a.state("example/shop")["as_of"], after["as_of"])   # and A is shown it too, young as A's own was
+        self.assertEqual(len(read), 2)
+
+    def test_access_taken_away_on_github_ends_what_is_shown(self):
+        now, read = [0.0], []
+        a, b = self.people(app.Room(), now, read)
+        a.state("example/shop")
+        b.state("example/shop")
+        self.rights["B"] = {"pull": True}                                    # B may now only read; the door lets in those who write
+        now[0] = app.KEPT_SECONDS + 1
+        for ask in (b.state, b.history):
+            with self.assertRaises(app.CannotAnswer) as said:
+                ask("example/shop")
+            self.assertIn("no longer", str(said.exception))
+        self.assertEqual(a.state("example/shop")["repository"], "example/shop")
+        self.assertEqual([who for who, _ in read], ["A", "A"])               # B read nothing, and was handed nothing
 
     def test_without_a_door_nothing_is_shared(self):
         now, read = [0.0], []

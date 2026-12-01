@@ -184,8 +184,9 @@ class Room:
     newest reading anybody made. Every one of them may read the project (the door asked GitHub), so one person's
     reading of it is no secret from another. Tokens, and who may do what, are never shared."""
 
-    def __init__(self):
+    def __init__(self, allowed: tuple = ("admin", "write")):
         self.history, self.newest = kept_history.History(), None      # newest: (when by the clock, the report)
+        self.allowed = allowed       # the standings the door lets in: asked of GitHub again as a session goes on
 
 
 class Projects:
@@ -241,11 +242,14 @@ class Projects:
         began, failed, going = self.behind.get(project) or (None, None, False)
         if failed and began is not None and self.clock() - began < 60:
             return                                       # the last reading behind the scenes failed a moment ago: not again at once
+        if self.room is not None and not going:
+            # Something was decided: the reading everybody shares is out of date too. Whether or not this person
+            # has a reading of their own, the next ask finds nothing young and starts one.
+            self.room.newest = None
+            self.behind.pop(project, None)
         if held and not going:
             self.kept[(project, "report")] = (float("-inf"), held[1])      # as old as can be: the next ask starts a reading
             self.behind.pop(project, None)
-            if self.room is not None:
-                self.room.newest = None                  # something was decided: the reading everybody shares is out of date too
 
     def _config(self, project: str) -> dict:
         gh = self.hubs[project]
@@ -335,12 +339,17 @@ class Projects:
             self.joining.discard(project)
             with self.lock:                              # the reading under way holds this until it is done
                 pass
+        if self.room is not None:
+            # What is shared is for those GitHub still lets in. Asked again with the person's own access as the
+            # session goes on (one small question, kept for a few minutes): access taken away on GitHub ends it here.
+            if self.access(project)["standing"] not in self.room.allowed:
+                raise CannotAnswer("GitHub no longer lets you in to this project, so this factory is no longer open to you. Sign out.")
         held = self.kept.get((project, "report"))
-        if held and self.clock() - held[0] < KEPT_SECONDS:
-            return held[1]
         shared = self.room.newest if self.room is not None else None
         if shared and self.clock() - shared[0] < KEPT_SECONDS and project not in self.afresh and (not held or shared[0] > held[0]):
-            return shared[1]                             # somebody else read it a moment ago: GitHub is not asked again
+            return shared[1]                             # somebody else read it since: GitHub is not asked again
+        if held and self.clock() - held[0] < KEPT_SECONDS:
+            return held[1]
         old = held[1] if held else self.histories[project].reading
         if project in self.afresh or not isinstance(old, dict) or "as_of" not in old:
             self.afresh.discard(project)
@@ -598,7 +607,7 @@ class SignIns:
                 raise
         self.let_in, self.standing = let_in, standing or asked
         # Behind a door, everybody let in may read the project: they share one history and the newest reading (Room).
-        self.room = Room() if let_in else None
+        self.room = Room(LET_IN[let_in]) if let_in else None
         self.make = make or (lambda token: Projects({project: token}, deciding=deciding, whoami=lambda: github_login(token),
                                                     hub=lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=kept.Keepalive()),
                                                     histories=lambda name: kept_history.History(), room=self.room))

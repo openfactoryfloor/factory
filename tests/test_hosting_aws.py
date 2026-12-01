@@ -32,7 +32,7 @@ class Cloud:
 
     def __init__(self, *services, images=("0.56.0", "0.57.0")):
         self.services, self.images, self.did, self.roles, self.bucket, self.zone, self.domains = {s["ServiceName"]: s for s in services}, set(images), [], {"AppRunnerECRAccessRole"}, False, [], {}
-        self.inline, self.rolls_back, self.owner_asked = {}, False, []
+        self.inline, self.rolls_back, self.owner_asked, self.tagged = {}, False, [], False
 
     def __call__(self, cmd, capture_output=True, text=True, input=None):
         a = cmd[1:]
@@ -52,6 +52,8 @@ class Cloud:
         if what == "s3api head-bucket":
             self.owner_asked.append(arg("--expected-bucket-owner"))
             return Done() if self.bucket else Done(code=254, err="An error occurred (404) when calling the HeadBucket operation: Not Found")
+        if what == "s3api get-bucket-tagging":
+            return Done({"TagSet": [{"Key": "project", "Value": "factory"}]}) if self.tagged else Done(code=254, err="An error occurred (NoSuchTagSet)")
         if what == "iam get-role":
             return Done({"Role": {"Arn": "arn:role/" + arg("--role-name")}}) if arg("--role-name") in self.roles else Done(code=254, err="An error occurred (NoSuchEntity)")
         if what == "iam list-role-policies":
@@ -69,6 +71,8 @@ class Cloud:
         self.did.append(a[:-2])                          # without the trailing --output json
         if what == "s3api create-bucket":
             self.bucket = True
+        if what == "s3api put-bucket-tagging":
+            self.tagged = True
         if what == "iam create-role":
             self.roles.add(arg("--role-name"))
             return Done({"Role": {"Arn": "arn:role/" + arg("--role-name")}})
@@ -211,10 +215,23 @@ class Creates(unittest.TestCase):
 
     def test_a_bucket_already_there_is_left_as_its_owner_has_it_and_must_be_this_accounts(self):
         cloud = Cloud()
-        cloud.bucket = True
+        cloud.bucket = cloud.tagged = True
         self.assertEqual(run(cloud, *self.ARGS)[0], 0)
         self.assertEqual([d[1] for d in cloud.did if d[0] == "s3api"], [])
         self.assertEqual(cloud.owner_asked, [ACCOUNT])
+
+    def test_a_bucket_whose_setting_up_was_cut_short_is_finished(self):
+        cloud = Cloud()
+        cloud.bucket = True                              # made, but stopped before its settings: it has no tag of ours yet
+        self.assertEqual(run(cloud, *self.ARGS)[0], 0)
+        self.assertEqual([d[1] for d in cloud.did if d[0] == "s3api"], ["put-public-access-block", "put-bucket-versioning", "put-bucket-lifecycle-configuration", "put-bucket-tagging"])
+
+    def test_a_role_that_cannot_be_used_stops_it_before_anything_is_made(self):
+        cloud = Cloud()
+        cloud.roles.add("factory-floor-shop")
+        cloud.inline["factory-floor-shop"] = ["something-wider"]
+        self.assertEqual(run(cloud, *self.ARGS)[0], 2)
+        self.assertEqual(cloud.did, [])
 
     def test_a_role_of_the_floors_name_that_allows_other_things_is_not_used(self):
         cloud = Cloud()
@@ -262,6 +279,19 @@ class Images(unittest.TestCase):
         code, said = run(cloud, "image", "0.56.0")
         self.assertEqual((code, cloud.did), (0, []))
         self.assertIn("left alone", said)
+
+    def test_an_image_is_made_only_at_a_clean_checkout_of_the_version_it_is_named_for(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+        here = os.getcwd()
+        os.chdir(ROOT)
+        try:
+            cloud = Cloud(images=())
+            code, said = run(cloud, "image", "9.9.9")        # this checkout is not 9.9.9
+            self.assertEqual((code, cloud.did), (2, []))
+            self.assertIn("not 9.9.9", said)
+        finally:
+            os.chdir(here)
 
 
 if __name__ == "__main__":

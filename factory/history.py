@@ -66,7 +66,8 @@ def well_made(reading):
     if not isinstance(reading, dict) or not isinstance(reading.get("as_of"), str):
         return None
     for part in ("open", "accepted", "closed"):
-        if not isinstance(reading.get(part), list) or not all(isinstance(c, dict) and type(c.get("number")) is int and isinstance(c.get("events", []), list) for c in reading[part]):
+        if not isinstance(reading.get(part), list) or not all(isinstance(c, dict) and type(c.get("number")) is int and isinstance(c.get("events", []), list)
+                                                                 and all(isinstance(e, dict) and isinstance(e.get("type"), str) for e in c.get("events", [])) for c in reading[part]):
             return None
     if not isinstance(reading.get("lines"), (list, type(None))) or not isinstance(reading.get("hoppers"), (dict, type(None))):
         return None

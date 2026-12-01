@@ -1169,6 +1169,7 @@ function askToSignIn() {
   notice("");
   for (const id of ["stage", "key", "history", "logbox"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
   document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = "";
+  document.getElementById("refresh").hidden = true; document.getElementById("foot").textContent = "Nothing is shown until you have signed in.";
   document.getElementById("signin").hidden = false; document.getElementById("signin-code").hidden = true; document.getElementById("signin-go").hidden = false;
 }
 document.getElementById("signin-go").addEventListener("click", async () => {

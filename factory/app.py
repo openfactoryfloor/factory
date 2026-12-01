@@ -358,6 +358,8 @@ class Projects:
                 self.histories[project].save()           # ...nor after a restart
                 raise
             self.asked[mark] = self.clock()
+            if what in ("bin", "unbin"):                 # the one undoes the other: it may be asked for again
+                self.asked.pop((project, "unbin" if what == "bin" else "bin", number), None)
             # Noted in the kept history, so that the replay says who decided. GitHub's own record is the proof.
             when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             self.histories[project].note({**note, "when": when, "by": (self.login() or {}).get("login")})

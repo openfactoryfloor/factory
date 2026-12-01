@@ -892,8 +892,11 @@ async function journey(g, from, to, s, run, nth = 0) {
   }
   if (!from) return appear(to);
   const gave = s.step.startsWith("tests") ? "in:tests" : "in:review";      // steps can arrive out of order: the lamp is the station's own
-  if (s.step === "tests_passed" || s.step === "review_passed") await verdict(g, "tick", gave, run);
-  else if (s.step === "tests_failed" || s.step === "sent_back") await verdict(g, "cross", gave, run);
+  // The mark is drawn on the crate only when the crate is at the station that gave it. When a step arrives out of
+  // order and the crate is somewhere else, the station's lamp alone says it.
+  const there = from.where === gave || from.where === gave.slice(3), kind = s.step === "tests_passed" || s.step === "review_passed" ? "tick" : s.step === "tests_failed" || s.step === "sent_back" ? "cross" : null;
+  if (kind && there) await verdict(g, kind, gave, run);
+  else if (kind && run === running) { flash(gave, kind); await still(reduced ? 700 : 620); }
   return leg(from, to);
 }
 function arrange(layout, moving, run, step) {

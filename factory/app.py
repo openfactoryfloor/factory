@@ -349,13 +349,18 @@ class Projects:
             # session goes on (one small question, kept for a few minutes): access taken away on GitHub ends it here.
             try:
                 allowed = self.access(project)["standing"] in self.room.allowed
-                self.let_in_at = self.clock()
+                # Remembered only as a yes: a no is forgotten at once, so nothing below can stand in for it.
+                self.let_in_at = self.clock() if allowed else None
             except CannotAnswer as e:
-                # GitHub saying no is an answer, and ends it. GitHub not answering (down, or unreachable) is not:
-                # somebody it let in a short while ago goes on being shown the floor for a while, not for ever.
-                refused = isinstance(e.__cause__, urllib.error.HTTPError) and e.__cause__.code < 500
-                last = getattr(self, "let_in_at", None)
-                if refused or last is None or self.clock() - last >= 3 * KEPT_SECONDS:
+                # GitHub saying no is an answer, and ends it. GitHub not answering (unreachable, or failing on its
+                # own side) is not: somebody it said yes to a short while ago goes on being shown the floor for a
+                # while, not for ever. Anything else that goes wrong (the person's allowance used up, among them)
+                # is no reason to show anything.
+                cause, last = e.__cause__, getattr(self, "let_in_at", None)
+                down = (isinstance(cause, urllib.error.HTTPError) and cause.code >= 500) or (isinstance(cause, (OSError, http.client.HTTPException)) and not isinstance(cause, urllib.error.HTTPError))
+                if isinstance(cause, urllib.error.HTTPError) and cause.code < 500:
+                    self.let_in_at = None
+                if not down or last is None or self.clock() - last >= 3 * KEPT_SECONDS:
                     raise
                 allowed = True
             if not allowed:

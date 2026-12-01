@@ -32,6 +32,7 @@ class Cloud:
 
     def __init__(self, *services, images=("0.56.0", "0.57.0")):
         self.services, self.images, self.did, self.roles, self.bucket, self.zone, self.domains = {s["ServiceName"]: s for s in services}, set(images), [], {"AppRunnerECRAccessRole"}, False, [], {}
+        self.inline, self.rolls_back, self.owner_asked = {}, False, []
 
     def __call__(self, cmd, capture_output=True, text=True, input=None):
         a = cmd[1:]
@@ -49,9 +50,14 @@ class Cloud:
         if what == "ecr describe-images":
             return Done({"imageDetails": [{}]}) if arg("--image-ids").split("=")[1] in self.images else Done(code=254, err="An error occurred (ImageNotFoundException)")
         if what == "s3api head-bucket":
+            self.owner_asked.append(arg("--expected-bucket-owner"))
             return Done() if self.bucket else Done(code=254, err="An error occurred (404) when calling the HeadBucket operation: Not Found")
         if what == "iam get-role":
             return Done({"Role": {"Arn": "arn:role/" + arg("--role-name")}}) if arg("--role-name") in self.roles else Done(code=254, err="An error occurred (NoSuchEntity)")
+        if what == "iam list-role-policies":
+            return Done({"PolicyNames": self.inline.get(arg("--role-name"), [])})
+        if what == "iam list-attached-role-policies":
+            return Done({"AttachedPolicies": []})
         if what == "apprunner list-auto-scaling-configurations":
             return Done({"AutoScalingConfigurationSummaryList": []})
         if what == "apprunner describe-custom-domains":
@@ -76,7 +82,8 @@ class Cloud:
             self.domains.setdefault(arg("--service-arn"), []).append(arg("--domain-name"))
         if what == "apprunner update-service":
             found = next(s for s in self.services.values() if s["ServiceArn"] == arg("--service-arn"))
-            found["SourceConfiguration"] = json.loads(arg("--source-configuration"))
+            if not self.rolls_back:
+                found["SourceConfiguration"] = json.loads(arg("--source-configuration"))
         return Done({})
 
 
@@ -141,6 +148,21 @@ class Updates(unittest.TestCase):
             self.assertEqual((code, cloud.did), (2, []), argv)
             self.assertIn(words, said)
 
+    def test_a_change_app_runner_undid_is_not_called_done(self):
+        cloud = Cloud(service("shop"), service("trial"))
+        cloud.rolls_back = True                          # the new version will not start: App Runner puts the old one back
+        code, said = run(cloud, "update", "--all", "--version", "0.57.0")
+        self.assertEqual(code, 2)
+        self.assertIn("did not take", said)
+        self.assertNotIn("signed out", said)
+        self.assertEqual(len(cloud.did), 1)              # and the next floor was not tried
+
+    def test_a_service_named_like_a_floor_that_is_not_one_is_passed_over(self):
+        odd = {"ServiceName": "factory-floor-odd", "ServiceArn": "arn:svc/odd", "Status": "RUNNING", "SourceConfiguration": {"CodeRepository": {}}}
+        cloud = Cloud(service("shop"), odd)
+        code, said = run(cloud, "list")
+        self.assertEqual((code, len(said.splitlines())), (0, 1))
+
     def test_a_floor_already_so_is_left_alone(self):
         cloud = Cloud(service("shop"))
         code, said = run(cloud, "update", "shop", "--version", "0.56.0")
@@ -162,7 +184,11 @@ class Creates(unittest.TestCase):
         by = {" ".join(d[:2]): d for d in cloud.did}
         policy = json.loads(by["iam put-role-policy"][by["iam put-role-policy"].index("--policy-document") + 1])
         self.assertEqual(policy["Statement"][0]["Resource"], f"arn:aws:s3:::factory-floor-keep-{ACCOUNT}/shop/*")
-        self.assertEqual(policy["Statement"][1]["Condition"], {"StringLike": {"s3:prefix": "shop/*"}})
+        self.assertEqual((len(policy["Statement"]), policy["Statement"][0]["Action"], policy["Statement"][0]["Condition"]),
+                         (1, ["s3:GetObject", "s3:PutObject"], {"StringEquals": {"s3:ResourceAccount": ACCOUNT}}))
+        for d in cloud.did:                              # every word to the bucket says whose it must be
+            if d[0] == "s3api" and d[1] != "create-bucket":
+                self.assertEqual(d[d.index("--expected-bucket-owner") + 1], ACCOUNT, d[1])
         self.assertIn("BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true", by["s3api put-public-access-block"])
         made = by["apprunner create-service"]
         self.assertEqual(json.loads(made[made.index("--instance-configuration") + 1])["InstanceRoleArn"], "arn:role/factory-floor-shop")
@@ -180,8 +206,32 @@ class Creates(unittest.TestCase):
         code, said = run(cloud, *self.ARGS, "--zone", "Z0123456789ABC")
         self.assertEqual(code, 0, said)
         again = [" ".join(d[:2]) for d in cloud.did[first:]]
-        self.assertEqual(again, ["route53 change-resource-record-sets"])
+        self.assertEqual(again, ["iam put-role-policy", "route53 change-resource-record-sets"])      # the role's leave is said again; nothing is made
         self.assertIn("already there", said)
+
+    def test_a_bucket_already_there_is_left_as_its_owner_has_it_and_must_be_this_accounts(self):
+        cloud = Cloud()
+        cloud.bucket = True
+        self.assertEqual(run(cloud, *self.ARGS)[0], 0)
+        self.assertEqual([d[1] for d in cloud.did if d[0] == "s3api"], [])
+        self.assertEqual(cloud.owner_asked, [ACCOUNT])
+
+    def test_a_role_of_the_floors_name_that_allows_other_things_is_not_used(self):
+        cloud = Cloud()
+        cloud.roles.add("factory-floor-shop")
+        cloud.inline["factory-floor-shop"] = ["keep-own-folder", "something-wider"]
+        code, said = run(cloud, *self.ARGS)
+        self.assertEqual(code, 2)
+        self.assertIn("allows other things", said)
+        self.assertNotIn("apprunner create-service", [" ".join(d[:2]) for d in cloud.did])
+
+    def test_carrying_on_with_a_floor_does_not_claim_to_have_turned_deciding_on(self):
+        cloud = Cloud()
+        run(cloud, *self.ARGS)
+        code, said = run(cloud, *self.ARGS, "--decide")
+        self.assertEqual(code, 0)
+        self.assertNotIn("Deciding is on", said)
+        self.assertNotIn("FACTORY_DECIDE", env_of(cloud, "shop"))
 
     def test_a_name_in_the_zone_saying_something_else_is_never_overwritten(self):
         cloud = Cloud()

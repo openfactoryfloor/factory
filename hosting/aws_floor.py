@@ -87,7 +87,9 @@ def floors(aws: Aws) -> list[dict]:
     out = []
     for summary in sorted(found, key=lambda s: s["ServiceName"]):
         service = aws("apprunner", "describe-service", "--service-arn", summary["ServiceArn"])["Service"]
-        image = service["SourceConfiguration"]["ImageRepository"]
+        image = (service.get("SourceConfiguration") or {}).get("ImageRepository")
+        if not image or ":" not in image.get("ImageIdentifier", ""):
+            continue                                     # named like a floor, but not one this tool made
         env = (image.get("ImageConfiguration") or {}).get("RuntimeEnvironmentVariables") or {}
         out.append({"name": service["ServiceName"][len(PREFIX):], "arn": service["ServiceArn"], "status": service["Status"], "source": service["SourceConfiguration"],
                     "version": image["ImageIdentifier"].rsplit(":", 1)[-1], "address": env.get("FACTORY_HOSTED"), "repo": env.get("GITHUB_REPOSITORY"),
@@ -152,6 +154,9 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         aws.say(f"{floor['name']}: updating" + (f" to {version}" if version else "") + ("" if decide is None else f", deciding {'on' if decide else 'off'}") + "…")
         aws.sleep(30)                                    # App Runner says "running" for a moment before it begins
         wait_running(aws, floor["arn"], floor["name"])
+        now = aws("apprunner", "describe-service", "--service-arn", floor["arn"])["Service"]["SourceConfiguration"]
+        if sent_back(now) != new:                        # App Runner puts the old one back when the new one will not start
+            raise Stop(f"{floor['name']}: the change did not take: App Runner went back to what was running before. Nothing further was changed. Its log in the App Runner console says why.")
         aws.say(f"{floor['name']}: running. Everybody was signed out of it by the restart.")
     return 0
 
@@ -159,16 +164,18 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
 def ensure_shared(aws: Aws, account: str, region: str) -> tuple[str, str]:
     """What every floor in the account shares: the bucket, the one-copy setting, the role that pulls the image.
     Made only if absent. -> (the one-copy setting's arn, the pulling role's arn)"""
-    bucket = bucket_name(account)
-    if aws("s3api", "head-bucket", "--bucket", bucket, missing=("404", "Not Found", "NoSuchBucket")) is None:
+    bucket, ours = bucket_name(account), ("--expected-bucket-owner", account)
+    # The bucket's name can be guessed, so every question about it says whose it must be: a bucket of that name in
+    # somebody else's account is never used.
+    if aws("s3api", "head-bucket", "--bucket", bucket, *ours, missing=("404", "Not Found", "NoSuchBucket")) is None:
         aws("s3api", "create-bucket", "--bucket", bucket, *(["--create-bucket-configuration", f"LocationConstraint={region}"] if region != "us-east-1" else []))
-        aws("s3api", "put-bucket-tagging", "--bucket", bucket, "--tagging", json.dumps({"TagSet": TAGS}))
+        # Private, and old copies kept a fortnight. Set when it is made, and left as its owner has it after that.
+        aws("s3api", "put-public-access-block", "--bucket", bucket, *ours, "--public-access-block-configuration", "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true")
+        aws("s3api", "put-bucket-tagging", "--bucket", bucket, *ours, "--tagging", json.dumps({"TagSet": TAGS}))
+        aws("s3api", "put-bucket-versioning", "--bucket", bucket, *ours, "--versioning-configuration", "Status=Enabled")
+        aws("s3api", "put-bucket-lifecycle-configuration", "--bucket", bucket, *ours, "--lifecycle-configuration",
+            json.dumps({"Rules": [{"ID": "old-versions", "Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 14}}]}))
         aws.say(f"Made the bucket {bucket}.")
-    # Private, and old copies kept a fortnight: said every time, so a bucket made by hand is brought to the same.
-    aws("s3api", "put-public-access-block", "--bucket", bucket, "--public-access-block-configuration", "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true")
-    aws("s3api", "put-bucket-versioning", "--bucket", bucket, "--versioning-configuration", "Status=Enabled")
-    aws("s3api", "put-bucket-lifecycle-configuration", "--bucket", bucket, "--lifecycle-configuration",
-        json.dumps({"Rules": [{"ID": "old-versions", "Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 14}}]}))
     scaling = [c for c in aws("apprunner", "list-auto-scaling-configurations", "--auto-scaling-configuration-name", ONE_COPY).get("AutoScalingConfigurationSummaryList") or []]
     if scaling:
         one = scaling[0]["AutoScalingConfigurationArn"]
@@ -191,9 +198,16 @@ def ensure_role(aws: Aws, name: str, account: str) -> str:
         found = aws("iam", "create-role", "--role-name", role, "--description", f"The hosted factory floor {name}: its own folder of one bucket", "--tags", json.dumps(TAGS),
                     "--assume-role-policy-document", json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "tasks.apprunner.amazonaws.com"}, "Action": "sts:AssumeRole",
                                                                                                            "Condition": {"StringEquals": {"aws:SourceAccount": account}}}]}))
+    else:
+        # A role of this name that is already there is the floor's only if it allows nothing but what this tool gives it.
+        inline = aws("iam", "list-role-policies", "--role-name", role).get("PolicyNames") or []
+        attached = aws("iam", "list-attached-role-policies", "--role-name", role).get("AttachedPolicies") or []
+        if attached or set(inline) - {"keep-own-folder"}:
+            raise Stop(f"There is already a role called {role} that allows other things. Nothing was changed: remove it, or choose another name for the floor.")
+    # Its own folder, in a bucket of this account, and nothing else. (Not even listing: a first start with nothing
+    # kept is told "refused" by S3 where it would be told "not there", and the app says so once and carries on.)
     aws("iam", "put-role-policy", "--role-name", role, "--policy-name", "keep-own-folder", "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
-        {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": f"arn:aws:s3:::{bucket}/{name}/*"},
-        {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": f"arn:aws:s3:::{bucket}", "Condition": {"StringLike": {"s3:prefix": f"{name}/*"}}}]}))
+        {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": f"arn:aws:s3:::{bucket}/{name}/*", "Condition": {"StringEquals": {"s3:ResourceAccount": account}}}]}))
     return found["Role"]["Arn"]
 
 
@@ -228,7 +242,8 @@ def create(aws: Aws, name: str, repo: str, address: str, client: str, version: s
     if existing and (existing["repo"], existing["address"]) != (repo, f"https://{host}"):
         raise Stop(f"There is already a floor called {name}, for {existing['repo']} at {existing['address']}. Choose another name.")
     if existing:
-        arn = existing["arn"]
+        arn, decide = existing["arn"], existing["decide"]        # as it is: `update` is what changes a floor that exists
+        ensure_role(aws, name, account)                          # its role's leave is brought to what this version gives
         aws.say(f"{name} is already there: carrying on with its address.")
     else:
         one, pull = ensure_shared(aws, account, region)

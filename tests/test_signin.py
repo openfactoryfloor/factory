@@ -547,6 +547,22 @@ class SharedReading(unittest.TestCase):
         with self.assertRaises(app.CannotAnswer):
             c.state("example/shop")
 
+    def test_a_no_from_github_is_not_forgotten_when_github_then_stops_answering(self):
+        for refusal in ({"pull": True}, "gone"):                             # cut to read on a write door; or the project gone for them
+            now, read = [0.0], []
+            a, b = self.people(app.Room(), now, read)
+            a.state("example/shop")
+            b.state("example/shop")
+            self.rights.update({"B": refusal})
+            now[0] = app.KEPT_SECONDS + 1
+            with self.assertRaises(app.CannotAnswer):
+                b.state("example/shop")
+            self.rights["B"] = "down"                                        # and now GitHub cannot be reached
+            for later in (2, 2.5, 3):
+                now[0] = later * app.KEPT_SECONDS + 5
+                with self.assertRaises(app.CannotAnswer, msg=(refusal, later)):
+                    b.state("example/shop")
+
     def test_without_a_door_nothing_is_shared(self):
         now, read = [0.0], []
         a, b = self.people(None, now, read)

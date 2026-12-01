@@ -43,7 +43,7 @@ Signing in proves who somebody is. It does not make them one of the team, and an
 
 If GitHub says there is no such project for them (a private project they cannot see), they are told it is not open to them. If GitHub will not answer at all, nobody comes in on a guess: the person is asked to try again.
 
-Being let in is checked at sign-in. Somebody whose access is taken away on GitHub keeps looking until their session ends (twelve hours at most), but can decide nothing: every decision is done on GitHub as them, and GitHub refuses it.
+Being let in is checked at sign-in. Somebody whose access is taken away on GitHub goes on seeing what the others read until their session ends (twelve hours at most), but can decide nothing: every decision is done on GitHub as them, and GitHub refuses it.
 
 ## What a hosted copy does differently
 
@@ -59,6 +59,7 @@ Being let in is checked at sign-in. Somebody whose access is taken away on GitHu
 - **Run one copy.** Sign-ins are held in memory. Two copies behind one address would each know only their own.
 - **Restarting it signs everybody out.** That includes every update. People sign in again with a new code.
 - **At most 200 people** can be signed in or signing in at once.
-- **Each person reads GitHub with their own hourly allowance**, and their reading is kept in memory for them alone.
+- **The people let in share one reading.** Everybody the door lets in may read the project, so the newest reading any of them made, and the history built from the readings, is handed to all of them. Only the first person after a restart pays for a full reading of GitHub (several hundred requests on a busy project, from their own hourly allowance); the others are given it, and when it has aged whoever asks next reads only what has changed. Tokens, who somebody is and what they may do are never shared. "Read again" always reads with your own access.
+- **A decision made by one person is known to the others.** Pressing the same thing twice within a quarter of an hour is caught whoever pressed first.
 - **Its log says nothing about who did what.** The record of every decision is on GitHub, under the name of the person who made it.
 - **Updating** is building the container from a newer version and replacing the running copy.

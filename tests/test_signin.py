@@ -511,6 +511,28 @@ class SharedReading(unittest.TestCase):
         self.assertEqual(a.state("example/shop")["as_of"], after["as_of"])   # and A is shown it too, young as A's own was
         self.assertEqual(len(read), 2)
 
+    def test_a_reading_begun_before_a_decision_is_not_handed_round_as_the_newest(self):
+        now, read = [0.0], []
+        room = app.Room()
+        a, b = self.people(room, now, read)
+        a.state("example/shop")
+        now[0] = app.KEPT_SECONDS + 1
+        real = app.status.gather
+
+        def slow(gh, cfg, days, keep_events=True, remembered=None):
+            if gh.token == "B":                                              # while B's reading is under way, A decides something
+                now[0] += 5
+                a.watch("example/shop")
+                now[0] += 5
+            return real(gh, cfg, days, keep_events=keep_events, remembered=remembered)
+        from unittest import mock
+        with mock.patch.object(app.status, "gather", slow):
+            b.state("example/shop")
+        self.assertIsNone(room.newest)                                       # B's picture may be from before the decision
+        now[0] += 1
+        a.state("example/shop")                                              # the reading the decision asked for
+        self.assertIsNotNone(room.newest)
+
     def test_access_taken_away_on_github_ends_what_is_shown(self):
         now, read = [0.0], []
         a, b = self.people(app.Room(), now, read)

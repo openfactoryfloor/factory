@@ -414,6 +414,23 @@ class OneChange(unittest.TestCase):
         self.assertEqual((passed["actor"], passed["evidence"]), ({"kind": "system", "id": "review gate"}, "https://github.test/gate-run"))
 
 
+    def test_a_record_that_says_an_agent_reviewed_names_the_agent_and_the_account_it_came_from(self):
+        def reviewed(body, kind="User"):
+            said = {A: [status("2026-01-15T12:30:00Z", "failure", f"Review of {A[:7]} has open findings: fix")]}
+            one = {**record(A, "findings", "2026-01-15T12:29:00Z", login="edd", kind=kind), "body": body}
+            return export(FakeGitHub([pull()], statuses=said, comments={12: [one]}), numbers=[12])[-1]["actor"]
+        mark = f"<!-- independent-review sha={A} verdict=findings"
+        self.assertEqual(reviewed(mark + " by=agent -->\nwords"), {"kind": "agent", "via": "edd"})
+        self.assertEqual(reviewed(mark + " by=person -->\nwords"), {"kind": "person", "id": "edd"})
+        self.assertEqual(reviewed(mark + " -->\nwords"), {"kind": "person", "id": "edd"})
+        self.assertEqual(reviewed(mark + " by=agent -->", kind="Bot"), {"kind": "system", "id": "edd"})      # a marker makes nothing of a bot
+        name = lambda login: "@" + login if login else None      # noqa: E731
+        self.assertEqual(events.agent_words({"kind": "agent", "via": "edd"}, name), "an independent agent, posted from @edd's account")
+        self.assertEqual(events.agent_words({"kind": "agent", "via": None}, name), "an independent agent, posted from a person's account")
+        self.assertEqual(events.agent_words({"kind": "agent", "id": "reviewer[bot]"}, name), "the automatic reviewer")
+        self.assertEqual(events.problems({**GOOD, "actor": {"kind": "agent", "via": "edd"}}), [])
+
+
 class Settled(unittest.TestCase):
     def test_nothing_from_the_last_minute_is_written(self):
         gh = FakeGitHub([pull()], statuses={A: [status("2026-01-15T12:06:00Z", "success", "No code changed")]})

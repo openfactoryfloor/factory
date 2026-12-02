@@ -12,7 +12,7 @@ the status green for a pull request of the same commit into the main branch that
 
 A review record is a pull request comment whose first line is
 
-    <!-- independent-review sha=<40 hex head commit> verdict=pass|findings -->
+    <!-- independent-review sha=<40 hex head commit> verdict=pass|findings [by=agent|person] -->
 
 A new commit changes the head SHA, so an earlier record stops counting; so does a record written before the head
 commit existed. Records are never replaced: each review is a new comment, so a send-back keeps its own timestamp.
@@ -75,7 +75,9 @@ ATTEMPTS = 3                     # per API call, for a network fault or a 5xx / 
 RETRY_SECONDS = 2
 RANK = {"success": 0, "failure": 1, "error": 2}
 
-MARKER = re.compile(r"^<!--\s*independent-review\s+sha=([0-9a-fA-F]{40})\s+verdict=(pass|findings)\s*-->\s*$")
+# `by=` is optional: who did the review, as the record itself says (docs/REVIEW_STANDARD.md). The gate does not
+# count a record differently for it: it is said by whoever posted the record, and nothing proves it.
+MARKER = re.compile(r"^<!--\s*independent-review\s+sha=([0-9a-fA-F]{40})\s+verdict=(pass|findings)(?:\s+by=(agent|person))?\s*-->\s*$")
 MARKER_ATTEMPT = re.compile(r"^<!--\s*independent-review\b")
 
 
@@ -84,6 +86,13 @@ def parse_marker(body: str | None) -> tuple[str, str] | None:
     first = (body or "").lstrip().split("\n", 1)[0].strip()
     m = MARKER.match(first)
     return (m.group(1).lower(), m.group(2)) if m else None
+
+
+def stated_reviewer(body: str | None) -> str | None:
+    """Who the record says did the review: "agent", "person", or None when its marker does not say (or is not one)."""
+    first = (body or "").lstrip().split("\n", 1)[0].strip()
+    m = MARKER.match(first)
+    return m.group(3) if m else None
 
 
 def usable_key(key: str | None) -> bool:

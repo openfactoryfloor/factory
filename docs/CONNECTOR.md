@@ -31,7 +31,7 @@ Then ask the agent how the factory is getting on.
 | Question | What comes back |
 |---|---|
 | `factory_status` | Where every open change stands and what was accepted in the last few days. The same report as [`factory.status`](STATUS.md) |
-| `factory_change` | The story of one change, step by step: opened, each new version, each review with who did it and, when it was sent back, the reviewer's reasons in plain words |
+| `factory_change` | The story of one change, step by step: opened, each new version, each review with who did it (the account that posted it, or an independent agent when the record says so) and, when it was sent back, the reviewer's reasons in plain words |
 | `factory_send_backs` | The changes sent back in the last few days, each with how many times and why |
 | `factory_review` | One review record, as its reviewer wrote it, by the number the other answers give beside a review. Left out: the marker line and the reviewer's proof line. A review over 20,000 characters, or a line over 2,000, is cut and the answer says so |
 

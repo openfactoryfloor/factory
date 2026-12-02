@@ -52,6 +52,18 @@ class Marker(unittest.TestCase):
         self.assertEqual(review_gate.parse_marker(f"<!--independent-review   sha={'A' * 40}  verdict=pass-->\r\nbody"), (HEAD, "pass"))
         self.assertEqual(review_gate.parse_marker("\n\n" + marker()), (HEAD, "pass"))
 
+    def test_a_marker_may_say_who_did_the_review_and_counts_the_same(self):
+        said = f"<!-- independent-review sha={HEAD} verdict=findings by=agent -->"
+        self.assertEqual((review_gate.parse_marker(said), review_gate.stated_reviewer(said)), ((HEAD, "findings"), "agent"))
+        self.assertEqual(review_gate.stated_reviewer(f"<!--independent-review sha={HEAD} verdict=pass   by=person-->\nwords"), "person")
+        self.assertIsNone(review_gate.stated_reviewer(marker()))                       # not said: the account that posted it
+        for body in (f"<!-- independent-review sha={HEAD} verdict=pass by=robot -->", f"<!-- independent-review sha={HEAD} by=agent verdict=pass -->",
+                     f"<!-- independent-review sha={HEAD} verdict=pass by=agent by=person -->", "an ordinary comment", None):
+            with self.subTest(body=body):
+                self.assertIsNone(review_gate.parse_marker(body))
+                self.assertIsNone(review_gate.stated_reviewer(body))
+        self.assertTrue(review_gate.is_malformed_marker(f"<!-- independent-review sha={HEAD} verdict=pass by=robot -->"))
+
     def test_not_a_marker(self):
         for body in (None, "", "Looks good to me", "Some words first\n" + marker(), "> " + marker(), "`" + marker() + "`",
                      marker(sha="abc1234"), marker(sha="g" * 40), marker(verdict="approved"),

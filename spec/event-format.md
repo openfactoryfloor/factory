@@ -49,7 +49,7 @@ A factory writes one event for each thing that happens to a change or a shipment
 | `station` | for station events | The station's name from the factory file |
 | `type` | yes | See below |
 | `outcome` | on `station.finished` | See below |
-| `actor` | no | `kind` is `agent`, `person` or `system` |
+| `actor` | no | `kind` is `agent`, `person` or `system`. `id` names the account when there is one; `via` names the account an agent worked through, when a record says so |
 | `reason` | on a hold, a send-back or a rollback | `code` is for machines, `text` is one plain sentence for people |
 | `evidence` | no | A link to the run, comment or issue that shows it |
 | `data` | no | Extensions. Each writer uses its own key, such as `{"acme.scan": {…}}` |

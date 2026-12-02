@@ -540,7 +540,7 @@ def history(report: dict) -> dict:
             if step:
                 actor = e.get("actor") or {}
                 steps.append({"when": e["time"], "change": change["number"], "step": step,
-                              "by": "the automatic reviewer" if step in ("review_passed", "sent_back") and actor.get("kind") == "agent"
+                              "by": status.events.agent_words(actor, lambda login: person(login) if login else None) if step in ("review_passed", "sent_back") and actor.get("kind") == "agent"
                               else person(actor.get("id")) if actor.get("kind") == "person" else None})
         if change.get("ended") and not any(s["change"] == change["number"] and s["step"] in ("merged", "closed") for s in steps):
             steps.append({"when": change["ended"], "change": change["number"], "step": "merged" if change in report["accepted"] else "closed", "by": None})

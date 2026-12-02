@@ -1,6 +1,7 @@
 """The factory describes itself, and the local API and app hand that on: read only, one project, this machine."""
 import json
 import pathlib
+import re
 import unittest
 import urllib.error
 import io
@@ -277,3 +278,87 @@ class Page(unittest.TestCase):
         for needed in ("function route(", "function ride(", "ResizeObserver", 'id="log"', '"#" + c.n', "function holdingBay(", "rework loop", "scrollTop", "async function journey(", "async function verdict(", "binned", "pull requests", "function follow(", "function relayout(", "async function lookForNewer(", "function happenedAt(", "function closeDrawer(", "function closeWin(", 'id="shade"', 'id="wins"', "landed in the bin", "s.step === \"stopped\""):
             self.assertIn(needed, page, needed)                      # crates ride the belts; the line fits the window; the history can be read
         self.assertNotIn("scrollIntoView", page)                     # playing never moves the page: only the history's own box scrolls
+
+    def part(self, start, end):
+        """The page's text from one marker up to another: one function, or one rule."""
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        return page[page.index(start):page.index(end, page.index(start) + len(start))]
+
+    def test_a_long_change_number_is_never_set_smaller_than_a_four_digit_one_and_a_crate_says_its_number_in_full(self):
+        crate = self.part("function crateFor(", "const MARKS")
+        self.assertEqual(re.findall(r"font-size:([\d.]+)px", crate), ["9.5"])     # one smaller size, the four-digit one: nothing below it
+        self.assertIn('digits.length < 5 ? "#" + c.n', crate)                    # one to four digits are written as they were
+        self.assertIn('"lengthAdjust", "spacingAndGlyphs"', crate)                # a longer one is drawn narrower, at the same height
+        self.assertIn("number.getComputedTextLength() > CW - 5", crate)          # and only when it would not fit its crate
+        self.assertIn('(c.raw ? "Request #" : "Change #") + c.n', crate)          # pointing at it says the whole number
+
+    def test_the_floor_is_given_the_room_the_colour_key_and_the_play_bar_really_leave(self):
+        build = self.part("function build() {", "function lineNow(")
+        self.assertIn("(bar.offsetHeight || 78) + key.offsetHeight", build)      # both as they are at this width, wrapped or not
+        self.assertNotIn('getElementById("key").hidden = false', build.split("const under")[1])      # the key is shown before it is measured, not after
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        self.assertIn("-webkit-line-clamp: 2", page)                             # a long step does not make the bar taller while it plays
+
+    def test_words_on_the_drawing_are_shortened_to_fit_and_neighbouring_labels_share_the_room(self):
+        build = self.part("function build() {", "function lineNow(")
+        for ways in ('["holding for a person", "held for a person", "holding"]', '["needs a person\'s review", "needs a person"]',
+                     '["waiting for a person to merge", "waits for a person", "to be merged"]', '["sent back: waiting to be reworked", "sent back, to be reworked", "sent back"]'):
+            self.assertIn(ways, build, ways)                                     # longest first: the first that fits is written
+        self.assertIn("labelRoom = Math.round(W * 0.12) - 10", build)            # the stations are 0.12 of the width apart: two labels can never meet
+        fitting = self.part("function fitText(", "function plate(")
+        self.assertIn("t.getComputedTextLength() <= room", fitting)              # by the text's own measure, not a guess from its length
+        self.assertNotIn("short(sub, Math.floor(w / 6.2))", pathlib.Path(app.PAGE).read_text(encoding="utf-8"))
+        self.assertIn("for (const [t, space, ways] of fitted) fitText(t, space, ways);", build)      # once the drawing is on the page
+
+    def test_following_the_action_keeps_to_the_main_belt_when_a_change_is_accepted(self):
+        follow = self.part("function follow(", "function words(")
+        self.assertIn("const y = step.line ? G.lineOn[step.line] : BELT,", follow)      # the main belt, or the line a release is on
+        self.assertNotIn("overOn", follow)                                        # not down after the crate and back up for the next step
+
+    def test_needed_no_release_counts_only_what_the_history_shows_and_the_rest_is_counted_apart(self):
+        none = self.part("function neededNone(", "function pastLayout(")
+        self.assertIn("carried.has(s.change)) return;", none)                    # a release carried it: it needed one
+        self.assertIn("before.length && before.every(when => when[when.length - 1] > i)", none)      # every line on record then has decided a release since
+        laid = self.part("function pastLayout(", "function lastStep(")
+        self.assertIn("(none.has(k) ? done : unsure).push(k)", laid)
+        count = self.part("function doneCount(", "function jump(")
+        self.assertIn('" needed no release"', count)
+        self.assertIn('" more, release not known"', count)                       # no release carried these, and the history cannot say why
+
+    def test_a_change_two_lines_carry_is_counted_on_the_line_whose_box_its_crate_is_in(self):
+        laid = self.part("function pastLayout(", "function lastStep(")
+        self.assertIn("const mine = (s.carries || []).filter(k => !on.has(k) || on.get(k) === s.line);", laid)      # not another line's already
+        self.assertIn("completed[s.line] = (completed[s.line] || 0) + mine.filter(k => !on.has(k)).length;", laid)
+        self.assertIn("docked[s.line] = mine.slice(-3)", laid)                   # the count and the crates are the same changes
+        self.assertNotIn("past.steps", self.part("function doneCount(", "function jump("))      # no second count, made another way
+
+    def test_a_crate_that_changes_row_is_never_drawn_over_its_neighbours(self):
+        hop = self.part("async function hop(", "function arrange(")
+        self.assertLess(hop.index('g.style.opacity = "0"'), hop.index("await closedUp"))      # out of sight first, then the others close up,
+        self.assertLess(hop.index("await closedUp"), hop.index("setAt(g, to.x, to.y);", hop.index("await closedUp")))      # and only then is it in its new place
+        arrange = self.part("function arrange(", "function setGates(")
+        self.assertIn("if (Math.abs(was.y - to.y) > 0.5) hopping.push([g, to]);", arrange)
+        self.assertIn("shown.push([g, to.where])", arrange)                      # one of the "+N" waits for the room too
+
+    def test_a_ride_that_is_no_longer_wanted_moves_nothing_also_with_reduced_motion(self):
+        ride = self.part("function ride(", "function crateFor(")
+        self.assertLess(ride.index("if (run !== running) return Promise.resolve();"), ride.index("if (total < 1 || reduced)"))      # asked before the one move reduced motion makes
+        journey = self.part("async function journey(", "const HOP")
+        self.assertIn("appear = p => { if (run !== running) return;", journey)
+        self.assertNotIn(": setAt(g, to.x, to.y);", journey)                     # no setting down after a wait without asking the same
+
+    def test_a_change_that_needs_a_person_has_a_bay_of_its_own_when_the_factory_names_no_review_station(self):
+        build = self.part("function build() {", "function lineNow(")
+        self.assertIn("if (!reviewed) {", build)
+        self.assertIn('"The bay of changes that need a person"', build)
+        self.assertNotIn('spots["hold:review"] = spots.review', build)           # not left on the belt in the tests' queue
+        self.assertIn('kind === "review" || !reviewed ? placedAt("hold:review")', build)      # and the tests' window lists it
+
+    def test_every_open_windows_close_stays_clear_however_many_are_open(self):
+        drawer = self.part("function drawer(", "document.addEventListener(\"keydown\"")
+        step = int(re.search(r"d\.style\.marginTop = n \* (\d+) \+ \"px\"", drawer).group(1))
+        self.assertGreaterEqual(step, 48)                                        # a window's top padding and its Close are 47 pixels: the next lies below them
+        self.assertNotIn("Math.floor(n / 6)", drawer)                            # never back to the top, over the ones already open
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        self.assertIn("#wins { position: fixed; inset: 0; overflow: auto;", page)      # a pile taller than the window scrolls
+        self.assertIn("if (e.target === e.currentTarget) closeDrawer();", page)  # a click between the windows is still a click outside

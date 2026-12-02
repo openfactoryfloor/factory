@@ -12,6 +12,10 @@ floor = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(floor)
 
 ACCOUNT, REGION = "123456789012", "eu-west-2"
+SECRET = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:floor/sign-in-AbCdEf"       # a made-up secret's whole name; no secret has a value here
+OTHER = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:floor/next-GhIjKl"
+TRUST = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "tasks.apprunner.amazonaws.com"}, "Action": "sts:AssumeRole",
+                                                 "Condition": {"StringEquals": {"aws:SourceAccount": ACCOUNT}}}]}
 
 
 class Done:
@@ -19,12 +23,18 @@ class Done:
         self.stdout, self.returncode, self.stderr = out if isinstance(out, str) else json.dumps(out), code, err
 
 
-def service(name, version="0.56.0", status="RUNNING", **env):
-    return {"ServiceName": "factory-floor-" + name, "ServiceArn": "arn:svc/" + name, "Status": status, "SourceConfiguration": {
-        "AuthenticationConfiguration": {"AccessRoleArn": "arn:pull"}, "AutoDeploymentsEnabled": False, "ImageRepository": {
-            "ImageIdentifier": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/factory-app:{version}", "ImageRepositoryType": "ECR", "ImageConfiguration": {"Port": "8080", "RuntimeEnvironmentVariables": {
-                "FACTORY_HOSTED": f"https://{name}.floor.example.com", "FACTORY_SIGN_IN": "Iv23abcdefgh", "GITHUB_REPOSITORY": "example/" + name,
-                "FACTORY_KEEP": f"s3://factory-floor-keep-{ACCOUNT}/{name}", "AWS_REGION": REGION, **env}}}}}
+def service(name, version="0.56.0", status="RUNNING", secret=None, **env):
+    made = {"ServiceName": "factory-floor-" + name, "ServiceArn": "arn:svc/" + name, "Status": status, "InstanceConfiguration": {"Cpu": "256", "Memory": "512", "InstanceRoleArn": f"arn:aws:iam::{ACCOUNT}:role/factory-floor-{name}"},
+            "SourceConfiguration": {"AuthenticationConfiguration": {"AccessRoleArn": "arn:pull"}, "AutoDeploymentsEnabled": False, "ImageRepository": {
+                "ImageIdentifier": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/factory-app:{version}", "ImageRepositoryType": "ECR", "ImageConfiguration": {"Port": "8080", "RuntimeEnvironmentVariables": {
+                    "FACTORY_HOSTED": f"https://{name}.floor.example.com", "FACTORY_SIGN_IN": "Iv23abcdefgh", "GITHUB_REPOSITORY": "example/" + name,
+                    "FACTORY_KEEP": f"s3://factory-floor-keep-{ACCOUNT}/{name}", "AWS_REGION": REGION, **env}}}}}
+    config = made["SourceConfiguration"]["ImageRepository"]["ImageConfiguration"]
+    if "GITHUB_REPOSITORIES" in env:
+        del config["RuntimeEnvironmentVariables"]["GITHUB_REPOSITORY"]
+    if secret:
+        config["RuntimeEnvironmentSecrets"] = {"FACTORY_SIGN_IN_SECRET": secret}
+    return made
 
 
 class Cloud:
@@ -34,11 +44,23 @@ class Cloud:
         self.services, self.images, self.did, self.roles, self.bucket, self.zone, self.domains = {s["ServiceName"]: s for s in services}, set(images), [], {"AppRunnerECRAccessRole"}, False, [], {}
         self.inline, self.rolls_back, self.owner_asked, self.tagged = {}, False, [], False
         self.other_tags, self.holds, self.rules, self.stops_at = [], False, [], None      # of the bucket; and a command at which the run is cut short
+        # Secrets are known by name and by whole name, and have no value at all: there is nothing here to hand over.
+        self.asked = []                                  # every command, asking or changing
+        self.secrets, self.secrets_asked, self.trust, self.leave, self.refuses_leave = {"floor/sign-in": {"ARN": SECRET}, "floor/next": {"ARN": OTHER}}, [], {}, {}, False
+        for made in services:                            # a floor that is there has its role, and its leave for the secret it reads
+            name = made["ServiceName"]
+            self.roles.add(name)
+            self.inline[name] = ["keep-own-folder"]
+            held = (made["SourceConfiguration"].get("ImageRepository", {}).get("ImageConfiguration", {}).get("RuntimeEnvironmentSecrets") or {}).get("FACTORY_SIGN_IN_SECRET")
+            if held:
+                self.inline[name].append("read-sign-in-secret")
+                self.leave[name] = held
 
     def __call__(self, cmd, capture_output=True, text=True, input=None):
         a = cmd[1:]
         arg = lambda flag: a[a.index(flag) + 1]      # noqa: E731
         what = " ".join(a[:2])
+        self.asked.append(what)
         if what == "configure get":
             return Done("")
         if what == "sts get-caller-identity":
@@ -62,10 +84,17 @@ class Cloud:
         if what == "s3api get-bucket-lifecycle-configuration":
             self.owner_asked.append(arg("--expected-bucket-owner"))
             return Done({"Rules": self.rules}) if self.rules else Done(code=254, err="An error occurred (NoSuchLifecycleConfiguration)")
+        if a[0] == "secretsmanager":
+            self.secrets_asked.append(a[1])
+            if a[1] != "describe-secret":                # the value is never to be asked for, by any road
+                raise AssertionError("the tool asked Secrets Manager for more than whether a secret is there: " + what)
+            found = next((s for n, s in self.secrets.items() if arg("--secret-id") in (n, s["ARN"])), None)
+            return Done({"Name": "a-name", **found}) if found else Done(code=254, err="An error occurred (ResourceNotFoundException) when calling the DescribeSecret operation: Secrets Manager can't find the specified secret.")
         if what == self.stops_at:
             return Done(code=254, err="An error occurred (ServiceUnavailable)")
         if what == "iam get-role":
-            return Done({"Role": {"Arn": "arn:role/" + arg("--role-name")}}) if arg("--role-name") in self.roles else Done(code=254, err="An error occurred (NoSuchEntity)")
+            role = arg("--role-name")
+            return Done({"Role": {"Arn": f"arn:aws:iam::{ACCOUNT}:role/{role}", "AssumeRolePolicyDocument": self.trust.get(role, TRUST)}}) if role in self.roles else Done(code=254, err="An error occurred (NoSuchEntity)")
         if what == "iam list-role-policies":
             return Done({"PolicyNames": self.inline.get(arg("--role-name"), [])})
         if what == "iam list-attached-role-policies":
@@ -78,7 +107,21 @@ class Cloud:
                                                                                  for d in self.domains.get(arn, [])]})
         if what == "route53 list-resource-record-sets":
             return Done({"ResourceRecordSets": [r for r in self.zone if r["Name"] >= arg("--start-record-name")][:1]})
+        if what == "iam put-role-policy" and arg("--policy-name") == "read-sign-in-secret" and self.refuses_leave:
+            return Done(code=254, err="An error occurred (AccessDenied) when calling the PutRolePolicy operation: not allowed")
         self.did.append(a[:-2])                          # without the trailing --output json
+        if what == "iam put-role-policy":
+            self.inline.setdefault(arg("--role-name"), [])
+            if arg("--policy-name") not in self.inline[arg("--role-name")]:
+                self.inline[arg("--role-name")].append(arg("--policy-name"))
+            if arg("--policy-name") == "read-sign-in-secret":
+                self.leave[arg("--role-name")] = json.loads(arg("--policy-document"))["Statement"][0]["Resource"]
+        if what == "iam delete-role-policy":
+            if arg("--policy-name") not in self.inline.get(arg("--role-name"), []):
+                del self.did[-1]
+                return Done(code=254, err="An error occurred (NoSuchEntity)")
+            self.inline[arg("--role-name")].remove(arg("--policy-name"))
+            self.leave.pop(arg("--role-name"), None)
         if what == "s3api create-bucket":
             self.bucket = True
         if what == "s3api put-bucket-tagging":
@@ -87,12 +130,13 @@ class Cloud:
             self.rules = json.loads(arg("--lifecycle-configuration"))["Rules"]
         if what == "iam create-role":
             self.roles.add(arg("--role-name"))
-            return Done({"Role": {"Arn": "arn:role/" + arg("--role-name")}})
+            return Done({"Role": {"Arn": f"arn:aws:iam::{ACCOUNT}:role/" + arg("--role-name")}})
         if what == "apprunner create-auto-scaling-configuration":
             return Done({"AutoScalingConfiguration": {"AutoScalingConfigurationArn": "arn:one"}})
         if what == "apprunner create-service":
             name = arg("--service-name")
-            self.services[name] = {"ServiceName": name, "ServiceArn": "arn:svc/" + name[len("factory-floor-"):], "Status": "RUNNING", "SourceConfiguration": json.loads(arg("--source-configuration"))}
+            self.services[name] = {"ServiceName": name, "ServiceArn": "arn:svc/" + name[len("factory-floor-"):], "Status": "RUNNING", "SourceConfiguration": json.loads(arg("--source-configuration")),
+                                   "InstanceConfiguration": json.loads(arg("--instance-configuration"))}
             return Done({"Service": self.services[name]})
         if what == "apprunner associate-custom-domain":
             self.domains.setdefault(arg("--service-arn"), []).append(arg("--domain-name"))
@@ -110,8 +154,16 @@ def run(cloud, *argv):
     return code, "\n".join(said) + err.getvalue()
 
 
+def config_of(cloud, name):
+    return cloud.services["factory-floor-" + name]["SourceConfiguration"]["ImageRepository"]["ImageConfiguration"]
+
+
 def env_of(cloud, name):
-    return cloud.services["factory-floor-" + name]["SourceConfiguration"]["ImageRepository"]["ImageConfiguration"]["RuntimeEnvironmentVariables"]
+    return config_of(cloud, name)["RuntimeEnvironmentVariables"]
+
+
+def did(cloud, since=0):
+    return [" ".join(d[:2]) for d in cloud.did[since:]]
 
 
 class Lists(unittest.TestCase):
@@ -123,6 +175,19 @@ class Lists(unittest.TestCase):
         self.assertIn("looks", shop)
         self.assertIn("https://shop.floor.example.com", shop)
         self.assertIn("decides", trial)
+
+    def test_each_floor_is_listed_with_its_projects_and_the_way_people_sign_in(self):
+        many = ",".join(f"example/project-{n}" for n in range(12))
+        cloud = Cloud(service("shop"), service("pair", secret=SECRET, GITHUB_REPOSITORIES="example/one,example/two"), service("wide", GITHUB_REPOSITORIES=many))
+        code, said = run(cloud, "list")
+        pair, shop, wide = said.splitlines()
+        self.assertIn("code", shop)
+        self.assertIn("(example/shop)", shop)
+        self.assertIn("click", pair)
+        self.assertNotIn("code", pair)
+        self.assertIn("(example/one, example/two)", pair)                    # all of them when they fit
+        self.assertIn("(example/project-0 +11 more)", wide)                  # the first and how many more when they do not
+        self.assertEqual(cloud.did, [])
 
 
 class Updates(unittest.TestCase):
@@ -207,7 +272,7 @@ class Creates(unittest.TestCase):
                 self.assertEqual(d[d.index("--expected-bucket-owner") + 1], ACCOUNT, d[1])
         self.assertIn("BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true", by["s3api put-public-access-block"])
         made = by["apprunner create-service"]
-        self.assertEqual(json.loads(made[made.index("--instance-configuration") + 1])["InstanceRoleArn"], "arn:role/factory-floor-shop")
+        self.assertEqual(json.loads(made[made.index("--instance-configuration") + 1])["InstanceRoleArn"], f"arn:aws:iam::{ACCOUNT}:role/factory-floor-shop")
         self.assertEqual(made[made.index("--auto-scaling-configuration-arn") + 1], "arn:one")
         self.assertEqual(env_of(cloud, "shop"), {"FACTORY_HOSTED": "https://shop.floor.example.com", "FACTORY_SIGN_IN": "Iv23abcdefgh", "GITHUB_REPOSITORY": "example/shop",
                                                  "FACTORY_KEEP": f"s3://factory-floor-keep-{ACCOUNT}/shop", "AWS_REGION": REGION})       # it only looks unless asked
@@ -351,6 +416,346 @@ class Creates(unittest.TestCase):
             self.assertIn(words, said)
 
 
+class Projects(unittest.TestCase):
+    ARGS = ("create", "shop", "--address", "https://shop.floor.example.com", "--client-id", "Iv23abcdefgh", "--version", "0.57.0")
+
+    def setUp(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+
+    def test_a_floor_made_for_several_projects_is_given_the_list_and_not_the_single_name(self):
+        cloud = Cloud()
+        code, said = run(cloud, *self.ARGS, "--repo", "example/shop", "--repo", "example/till", "--repo", "other/stock")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(env_of(cloud, "shop").get("GITHUB_REPOSITORIES"), "example/shop,example/till,other/stock")
+        self.assertNotIn("GITHUB_REPOSITORY", env_of(cloud, "shop"))
+        self.assertEqual(env_of(cloud, "shop")["FACTORY_KEEP"], f"s3://factory-floor-keep-{ACCOUNT}/shop")      # one folder for the floor, as for one project
+        self.assertIn("install the GitHub App on example/shop, example/till, other/stock", said)
+
+    def test_a_floor_made_for_one_project_is_named_as_it_always_was(self):
+        cloud = Cloud()
+        self.assertEqual(run(cloud, *self.ARGS, "--repo", "example/shop")[0], 0)
+        self.assertEqual(env_of(cloud, "shop").get("GITHUB_REPOSITORY"), "example/shop")
+        self.assertNotIn("GITHUB_REPOSITORIES", env_of(cloud, "shop"))
+
+    def test_a_project_named_twice_or_badly_or_more_than_fifty_are_refused_before_anything_is_made(self):
+        fifty_one = [x for n in range(51) for x in ("--repo", f"example/p{n}")]
+        for repos, words in ((("--repo", "example/shop", "--repo", "Example/Shop"), "same project twice"), (("--repo", "example/shop", "--repo", "nope"), "OWNER/REPO"),
+                             (("--repo", "example/shop", "--repo", "example/a,example/b"), "OWNER/REPO"), (fifty_one, "50 projects at most")):
+            for cloud, argv in ((Cloud(), (*self.ARGS, *repos)), (Cloud(service("shop")), ("update", "shop", *repos))):
+                code, said = run(cloud, *argv)
+                self.assertEqual((code, cloud.did), (2, []), argv[:2])
+                self.assertIn(words, said)
+        cloud = Cloud()
+        self.assertEqual(run(cloud, *self.ARGS, *fifty_one[:100])[0], 0)     # fifty are let in
+        self.assertEqual(len(env_of(cloud, "shop")["GITHUB_REPOSITORIES"].split(",")), 50)
+
+    def test_an_update_sets_the_projects_to_exactly_the_list_and_says_what_came_and_went(self):
+        cloud = Cloud(service("shop", secret=SECRET, FACTORY_DECIDE="1", GITHUB_REPOSITORIES="example/shop,example/till"))
+        before = dict(env_of(cloud, "shop"))
+        code, said = run(cloud, "update", "shop", "--repo", "example/shop", "--repo", "example/stock")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(env_of(cloud, "shop")["GITHUB_REPOSITORIES"], "example/shop,example/stock")
+        self.assertIn("its projects are now example/shop, example/stock", said)
+        self.assertIn("Added: example/stock", said)
+        self.assertIn("Removed: example/till", said)
+        self.assertIn("is not deleted", said)
+        self.assertEqual(did(cloud), ["apprunner update-service"])           # nothing kept is touched, and neither is the role
+        after = dict(env_of(cloud, "shop"))
+        del before["GITHUB_REPOSITORIES"], after["GITHUB_REPOSITORIES"]
+        self.assertEqual(after, before)                                      # deciding, keeping, the address: all as they were
+        self.assertEqual(config_of(cloud, "shop")["RuntimeEnvironmentSecrets"], {"FACTORY_SIGN_IN_SECRET": SECRET})
+
+    def test_an_update_to_one_project_goes_back_to_the_single_name_and_from_one_to_the_list(self):
+        cloud = Cloud(service("shop", GITHUB_REPOSITORIES="example/shop,example/till"))
+        code, said = run(cloud, "update", "shop", "--repo", "example/till")
+        self.assertEqual(code, 0, said)
+        self.assertEqual((env_of(cloud, "shop").get("GITHUB_REPOSITORY"), "GITHUB_REPOSITORIES" in env_of(cloud, "shop")), ("example/till", False))
+        self.assertNotIn("Added", said)
+        self.assertEqual(run(cloud, "update", "shop", "--repo", "example/till", "--repo", "example/shop")[0], 0)
+        self.assertEqual((env_of(cloud, "shop").get("GITHUB_REPOSITORIES"), "GITHUB_REPOSITORY" in env_of(cloud, "shop")), ("example/till,example/shop", False))
+
+    def test_an_update_that_does_not_name_projects_leaves_them_and_the_secret_as_they_are(self):
+        cloud = Cloud(service("shop", secret=SECRET, GITHUB_REPOSITORIES="example/shop,example/till"), service("trial"))
+        before = json.loads(json.dumps(config_of(cloud, "shop")))
+        self.assertEqual(run(cloud, "update", "--all", "--version", "0.57.0")[0], 0)
+        self.assertEqual(run(cloud, "update", "shop", "--decide", "on")[0], 0)
+        self.assertEqual(run(cloud, "update", "shop", "--decide", "off")[0], 0)
+        self.assertEqual(config_of(cloud, "shop"), before)                   # the list, the secret's reference, the port: nothing dropped
+        self.assertNotIn("RuntimeEnvironmentSecrets", config_of(cloud, "trial"))
+        self.assertEqual(set(did(cloud)), {"apprunner update-service"})
+        self.assertEqual(cloud.leave, {"factory-floor-shop": SECRET})
+
+    def test_projects_are_set_for_one_named_floor_only_and_the_same_list_is_left_alone(self):
+        for argv in (("update", "--all", "--repo", "example/a"), ("update", "shop", "trial", "--repo", "example/a")):
+            cloud = Cloud(service("shop"), service("trial"))
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did), (2, []))
+            self.assertIn("one floor", said)
+        cloud = Cloud(service("shop"))
+        code, said = run(cloud, "update", "shop", "--repo", "example/shop")
+        self.assertEqual((code, cloud.did), (0, []))
+        self.assertIn("already so", said)
+
+    def test_a_floor_of_the_name_with_other_projects_is_not_carried_on_with(self):
+        cloud = Cloud(service("shop", GITHUB_REPOSITORIES="example/shop,example/till"))
+        code, said = run(cloud, *self.ARGS, "--repo", "example/shop")
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("for example/shop, example/till at", said)
+        self.assertIn("update shop --repo", said)
+
+
+class Secrets(unittest.TestCase):
+    ARGS = Creates.ARGS
+
+    def setUp(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+
+    def leave_written(self, cloud, since=0):
+        """Every writing of the role's leave to read a secret, in order: (role, what it may do, to what)."""
+        out = []
+        for d in cloud.did[since:]:
+            if d[:2] == ["iam", "put-role-policy"] and d[d.index("--policy-name") + 1] == "read-sign-in-secret":
+                policy = json.loads(d[d.index("--policy-document") + 1])
+                self.assertEqual(len(policy["Statement"]), 1)
+                out.append((d[d.index("--role-name") + 1], policy["Statement"][0]["Effect"], policy["Statement"][0]["Action"], policy["Statement"][0]["Resource"]))
+        return out
+
+    def test_a_floor_made_with_a_secret_is_handed_it_by_reference_and_may_read_that_one_only(self):
+        for named in ("floor/sign-in", SECRET):          # by its name, or by its whole name
+            cloud = Cloud()
+            code, said = run(cloud, *self.ARGS, "--secret", named)
+            self.assertEqual(code, 0, said)
+            self.assertEqual(config_of(cloud, "shop")["RuntimeEnvironmentSecrets"], {"FACTORY_SIGN_IN_SECRET": SECRET})
+            self.assertNotIn("FACTORY_SIGN_IN_SECRET", env_of(cloud, "shop"))            # never as a plain setting
+            self.assertEqual(self.leave_written(cloud), [("factory-floor-shop", "Allow", "secretsmanager:GetSecretValue", SECRET)])
+            self.assertEqual(cloud.secrets_asked, ["describe-secret"])
+            self.assertLess(did(cloud).index("iam put-role-policy"), did(cloud).index("apprunner create-service"))      # the leave before the floor that needs it
+            self.assertIn("https://shop.floor.example.com/signin/callback", said)
+            self.assertNotIn("kms", json.dumps(cloud.did))
+
+    def test_secrets_manager_is_only_ever_asked_whether_a_secret_is_there(self):
+        cloud = Cloud(service("trial", secret=OTHER))
+        for argv in ((*self.ARGS, "--secret", "floor/sign-in"), (*self.ARGS, "--secret", "floor/sign-in"), ("list",), ("update", "shop", "--secret", "floor/next"), ("update", "shop", "--secret", OTHER),
+                     ("update", "--all", "--version", "0.56.0"), ("update", "shop", "--repo", "example/shop", "--repo", "example/till"), ("update", "shop", "trial", "--secret", "floor/sign-in"),
+                     ("update", "shop", "--secret", "none"), ("update", "shop", "--secret", "nosuch"), ("update", "trial", "--secret", "none")):
+            code, said = run(cloud, *argv)               # the made-up AWS fails the test itself if it is asked for more
+            self.assertNotIn("AssertionError", said)
+        self.assertEqual(set(cloud.secrets_asked), {"describe-secret"})
+        self.assertEqual([a for a in cloud.asked if "secret-value" in a or a.startswith("kms") or a.startswith("ssm")], [])
+        self.assertEqual({a for a in cloud.asked if a.startswith("secretsmanager")}, {"secretsmanager describe-secret"})
+
+    def test_the_tool_cannot_be_made_to_ask_for_a_secrets_value(self):
+        cloud = Cloud()
+        aws = floor.Aws(run=cloud, say=lambda text: None, sleep=lambda s: None)
+        for call in (("secretsmanager", "get-secret-value", "--secret-id", "floor/sign-in"), ("secretsmanager", "batch-get-secret-value"), ("secretsmanager", "put-secret-value"), ("secretsmanager",)):
+            with self.assertRaises(floor.Stop):
+                aws(*call)
+        self.assertEqual(cloud.asked, [])                # stopped before AWS was asked anything
+        self.assertEqual(aws("secretsmanager", "describe-secret", "--secret-id", "floor/sign-in")["ARN"], SECRET)
+
+    def test_a_secret_that_cannot_be_used_is_refused_before_anything_is_made_or_changed(self):
+        elsewhere, abroad = f"arn:aws:secretsmanager:{REGION}:999999999999:secret:floor/sign-in-AbCdEf", f"arn:aws:secretsmanager:us-east-1:{ACCOUNT}:secret:floor/sign-in-AbCdEf"
+
+        def clouds():
+            made = Cloud(), Cloud(service("shop"))
+            for cloud in made:
+                cloud.secrets.update({"shared": {"ARN": elsewhere}, "copied": {"ARN": abroad}, "going": {"ARN": SECRET, "DeletedDate": "2026-01-01T00:00:00+00:00"}, "odd": {"ARN": ""}})
+            return made
+        for named, words in (("nosuch", "There is no secret by that name"),                     # not there
+                             (elsewhere, "another account or region (999999999999"),            # named as another account's
+                             (abroad, "another account or region (123456789012, us-east-1)"),   # named as another region's
+                             ("shared", "another account or region (999999999999"),             # found, and it turns out to be another account's
+                             ("copied", "us-east-1"),                                           # found, and it turns out to be another region's
+                             ("going", "marked to be deleted"), ("odd", "did not say which secret"),
+                             ("the secret itself!", "never the secret itself"), ("--output", "never the secret itself"), ("", "never the secret itself"),
+                             ("arn:aws:s3:::a-bucket", "never the secret itself"), (SECRET + " x", "never the secret itself")):
+            new, there = clouds()
+            for cloud, argv in ((new, (*self.ARGS, "--secret=" + named)), (there, ("update", "shop", "--secret=" + named))):
+                if named == "" and cloud is new:
+                    continue                             # no --secret at all, to `create`
+                before = json.loads(json.dumps(cloud.services))
+                code, said = run(cloud, *argv)
+                self.assertEqual((code, cloud.did), (2, []), (named, argv[0]))
+                self.assertIn(words, said)
+                self.assertEqual(cloud.services, before)
+                self.assertLessEqual(set(cloud.secrets_asked), {"describe-secret"})
+                if "itself" in words or named in (elsewhere, abroad):
+                    self.assertEqual(cloud.secrets_asked, [])                                   # refused on its face: AWS was not even asked
+
+    def test_an_update_gives_the_leave_first_then_the_setting_and_nothing_else_changes(self):
+        cloud = Cloud(service("shop", FACTORY_DECIDE="1", GITHUB_REPOSITORIES="example/shop,example/till"))
+        before = dict(env_of(cloud, "shop"))
+        code, said = run(cloud, "update", "shop", "--secret", "floor/sign-in")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), ["iam put-role-policy", "apprunner update-service"])
+        self.assertEqual(self.leave_written(cloud), [("factory-floor-shop", "Allow", "secretsmanager:GetSecretValue", SECRET)])
+        self.assertEqual(config_of(cloud, "shop")["RuntimeEnvironmentSecrets"], {"FACTORY_SIGN_IN_SECRET": SECRET})
+        self.assertEqual((env_of(cloud, "shop"), config_of(cloud, "shop")["Port"]), (before, "8080"))
+        self.assertIn("sign in by one click", said)
+        self.assertIn(f"may read {SECRET} and no other secret", said)
+        first = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--secret", SECRET)        # asked again: the leave is said again, the floor is not restarted
+        self.assertEqual((code, did(cloud, first)), (0, ["iam put-role-policy"]))
+        self.assertIn("already so", said)
+
+    def test_changing_to_another_secret_the_floor_can_read_both_until_it_runs_with_the_new_one(self):
+        cloud = Cloud(service("shop", secret=SECRET))
+        code, said = run(cloud, "update", "shop", "--secret", "floor/next")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), ["iam put-role-policy", "apprunner update-service", "iam put-role-policy"])
+        self.assertEqual([w[3] for w in self.leave_written(cloud)], [[SECRET, OTHER], OTHER])
+        self.assertEqual((config_of(cloud, "shop")["RuntimeEnvironmentSecrets"], cloud.leave), ({"FACTORY_SIGN_IN_SECRET": OTHER}, {"factory-floor-shop": OTHER}))
+
+    def test_none_takes_the_secret_away_the_setting_first_and_then_the_leave(self):
+        cloud = Cloud(service("shop", secret=SECRET, FACTORY_DECIDE="1"))
+        before = dict(env_of(cloud, "shop"))
+        code, said = run(cloud, "update", "shop", "--secret", "none")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), ["apprunner update-service", "iam delete-role-policy"])
+        gone = cloud.did[-1]
+        self.assertEqual((gone[gone.index("--role-name") + 1], gone[gone.index("--policy-name") + 1]), ("factory-floor-shop", "read-sign-in-secret"))
+        self.assertNotIn("RuntimeEnvironmentSecrets", config_of(cloud, "shop"))
+        self.assertEqual((env_of(cloud, "shop"), cloud.leave, cloud.inline["factory-floor-shop"]), (before, {}, ["keep-own-folder"]))
+        self.assertIn("sign in by code again", said)
+        self.assertEqual(cloud.secrets_asked, [])        # taking it away asks Secrets Manager nothing
+        code, said = run(cloud, "update", "shop", "--secret", "none")        # and a floor without one is left alone
+        self.assertEqual((code, len(cloud.did)), (0, 2))
+        self.assertIn("already so", said)
+
+    def test_a_leave_left_behind_without_the_setting_is_cleared_by_none(self):
+        cloud = Cloud(service("shop"))
+        cloud.inline["factory-floor-shop"].append("read-sign-in-secret")
+        cloud.leave["factory-floor-shop"] = SECRET
+        self.assertEqual(run(cloud, "update", "shop", "--secret", "none")[0], 0)
+        self.assertEqual((did(cloud), cloud.leave), (["iam delete-role-policy"], {}))
+
+    def test_a_leave_that_cannot_be_written_leaves_nothing_half_made(self):
+        cloud = Cloud(service("shop"))
+        cloud.refuses_leave = True
+        before = json.loads(json.dumps(cloud.services))
+        code, said = run(cloud, "update", "shop", "--secret", "floor/sign-in")
+        self.assertEqual((code, cloud.did, cloud.services, cloud.leave), (2, [], before, {}))
+        self.assertIn("put-role-policy failed", said)
+        new = Cloud()
+        new.refuses_leave = True
+        code, said = run(new, *self.ARGS, "--secret", "floor/sign-in")
+        self.assertEqual(code, 2)
+        self.assertEqual(did(new), ["iam create-role", "iam put-role-policy"])       # a role with its own folder's leave and no more: no bucket, no floor
+        self.assertEqual((new.services, new.bucket, new.leave), ({}, False, {}))
+        new.refuses_leave = False                        # and run again, it carries on
+        self.assertEqual(run(new, *self.ARGS, "--secret", "floor/sign-in")[0], 0)
+        self.assertEqual((config_of(new, "shop")["RuntimeEnvironmentSecrets"], new.leave), ({"FACTORY_SIGN_IN_SECRET": SECRET}, {"factory-floor-shop": SECRET}))
+
+    def test_a_change_app_runner_undid_puts_the_leave_back_as_it_was(self):
+        cloud = Cloud(service("shop"))
+        cloud.rolls_back = True
+        code, said = run(cloud, "update", "shop", "--secret", "floor/sign-in")
+        self.assertEqual(code, 2)
+        self.assertIn("did not take", said)
+        self.assertEqual((did(cloud), cloud.leave), (["iam put-role-policy", "apprunner update-service", "iam delete-role-policy"], {}))
+        cloud = Cloud(service("shop", secret=SECRET))    # from one secret to another: back to the one it still runs with
+        cloud.rolls_back = True
+        self.assertEqual(run(cloud, "update", "shop", "--secret", "floor/next")[0], 2)
+        self.assertEqual(cloud.leave, {"factory-floor-shop": SECRET})
+        self.assertEqual(config_of(cloud, "shop")["RuntimeEnvironmentSecrets"], {"FACTORY_SIGN_IN_SECRET": SECRET})
+        cloud = Cloud(service("shop", secret=SECRET))    # taking it away: the floor still asks for it, so it may still read it
+        cloud.rolls_back = True
+        self.assertEqual(run(cloud, "update", "shop", "--secret", "none")[0], 2)
+        self.assertEqual((did(cloud), cloud.leave), (["apprunner update-service"], {"factory-floor-shop": SECRET}))
+
+    def test_a_role_others_may_take_is_never_given_a_secret_to_read(self):
+        wide = [{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "sts:AssumeRole"}]},
+                {"Version": "2012-10-17", "Statement": [TRUST["Statement"][0], {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::999999999999:root"}, "Action": "sts:AssumeRole"}]},
+                {"Version": "2012-10-17", "Statement": [{**TRUST["Statement"][0], "Principal": {"Service": ["tasks.apprunner.amazonaws.com", "ec2.amazonaws.com"]}}]},
+                {"Version": "2012-10-17", "Statement": [{**TRUST["Statement"][0], "Principal": {"Service": "build.apprunner.amazonaws.com"}}]},
+                {"Version": "2012-10-17", "Statement": []}, None, "not a policy"]
+        for trust in wide:
+            there, new = Cloud(service("shop")), Cloud()
+            new.roles.add("factory-floor-shop")          # a role of the floor's name left from before
+            for cloud, argv in ((there, ("update", "shop", "--secret", "floor/sign-in")), (new, (*self.ARGS, "--secret", "floor/sign-in"))):
+                cloud.trust["factory-floor-shop"] = trust
+                code, said = run(cloud, *argv)
+                self.assertEqual((code, cloud.did), (2, []), trust)
+                self.assertIn("It is not given a secret to read", said)
+        import urllib.parse
+        packed = Cloud(service("shop"))                  # as IAM itself answers, packed: read the same
+        packed.trust["factory-floor-shop"] = urllib.parse.quote(json.dumps(TRUST))
+        self.assertEqual(run(packed, "update", "shop", "--secret", "floor/sign-in")[0], 0)
+        plain = Cloud(service("shop"))                   # and without a secret, an update asks nothing of the role
+        plain.trust["factory-floor-shop"] = wide[0]
+        self.assertEqual(run(plain, "update", "shop", "--version", "0.57.0")[0], 0)
+
+    def test_a_secret_is_refused_for_a_role_that_is_not_the_floors_own_or_allows_other_things(self):
+        other = service("shop")
+        other["InstanceConfiguration"]["InstanceRoleArn"] = f"arn:aws:iam::{ACCOUNT}:role/somebody-elses"
+        wider = Cloud(service("shop"))
+        wider.inline["factory-floor-shop"].append("something-wider")
+        gone = Cloud(service("shop"))
+        gone.roles.discard("factory-floor-shop")
+        for cloud, words in ((Cloud(other), "does not run with the role this tool makes"), (wider, "allows other things"), (gone, "not there any more")):
+            for secret in ("floor/sign-in", "none"):
+                code, said = run(cloud, "update", "shop", "--secret", secret)
+                self.assertEqual((code, cloud.did), (2, []), words)
+                self.assertIn(words, said)
+
+    def test_a_secret_is_set_for_named_floors_and_never_for_all(self):
+        cloud = Cloud(service("shop"), service("trial"))
+        code, said = run(cloud, "update", "--all", "--secret", "floor/sign-in")
+        self.assertEqual((code, cloud.did, cloud.secrets_asked), (2, [], []))
+        self.assertIn("never for --all", said)
+        self.assertEqual(run(cloud, "update", "shop", "trial", "--secret", "floor/sign-in")[0], 0)
+        self.assertEqual(cloud.leave, {"factory-floor-shop": SECRET, "factory-floor-trial": SECRET})
+        self.assertEqual(cloud.secrets_asked, ["describe-secret"])           # asked once, before either floor was touched
+
+    def test_every_floor_named_is_looked_at_before_any_is_given_the_secret(self):
+        cloud = Cloud(service("shop"), service("trial"))
+        cloud.trust["factory-floor-trial"] = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "sts:AssumeRole"}]}
+        self.assertEqual((run(cloud, "update", "shop", "trial", "--secret", "floor/sign-in")[0], cloud.did), (2, []))
+
+    def test_a_secret_locked_with_a_key_of_your_own_is_said_and_no_key_is_opened(self):
+        cloud = Cloud(service("shop"))
+        cloud.secrets["floor/sign-in"]["KmsKeyId"] = f"arn:aws:kms:{REGION}:{ACCOUNT}:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+        code, said = run(cloud, "update", "shop", "--secret", "floor/sign-in")
+        self.assertEqual(code, 0, said)
+        self.assertIn("kms:Decrypt on that one key, which this tool does not give", said)
+        self.assertEqual([w[2] for w in self.leave_written(cloud)], ["secretsmanager:GetSecretValue"])
+        usual = Cloud(service("shop"))                   # the key Secrets Manager uses when none is chosen needs nothing more
+        usual.secrets["floor/sign-in"]["KmsKeyId"] = "alias/aws/secretsmanager"
+        self.assertNotIn("kms", run(usual, "update", "shop", "--secret", "floor/sign-in")[1])
+
+    def test_carrying_on_with_a_floor_leaves_its_secret_as_it_is(self):
+        cloud = Cloud()
+        run(cloud, *self.ARGS, "--secret", "floor/sign-in")
+        first = len(cloud.did)
+        code, said = run(cloud, *self.ARGS)              # run again without it: `update` is what takes a secret away
+        self.assertEqual(code, 0, said)
+        self.assertEqual((did(cloud, first), cloud.leave), (["iam put-role-policy"], {"factory-floor-shop": SECRET}))
+        self.assertEqual(config_of(cloud, "shop")["RuntimeEnvironmentSecrets"], {"FACTORY_SIGN_IN_SECRET": SECRET})
+        self.assertIn("sign in by one click", said)
+        plain = Cloud()
+        run(plain, *self.ARGS)
+        code, said = run(plain, *self.ARGS, "--secret", "floor/sign-in")     # nor does carrying on give one
+        self.assertEqual((code, plain.leave, plain.secrets_asked), (0, {}, []))
+        self.assertIn("typing a code", said)
+
+    def test_a_role_left_from_an_earlier_floor_keeps_no_secret_the_new_floor_was_not_given(self):
+        cloud = Cloud()
+        cloud.roles.add("factory-floor-shop")
+        cloud.inline["factory-floor-shop"] = ["keep-own-folder", "read-sign-in-secret"]
+        cloud.leave["factory-floor-shop"] = OTHER
+        self.assertEqual(run(cloud, *self.ARGS)[0], 0)
+        self.assertEqual((cloud.leave, cloud.inline["factory-floor-shop"]), ({}, ["keep-own-folder"]))
+        self.assertNotIn("RuntimeEnvironmentSecrets", config_of(cloud, "shop"))
+
+    def test_a_secrets_whole_name_is_all_that_is_ever_said_of_it(self):
+        cloud = Cloud()
+        said = "".join(run(cloud, *argv)[1] for argv in ((*self.ARGS, "--secret", "floor/sign-in"), ("list",), ("update", "shop", "--secret", "floor/next"), ("update", "shop", "--secret", "none")))
+        self.assertIn(OTHER, said)                       # its name: fine
+        self.assertNotIn("SecretString", said + json.dumps(cloud.did))
+
+
 class Images(unittest.TestCase):
     def test_an_image_already_there_is_never_pushed_over(self):
         import os
@@ -463,6 +868,22 @@ class Images(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("hosting/Dockerfile", packed)                          # not only the directory it was run in
         self.assertIn("factory/__init__.py", packed)
+
+
+class TheSecretGivenByMistake(unittest.TestCase):
+    def test_something_shaped_like_a_secret_is_not_sent_to_aws_and_not_said_back(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+        looks = "0123456789abcdef0123456789abcdef01234567"
+        cloud = Cloud(service("shop"))
+        code, said = run(cloud, "update", "shop", "--secret", looks)
+        self.assertEqual(code, 2)
+        self.assertNotIn(looks, said)
+        self.assertIn("looks like a secret itself", said)
+        self.assertFalse([d for d in cloud.did if "secretsmanager" in json.dumps(d)])
+        code, said = run(Cloud(service("shop")), "update", "shop", "--secret", "factory/no-such-one")
+        self.assertEqual(code, 2)
+        self.assertNotIn("factory/no-such-one", said)                # a name that is not there is not said back either
 
 
 if __name__ == "__main__":

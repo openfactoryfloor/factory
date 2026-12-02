@@ -11,14 +11,22 @@ otherwise a dozen by hand, and it reads what is there before it changes anything
                                              --client-id Iv23... --version 0.57.0 [--zone ZONE_ID] [--decide]
     python3 hosting/aws_floor.py update --all --version 0.57.0
     python3 hosting/aws_floor.py update shop --decide on
+    python3 hosting/aws_floor.py update shop --repo OWNER/REPO --repo OWNER/OTHER
+    python3 hosting/aws_floor.py update shop --secret NAME-OR-ARN | none
 
 It drives the `aws` command you are already signed in with (AWS_PROFILE and AWS_REGION choose the account and the
 region), and `docker` for `image`. It holds no secret and makes none: the floor's container is given a role that
 can read and write its own folder of the bucket and nothing else. Everything it makes is named `factory-floor-…`
 or `factory-…` and tagged project=factory.
 
-`update` changes the version, or whether deciding is on, and nothing else: every other setting is read from the
-running service and sent back as it was. Updating a floor restarts it, which signs everybody out of it.
+A floor serves one project, or several: `--repo` may be given more than once. `--secret` names a secret that is
+already in AWS Secrets Manager (the GitHub App's client secret, for signing in by one click). This tool never reads
+it and never sees it: it asks only whether it is there, tells App Runner to hand it to the container, and gives the
+floor's role leave to read that one secret.
+
+`update` changes the version, whether deciding is on, the projects or the secret, and nothing else: every other
+setting is read from the running service and sent back as it was. Updating a floor restarts it, which signs
+everybody out of it.
 """
 from __future__ import annotations
 
@@ -29,6 +37,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
@@ -36,6 +45,12 @@ ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]
 CLIENT = re.compile(r"Iv[0-9A-Za-z.]{8,40}")
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 ZONE = re.compile(r"[A-Z0-9]{8,40}")
+SECRET_NAME = re.compile(r"[A-Za-z0-9/_+=.@][A-Za-z0-9/_+=.@-]{0,511}")
+SECRET_ARN = re.compile(r"arn:aws[a-z-]*:secretsmanager:([a-z0-9-]+):(\d{12}):secret:[A-Za-z0-9/_+=.@-]{1,519}")
+SECRET_VAR, SECRET_LEAVE, FOLDER_LEAVE = "FACTORY_SIGN_IN_SECRET", "read-sign-in-secret", "keep-own-folder"
+TASKS = "tasks.apprunner.amazonaws.com"          # who may take a floor's role: App Runner's running containers, nobody else
+MOST_REPOS = 50
+KEEP = object()                                  # "as it is", where None already means "take it away"
 PREFIX, IMAGES, ONE_COPY, PULL_ROLE = "factory-floor-", "factory-app", "factory-one-copy", "AppRunnerECRAccessRole"
 TAGS = [{"Key": "project", "Value": "factory"}]
 LIFECYCLE = {"ID": "old-versions", "Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 14}}      # old copies kept a fortnight
@@ -53,6 +68,8 @@ class Aws:
         self.run, self.say, self.sleep = run, say, sleep
 
     def __call__(self, *args: str, missing: tuple = (), text: bool = False):
+        if args[0] == "secretsmanager" and args[1:2] != ("describe-secret",):
+            raise Stop("This tool asks Secrets Manager whether a secret is there and nothing else: it never reads one.")      # held here, whatever is written below
         done = self.run(["aws", *args, "--output", "text" if text else "json"], capture_output=True, text=True)
         if done.returncode != 0:
             if any(word in (done.stderr or "") for word in missing):
@@ -91,11 +108,69 @@ def floors(aws: Aws) -> list[dict]:
         image = (service.get("SourceConfiguration") or {}).get("ImageRepository")
         if not image or ":" not in image.get("ImageIdentifier", ""):
             continue                                     # named like a floor, but not one this tool made
-        env = (image.get("ImageConfiguration") or {}).get("RuntimeEnvironmentVariables") or {}
+        config = image.get("ImageConfiguration") or {}
+        env = config.get("RuntimeEnvironmentVariables") or {}
         out.append({"name": service["ServiceName"][len(PREFIX):], "arn": service["ServiceArn"], "status": service["Status"], "source": service["SourceConfiguration"],
-                    "version": image["ImageIdentifier"].rsplit(":", 1)[-1], "address": env.get("FACTORY_HOSTED"), "repo": env.get("GITHUB_REPOSITORY"),
-                    "decide": env.get("FACTORY_DECIDE") == "1", "keep": env.get("FACTORY_KEEP")})
+                    "version": image["ImageIdentifier"].rsplit(":", 1)[-1], "address": env.get("FACTORY_HOSTED"), "repos": repos_of(env),
+                    "decide": env.get("FACTORY_DECIDE") == "1", "keep": env.get("FACTORY_KEEP"), "secret": (config.get("RuntimeEnvironmentSecrets") or {}).get(SECRET_VAR),
+                    "role": ((service.get("InstanceConfiguration") or {}).get("InstanceRoleArn") or "").rsplit("/", 1)[-1]})
     return out
+
+
+def repos_of(env: dict) -> list[str]:
+    """The projects a floor serves, as its settings say: a list under GITHUB_REPOSITORIES, or the one under
+    GITHUB_REPOSITORY."""
+    several = [r.strip() for r in (env.get("GITHUB_REPOSITORIES") or "").split(",") if r.strip()]
+    return several or ([env["GITHUB_REPOSITORY"]] if env.get("GITHUB_REPOSITORY") else [])
+
+
+def set_repos(env: dict, repos: list[str]) -> None:
+    """One project is named as it always was; several are a list under the other name, and never both."""
+    env.pop("GITHUB_REPOSITORY", None)
+    env.pop("GITHUB_REPOSITORIES", None)
+    env.update({"GITHUB_REPOSITORY": repos[0]} if len(repos) == 1 else {"GITHUB_REPOSITORIES": ",".join(repos)})
+
+
+def checked_repos(repos: list[str]) -> list[str]:
+    for repo in repos:
+        if not REPO.fullmatch(repo):
+            raise Stop("--repo is OWNER/REPO.")
+    twice = sorted({r for r in repos if [x.lower() for x in repos].count(r.lower()) > 1})       # GitHub's names differ by more than their case
+    if twice:
+        raise Stop("--repo names the same project twice: " + ", ".join(twice))
+    if len(repos) > MOST_REPOS:
+        raise Stop(f"A floor serves {MOST_REPOS} projects at most: {len(repos)} were named.")
+    return repos
+
+
+def secret_there(aws: Aws, named: str, account: str, region: str) -> str:
+    """The whole ARN of a secret that is already in this account and region, or a stop. It asks whether the secret is
+    there (describe-secret, which never answers with the value) and nothing else: the value is never asked for."""
+    given = SECRET_ARN.fullmatch(named)
+    # A client secret is forty letters and digits, which is also a fair name for a secret. Something of that shape is
+    # taken for the secret itself, given by mistake: it is not sent on to AWS (a second command line, and AWS's own
+    # record of the request) and not said back.
+    if re.fullmatch(r"[0-9a-fA-F]{40}", named):
+        raise Stop("--secret takes the NAME of a secret in AWS Secrets Manager, and that looks like a secret itself. Nothing was sent anywhere. "
+                   "If it was the real one, it is now in this shell's history: make a new one in the GitHub App's settings and delete that one.")
+    if not given and not SECRET_NAME.fullmatch(named):
+        raise Stop("--secret is the name or the ARN of a secret in AWS Secrets Manager (letters, digits and /_+=.@-), never the secret itself.")
+    here = f"this account and region ({account}, {region})"
+    if given and (given.group(2), given.group(1)) != (account, region):
+        raise Stop(f"That secret is in another account or region ({given.group(2)}, {given.group(1)}): it must be in {here}. Nothing was changed.")
+    found = aws("secretsmanager", "describe-secret", "--secret-id", named, missing=("ResourceNotFoundException",))
+    if found is None:
+        raise Stop(f"There is no secret by that name in {here}. Nothing was changed: put it into Secrets Manager first (docs/HOSTING.md says how).")
+    whole = SECRET_ARN.fullmatch(found.get("ARN") or "")
+    if not whole:
+        raise Stop(f"Secrets Manager did not say which secret {named} is. Nothing was changed.")
+    if (whole.group(2), whole.group(1)) != (account, region):
+        raise Stop(f"That secret is in another account or region ({whole.group(2)}, {whole.group(1)}): it must be in {here}. Nothing was changed.")
+    if found.get("DeletedDate"):
+        raise Stop(f"The secret {named} is marked to be deleted. Nothing was changed: restore it, or name another.")
+    if found.get("KmsKeyId") and not str(found["KmsKeyId"]).endswith("alias/aws/secretsmanager"):
+        aws.say(f"The secret is locked with a key of your own ({found['KmsKeyId']}). The floor's role also needs kms:Decrypt on that one key, which this tool does not give: allow the role factory-floor-NAME in that key's own policy, or the floor will not start (docs/HOSTING.md).")
+    return found["ARN"]
 
 
 def has_image(aws: Aws, version: str) -> bool:
@@ -113,8 +188,9 @@ def wait_running(aws: Aws, arn: str, what: str, tries: int = 80) -> None:
     raise Stop(f"{what}: still not running after {tries * 15 // 60} minutes. It may yet come up; `list` shows it.")
 
 
-def sent_back(source: dict, version: str | None = None, decide: bool | None = None) -> dict:
-    """A service's source settings as they are, to send back whole, with only the version or deciding changed.
+def sent_back(source: dict, version: str | None = None, decide: bool | None = None, repos: list[str] | None = None, secret=KEEP) -> dict:
+    """A service's source settings as they are, to send back whole, with only what was asked for changed: the
+    version, deciding, the projects, the secret (an ARN, or None to take it away).
     (App Runner replaces these as one: anything left out would be dropped.)"""
     image = source["ImageRepository"]
     config = dict(image.get("ImageConfiguration") or {})
@@ -123,7 +199,16 @@ def sent_back(source: dict, version: str | None = None, decide: bool | None = No
         env["FACTORY_DECIDE"] = "1"
     elif decide is False:
         env.pop("FACTORY_DECIDE", None)
+    if repos:
+        set_repos(env, repos)
     config["RuntimeEnvironmentVariables"] = env
+    secrets = dict(config.pop("RuntimeEnvironmentSecrets", None) or {})      # references only: App Runner never hands back a value
+    if secret is None:
+        secrets.pop(SECRET_VAR, None)
+    elif secret is not KEEP:
+        secrets[SECRET_VAR] = secret
+    if secrets:
+        config["RuntimeEnvironmentSecrets"] = secrets
     identifier = image["ImageIdentifier"].rsplit(":", 1)[0] + ":" + version if version else image["ImageIdentifier"]
     out = {"AutoDeploymentsEnabled": bool(source.get("AutoDeploymentsEnabled")), "ImageRepository": {"ImageIdentifier": identifier, "ImageRepositoryType": image["ImageRepositoryType"], "ImageConfiguration": config}}
     if (source.get("AuthenticationConfiguration") or {}).get("AccessRoleArn"):
@@ -131,9 +216,9 @@ def sent_back(source: dict, version: str | None = None, decide: bool | None = No
     return out
 
 
-def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None) -> int:
-    if version is None and decide is None:
-        raise Stop("Update what? Give --version, or --decide on|off.")
+def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP) -> int:
+    if version is None and decide is None and repos is None and secret is KEEP:
+        raise Stop("Update what? Give --version, --decide on|off, --repo, or --secret.")
     if version and not has_image(aws, version):
         raise Stop(f"There is no image for version {version} yet: make it with `image {version}`.")
     there = floors(aws)
@@ -143,22 +228,71 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         raise Stop("No such floor: " + ", ".join(absent) if absent else "Which floors? Name them, or give --all.")
     if decide is not None and everything:
         raise Stop("Deciding is turned on or off for floors you name, never for --all.")
+    if secret is not KEEP and everything:
+        raise Stop("The secret is set or taken away for floors you name, never for --all.")
+    if repos is not None and (everything or len(chosen) != 1):
+        raise Stop("--repo sets the projects of one floor: name that floor, and only that one.")
     for floor in chosen:                                 # all looked at before any is touched
         if floor["status"] != "RUNNING":
             raise Stop(f"{floor['name']} is {floor['status']}, not running: nothing was changed. Try again when it is.")
+    if secret is not KEEP:                               # and everything about the secret and the roles asked, before anything is written
+        if secret is not None:
+            secret = secret_there(aws, secret, aws.account(), aws.region())
+        for floor in chosen:
+            if floor["role"] != PREFIX + floor["name"]:
+                raise Stop(f"{floor['name']} does not run with the role this tool makes ({PREFIX + floor['name']}). Nothing was changed.")
+            role = role_there(aws, floor["name"])
+            if role is None:
+                raise Stop(f"The role {PREFIX + floor['name']} is not there any more. Nothing was changed.")
+            if secret is not None:
+                tasks_only(role, PREFIX + floor["name"])
     for floor in chosen:
-        new = sent_back(floor["source"], version, decide)
+        name, role, had = floor["name"], PREFIX + floor["name"], floor["secret"]
+        new = sent_back(floor["source"], version, decide, repos, secret)
+        if secret is not KEEP and secret is not None:
+            # The leave comes before the setting, and while the floor changes from one secret to another it has
+            # leave for both: whichever of the two App Runner ends up running, it can read its own.
+            give_leave(aws, role, [had, secret] if had and had != secret else [secret])
         if new == sent_back(floor["source"]):
-            aws.say(f"{floor['name']}: already so, left alone.")
+            if secret is None:
+                take_leave(aws, role)
+            aws.say(f"{name}: already so, left alone.")
             continue
-        aws("apprunner", "update-service", "--service-arn", floor["arn"], "--source-configuration", json.dumps(new))
-        aws.say(f"{floor['name']}: updating" + (f" to {version}" if version else "") + ("" if decide is None else f", deciding {'on' if decide else 'off'}") + "…")
+        if secret is not KEEP and secret is not None and had != secret:
+            aws.sleep(10)                                # a leave just given takes a moment before it holds
+        try:
+            aws("apprunner", "update-service", "--service-arn", floor["arn"], "--source-configuration", json.dumps(new))
+        except Exception:
+            # Refused outright: the floor is as it was, so the role's leave is put back as it was too.
+            if secret is not KEEP and secret is not None and had != secret:
+                give_leave(aws, role, [had]) if had else take_leave(aws, role)
+            raise
+        aws.say(f"{name}: updating" + (f" to {version}" if version else "") + ("" if decide is None else f", deciding {'on' if decide else 'off'}")
+                + ("" if repos is None else f", {len(repos)} project{'' if len(repos) == 1 else 's'}") + ("" if secret is KEEP else ", signing in by code" if secret is None else ", signing in by one click") + "…")
         aws.sleep(30)                                    # App Runner says "running" for a moment before it begins
-        wait_running(aws, floor["arn"], floor["name"])
+        wait_running(aws, floor["arn"], name)
         now = aws("apprunner", "describe-service", "--service-arn", floor["arn"])["Service"]["SourceConfiguration"]
         if sent_back(now) != new:                        # App Runner puts the old one back when the new one will not start
-            raise Stop(f"{floor['name']}: the change did not take: App Runner went back to what was running before. Nothing further was changed. Its log in the App Runner console says why.")
-        aws.say(f"{floor['name']}: running. Everybody was signed out of it by the restart.")
+            if secret is not KEEP and secret is not None and had != secret:      # and so the role's leave is put back as it was, too
+                give_leave(aws, role, [had]) if had else take_leave(aws, role)
+            raise Stop(f"{name}: the change did not take: App Runner went back to what was running before. Nothing further was changed. Its log in the App Runner console says why.")
+        if secret is None:
+            take_leave(aws, role)                        # only once the floor no longer asks for it
+        elif secret is not KEEP and had and had != secret:
+            give_leave(aws, role, [secret])              # the secret it had before is no longer its to read
+        aws.say(f"{name}: running. Everybody was signed out of it by the restart.")
+        if repos is not None:
+            was, kept = floor["repos"], {r.lower() for r in floor["repos"]}
+            added, removed = [r for r in repos if r.lower() not in kept], [r for r in was if r.lower() not in {x.lower() for x in repos}]
+            aws.say(f"{name}: its projects are now {', '.join(repos)}.")
+            if added:
+                aws.say(f"  Added: {', '.join(added)}. Install the GitHub App on {'it' if len(added) == 1 else 'each'}, if it is not there yet.")
+            if removed:
+                aws.say(f"  Removed: {', '.join(removed)}. What was kept for {'it' if len(removed) == 1 else 'them'} is not deleted: it stays in the floor's folder of the bucket.")
+        if secret is None:
+            aws.say(f"{name}: people sign in by code again. The secret itself is untouched in Secrets Manager; the floor may no longer read it.")
+        elif secret is not KEEP:
+            aws.say(f"{name}: people sign in by one click. The floor may read {secret} and no other secret.")
     return 0
 
 
@@ -222,23 +356,61 @@ def role_there(aws: Aws, name: str) -> dict | None:
     if found is not None:
         inline = aws("iam", "list-role-policies", "--role-name", role).get("PolicyNames") or []
         attached = aws("iam", "list-attached-role-policies", "--role-name", role).get("AttachedPolicies") or []
-        if attached or set(inline) - {"keep-own-folder"}:
+        if attached or set(inline) - {FOLDER_LEAVE, SECRET_LEAVE}:
             raise Stop(f"There is already a role called {role} that allows other things. Nothing was changed: remove it, or choose another name for the floor.")
     return found
 
 
-def ensure_role(aws: Aws, name: str, account: str) -> str:
-    """The floor's own role: its own folder of the bucket, and nothing else."""
+def tasks_only(found: dict, role: str) -> None:
+    """Before a role is given leave to read a secret: nobody may take the role but App Runner's running containers.
+    (The same who that reads the floor's folder: App Runner hands a secret to a container with the service's
+    instance role.) A role this tool made is so; one that somebody has opened to others is not given the secret."""
+    trust = (found.get("Role") or {}).get("AssumeRolePolicyDocument")
+    if isinstance(trust, str):                           # IAM itself answers with it packed for a web address; the aws command unpacks it
+        try:
+            trust = json.loads(urllib.parse.unquote(trust))
+        except ValueError:
+            trust = None
+    said = trust.get("Statement") if isinstance(trust, dict) else None
+    said = [said] if isinstance(said, dict) else said
+    def right(one) -> bool:
+        return (isinstance(one, dict) and one.get("Effect") == "Allow" and one.get("Principal") in ({"Service": TASKS}, {"Service": [TASKS]})
+                and one.get("Action") in ("sts:AssumeRole", ["sts:AssumeRole"]) and "NotPrincipal" not in one and "NotAction" not in one)
+    if not isinstance(said, list) or not said or not all(right(one) for one in said):
+        raise Stop(f"The role {role} can be taken by others than App Runner's running containers ({TASKS}), or does not say who may take it. "
+                   "It is not given a secret to read. Nothing was changed: put its trust back as this tool makes it, or remove the role.")
+
+
+def give_leave(aws: Aws, role: str, secrets: list[str]) -> None:
+    """Leave to read exactly these secrets, as a policy of its own name: written whole each time, so what it said
+    before is replaced, and removed whole by take_leave."""
+    aws("iam", "put-role-policy", "--role-name", role, "--policy-name", SECRET_LEAVE, "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": "secretsmanager:GetSecretValue", "Resource": secrets if len(secrets) > 1 else secrets[0]}]}))
+
+
+def take_leave(aws: Aws, role: str) -> None:
+    aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", SECRET_LEAVE, missing=("NoSuchEntity",))
+
+
+def ensure_role(aws: Aws, name: str, account: str, secret=KEEP) -> str:
+    """The floor's own role: its own folder of the bucket, and nothing else but, when asked, one secret to read
+    (`secret`: its ARN; None for no secret; KEEP to leave that leave as it is)."""
     role, bucket = PREFIX + name, bucket_name(account)
     found = role_there(aws, name)
     if found is None:
         found = aws("iam", "create-role", "--role-name", role, "--description", f"The hosted factory floor {name}: its own folder of one bucket", "--tags", json.dumps(TAGS),
-                    "--assume-role-policy-document", json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "tasks.apprunner.amazonaws.com"}, "Action": "sts:AssumeRole",
+                    "--assume-role-policy-document", json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": TASKS}, "Action": "sts:AssumeRole",
                                                                                                            "Condition": {"StringEquals": {"aws:SourceAccount": account}}}]}))
+    elif secret is not KEEP and secret is not None:
+        tasks_only(found, role)
     # Its own folder, in a bucket of this account, and nothing else. (Not even listing: a first start with nothing
     # kept is told "refused" by S3 where it would be told "not there", and the app says so once and carries on.)
-    aws("iam", "put-role-policy", "--role-name", role, "--policy-name", "keep-own-folder", "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
+    aws("iam", "put-role-policy", "--role-name", role, "--policy-name", FOLDER_LEAVE, "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
         {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": f"arn:aws:s3:::{bucket}/{name}/*", "Condition": {"StringEquals": {"s3:ResourceAccount": account}}}]}))
+    if secret is None:
+        take_leave(aws, role)                            # a role left from an earlier floor of this name keeps no secret
+    elif secret is not KEEP:
+        give_leave(aws, role, [secret])
     return found["Role"]["Arn"]
 
 
@@ -269,36 +441,45 @@ def write_dns(aws: Aws, zone: str, wanted: list[dict]) -> None:
         {"Action": "UPSERT", "ResourceRecordSet": {"Name": r["Name"], "Type": r["Type"], "TTL": 300, "ResourceRecords": [{"Value": r["Value"]}]}} for r in wanted]}))
 
 
-def create(aws: Aws, name: str, repo: str, address: str, client: str, version: str, zone: str | None, decide: bool) -> int:
+def create(aws: Aws, name: str, repos: list[str], address: str, client: str, version: str, zone: str | None, decide: bool, secret: str | None = None) -> int:
     host = ADDRESS.fullmatch(address).group(1)
     account, region = aws.account(), aws.region()
     if not has_image(aws, version):
         raise Stop(f"There is no image for version {version} yet: make it with `image {version}`.")
     existing = next((f for f in floors(aws) if f["name"] == name), None)
-    if existing and (existing["repo"], existing["address"]) != (repo, f"https://{host}"):
-        raise Stop(f"There is already a floor called {name}, for {existing['repo']} at {existing['address']}. Choose another name.")
+    if existing and (existing["repos"], existing["address"]) != (repos, f"https://{host}"):
+        raise Stop(f"There is already a floor called {name}, for {', '.join(existing['repos'])} at {existing['address']}. Choose another name"
+                   + (f", or change its projects with `update {name} --repo …`." if existing["address"] == f"https://{host}" else "."))
     if existing:
-        arn, decide = existing["arn"], existing["decide"]        # as it is: `update` is what changes a floor that exists
-        ensure_role(aws, name, account)                          # its role's leave is brought to what this version gives
+        if secret:
+            aws.say(f"{name} is already there, so --secret was not used: `update {name} --secret NAME` is what changes a floor that exists.")
+        arn, decide, secret = existing["arn"], existing["decide"], existing["secret"]        # as it is: `update` is what changes a floor that exists
+        ensure_role(aws, name, account)                          # its role's leave for its folder is brought to what this version gives; its leave for a secret is left as it is
         aws.say(f"{name} is already there: carrying on with its address.")
     else:
-        # Everything that can be refused is asked first, and only asked: a role of the floor's name that allows other
-        # things, a bucket of the shared name that is not this tool's, the address already in the zone. A refusal
+        # Everything that can be refused is asked first, and only asked: the secret not there or not this account's,
+        # a role of the floor's name that allows other things (or, when it is to read a secret, that others may
+        # take), a bucket of the shared name that is not this tool's, the address already in the zone. A refusal
         # then leaves nothing half made.
-        role_there(aws, name)
+        if secret:
+            secret = secret_there(aws, secret, account, region)
+        role = role_there(aws, name)
+        if role and secret:
+            tasks_only(role, PREFIX + name)
         state = bucket_state(aws, account)
         if zone and in_zone(aws, zone, host):            # a new floor's address is a new name: one already there says something else
             raise Stop(f"The zone already has {host}. saying something else. Nothing was made: remove it or choose another address.")
-        role = ensure_role(aws, name, account)
+        role = ensure_role(aws, name, account, secret)   # the role and all its leave, before the bucket and the service: stopped here, there is a role that can do nothing yet, and the next run carries on
         one, pull = ensure_shared(aws, account, region, state)
-        env = {"FACTORY_HOSTED": f"https://{host}", "FACTORY_SIGN_IN": client, "GITHUB_REPOSITORY": repo, "FACTORY_KEEP": f"s3://{bucket_name(account)}/{name}", "AWS_REGION": region,
+        env = {"FACTORY_HOSTED": f"https://{host}", "FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{bucket_name(account)}/{name}", "AWS_REGION": region,
                **({"FACTORY_DECIDE": "1"} if decide else {})}
+        set_repos(env, repos)
         asked = ["apprunner", "create-service", "--service-name", PREFIX + name, "--tags", json.dumps(TAGS), "--auto-scaling-configuration-arn", one,
                  "--instance-configuration", json.dumps({"Cpu": "256", "Memory": "512", "InstanceRoleArn": role}),
                  "--health-check-configuration", json.dumps({"Protocol": "HTTP", "Path": "/healthz", "Interval": 10, "Timeout": 5, "HealthyThreshold": 1, "UnhealthyThreshold": 5}),
                  "--source-configuration", json.dumps({"AuthenticationConfiguration": {"AccessRoleArn": pull}, "AutoDeploymentsEnabled": False, "ImageRepository": {
                      "ImageIdentifier": f"{account}.dkr.ecr.{region}.amazonaws.com/{IMAGES}:{version}", "ImageRepositoryType": "ECR",
-                     "ImageConfiguration": {"Port": "8080", "RuntimeEnvironmentVariables": env}}})]
+                     "ImageConfiguration": {"Port": "8080", "RuntimeEnvironmentVariables": env, **({"RuntimeEnvironmentSecrets": {SECRET_VAR: secret}} if secret else {})}}})]
         made = None
         for attempt in range(6):                         # a role just made takes a moment before App Runner may use it
             made = aws(*asked, missing=("InvalidRequestException",) if attempt < 5 else ())
@@ -319,8 +500,10 @@ def create(aws: Aws, name: str, repo: str, address: str, client: str, version: s
         aws.say("Add these DNS records where the address's domain is kept:")
         for r in wanted:
             aws.say(f"  {r['Type']}  {r['Name']}  ->  {r['Value']}")
-    aws.say(f"Then: install the GitHub App on {repo} (its page on GitHub, Install), open https://{host}/ and sign in."
+    aws.say(f"Then: install the GitHub App on {', '.join(repos)} (its page on GitHub, Install), open https://{host}/ and sign in."
             + (" Deciding is on." if decide else " It only looks: `update " + name + " --decide on` lets people decide from it."))
+    aws.say(f"People sign in by one click: the GitHub App needs the callback URL https://{host}/signin/callback." if secret
+            else f"People sign in by typing a code. `update {name} --secret NAME` turns on signing in by one click (docs/HOSTING.md says how).")
     return 0
 
 
@@ -372,8 +555,14 @@ def show(aws: Aws) -> int:
     if not there:
         aws.say("No floors here yet.")
     for f in there:
-        aws.say(f"{f['name']:<16} {f['version']:<9} {f['status'].lower():<22} {'decides' if f['decide'] else 'looks  '}  {f['address']}  ({f['repo']})")
+        aws.say(f"{f['name']:<16} {f['version']:<9} {f['status'].lower():<22} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {f['address']}  ({shown(f['repos'])})")
     return 0
+
+
+def shown(repos: list[str], room: int = 60) -> str:
+    """A floor's projects for one line of `list`: all of them, or the first and how many more when they would not fit."""
+    whole = ", ".join(repos)
+    return whole if len(whole) <= room or len(repos) < 2 else f"{repos[0]} +{len(repos) - 1} more"
 
 
 def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
@@ -384,17 +573,20 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     one.add_argument("version")
     new = sub.add_parser("create", help="make a floor, or carry on making one")
     new.add_argument("name", help="short name for the floor: lower-case letters, digits, dashes")
-    new.add_argument("--repo", required=True, help="OWNER/REPO")
+    new.add_argument("--repo", required=True, action="append", help="OWNER/REPO; give it again for each further project the floor serves")
     new.add_argument("--address", required=True, help="https://NAME people will use")
     new.add_argument("--client-id", required=True, help="the GitHub App's public client id")
     new.add_argument("--version", required=True)
     new.add_argument("--zone", default="", help="a Route 53 hosted zone id to write the DNS records to (otherwise they are printed)")
     new.add_argument("--decide", action="store_true", help="let people decide from the floor")
-    up = sub.add_parser("update", help="change floors' version, or whether one lets people decide")
+    new.add_argument("--secret", default="", help="the name or ARN of the Secrets Manager secret holding the GitHub App's client secret: turns on signing in by one click")
+    up = sub.add_parser("update", help="change floors' version, whether one lets people decide, one's projects, or its secret")
     up.add_argument("names", nargs="*")
     up.add_argument("--all", action="store_true")
     up.add_argument("--version")
     up.add_argument("--decide", choices=("on", "off"))
+    up.add_argument("--repo", action="append", help="OWNER/REPO; the floor's projects become exactly the ones given")
+    up.add_argument("--secret", help="the name or ARN of a Secrets Manager secret, or `none` to take it away")
     args = parser.parse_args(argv)
     aws = aws or Aws()
     try:
@@ -407,14 +599,15 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
         if args.what == "update":
             if args.all and args.names:
                 raise Stop("Name floors, or give --all: not both.")
-            return update(aws, args.names, args.all, args.version, None if args.decide is None else args.decide == "on")
-        for value, rule, words in ((args.name, NAME, "A floor's name is lower-case letters, digits and dashes, starting with a letter."), (args.repo, REPO, "--repo is OWNER/REPO."),
+            return update(aws, args.names, args.all, args.version, None if args.decide is None else args.decide == "on", checked_repos(args.repo) if args.repo else None,
+                          KEEP if args.secret is None else None if args.secret == "none" else args.secret)
+        for value, rule, words in ((args.name, NAME, "A floor's name is lower-case letters, digits and dashes, starting with a letter."),
                                    (args.address, ADDRESS, "--address is the https address people will use, such as https://shop.floor.example.com, with nothing after the name."),
                                    (args.client_id, CLIENT, "--client-id is the GitHub App's public client id (it starts with Iv), not a secret."),
                                    (args.zone or "ZZZZZZZZ", ZONE, "--zone is a Route 53 hosted zone id, such as Z0123456789ABCDEFGHIJ.")):
             if not rule.fullmatch(value):
                 raise Stop(words)
-        return create(aws, args.name, args.repo, args.address, args.client_id, args.version, args.zone or None, args.decide)
+        return create(aws, args.name, checked_repos(args.repo), args.address, args.client_id, args.version, args.zone or None, args.decide, None if args.secret in ("", "none") else args.secret)
     except Stop as e:
         print(str(e), file=sys.stderr)
         return 2

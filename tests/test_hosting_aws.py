@@ -33,6 +33,7 @@ class Cloud:
     def __init__(self, *services, images=("0.56.0", "0.57.0")):
         self.services, self.images, self.did, self.roles, self.bucket, self.zone, self.domains = {s["ServiceName"]: s for s in services}, set(images), [], {"AppRunnerECRAccessRole"}, False, [], {}
         self.inline, self.rolls_back, self.owner_asked, self.tagged = {}, False, [], False
+        self.other_tags, self.holds, self.rules, self.stops_at = [], False, [], None      # of the bucket; and a command at which the run is cut short
 
     def __call__(self, cmd, capture_output=True, text=True, input=None):
         a = cmd[1:]
@@ -53,7 +54,16 @@ class Cloud:
             self.owner_asked.append(arg("--expected-bucket-owner"))
             return Done() if self.bucket else Done(code=254, err="An error occurred (404) when calling the HeadBucket operation: Not Found")
         if what == "s3api get-bucket-tagging":
-            return Done({"TagSet": [{"Key": "project", "Value": "factory"}]}) if self.tagged else Done(code=254, err="An error occurred (NoSuchTagSet)")
+            tags = [*([{"Key": "project", "Value": "factory"}] if self.tagged else []), *self.other_tags]
+            return Done({"TagSet": tags}) if tags else Done(code=254, err="An error occurred (NoSuchTagSet)")
+        if what == "s3api list-object-versions":
+            self.owner_asked.append(arg("--expected-bucket-owner"))
+            return Done({"Versions": [{"Key": "shop/p.json"}]} if self.holds else {"RequestCharged": None})
+        if what == "s3api get-bucket-lifecycle-configuration":
+            self.owner_asked.append(arg("--expected-bucket-owner"))
+            return Done({"Rules": self.rules}) if self.rules else Done(code=254, err="An error occurred (NoSuchLifecycleConfiguration)")
+        if what == self.stops_at:
+            return Done(code=254, err="An error occurred (ServiceUnavailable)")
         if what == "iam get-role":
             return Done({"Role": {"Arn": "arn:role/" + arg("--role-name")}}) if arg("--role-name") in self.roles else Done(code=254, err="An error occurred (NoSuchEntity)")
         if what == "iam list-role-policies":
@@ -73,6 +83,8 @@ class Cloud:
             self.bucket = True
         if what == "s3api put-bucket-tagging":
             self.tagged = True
+        if what == "s3api put-bucket-lifecycle-configuration":
+            self.rules = json.loads(arg("--lifecycle-configuration"))["Rules"]
         if what == "iam create-role":
             self.roles.add(arg("--role-name"))
             return Done({"Role": {"Arn": "arn:role/" + arg("--role-name")}})
@@ -219,12 +231,73 @@ class Creates(unittest.TestCase):
         self.assertEqual(run(cloud, *self.ARGS)[0], 0)
         self.assertEqual([d[1] for d in cloud.did if d[0] == "s3api"], [])
         self.assertEqual(cloud.owner_asked, [ACCOUNT])
+        theirs = Cloud()                                 # ours, with tags and rules its owner has added since: still ours, still left alone
+        theirs.bucket = theirs.tagged = theirs.holds = True
+        theirs.other_tags, theirs.rules = [{"Key": "team", "Value": "platform"}], [{"ID": "their-own"}]
+        self.assertEqual(run(theirs, *self.ARGS)[0], 0)
+        self.assertEqual([d[1] for d in theirs.did if d[0] == "s3api"], [])
 
     def test_a_bucket_whose_setting_up_was_cut_short_is_finished(self):
         cloud = Cloud()
         cloud.bucket = True                              # made, but stopped before its settings: it has no tag of ours yet
         self.assertEqual(run(cloud, *self.ARGS)[0], 0)
         self.assertEqual([d[1] for d in cloud.did if d[0] == "s3api"], ["put-public-access-block", "put-bucket-versioning", "put-bucket-lifecycle-configuration", "put-bucket-tagging"])
+        self.assertEqual(set(cloud.owner_asked), {ACCOUNT})
+
+    def test_stopped_anywhere_in_the_buckets_setting_up_the_next_run_finishes_it(self):
+        settings = ["put-public-access-block", "put-bucket-versioning", "put-bucket-lifecycle-configuration", "put-bucket-tagging"]
+        for at in settings:
+            cloud = Cloud()
+            cloud.stops_at = "s3api " + at
+            code, said = run(cloud, *self.ARGS)
+            self.assertEqual(code, 2, at)
+            self.assertTrue(cloud.bucket and not cloud.tagged, at)           # made, and not marked as finished
+            self.assertNotIn("apprunner create-service", [" ".join(d[:2]) for d in cloud.did])
+            cloud.stops_at, first = None, len(cloud.did)
+            code, said = run(cloud, *self.ARGS)
+            self.assertEqual(code, 0, said)
+            again = [d[1] for d in cloud.did[first:] if d[0] == "s3api"]
+            self.assertEqual(again, settings, at)                            # every setting, and never a second bucket
+            self.assertIn("Finished setting up the bucket", said)
+            self.assertTrue(cloud.tagged)
+
+    def test_a_bucket_of_the_name_that_this_tool_did_not_make_is_never_taken_over(self):
+        def someone_elses(**how):
+            cloud = Cloud()
+            cloud.bucket = True
+            for k, v in how.items():
+                setattr(cloud, k, v)
+            return cloud
+        for how in ({"holds": True},                                                     # something is kept in it
+                    {"other_tags": [{"Key": "team", "Value": "platform"}]},              # tagged by somebody, not by this tool
+                    {"other_tags": [{"Key": "project", "Value": "something-else"}]},
+                    {"rules": [{"ID": "their-own"}]},                                    # a rule this tool does not set
+                    {"rules": [{"ID": "old-versions"}, {"ID": "their-own"}]}):
+            cloud = someone_elses(**how)
+            code, said = run(cloud, *self.ARGS)
+            self.assertEqual((code, cloud.did), (2, []), how)                            # nothing written over, and nothing else made either
+            self.assertIn("did not make", said)
+            self.assertIn("put the tag project=factory back", said)
+        ours = someone_elses(rules=[{"ID": "old-versions"}])                             # stopped just before the tag: this tool's own rule and nothing else
+        self.assertEqual(run(ours, *self.ARGS)[0], 0)
+        self.assertTrue(ours.tagged)
+
+    def test_what_can_be_refused_is_asked_before_anything_is_made(self):
+        role = Cloud()
+        role.roles.add("factory-floor-shop")
+        role.inline["factory-floor-shop"] = ["something-wider"]
+        bucket = Cloud()
+        bucket.bucket = bucket.holds = True
+        zone = Cloud()
+        zone.zone = [{"Name": "shop.floor.example.com.", "Type": "CNAME", "ResourceRecords": [{"Value": "old.awsapprunner.com"}]}]
+        for cloud, more, words in ((role, (), "allows other things"), (bucket, (), "did not make"), (zone, ("--zone", "Z0123456789ABC"), "saying something else")):
+            code, said = run(cloud, *self.ARGS, *more)
+            self.assertEqual((code, cloud.did), (2, []), words)              # no bucket, no role, no service
+            self.assertIn(words, said)
+            self.assertFalse(cloud.bucket and not (cloud is bucket))
+        other = Cloud()                                  # a neighbouring name in the zone is not this one
+        other.zone = [{"Name": "shop.floor.example.com.zz.", "Type": "A", "ResourceRecords": [{"Value": "192.0.2.1"}]}]
+        self.assertEqual(run(other, *self.ARGS, "--zone", "Z0123456789ABC")[0], 0)
 
     def test_a_role_that_cannot_be_used_stops_it_before_anything_is_made(self):
         cloud = Cloud()
@@ -256,7 +329,14 @@ class Creates(unittest.TestCase):
         code, said = run(cloud, *self.ARGS, "--zone", "Z0123456789ABC")
         self.assertEqual(code, 2)
         self.assertIn("saying something else", said)
-        self.assertNotIn("route53 change-resource-record-sets", [" ".join(d[:2]) for d in cloud.did])
+        self.assertEqual(cloud.did, [])                  # asked before anything was made
+        late = Cloud()                                   # a name that turns up in the zone after the floor was made is still never written over
+        run(late, *self.ARGS)
+        late.zone = [{"Name": "_x.shop.floor.example.com.", "Type": "TXT", "ResourceRecords": [{"Value": "\"theirs\""}]}]
+        code, said = run(late, *self.ARGS, "--zone", "Z0123456789ABC")
+        self.assertEqual(code, 2)
+        self.assertIn("saying something else", said)
+        self.assertNotIn("route53 change-resource-record-sets", [" ".join(d[:2]) for d in late.did])
 
     def test_a_name_taken_by_another_project_and_bad_words_are_refused_before_anything_is_made(self):
         taken = Cloud(service("shop"))
@@ -301,13 +381,19 @@ class Images(unittest.TestCase):
             def __init__(self, out="", code=0, err=""):
                 self.stdout, self.returncode, self.stderr = out, code, err
 
-        def build(tags="v1.2.3\n", archive=b"TAR"):
+        where = []
+
+        def build(tags="v1.2.3\n", archive=b"TAR", top="/somewhere/factory\n"):
             cloud, did, said = Cloud(images=()), [], []
+            del where[:]
 
             def local(argv, **kw):
                 did.append((argv, kw.get("input")))
+                where.append((argv[:2], kw.get("cwd")))
                 if argv[:2] == ["git", "show"]:
                     return Ran('__version__ = "1.2.3"\n')
+                if argv[:2] == ["git", "rev-parse"]:
+                    return Ran(top)
                 if argv[:2] == ["git", "tag"]:
                     return Ran(tags)
                 if argv[:2] == ["git", "archive"]:
@@ -325,6 +411,12 @@ class Images(unittest.TestCase):
         built, = [(argv, given) for argv, given in did if argv[:3] == ["docker", "buildx", "build"]]
         self.assertEqual((built[0][-1], built[1]), ("-", b"TAR"))            # the commit as git packed it, not the files lying here
         self.assertIn(["git", "archive", "--format=tar", "HEAD"], [argv for argv, _ in did])
+        # Packed at the top of the checkout, whichever directory it was run from: git packs only the directory it is in.
+        self.assertIn((["git", "archive"], "/somewhere/factory"), where)
+        code, said, did = build(top="")
+        self.assertEqual(code, 2)
+        self.assertIn("at the top of a checkout", said)
+        self.assertFalse([argv for argv, _ in did if argv[0] == "docker"])
         for tags in ("", "v1.2.30\nv0.1.2.3\n", "1.2.3\n"):                 # a later commit that kept the number is not the tagged one
             code, said, did = build(tags=tags)
             self.assertEqual(code, 2)
@@ -332,6 +424,45 @@ class Images(unittest.TestCase):
             self.assertFalse([argv for argv, _ in did if argv[0] == "docker"])
         code, said, did = build(archive=b"")
         self.assertEqual(code, 2)
+
+
+    def test_run_from_a_directory_inside_the_checkout_the_whole_commit_is_packed(self):
+        import os
+        import subprocess
+        import tempfile
+        os.environ["AWS_REGION"] = REGION
+        git = lambda *a, at: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a], cwd=at, capture_output=True, check=True)      # noqa: E731
+        with tempfile.TemporaryDirectory() as made:
+            top = pathlib.Path(made).resolve()
+            (top / "factory").mkdir()
+            (top / "hosting").mkdir()
+            (top / "factory" / "__init__.py").write_text('__version__ = "1.2.3"\n')
+            (top / "hosting" / "Dockerfile").write_text("FROM scratch\n")
+            git("init", "-q", at=top)
+            git("add", ".", at=top)
+            git("commit", "-q", "-m", "one", at=top)
+            git("tag", "v1.2.3", at=top)
+            cloud, packed = Cloud(images=()), []
+
+            def local(argv, **kw):
+                if argv[0] == "git":
+                    return subprocess.run(argv, **kw)      # git itself, in the made-up checkout
+                if argv[:3] == ["docker", "buildx", "build"]:
+                    import io as _io
+                    import tarfile
+                    packed.extend(tarfile.open(fileobj=_io.BytesIO(kw["input"])).getnames())
+                if argv[:2] == ["docker", "push"]:
+                    cloud.images.add("1.2.3")
+                return Done("")
+            here = os.getcwd()
+            os.chdir(top / "hosting")
+            try:
+                code = floor.image(floor.Aws(run=cloud, say=lambda text: None, sleep=lambda s: None), "1.2.3", run=local)
+            finally:
+                os.chdir(here)
+        self.assertEqual(code, 0)
+        self.assertIn("hosting/Dockerfile", packed)                          # not only the directory it was run in
+        self.assertIn("factory/__init__.py", packed)
 
 
 if __name__ == "__main__":

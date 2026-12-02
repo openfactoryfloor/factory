@@ -23,7 +23,7 @@ Nothing from the last minute is written: a second that is still going on has not
 it. The next export has it.
 
 Two things are read as they are at the time of the export, and so can differ between two exports of one event: who
-(`actor`), since an account can be renamed, and the link (`evidence`), since a review record can be deleted, after
+(`actor`), since an account can be renamed and a record's marker can be edited, and the link (`evidence`), since a review record can be deleted, after
 which the gate is named in its place, and a repository can be renamed. And a later export can lack events an
 earlier one had; docs/EVENTS.md lists the ways known (a force-push, an earlier close, commits shared with another
 pull request, a deleted review record, a pull request leaving the list that is read).
@@ -38,7 +38,8 @@ What it cannot see, because GitHub does not keep it or the gate never said it:
   - which commit was a pull request's head at a given time: so the gate's statuses are read only on the commit
     that is its head now and on commits a review record posted on it (by anyone) names. An earlier head nobody
     reviewed leaves no review events;
-  - who an account is. A person's login may be driven by an agent.
+  - who an account is. A person's login may be driven by an agent. A review record can say so itself (`by=agent`
+    in its marker), and then the review is the agent's, posted from that account: the record's own word, unproven.
 What the review station decided is read from the statuses the gate set. A status is not signed: anyone who can write to
 the repository can set one under the gate's name, and it will be read as the gate's.
 """
@@ -131,6 +132,24 @@ def actor_of(user: dict | None, automatic: dict | None = None) -> dict | None:
     if automatic and login == automatic.get("account") and (user or {}).get("type") == "Bot":
         return {"kind": "agent", "id": login}
     return {"kind": "system" if (user or {}).get("type") == "Bot" else "person", "id": login}
+
+
+def reviewer_of(comment: dict | None, automatic: dict | None = None) -> dict | None:
+    """Who did a review, as its record says. A record posted from a person's account whose marker says `by=agent`
+    was done by an agent working through that account: {"kind": "agent", "via": the account}. That is the record's
+    own statement, made by whoever posted it; nothing proves it. The automatic reviewer is known by its account and
+    signature, never by what a marker says, and a marker cannot make a person of a bot."""
+    actor = actor_of((comment or {}).get("user"), automatic)
+    if actor and actor["kind"] == "person" and review_gate.stated_reviewer((comment or {}).get("body")) == "agent":
+        return {"kind": "agent", "via": actor["id"]}
+    return actor
+
+
+def agent_words(actor: dict, named) -> str:
+    """An agent that reviewed, in words. `named` turns an account into the name the caller shows (or None)."""
+    if "via" not in actor:
+        return "the automatic reviewer"
+    return f"an independent agent, posted from {named(actor.get('via')) or 'a person'}'s account"
 
 
 class Writer:
@@ -499,7 +518,7 @@ def review_events(out: Writer, gh, number: int, sha: str, station: str, context:
             match = [c for c in records if c["marker"] == (sha.lower(), verdict) and (c.get("created_at") or "") <= when]
             comment = max(match, key=lambda c: (c.get("created_at") or "", c.get("id") or 0), default=None)
             out.add("station.finished", when, number, sha, (*src, "finished"), station=station, outcome=kind,
-                    actor=actor_of((comment or {}).get("user"), automatic) or gate,
+                    actor=reviewer_of(comment, automatic) or gate,
                     evidence=(comment or {}).get("html_url") or link,
                     reason={"code": code, "text": text} if kind == SENT_BACK else None)
         elif kind == SKIPPED:

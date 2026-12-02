@@ -153,6 +153,8 @@ def review(gh, number: int) -> dict:
     return {"repository": gh.repo, "review": number, "change": int(change.group(1)) if change else None,
             "commit": marker[0], "verdict": marker[1], "note": NOTE,
             "by": status.name((comment.get("user") or {}).get("login")), "posted": comment.get("created_at"),
+            # Who the record itself says did the review ("agent", "person" or None): the poster's own statement.
+            "reviewer": review_gate.stated_reviewer(comment.get("body")),
             "url": comment.get("html_url") if isinstance(comment.get("html_url"), str) else None,
             "verified": False, "text": text[:REVIEW_LIMIT], "cut_short": cut}
 
@@ -164,7 +166,8 @@ def review_text(r: dict) -> str:
                        for i, row in enumerate(status.their_lines("> ", status.one_line(line, LINE_LIMIT), indent="")))
     on = f" on change #{r['change']}" if r.get("change") else ""
     head = (f"Review {r['review']} in {r['repository']}{on}: verdict {r['verdict']} on commit {r['commit'][:7]}, "
-            f"posted {str(r['posted'])[:10]} by {r['by'] or 'an account whose name is not shown'}.")
+            f"posted {str(r['posted'])[:10]} by {r['by'] or 'an account whose name is not shown'}."
+            + {"agent": " The record says an agent did the review.", "person": " The record says a person did the review."}.get(r.get("reviewer"), ""))
     tail = "(cut short: the review, or a line of it, is longer than is given here)\n\n" if r["cut_short"] else ""
     own = [head, "", "This is what that account posted as a review record. The connector has not checked that the "
            "account may review here, or that the review check counted this record: on a public repository anyone can "
@@ -176,7 +179,7 @@ def review_text(r: dict) -> str:
 
 def who(event: dict) -> str | None:
     actor = event.get("actor") or {}
-    return "the automatic reviewer" if actor.get("kind") == "agent" else status.name(actor.get("id")) if actor.get("kind") == "person" else None
+    return status.events.agent_words(actor, status.name) if actor.get("kind") == "agent" else status.name(actor.get("id")) if actor.get("kind") == "person" else None
 
 
 STEPS = {"change.opened": "opened", "change.updated": "a new version was pushed", "change.merged": "accepted into the main line",

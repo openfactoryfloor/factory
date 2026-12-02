@@ -44,7 +44,7 @@ OUTCOME = {events.PASSED: "passed", events.SENT_BACK: "sent_back", events.SKIPPE
 def who(event: dict) -> str | None:
     actor = event.get("actor") or {}
     if actor.get("kind") == "agent":
-        return "the automatic reviewer"
+        return events.agent_words(actor, lambda login: login if isinstance(login, str) else None)
     if actor.get("kind") == "person" and isinstance(actor.get("id"), str):
         return actor["id"]
     return None

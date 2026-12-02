@@ -24,7 +24,12 @@ COST AGAINST OUTCOME. Each run is put to the change it was for, and each change 
 closed without merging, or still open. GitHub itself ties a run to a change only while the change is open, so a run
 is tied here by its branch: a run a pull request started is the change's whose branch it ran on, while that change was
 open. A builder's run is the change's that was opened from a `factory/item-` branch while it ran. A run started by a
-comment, a schedule, a push to the main branch or a release is on no one change, and is counted as that.
+comment is the change's whose title it carries, when exactly one change open at the time has that title. A run started
+by a schedule, a push to the main branch or a release is on no one change, and is counted as that.
+
+BY RELEASE LINE AND BY HOPPER, when the factory file has them. A change is on a line when a file it changes is one the
+line's `feeds` name: one more question to GitHub for each change that had a run (its first hundred files). A change
+the builder built came from the hopper whose label its request carries: one more question for each built change.
 
 Workflows are named as the factory knows them where it does (its own, and each release line's workflow and watch
 from the factory file); the rest are the project's own, and are listed by their file's name.
@@ -40,7 +45,7 @@ import re
 import sys
 import urllib.error
 
-from . import config, review_gate
+from . import config, hoppers, release_gate, review_gate, risk
 from .reviewer import SPEND_TITLE
 
 PRICES = {"linux": 0.006, "windows": 0.010, "macos": 0.062}      # US dollars a minute, standard machines, GitHub's 2026 list
@@ -57,6 +62,14 @@ ON_A_CHANGE = ("pull_request", "pull_request_target", "pull_request_review", "pu
 ORDINARY = ("reviewer.yml", "review.yml", "builder.yml", "gate.yml", "review-gate.yml", "hopper-review.yml", "hopper-leftovers.yml", "reviewer-health.yml", "review-health.yml")
 AFTER_CLOSING = datetime.timedelta(minutes=5)                   # a run started by the closing itself comes a little after it
 ASKS_A_MODEL = ("the automatic reviewer", "the builder", "the hopper review", "the reviewer's health check")
+BY_A_COMMENT = ("issue_comment",)                               # a run started by a comment: GitHub titles it with the title of what was commented on
+LINES_ASKED = 500                                               # at most this many changes are asked which files they change, the dearest first
+# What tells a workflow file as the factory's: it runs one of the factory's programs; or it calls a workflow of a
+# repository called factory; or it calls a workflow and hands it `factory_ref` (as every one of the factory's asks).
+RUNS_IT = re.compile(r"-m\s+factory\.[a-z_]+")
+CALLS_IT = re.compile(r"^\s*(?:-\s+)?uses:\s*[\"']?[A-Za-z0-9_.-]+/factory/\.github/workflows/[A-Za-z0-9._-]+\.ya?ml@", re.M)
+CALLS_ONE = re.compile(r"^\s*(?:-\s+)?uses:\s*[\"']?(?:\./|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/)\.github/workflows/[A-Za-z0-9._-]+\.ya?ml", re.M)
+HANDS_REF = re.compile(r"^\s*factory_ref:", re.M)
 
 
 def when(text) -> datetime.datetime | None:
@@ -77,14 +90,21 @@ def machine(labels) -> str:
     return "windows" if "windows" in said else "macos" if "macos" in said else "linux"
 
 
-def is_ours(gh, file: str) -> bool:
+def is_ours(gh, file: str) -> bool | None:
     """Does a workflow with an ordinary name run the factory? Its own text says: it calls one of the factory's
-    workflows, or runs one of its programs. One question; a file that cannot be read is the project's own."""
+    workflows, or runs one of its programs. Comments are not the workflow's text: a line that only mentions the
+    factory tells nothing. One question. A file that is not there is the project's own; None when GitHub would not
+    let it be read (refused, or failing), so that the report can say the name went unchecked."""
     try:
         text = gh.raw_file(f".github/workflows/{file}", "HEAD")
-    except (urllib.error.HTTPError, OSError, ValueError):
+    except urllib.error.HTTPError as e:
+        return False if e.code == 404 else None
+    except (OSError, ValueError):
+        return None
+    if not isinstance(text, str):
         return False
-    return isinstance(text, str) and bool(re.search(r"/factory/\.github/workflows/|-m factory\.", text))
+    said = "\n".join(re.split(r"(?:^|\s)#", line, maxsplit=1)[0] for line in text.splitlines())
+    return bool(RUNS_IT.search(said) or CALLS_IT.search(said) or (CALLS_ONE.search(said) and HANDS_REF.search(said)))
 
 
 def names(cfg: dict | None) -> dict:
@@ -122,7 +142,9 @@ def ended(pr: dict, bin_label: str | None) -> str:
 def change_of(run: dict, pulls: list[dict], builder: bool) -> int | None:
     """The one change a run was for, or None. GitHub's own word first (it gives one only while the change is open);
     then the branch a pull request's run was on, while that change was open; then, for a builder's run, the change
-    opened from a `factory/item-` branch while it ran. Two that fit are none: a guess is not a tie."""
+    opened from a `factory/item-` branch while it ran; then, for a run a comment started, the change whose title the
+    run carries (GitHub titles such a run with the title of what was commented on, as it was then), open at the
+    time. Two that fit are none: a guess is not a tie."""
     own = [p.get("number") for p in run.get("pull_requests") or [] if isinstance(p, dict) and type(p.get("number")) is int]
     if len(own) == 1:
         return own[0]
@@ -138,6 +160,12 @@ def change_of(run: dict, pulls: list[dict], builder: bool) -> int | None:
             opened, closed = when(pr.get("created_at")), when(pr.get("closed_at"))
             if head.get("ref") == run["head_branch"] and (not source or not theirs or source == theirs) \
                     and opened and opened - AFTER_CLOSING <= began and (not closed or began <= closed + AFTER_CLOSING):
+                fits.append(pr["number"])
+    elif run.get("event") in BY_A_COMMENT:
+        said = run.get("display_title")
+        for pr in pulls:
+            opened, closed = when(pr.get("created_at")), when(pr.get("closed_at"))
+            if isinstance(said, str) and said.strip() and pr.get("title") == said and opened and opened <= began and (not closed or began <= closed + AFTER_CLOSING):
                 fits.append(pr["number"])
     elif builder and finished and run.get("status") == "completed":
         for pr in pulls:
@@ -176,6 +204,70 @@ def notes(gh, run_id) -> tuple[list[dict], list]:
     return found, jobs
 
 
+def total(these: list[dict], **named) -> dict:
+    return {**named, "changes": len(these), "runs": sum(c["runs"] for c in these), "machine_usd": round(sum(c["machine_usd"] for c in these), 4), "model_usd": round(sum(c["model_usd"] for c in these), 4)}
+
+
+def by_line(gh, cfg: dict | None, changes: dict) -> dict | None:
+    """What the changes cost, by the release line each is on; None when the factory file has no lines (or none that
+    can be used). A change is on a line when a file it changes is one the line's `feeds` name, at either end of a
+    rename. GitHub's list of changes does not say which files each changes, so each change that had a run is asked
+    about: one question each, for its first hundred files, the dearest LINES_ASKED changes and no more. A change
+    on two lines is counted under each."""
+    try:
+        lines = release_gate.lines(cfg or {})
+    except release_gate.GateError:
+        return None
+    if not lines:
+        return None
+    on, none, long = {line["id"]: [] for line in lines}, [], 0
+    dearest = sorted(changes.values(), key=lambda c: -(c["machine_usd"] + c["model_usd"]))
+    for c in dearest[:LINES_ASKED]:
+        try:
+            files = gh.get(f"pulls/{c['change']}/files?per_page=100") or []
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            files = []
+        long += len(files) >= 100
+        named = [n for f in files if isinstance(f, dict) for n in (f.get("filename"), f.get("previous_filename")) if isinstance(n, str) and n]
+        mine = [line["id"] for line in lines if any(risk.first_match(n, line["feeds"]) for n in named)]
+        for ident in mine:
+            on[ident].append(c)
+        if not mine:
+            none.append(c)
+    return {"lines": [total(on[line["id"]], line=line["id"]) for line in lines], "on_no_line": total(none), "not_asked": total(dearest[LINES_ASKED:]),
+            "asked": len(dearest[:LINES_ASKED]), "more_files": long}
+
+
+def by_hopper(gh, cfg: dict | None, changes: dict, pulls: list[dict]) -> dict | None:
+    """What the changes the builder built cost, by the hopper each came from; None when the factory file has no
+    hoppers (or none that can be used). A built change comes from a `factory/item-<n>` branch of this repository,
+    and request <n>'s hopper is the first whose label it carries now: one question for each built change."""
+    try:
+        wanted = (hoppers.settings(cfg or {}) or {}).get("hoppers") or []
+    except hoppers.HopperError:
+        return None
+    if not wanted:
+        return None
+    of, none, asked = {h["id"]: [] for h in wanted}, [], 0
+    for pr in pulls:
+        item = hoppers.built_for(pr, gh.repo)
+        if item is None or pr.get("number") not in changes:
+            continue
+        asked += 1
+        try:
+            request = gh.get(f"issues/{item}")
+        except urllib.error.HTTPError as e:
+            if e.code not in (404, 410):
+                raise
+            request = None                               # the request is gone: the change is still counted, under no hopper
+        labels = {str(lb.get("name") or "").lower() for lb in (request or {}).get("labels") or [] if isinstance(lb, dict)} if isinstance(request, dict) and "pull_request" not in request else set()
+        mine = next((h["id"] for h in wanted if h["label"].lower() in labels), None)
+        (of[mine] if mine else none).append(changes[pr["number"]])
+    return {"hoppers": [total(of[h["id"]], hopper=h["id"]) for h in wanted], "no_hopper": total(none), "asked": asked}
+
+
 def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: datetime.datetime | None = None) -> dict:
     now = now or datetime.datetime.now(datetime.timezone.utc)
     since = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -207,14 +299,17 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
     the_bin = ((cfg or {}).get("raw") or {}).get("bin")
     bin_label = the_bin.get("label") if isinstance(the_bin, dict) and isinstance(the_bin.get("label"), str) else None
     how = {pr["number"]: ended(pr, bin_label) for pr in pulls}
-    rows, changes, asked, checked = {}, {}, 0, set()
+    rows, changes, asked, checked, unchecked = {}, {}, 0, set(), []
     untied = {"runs": 0, "machine_usd": 0.0, "model_usd": 0.0}
     for run in runs:
         file = str(run.get("path") or "").rsplit("/", 1)[-1] or "(unnamed)"
         if file in ORDINARY and file in known and file not in checked:
             checked.add(file)
-            if not is_ours(gh, file):
-                del known[file]
+            ours = is_ours(gh, file)
+            if not ours:
+                del known[file]                          # the project's own, or not known to be the factory's
+            if ours is None:
+                unchecked.append(file)
         what = known.get(file)
         row = rows.setdefault(file, {"workflow": file, "what": what, "runs": 0, "minutes": {"linux": 0, "windows": 0, "macos": 0}, "calls": 0, "tokens": 0, "model_usd": 0.0})
         row["runs"] += 1
@@ -252,10 +347,12 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
         if these:
             outcomes.append({"ended": word, "changes": len(these), "runs": sum(c["runs"] for c in these),
                              "machine_usd": round(sum(c["machine_usd"] for c in these), 4), "model_usd": round(sum(c["model_usd"] for c in these), 4)})
+    lines, from_hoppers = (by_line(gh, cfg, changes), by_hopper(gh, cfg, changes, pulls)) if changes else (None, None)
     for c in [*top, untied]:
         c["machine_usd"], c["model_usd"] = round(c["machine_usd"], 4), round(c["model_usd"], 4)
     return {"repository": gh.repo, "days": days, "as_of": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "exact": exact, "public": public, "prices": prices, "cut_short": cut,
             "runs": len(runs), "workflows": ordered, "changes": top, "outcomes": outcomes, "on_no_change": untied, "changes_cut_short": changes_cut,
+            "by_line": lines, "by_hopper": from_hoppers, "names_not_checked": sorted(unchecked),
             "machine_usd": round(sum(r["machine_usd"] for r in ordered), 2), "model_usd": round(sum(r["model_usd"] for r in ordered), 2),
             "model_calls": sum(r["calls"] for r in ordered), "model_runs_read": asked}
 
@@ -282,6 +379,9 @@ def render(report: dict) -> str:
     for r in report["workflows"]:
         label = r["what"] or r["workflow"]
         out.append(f"  {label[:34]:<34} {r['runs']:>5} {sum(r['minutes'].values()):>8} {money(r['machine_usd']):>10} {r['calls'] or '':>6} {money(r['model_usd']) if r['calls'] else '':>9}")
+    if report.get("names_not_checked"):
+        out.append(f"  NOT CHECKED: GitHub would not let {', '.join(report['names_not_checked'])} be read, so whether {'it is' if len(report['names_not_checked']) == 1 else 'they are'} the factory's is not known.")
+        out.append("  Listed as the project's own, and no model calls were read for " + ("it." if len(report["names_not_checked"]) == 1 else "them."))
     if report["runs"]:
         out += ["", "  What it went on, by how each change ended (as each stands now):"]
         for o in report["outcomes"]:
@@ -290,10 +390,26 @@ def render(report: dict) -> str:
         rest = report["on_no_change"]
         if rest["runs"]:
             out.append(f"    {'on no one change':<24} {'':>12} {rest['runs']:>5} runs   machines {money(rest['machine_usd']):>8}   model {money(rest['model_usd']):>8}")
-        out.append("  A run is put to a change by the branch it ran on. Runs started by a comment, a schedule, a release or a push to")
-        out.append("  the main branch are on no one change; so is a builder's run that opened no change, or built one again.")
+        out.append("  A run is put to a change by the branch it ran on; a run a comment started, by the change's title. Runs started by a")
+        out.append("  schedule, a release or a push to the main branch are on no one change; so is a builder's run that opened no change, or")
+        out.append("  built one again, and a comment's run whose title is no one open change's.")
         if report["changes_cut_short"]:
             out.append(f"  NOT EVERY CHANGE WAS READ (more than {CHANGE_PAGES * 100:,} were touched in the period): some runs counted as on no change are a change's.")
+    row = lambda name, t: f"    {name[:24]:<24} {t['changes']:>4} change{'s' if t['changes'] != 1 else ' '} {t['runs']:>5} runs   machines {money(t['machine_usd']):>8}   model {money(t['model_usd']):>8}"      # noqa: E731
+    lines = report.get("by_line")
+    if lines:
+        out += ["", f"  By release line (the changes whose files feed each; one question to GitHub for each of {lines['asked']} changes):"]
+        out += [row(t["line"], t) for t in lines["lines"]]
+        out += [row(name, lines[key]) for key, name in (("on_no_line", "on no line"), ("not_asked", "not asked about")) if lines[key]["changes"]]
+        if sum(t["changes"] for t in lines["lines"]) + lines["on_no_line"]["changes"] > lines["asked"]:
+            out.append("  A change on two lines is counted under each, so these add up to more than was spent.")
+        if lines["more_files"]:
+            out.append(f"  {lines['more_files']} change{'s' if lines['more_files'] != 1 else ''} had a hundred files or more: only the first hundred were read, so a line may be missing one.")
+    built = report.get("by_hopper")
+    if built and built["asked"]:
+        out += ["", "  What the builder built, by the hopper each request came from:"]
+        out += [row(t["hopper"], t) for t in built["hoppers"] if t["changes"]]
+        out += [row("no hopper now", built["no_hopper"])] if built["no_hopper"]["changes"] else []
     if report["changes"]:
         out += ["", "  The changes that cost most:"]
         for c in report["changes"]:

@@ -173,6 +173,14 @@ def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> b
     # The newest attempt is the one the run's own success speaks for: a job that failed in it without failing the run
     # was allowed to (`continue-on-error`: a closing step such as tidying an issue), and does not unmake the release.
     # An earlier attempt has nothing to speak for it, and must be clean.
+    #
+    # Only `failure` is allowed so. A job that hit its time limit, or was cancelled, or whose machine never started
+    # (`timed_out`, `cancelled`, `startup_failure` and the rest) still unmakes the release, a closing job's too.
+    # GitHub's account of a job gives its name and how it ended, and nothing that says which job releases or whether
+    # it was marked as allowed to fail; so a closing job that timed out cannot be told from a production job that
+    # was cancelled half way (by a person, or by a newer run in its `concurrency` group). To count the first would
+    # be to count the second, and what that release carried would never be judged again. Not counting it costs a
+    # longer stretch for the next gate to judge, which errs towards holding.
     newest = run.get("run_attempt") if type(run.get("run_attempt")) is int else None
     clean = lambda of_one: all(j.get("conclusion") in ("success", "skipped") for j in of_one)      # noqa: E731
     allowed = lambda n, of_one: n is not None and n == newest and all(j.get("conclusion") in ("success", "skipped", "failure") for j in of_one)      # noqa: E731

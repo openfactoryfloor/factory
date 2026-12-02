@@ -1511,6 +1511,15 @@ class SignIns:
             return None                                  # the token lapsed and could not be renewed: signed out
         return held["projects"]
 
+    def left(self, sid: str | None) -> int | None:
+        """How many whole seconds this session has before it must end, rounded down; None when nobody is signed in
+        by it. It only looks: nothing is renewed, brought back or asked of anybody. A hosted server gives the
+        session's cookie this lifetime, so the browser lets go of it when the server would."""
+        with self.lock:
+            held = self.signed.get(sid) if isinstance(sid, str) else None
+            left = int(held["until"] - self.clock()) if held is not None else 0
+        return left if left > 0 else None
+
     def out(self, sid: str | None) -> None:
         with self.lock:
             self.pending.pop(sid, None)
@@ -1598,8 +1607,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             """Whose `Projects` this request is answered from: the server's own, or the signed-in person's."""
             return projects if signins is None else signins.projects_for(self._sid())
 
-        def _json(self, code: int, body: dict, cookie: str | None = None) -> None:
-            self._cookie = cookie
+        def _json(self, code: int, body: dict, cookie: str | None = None, lasts: int | None = None) -> None:
+            self._cookie, self._lasts = cookie, lasts
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
 
         def _send(self, code: int, kind: str, body: bytes, more: tuple = ()) -> None:
@@ -1609,9 +1618,14 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             if getattr(self, "_cookie", None) is not None:      # a session's name: not for the page's script, and only for this site
+                # Hosted, a signed-in session's cookie lasts as long as the session has left and no longer (`lasts`,
+                # from SignIns.left): closing the browser does not sign anybody out, and the browser lets go of the
+                # cookie when the server would. It is given once, when the session is made. Nothing gives it again
+                # later (not a renewal, not a restart), so nothing can make it last longer.
+                lasts = getattr(self, "_lasts", None)
                 self.send_header("Set-Cookie", f"{site.cookie}={self._cookie}; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if site.hosted else "")
-                                 + ("" if self._cookie else "; Max-Age=0"))
-                self._cookie = None
+                                 + (f"; Max-Age={int(lasts)}" if self._cookie and site.hosted and lasts and lasts > 0 else "" if self._cookie else "; Max-Age=0"))
+                self._cookie = self._lasts = None
             for name, value in more:
                 self.send_header(name, value)
             if site.hosted:                              # this address is only ever https
@@ -1627,8 +1641,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             and a `Strict` cookie is not sent on one. It opens nothing: it only names an attempt, for ten minutes."""
             return "Set-Cookie", f"{attempt_cookie}={held}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={ATTEMPT_SECONDS if held else 0}"
 
-        def _said(self, code: int, title: str, words: list[str], ways=AGAIN, go: str = "", cookie: str | None = None, more: tuple = ()) -> None:
-            self._cookie = cookie
+        def _said(self, code: int, title: str, words: list[str], ways=AGAIN, go: str = "", cookie: str | None = None, more: tuple = (), lasts: int | None = None) -> None:
+            self._cookie, self._lasts = cookie, lasts
             # (No address is passed on from these pages: the one GitHub sent the browser back to carries its code.)
             self._send(code, "text/html; charset=utf-8", said_page(title, words, ways, go), (("Referrer-Policy", "no-referrer"), *more))
 
@@ -1663,7 +1677,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 # Signed in. The session's cookie is `SameSite=Strict`, and this visit was begun by github.com, so
                 # the browser is not simply sent on: it is shown this page, which goes to the floor itself. That
                 # next visit is one this server's own page began.
-                return self._said(200, "Signed in", ["Opening the factory floor…"], (("/", "Open the factory floor"),), go="/", cookie=sid, more=gone)
+                return self._said(200, "Signed in", ["Opening the factory floor…"], (("/", "Open the factory floor"),), go="/", cookie=sid, more=gone, lasts=signins.left(sid))
             if how == "not_allowed":
                 several = len(signins.projects) > 1
                 return self._said(403, "This factory is not open to you",
@@ -1733,7 +1747,13 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                     if where == "/api/v1/sign-out":
                         signins.out(self._sid())
                         return self._json(200, {"signed_in": False}, cookie="")
-                    return self._json(200, {"state": signins.check(self._sid())})
+                    sid = self._sid()
+                    state = signins.check(sid)
+                    # Signed in by a code: the cookie given at the start, which named only an attempt, is given
+                    # again with the lifetime the session has left. (Asked again later it says the time left
+                    # then, never more.)
+                    left = signins.left(sid) if state == "signed_in" and site.hosted else None
+                    return self._json(200, {"state": state}, cookie=sid if left else None, lasts=left)
                 except signin.SignInError as e:
                     return self._json(503, {"error": str(e)})
                 except Exception as e:  # noqa: BLE001

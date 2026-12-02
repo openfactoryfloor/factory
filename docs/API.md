@@ -91,7 +91,7 @@ On a server started with `--sign-in`, `/me` answers `sign_in: true` and `signed_
 | | Request | Answer |
 |---|---|---|
 | Begin | `POST /api/v1/sign-in` | `user_code`, `verification_uri`, `interval`, `expires_in`; sets the session cookie |
-| Has the person approved? | `POST /api/v1/sign-in/check` | `state`: `waiting`, `signed_in`, `refused` or `expired`; on a hosted server also `not_allowed` (GitHub does not let them in to this project) and `unchecked` (GitHub would not say) |
+| Has the person approved? | `POST /api/v1/sign-in/check` | `state`: `waiting`, `signed_in`, `refused` or `expired`; on a hosted server also `not_allowed` (GitHub does not let them in to this project) and `unchecked` (GitHub would not say). On a hosted server, `signed_in` comes with the session cookie given again, now with its lifetime (below) |
 | End | `POST /api/v1/sign-out` | clears the session |
 
 These are POSTs under the same rules as deciding (the server's own page only). GitHub is asked no more often than it said. A server that signs people in with one click (`one_click: true`) refuses the first two: 403 with `error` in words, no cookie, and nothing asked of GitHub ([why](HOSTING.md#signing-in-with-one-click)). The device code and the token never leave the server ([`factory/signin.py`](../factory/signin.py)).
@@ -107,7 +107,7 @@ An attempt is good once: a callback that carries its `state` spends it, whatever
 
 **After a restart of a server that keeps sign-ins**, the same cookie is good again, and nothing about any request changes. The first request that carries it waits while the server has the session's kept refresh token unlocked, renews it at GitHub and asks the door afresh. If any of those says no, or cannot be asked just then, the request answers 401 with `sign_in: true` as for anybody not signed in, and the cookie is left alone: when it was only that KMS or GitHub could not be asked, the same cookie works a little later.
 
-A [hosted server](HOSTING.md) (`--hosted https://NAME`) answers at that address only, expects `Origin: https://NAME` on every POST, names its cookie `__Host-factory_session`, says in `/me` whom it lets in (`let_in`: `write` or `read`), answers 429 to a caller who begins sign-ins too often (either way), and answers `ok` at `/healthz`. It may answer for [several projects](HOSTING.md#several-projects-on-one-server): then `/projects` is the list of the asker's own.
+A [hosted server](HOSTING.md) (`--hosted https://NAME`) answers at that address only, expects `Origin: https://NAME` on every POST, names its cookie `__Host-factory_session` and gives it, when somebody is signed in (the answer to `/signin/callback`, or to `/sign-in/check` saying `signed_in`), `Max-Age` equal to the whole seconds the session has left before it must end, so the browser keeps it across being closed and no longer than the server honours it; no other answer sets it again (not after a token is renewed, and not after a restart of a server that keeps sign-ins), and `/sign-in/check` asked again says the time left then, never more; says in `/me` whom it lets in (`let_in`: `write` or `read`), answers 429 to a caller who begins sign-ins too often (either way), and answers `ok` at `/healthz`. It may answer for [several projects](HOSTING.md#several-projects-on-one-server): then `/projects` is the list of the asker's own.
 
 ## History
 

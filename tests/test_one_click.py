@@ -709,7 +709,7 @@ class OverTheWire(unittest.TestCase):
         session = set_["__Host-factory_session"]
         for part in ("Path=/", "HttpOnly", "Secure", "SameSite=Strict"):
             self.assertIn(part, session.split("; "))
-        self.assertNotIn("Max-Age", session)
+        self.assertIn(f"Max-Age={app.RENEWED_SECONDS}", session.split("; "))      # it lasts as long as the session may, and no longer
         self.assertIn("Max-Age=0", set_["__Host-factory_signin"])               # the attempt's cookie is taken away
         self.assertNotIn(pair_.split("=", 1)[1], session)                       # the session is not named as the attempt was
         mine = session.split(";")[0]

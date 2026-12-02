@@ -911,9 +911,9 @@ class OverTheWire(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def ask(self, method, path, sid=None):
+    def ask(self, method, path, sid=None, more=()):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        headers = {"Host": NAME, "X-Forwarded-For": "203.0.113.9", **({"Cookie": f"__Host-factory_session={sid}"} if sid else {})}
+        headers = {"Host": NAME, "X-Forwarded-For": "203.0.113.9", **({"Cookie": "; ".join([*([f"__Host-factory_session={sid}"] if sid else []), *more])} if sid or more else {})}
         if method == "POST":
             headers.update({"Content-Type": "application/json", "X-Factory": "decide", "Origin": SERVER})
         conn.request(method, path, body="{}" if method == "POST" else None, headers=headers)
@@ -922,6 +922,107 @@ class OverTheWire(unittest.TestCase):
         conn.close()
         self.seen.append(f"{resp.status} {resp.reason}\n{resp.msg}\n{raw}")
         return resp.status, raw, resp.msg
+
+    @staticmethod
+    def session_cookie(headers):
+        """(the session's id, its other parts) from the one Set-Cookie that names the session, or (None, None)."""
+        for line in headers.get_all("Set-Cookie") or []:
+            if line.startswith("__Host-factory_session="):
+                first, *parts = line.split("; ")
+                return first.split("=", 1)[1], parts
+        return None, None
+
+    def by_one_click(self, answer):
+        """Signed in over the wire, the way a browser is: off to GitHub and back. -> (the session's id, its cookie's parts)"""
+        code, _, headers = self.ask("GET", "/signin/start")
+        attempt = next(line.split(";")[0] for line in headers.get_all("Set-Cookie") if line.startswith("__Host-factory_signin="))
+        state = dict(urllib.parse.parse_qsl(headers["Location"].partition("?")[2]))["state"]
+        self.floor.gh.answers = [answer]
+        code, _, headers = self.ask("GET", f"/signin/callback?code=the-code&state={state}", more=[attempt])
+        self.assertEqual(code, 200)
+        return self.session_cookie(headers)
+
+    def test_the_session_cookie_lasts_as_long_as_the_session_may_and_no_longer(self):
+        for answer, lasts in ((pair("A"), WEEK),                                                    # renewable: the week
+                              (pair("A", lasts=None, refresh=False), app.SESSION_SECONDS),          # a token that does not lapse: twelve hours
+                              (pair("A", lasts=3600, refresh=False), 3600),                         # a token that lapses and cannot be renewed: its own hour
+                              ({**pair("A"), "refresh_token_expires_in": 86400}, 86400)):           # a refresh token GitHub gives a day: a day
+            sid, parts = self.by_one_click(answer)
+            self.assertEqual(parts, ["Path=/", "HttpOnly", "SameSite=Strict", "Secure", f"Max-Age={lasts}"])      # every other part as it was
+            self.assertEqual(self.floor.signins.signed[sid]["until"] - self.floor.now[0], lasts)   # never longer than the server will honour
+
+    def test_a_sign_in_by_code_is_given_its_lifetime_when_the_person_has_approved_and_only_the_time_left_after(self):
+        floor = self.floor = Floor(one_click=False)
+        self.serve()
+        code, _, headers = self.ask("POST", "/api/v1/sign-in")
+        sid, parts = self.session_cookie(headers)
+        self.assertEqual(parts, ["Path=/", "HttpOnly", "SameSite=Strict", "Secure"])      # only an attempt so far: nothing to last
+        floor.now[0] += 6
+        floor.gh.answers = [{"error": "authorization_pending"}]
+        code, raw, headers = self.ask("POST", "/api/v1/sign-in/check", sid)                # not approved yet: no cookie is given
+        self.assertEqual((json.loads(raw), headers.get_all("Set-Cookie")), ({"state": "waiting"}, None))
+        floor.now[0] += 6
+        floor.gh.answers = [pair("A")]
+        code, raw, headers = self.ask("POST", "/api/v1/sign-in/check", sid)
+        self.assertEqual(json.loads(raw), {"state": "signed_in"})
+        self.assertEqual(self.session_cookie(headers), (sid, ["Path=/", "HttpOnly", "SameSite=Strict", "Secure", f"Max-Age={WEEK}"]))      # the same session, now with its week
+        floor.now[0] += 2 * 86400 + 0.5
+        code, raw, headers = self.ask("POST", "/api/v1/sign-in/check", sid)                # asked again two days on: the time left, rounded down, not a week from now
+        self.assertEqual(self.session_cookie(headers), (sid, ["Path=/", "HttpOnly", "SameSite=Strict", "Secure", f"Max-Age={WEEK - 2 * 86400 - 1}"]))
+
+    def test_nothing_gives_the_cookie_again_not_a_renewal_and_not_a_restart(self):
+        floor = self.floor
+        sid, parts = self.by_one_click(pair("A"))
+        self.assertIn(f"Max-Age={WEEK}", parts)
+        floor.now[0] += HOURS                                                   # the token is renewed on this request
+        floor.gh.answers = [pair("B")]
+        for path in ("/api/v1/me", "/api/v1/projects"):
+            code, _, headers = self.ask("GET", path, sid)
+            self.assertEqual((code, headers.get_all("Set-Cookie")), (200, None))
+        self.assertEqual(len(floor.gh.renewals()), 1)
+        floor.now[0] += 3 * 86400
+        floor.restart()                                                         # and three days on it is restarted
+        self.serve()
+        floor.gh.answers = [pair("C")]
+        for path in ("/api/v1/me", "/api/v1/projects", "/"):                    # brought back by the cookie the browser already holds: it is not set again,
+            code, raw, headers = self.ask("GET", path, sid)                     # so the browser's own count of the week goes on from where it was
+            self.assertEqual((code, headers.get_all("Set-Cookie")), (200, None))
+        self.assertEqual((len(floor.gh.renewals()), floor.signins.left(sid)), (2, WEEK - HOURS - 3 * 86400))
+        self.assertEqual(floor.signins.signed[sid]["until"], int(T0) + WEEK)
+
+    def test_signing_out_and_a_sign_in_that_was_ended_still_take_the_cookie_away(self):
+        floor = self.floor
+        sid, _ = self.by_one_click(pair("A"))
+        code, _, headers = self.ask("POST", "/api/v1/sign-out", sid)
+        self.assertEqual(self.session_cookie(headers), ("", ["Path=/", "HttpOnly", "SameSite=Strict", "Secure", "Max-Age=0"]))
+        sid, _ = self.by_one_click(pair("B"))
+        code, _, headers = self.ask("GET", "/signin/start", sid)                # beginning again from a signed-in browser
+        self.assertEqual(self.session_cookie(headers), ("", ["Path=/", "HttpOnly", "SameSite=Strict", "Secure", "Max-Age=0"]))
+        self.assertIsNone(floor.signins.left(sid))
+        for nobody in (None, "", "x" * 43, 7):
+            self.assertIsNone(floor.signins.left(nobody))
+
+    def test_on_your_own_machine_the_cookie_is_as_it_was(self):
+        floor = Floor(one_click=False)
+        local = app.SignIns("Iv1.client", "example/shop", opener=floor.gh, clock=lambda: floor.now[0], make=Person)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), app.handler(None, b"<p>the page</p>", local))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        host = f"127.0.0.1:{server.server_address[1]}"
+
+        def post(path, cookie=None):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+            conn.request("POST", path, body="{}", headers={"Host": host, "Origin": "http://" + host, "Content-Type": "application/json", "X-Factory": "decide", **({"Cookie": cookie} if cookie else {})})
+            resp = conn.getresponse()
+            raw = resp.read().decode()
+            conn.close()
+            return json.loads(raw), resp.msg.get_all("Set-Cookie")
+        _, given = post("/api/v1/sign-in")
+        self.assertEqual(given[0].split("; ")[1:], ["Path=/", "HttpOnly", "SameSite=Strict"])
+        floor.now[0] += 6
+        floor.gh.answers = [pair("A")]
+        self.assertEqual(post("/api/v1/sign-in/check", given[0].split(";")[0]), ({"state": "signed_in"}, None))      # no lifetime, and nothing given again
 
     def test_the_page_is_told_whether_sign_ins_are_kept_and_nothing_more(self):
         me = json.loads(self.ask("GET", "/api/v1/me")[1])

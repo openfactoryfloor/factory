@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import secrets
@@ -362,7 +363,11 @@ def spend(envelope) -> dict | None:
     if type(usd) in (int, float) and 0 <= usd < 10_000:
         out["usd"] = round(float(usd), 6)
     models = envelope.get("modelUsage") if isinstance(envelope.get("modelUsage"), dict) else {}
-    named = sorted(m for m in models if isinstance(m, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,60}", m))
+    def weight(m):                   # the model that cost most (a call can use a small one beside the one asked for)
+        used = models[m] if isinstance(models[m], dict) else {}
+        size = lambda v: float(v) if type(v) in (int, float) and math.isfinite(v) and v >= 0 else 0.0      # noqa: E731
+        return (-size(used.get("costUSD")), -size(used.get("outputTokens")), m)
+    named = sorted((m for m in models if isinstance(m, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,60}", m)), key=weight)
     if named:
         out["model"] = named[0]
     return out if any(v for k, v in out.items() if k != "model") else None

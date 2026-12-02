@@ -51,7 +51,10 @@ OURS = {"factory-reviewer.yml": "the automatic reviewer", "reviewer.yml": "the a
         "factory-reviewer-health.yml": "the reviewer's health check", "reviewer-health.yml": "the reviewer's health check", "review-health.yml": "the reviewer's health check"}
 ENDED = ("merged", "in the bin", "closed without merging", "still open")      # how a change ended, in the order reported
 CHANGE_PAGES = 10                                               # at most this many hundreds of changes are read
-ON_A_CHANGE = ("pull_request", "pull_request_target", "pull_request_review", "pull_request_review_comment")
+# A push is a change's too when it is to the change's own branch (a project whose tests run on every push).
+ON_A_CHANGE = ("pull_request", "pull_request_target", "pull_request_review", "pull_request_review_comment", "push")
+# Names a project might give a workflow of its own: one of these is the factory's only if the file says so.
+ORDINARY = ("reviewer.yml", "review.yml", "builder.yml", "gate.yml", "review-gate.yml", "hopper-review.yml", "hopper-leftovers.yml", "reviewer-health.yml", "review-health.yml")
 AFTER_CLOSING = datetime.timedelta(minutes=5)                   # a run started by the closing itself comes a little after it
 ASKS_A_MODEL = ("the automatic reviewer", "the builder", "the hopper review", "the reviewer's health check")
 
@@ -72,6 +75,16 @@ def minutes(start, end) -> int:
 def machine(labels) -> str:
     said = " ".join(str(x).lower() for x in labels) if isinstance(labels, list) else ""
     return "windows" if "windows" in said else "macos" if "macos" in said else "linux"
+
+
+def is_ours(gh, file: str) -> bool:
+    """Does a workflow with an ordinary name run the factory? Its own text says: it calls one of the factory's
+    workflows, or runs one of its programs. One question; a file that cannot be read is the project's own."""
+    try:
+        text = gh.raw_file(f".github/workflows/{file}", "HEAD")
+    except (urllib.error.HTTPError, OSError, ValueError):
+        return False
+    return isinstance(text, str) and bool(re.search(r"/factory/\.github/workflows/|-m factory\.", text))
 
 
 def names(cfg: dict | None) -> dict:
@@ -173,9 +186,11 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
     while start < now:
         end = min(start + datetime.timedelta(days=1), now)
         span = f"{start.strftime('%Y-%m-%dT%H:%M:%SZ')}..{end.strftime('%Y-%m-%dT%H:%M:%SZ')}"
-        got_today = 0
+        got_today, in_all = 0, None
         for page in range(1, A_SEARCH // 100 + 1):
-            got = (gh.get(f"actions/runs?created={span}&per_page=100&page={page}") or {}).get("workflow_runs") or []
+            said = gh.get(f"actions/runs?created={span}&per_page=100&page={page}") or {}
+            got = said.get("workflow_runs") or []
+            in_all = said.get("total_count") if type(said.get("total_count")) is int else in_all
             got_today += len(got)
             for r in got:
                 if isinstance(r, dict) and r.get("id") not in seen:      # a run made on the second two days meet at is given twice
@@ -183,7 +198,8 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
                     runs.append(r)
             if len(got) < 100:
                 break
-        cut = cut or got_today >= A_SEARCH
+        # GitHub says how many there were in all: a day of exactly a thousand is whole. Without that word, a full list may be short.
+        cut = cut or (in_all > A_SEARCH if in_all is not None else got_today >= A_SEARCH)
         start = end
     # Whether the repository is public is read off the runs themselves (each names its repository).
     public = next((r["repository"]["private"] is False for r in runs if isinstance(r.get("repository"), dict) and isinstance(r["repository"].get("private"), bool)), None)
@@ -191,10 +207,14 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
     the_bin = ((cfg or {}).get("raw") or {}).get("bin")
     bin_label = the_bin.get("label") if isinstance(the_bin, dict) and isinstance(the_bin.get("label"), str) else None
     how = {pr["number"]: ended(pr, bin_label) for pr in pulls}
-    rows, changes, asked = {}, {}, 0
+    rows, changes, asked, checked = {}, {}, 0, set()
     untied = {"runs": 0, "machine_usd": 0.0, "model_usd": 0.0}
     for run in runs:
         file = str(run.get("path") or "").rsplit("/", 1)[-1] or "(unnamed)"
+        if file in ORDINARY and file in known and file not in checked:
+            checked.add(file)
+            if not is_ours(gh, file):
+                del known[file]
         what = known.get(file)
         row = rows.setdefault(file, {"workflow": file, "what": what, "runs": 0, "minutes": {"linux": 0, "windows": 0, "macos": 0}, "calls": 0, "tokens": 0, "model_usd": 0.0})
         row["runs"] += 1
@@ -262,7 +282,7 @@ def render(report: dict) -> str:
     for r in report["workflows"]:
         label = r["what"] or r["workflow"]
         out.append(f"  {label[:34]:<34} {r['runs']:>5} {sum(r['minutes'].values()):>8} {money(r['machine_usd']):>10} {r['calls'] or '':>6} {money(r['model_usd']) if r['calls'] else '':>9}")
-    if report["outcomes"]:
+    if report["runs"]:
         out += ["", "  What it went on, by how each change ended (as each stands now):"]
         for o in report["outcomes"]:
             each = (o["machine_usd"] + o["model_usd"]) / o["changes"]

@@ -49,14 +49,14 @@ The report also says what the spending went on, by how each change ended:
 ```
 
 - **How a change ended** is how it stands when the report is made: merged; in the bin (it carries the factory file's `bin.label` and is not merged); closed without merging; or still open. A change taken out of the bin tomorrow is counted differently tomorrow.
-- **Which change a run was for.** GitHub ties a run to a change only while the change is open, so the report ties them itself. A run a pull request started belongs to the change whose branch it ran on, while that change was open. A builder's run belongs to the change opened from a `factory/item-` branch while it ran. Where two changes fit, the run is given to neither.
+- **Which change a run was for.** GitHub ties a run to a change only while the change is open, so the report ties them itself. A run a pull request started, or a push to a change's own branch, belongs to the change whose branch it ran on, while that change was open. A builder's run belongs to the change opened from a `factory/item-` branch while it ran. Where two changes fit, the run is given to neither.
 - **On no one change** is everything else: runs started by a comment (the review gate reading a new record), a schedule, a release, a push to the main branch, a builder's run that opened no change or built one again. It is often the largest row. The table of workflows above says what those runs were.
 - The changes read are those touched in the period, at most 1,000; the report says when there were more.
 - The five changes that cost most are listed with how each ended. In `--json`: `outcomes`, `on_no_change`, `changes` (each with `ended`) and `changes_cut_short`.
 
 ## What it names
 
-The factory's own workflows are named as the factory knows them (the review gate, the automatic reviewer, the builder, the hopper review, leftovers, the health check), and each release line's workflow and watch are named from the factory file. Everything else is the project's own, most often its tests, and is listed by its file's name.
+A workflow file with an ordinary name (`review.yml`, `gate.yml`, `builder.yml` and the like) is taken for the factory's only when its own text calls the factory; otherwise it is listed as the project's own. The factory's own workflows are named as the factory knows them (the review gate, the automatic reviewer, the builder, the hopper review, leftovers, the health check), and each release line's workflow and watch are named from the factory file. Everything else is the project's own, most often its tests, and is listed by its file's name.
 
 "The changes that cost most" adds up the runs GitHub ties to one change. GitHub ties a run to a change only while the change is open and comes from the repository itself, so this is a guide to which open work is expensive, not a full account.
 

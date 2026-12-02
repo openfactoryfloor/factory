@@ -29,13 +29,25 @@ class Hub:
     def __init__(self, runs, jobs=None, annotations=None, pulls=()):
         self.runs, self.jobs, self.annotations, self.asked, self.pulls = runs, jobs or {}, annotations or {}, [], list(pulls)
 
+    total = None      # what GitHub says a day's search found in all, when a test says
+    files = None      # {workflow file name: its text}; None: every workflow asked about calls the factory
+
+    def raw_file(self, path, ref):
+        self.asked.append(path)
+        name = path.rsplit("/", 1)[-1]
+        if self.files is None:
+            return "jobs:\n  x:\n    uses: someone/factory/.github/workflows/reviewer.yml@abc\n"
+        if name not in self.files:
+            raise cost.urllib.error.HTTPError(path, 404, "Not Found", None, None)
+        return self.files[name]
+
     def get(self, path):
         self.asked.append(path)
         if path.startswith("actions/runs?"):
             page = int(path.rsplit("page=", 1)[1])
             first, last = path.split("created=", 1)[1].split("&", 1)[0].split("..")
             mine = [r for r in self.runs if first <= r["created_at"] <= last][:1000]      # GitHub gives a thousand for a search, and no more
-            return {"workflow_runs": mine[(page - 1) * 100:page * 100]}
+            return {"workflow_runs": mine[(page - 1) * 100:page * 100], **({"total_count": self.total} if self.total is not None else {})}
         if path.startswith("pulls?"):
             page = int(path.rsplit("page=", 1)[1])
             return sorted(self.pulls, key=lambda p: p["updated_at"], reverse=True)[(page - 1) * 100:page * 100]
@@ -163,6 +175,39 @@ class Costs(unittest.TestCase):
         many = [{"number": n, "head": {"ref": f"b{n}"}, "created_at": "2026-11-30T09:00:00Z", "updated_at": "2026-11-30T09:00:00Z", "state": "open"} for n in range(1, 1002)]
         self.assertTrue(cost.gather(Hub([], pulls=many), None, 7, self.PRICES, False, NOW)["changes_cut_short"])
         self.assertIn("NOT EVERY CHANGE WAS READ", cost.render({**report, "changes_cut_short": True}))
+
+    def test_small_points(self):
+        # A workflow with an ordinary name is the factory's only when its own text says so: asked once, however many runs.
+        runs = [run(n, "review.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z") for n in (1, 2)] + [run(3, "gate.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z"),
+                run(4, "factory-builder.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z")]
+        hub = Hub(runs)
+        hub.files = {"review.yml": "jobs:\n  lint:\n    runs-on: ubuntu-latest\n", "gate.yml": "      - run: python3 -m factory.review_gate\n"}
+        by = {r["workflow"]: r["what"] for r in cost.gather(hub, None, 7, self.PRICES, False, NOW)["workflows"]}
+        self.assertEqual(by, {"review.yml": None, "gate.yml": "the review gate", "factory-builder.yml": "the builder"})
+        self.assertEqual(len([a for a in hub.asked if a.startswith(".github/workflows/")]), 2)
+        hub.files = {}                                                   # a file that cannot be read is the project's own
+        self.assertIsNone({r["workflow"]: r["what"] for r in cost.gather(hub, None, 7, self.PRICES, False, NOW)["workflows"]}["gate.yml"])
+        # A day of exactly a thousand runs is whole when GitHub says a thousand is all there were.
+        day = [run(n, "tests.yml", "2026-11-30T13:00:00Z", "2026-11-30T13:01:00Z") for n in range(1000)]
+        whole, short, unsaid = Hub(day), Hub(day), Hub(day)
+        whole.total, short.total = 1000, 1001
+        self.assertEqual([cost.gather(h, None, 1, self.PRICES, False, NOW)["cut_short"] for h in (whole, short, unsaid)], [False, True, True])
+        # A push to a change's own branch is the change's, after it has merged too; a push to main is nobody's.
+        merged = {"number": 4, "head": {"ref": "fix"}, "created_at": "2026-11-30T09:00:00Z", "closed_at": "2026-11-30T11:00:00Z", "merged_at": "2026-11-30T11:00:00Z",
+                  "updated_at": "2026-11-30T11:00:00Z", "state": "closed"}
+        pushes = [{**run(1, "tests.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z"), "event": "push", "head_branch": "fix"},
+                  {**run(2, "tests.yml", "2026-11-30T11:00:10Z", "2026-11-30T11:01:00Z"), "event": "push", "head_branch": "main"}]
+        report = cost.gather(Hub(pushes, pulls=[merged]), None, 7, self.PRICES, False, NOW)
+        self.assertEqual(([(o["ended"], o["runs"]) for o in report["outcomes"]], report["on_no_change"]["runs"]), ([("merged", 1)], 1))
+        # With runs and none of them a change's, the report still says so, and says when not every change was read.
+        none = cost.gather(Hub(pushes[1:]), None, 7, self.PRICES, False, NOW)
+        text = cost.render({**none, "changes_cut_short": True})
+        self.assertIn("on no one change", text)
+        self.assertIn("NOT EVERY CHANGE WAS READ", text)
+        # The model named is the one that cost most, not the first by alphabet.
+        said = reviewer.spend({"total_cost_usd": 0.5, "usage": {"input_tokens": 10}, "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.01}, "claude-sonnet-5-5": {"costUSD": 0.49}}})
+        self.assertEqual(said["model"], "claude-sonnet-5-5")
+        self.assertEqual(reviewer.spend({"usage": {"input_tokens": 10}, "modelUsage": {"b": "x", "a": {"costUSD": float("nan")}}})["model"], "a")
 
     def test_a_public_repository_and_a_list_cut_short_are_said(self):
         busy = [run(n, "tests.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", private=False) for n in range(2500)]      # one day with more than GitHub will list

@@ -88,6 +88,11 @@ class Config(unittest.TestCase):
     def test_no_review_station_is_allowed(self):
         self.assertIsNone(config.parse("spec: factory/0.1\n")["review"])
 
+    def test_the_kind_of_merge_is_one_of_three_or_not_given(self):
+        self.assertIsNone(config.parse("spec: factory/0.1\n")["merge"])
+        for kind in ("commit", "squash", "rebase"):
+            self.assertEqual(config.parse(f"spec: factory/0.1\nmerge: {kind}\n")["merge"], kind)
+
     def test_what_is_refused(self):
         for text, said in [
             ("- a\n- b\n", "must be a mapping"),
@@ -99,6 +104,10 @@ class Config(unittest.TestCase):
             ("spec: factory/0.1\nrisk: [{area: x, paths: [a]}]\n", "needs `why`"),
             ("spec: factory/0.1\nrisk: [{area: x, why: y}]\n", "has no paths"),
             ("spec: [unclosed\n", "not valid YAML"),
+            ("spec: factory/0.1\nmerge: fast-forward\n", "merge must be one of: commit, squash, rebase"),
+            ("spec: factory/0.1\nmerge: [squash]\n", "merge must be one of"),
+            ("spec: factory/0.1\nmerge: on\n", "merge must be one of"),
+            ("spec: factory/0.1\nmerge: Squash\n", "merge must be one of"),
         ]:
             with self.subTest(text=text):
                 with self.assertRaises(config.ConfigError) as caught:

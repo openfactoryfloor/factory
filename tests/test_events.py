@@ -541,7 +541,11 @@ class Check(unittest.TestCase):
                  ({**GOOD, "type": "change.sorted"}, "`lines`"), ({**GOOD, "id": "   "}, "`id`"), ({**GOOD, "evidence": 7}, "`evidence`"),
                  ({**GOOD, "line": 7}, "`line`"), ({**GOOD, "reason": "because"}, "`reason`"),
                  ({**GOOD, "type": "action.needed", "reason": {"code": "x"}, "assignees": [7]}, "`assignees`"),
-                 ({**GOOD, "type": "shipment.held", "line": "api", "reason": {"code": "x"}}, "`carries`"))
+                 ({**GOOD, "type": "shipment.held", "line": "api", "reason": {"code": "x"}}, "`carries`"),
+                 ({**GOOD, "actor": {"kind": "agent", "via": 7}}, "`actor.via`"), ({**GOOD, "actor": {"kind": "agent", "via": None}}, "`actor.via`"),
+                 ({**GOOD, "actor": {"kind": "agent", "via": ""}}, "`actor.via`"), ({**GOOD, "actor": {"kind": "agent", "via": ["edd"]}}, "`actor.via`"),
+                 ({**GOOD, "actor": {"kind": "agent", "via": "edd\n"}}, "`actor.via`"), ({**GOOD, "actor": {"kind": "agent", "via": "not a name"}}, "`actor.via`"),
+                 ({**GOOD, "actor": {"kind": "agent", "via": "-edd"}}, "`actor.via`"), ({**GOOD, "actor": {"kind": "agent", "via": "e" * 40}}, "`actor.via`"))
         for event, word in cases:
             self.assertTrue(any(word in p for p in events.problems(event)), (event, events.problems(event)))
 
@@ -555,6 +559,11 @@ class Check(unittest.TestCase):
         self.assertEqual(events.check_lines(["[" * 100_000])[1], ["line 1: not JSON"])
         self.assertEqual(events.check_lines(["9" * 5000])[1][0], "line 1: not JSON")
         self.assertEqual(events.problems({**GOOD, "type": "station.entered", "outcome": None, "data": None}), [])
+
+    def test_the_account_an_agent_worked_through_is_an_accounts_name_or_is_not_there(self):
+        for actor in ({"kind": "agent", "via": "edd"}, {"kind": "agent", "via": "edd-dawson_2"}, {"kind": "agent", "id": "reviewer[bot]"}, {"kind": "person", "id": "edd"}):
+            self.assertEqual(events.problems({**GOOD, "actor": actor}), [], actor)
+        self.assertEqual(events.problems({**GOOD, "actor": {"kind": "agent", "via": {"login": "edd"}}}), ["`actor.via` must be an account's name, or be left out"])
 
 
 class Main(unittest.TestCase):

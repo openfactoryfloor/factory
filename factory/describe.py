@@ -127,6 +127,7 @@ def describe(cfg: dict, project: str) -> dict:
     people = raw.get("people") if isinstance(raw.get("people"), dict) else {}
     return {"version": VERSION, "project": project, "factory": _words(raw.get("factory") or "", 80) or None,
             "branch": _words(raw.get("branch") or "", 100) or None,
+            "merge": cfg.get("merge") if cfg.get("merge") in config.MERGE else None,      # how the app merges, when the file says
             "front_door": front_door(cfg),
             "risk_areas": [{"area": _words(a.get("area"), 80), "why": _words(a.get("why"))} for a in cfg.get("risk") or [] if isinstance(a, dict)],
             "lines": the_lines, "lines_error": lines_error,

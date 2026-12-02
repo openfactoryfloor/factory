@@ -30,7 +30,7 @@ jobs:
     with:
       factory_ref: <the same commit>
       line: api
-      typed: ${{ inputs.release }}
+      typed: ${{ inputs.release }}      # an input by another name: say so on the line, `release_input: <name>` (spec/factory-file.md)
   production:
     needs: gate
     if: needs.gate.outputs.go == 'true'

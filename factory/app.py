@@ -187,12 +187,16 @@ STANDINGS = (("admin", "admin"), ("maintain", "write"), ("push", "write"), ("tri
 class Room:
     """What the people let in to one hosted project share: its kept history (with the last reading whole), and the
     newest reading anybody made. Every one of them may read the project (the door asked GitHub), so one person's
-    reading of it is no secret from another. Tokens, and who may do what, are never shared."""
+    reading of it is no secret from another. Tokens, and who may do what, are never shared.
+
+    What has been asked for from here is shared too: two people looking at the same floor see the same button, and
+    the second to press it is told it was already asked for. Decisions are taken one at a time across all of them."""
 
     def __init__(self, allowed: tuple = ("admin", "write"), history=None):
         self.history, self.newest = history or kept_history.History(), None      # newest: (when by the clock, the report)
         self.decided = None          # when somebody last decided something: a reading begun before then is not everybody's newest
         self.allowed = allowed       # the standings the door lets in: asked of GitHub again as a session goes on
+        self.asked, self.acting = {}, threading.Lock()      # (project, what was asked): when, whoever asked; and one decision at a time
 
 
 class Projects:
@@ -219,8 +223,12 @@ class Projects:
         # Whose access this server reads GitHub with: asked once, when first wanted.
         self.whoami = whoami or (lambda: github_login(next(iter(tokens.values()))) if own and tokens else None)
         self.me = False              # False: not asked yet
-        self.deciding, self.opener, self.acting = bool(deciding), opener, threading.Lock()
-        self.asked = {}              # (project, what was asked): when. The reading goes on saying "held" for a while after.
+        self.deciding, self.opener = bool(deciding), opener
+        # (project, what was asked): when. The reading goes on saying "held" for a while after. Behind a door both
+        # this and the one-at-a-time lock are the room's: everybody's, so that two people cannot each ask the same.
+        self.asked, self.acting = (room.asked, room.acting) if room is not None else ({}, threading.Lock())
+        self.prompt = set()          # projects where this person has just decided something: their next watch is not put off
+        self.standing = None         # behind a door: what GitHub last said this person may do on the project
         self.settled = {}            # project: what is remembered of its ended changes (status.gather)
         self.joining = set()         # projects whose reading under way is being waited for
         self.afresh = set()          # projects whose next reading is waited for: the person asked for it
@@ -246,8 +254,15 @@ class Projects:
             raise NotFound(project)
         held = self.kept.get((project, "report"))
         began, failed, going = self.behind.get(project) or (None, None, False)
+        decided = project in self.prompt
+        self.prompt.discard(project)                     # one reading for one decision
         if failed and began is not None and self.clock() - began < 60:
-            return                                       # the last reading behind the scenes failed a moment ago: not again at once
+            # The last reading behind the scenes failed a moment ago: not again at once, or a failing GitHub is
+            # asked over and over. But a person who has just decided something is owed one reading now, whatever
+            # went wrong before they decided. If that one fails too, the next watch waits like any other.
+            if not decided:
+                return
+            self.behind.pop(project, None)               # (a reading that failed is not one under way)
         if self.room is not None:
             # Something was decided: the reading everybody shares is out of date too. Whether or not this person
             # has a reading of their own, the next ask finds nothing young and starts one. A reading under way
@@ -355,7 +370,8 @@ class Projects:
             # What is shared is for those GitHub still lets in. Asked again with the person's own access as the
             # session goes on (one small question, kept for a few minutes): access taken away on GitHub ends it here.
             try:
-                allowed = self.access(project)["standing"] in self.room.allowed
+                self.standing = self.access(project)["standing"]
+                allowed = self.standing in self.room.allowed
                 # Remembered only as a yes: a no is forgotten at once, so nothing below can stand in for it.
                 self.let_in_at = self.clock() if allowed else None
             except CannotAnswer as e:
@@ -366,7 +382,7 @@ class Projects:
                 cause, last = e.__cause__, getattr(self, "let_in_at", None)
                 down = (isinstance(cause, urllib.error.HTTPError) and cause.code >= 500) or (isinstance(cause, (OSError, http.client.HTTPException)) and not isinstance(cause, urllib.error.HTTPError))
                 if isinstance(cause, urllib.error.HTTPError) and cause.code < 500:
-                    self.let_in_at = None
+                    self.let_in_at = self.standing = None
                 if not down or last is None or self.clock() - last >= 3 * KEPT_SECONDS:
                     raise
                 allowed = True
@@ -415,8 +431,9 @@ class Projects:
 
     def access(self, project: str) -> dict:
         """What the person this server reads GitHub as may do on a project, as GitHub says: `standing` is admin,
-        write, read or none. Nothing can be decided from the app yet, so `may` is still only looking;
-        `could_decide` says whether GitHub would let them once the app can act."""
+        write, read or none; `archived` says the repository is archived, and then nothing can be decided by
+        anybody. `could_decide` says whether GitHub would let them decide; `may` carries deciding only when the
+        app was started to allow it as well. `merge_kind` is how a merge from here would be made (decide.merge_kind)."""
         def work():
             said = self.hubs[project].get("")
             rights = said.get("permissions") if isinstance(said, dict) and isinstance(said.get("permissions"), dict) else {}
@@ -424,12 +441,31 @@ class Projects:
             # No `permissions` in the answer says nothing about standing: the project was read, so reading is allowed.
             if standing == "none" and not rights:
                 standing = "read"
-            archived = isinstance(said, dict) and said.get("archived") is True      # nobody writes to an archived repository
+            # Nobody writes to an archived repository, whatever standing GitHub still shows them with: it is said
+            # (`archived`), and no deciding is offered. They may still look, by the standing they have.
+            archived = isinstance(said, dict) and said.get("archived") is True
             could = standing in ("admin", "write") and not archived
             return {"project": project, "standing": standing, "archived": archived, "could_decide": could, "merge_kind": decide.merge_kind(said),
                     "deciding": self.deciding, "may": [LOOK, DECIDE] if could and self.deciding else [LOOK]}
         me = self.login() or {}      # asked outside the lock: a slow answer must not hold up drawing the building
-        return {**self._ask(project, "access", work), "login": me.get("login"), "name": me.get("name")}
+        found = self._ask(project, "access", work)
+        # The kind of merge the factory file asks for, when it asks: what the page tells the person before they
+        # confirm. A file that cannot be read asks for nothing here; the merge itself reads it again, and refuses.
+        def wanted():
+            try:
+                return {"asked": self._config(project).get("merge")}
+            except CannotAnswer:                         # the file cannot be used: said where the file is needed, not here
+                return {"asked": None}
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                return {"asked": None}                   # no factory file: the same
+        try:
+            asked = self._ask(project, "merge", wanted)["asked"]
+        except CannotAnswer:
+            asked = None
+        kind = decide.ASKED_KINDS[asked][1] if asked in decide.ASKED_KINDS else found["merge_kind"]
+        return {**found, "merge_kind": kind, "login": me.get("login"), "name": me.get("name")}
 
     def act(self, project: str, what: str, asked: dict) -> dict:
         """Do one thing a person pressed a button for (decide.py), as them, once. Refused unless the app was
@@ -438,8 +474,10 @@ class Projects:
             raise NotFound(project)
         if not self.deciding:
             raise decide.Refused("This app was started to look only. Start it with --decide to decide from it.")
-        if DECIDE not in self.access(project)["may"]:
-            raise decide.Refused("GitHub does not let your account change this project, so there is nothing to decide from here.")
+        allowed = self.access(project)
+        if DECIDE not in allowed["may"]:
+            raise decide.Refused("This project is archived on GitHub: nobody can change it, so there is nothing to decide from here." if allowed.get("archived") and allowed.get("standing") in ("admin", "write")
+                                 else "GitHub does not let your account change this project, so there is nothing to decide from here.")
         with self.acting:
             report, cfg, gh = self._report(project), self._config(project), self.hubs[project]
             of_change = what in ("merge", "send-back", "bin")
@@ -476,9 +514,12 @@ class Projects:
                     if report.get("reading") or report.get("reading_failed"):
                         raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Read again”, look at the change once more, then merge.")
                     try:
-                        kind = decide.merge_kind(gh.get(""))             # the kind of merge this project allows
+                        allows = gh.get("")
                     except Exception as e:  # noqa: BLE001  nothing has been sent yet: say so, in words
                         raise decide.Refused("GitHub could not be asked how this project merges, so nothing was sent. Try again in a moment.") from e
+                    # The kind the factory file asks for (`merge:`), refused if the project does not allow it;
+                    # otherwise the kind the project allows, a merge commit first.
+                    kind = decide.merge_kind(allows, cfg.get("merge"))
                     done = decide.merge(gh, cfg, report, number, self.opener, kind=kind)
                     note = {"change": number, "step": "asked_merge"}
                 else:
@@ -487,7 +528,8 @@ class Projects:
                     done = decide.go_ahead(gh, cfg, report, number, self.opener)
                     note = {"request": number, "step": "go_ahead"}
             except decide.NotKnown:
-                self.asked[mark] = self.clock()          # it may have been done: not sent again in a hurry,
+                self.prompt.add(project)                 # it may have been done: their next watch reads at once,
+                self.asked[mark] = self.clock()          # and it is not sent again in a hurry,
                 when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 in_bin = next((i for i in ((report.get("hoppers") or {}).get("bin") or {}).get("items") or [] if i.get("number") == number), {}) if what == "unbin" else {}
                 unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" \
@@ -498,6 +540,7 @@ class Projects:
                 self.histories[project].save()           # ...nor after a restart
                 raise
             self.asked[mark] = self.clock()
+            self.prompt.add(project)                     # they are waiting to see it come through (watch)
             if what in ("bin", "unbin"):                 # the one undoes the other: it may be asked for again
                 self.asked.pop((project, "unbin" if what == "bin" else "bin", number), None)
             # Noted in the kept history, so that the replay says who decided. GitHub's own record is the proof.
@@ -510,12 +553,38 @@ class Projects:
         report = self._report(project)
         strip = lambda changes: [{k: v for k, v in c.items() if k != "events"} for c in changes]      # noqa: E731
         # The words for where an open change stands are the report's own; the page shows them, it does not coin them.
+        if self.room is not None and self.standing not in ("admin", "write"):
+            report = for_a_reader(report)                # the reading may be a writer's: see for_a_reader
         return {**report, "open": strip(report["open"]), "accepted": strip(report["accepted"]), "closed": strip(report["closed"]),
                 "stands": [{"id": key, "label": label} for key, label in status.STANDS]}
 
     def history(self, project: str) -> dict:
         report = self._report(project)
         return {**self.histories[project].answer(report), "reading": bool(report.get("reading"))}
+
+
+def for_a_reader(report: dict) -> dict:
+    """A reading as somebody who may only look is shown it, behind a door where readings are shared.
+
+    Whether work on a waiting request may start by itself depends, in a hopper an agent may start from, on whether
+    its author may write to the project. GitHub tells that only to somebody who may write there themselves. So a
+    reading made by a writer carries it, and handed whole to a reader it would tell them what GitHub would not:
+    something that came of another person's standing. It is left out for them (`start` and `why` on each request
+    waiting in such a hopper, and the builder's `next`, which is worked out from them), whoever made the reading."""
+    found = report.get("hoppers")
+    if not isinstance(found, dict) or not isinstance(found.get("hoppers"), list):
+        return report
+    hoppers, agents = [], False
+    for hopper in found["hoppers"]:
+        if isinstance(hopper, dict) and hopper.get("pick_up") != "person":      # anything not plainly a person's hopper is treated as an agent's
+            agents = True
+            hopper = {**hopper, "waiting": [{k: v for k, v in item.items() if k not in ("start", "why")} if isinstance(item, dict) else item
+                                            for item in hopper.get("waiting") or []]}
+        hoppers.append(hopper)
+    builder = found.get("builder")
+    if agents and isinstance(builder, dict):
+        builder = {k: v for k, v in builder.items() if k != "next"}
+    return {**report, "hoppers": {**found, "hoppers": hoppers, "builder": builder}}
 
 
 # What a change's event means for where it is on the floor. The page moves a crate by these words alone.
@@ -611,7 +680,9 @@ def act(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
 
 COOKIE = "factory_session"
 SESSION_SECONDS = 12 * 3600      # how long a sign-in lasts at most; the token's own life ends it sooner
-MAX_SESSIONS = 200
+MAX_SESSIONS = 200               # people signed in or signing in at once. When that is reached, a sign-in begun and never
+                                 # finished gives up its place to a new one, the oldest first: codes nobody typed in cannot
+                                 # keep people out. Only a house full of signed-in people turns a newcomer away.
 
 
 class SignIns:
@@ -648,17 +719,22 @@ class SignIns:
 
     def begin(self) -> tuple[str, dict]:
         """(a new session id, what the page shows: the code to type and where)."""
-        full = signin.SignInError("Too many people are signing in to this server at once. Try again in a few minutes.")
+        full = signin.SignInError("Too many people are signed in to this server at once. Try again later.")
         with self.lock:                                  # looked at before GitHub is asked for anything
             self._sweep()
-            if len(self.pending) + len(self.signed) >= MAX_SESSIONS:
+            if len(self.signed) >= MAX_SESSIONS:
                 raise full
         found = signin.begin(self.client_id, self.opener)
         with self.lock:
-            if len(self.pending) + len(self.signed) >= MAX_SESSIONS:
+            # Full: the oldest sign-in that was begun and not finished is let go, and this one has its place. Whoever
+            # was part-way through it is told it has lapsed, and begins again. Nobody signed in is ever put out.
+            while self.pending and len(self.pending) + len(self.signed) >= MAX_SESSIONS:
+                del self.pending[min(self.pending, key=lambda held: self.pending[held]["began"])]
+            if len(self.signed) >= MAX_SESSIONS:
                 raise full
             sid = secrets.token_urlsafe(32)
-            self.pending[sid] = {"device_code": found["device_code"], "interval": found["interval"], "asked": self.clock(), "until": self.clock() + found["expires_in"]}
+            self.pending[sid] = {"device_code": found["device_code"], "interval": found["interval"], "asked": self.clock(), "began": self.clock(),
+                                 "until": self.clock() + found["expires_in"]}
         return sid, {k: found[k] for k in ("user_code", "verification_uri", "interval", "expires_in")}
 
     def check(self, sid: str | None) -> str:

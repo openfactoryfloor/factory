@@ -9,6 +9,8 @@ reading's steps are added to a file on this machine, and the history the app sho
                 landing in the bin, leaving
     titles      of the changes and requests the steps name
     the last reading, whole, so that the app can show the floor the moment it starts and read GitHub behind it
+    costs       a small dated summary of each cost report the app made (cost.summary): one a day at most, the last
+                ninety, so that the app can show how the cost has moved
 
 WHAT IS KEPT is what GitHub said about the project (titles are other people's words), in the person's own cache
 directory, in a file only they can read: the same care as kept.py. The token is never kept. It is a cache of
@@ -22,11 +24,12 @@ import os
 import pathlib
 import threading
 
-from . import events, kept
+from . import cost, events, kept
 
 FORMAT = 1
 MAX_STEPS = 20_000               # the oldest go first
 MAX_NAMED = 5_000                # titles kept, of changes and of requests
+MAX_COSTS = 90                   # summaries of cost reports kept, one a day at most; the oldest go first
 
 
 def key(step: dict) -> str:
@@ -106,6 +109,17 @@ def well_made(reading):
     return out
 
 
+def costs_kept(held) -> list[dict]:
+    """The kept summaries of cost reports, oldest first: whatever is not one this app wrote left out
+    (cost.well_summed), one for a day (the last given), and the newest MAX_COSTS."""
+    by_day = {}
+    for one in held if isinstance(held, list) else []:
+        made = cost.well_summed(one)
+        if made:
+            by_day[made["day"]] = made
+    return [by_day[day] for day in sorted(by_day)][-MAX_COSTS:]
+
+
 class History:
     """One project's kept history. In memory, and in one file when a path is given. A file that cannot be read is
     treated as empty."""
@@ -115,7 +129,7 @@ class History:
         # of a file here. What goes wrong with it is told to `say` once each way, and never stops a reading.
         self.path, self.lock = path, threading.Lock()
         self.keeper, self.name, self.say, self.last, self.saving, self.waiting_text, self.told = keeper, name, say or (lambda text: None), None, False, None, set()
-        self.steps, self.changes, self.requests, self.waiting, self.reading, self.since = {}, {}, {}, {}, None, None
+        self.steps, self.changes, self.requests, self.waiting, self.reading, self.since, self.costs = {}, {}, {}, {}, None, None, []
         text = None
         if keeper is not None:
             try:
@@ -141,16 +155,35 @@ class History:
                     self.waiting = {k: v for k, v in plain(found.get("waiting")).items() if k.isdigit() and isinstance(v, str)}
                     self.since = found.get("since") if isinstance(found.get("since"), str) else None
                     self.reading = well_made(found.get("reading"))
+                    self.costs = costs_kept(found.get("costs"))
             except Exception:  # noqa: BLE001  (RecursionError from text nested too deep is one of them)
-                self.steps, self.changes, self.requests, self.waiting, self.reading, self.since = {}, {}, {}, {}, None, None
+                self.steps, self.changes, self.requests, self.waiting, self.reading, self.since, self.costs = {}, {}, {}, {}, None, None, []
 
     def _tell(self, which: str, text: str) -> None:
         if which not in self.told:
             self.told.add(which)
             self.say(text)
 
-    def add(self, report: dict, steps: list[dict], changes: dict) -> None:
-        """Add one reading: its steps, the titles it knows, and the report itself."""
+    def add_cost(self, report: dict) -> None:
+        """Keep a small summary of a cost report just made (cost.summary): the day's, in place of an earlier one of
+        the same day. A report that cannot be summed up is not kept, and stops nothing."""
+        try:
+            made = cost.well_summed(cost.summary(report))
+        except Exception:  # noqa: BLE001  the report is the answer; its summary is a convenience
+            made = None
+        if made:
+            with self.lock:
+                self.costs = costs_kept([*self.costs, made])
+
+    def cost_history(self) -> list[dict]:
+        """The kept summaries of cost reports, oldest first."""
+        with self.lock:
+            return [dict(one) for one in self.costs]
+
+    def add(self, report: dict, steps: list[dict], changes: dict, shown: bool = True) -> None:
+        """Add one reading: its steps, the titles it knows, and the report itself. `shown` False is for a reading
+        that is not everybody's to be shown (app.Projects._read): its steps are added, and the reading kept stays
+        the one there was."""
         arrived, where, named, whole = waiting_steps(report)
         with self.lock:
             self.since = self.since or report.get("as_of")
@@ -192,7 +225,8 @@ class History:
             if len(self.steps) > MAX_STEPS:
                 for old in sorted(self.steps, key=lambda k: self.steps[k]["when"])[:len(self.steps) - MAX_STEPS]:
                     del self.steps[old]
-            self.reading = report
+            if shown:
+                self.reading = report
 
     def note(self, step: dict) -> None:
         """Add one step that did not come from a reading: something a person decided from the app."""
@@ -234,7 +268,7 @@ class History:
             return
         with self.lock:
             text = json.dumps({"format": FORMAT, "since": self.since, "steps": self.steps, "changes": self.changes, "requests": self.requests,
-                               "waiting": self.waiting, "reading": self.reading})
+                               "waiting": self.waiting, "reading": self.reading, "costs": self.costs})
             if self.keeper is not None:
                 # Sent behind the scenes, one at a time, and only when it has changed: nobody waits for it, and a
                 # save asked for while one is being sent goes next, the newest only.

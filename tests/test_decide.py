@@ -572,6 +572,40 @@ class Together(unittest.TestCase):
         self.assertEqual(ask(c)[1].get("not_known"), True)
         self.assertEqual((ask(d)[0], len(lost.seen)), (409, 1))
 
+    def test_one_persons_slow_reading_does_not_hold_up_another_persons_decision(self):
+        import threading
+        room, sent = app.Room(), Sent()
+        a, b = projects(True, sent=sent, room=room, who="alice"), projects(True, sent=sent, room=room, who="bob")
+        ask = lambda made, what="release", body=b'{"line": "api"}': app.act(made, f"/api/v1/projects/example/shop/{what}", {}, body)      # noqa: E731
+        under_way, carry_on, inside, got = threading.Event(), threading.Event(), [], {}
+
+        def slow(project):                                               # alice's reading takes its time
+            inside.append(room.acting.locked())
+            under_way.set()
+            carry_on.wait(10)
+            return report()
+        a._report = slow
+        hers = threading.Thread(target=lambda: got.update(alice=ask(a)), daemon=True)
+        hers.start()
+        self.assertTrue(under_way.wait(10))
+        self.assertEqual(ask(b, "go-ahead", b'{"request": 6}')[0], 200)   # bob's own decision is not kept waiting for it,
+        self.assertEqual(ask(b)[0], 200)                                 # nor is his press of the very thing alice pressed
+        carry_on.set()
+        hers.join(10)
+        code, body = got["alice"]
+        self.assertEqual((code, len(sent.seen)), (409, 2))               # two presses of one thing are still one
+        self.assertIn("already asked", body["error"])
+        # Her first reading was taken outside the lock. Somebody's decision had its turn before hers, so the
+        # reading she decided on was taken again inside it: no older than it ever was.
+        self.assertEqual(inside, [False, True])
+        # When nobody's decision came between, the reading taken before the lock is the one, and is taken once.
+        c, taken = projects(True, sent=Sent(), room=app.Room(), who="carol"), []
+        c._report = lambda project: taken.append(1) or report()
+        self.assertEqual((ask(c)[0], taken), (200, [1]))
+        self.assertEqual((ask(c, "go-ahead", b'{"request": 6}')[0], taken), (200, [1, 1]))
+        # A decision that is refused, or fails, has had its turn too, and the lock is let go.
+        self.assertEqual((ask(c, "merge", b'{"change": 99}')[0], c.acting.locked(), c.turns), (409, False, [3]))
+
     def test_a_restart_behind_a_door_does_not_forget_what_anybody_asked(self):
         room, sent = app.Room(), Sent()
         ask = lambda made: app.act(made, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')      # noqa: E731

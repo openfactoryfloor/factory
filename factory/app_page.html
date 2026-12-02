@@ -25,6 +25,8 @@
   header { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; padding: 14px 22px 10px; }
   h1 { font: 600 19px/1.2 var(--sans); margin: 0; }
   .project { font: 500 13.5px var(--mono); color: var(--accent); }
+  select.project { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 2px 4px; margin: -3px -5px; cursor: pointer; max-width: 100%; }
+  select.project:hover, select.project:focus-visible { border-color: var(--rule); background: var(--card); }
   .meta { color: var(--soft); font-size: 13px; margin-left: auto; display: flex; gap: 10px; align-items: center; }
   button { font: inherit; font-size: 13px; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
   button:hover { border-color: var(--soft); } button:disabled { opacity: .5; cursor: default; }
@@ -94,7 +96,7 @@
   #log .t { font: 500 12.5px var(--mono); color: var(--soft); flex: none; width: 5ch; } #log .s { overflow-wrap: anywhere; }
   /* The drawer: one thing in full. */
   #shade { position: fixed; inset: 0; background: rgb(0 0 0 / .38); z-index: 40; } #shade[hidden] { display: none; }
-  #signin { max-width: 560px; margin: 40px auto; padding: 24px 28px; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; } #signin[hidden] { display: none; } #signin h2 { font: 600 19px var(--sans); margin: 0 0 10px; } #signin a { color: var(--accent); }
+  #signin, #nofloor { max-width: 560px; margin: 40px auto; padding: 24px 28px; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; } #signin[hidden] { display: none; } #signin h2, #nofloor h2 { font: 600 19px var(--sans); margin: 0 0 10px; } #signin a { color: var(--accent); } #nofloor button { font-size: 15px; padding: 8px 16px; }
   #signin .code { font: 700 30px var(--mono); letter-spacing: .12em; margin: 10px 0 14px; user-select: all; } #signin button { font-size: 15px; padding: 8px 16px; }
   /* The windows lie in a layer of their own over the shade. Each lies lower than the one under it, however many there are, and the layer scrolls when they reach past the bottom of the window. */
   #wins { position: fixed; inset: 0; overflow: auto; overscroll-behavior: contain; z-index: 41; }
@@ -132,7 +134,7 @@
 <body>
 <header>
   <h1>The factory floor</h1>
-  <span class="project" id="project"></span>
+  <span class="project" id="project"></span><select class="project" id="floors" hidden aria-label="Which factory floor" title="The factory floors open to you here. Choose one to go to it."></select>
   <span class="meta"><span id="who"></span><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button></span>
 </header>
 <div id="notices"></div>
@@ -140,6 +142,7 @@
   <h2>Sign in to see this factory</h2>
   <p>This copy of the app has no access of its own. Sign in with GitHub and it shows you the factory with your access, and anything you decide here is done on GitHub as you.</p>
   <p id="signin-who" hidden></p>
+  <p id="signin-ended" hidden>Your sign-in here has ended. Sign in again to carry on.</p>
   <button id="signin-go" type="button">Sign in with GitHub</button>
   <div id="signin-code" hidden>
     <p>1. Open <a id="signin-where" target="_blank" rel="noopener noreferrer"></a> and sign in to GitHub if it asks.</p>
@@ -147,6 +150,12 @@
     <p class="code" id="signin-user"></p>
     <p id="signin-said">Waiting for you to approve it on GitHub…</p>
   </div>
+</section>
+<section id="nofloor" hidden>
+  <h2>No factory floor here is open to you</h2>
+  <p id="nofloor-who"></p>
+  <p>Ask whoever runs the project for access on GitHub. To come in as somebody else, sign out here and change accounts on github.com.</p>
+  <button id="nofloor-out" type="button">Sign out</button>
 </section>
 <div id="stage"><p class="notice" id="reading">Reading the factory's shape…</p></div>
 <div class="key" id="key" hidden>
@@ -173,7 +182,7 @@ const NS = "http://www.w3.org/2000/svg";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
 const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
-const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; throw no; } return body; };
+const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; throw no; } return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
 const BELT = 232, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
@@ -1286,6 +1295,48 @@ function writeLog() {
   document.getElementById("logbox").hidden = !past.steps.length;
 }
 
+// Which floor. A server people sign in to may answer for several projects, and shows each person the ones GitHub
+// lets them in to. The one being looked at is named in the address (#OWNER/REPO), so a link opens the right floor,
+// and the last one chosen is remembered in this browser. Going to another floor loads the page afresh: nothing
+// read, drawn or opened for one floor is ever carried into another.
+const FLOOR = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
+let floors = [], floorNote = "", me = null;
+const recall = () => { try { return localStorage.getItem("factory.floor") || ""; } catch (e) { return ""; } };
+const remember = name => { try { if (name) localStorage.setItem("factory.floor", name); else localStorage.removeItem("factory.floor"); } catch (e) { /* a browser that keeps nothing: the address still says which */ } };
+const briefly = (key, value) => { try { if (value === undefined) { const was = sessionStorage.getItem(key); sessionStorage.removeItem(key); return was; } sessionStorage.setItem(key, value); } catch (e) { /* said or not, the page goes on */ } return null; };
+function named() { let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ } return FLOOR.test(name) ? name : ""; }
+function goToFloor(name) { remember(name); history.replaceState(null, "", "#" + name); location.reload(); }
+function chooseFloor() {
+  // The address's, if it is one of theirs; else the last one chosen here; else the first.
+  const asked = named(), ids = floors.map(f => f.id);
+  project = [asked, recall()].find(name => ids.includes(name)) || ids[0];
+  if (asked && asked !== project) floorNote = "The floor that link names is not open to you here, or is not one this factory shows. This is " + project + ".";
+  const label = document.getElementById("project"), pick = document.getElementById("floors");
+  label.textContent = project;
+  if (floors.length < 2) { if (asked && asked !== project) history.replaceState(null, "", location.pathname + location.search); return; }
+  label.hidden = true; pick.hidden = false;
+  pick.replaceChildren(...floors.map(f => { const o = el("option", null, f.id); o.value = f.id; o.selected = f.id === project; return o; }));
+  remember(project); history.replaceState(null, "", "#" + project);
+}
+document.getElementById("floors").addEventListener("change", e => goToFloor(e.target.value));
+window.addEventListener("hashchange", () => { const name = named(); if (name && name !== project) location.reload(); });
+// The floor being looked at has stopped being open to this person (GitHub says so now), while they are still
+// signed in: the page starts afresh, on another floor of theirs if there is one.
+async function closedToMe() { try { return !(await api("projects")).projects.some(f => f.id === project); } catch (e) { return false; } }
+function leaveFloor() { if (recall() === project) remember(""); briefly("factory.left", "1"); history.replaceState(null, "", location.pathname + location.search); location.reload(); }
+function hideFloor() {
+  notice("");
+  for (const id of ["stage", "key", "history", "logbox"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
+  document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = "";
+}
+function noFloor() {
+  hideFloor(); briefly("factory.left");
+  document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true;
+  document.getElementById("foot").textContent = "Nothing is shown: no project here is open to this account.";
+  document.getElementById("nofloor-who").textContent = "You are signed in" + (me && me.login ? " as @" + me.login : "") + ". GitHub does not say that account may work on any project this factory shows, so there is nothing to show you.";
+  document.getElementById("nofloor").hidden = false;
+}
+
 function notice(text, stopTone) { const box = document.getElementById("notices"); box.replaceChildren(); if (text) box.append(el("div", "notice" + (stopTone ? " stop" : ""), text)); }
 function stamp() {
   const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left this hour" : "";
@@ -1299,8 +1350,12 @@ async function read(again) {
   document.getElementById("play").disabled = true;
   if (state) notice("Reading today's work from GitHub again…");
   try {
-    if (!project) project = (await api("projects")).projects[0].id;
-    document.getElementById("project").textContent = project;
+    if (!project) {
+      floors = (await api("projects")).projects;
+      if (!floors.length) { const none = new Error("No project here is open to you."); none.noFloor = true; throw none; }
+      chooseFloor();
+      if (briefly("factory.left")) floorNote = floorNote || "The floor you were on is no longer open to you. This is " + project + ".";
+    }
     if (!shape) { shape = await api("projects/" + project + "/describe"); build(); }
     if (!access) whoIsLooking();
     if (!state) notice("Reading today's work from GitHub. A busy project takes up to a minute…");
@@ -1308,10 +1363,15 @@ async function read(again) {
     state = fresh; at = null; build();
     past = await api("projects/" + project + "/history");
     notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : state.open_cut_short ? "This project has more open changes than were read: the floor shows the newest."
-      : state.hoppers && state.hoppers.cut_short ? "This project has more waiting requests than were read: the hoppers show the first of them." : "", !!state.reading_failed);
+      : state.hoppers && state.hoppers.cut_short ? "This project has more waiting requests than were read: the hoppers show the first of them." : floorNote, !!state.reading_failed);
+    floorNote = "";
     stamp(); writeLog(); snap(); document.getElementById("cost").hidden = false;
     if (state.reading) { tries = 0; newer = setTimeout(lookForNewer, 8000); }
-  } catch (e) { if (e.signIn) askToSignIn(); else notice(String(e.message || e), true); }
+  } catch (e) {
+    if (e.signIn) askToSignIn(); else if (e.noFloor) noFloor();
+    else if (e.gone && me && me.sign_in && await closedToMe()) leaveFloor();
+    else notice(String(e.message || e), true);
+  }
   button.disabled = false; reading = false; document.getElementById("play").disabled = false;
 }
 // The floor was shown from the last reading that was kept, and this page's own server is reading GitHub behind
@@ -1380,20 +1440,23 @@ function relayout() {
 new ResizeObserver(relayout).observe(document.getElementById("stage"));
 window.addEventListener("resize", relayout);
 document.getElementById("refresh").addEventListener("click", () => { pause(); at = null; read(true); });
-// A copy of the app that people sign in to: GitHub's own code-and-approve sign-in. The page shows the code GitHub
-// gave; the person approves it at github.com; the page asks its own server (never GitHub) whether that is done,
-// no more often than GitHub said, and for no longer than the code lasts.
+// A copy of the app that people sign in to. There are two ways, and the server says which it uses.
+// One click: the button sends the browser to github.com, which sends it back here signed in. Nothing to type.
+// A code (GitHub's own code-and-approve sign-in): the page shows the code GitHub gave; the person approves it at
+// github.com; the page asks its own server (never GitHub) whether that is done, no more often than GitHub said,
+// and for no longer than the code lasts.
+let oneClick = false;
 function askToSignIn() {
-  if (state) return location.reload();                     // a session that lapsed: nothing of it stays in the page
-  notice("");
-  for (const id of ["stage", "key", "history", "logbox"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
-  document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = "";
+  if (state || document.getElementById("nofloor").hidden === false) { briefly("factory.ended", "1"); return location.reload(); }      // a session that ended: nothing of it stays in the page
+  hideFloor();
   document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("foot").textContent = "Nothing is shown until you have signed in.";
+  document.getElementById("signin-ended").hidden = !briefly("factory.ended");
   document.getElementById("signin").hidden = false; document.getElementById("signin-code").hidden = true; document.getElementById("signin-go").hidden = false;
 }
 document.getElementById("signin-go").addEventListener("click", async () => {
   const go = document.getElementById("signin-go"), said = document.getElementById("signin-said");
   go.disabled = true;
+  if (oneClick) { location.assign("/signin/start"); return; }      // off to GitHub and back: this server's own address, and nothing added to it
   try {
     const got = await send("sign-in", {});
     const where = document.getElementById("signin-where");
@@ -1415,10 +1478,12 @@ document.getElementById("signin-go").addEventListener("click", async () => {
   go.disabled = false; go.hidden = false; go.textContent = "Start again";
 });
 async function signOut() { try { await send("sign-out", {}); } catch (e) { /* signed out or not, the page starts afresh */ } location.reload(); }
+document.getElementById("nofloor-out").addEventListener("click", signOut);
 (async () => {
-  let me = null;
   try { me = await api("me"); } catch (e) { /* an older or broken server: read as before */ }
+  if (named()) remember(named());                          // a link to one floor: still the one wanted after signing in
   if (me && me.sign_in && !me.signed_in) {
+    oneClick = !!me.one_click;
     const who = document.getElementById("signin-who");
     if (me.let_in) { who.textContent = me.let_in === "write" ? "It is open to people GitHub lets write to the project." : "It is open to people GitHub lets read the project."; who.hidden = false; }
     return askToSignIn();

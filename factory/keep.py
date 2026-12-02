@@ -43,8 +43,13 @@ class KeepError(Exception):
 class Files:
     """Kept as files in one directory, each readable only by whoever runs the app."""
 
-    def __init__(self, directory: pathlib.Path):
-        self.directory = directory
+    def __init__(self, directory: pathlib.Path, below: tuple = ()):
+        # `below`: folders under the directory, for one project among several (`under`). Each is made for the
+        # app's own eyes only, like the files.
+        self.top, self.below, self.directory = directory, tuple(below), directory.joinpath(*below)
+
+    def under(self, parts: tuple):
+        return Files(self.top, self.below + tuple(parts))
 
     def __str__(self):
         return f"the directory {self.directory}"
@@ -59,7 +64,11 @@ class Files:
 
     def save(self, name: str, text: str) -> None:
         try:
-            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.top.mkdir(parents=True, exist_ok=True, mode=0o700)
+            folder = self.top
+            for part in self.below:
+                folder = folder / part
+                folder.mkdir(exist_ok=True, mode=0o700)
             tmp = self.directory / f"{name}.{os.getpid()}.tmp"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -120,6 +129,9 @@ class Bucket:
     def __str__(self):
         return f"the S3 bucket {self.bucket}" + (f" under {self.prefix}/" if self.prefix else "")
 
+    def under(self, parts: tuple):
+        return Bucket(self.bucket, "/".join([*([self.prefix] if self.prefix else []), *parts]), self.region, self.access, self.opener, self.clock)
+
     def _access(self) -> dict:
         with self.lock:
             held = self.held
@@ -175,3 +187,21 @@ def keeper(where: str, environ=os.environ):
 
 def name_for(project: str) -> str:
     return project.replace("/", "__") + ".history.json"
+
+
+# One server, several projects: each project's history is kept in a folder of its own under the place `--keep`
+# names, PLACE/owner/repo/history.json. The owner and the repository are two folders, one inside the other, so no
+# two projects can come to the same folder whatever their names hold (the one thing a GitHub name cannot hold is
+# the "/" between them). They are written in small letters, as GitHub takes capitals and small letters for the
+# same name. A part is a GitHub name and nothing else: it cannot begin with a dot, so it is never "." or "..",
+# and holds nothing that needs escaping, on a disk or in S3.
+PART = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}")
+SHARED_NAME = "history.json"
+
+
+def under(keeper, project: str):
+    """The same place, one project's own folder of it."""
+    parts = project.split("/")
+    if len(parts) != 2 or not all(PART.fullmatch(part) for part in parts):
+        raise KeepError("That is not a project's name, so nothing can be kept for it.")
+    return keeper.under(tuple(part.lower() for part in parts))

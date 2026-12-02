@@ -12,6 +12,7 @@ puts today's work on it. docs/APP.md. The app talks to the API below and to noth
     GET /api/v1/projects/OWNER/REPO/describe         what the factory is (describe.py)
     GET /api/v1/projects/OWNER/REPO/state            what it is doing now (status.py)
     GET /api/v1/projects/OWNER/REPO/history          what happened lately, as steps a picture can replay
+    GET /api/v1/projects/OWNER/REPO/cost             what the factory cost to run this week (cost.py), when a person asks
 
 READ ONLY. This version answers questions. It changes nothing on GitHub: there is no request that writes.
 
@@ -49,14 +50,17 @@ import time
 import urllib.error
 import webbrowser
 
-from . import __version__, config, decide, describe, keep, kept, review_gate, signin, status
+from . import __version__, config, cost, decide, describe, keep, kept, review_gate, signin, status
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
-ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history|access)")
+ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history|access|cost)")
 PAGE = pathlib.Path(__file__).with_name("app_page.html")
 KEPT_SECONDS = 300               # how long an answer worked out from GitHub is handed out again. A reading of a busy
                                  # project is several hundred requests, and a person has 5,000 an hour for everything
+COST_SECONDS = 3600              # how long a cost report is handed out again: it is several hundred questions to GitHub, sometimes far more
+COST_DAYS = 7                    # how far back the app's cost report looks
+COST_WAIT = 20                   # how long an ask waits for a report being worked out before it says "still working": shorter than any proxy waits
 LOOK = "look"                    # what anybody may do
 ASKED_SECONDS = 900              # how long the same thing is not asked of GitHub a second time from here
 DECIDE = "decide"                # merge what has passed, release what is held, give a go-ahead: only when the app was started to allow it,
@@ -190,13 +194,30 @@ class Room:
     reading of it is no secret from another. Tokens, and who may do what, are never shared.
 
     What has been asked for from here is shared too: two people looking at the same floor see the same button, and
-    the second to press it is told it was already asked for. Decisions are taken one at a time across all of them."""
+    the second to press it is told it was already asked for. Decisions are taken one at a time across all of them.
+
+    The cost report is shared as well (`Costs`). It is made of the project's workflow runs and their notes, its
+    changes and which files and labels they carry: all of it what anybody who may read the project may read, and
+    none of it worked out from one person's standing (unlike whether a waiting request may start by itself:
+    `for_a_reader`). So whoever is let in may be handed the one somebody else's access paid for."""
 
     def __init__(self, allowed: tuple = ("admin", "write"), history=None):
         self.history, self.newest = history or kept_history.History(), None      # newest: (when by the clock, the report)
         self.decided = None          # when somebody last decided something: a reading begun before then is not everybody's newest
         self.allowed = allowed       # the standings the door lets in: asked of GitHub again as a session goes on
         self.asked, self.acting = {}, threading.Lock()      # (project, what was asked): when, whoever asked; and one decision at a time
+        self.turns = [0]             # how many decisions have had their turn: a reading taken before somebody else's turn is taken again
+        self.costs = Costs()         # the cost report: worked out by whoever asked first, with their access, and everybody's for an hour
+
+
+class Costs:
+    """One project's cost report (cost.py) as the app keeps it: the last one made, whether one is being made now,
+    and why the last try failed. In memory. One is made at a time, only when somebody asks, and handed out again
+    for COST_SECONDS."""
+
+    def __init__(self):
+        self.lock, self.kept, self.going, self.failed, self.done = threading.Lock(), None, False, None, threading.Event()
+        # kept: (when by the clock, the report, what it cost to ask); failed: (when, why in words)
 
 
 class Projects:
@@ -212,9 +233,15 @@ class Projects:
         # the app starts, and GitHub is read behind it. A hub of the caller's own (a test's) keeps nothing on disk.
         own = hub is None            # no hub of the caller's: this is the real thing, reading GitHub with the person's access
         histories = histories or (kept_history.history_for if hub is None else lambda name: kept_history.History())
+        # The cost report asks through a GitHub of its own, which keeps what it is told in memory only: its many
+        # answers (every run's jobs and notes) do not crowd the readings' out of the kept file, and what one
+        # costs to ask is counted apart from what a reading costs.
+        costing = (lambda name, token: kept.KeptHub(name, token, kept.Store(), opener=kept.Keepalive())) if own else hub
         hub = hub or (lambda name, token: kept.KeptHub(name, token, kept.store_for(name), opener=kept.Keepalive()))
         self.hubs = {name: hub(name, token) for name, token in tokens.items()}
         self.histories = {name: histories(name) for name in tokens}
+        self.cost_hubs, self.costing = {}, lambda name: costing(name, tokens[name])      # made when first asked for
+        self.costs = {name: room.costs if room is not None else Costs() for name in tokens}
         self.room = room             # hosted, behind a door: the history and the newest reading are everybody's who was let in
         if room is not None:
             self.histories = {name: room.history for name in tokens}
@@ -226,7 +253,7 @@ class Projects:
         self.deciding, self.opener = bool(deciding), opener
         # (project, what was asked): when. The reading goes on saying "held" for a while after. Behind a door both
         # this and the one-at-a-time lock are the room's: everybody's, so that two people cannot each ask the same.
-        self.asked, self.acting = (room.asked, room.acting) if room is not None else ({}, threading.Lock())
+        self.asked, self.acting, self.turns = (room.asked, room.acting, room.turns) if room is not None else ({}, threading.Lock(), [0])
         self.prompt = set()          # projects where this person has just decided something: their next watch is not put off
         self.standing = None         # behind a door: what GitHub last said this person may do on the project
         self.settled = {}            # project: what is remembered of its ended changes (status.gather)
@@ -323,6 +350,77 @@ class Projects:
             return None
         return {"last_reading": dict(gh.counts), "allowance": dict(gh.allowance) if gh.allowance else None}
 
+    def what_it_cost(self, project: str) -> dict:
+        """What the project's factory cost to run over the last COST_DAYS days (cost.gather, quick mode), with the
+        short history of earlier reports: {"report", "age_seconds", "working", "failed", "questions", "history"}.
+
+        A report is several hundred questions to GitHub, and on a busy project far more. So it is worked out only
+        here, when somebody asks (never as part of a reading), one at a time, and the one made is handed out
+        again for COST_SECONDS with its age. Behind a door it is everybody's who is let in (Room says why that is
+        safe), made with the access of whoever asked first.
+
+        Nobody waits long: an ask waits COST_WAIT seconds for a report being worked out and then answers
+        `working`, with the last report if there is one; asking again a little later gets the new one. A try that
+        failed says why (`failed`, or CannotAnswer when there is nothing to show), and is not made again for a
+        minute, so that a failing GitHub is not asked over and over."""
+        if project not in self.hubs:
+            raise NotFound(project)
+        self._still_let_in(project)
+        costs, begin = self.costs[project], False
+        with costs.lock:
+            fresh = costs.kept is not None and self.clock() - costs.kept[0] < COST_SECONDS
+            if not fresh and not costs.going and not (costs.failed and self.clock() - costs.failed[0] < 60):
+                costs.going, costs.failed, costs.done, begin = True, None, threading.Event(), True
+            done = costs.done
+
+        def work():
+            why = report = asked = None
+            try:
+                if project not in self.cost_hubs:
+                    self.cost_hubs[project] = self.costing(project)
+                gh = self.cost_hubs[project]
+                if hasattr(gh, "start_counting"):
+                    gh.start_counting()
+                try:
+                    cfg = config.parse(gh.raw_file(config.FILE, "HEAD"))
+                except (config.ConfigError, urllib.error.HTTPError):
+                    cfg = None                           # no factory file, or one that cannot be used: the factory's own workflows are still named
+                report = cost.gather(gh, cfg, COST_DAYS, dict(cost.PRICES), False)
+                asked = dict(gh.counts) if hasattr(gh, "counts") else None
+            except kept.LowAllowance as e:
+                why = str(e)
+            except urllib.error.HTTPError as e:
+                why = f"GitHub failed on a request (HTTP {e.code}); try again shortly." if e.code >= 500 \
+                    else f"GitHub refused a request (HTTP {e.code}): your access may not cover this project's workflow runs, or has reached its hourly limit."
+            except (OSError, http.client.HTTPException, json.JSONDecodeError):
+                why = "GitHub could not be reached, or its answer could not be read."
+            except Exception as e:  # noqa: BLE001  working it out behind the scenes must not take the server down
+                why = f"The cost could not be worked out ({type(e).__name__}). Try again."
+            if why is None:
+                try:
+                    self.histories[project].add_cost(report)
+                    self.histories[project].save()
+                except Exception:  # noqa: BLE001  a failure to keep the summary is not a failure of the report
+                    pass
+            with costs.lock:
+                if why is None:
+                    costs.kept = (self.clock(), report, asked)
+                else:
+                    costs.failed = (self.clock(), why)
+                costs.going = False
+            done.set()
+        if begin:
+            self.start(work)
+        if not fresh:
+            done.wait(COST_WAIT)
+        with costs.lock:
+            held, failed = costs.kept, None if costs.going or not costs.failed else costs.failed[1]
+            if held is None and failed:
+                raise CannotAnswer(failed)
+            return {"report": held[1] if held else None, "age_seconds": max(0, int(self.clock() - held[0])) if held else None, "kept_seconds": COST_SECONDS,
+                    "working": costs.going, "failed": None if held and self.clock() - held[0] < COST_SECONDS else failed, "questions": held[2] if held else None,
+                    "history": self.histories[project].cost_history()}
+
     def describe(self, project: str) -> dict:
         return self._ask(project, "describe", lambda: describe.describe(self._config(project), project))
 
@@ -331,12 +429,17 @@ class Projects:
         def work():
             report = status.gather(self.hubs[project], self._config(project), 7, keep_events=True, remembered=self._settled(project))
             found = history(report)
-            self.histories[project].add(report, found["steps"], found["changes"])
+            self.histories[project].add(report, found["steps"], found["changes"], shown=everybodys)
             return report
+        # Behind a door that lets readers in, a reading made by somebody who may only read is short: GitHub will
+        # not tell them other people's standing, so it has no hoppers and no bin. It is theirs alone. What it saw
+        # happen is added to the history; it is never the room's newest and never the reading kept, or people who
+        # may write would be shown a floor without hoppers. Only a standing GitHub has stated counts as a writer's.
+        everybodys = self.room is None or self.standing in ("admin", "write")
         began = self.clock()
         report = self._ask(project, "report", work)
         self.histories[project].save()
-        if self.room is not None and (self.room.newest is None or self.room.newest[1] is not report):
+        if self.room is not None and everybodys and (self.room.newest is None or self.room.newest[1] is not report):
             held = self.kept.get((project, "report"))
             # This one's own reading: now everybody's, without what it cost them. Not when somebody decided something
             # after it began: it may show the floor as it was before, and the reading that decision started is coming.
@@ -355,6 +458,33 @@ class Projects:
                 self.settled[project]["rules"] = kept_one["rules"]      # under which factory file the kept reading was worked out
         return self.settled[project]
 
+    def _still_let_in(self, project: str) -> None:
+        """Behind a door: is this person still one GitHub lets in? Raises CannotAnswer when not, or when it cannot
+        be known. Everything shared (the reading, the history, the cost report) asks this first."""
+        if self.room is None:
+            return
+        # What is shared is for those GitHub still lets in. Asked again with the person's own access as the
+        # session goes on (one small question, kept for a few minutes): access taken away on GitHub ends it here.
+        try:
+            self.standing = self.access(project)["standing"]
+            allowed = self.standing in self.room.allowed
+            # Remembered only as a yes: a no is forgotten at once, so nothing below can stand in for it.
+            self.let_in_at = self.clock() if allowed else None
+        except CannotAnswer as e:
+            # GitHub saying no is an answer, and ends it. GitHub not answering (unreachable, or failing on its
+            # own side) is not: somebody it said yes to a short while ago goes on being shown the floor for a
+            # while, not for ever. Anything else that goes wrong (the person's allowance used up, among them)
+            # is no reason to show anything.
+            cause, last = e.__cause__, getattr(self, "let_in_at", None)
+            down = (isinstance(cause, urllib.error.HTTPError) and cause.code >= 500) or (isinstance(cause, (OSError, http.client.HTTPException)) and not isinstance(cause, urllib.error.HTTPError))
+            if isinstance(cause, urllib.error.HTTPError) and cause.code < 500:
+                self.let_in_at = self.standing = None
+            if not down or last is None or self.clock() - last >= 3 * KEPT_SECONDS:
+                raise
+            allowed = True
+        if not allowed:
+            raise CannotAnswer("GitHub no longer lets you in to this project, so this factory is no longer open to you. Sign out.")
+
     def _report(self, project: str) -> dict:
         """The status report with each change's events kept: one reading of GitHub answers both `state` and
         `history`. A reading takes a while, so nobody waits for one who need not: when there is an older reading
@@ -366,28 +496,7 @@ class Projects:
             self.joining.discard(project)
             with self.lock:                              # the reading under way holds this until it is done
                 pass
-        if self.room is not None:
-            # What is shared is for those GitHub still lets in. Asked again with the person's own access as the
-            # session goes on (one small question, kept for a few minutes): access taken away on GitHub ends it here.
-            try:
-                self.standing = self.access(project)["standing"]
-                allowed = self.standing in self.room.allowed
-                # Remembered only as a yes: a no is forgotten at once, so nothing below can stand in for it.
-                self.let_in_at = self.clock() if allowed else None
-            except CannotAnswer as e:
-                # GitHub saying no is an answer, and ends it. GitHub not answering (unreachable, or failing on its
-                # own side) is not: somebody it said yes to a short while ago goes on being shown the floor for a
-                # while, not for ever. Anything else that goes wrong (the person's allowance used up, among them)
-                # is no reason to show anything.
-                cause, last = e.__cause__, getattr(self, "let_in_at", None)
-                down = (isinstance(cause, urllib.error.HTTPError) and cause.code >= 500) or (isinstance(cause, (OSError, http.client.HTTPException)) and not isinstance(cause, urllib.error.HTTPError))
-                if isinstance(cause, urllib.error.HTTPError) and cause.code < 500:
-                    self.let_in_at = self.standing = None
-                if not down or last is None or self.clock() - last >= 3 * KEPT_SECONDS:
-                    raise
-                allowed = True
-            if not allowed:
-                raise CannotAnswer("GitHub no longer lets you in to this project, so this factory is no longer open to you. Sign out.")
+        self._still_let_in(project)
         held = self.kept.get((project, "report"))
         shared = self.room.newest if self.room is not None else None
         if shared and self.clock() - shared[0] < KEPT_SECONDS and project not in self.afresh and (not held or shared[0] > held[0]):
@@ -478,76 +587,92 @@ class Projects:
         if DECIDE not in allowed["may"]:
             raise decide.Refused("This project is archived on GitHub: nobody can change it, so there is nothing to decide from here." if allowed.get("archived") and allowed.get("standing") in ("admin", "write")
                                  else "GitHub does not let your account change this project, so there is nothing to decide from here.")
+        # The reading and the factory file are taken before the one-at-a-time lock, not inside it: a reading can
+        # take a minute, and inside the lock one person's slow reading would hold up everybody else's decisions.
+        # It is still the reading it would have been. If anybody's decision had its turn between this reading
+        # and this decision's own turn, the reading is taken again inside the lock, as it always was; if nobody's
+        # did, nothing was decided from here in between and it is this one. Whether the same thing was already
+        # asked for is looked at inside the lock, so two presses of one thing are still one.
+        turn = self.turns[0]
+        report, cfg, gh = self._report(project), self._config(project), self.hubs[project]
         with self.acting:
-            report, cfg, gh = self._report(project), self._config(project), self.hubs[project]
-            of_change = what in ("merge", "send-back", "bin")
-            number, line = asked.get("change") if of_change else asked.get("item") if what == "unbin" else asked.get("request"), asked.get("line")
-            if (what == "release" and not isinstance(line, str)) or (what != "release" and type(number) is not int):
-                raise decide.Refused("Which line?" if what == "release" else "Which change?" if of_change else "Which one?" if what == "unbin" else "Which request?")
-            # A send-back is of one version: a new version may be sent back again at once.
-            version = next((c.get("head") for c in report.get("open") or [] if c.get("number") == number), None) if what == "send-back" else None
-            mark = (project, "release", line) if what == "release" else (project, what, number, version) if version else (project, what, number)
-            # The reading this is checked against is a few minutes old, and goes on saying "held" or "waiting" after
-            # the thing was asked for. Asked once, it is not asked again until GitHub has had time to show it:
-            # whether or not GitHub's answer came back.
-            before = self.asked.get(mark)
-            ago = self.clock() - before if before is not None else self.histories[project].asked_ago(what, mark[2], head=version)      # the note outlives a restart
-            if ago is not None and 0 <= ago < ASKED_SECONDS:
-                raise decide.Refused(f"This was already asked for from here {max(1, round(ago / 60))} minute(s) ago. Give GitHub a few minutes, "
-                                     "then read the project again; look on GitHub if it has not moved.")
             try:
-                if what == "release":
-                    done = decide.release_held(gh, cfg, report, mark[2], self.opener)
-                    note = {"line": done["line"], "step": "asked_release", "carries": done["carries"]}
-                elif what == "unbin":
-                    done = decide.out_of_the_bin(gh, cfg, report, number, self.opener)
-                    note = {"item": number, "step": "asked_unbin", "change" if done["change"] else "request": number}
-                elif what in ("send-back", "bin"):
-                    me = (self.login() or {}).get("login")
-                    done = (decide.send_back if what == "send-back" else decide.to_the_bin)(gh, cfg, report, number, asked.get("reason"), me, self.opener)
-                    note = {"change": number, "step": "asked_send_back" if what == "send-back" else "asked_bin", "why": " ".join(str(asked.get("reason") or "").split())[:200],
-                            **({"head": version} if version else {})}
-                elif what == "merge":
-                    # A merge is judged by what the reading says has passed, so the reading must be a young one:
-                    # one handed out while a newer is being made may be minutes old, or from before a restart, and
-                    # a review may have gone against the change since without its version moving.
-                    if report.get("reading") or report.get("reading_failed"):
-                        raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Read again”, look at the change once more, then merge.")
-                    try:
-                        allows = gh.get("")
-                    except Exception as e:  # noqa: BLE001  nothing has been sent yet: say so, in words
-                        raise decide.Refused("GitHub could not be asked how this project merges, so nothing was sent. Try again in a moment.") from e
-                    # The kind the factory file asks for (`merge:`), refused if the project does not allow it;
-                    # otherwise the kind the project allows, a merge commit first.
-                    kind = decide.merge_kind(allows, cfg.get("merge"))
-                    done = decide.merge(gh, cfg, report, number, self.opener, kind=kind)
-                    note = {"change": number, "step": "asked_merge"}
-                else:
-                    if type(number) is not int:
-                        raise decide.Refused("Which request?")
-                    done = decide.go_ahead(gh, cfg, report, number, self.opener)
-                    note = {"request": number, "step": "go_ahead"}
-            except decide.NotKnown:
-                self.prompt.add(project)                 # it may have been done: their next watch reads at once,
-                self.asked[mark] = self.clock()          # and it is not sent again in a hurry,
-                when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                in_bin = next((i for i in ((report.get("hoppers") or {}).get("bin") or {}).get("items") or [] if i.get("number") == number), {}) if what == "unbin" else {}
-                unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" \
-                    else {"item": number, "step": "asked_unbin", "change" if in_bin.get("change") else "request": number} if what == "unbin" \
-                    else {"request": number, "step": "go_ahead"} if not of_change \
-                    else {"change": number, "step": {"merge": "asked_merge", "send-back": "asked_send_back", "bin": "asked_bin"}[what], **({"head": version} if version else {})}
-                self.histories[project].note({**unsure, "when": when, "by": (self.login() or {}).get("login"), "unsure": True})
-                self.histories[project].save()           # ...nor after a restart
-                raise
-            self.asked[mark] = self.clock()
-            self.prompt.add(project)                     # they are waiting to see it come through (watch)
-            if what in ("bin", "unbin"):                 # the one undoes the other: it may be asked for again
-                self.asked.pop((project, "unbin" if what == "bin" else "bin", number), None)
-            # Noted in the kept history, so that the replay says who decided. GitHub's own record is the proof.
+                if self.turns[0] != turn:
+                    report, cfg = self._report(project), self._config(project)
+                return self._decide(project, what, asked, report, cfg, gh)
+            finally:
+                self.turns[0] += 1
+
+    def _decide(self, project: str, what: str, asked: dict, report: dict, cfg: dict, gh) -> dict:
+        """One decision, in its turn (`act` holds the lock), on the reading and the factory file given."""
+        of_change = what in ("merge", "send-back", "bin")
+        number, line = asked.get("change") if of_change else asked.get("item") if what == "unbin" else asked.get("request"), asked.get("line")
+        if (what == "release" and not isinstance(line, str)) or (what != "release" and type(number) is not int):
+            raise decide.Refused("Which line?" if what == "release" else "Which change?" if of_change else "Which one?" if what == "unbin" else "Which request?")
+        # A send-back is of one version: a new version may be sent back again at once.
+        version = next((c.get("head") for c in report.get("open") or [] if c.get("number") == number), None) if what == "send-back" else None
+        mark = (project, "release", line) if what == "release" else (project, what, number, version) if version else (project, what, number)
+        # The reading this is checked against is a few minutes old, and goes on saying "held" or "waiting" after
+        # the thing was asked for. Asked once, it is not asked again until GitHub has had time to show it:
+        # whether or not GitHub's answer came back.
+        before = self.asked.get(mark)
+        ago = self.clock() - before if before is not None else self.histories[project].asked_ago(what, mark[2], head=version)      # the note outlives a restart
+        if ago is not None and 0 <= ago < ASKED_SECONDS:
+            raise decide.Refused(f"This was already asked for from here {max(1, round(ago / 60))} minute(s) ago. Give GitHub a few minutes, "
+                                 "then read the project again; look on GitHub if it has not moved.")
+        try:
+            if what == "release":
+                done = decide.release_held(gh, cfg, report, mark[2], self.opener)
+                note = {"line": done["line"], "step": "asked_release", "carries": done["carries"]}
+            elif what == "unbin":
+                done = decide.out_of_the_bin(gh, cfg, report, number, self.opener)
+                note = {"item": number, "step": "asked_unbin", "change" if done["change"] else "request": number}
+            elif what in ("send-back", "bin"):
+                me = (self.login() or {}).get("login")
+                done = (decide.send_back if what == "send-back" else decide.to_the_bin)(gh, cfg, report, number, asked.get("reason"), me, self.opener)
+                note = {"change": number, "step": "asked_send_back" if what == "send-back" else "asked_bin", "why": " ".join(str(asked.get("reason") or "").split())[:200],
+                        **({"head": version} if version else {})}
+            elif what == "merge":
+                # A merge is judged by what the reading says has passed, so the reading must be a young one:
+                # one handed out while a newer is being made may be minutes old, or from before a restart, and
+                # a review may have gone against the change since without its version moving.
+                if report.get("reading") or report.get("reading_failed"):
+                    raise decide.Refused("This page's reading of the project is not fresh enough to merge by. Press “Read again”, look at the change once more, then merge.")
+                try:
+                    allows = gh.get("")
+                except Exception as e:  # noqa: BLE001  nothing has been sent yet: say so, in words
+                    raise decide.Refused("GitHub could not be asked how this project merges, so nothing was sent. Try again in a moment.") from e
+                # The kind the factory file asks for (`merge:`), refused if the project does not allow it;
+                # otherwise the kind the project allows, a merge commit first.
+                kind = decide.merge_kind(allows, cfg.get("merge"))
+                done = decide.merge(gh, cfg, report, number, self.opener, kind=kind)
+                note = {"change": number, "step": "asked_merge"}
+            else:
+                if type(number) is not int:
+                    raise decide.Refused("Which request?")
+                done = decide.go_ahead(gh, cfg, report, number, self.opener)
+                note = {"request": number, "step": "go_ahead"}
+        except decide.NotKnown:
+            self.prompt.add(project)                 # it may have been done: their next watch reads at once,
+            self.asked[mark] = self.clock()          # and it is not sent again in a hurry,
             when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            self.histories[project].note({**note, "when": when, "by": (self.login() or {}).get("login")})
-            self.histories[project].save()
-            return {**done, "when": when}
+            in_bin = next((i for i in ((report.get("hoppers") or {}).get("bin") or {}).get("items") or [] if i.get("number") == number), {}) if what == "unbin" else {}
+            unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" \
+                else {"item": number, "step": "asked_unbin", "change" if in_bin.get("change") else "request": number} if what == "unbin" \
+                else {"request": number, "step": "go_ahead"} if not of_change \
+                else {"change": number, "step": {"merge": "asked_merge", "send-back": "asked_send_back", "bin": "asked_bin"}[what], **({"head": version} if version else {})}
+            self.histories[project].note({**unsure, "when": when, "by": (self.login() or {}).get("login"), "unsure": True})
+            self.histories[project].save()           # ...nor after a restart
+            raise
+        self.asked[mark] = self.clock()
+        self.prompt.add(project)                     # they are waiting to see it come through (watch)
+        if what in ("bin", "unbin"):                 # the one undoes the other: it may be asked for again
+            self.asked.pop((project, "unbin" if what == "bin" else "bin", number), None)
+        # Noted in the kept history, so that the replay says who decided. GitHub's own record is the proof.
+        when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.histories[project].note({**note, "when": when, "by": (self.login() or {}).get("login")})
+        self.histories[project].save()
+        return {**done, "when": when}
 
     def state(self, project: str) -> dict:
         report = self._report(project)
@@ -646,7 +771,8 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
             projects.forget(route["project"])
         if query == "watch=1" and route["what"] == "state":     # after a decision: read again behind, and hand out what there is
             projects.watch(route["project"])
-        body = getattr(projects, route["what"])(route["project"])
+        # The cost is asked for by its own request alone (the page's "Cost"): nothing else works it out.
+        body = getattr(projects, {"cost": "what_it_cost"}.get(route["what"], route["what"]))(route["project"])
     except NotFound:
         return 404, {"error": "This server does not answer for that project."}
     except CannotAnswer as e:
@@ -682,7 +808,11 @@ COOKIE = "factory_session"
 SESSION_SECONDS = 12 * 3600      # how long a sign-in lasts at most; the token's own life ends it sooner
 MAX_SESSIONS = 200               # people signed in or signing in at once. When that is reached, a sign-in begun and never
                                  # finished gives up its place to a new one, the oldest first: codes nobody typed in cannot
-                                 # keep people out. Only a house full of signed-in people turns a newcomer away.
+                                 # keep people out for long.
+SAFE_SECONDS = 120               # ...but not in its first two minutes, which are enough to finish in: a crowd that keeps
+                                 # beginning sign-ins cannot put out somebody who is typing their code. When the house is
+                                 # full and every unfinished sign-in is that young, or everybody is signed in, a newcomer
+                                 # is turned away.
 
 
 class SignIns:
@@ -720,18 +850,27 @@ class SignIns:
     def begin(self) -> tuple[str, dict]:
         """(a new session id, what the page shows: the code to type and where)."""
         full = signin.SignInError("Too many people are signed in to this server at once. Try again later.")
+        busy = signin.SignInError("Too many people are signing in to this server at once. Try again in a couple of minutes.")
+        # A sign-in begun and not finished may be put out for a newcomer only once it is stale: SAFE_SECONDS old.
+        stale = lambda: [held for held, wait in self.pending.items() if self.clock() - wait["began"] >= SAFE_SECONDS]      # noqa: E731
         with self.lock:                                  # looked at before GitHub is asked for anything
             self._sweep()
             if len(self.signed) >= MAX_SESSIONS:
                 raise full
+            if len(self.pending) + len(self.signed) >= MAX_SESSIONS and not stale():
+                raise busy
         found = signin.begin(self.client_id, self.opener)
         with self.lock:
-            # Full: the oldest sign-in that was begun and not finished is let go, and this one has its place. Whoever
-            # was part-way through it is told it has lapsed, and begins again. Nobody signed in is ever put out.
-            while self.pending and len(self.pending) + len(self.signed) >= MAX_SESSIONS:
-                del self.pending[min(self.pending, key=lambda held: self.pending[held]["began"])]
+            # Full: the oldest stale sign-in is let go, and this one has its place. Whoever was part-way through it
+            # is told it has lapsed, and begins again. Nobody signed in is ever put out, and nobody in the first
+            # SAFE_SECONDS of signing in: if no place can be had (the house filled while GitHub was asked), the
+            # newcomer is turned away.
+            while len(self.pending) + len(self.signed) >= MAX_SESSIONS and (old := stale()):
+                del self.pending[min(old, key=lambda held: self.pending[held]["began"])]
             if len(self.signed) >= MAX_SESSIONS:
                 raise full
+            if len(self.pending) + len(self.signed) >= MAX_SESSIONS:
+                raise busy
             sid = secrets.token_urlsafe(32)
             self.pending[sid] = {"device_code": found["device_code"], "interval": found["interval"], "asked": self.clock(), "began": self.clock(),
                                  "until": self.clock() + found["expires_in"]}

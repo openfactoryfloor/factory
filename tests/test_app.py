@@ -354,6 +354,26 @@ class Page(unittest.TestCase):
         self.assertNotIn('spots["hold:review"] = spots.review', build)           # not left on the belt in the tests' queue
         self.assertIn('kind === "review" || !reviewed ? placedAt("hold:review")', build)      # and the tests' window lists it
 
+    def test_the_cost_is_asked_for_only_when_cost_is_pressed_and_is_shown_as_text_at_list_price(self):
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        self.assertEqual(page.count('"/cost"'), 1)                               # one place asks for it,
+        show = self.part("function showCost(", 'document.getElementById("cost").addEventListener("click", showCost);')
+        self.assertIn('api("projects/" + project + "/cost")', show)              # the window "Cost" opens,
+        self.assertNotIn("showCost", page.replace("function showCost(", "").replace('addEventListener("click", showCost)', ""))      # and nothing else opens it: no reading does
+        self.assertIn("if (!d.isConnected) return;", show)                       # closed, it asks no more
+        self.assertIn("++tries < 60", show)                                      # and it never asks without end
+        fill = self.part("function fillCost(", "function showCost(")
+        for said in ("at list price", "not a bill", "worked out \" + agoWords(got.age_seconds) + \" ago", "By kind of work", "By how each change ended", "By release line", "by the hopper", "How it has moved"):
+            self.assertIn(said, fill, said)
+        # A workflow file's name is somebody else's word: every cell of every table is set as text.
+        table = self.part("function table(", "function movedChart(")
+        self.assertIn('el("td", null, cell == null ? "" : String(cell))', table)
+        self.assertIn("w.what || w.workflow", fill)
+        for markup in ("innerHTML", "insertAdjacentHTML", "outerHTML", "document.write"):
+            self.assertNotIn(markup, page, markup)
+        self.assertIn('<button id="cost" type="button" hidden', page)            # not shown until the floor is, nor to somebody not signed in
+        self.assertIn('document.getElementById("cost").hidden = true;', self.part("function askToSignIn(", "document.getElementById(\"signin-go\")"))
+
     def test_every_open_windows_close_stays_clear_however_many_are_open(self):
         drawer = self.part("function drawer(", "document.addEventListener(\"keydown\"")
         step = int(re.search(r"d\.style\.marginTop = n \* (\d+) \+ \"px\"", drawer).group(1))

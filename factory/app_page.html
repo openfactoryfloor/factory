@@ -114,6 +114,18 @@
   #wins .win .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
   #wins .win .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 3px 0 3px 8px; }
   #wins .win .row:hover { background: var(--floor); } #wins .win .row .n { font: 500 12.5px var(--mono); color: var(--soft); } #wins .win .row .w { margin-left: auto; font-size: 12px; color: var(--soft); white-space: nowrap; }
+  /* The cost window: totals, small tables, and how the cost has moved. */
+  #wins .win .tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0 4px; }
+  #wins .win .tile { flex: 1 1 150px; border: 1px solid var(--rule); border-radius: 8px; padding: 8px 12px; background: var(--floor); }
+  #wins .win .tile b { display: block; font: 700 22px/1.2 var(--sans); } #wins .win .tile span { font-size: 12.5px; color: var(--soft); }
+  #wins .win .quiet { color: var(--soft); font-size: 13px; } #wins .win .warn { background: color-mix(in srgb, var(--wait) 22%, var(--card)); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+  #wins .win .warn.stop { background: color-mix(in srgb, var(--stop) 22%, var(--card)); }
+  #wins .win .scroll { overflow-x: auto; }
+  #wins .win table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 0 0 4px; }
+  #wins .win th { font: 600 11px var(--mono); color: var(--soft); text-align: right; padding: 3px 0 3px 12px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+  #wins .win td { text-align: right; padding: 3px 0 3px 12px; border-bottom: 1px solid var(--rule); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #wins .win th:first-child, #wins .win td:first-child { text-align: left; padding-left: 0; white-space: normal; overflow-wrap: anywhere; }
+  #wins .win svg.moved { width: 100%; height: 56px; margin: 4px 0 6px; } #wins .win svg.moved rect { fill: var(--accent); } #wins .win svg.moved rect:hover { fill: var(--ink); } #wins .win svg.moved line { stroke: var(--rule); stroke-width: 1; }
   footer { color: var(--soft); font-size: 12px; padding: 4px 22px 16px; }
 </style>
 </head>
@@ -121,7 +133,7 @@
 <header>
   <h1>The factory floor</h1>
   <span class="project" id="project"></span>
-  <span class="meta"><span id="who"></span><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button></span>
+  <span class="meta"><span id="who"></span><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button></span>
 </header>
 <div id="notices"></div>
 <section id="signin" hidden>
@@ -305,7 +317,109 @@ function drawer(title, rows, url, list, action, place) {
     d.append(box);
   } else if (list && list.note) d.append(el("p", "theirs", list.note));
   document.getElementById("wins").append(d); document.getElementById("shade").hidden = false; close.focus({preventScroll: true}); reveal(d);
+  return d;
 }
+/* ── the cost ───────────────────────────────────────────────────────────────── */
+// What the factory cost to run, from the server's cost answer. It is asked for only when the person presses "Cost":
+// working it out is several hundred questions to GitHub, so the server makes one at a time and keeps it for an hour.
+// A workflow file's name is somebody else's word: like every other, it goes in as text.
+const money = v => "$" + Number(v || 0).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const agoWords = s => s < 90 ? "a moment" : s < 5400 ? Math.round(s / 60) + " minutes" : s < 129600 ? Math.round(s / 3600) + " hours" : Math.round(s / 86400) + " days";
+function table(heads, rows) {
+  const t = el("table"), top = el("tr");
+  for (const h of heads) top.append(el("th", null, h));
+  t.append(add(el("thead"), top));
+  const body = el("tbody");
+  for (const row of rows) { const tr = el("tr"); for (const cell of row) tr.append(el("td", null, cell == null ? "" : String(cell))); body.append(tr); }
+  return add(el("div", "scroll"), add(t, body));
+}
+function movedChart(kept) {
+  // The daily totals as thin bars, oldest at the left, from nothing up: one for each day a report was kept. The
+  // table under it says the same in figures.
+  const W = 600, H = 56, most = Math.max(...kept.map(k => k.machine_usd + k.model_usd), 0.01), step = Math.min(28, W / kept.length), wide = Math.max(2, step - 2);
+  const svg = S("svg", {class: "moved", viewBox: "0 0 " + W + " " + H, role: "img", preserveAspectRatio: "none", "aria-label": "The total of each kept report, oldest first. The table below has the figures."});
+  kept.forEach((k, i) => {
+    const total = k.machine_usd + k.model_usd, tall = Math.max(1, (H - 6) * total / most);
+    svg.append(add(S("rect", {x: (W - kept.length * step + i * step + 1).toFixed(1), y: (H - 1 - tall).toFixed(1), width: wide.toFixed(1), height: tall.toFixed(1), rx: Math.min(2, wide / 2)}), S("title", null, k.day + ": " + money(total))));
+  });
+  svg.append(S("line", {x1: 0, y1: H - 0.5, x2: W, y2: H - 0.5}));
+  return svg;
+}
+function fillCost(box, got, wrong) {
+  const r = got && got.report, kept = (got && got.history) || [], changes = n => plural(n, "change");
+  box.replaceChildren();
+  if (wrong) box.append(el("p", "warn stop", wrong));
+  if (got && got.failed) box.append(el("p", "warn stop", "A newer report could not be worked out: " + got.failed));
+  if (got && got.working) box.append(el("p", "warn", r ? "A newer report is being worked out from GitHub now. This one is shown meanwhile."
+    : "Working it out from GitHub now. That is several hundred questions, more on a busy project, so it can take a few minutes. This window fills in when it is ready; you can close it and come back."));
+  if (r) {
+    const made = new Date(r.as_of);
+    box.append(el("p", "quiet", "The last " + plural(r.days, "day") + ", worked out " + agoWords(got.age_seconds) + " ago (" + whenWords(made) + ")"
+      + (got.questions ? ", for " + plural(got.questions.asked, "question") + " to GitHub" : "") + ". It is kept for an hour: asking again before then shows this one."));
+    box.append(el("p", null, "These figures are at list price. They are not a bill. " + (r.public ? "This is a public repository: GitHub does not charge it for standard machines. " : r.public === false ? "A private repository's plan includes minutes. " : "")
+      + "On a subscription no model call is charged: the model figure is what the same calls would cost on a key."));
+    add(box, add(el("div", "tiles"),
+      add(el("div", "tile"), el("b", null, money(r.machine_usd)), el("span", null, "machine minutes, over " + plural(r.runs, "workflow run"))),
+      add(el("div", "tile"), el("b", null, money(r.model_usd)), el("span", null, "model calls, over " + plural(r.model_calls, "call"))),
+      add(el("div", "tile"), el("b", null, money(r.machine_usd + r.model_usd)), el("span", null, "in all, at list price"))));
+    if (!r.exact) box.append(el("p", "quiet", "A run counts from its start to its end, so one that waited (for a machine, or for a person's approval) counts its wait."));
+    if (r.cut_short) box.append(el("p", "warn", "Not all of it: on at least one day there were more runs than GitHub will list, so the figures are short."));
+    if (!r.model_calls && r.model_runs_read) box.append(el("p", "quiet", "No model call has left a note yet: notes begin with factory version 0.59.0."));
+    box.append(el("div", "k", "By kind of work"));
+    box.append(table(["workflow", "runs", "minutes", "machines", "calls", "model"], r.workflows.map(w => [w.what || w.workflow, w.runs, Object.values(w.minutes || {}).reduce((a, b) => a + b, 0), money(w.machine_usd), w.calls || "", w.calls ? money(w.model_usd) : ""])));
+    if ((r.names_not_checked || []).length) box.append(el("p", "warn", "Not checked: GitHub would not let " + r.names_not_checked.join(", ") + " be read, so whether it is the factory's is not known. It is listed as the project's own, and no model calls were read for it."));
+    if (r.runs) {
+      box.append(el("div", "k", "By how each change ended, as each stands now"));
+      const rows = r.outcomes.map(o => [o.ended, changes(o.changes), o.runs, money(o.machine_usd), money(o.model_usd), money((o.machine_usd + o.model_usd) / o.changes)]);
+      if (r.on_no_change.runs) rows.push(["on no one change", "", r.on_no_change.runs, money(r.on_no_change.machine_usd), money(r.on_no_change.model_usd), ""]);
+      box.append(table(["", "changes", "runs", "machines", "model", "each"], rows));
+      box.append(el("p", "quiet", "A run is put to a change by the branch it ran on. Runs started by a schedule, a release or a push to the main branch are on no one change."
+        + (r.changes_cut_short ? " Not every change was read: some runs counted as on no change are a change's." : "")));
+    }
+    const row = (name, t) => [name, changes(t.changes), t.runs, money(t.machine_usd), money(t.model_usd)];
+    if (r.by_line) {
+      const L = r.by_line;
+      box.append(el("div", "k", "By release line"));
+      box.append(table(["line", "changes", "runs", "machines", "model"], [...L.lines.map(t => row(t.line, t)), ...(L.on_no_line.changes ? [row("on no line", L.on_no_line)] : []), ...(L.not_asked.changes ? [row("not asked about", L.not_asked)] : [])]));
+      const notes = [];
+      if (L.lines.reduce((n, t) => n + t.changes, 0) + L.on_no_line.changes > L.asked) notes.push("A change on two lines is counted under each, so these add up to more than was spent.");
+      if (L.more_files) notes.push(plural(L.more_files, "change") + " had a hundred files or more: only the first hundred were read, so a line may be missing one.");
+      if (notes.length) box.append(el("p", "quiet", notes.join(" ")));
+    }
+    if (r.by_hopper && r.by_hopper.asked) {
+      const B = r.by_hopper;
+      box.append(el("div", "k", "What the builder built, by the hopper each request came from"));
+      box.append(table(["hopper", "changes", "runs", "machines", "model"], [...B.hoppers.filter(t => t.changes).map(t => row(t.hopper, t)), ...(B.no_hopper.changes ? [row("no hopper now", B.no_hopper)] : [])]));
+    }
+    if ((r.changes || []).length) {
+      box.append(el("div", "k", "The changes that cost most"));
+      box.append(table(["change", "runs", "machines", "model", "how it ended"], r.changes.map(c => ["#" + c.change, c.runs, money(c.machine_usd), money(c.model_usd), c.ended])));
+    }
+  }
+  if (kept.length) {
+    box.append(el("div", "k", "How it has moved"));
+    if (kept.length > 1) box.append(movedChart(kept));
+    box.append(table(["report of", "runs", "machines", "model", "in all"], [...kept].reverse().map(k => [new Date(k.as_of).toLocaleDateString([], {day: "numeric", month: "short", year: "numeric"}) + ", " + plural(k.days, "day"), k.runs, money(k.machine_usd), money(k.model_usd), money(k.machine_usd + k.model_usd)])));
+    box.append(el("p", "quiet", "Each row is one report: the days up to that date, so neighbouring rows overlap. One is kept for each day a report was made, the last ninety." + (kept.length === 1 ? " The history begins with this one." : "")));
+  }
+}
+function showCost() {
+  const d = drawer("What this factory cost to run", []), box = el("div");
+  d.append(box);
+  fillCost(box, {working: true});
+  let tries = 0;
+  const ask = async () => {
+    if (!d.isConnected) return;                              // the window was closed: nothing more is asked
+    let got;
+    try { got = await api("projects/" + project + "/cost"); } catch (e) { if (e.signIn) return askToSignIn(); if (d.isConnected) fillCost(box, null, String(e.message || e)); return; }
+    if (!d.isConnected) return;
+    fillCost(box, got);
+    // The server works it out behind the scenes and answers "working" meanwhile: ask it (never GitHub) again, a bounded number of times.
+    if (got.working) { if (++tries < 60) setTimeout(ask, 2000); else box.prepend(el("p", "warn", "It is still being worked out. Press “Cost” again in a few minutes.")); }
+  };
+  ask();
+}
+document.getElementById("cost").addEventListener("click", showCost);
 document.addEventListener("keydown", e => {
   // While windows are open, Tab moves among the things in the one on top and does not wander onto the floor behind.
   const open = wins();
@@ -1195,7 +1309,7 @@ async function read(again) {
     past = await api("projects/" + project + "/history");
     notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : state.open_cut_short ? "This project has more open changes than were read: the floor shows the newest."
       : state.hoppers && state.hoppers.cut_short ? "This project has more waiting requests than were read: the hoppers show the first of them." : "", !!state.reading_failed);
-    stamp(); writeLog(); snap();
+    stamp(); writeLog(); snap(); document.getElementById("cost").hidden = false;
     if (state.reading) { tries = 0; newer = setTimeout(lookForNewer, 8000); }
   } catch (e) { if (e.signIn) askToSignIn(); else notice(String(e.message || e), true); }
   button.disabled = false; reading = false; document.getElementById("play").disabled = false;
@@ -1274,7 +1388,7 @@ function askToSignIn() {
   notice("");
   for (const id of ["stage", "key", "history", "logbox"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
   document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = "";
-  document.getElementById("refresh").hidden = true; document.getElementById("foot").textContent = "Nothing is shown until you have signed in.";
+  document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("foot").textContent = "Nothing is shown until you have signed in.";
   document.getElementById("signin").hidden = false; document.getElementById("signin-code").hidden = true; document.getElementById("signin-go").hidden = false;
 }
 document.getElementById("signin-go").addEventListener("click", async () => {

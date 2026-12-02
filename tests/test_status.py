@@ -168,6 +168,21 @@ class Stands(unittest.TestCase):
         self.assertFalse(self.one([])[0]["review_skipped"])
         self.assertFalse(self.one([gate_status("2026-01-15T12:10:00Z", "success", PASS)])[0]["review_skipped"])
 
+    def test_a_status_set_by_hand_does_not_change_whether_the_version_counts_as_skipped(self):
+        skipped = gate_status("2026-01-15T12:10:00Z", "success", "No code changed: no independent review needed")
+        # Somebody sets the gate's status themselves, in words of their own: the record marks it, and it moves
+        # where the change stands (it decides merging), but the station's last word of the version is still "skipped".
+        for state, stands in (("success", "ready"), ("failure", "waiting"), ("pending", "waiting")):
+            by_hand = gate_status("2026-01-15T12:20:00Z", state, "looks fine to me", ident=2)
+            change = self.one([skipped, by_hand])[0]
+            self.assertEqual((change["stands"], change["review_skipped"]), (stands, True), state)
+        # A hand-set status makes nothing skipped that the station reviewed, or never saw.
+        for before in ([], [gate_status("2026-01-15T12:10:00Z", "success", PASS)]):
+            self.assertFalse(self.one([*before, gate_status("2026-01-15T12:20:00Z", "success", "looks fine to me", ident=2)])[0]["review_skipped"])
+        # And the station's own word after it still counts: reviewed after all.
+        after = gate_status("2026-01-15T12:30:00Z", "failure", PERSON, ident=3)
+        self.assertFalse(self.one([skipped, gate_status("2026-01-15T12:20:00Z", "success", "looks fine to me", ident=2), after])[0]["review_skipped"])
+
     def test_a_passed_change_that_clashes_with_what_was_merged_since_is_said_to(self):
         passed = [gate_status("2026-01-15T12:10:00Z", "success", PASS)]
 

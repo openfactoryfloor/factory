@@ -8,7 +8,8 @@ in pays for a full reading of GitHub. `--keep` names somewhere that outlives the
     --keep s3://BUCKET/PREFIX        an S3 bucket, written with the access the container itself was given
 
 WHAT IS KEPT is one project's history: what GitHub said about it (titles and review notes are other people's
-words) and the notes of what people decided from the app, with their GitHub names. For a private project that is
+words), the notes of what people decided from the app, with their GitHub names, and a small dated summary of each
+cost report the app made (numbers only). For a private project that is
 private text: keep it somewhere only the app can read. No token is ever kept, and none is needed to read it back.
 It is a cache: deleting it loses the steps older than a week and nothing more.
 

@@ -191,7 +191,7 @@ class LetGo(unittest.TestCase):
             now[0] += 0.5
             begun.append(signins.begin()[0])
         self.assertEqual(len(signins.pending) + len(signins.signed), app.MAX_SESSIONS)
-        now[0] += 0.5
+        now[0] = 6.5 + app.SAFE_SECONDS                                    # the first of them has had its two minutes
         new, _ = signins.begin()                                           # a newcomer is not turned away:
         self.assertEqual(signins.check(begun[0]), "expired")               # the oldest one left unfinished gave up its place,
         self.assertEqual(signins.check(begun[1]), "waiting")               # and only that one;
@@ -200,6 +200,48 @@ class LetGo(unittest.TestCase):
         gh.answers = [{"access_token": TOKEN_MARK + "B"}]
         now[0] += 6
         self.assertEqual((signins.check(new), signins.projects_for(new).token[-1]), ("signed_in", "B"))
+
+    def test_a_sign_in_is_safe_from_being_put_out_for_its_first_two_minutes(self):
+        now, gh = [0.0], GitHub()
+        signins = app.SignIns("Iv1.client", "example/shop", opener=gh, clock=lambda: now[0], make=People)
+        honest, _ = signins.begin()                                        # an honest newcomer begins, and goes to type the code
+        for _ in range(app.MAX_SESSIONS - 1):                              # a crowd fills every other place at once
+            now[0] += 0.01
+            signins.begin()
+        asked = len(gh.asked)
+        for later in (10, 60, app.SAFE_SECONDS - 0.01):                    # and keeps beginning more: none of them gets a place,
+            now[0] = later
+            with self.assertRaises(signin.SignInError) as said:
+                signins.begin()
+            self.assertIn("signing in", str(said.exception))
+        self.assertEqual((len(gh.asked), len(signins.pending)), (asked, app.MAX_SESSIONS))      # GitHub is not asked for them,
+        gh.answers = [{"access_token": TOKEN_MARK + "H"}]
+        self.assertEqual((signins.check(honest), signins.projects_for(honest).token[-1]), ("signed_in", "H"))      # and the newcomer finishes
+        # Once the crowd's own are stale they are reclaimed, the oldest first, one for each newcomer; a young one never is.
+        now[0] = app.SAFE_SECONDS + 0.015                                  # the crowd's first is stale, its second is not yet
+        late, _ = signins.begin()
+        self.assertEqual(len(signins.pending) + len(signins.signed), app.MAX_SESSIONS)
+        with self.assertRaises(signin.SignInError):
+            signins.begin()
+        self.assertEqual(signins.check(late), "waiting")
+
+    def test_a_house_that_filled_while_github_was_being_asked_turns_the_newcomer_away(self):
+        now, gh, signins = [0.0], GitHub(), None
+
+        def opener(req, timeout):
+            if req.full_url == signin.DEVICE and not filling:              # while GitHub is asked for this one's code, the last place goes
+                filling.append(1)
+                signins.begin()
+            return gh(req, timeout)
+        filling = [1]
+        signins = app.SignIns("Iv1.client", "example/shop", opener=opener, clock=lambda: now[0], make=People)
+        for _ in range(app.MAX_SESSIONS - 1):
+            signins.begin()
+        filling.clear()                                                    # one place is left when this one begins
+        asked = len(gh.asked)
+        with self.assertRaises(signin.SignInError):
+            signins.begin()
+        self.assertEqual((len(signins.pending), len(gh.asked)), (app.MAX_SESSIONS, asked + 2))      # nobody young was put out for it, and it holds no place
 
     def test_a_sign_in_that_lost_its_place_while_github_was_being_asked_lets_the_token_go(self):
         now, made, gh = [0.0], [], GitHub()
@@ -214,7 +256,7 @@ class LetGo(unittest.TestCase):
             return gh(req, timeout)
         signins = app.SignIns("Iv1.client", "example/shop", opener=opener, clock=lambda: now[0], make=lambda token: made.append(token) or People(token))
         sid, _ = signins.begin()
-        now[0] = 6
+        now[0] = app.SAFE_SECONDS + 6                                      # left long enough to be reclaimed
         self.assertEqual(signins.check(sid), "expired")
         self.assertEqual((made, signins.projects_for(sid), signins.signed), ([], None, {}))
 
@@ -490,7 +532,8 @@ class SharedReading(unittest.TestCase):
 
         def gather(gh, cfg, days, keep_events=True, remembered=None):
             read.append((gh.token, sorted(k for k in (remembered or {}) if isinstance(k, int))))
-            return {**self.REPORT, **getattr(self, "more", {}), "as_of": f"2026-01-16T12:{len(read):02d}:00Z",
+            short = {"hoppers": None} if rights.get(gh.token) == {"pull": True} and getattr(self, "short", False) else {}      # GitHub tells a reader nothing of other people's standing
+            return {**self.REPORT, **getattr(self, "more", {}), **short, "as_of": f"2026-01-16T12:{len(read):02d}:00Z",
                     "accepted": [{"number": 9, "title": "Done", "url": "u", "item": None, "updated": "2026-01-14T09:30:00Z", "ended": "2026-01-14T09:30:00Z", "events": []}]}
         self.patches = [mock.patch.object(app.status, "gather", gather), mock.patch.object(app.config, "parse", lambda text: {})]
         for p in self.patches:
@@ -671,6 +714,39 @@ class SharedReading(unittest.TestCase):
         self.assertEqual(unsure["hoppers"], {"hoppers": [{"id": "x", "waiting": [{"number": 1}]}], "builder": {}})      # a hopper that does not say whose it is
         for nothing in ({}, {"hoppers": None}, {"hoppers": {"error": "x"}}, {"hoppers": {}}):
             self.assertEqual(app.for_a_reader(nothing), nothing)
+
+    def test_a_readers_own_reading_is_theirs_alone_and_is_never_handed_to_people_who_may_write(self):
+        bug = {"number": 5, "title": "It falls over", "url": "u", "since": "2026-01-10T00:00:00Z", "building": None, "start": True, "why": "its hopper lets an agent start"}
+        self.more = {"hoppers": {"hoppers": [{"id": "bugs", "label": "bug", "pick_up": "agent", "waiting": [bug], "done": 0, "dropped": 0}], "bin": None, "cut_short": False,
+                                 "builder": {"at_once": 1, "in_progress": [], "next": 5, "used": True}}}
+        now, read, self.short = [0.0], [], True
+        room = app.Room(app.LET_IN["read"])
+        a, b = self.people(room, now, read)
+        self.rights["B"] = {"pull": True}                                  # B may only read: GitHub gives their reading no hoppers
+        self.assertIsNone(b.state("example/shop")["hoppers"])              # the reader is first in, and reads for themselves
+        self.assertEqual((room.newest, room.history.reading), (None, None))      # it is not the room's newest, nor the reading kept for everybody
+        now[0] = 60
+        self.assertEqual(a.state("example/shop")["hoppers"]["builder"]["next"], 5)      # so the writer reads too, and sees the hoppers
+        self.assertEqual([who for who, _ in read], ["B", "A"])
+        now[0] = 120
+        self.assertEqual(len(b.state("example/shop")["hoppers"]["hoppers"]), 1)         # the writer's reading is the reader's too (less what is a writer's to know)
+        # Later the reader reads again ("Read again"). Their newer reading does not take the place of the writer's.
+        now[0] = 200
+        b.forget("example/shop")
+        self.assertIsNone(b.state("example/shop")["hoppers"])
+        self.assertEqual([who for who, _ in read], ["B", "A", "B"])
+        now[0] = 210
+        self.assertEqual(a.state("example/shop")["hoppers"]["builder"]["next"], 5)
+        self.assertEqual(room.history.reading["hoppers"]["builder"]["next"], 5)         # what a restart, or a writer with no reading yet, is shown
+        self.assertEqual(room.newest[1]["as_of"], "2026-01-16T12:02:00Z")
+        # A standing GitHub has not stated is nobody's licence to publish: only a known writer's reading is everybody's.
+        now[0] = 2 * app.KEPT_SECONDS
+        a.standing = None
+        a._still_let_in = lambda project: None
+        a.state("example/shop")
+        self.assertEqual((read[-1][0], room.newest[1]["as_of"]), ("A", "2026-01-16T12:02:00Z"))
+        # What the reader's reading saw happen is still added to the history everybody shares.
+        self.assertEqual(len(b.history("example/shop")["steps"]), len(a.history("example/shop")["steps"]))
 
     def test_without_a_door_nothing_is_shared(self):
         now, read = [0.0], []

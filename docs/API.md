@@ -11,6 +11,7 @@ Version 1, served by `python3 -m factory.app` on your own machine (`http://127.0
 | What are you? | `GET /api/v1/projects/OWNER/REPO/describe` | The factory file alone. The same until the file changes |
 | What are you doing now? | `GET /api/v1/projects/OWNER/REPO/state` | GitHub, as the [status report](STATUS.md) reads it. Kept for five minutes; `?fresh=1` reads again, paying only for what changed ([how](APP.md#githubs-hourly-allowance)) |
 | What has happened? | `GET /api/v1/projects/OWNER/REPO/history` | The [event record](EVENTS.md) of the same reading, as steps a picture can replay |
+| What did it cost? | `GET /api/v1/projects/OWNER/REPO/cost` | GitHub, as the [cost report](COST.md) reads it. Worked out only for this request, one at a time, and kept for an hour ([Cost](#cost)) |
 
 And two about the server itself:
 
@@ -73,7 +74,7 @@ Off unless the server was started to allow it (`--decide`); `access.deciding` sa
 
 Each answers 200 with what was asked of GitHub (`did`, and the line and what it carries, or the request and the label), or 409 with `error` in words fit to show: nothing is held, the request is not waiting, the server only looks, the project is archived, the factory file asks for a kind of merge the project does not allow, it was already asked for, GitHub refused. Each is one request to GitHub with the person's access, sent once ([`factory/decide.py`](../factory/decide.py)). A POST is taken only from the server's own page: the `Host` must be this machine, `Origin` must match it, and it must carry `Content-Type: application/json` and `X-Factory: decide`, which a page on another site cannot send without a permission this server never gives.
 
-**Asked once.** The same thing (a line's release, a change's merge, one version's send-back, a request's go-ahead) is refused for fifteen minutes after it was asked for from here, whether or not GitHub's answer came back: the reading goes on saying "held" or "waiting" for a while after. On a hosted server that is one memory for everybody let in to the project, and decisions are taken one at a time across all of them, so two people pressing the same button get one request to GitHub and one refusal. The note in the kept history carries it over a restart.
+**Asked once.** The same thing (a line's release, a change's merge, one version's send-back, a request's go-ahead) is refused for fifteen minutes after it was asked for from here, whether or not GitHub's answer came back: the reading goes on saying "held" or "waiting" for a while after. On a hosted server that is one memory for everybody let in to the project, and decisions are taken one at a time across all of them, so two people pressing the same button get one request to GitHub and one refusal. The reading a decision is checked against is taken before its turn, so one person's slow reading does not keep another's decision waiting; if anybody's decision had its turn in between, the reading is taken again. The note in the kept history carries it over a restart.
 
 What was decided is added to the kept history as a step (`asked_release` with `line` and `carries`, `asked_merge` with `change`, or `go_ahead` with `request`; `by` is the login). GitHub's own record is the proof; these say who in the replay.
 
@@ -110,6 +111,24 @@ One reading of GitHub answers both `state` and `history`.
 
 **Nobody waits for a reading who need not.** A reading takes up to a minute. When the server has an older one (kept from before a restart, or aged past five minutes), it hands that out at once with `reading: true`, and reads GitHub behind it; ask again a little later and the new one is there. If that reading fails, `reading_failed` on `state` says why, and it is not tried again for five minutes. Only the first reading ever, and `?fresh=1`, wait for GitHub. `?watch=1` on `state` starts a reading behind the scenes however young the last one is (one at a time) and hands out what there is: the page uses it for a few minutes after a decision. When the last reading behind the scenes failed less than a minute ago a watch starts nothing, with one exception: the first watch after this person decided something reads at once. `left` is timed by the reading that noticed it: when between two readings a request left is not known. The same goes for a request moved from a hopper into the bin, or back: seen for the first time it is timed by when it was made (all GitHub's listing says); moved since the last reading, it is timed by this reading and carries `from`.
 
+## Cost
+
+What the factory cost to run over the last seven days, and how that has moved. This is the one answer that no reading makes: it is several hundred questions to GitHub (far more on a busy project), so it is worked out only when this request asks, one at a time, and the one made is handed out again for an hour.
+
+| Key | What it is |
+|---|---|
+| `report` | The [cost report](COST.md) as `python3 -m factory.cost --json` gives it, for seven days, in the quick way (`exact` is false), with `by_line` and `by_hopper` when the factory file has lines and hoppers. Null when none has been made yet. `workflows[].workflow` is a file's name, somebody else's word: show it as text |
+| `age_seconds`, `kept_seconds` | How old the report is, and how long one is handed out again (3600). Null age when there is no report |
+| `working` | True while a report is being worked out behind the scenes. Ask again a little later: the request itself waits up to twenty seconds for it, so asking again at once is fair |
+| `failed` | Why the last try at a newer report failed, in words fit to show, when there is an older report to show beside it. Otherwise null |
+| `questions` | What the report cost to ask: `asked`, `free`, `paid`, or null when not known |
+| `history` | A small summary of each report made, oldest first, one for a day, the last ninety: `day`, `as_of`, `days`, `runs`, `machine_usd`, `model_usd`, `model_calls`, `outcomes` (each `ended`, `changes`, `runs`, `machine_usd`, `model_usd`) and `on_no_change`. No workflow and no change is named in it. Kept with the history ([History](#history)) |
+
+- **The first ask** begins the work and answers `working: true` with `report: null` if it is not done within twenty seconds. **A second ask within the hour** gets the kept report and its age, and GitHub is asked nothing. **Past the hour** the next ask begins a new one, and is handed the old one, with its age, meanwhile.
+- **When it cannot be worked out** and there is no report to show, the answer is 503 with `error` in words, as for any other question. A try that failed is not made again for a minute.
+- **On a hosted server the kept report is shared** by everybody let in, like the shared reading: whoever asked first paid for it with their own access. It carries nothing that depends on one person's standing, and no login or allowance. Whether the asker is still let in is checked first, as for every shared answer.
+- The figures are at list price. They are not a bill ([why](COST.md#two-kinds-of-cost)).
+
 ## When it cannot answer
 
 | Status | Meaning |
@@ -125,7 +144,7 @@ It runs on your own machine, or [hosted for a team](HOSTING.md), one project to 
 1. **The app only talks to the API.** The page reads no file and borrows no login from the machine it is shown on.
 2. **Every request names its project.** There is one today, and nothing assumes there always will be.
 3. **Who is asking is its own step.** Today it is you, with the GitHub access you already have, and you may `look`. A hosted server puts a sign-in there and gives each person what they may do. Every route asks it.
-4. **Anything kept is kept behind one interface.** Today that is memory for five minutes, a file of what GitHub said, and a file of the history (`factory/history.py`). Later it can be a database.
+4. **Anything kept is kept behind one interface.** Today that is memory for five minutes (an hour for the cost report), a file of what GitHub said, and a file of the history (`factory/history.py`), which holds the short history of the cost too. Later it can be a database.
 
 Deciding from the app is a small, fixed list of actions ([Deciding](#deciding)), each naming its project, the thing acted on and who is asking, and each one something the factory already does another way. There are five so far: merging a change that has passed, sending one back or to the bin with a reason, releasing what a gate holds, and giving a go-ahead.
 

@@ -185,6 +185,15 @@ def stand(pr: dict, own: list[dict]) -> tuple[str, dict | None]:
     return {"pass": "ready", "skipped": "ready", "sent_back": "sent_back", "error": "error"}.get(last.get("outcome"), "waiting"), last
 
 
+def review_skipped(pr: dict, own: list[dict]) -> bool:
+    """Did the review station itself last say of this version that it needs no review? A status set by hand in
+    other words than the gate's (events.py marks it `unrecognised_status`) is not the station's saying anything:
+    it changes where the change stands, since it decides whether GitHub will merge, but not whether the version
+    counts as skipped."""
+    stations = [e for e in own if not ((e.get("data") or {}).get("factory") or {}).get("unrecognised_status")]
+    return (stand(pr, stations)[1] or {}).get("outcome") == "skipped"
+
+
 def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str) -> dict[int, list[dict]]:
     """The events of each change, by number. Each change takes several requests, one after another, so the changes
     are read a few at a time side by side: a report on fifteen changes otherwise takes most of a minute."""
@@ -264,7 +273,10 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 # for changes like this one): a record against it would not hold it back.
                 # It is what the station LAST said of this version that counts: a version first let through and
                 # then reviewed after all (the rules changed under it) is reviewed, and a record against it holds.
-                "review_skipped": (stand(pr, own)[1] or {}).get("outcome") == "skipped",
+                # A status somebody set by hand under the gate's name (the record marks it `unrecognised_status`) is
+                # not the station's word: the gate would still count this version as needing no review, and a
+                # record against it still would not hold. So such a status is passed over here.
+                "review_skipped": review_skipped(pr, own),
                 "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)][:30], "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
                 "item": hoppers.built_for(pr, gh.repo),      # the request this was built for, when the builder built it
                 # The tests of the version that is there now: "passed", "failed" (with the checks' names, which are

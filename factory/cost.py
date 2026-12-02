@@ -1,8 +1,9 @@
 """What a factory costs to run: the machine minutes its workflows used, and what its model calls spent.
 
-    GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=... python3 -m factory.cost [--days 7] [--exact] [--json]
+    GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=... python3 -m factory.cost [--days 7] [--exact] [--json] [--no-lines-or-hoppers]
 
-It only reads, and it keeps nothing. Two kinds of cost, from two places:
+It only reads, and it keeps nothing. (The app shows the same report, and keeps a short dated summary of each one it
+makes: `summary` below, docs/APP.md.) Two kinds of cost, from two places:
 
 MACHINE MINUTES. Every workflow run in the last `--days`, from GitHub's own list. By default a run counts for the
 time from its start to its end, rounded up to a minute: one question to GitHub for a hundred runs, and close for a
@@ -29,7 +30,8 @@ by a schedule, a push to the main branch or a release is on no one change, and i
 
 BY RELEASE LINE AND BY HOPPER, when the factory file has them. A change is on a line when a file it changes is one the
 line's `feeds` name: one more question to GitHub for each change that had a run (its first hundred files). A change
-the builder built came from the hopper whose label its request carries: one more question for each built change.
+the builder built came from the hopper whose label its request carries: one more question for each request built
+for. `--no-lines-or-hoppers` leaves both tables out, and asks none of those questions.
 
 Workflows are named as the factory knows them where it does (its own, and each release line's workflow and watch
 from the factory file); the rest are the project's own, and are listed by their file's name.
@@ -243,32 +245,37 @@ def by_line(gh, cfg: dict | None, changes: dict) -> dict | None:
 def by_hopper(gh, cfg: dict | None, changes: dict, pulls: list[dict]) -> dict | None:
     """What the changes the builder built cost, by the hopper each came from; None when the factory file has no
     hoppers (or none that can be used). A built change comes from a `factory/item-<n>` branch of this repository,
-    and request <n>'s hopper is the first whose label it carries now: one question for each built change."""
+    and request <n>'s hopper is the first whose label it carries now: one question for each request built for,
+    however many changes were built for it."""
     try:
         wanted = (hoppers.settings(cfg or {}) or {}).get("hoppers") or []
     except hoppers.HopperError:
         return None
     if not wanted:
         return None
-    of, none, asked = {h["id"]: [] for h in wanted}, [], 0
+    of, none, asked, known = {h["id"]: [] for h in wanted}, [], 0, {}
     for pr in pulls:
         item = hoppers.built_for(pr, gh.repo)
         if item is None or pr.get("number") not in changes:
             continue
         asked += 1
-        try:
-            request = gh.get(f"issues/{item}")
-        except urllib.error.HTTPError as e:
-            if e.code not in (404, 410):
-                raise
-            request = None                               # the request is gone: the change is still counted, under no hopper
-        labels = {str(lb.get("name") or "").lower() for lb in (request or {}).get("labels") or [] if isinstance(lb, dict)} if isinstance(request, dict) and "pull_request" not in request else set()
-        mine = next((h["id"] for h in wanted if h["label"].lower() in labels), None)
+        if item not in known:                            # a request built for twice is asked about once
+            try:
+                request = gh.get(f"issues/{item}")
+            except urllib.error.HTTPError as e:
+                if e.code not in (404, 410):
+                    raise
+                request = None                           # the request is gone: the change is still counted, under no hopper
+            labels = {str(lb.get("name") or "").lower() for lb in (request or {}).get("labels") or [] if isinstance(lb, dict)} if isinstance(request, dict) and "pull_request" not in request else set()
+            known[item] = next((h["id"] for h in wanted if h["label"].lower() in labels), None)
+        mine = known[item]
         (of[mine] if mine else none).append(changes[pr["number"]])
     return {"hoppers": [total(of[h["id"]], hopper=h["id"]) for h in wanted], "no_hopper": total(none), "asked": asked}
 
 
-def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: datetime.datetime | None = None) -> dict:
+def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: datetime.datetime | None = None, lines_and_hoppers: bool = True) -> dict:
+    """The report, as plain data. `lines_and_hoppers` False leaves the by-line and by-hopper tables out (both None,
+    as when the factory file has neither) and asks none of the questions they cost."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     since = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     known, runs, cut, seen = names(cfg), [], False, set()
@@ -347,7 +354,7 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
         if these:
             outcomes.append({"ended": word, "changes": len(these), "runs": sum(c["runs"] for c in these),
                              "machine_usd": round(sum(c["machine_usd"] for c in these), 4), "model_usd": round(sum(c["model_usd"] for c in these), 4)})
-    lines, from_hoppers = (by_line(gh, cfg, changes), by_hopper(gh, cfg, changes, pulls)) if changes else (None, None)
+    lines, from_hoppers = (by_line(gh, cfg, changes), by_hopper(gh, cfg, changes, pulls)) if changes and lines_and_hoppers else (None, None)
     for c in [*top, untied]:
         c["machine_usd"], c["model_usd"] = round(c["machine_usd"], 4), round(c["model_usd"], 4)
     return {"repository": gh.repo, "days": days, "as_of": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "exact": exact, "public": public, "prices": prices, "cut_short": cut,
@@ -355,6 +362,33 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
             "by_line": lines, "by_hopper": from_hoppers, "names_not_checked": sorted(unchecked),
             "machine_usd": round(sum(r["machine_usd"] for r in ordered), 2), "model_usd": round(sum(r["model_usd"] for r in ordered), 2),
             "model_calls": sum(r["calls"] for r in ordered), "model_runs_read": asked}
+
+
+def summary(report: dict) -> dict:
+    """A small dated summary of a report, for a history of them (history.py keeps one a day): the day, the totals
+    and the rows by how each change ended. Numbers and the report's own fixed words: no change, no workflow's
+    name, nothing anybody else wrote."""
+    part = lambda row: {k: row[k] for k in ("runs", "machine_usd", "model_usd")}      # noqa: E731
+    return {"day": report["as_of"][:10], "as_of": report["as_of"], "days": report["days"], "runs": report["runs"], "machine_usd": report["machine_usd"], "model_usd": report["model_usd"],
+            "model_calls": report["model_calls"], "outcomes": [{"ended": o["ended"], "changes": o["changes"], **part(o)} for o in report["outcomes"]], "on_no_change": part(report["on_no_change"])}
+
+
+def well_summed(kept) -> dict | None:
+    """A kept summary with only what `summary` writes in it, or None when it is not one: what was kept is not
+    trusted to be well made. Every number is a number in a sensible range, and every word one of the report's own."""
+    count = lambda v: type(v) is int and 0 <= v < 10**9      # noqa: E731
+    usd = lambda v: type(v) in (int, float) and 0 <= v < 10**9      # noqa: E731  (NaN and infinity are neither)
+    part = lambda row: isinstance(row, dict) and count(row.get("runs")) and usd(row.get("machine_usd")) and usd(row.get("model_usd"))      # noqa: E731
+    if not isinstance(kept, dict) or when(kept.get("as_of")) is None or kept.get("day") != kept["as_of"][:10] or not part(kept) or not part(kept.get("on_no_change")):
+        return None
+    if type(kept.get("days")) is not int or not 1 <= kept["days"] <= 90 or not count(kept.get("model_calls")) or not isinstance(kept.get("outcomes"), list):
+        return None
+    rows = [o for o in kept["outcomes"] if part(o) and o.get("ended") in ENDED and count(o.get("changes")) and o["changes"]]
+    if len(rows) != len(kept["outcomes"]) or len({o["ended"] for o in rows}) != len(rows):
+        return None
+    money = lambda row: {"runs": row["runs"], "machine_usd": float(row["machine_usd"]), "model_usd": float(row["model_usd"])}      # noqa: E731
+    return {"day": kept["day"], "as_of": kept["as_of"], "days": kept["days"], **money(kept), "model_calls": kept["model_calls"],
+            "outcomes": [{"ended": o["ended"], "changes": o["changes"], **money(o)} for o in rows], "on_no_change": money(kept["on_no_change"])}
 
 
 def render(report: dict) -> str:
@@ -429,6 +463,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--days", type=int, default=7, help="how far back to look (default 7, at most 90)")
     parser.add_argument("--exact", action="store_true", help="add up each run's jobs (one more question to GitHub for every run)")
     parser.add_argument("--json", action="store_true", help="write the report as JSON")
+    parser.add_argument("--no-lines-or-hoppers", action="store_true", help="leave out the tables by release line and by hopper (each asks GitHub once more for every change, "
+                        "or every request built for)")
     for kind, default in PRICES.items():
         parser.add_argument(f"--{kind}", type=price, default=default, help=f"US dollars a minute on a {kind} machine (default {default})")
     args = parser.parse_args(argv)
@@ -445,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
             cfg = config.parse(gh.raw_file(config.FILE, "HEAD"))
         except (config.ConfigError, urllib.error.HTTPError):
             cfg = None                                   # no factory file, or one that cannot be used: the factory's own workflows are still named
-        report = gather(gh, cfg, args.days, {k: getattr(args, k) for k in PRICES}, args.exact)
+        report = gather(gh, cfg, args.days, {k: getattr(args, k) for k in PRICES}, args.exact, lines_and_hoppers=not args.no_lines_or_hoppers)
     except urllib.error.HTTPError as e:
         print(f"GitHub refused a question (HTTP {e.code}): the token may not be able to read this repository's Actions, or has reached its limit.", file=sys.stderr)
         return 1

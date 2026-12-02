@@ -1,10 +1,11 @@
 # What the factory costs to run
 
-One command says what a project's factory cost over the last days: the machine minutes its workflows used, and what its calls to a model spent. It only reads, and keeps nothing.
+One command says what a project's factory cost over the last days: the machine minutes its workflows used, and what its calls to a model spent. It only reads, and keeps nothing. [The app shows the same report](#in-the-app), and keeps a short history of it.
 
 ```
 GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=$(gh auth token) python3 -m factory.cost
 GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=$(gh auth token) python3 -m factory.cost --days 30 --exact
+GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=$(gh auth token) python3 -m factory.cost --no-lines-or-hoppers
 ```
 
 ```
@@ -71,8 +72,9 @@ When the factory file has release lines, or hoppers, the report adds a small tab
 
 - **A change is on a line** when a file it changes is one the line's `feeds` name (either name of a renamed file). A change on two lines is counted under each, and the report says so when that happens: the rows then add up to more than was spent.
 - **What it costs to ask.** GitHub's list of changes does not say which files each changes, so every change that had a run is asked about: **one more question to GitHub for each**, for its first hundred files. A change with a hundred files or more may be on a line that only its later files feed; the report says how many such changes there were. At most 500 changes are asked about, the dearest first; the rest are a row of their own, "not asked about".
-- **A built change's hopper.** A change the builder built comes from a `factory/item-<n>` branch of the repository itself, and request `<n>`'s hopper is the first in the factory file whose label the request carries when the report is made: one more question for each built change. A request that has lost its label, or is gone, puts its change under "no hopper now". What the builder's own run spent is in the change's figure, with the reviews and tests that followed. A builder's run that opened no change is on no change, and so in no hopper's row.
+- **A built change's hopper.** A change the builder built comes from a `factory/item-<n>` branch of the repository itself, and request `<n>`'s hopper is the first in the factory file whose label the request carries when the report is made: one more question for each request built for, however many changes were built for it. A request that has lost its label, or is gone, puts its change under "no hopper now". What the builder's own run spent is in the change's figure, with the reviews and tests that followed. A builder's run that opened no change is on no change, and so in no hopper's row.
 - Neither table is made, and nothing more is asked, when the factory file has no lines (or no hoppers), or has them in a form the factory cannot use.
+- **`--no-lines-or-hoppers` leaves both tables out,** and asks none of those questions: for a quick look at a project with many changes. The rest of the report is the same.
 - In `--json`: `by_line` (`lines`, `on_no_line`, `not_asked`, `asked`, `more_files`) and `by_hopper` (`hoppers`, `no_hopper`, `asked`); each is `null` when the factory file has none.
 
 ## What it names
@@ -81,6 +83,15 @@ A workflow file with an ordinary name (`review.yml`, `gate.yml`, `builder.yml` a
 
 "The changes that cost most" adds up the runs GitHub ties to one change. GitHub ties a run to a change only while the change is open and comes from the repository itself, so this is a guide to which open work is expensive, not a full account.
 
+## In the app
+
+[The app](APP.md) has a "Cost" button. It opens a window with this report for the last seven days, in the quick way (not `--exact`), with the tables by release line and by hopper when the factory file has them: the totals, the table of workflows, the table by how each change ended, and the five changes that cost most. It says, as the command does, that the figures are at list price and are not a bill.
+
+- **It is worked out only when somebody presses "Cost".** A report is several hundred questions to GitHub, and far more on a busy project, so no ordinary reading of the floor makes one. One is worked out at a time.
+- **The answer is kept for an hour.** Pressing "Cost" again within the hour shows the kept report and says how old it is. On a [hosted floor](HOSTING.md) the kept report is everybody's who is let in: whoever asks first pays for it from their own GitHub allowance, and the rest are given it. Nothing in the report depends on who asked: it is made of the project's workflow runs, their notes, its changes and their files and labels, which everybody who may read the project may read.
+- **A short history is kept.** Each time a fresh report is made, a small dated summary of it is kept with the app's history: the day, the totals, and the rows by how each change ended. Not the workflows, and not any change. One is kept for a day (a later report the same day takes its place), and the last ninety. The window shows them as a small chart and a table, so you can see how the cost has moved. Each is a report of the seven days up to its date, so neighbouring ones overlap: they are for comparing, not for adding up. A history begins the first time "Cost" is pressed, and has a row only for the days it was.
+- [The API](API.md#cost) gives the same answer as data.
+
 ## What it does not do
 
 - It does not know what a project actually pays: the plan, included minutes, discounts and a subscription's price are not GitHub's to tell.
@@ -88,4 +99,4 @@ A workflow file with an ordinary name (`review.yml`, `gate.yml`, `builder.yml` a
 - GitHub lists at most 1,000 runs for any one day. The report asks a day at a time, and says so when a day had more: its figures are then short.
 - The model figure is only as trustworthy as the people who can change the project's workflows: a workflow with one of the factory's file names can write any note it likes. Nothing is decided by it.
 - A project that calls the reviewer or the builder from a workflow file with another name gets no model figure for it: the report reads notes only on the factory's own file names.
-- It keeps no history. Run it when you want to know; `--json` gives the same report for anything that wants to keep it.
+- The command keeps no history. Run it when you want to know; `--json` gives the same report for anything that wants to keep it. Only [the app](#in-the-app) keeps one, and a short one.

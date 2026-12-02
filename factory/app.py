@@ -374,6 +374,33 @@ class Projects:
             return None
         return {"last_reading": dict(gh.counts), "allowance": dict(gh.allowance) if gh.allowance else None}
 
+    def _cost_now(self, project: str) -> tuple:
+        """Work the cost report out now, with this person's access: (why it could not be, the report, what it cost
+        to ask). It never raises: a failure is said in words."""
+        why = report = asked = None
+        try:
+            if project not in self.cost_hubs:
+                self.cost_hubs[project] = self.costing(project)
+            gh = self.cost_hubs[project]
+            if hasattr(gh, "start_counting"):
+                gh.start_counting()
+            try:
+                cfg = config.parse(gh.raw_file(config.FILE, "HEAD"))
+            except (config.ConfigError, urllib.error.HTTPError):
+                cfg = None                           # no factory file, or one that cannot be used: the factory's own workflows are still named
+            report = cost.gather(gh, cfg, COST_DAYS, dict(cost.PRICES), False)
+            asked = dict(gh.counts) if hasattr(gh, "counts") else None
+        except kept.LowAllowance as e:
+            why = str(e)
+        except urllib.error.HTTPError as e:
+            why = f"GitHub failed on a request (HTTP {e.code}); try again shortly." if e.code >= 500 \
+                else f"GitHub refused a request (HTTP {e.code}): your access may not cover this project's workflow runs, or has reached its hourly limit."
+        except (OSError, http.client.HTTPException, json.JSONDecodeError):
+            why = "GitHub could not be reached, or its answer could not be read."
+        except Exception as e:  # noqa: BLE001  working it out behind the scenes must not take the server down
+            why = f"The cost could not be worked out ({type(e).__name__}). Try again."
+        return why, report, asked
+
     def what_it_cost(self, project: str) -> dict:
         """What the project's factory cost to run over the last COST_DAYS days (cost.gather, quick mode), with the
         short history of earlier reports: {"report", "age_seconds", "working", "failed", "questions", "history"}.
@@ -398,28 +425,7 @@ class Projects:
             done = costs.done
 
         def work():
-            why = report = asked = None
-            try:
-                if project not in self.cost_hubs:
-                    self.cost_hubs[project] = self.costing(project)
-                gh = self.cost_hubs[project]
-                if hasattr(gh, "start_counting"):
-                    gh.start_counting()
-                try:
-                    cfg = config.parse(gh.raw_file(config.FILE, "HEAD"))
-                except (config.ConfigError, urllib.error.HTTPError):
-                    cfg = None                           # no factory file, or one that cannot be used: the factory's own workflows are still named
-                report = cost.gather(gh, cfg, COST_DAYS, dict(cost.PRICES), False)
-                asked = dict(gh.counts) if hasattr(gh, "counts") else None
-            except kept.LowAllowance as e:
-                why = str(e)
-            except urllib.error.HTTPError as e:
-                why = f"GitHub failed on a request (HTTP {e.code}); try again shortly." if e.code >= 500 \
-                    else f"GitHub refused a request (HTTP {e.code}): your access may not cover this project's workflow runs, or has reached its hourly limit."
-            except (OSError, http.client.HTTPException, json.JSONDecodeError):
-                why = "GitHub could not be reached, or its answer could not be read."
-            except Exception as e:  # noqa: BLE001  working it out behind the scenes must not take the server down
-                why = f"The cost could not be worked out ({type(e).__name__}). Try again."
+            why, report, asked = self._cost_now(project)
             if why is None:
                 try:
                     self.histories[project].add_cost(report)

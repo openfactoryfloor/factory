@@ -347,6 +347,41 @@ bin: {}
         self.assertIn("not asked about", cost.render({**report, "by_line": few}))
         self.assertIn("only the first hundred", cost.render({**report, "by_line": few}))
 
+    def test_the_tables_by_line_and_by_hopper_can_be_left_out_and_a_request_built_for_twice_is_asked_about_once(self):
+        from factory import config
+
+        def on(n, branch):
+            return {**run(n, "tests.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z"), "event": "pull_request", "head_branch": branch, "head_repository": {"full_name": "example/shop"}}
+
+        def change(n, branch, closed=None):
+            return {"number": n, "head": {"ref": branch, "repo": {"full_name": "example/shop"}}, "created_at": "2026-11-30T09:00:00Z", "closed_at": closed, "updated_at": "2026-11-30T09:00:00Z",
+                    "state": "closed" if closed else "open"}
+        cfg = config.parse("spec: factory/0.1\nlines:\n  - id: api\n    feeds: [api/**]\nhoppers:\n  - {id: bugs, label: bug}\nbin: {}\n")
+        # Request 8 was built for twice (the first try was closed, the second is open), on branches of their own times.
+        first, second = change(5, "factory/item-8", closed="2026-11-30T10:30:00Z"), {**change(6, "factory/item-8"), "created_at": "2026-11-30T11:00:00Z"}
+        runs = [on(1, "factory/item-8"), {**on(2, "factory/item-8"), "run_started_at": "2026-11-30T11:10:00Z", "created_at": "2026-11-30T11:10:00Z", "updated_at": "2026-11-30T11:11:00Z"}, on(3, "other")]
+        hub = Hub(runs, pulls=[first, second, change(7, "other")])
+        hub.requests = {8: ["bug"]}
+        built = cost.gather(hub, cfg, 7, self.PRICES, False, NOW)["by_hopper"]
+        self.assertEqual(([(t["hopper"], t["changes"]) for t in built["hoppers"]], built["asked"]), ([("bugs", 2)], 2))      # both changes are counted,
+        self.assertEqual([a for a in hub.asked if a.startswith("issues/")], ["issues/8"])                      # and the request asked about once
+        # Left out: neither table, and not one of the questions they cost. The rest of the report is the same.
+        quiet = Hub(runs, pulls=[first, second, change(7, "other")])
+        without, with_them = cost.gather(quiet, cfg, 7, self.PRICES, False, NOW, lines_and_hoppers=False), cost.gather(hub, cfg, 7, self.PRICES, False, NOW)
+        self.assertEqual((without["by_line"], without["by_hopper"]), (None, None))
+        self.assertFalse([a for a in quiet.asked if a.startswith("pulls/") or a.startswith("issues/")])
+        self.assertEqual({k: v for k, v in without.items() if k not in ("by_line", "by_hopper")}, {k: v for k, v in with_them.items() if k not in ("by_line", "by_hopper")})
+        self.assertNotIn("By release line", cost.render(without))
+        # The command's flag is that switch.
+        import os
+        from unittest import mock
+        seen = {}
+        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t"}, clear=True), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(cost.review_gate, "GitHub", lambda repo, token: Hub(runs)), \
+                mock.patch.object(cost, "gather", lambda gh, cfg, days, prices, exact, **more: seen.update(more) or without):
+            self.assertEqual((cost.main(["--no-lines-or-hoppers"]), seen), (0, {"lines_and_hoppers": False}))
+            self.assertEqual((cost.main([]), seen), (0, {"lines_and_hoppers": True}))
+
     def test_a_public_repository_and_a_list_cut_short_are_said(self):
         busy = [run(n, "tests.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", private=False) for n in range(2500)]      # one day with more than GitHub will list
         quiet = [run(9000 + n, "tests.yml", "2026-11-28T10:00:00Z", "2026-11-28T10:01:00Z", private=False) for n in range(150)]

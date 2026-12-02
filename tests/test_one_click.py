@@ -677,7 +677,7 @@ class OverTheWire(unittest.TestCase):
         code, raw, _ = self.ask("GET", "/api/v1/me")
         me = json.loads(raw)
         self.assertEqual((code, me["one_click"], me["signed_in"]), (200, True, False))
-        self.assertEqual(sorted(me), ["factory_version", "let_in", "login", "may", "one_click", "read_only", "sign_in", "signed_in", "where"])
+        self.assertEqual(sorted(me), ["factory_version", "let_in", "login", "may", "one_click", "read_only", "sign_in", "sign_ins_kept", "signed_in", "where"])
 
     def test_starting_sends_the_browser_to_github_with_a_cookie_that_ties_it_to_the_attempt(self):
         pair_, shown, attempt, headers = self.begin()

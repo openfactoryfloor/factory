@@ -533,6 +533,18 @@ class SharedReading(unittest.TestCase):
         a.state("example/shop")                                              # the reading the decision asked for
         self.assertIsNotNone(room.newest)
 
+    def test_a_decision_made_while_the_deciders_own_reading_is_under_way_is_still_noted(self):
+        now, read = [0.0], []
+        room = app.Room()
+        a, b = self.people(room, now, read)
+        a.state("example/shop")
+        self.assertIsNotNone(room.newest)
+        now[0] = 40.0
+        a.behind["example/shop"] = (30.0, None, True)                        # A's own reading behind the scenes began at 30, and is going
+        a.watch("example/shop")                                              # A decides something at 40
+        self.assertEqual((room.newest, room.decided), (None, 40.0))          # a reading begun before 40 is not everybody's newest
+        self.assertEqual(a.behind["example/shop"], (30.0, None, True))       # and the reading under way is left to finish
+
     def test_access_taken_away_on_github_ends_what_is_shown(self):
         now, read = [0.0], []
         a, b = self.people(app.Room(), now, read)

@@ -293,6 +293,46 @@ class Images(unittest.TestCase):
         finally:
             os.chdir(here)
 
+    def test_an_image_is_built_from_the_tagged_commit_as_git_has_it(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+
+        class Ran:
+            def __init__(self, out="", code=0, err=""):
+                self.stdout, self.returncode, self.stderr = out, code, err
+
+        def build(tags="v1.2.3\n", archive=b"TAR"):
+            cloud, did, said = Cloud(images=()), [], []
+
+            def local(argv, **kw):
+                did.append((argv, kw.get("input")))
+                if argv[:2] == ["git", "show"]:
+                    return Ran('__version__ = "1.2.3"\n')
+                if argv[:2] == ["git", "tag"]:
+                    return Ran(tags)
+                if argv[:2] == ["git", "archive"]:
+                    return Ran(archive)
+                if argv[:2] == ["docker", "push"]:
+                    cloud.images.add("1.2.3")
+                return Ran(b"" if argv[1] == "buildx" else "")
+            try:
+                code = floor.image(floor.Aws(run=cloud, say=said.append, sleep=lambda s: None), "1.2.3", run=local)
+            except floor.Stop as e:
+                code, said = 2, [str(e)]
+            return code, " ".join(said), did
+        code, said, did = build()
+        self.assertEqual(code, 0, said)
+        built, = [(argv, given) for argv, given in did if argv[:3] == ["docker", "buildx", "build"]]
+        self.assertEqual((built[0][-1], built[1]), ("-", b"TAR"))            # the commit as git packed it, not the files lying here
+        self.assertIn(["git", "archive", "--format=tar", "HEAD"], [argv for argv, _ in did])
+        for tags in ("", "v1.2.30\nv0.1.2.3\n", "1.2.3\n"):                 # a later commit that kept the number is not the tagged one
+            code, said, did = build(tags=tags)
+            self.assertEqual(code, 2)
+            self.assertIn("not the one tagged v1.2.3", said)
+            self.assertFalse([argv for argv, _ in did if argv[0] == "docker"])
+        code, said, did = build(archive=b"")
+        self.assertEqual(code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

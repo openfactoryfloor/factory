@@ -40,7 +40,7 @@ The container listens on port 8080. Point the proxy's health check at `/healthz`
 [`hosting/aws_floor.py`](../hosting/aws_floor.py) sets a floor up on AWS App Runner by one command, and updates floors by another. It drives the `aws` command you are signed in with (`AWS_PROFILE` and `AWS_REGION` choose the account and region) and holds no secret.
 
 ```
-python3 hosting/aws_floor.py image 0.57.0          # build and push the container, at a checkout of that version
+python3 hosting/aws_floor.py image 0.57.0          # build and push the container, at a checkout of the commit tagged v0.57.0
 python3 hosting/aws_floor.py create shop --repo OWNER/REPO --address https://shop.floor.example.com \
                                          --client-id Iv23... --version 0.57.0 --zone ZONE_ID
 python3 hosting/aws_floor.py list
@@ -48,7 +48,7 @@ python3 hosting/aws_floor.py update --all --version 0.58.0
 python3 hosting/aws_floor.py update shop --decide on
 ```
 
-- **`create`** makes what a floor needs and nothing more: one small service running one copy, a role that can read and write the floor's own folder of one private bucket in your own account (so one floor cannot read another's history, and a bucket of the same name in somebody else's account is never used), and the address. With `--zone` it writes the DNS records to that Route 53 zone, never over a name that already says something else; without, it prints them for you to add. A floor only looks unless you give `--decide`. Run again, it carries on from where it stopped and makes nothing twice.
+- **`create`** makes what a floor needs and nothing more: one small service running one copy, a role that can read and write the floor's own folder of one private bucket in your own account (so one floor cannot read another's history, and a bucket of the same name in somebody else's account is never used), and the address. With `--zone` it writes the DNS records to that Route 53 zone, never over a name that already says something else; without, it prints them for you to add. A floor only looks unless you give `--decide`. Run again, it carries on from where it stopped and makes nothing twice. It knows the bucket is its own by the tag `project=factory`: leave that tag on, or the next `create` takes the bucket for a new one and sets it up again (its settings and tags are put back as the tool makes them; nothing kept in it is touched).
 - **`update`** changes the version, or whether a named floor lets people decide, and nothing else: every other setting is read from the running floor and sent back as it was. It looks at every floor before it touches one, and stops if any is not running. After each it reads the floor back, and stops if App Runner has put the old version back. Updating a floor restarts it, which signs everybody out of it.
 - **After `create`** two things are left for a person: installing the GitHub App on the repository, and signing in.
 

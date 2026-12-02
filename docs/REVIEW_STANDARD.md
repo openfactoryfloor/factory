@@ -37,6 +37,8 @@ or
 
 Whoever did the review sets it. An agent that reviewed and posts its record through a person's account (the usual way, when agents do the work on somebody's sign-in) writes `by=agent`: the factory's reports then say the change was reviewed by "an independent agent, posted from @that-account's account", not by the person. A person who reviewed and posts from their own account writes `by=person`, or leaves it out: a record that does not say is taken to be by the account that posted it. Do not set it for someone else: a person posting an agent's record keeps the agent's `by=agent`, and never puts their own name to a review they did not do.
 
+A gate older than version 0.60.0 does not know `by=` and reads such a marker as malformed (the check goes red): move the project's gate to 0.60.0 or later before its records use it.
+
 It is the record's own word. The gate counts a record the same whatever it says here, and nothing checks it. The automatic reviewer is the exception that is checked: it is known by its account and its signature, not by this.
 
 Near the top of the record, below the marker (and below a title and a line or two about the reviewer, if the record has them), comes a short block for a reader who does not read code: the owner, or an agent asked how things are going. Its heading is exactly `**In short**`, on a line of its own, and each line under it starts with `- `:

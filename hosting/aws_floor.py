@@ -294,16 +294,19 @@ def image(aws: Aws, version: str, run=subprocess.run) -> int:
         aws.say(f"There is already an image for {version}: left alone.")
         return 0
     # The image is named by the version for good (the registry does not let a name be reused), so it must be that
-    # version: this checkout says it is, and has nothing in it that is not committed.
-    try:
-        said = re.search(r'__version__ = "([^"]+)"', open("factory/__init__.py", encoding="utf-8").read())
-    except OSError:
-        said = None
+    # version: the commit checked out says it is, and is the very commit tagged v<version> (a later commit can keep
+    # the number). It is built from that commit as git has it, not from the files lying here: nothing uncommitted
+    # or ignored by git can be in it, and the commit's own .dockerignore is the one used.
+    told = run(["git", "show", "HEAD:factory/__init__.py"], capture_output=True, text=True)
+    said = re.search(r'__version__ = "([^"]+)"', told.stdout or "") if told.returncode == 0 else None
     if not said or said.group(1) != version:
         raise Stop(f"This checkout is {'version ' + said.group(1) if said else 'not a checkout of the factory'}, not {version}. Run `image` at the top of a checkout of the version you name.")
-    changed = run(["git", "status", "--porcelain", "--", "factory", "hosting", "requirements.txt"], capture_output=True, text=True)
-    if changed.returncode != 0 or changed.stdout.strip():
-        raise Stop("This checkout has changes that are not committed (or is not a git checkout): the image would not be the version it is named for.")
+    tagged = run(["git", "tag", "--points-at", "HEAD"], capture_output=True, text=True)
+    if tagged.returncode != 0 or "v" + version not in (tagged.stdout or "").split():
+        raise Stop(f"The commit checked out is not the one tagged v{version}: the image would not be the version it is named for. Check out v{version} (or tag the release first).")
+    packed = run(["git", "archive", "--format=tar", "HEAD"], capture_output=True)
+    if packed.returncode != 0 or not packed.stdout:
+        raise Stop("git could not hand over the commit to build from.")
     if aws("ecr", "describe-repositories", "--repository-names", IMAGES, missing=("RepositoryNotFoundException",)) is None:
         aws("ecr", "create-repository", "--repository-name", IMAGES, "--image-scanning-configuration", "scanOnPush=true", "--image-tag-mutability", "IMMUTABLE", "--tags", json.dumps(TAGS))
     registry = f"{account}.dkr.ecr.{region}.amazonaws.com"
@@ -311,9 +314,10 @@ def image(aws: Aws, version: str, run=subprocess.run) -> int:
     if run(["docker", "login", "--username", "AWS", "--password-stdin", registry], input=password, capture_output=True, text=True).returncode != 0:
         raise Stop("docker could not sign in to the registry. Is docker running?")
     tag = f"{registry}/{IMAGES}:{version}"
-    built = run(["docker", "buildx", "build", "--platform", "linux/amd64", "--provenance=false", "--sbom=false", "-f", "hosting/Dockerfile", "-t", tag, "--load", "."], capture_output=True, text=True)
+    built = run(["docker", "buildx", "build", "--platform", "linux/amd64", "--provenance=false", "--sbom=false", "-f", "hosting/Dockerfile", "-t", tag, "--load", "-"], input=packed.stdout, capture_output=True)
     if built.returncode != 0:
-        raise Stop("The image could not be built: " + ((built.stderr or "").strip().splitlines() or ["no reason given"])[-1])
+        why = built.stderr.decode("utf-8", "replace") if isinstance(built.stderr, bytes) else str(built.stderr or "")
+        raise Stop("The image could not be built: " + (why.strip().splitlines() or ["no reason given"])[-1])
     run(["docker", "push", tag], capture_output=True, text=True)      # docker can report a failure on a wrapper it adds though the image landed: ask the registry
     if not has_image(aws, version):
         raise Stop(f"The image for {version} did not reach the registry.")

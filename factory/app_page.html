@@ -725,7 +725,10 @@ function build() {
   if (!nLines && !shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "This factory names no release lines yet."));
   const gateOf = {};
   shape.lines.forEach((line, i) => {
-    const y = top2 + i * lineGap + 78, stations = line.stations, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(44, Math.min(PW, step - 22));      // a station and a gate's bar always clear the next station
+    const y = top2 + i * lineGap + 78, stations = line.stations, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0,
+          // A station keeps its ordinary least width (76: its name is written whole) for as long as that leaves 17 between it and the
+          // next, which is what a gate's bar needs. Only a line that names more stations than that are they drawn narrower.
+          pw = step - 22 >= 76 ? Math.min(PW, step - 22) : Math.max(44, Math.min(76, step - 17));      // a station and a gate's bar always clear the next station
     G.lineOn[line.id] = y + (BT - CH) / 2;
     add(svg, band(G.trunkX + BT - 6, y, G.lowX - 136, y), S("text", {class: "zone", x: 96, y: y - 42}, "release line"), plate(150, y - 34, short(line.id, 16)),
         // What feeds it, in the room there is before the line's first station: the paths are cut shorter where that is little.

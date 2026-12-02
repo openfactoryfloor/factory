@@ -20,6 +20,12 @@ estimate of the cost at list prices. This reads those notes back. A project on a
 for it the figure says what the same calls would have cost on a key. Runs from before 0.59.0 carry no note, and are
 counted as having none.
 
+COST AGAINST OUTCOME. Each run is put to the change it was for, and each change to how it ended: merged, in the bin,
+closed without merging, or still open. GitHub itself ties a run to a change only while the change is open, so a run
+is tied here by its branch: a run a pull request started is the change's whose branch it ran on, while that change was
+open. A builder's run is the change's that was opened from a `factory/item-` branch while it ran. A run started by a
+comment, a schedule, a push to the main branch or a release is on no one change, and is counted as that.
+
 Workflows are named as the factory knows them where it does (its own, and each release line's workflow and watch
 from the factory file); the rest are the project's own, and are listed by their file's name.
 """
@@ -43,6 +49,10 @@ OURS = {"factory-reviewer.yml": "the automatic reviewer", "reviewer.yml": "the a
         "factory-hopper-review.yml": "the hopper review", "hopper-review.yml": "the hopper review", "factory-leftovers.yml": "leftovers", "hopper-leftovers.yml": "leftovers",
         "factory-gate.yml": "the review gate", "gate.yml": "the review gate", "review-gate.yml": "the review gate",
         "factory-reviewer-health.yml": "the reviewer's health check", "reviewer-health.yml": "the reviewer's health check", "review-health.yml": "the reviewer's health check"}
+ENDED = ("merged", "in the bin", "closed without merging", "still open")      # how a change ended, in the order reported
+CHANGE_PAGES = 10                                               # at most this many hundreds of changes are read
+ON_A_CHANGE = ("pull_request", "pull_request_target", "pull_request_review", "pull_request_review_comment")
+AFTER_CLOSING = datetime.timedelta(minutes=5)                   # a run started by the closing itself comes a little after it
 ASKS_A_MODEL = ("the automatic reviewer", "the builder", "the hopper review", "the reviewer's health check")
 
 
@@ -73,6 +83,56 @@ def names(cfg: dict | None) -> dict:
                 if isinstance(line.get(key), str) and re.fullmatch(r"[A-Za-z0-9._-]{1,100}\.ya?ml", line[key]):
                     known.setdefault(line[key], f"{word} “{line['id']}”")
     return known
+
+
+def touched(gh, since: str) -> tuple[list[dict], bool]:
+    """(every change touched since `since`, whether there may be more than were read). One question a hundred."""
+    found = []
+    for page in range(1, CHANGE_PAGES + 1):
+        got = gh.get(f"pulls?state=all&sort=updated&direction=desc&per_page=100&page={page}") or []
+        found += [pr for pr in got if isinstance(pr, dict) and type(pr.get("number")) is int and str(pr.get("updated_at") or "") >= since]
+        if len(got) < 100 or str((got[-1] or {}).get("updated_at") or "") < since:
+            return found, False
+    return found, True
+
+
+def ended(pr: dict, bin_label: str | None) -> str:
+    """How a change ended, as it stands now: one of ENDED."""
+    if pr.get("merged_at"):
+        return "merged"
+    labels = {str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)}
+    if bin_label and bin_label.lower() in labels:
+        return "in the bin"
+    return "closed without merging" if pr.get("state") == "closed" else "still open"
+
+
+def change_of(run: dict, pulls: list[dict], builder: bool) -> int | None:
+    """The one change a run was for, or None. GitHub's own word first (it gives one only while the change is open);
+    then the branch a pull request's run was on, while that change was open; then, for a builder's run, the change
+    opened from a `factory/item-` branch while it ran. Two that fit are none: a guess is not a tie."""
+    own = [p.get("number") for p in run.get("pull_requests") or [] if isinstance(p, dict) and type(p.get("number")) is int]
+    if len(own) == 1:
+        return own[0]
+    began, finished = when(run.get("run_started_at") or run.get("created_at")), when(run.get("updated_at"))
+    if not began or own:
+        return None
+    fits = []
+    if run.get("event") in ON_A_CHANGE and isinstance(run.get("head_branch"), str):
+        source = (run.get("head_repository") or {}).get("full_name") if isinstance(run.get("head_repository"), dict) else None
+        for pr in pulls:
+            head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+            theirs = (head.get("repo") or {}).get("full_name") if isinstance(head.get("repo"), dict) else None
+            opened, closed = when(pr.get("created_at")), when(pr.get("closed_at"))
+            if head.get("ref") == run["head_branch"] and (not source or not theirs or source == theirs) \
+                    and opened and opened - AFTER_CLOSING <= began and (not closed or began <= closed + AFTER_CLOSING):
+                fits.append(pr["number"])
+    elif builder and finished and run.get("status") == "completed":
+        for pr in pulls:
+            head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+            opened = when(pr.get("created_at"))
+            if str(head.get("ref") or "").startswith("factory/item-") and opened and began <= opened <= finished + AFTER_CLOSING:
+                fits.append(pr["number"])
+    return fits[0] if len(fits) == 1 else None
 
 
 def notes(gh, run_id) -> tuple[list[dict], list]:
@@ -127,7 +187,12 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
         start = end
     # Whether the repository is public is read off the runs themselves (each names its repository).
     public = next((r["repository"]["private"] is False for r in runs if isinstance(r.get("repository"), dict) and isinstance(r["repository"].get("private"), bool)), None)
+    pulls, changes_cut = touched(gh, since)
+    the_bin = ((cfg or {}).get("raw") or {}).get("bin")
+    bin_label = the_bin.get("label") if isinstance(the_bin, dict) and isinstance(the_bin.get("label"), str) else None
+    how = {pr["number"]: ended(pr, bin_label) for pr in pulls}
     rows, changes, asked = {}, {}, 0
+    untied = {"runs": 0, "machine_usd": 0.0, "model_usd": 0.0}
     for run in runs:
         file = str(run.get("path") or "").rsplit("/", 1)[-1] or "(unnamed)"
         what = known.get(file)
@@ -150,21 +215,27 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
         row["calls"] += len(spent)
         row["tokens"] += sum(n["in"] + n["out"] + n["cache_read"] + n["cache_write"] for n in spent)
         row["model_usd"] += sum(n["usd"] for n in spent)
-        pulls = [p.get("number") for p in run.get("pull_requests") or [] if isinstance(p, dict) and type(p.get("number")) is int]
-        if len(pulls) == 1:
-            mine = changes.setdefault(pulls[0], {"change": pulls[0], "runs": 0, "machine_usd": 0.0, "model_usd": 0.0})
-            mine["runs"] += 1
-            mine["machine_usd"] += sum(mins[k] * prices[k] for k in mins)
-            mine["model_usd"] += sum(n["usd"] for n in spent)
+        number = change_of(run, pulls, what == "the builder")
+        # A change GitHub ties a run to is open, or it would not: one not among those read was not touched in the period.
+        mine = untied if number is None else changes.setdefault(number, {"change": number, "ended": how.get(number, "still open"), "runs": 0, "machine_usd": 0.0, "model_usd": 0.0})
+        mine["runs"] += 1
+        mine["machine_usd"] += sum(mins[k] * prices[k] for k in mins)
+        mine["model_usd"] += sum(n["usd"] for n in spent)
     for row in rows.values():
         row["machine_usd"] = round(sum(row["minutes"][k] * prices[k] for k in prices), 4)
         row["model_usd"] = round(row["model_usd"], 4)
     ordered = sorted(rows.values(), key=lambda r: -(r["machine_usd"] + r["model_usd"]))
     top = sorted(changes.values(), key=lambda c: -(c["machine_usd"] + c["model_usd"]))[:5]
-    for c in top:
+    outcomes = []
+    for word in ENDED:
+        these = [c for c in changes.values() if c["ended"] == word]
+        if these:
+            outcomes.append({"ended": word, "changes": len(these), "runs": sum(c["runs"] for c in these),
+                             "machine_usd": round(sum(c["machine_usd"] for c in these), 4), "model_usd": round(sum(c["model_usd"] for c in these), 4)})
+    for c in [*top, untied]:
         c["machine_usd"], c["model_usd"] = round(c["machine_usd"], 4), round(c["model_usd"], 4)
     return {"repository": gh.repo, "days": days, "as_of": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "exact": exact, "public": public, "prices": prices, "cut_short": cut,
-            "runs": len(runs), "workflows": ordered, "changes": top,
+            "runs": len(runs), "workflows": ordered, "changes": top, "outcomes": outcomes, "on_no_change": untied, "changes_cut_short": changes_cut,
             "machine_usd": round(sum(r["machine_usd"] for r in ordered), 2), "model_usd": round(sum(r["model_usd"] for r in ordered), 2),
             "model_calls": sum(r["calls"] for r in ordered), "model_runs_read": asked}
 
@@ -191,10 +262,22 @@ def render(report: dict) -> str:
     for r in report["workflows"]:
         label = r["what"] or r["workflow"]
         out.append(f"  {label[:34]:<34} {r['runs']:>5} {sum(r['minutes'].values()):>8} {money(r['machine_usd']):>10} {r['calls'] or '':>6} {money(r['model_usd']) if r['calls'] else '':>9}")
+    if report["outcomes"]:
+        out += ["", "  What it went on, by how each change ended (as each stands now):"]
+        for o in report["outcomes"]:
+            each = (o["machine_usd"] + o["model_usd"]) / o["changes"]
+            out.append(f"    {o['ended']:<24} {o['changes']:>4} change{'s' if o['changes'] != 1 else ' '} {o['runs']:>5} runs   machines {money(o['machine_usd']):>8}   model {money(o['model_usd']):>8}   {money(each)} each")
+        rest = report["on_no_change"]
+        if rest["runs"]:
+            out.append(f"    {'on no one change':<24} {'':>12} {rest['runs']:>5} runs   machines {money(rest['machine_usd']):>8}   model {money(rest['model_usd']):>8}")
+        out.append("  A run is put to a change by the branch it ran on. Runs started by a comment, a schedule, a release or a push to")
+        out.append("  the main branch are on no one change; so is a builder's run that opened no change, or built one again.")
+        if report["changes_cut_short"]:
+            out.append(f"  NOT EVERY CHANGE WAS READ (more than {CHANGE_PAGES * 100:,} were touched in the period): some runs counted as on no change are a change's.")
     if report["changes"]:
-        out += ["", "  The changes that cost most (runs GitHub ties to one change):"]
+        out += ["", "  The changes that cost most:"]
         for c in report["changes"]:
-            out.append(f"    #{c['change']:<6} {c['runs']:>3} runs   machines {money(c['machine_usd'])}   model {money(c['model_usd'])}")
+            out.append(f"    #{c['change']:<6} {c['runs']:>3} runs   machines {money(c['machine_usd'])}   model {money(c['model_usd'])}   {c['ended']}")
     return "\n".join(out) + "\n"
 
 

@@ -35,6 +35,25 @@ Model calls: $1.20 at list price, over 31 calls.
 - **On a subscription no call is charged.** The figure is what the same calls would have cost on a key.
 - Runs from before 0.59.0 carry no note and count as having none. The reusable workflow a project calls must be at 0.59.0 or later for its calls to be noted.
 
+## Cost against outcome
+
+The report also says what the spending went on, by how each change ended:
+
+```
+  What it went on, by how each change ended (as each stands now):
+    merged                     27 changes   109 runs   machines    $0.66   model    $0.41   $0.04 each
+    in the bin                  1 change      3 runs   machines    $0.02   model    $0.15   $0.17 each
+    closed without merging      1 change      2 runs   machines    $0.14   model    $0.00   $0.14 each
+    still open                  2 changes     6 runs   machines    $0.04   model    $0.00   $0.02 each
+    on no one change                        140 runs   machines    $1.00   model    $0.00
+```
+
+- **How a change ended** is how it stands when the report is made: merged; in the bin (it carries the factory file's `bin.label` and is not merged); closed without merging; or still open. A change taken out of the bin tomorrow is counted differently tomorrow.
+- **Which change a run was for.** GitHub ties a run to a change only while the change is open, so the report ties them itself. A run a pull request started belongs to the change whose branch it ran on, while that change was open. A builder's run belongs to the change opened from a `factory/item-` branch while it ran. Where two changes fit, the run is given to neither.
+- **On no one change** is everything else: runs started by a comment (the review gate reading a new record), a schedule, a release, a push to the main branch, a builder's run that opened no change or built one again. It is often the largest row. The table of workflows above says what those runs were.
+- The changes read are those touched in the period, at most 1,000; the report says when there were more.
+- The five changes that cost most are listed with how each ended. In `--json`: `outcomes`, `on_no_change`, `changes` (each with `ended`) and `changes_cut_short`.
+
 ## What it names
 
 The factory's own workflows are named as the factory knows them (the review gate, the automatic reviewer, the builder, the hopper review, leftovers, the health check), and each release line's workflow and watch are named from the factory file. Everything else is the project's own, most often its tests, and is listed by its file's name.

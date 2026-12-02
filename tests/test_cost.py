@@ -31,10 +31,15 @@ class Hub:
 
     total = None      # what GitHub says a day's search found in all, when a test says
     files = None      # {workflow file name: its text}; None: every workflow asked about calls the factory
+    refused = {}      # {workflow file name: the HTTP code GitHub refuses its reading with}
+    changed = {}      # {change: the files it changes}
+    requests = {}     # {request: its labels}
 
     def raw_file(self, path, ref):
         self.asked.append(path)
         name = path.rsplit("/", 1)[-1]
+        if name in self.refused:
+            raise cost.urllib.error.HTTPError(path, self.refused[name], "Refused", None, None)
         if self.files is None:
             return "jobs:\n  x:\n    uses: someone/factory/.github/workflows/reviewer.yml@abc\n"
         if name not in self.files:
@@ -48,6 +53,13 @@ class Hub:
             first, last = path.split("created=", 1)[1].split("&", 1)[0].split("..")
             mine = [r for r in self.runs if first <= r["created_at"] <= last][:1000]      # GitHub gives a thousand for a search, and no more
             return {"workflow_runs": mine[(page - 1) * 100:page * 100], **({"total_count": self.total} if self.total is not None else {})}
+        if path.startswith("pulls/"):
+            return [{"filename": f} if isinstance(f, str) else f for f in self.changed.get(int(path.split("/")[1]), [])]
+        if path.startswith("issues/"):
+            number = int(path.split("/")[1])
+            if number not in self.requests:
+                raise cost.urllib.error.HTTPError(path, 404, "Not Found", None, None)
+            return {"number": number, "labels": [{"name": lb} for lb in self.requests[number]]}
         if path.startswith("pulls?"):
             page = int(path.rsplit("page=", 1)[1])
             return sorted(self.pulls, key=lambda p: p["updated_at"], reverse=True)[(page - 1) * 100:page * 100]
@@ -185,7 +197,7 @@ class Costs(unittest.TestCase):
         by = {r["workflow"]: r["what"] for r in cost.gather(hub, None, 7, self.PRICES, False, NOW)["workflows"]}
         self.assertEqual(by, {"review.yml": None, "gate.yml": "the review gate", "factory-builder.yml": "the builder"})
         self.assertEqual(len([a for a in hub.asked if a.startswith(".github/workflows/")]), 2)
-        hub.files = {}                                                   # a file that cannot be read is the project's own
+        hub.files = {}                                                   # a file that is not there is the project's own
         self.assertIsNone({r["workflow"]: r["what"] for r in cost.gather(hub, None, 7, self.PRICES, False, NOW)["workflows"]}["gate.yml"])
         # A day of exactly a thousand runs is whole when GitHub says a thousand is all there were.
         day = [run(n, "tests.yml", "2026-11-30T13:00:00Z", "2026-11-30T13:01:00Z") for n in range(1000)]
@@ -208,6 +220,132 @@ class Costs(unittest.TestCase):
         said = reviewer.spend({"total_cost_usd": 0.5, "usage": {"input_tokens": 10}, "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.01}, "claude-sonnet-5-5": {"costUSD": 0.49}}})
         self.assertEqual(said["model"], "claude-sonnet-5-5")
         self.assertEqual(reviewer.spend({"usage": {"input_tokens": 10}, "modelUsage": {"b": "x", "a": {"costUSD": float("nan")}}})["model"], "a")
+
+    def test_a_workflow_with_an_ordinary_name_is_the_factorys_only_when_its_own_text_not_a_comment_says_so(self):
+        ours = ("      - run: python3 -m factory.review_gate --pr 1\n",
+                "jobs:\n  gate:\n    uses: someone/factory/.github/workflows/review-gate.yml@abc\n",
+                "jobs:\n  gate:\n    uses: 'someone/factory/.github/workflows/review-gate.yml@abc'   # pinned\n",
+                "jobs:\n  gate:\n    uses: ./.github/workflows/review-gate.yml\n    with:\n      factory_ref: main\n",                       # the factory's own repository
+                "jobs:\n  gate:\n    uses: someone/our-copy/.github/workflows/review-gate.yml@abc\n    with:\n      factory_ref: abc\n")       # a copy kept under another name
+        theirs = ("jobs:\n  lint:\n    runs-on: ubuntu-latest\n",
+                  "# We used to call theaiengineers/factory/.github/workflows/review-gate.yml@abc here.\njobs:\n  lint:\n    runs-on: ubuntu-latest\n",
+                  "#   uses: someone/factory/.github/workflows/review-gate.yml@abc\n#   run: python3 -m factory.review_gate\njobs: {}\n",
+                  "jobs:\n  lint:\n    runs-on: ubuntu-latest   # not python3 -m factory.review_gate\n",
+                  "jobs:\n  lint:\n    name: see someone/factory/.github/workflows/review-gate.yml@abc\n",                                     # named, not called
+                  "jobs:\n  gate:\n    uses: someone/shared/.github/workflows/review-gate.yml@abc\n",                                          # somebody's own workflow of the name
+                  "jobs:\n  gate:\n    uses: someone/shared/.github/workflows/review-gate.yml@abc\n    # with:\n    #   factory_ref: abc\n",
+                  "# factory_ref: abc\njobs:\n  lint:\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo factory_ref: x\n")
+        for text, wanted in [*((t, True) for t in ours), *((t, False) for t in theirs)]:
+            hub = Hub([])
+            hub.files = {"gate.yml": text}
+            self.assertIs(cost.is_ours(hub, "gate.yml"), wanted, text)
+
+    def test_a_name_github_would_not_let_be_checked_is_said_and_one_not_there_is_the_projects_own(self):
+        runs = [run(1, "review.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z"), run(2, "gate.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z"),
+                run(3, "builder.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z")]
+        hub = Hub(runs, jobs={1: [{"id": 11}]}, annotations={11: [note(usd=0.5)]})
+        hub.files, hub.refused = {"builder.yml": "      - run: python3 -m factory.builder build\n"}, {"review.yml": 403}      # gate.yml is not there: 404
+        report = cost.gather(hub, None, 7, self.PRICES, False, NOW)
+        self.assertEqual({r["workflow"]: r["what"] for r in report["workflows"]}, {"review.yml": None, "gate.yml": None, "builder.yml": "the builder"})
+        self.assertEqual((report["names_not_checked"], report["model_calls"]), (["review.yml"], 0))      # not known to be the factory's: its notes are not read
+        text = cost.render(report)
+        self.assertIn("NOT CHECKED: GitHub would not let review.yml be read", text)
+        self.assertNotIn("gate.yml be read", text)
+        for code in (401, 403, 429, 500, 503):
+            hub.refused = {"gate.yml": code}
+            self.assertIsNone(cost.is_ours(hub, "gate.yml"), code)
+        hub.refused = {"gate.yml": 404}
+        self.assertIs(cost.is_ours(hub, "gate.yml"), False)
+        hub.raw_file = lambda path, ref: (_ for _ in ()).throw(OSError("no network"))
+        self.assertIsNone(cost.is_ours(hub, "gate.yml"))
+        self.assertNotIn("NOT CHECKED", cost.render(cost.gather(Hub(runs), None, 7, self.PRICES, False, NOW)))
+
+    def test_a_run_a_comment_started_is_the_one_open_change_of_that_title_and_otherwise_no_changes(self):
+        def said(n, title, start="2026-11-30T10:00:00Z", event="issue_comment"):
+            return {**run(n, "factory-gate.yml", start, "2026-11-30T10:01:00Z" if start < "2026-11-30T10:01:00Z" else start), "event": event, "head_branch": "main", "display_title": title}
+
+        def change(n, title, opened="2026-11-30T09:00:00Z", closed=None):
+            return {"number": n, "title": title, "head": {"ref": f"b{n}"}, "created_at": opened, "closed_at": closed, "updated_at": closed or opened, "state": "closed" if closed else "open"}
+        pulls = [change(1, "Fix the parser"), change(2, "Tidy"), change(3, "Tidy"), change(4, "Done long ago", closed="2026-11-30T09:30:00Z"),
+                 change(5, "Not yet", opened="2026-11-30T11:00:00Z"), change(6, "Closed by it", closed="2026-11-30T09:58:00Z"), change(7, "")]
+        runs = [said(1, "Fix the parser"),                                   # the one change of that title, open then
+                said(2, "Tidy"),                                             # two changes of the title: neither
+                said(3, "Done long ago"),                                    # closed well before
+                said(4, "Not yet"),                                          # not opened yet
+                said(5, "Closed by it"),                                     # just after its closing: the closing's own
+                said(6, "fix the parser"), said(7, "Fix the parser "),       # not the exact title
+                said(8, ""), said(9, None), said(10, "A request nobody built"),
+                said(11, "Fix the parser", event="schedule"),                # only a comment's run is tied by its title
+                said(12, "Fix the parser", event="workflow_dispatch")]
+        report = cost.gather(Hub(runs, pulls=pulls), None, 7, self.PRICES, False, NOW)
+        self.assertEqual(sorted((c["change"], c["runs"]) for c in report["changes"]), [(1, 1), (6, 1)])
+        self.assertEqual(report["on_no_change"]["runs"], 10)
+        self.assertIn("by the change's title", cost.render(report))
+
+    def test_cost_is_said_for_each_release_line_and_each_hopper_only_when_the_factory_file_has_them(self):
+        from factory import config
+
+        def on(n, branch, minutes=1, file="tests.yml", event="pull_request"):
+            return {**run(n, file, "2026-11-30T10:00:00Z", f"2026-11-30T10:{minutes:02d}:00Z"), "event": event, "head_branch": branch, "head_repository": {"full_name": "example/shop"}}
+
+        def change(n, branch, source="example/shop"):
+            return {"number": n, "head": {"ref": branch, "repo": {"full_name": source}}, "created_at": "2026-11-30T09:00:00Z", "closed_at": None, "updated_at": "2026-11-30T09:00:00Z", "state": "open"}
+        pulls = [change(1, "api-fix"), change(2, "site"), change(3, "both"), change(4, "docs"), change(5, "factory/item-8"), change(6, "factory/item-9"),
+                 change(7, "factory/item-10"), change(8, "factory/item-8", source="someone/shop"), change(9, "quiet")]
+        runs = [on(1, "api-fix", 2), on(2, "site"), on(3, "both"), on(4, "docs"), on(5, "factory/item-8", 3), on(6, "factory/item-9"), on(7, "factory/item-10"), on(8, "main", event="push"),
+                {**on(9, "factory/item-8"), "head_repository": {"full_name": "someone/shop"}}]
+        text = """spec: factory/0.1
+lines:
+  - id: api
+    feeds: [api/**]
+  - id: site
+    feeds: [site/**]
+  - id: unused
+    feeds: [never/**]
+hoppers:
+  - {id: bugs, label: bug}
+  - {id: ideas, label: Idea}
+bin: {}
+"""
+        cfg = config.parse(text)
+        hub = Hub(runs, pulls=pulls)
+        hub.changed = {1: ["api/x.py"], 2: ["site/index.html"], 3: ["api/y.py", "site/y.html"], 4: ["README.md"], 5: [{"filename": "lib/z.py", "previous_filename": "api/z.py"}],
+                       6: ["site/a.html"], 7: [], 8: ["api/q.py"]}
+        hub.requests = {8: ["Bug", "idea"], 9: ["idea"]}                # request 10 is gone
+        report = cost.gather(hub, cfg, 7, self.PRICES, False, NOW)
+        lines = report["by_line"]
+        self.assertEqual([(t["line"], t["changes"], t["runs"], t["machine_usd"]) for t in lines["lines"]], [("api", 4, 4, 0.042), ("site", 3, 3, 0.018), ("unused", 0, 0, 0.0)])
+        self.assertEqual((lines["on_no_line"]["changes"], lines["not_asked"]["changes"], lines["asked"], lines["more_files"]), (2, 0, 8, 0))      # #9 had no run: not asked about
+        built = report["by_hopper"]
+        self.assertEqual([(t["hopper"], t["changes"], t["machine_usd"]) for t in built["hoppers"]], [("bugs", 1, 0.018), ("ideas", 1, 0.006)])      # two hoppers' labels: the first
+        self.assertEqual((built["no_hopper"]["changes"], built["asked"]), (1, 3))                           # a branch of that name in a fork is not a built change
+        asked = [a for a in hub.asked if a.startswith("pulls/") or a.startswith("issues/")]
+        self.assertEqual((len([a for a in asked if a.startswith("pulls/")]), sorted(a for a in asked if a.startswith("issues/"))), (8, ["issues/10", "issues/8", "issues/9"]))
+        said = cost.render(report)
+        for words in ("By release line", "api                         4 changes", "on no line                  2 changes", "counted under each", "What the builder built", "bugs                        1 change ", "no hopper now"):
+            self.assertIn(words, said)
+        self.assertEqual(json.loads(json.dumps(report))["by_line"], lines)                                  # --json carries the same
+        # A factory file with neither says neither, and asks nothing more; so does one whose lines cannot be used.
+        for other in (None, config.parse("spec: factory/0.1\n"), {"raw": {"lines": [{"id": "api"}], "hoppers": "x"}}):
+            plain_hub = Hub(runs, pulls=pulls)
+            plain = cost.gather(plain_hub, other, 7, self.PRICES, False, NOW)
+            self.assertEqual((plain["by_line"], plain["by_hopper"]), (None, None))
+            self.assertFalse([a for a in plain_hub.asked if a.startswith("pulls/") or a.startswith("issues/")])
+            self.assertNotIn("By release line", cost.render(plain))
+            self.assertNotIn("What the builder built", cost.render(plain))
+        # Lines and no hoppers, and the other way about: only the table the file has.
+        only_lines = cost.gather(hub, config.parse(text.split("hoppers:")[0]), 7, self.PRICES, False, NOW)
+        self.assertEqual((only_lines["by_hopper"], len(only_lines["by_line"]["lines"])), (None, 3))
+        # More changes than are asked about are said, not left out; and a hundred files is said to be perhaps not all.
+        real, cost.LINES_ASKED = cost.LINES_ASKED, 2
+        try:
+            hub.changed = {**hub.changed, 5: [f"lib/{n}.py" for n in range(100)]}
+            few = cost.gather(hub, cfg, 7, self.PRICES, False, NOW)["by_line"]
+        finally:
+            cost.LINES_ASKED = real
+        self.assertEqual((few["asked"], few["not_asked"]["changes"], few["more_files"], [t["changes"] for t in few["lines"]]), (2, 6, 1, [1, 0, 0]))      # the dearest two: #5 and #1
+        self.assertIn("not asked about", cost.render({**report, "by_line": few}))
+        self.assertIn("only the first hundred", cost.render({**report, "by_line": few}))
 
     def test_a_public_repository_and_a_list_cut_short_are_said(self):
         busy = [run(n, "tests.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", private=False) for n in range(2500)]      # one day with more than GitHub will list

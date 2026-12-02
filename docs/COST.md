@@ -50,13 +50,34 @@ The report also says what the spending went on, by how each change ended:
 
 - **How a change ended** is how it stands when the report is made: merged; in the bin (it carries the factory file's `bin.label` and is not merged); closed without merging; or still open. A change taken out of the bin tomorrow is counted differently tomorrow.
 - **Which change a run was for.** GitHub ties a run to a change only while the change is open, so the report ties them itself. A run a pull request started, or a push to a change's own branch, belongs to the change whose branch it ran on, while that change was open. A builder's run belongs to the change opened from a `factory/item-` branch while it ran. Where two changes fit, the run is given to neither.
-- **On no one change** is everything else: runs started by a comment (the review gate reading a new record), a schedule, a release, a push to the main branch, a builder's run that opened no change or built one again. It is often the largest row. The table of workflows above says what those runs were.
+- **A run a comment started is tied by title.** The review gate runs when a review record is posted, and GitHub does not say which change such a run was for: it gives the run the title of what was commented on, as it was then. The run is put to a change only when exactly one change read has that exact title and was open at the time. A change renamed since, two changes with one title, or a comment on a request that is not a change, leave the run on no change. One thing it can get wrong: a comment on a request (an issue) whose title is, word for word, that of one open change is taken for the change's.
+- **On no one change** is everything else: runs started by a schedule, a release, a push to the main branch, a comment whose title is no one open change's, a builder's run that opened no change or built one again. The table of workflows above says what those runs were.
 - The changes read are those touched in the period, at most 1,000; the report says when there were more.
 - The five changes that cost most are listed with how each ended. In `--json`: `outcomes`, `on_no_change`, `changes` (each with `ended`) and `changes_cut_short`.
 
+## By release line and by hopper
+
+When the factory file has release lines, or hoppers, the report adds a small table for each:
+
+```
+  By release line (the changes whose files feed each; one question to GitHub for each of 31 changes):
+    api                        19 changes    84 runs   machines    $0.52   model    $0.38
+    site                        9 changes    27 runs   machines    $0.16   model    $0.11
+    on no line                  4 changes    11 runs   machines    $0.07   model    $0.07
+
+  What the builder built, by the hopper each request came from:
+    bugs                        2 changes     9 runs   machines    $0.06   model    $0.31
+```
+
+- **A change is on a line** when a file it changes is one the line's `feeds` name (either name of a renamed file). A change on two lines is counted under each, and the report says so when that happens: the rows then add up to more than was spent.
+- **What it costs to ask.** GitHub's list of changes does not say which files each changes, so every change that had a run is asked about: **one more question to GitHub for each**, for its first hundred files. A change with a hundred files or more may be on a line that only its later files feed; the report says how many such changes there were. At most 500 changes are asked about, the dearest first; the rest are a row of their own, "not asked about".
+- **A built change's hopper.** A change the builder built comes from a `factory/item-<n>` branch of the repository itself, and request `<n>`'s hopper is the first in the factory file whose label the request carries when the report is made: one more question for each built change. A request that has lost its label, or is gone, puts its change under "no hopper now". What the builder's own run spent is in the change's figure, with the reviews and tests that followed. A builder's run that opened no change is on no change, and so in no hopper's row.
+- Neither table is made, and nothing more is asked, when the factory file has no lines (or no hoppers), or has them in a form the factory cannot use.
+- In `--json`: `by_line` (`lines`, `on_no_line`, `not_asked`, `asked`, `more_files`) and `by_hopper` (`hoppers`, `no_hopper`, `asked`); each is `null` when the factory file has none.
+
 ## What it names
 
-A workflow file with an ordinary name (`review.yml`, `gate.yml`, `builder.yml` and the like) is taken for the factory's only when its own text calls the factory; otherwise it is listed as the project's own. The factory's own workflows are named as the factory knows them (the review gate, the automatic reviewer, the builder, the hopper review, leftovers, the health check), and each release line's workflow and watch are named from the factory file. Everything else is the project's own, most often its tests, and is listed by its file's name.
+A workflow file with an ordinary name (`review.yml`, `gate.yml`, `builder.yml` and the like) is taken for the factory's only when its own text calls the factory; otherwise it is listed as the project's own. Its text, not its comments: a line beginning `#`, or what follows ` #` on a line, tells nothing. What tells is a step that runs one of the factory's programs (`python3 -m factory.…`), a `uses:` that calls a workflow of a repository called `factory`, or a `uses:` that calls a workflow and hands it `factory_ref` (as each of the factory's workflows asks, so a copy of the factory kept under another name is known too). A file that is not there is the project's own. If GitHub will not let the file be read (refused, or failing), the report says **NOT CHECKED** and names it: it is then listed as the project's own and no model calls are read for it, which may be short. In `--json`: `names_not_checked`. The factory's own workflows are named as the factory knows them (the review gate, the automatic reviewer, the builder, the hopper review, leftovers, the health check), and each release line's workflow and watch are named from the factory file. Everything else is the project's own, most often its tests, and is listed by its file's name.
 
 "The changes that cost most" adds up the runs GitHub ties to one change. GitHub ties a run to a change only while the change is open and comes from the repository itself, so this is a guide to which open work is expensive, not a full account.
 

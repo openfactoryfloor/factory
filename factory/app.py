@@ -248,11 +248,14 @@ class Projects:
         began, failed, going = self.behind.get(project) or (None, None, False)
         if failed and began is not None and self.clock() - began < 60:
             return                                       # the last reading behind the scenes failed a moment ago: not again at once
-        if self.room is not None and not going:
+        if self.room is not None:
             # Something was decided: the reading everybody shares is out of date too. Whether or not this person
-            # has a reading of their own, the next ask finds nothing young and starts one.
+            # has a reading of their own, the next ask finds nothing young and starts one. A reading under way
+            # (this person's own, begun before the decision) is noted as decided over as well: it is not
+            # everybody's newest when it ends.
             self.room.newest, self.room.decided = None, self.clock()
-            self.behind.pop(project, None)
+            if not going:
+                self.behind.pop(project, None)
         if held and not going:
             self.kept[(project, "report")] = (float("-inf"), held[1])      # as old as can be: the next ask starts a reading
             self.behind.pop(project, None)

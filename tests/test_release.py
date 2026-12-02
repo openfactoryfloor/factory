@@ -269,6 +269,20 @@ class Decide(Command):
         mixed = [{**GO[0], "run_attempt": 1}, {**GO[1], "run_attempt": 2}]                    # the two names in different attempts are not a release
         self.assertEqual(self.go(Hub(files=[changed("api/x.py")], jobs={77: mixed}))[1]["go"], "false")
 
+    def test_a_closing_job_allowed_to_fail_does_not_unmake_the_release(self):
+        closing = {"name": "tidy", "conclusion": "failure"}
+        def last(jobs, attempt=1):
+            hub = Hub(files=[changed("api/x.py")], jobs={77: jobs})
+            for r in hub.runs:
+                if r["id"] == 77:
+                    r["run_attempt"] = attempt
+            return self.go(hub)[1]["go"]
+        self.assertEqual(last([{**j, "run_attempt": 1} for j in [*GO, closing]]), "true")           # the run succeeded: the job was allowed to fail
+        self.assertEqual(last([{**j, "run_attempt": 1} for j in [*GO, {**closing, "conclusion": "cancelled"}]]), "false")
+        # Not in an earlier attempt: there a failed job is a failed release, as before.
+        self.assertEqual(last([{**j, "run_attempt": 1} for j in [*GO, closing]] + [{**j, "run_attempt": 2} for j in HELD], attempt=2), "false")
+        self.assertEqual(last([*GO, closing]), "false")                                                # jobs that name no attempt are not the newest
+
     def test_a_change_to_the_release_workflow_itself_always_holds(self):
         bare = RULES.split("          hold_when:")[0] + "\npeople:\n  action_needed: [octocat]\n"
         code, said, text = self.go(Hub(rules=bare, files=[changed("api/x.py"), changed(WORKFLOW)]))

@@ -169,8 +169,14 @@ def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> b
     # The attempt in which the gate said go must itself have finished cleanly: every job of it succeeded or was
     # skipped. Otherwise a release whose production failed, run again with the gate now holding (the went-wrong
     # issue is open by then), would show a successful run and an earlier go, and be taken for a release.
+    #
+    # The newest attempt is the one the run's own success speaks for: a job that failed in it without failing the run
+    # was allowed to (`continue-on-error`: a closing step such as tidying an issue), and does not unmake the release.
+    # An earlier attempt has nothing to speak for it, and must be clean.
+    newest = run.get("run_attempt") if type(run.get("run_attempt")) is int else None
     clean = lambda of_one: all(j.get("conclusion") in ("success", "skipped") for j in of_one)      # noqa: E731
-    return any(went(of_one, line_id) and clean(of_one) for of_one in attempts.values())
+    allowed = lambda n, of_one: n is not None and n == newest and all(j.get("conclusion") in ("success", "skipped", "failure") for j in of_one)      # noqa: E731
+    return any(went(of_one, line_id) and (clean(of_one) or allowed(n, of_one)) for n, of_one in attempts.items())
 
 
 def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str) -> str | None:

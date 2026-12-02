@@ -35,6 +35,10 @@ to disk or to a log, and never reaches the page. The same goes for the refresh t
 
 THE SECRET IS THE APP'S. It is sent to GitHub's one token address and nowhere else. Nothing here ever puts it, a
 token, or anything GitHub answered into an error's words.
+
+NO REDIRECT IS FOLLOWED. GitHub's two addresses answer for themselves. If one of them ever answered "go and ask
+over there", the answer from over there would not be GitHub's, so nothing is asked there and the sign-in fails
+(`straight`).
 """
 from __future__ import annotations
 
@@ -62,13 +66,33 @@ class SignInError(Exception):
     """GitHub could not be asked, or its answer made no sense. The message is safe to show."""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None                                      # followed nowhere: the redirect is then an HTTPError like any other refusal
+
+
+_straight = urllib.request.build_opener(_NoRedirect)
+
+
+def straight(req, timeout: float = 30):
+    """Ask one address and take its own answer: a redirect is not followed, it is a failure (HTTPError). Every
+    request to GitHub's device-code and token addresses goes through here unless a caller hands in its own."""
+    return _straight.open(req, timeout=timeout)
+
+
 def _post(url: str, fields: dict, opener, doing: str = "start a sign-in") -> dict:
     req = urllib.request.Request(url, method="POST", data=urllib.parse.urlencode(fields).encode(),
                                  headers={"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "factory"})
     try:
         with opener(req, timeout=30) as resp:
+            if not 200 <= (getattr(resp, "status", None) or 200) < 300:      # an opener that hands back a redirect as an answer: not GitHub's answer
+                raise SignInError("GitHub could not be reached to sign in. Try again in a moment.")
             found = json.loads(resp.read())
     except urllib.error.HTTPError as e:
+        try:
+            e.close()                                    # whatever it carried is not read
+        except Exception:  # noqa: BLE001
+            pass
         raise SignInError(f"GitHub would not {doing} (HTTP {e.code}). The app's client id may be wrong, or its device flow switched off." if doing == "start a sign-in"
                           else f"GitHub would not {doing} (HTTP {e.code}). Try again in a moment.") from None
     except (OSError, ValueError, http.client.HTTPException):
@@ -78,7 +102,7 @@ def _post(url: str, fields: dict, opener, doing: str = "start a sign-in") -> dic
     return found
 
 
-def begin(client_id: str, opener=urllib.request.urlopen) -> dict:
+def begin(client_id: str, opener=straight) -> dict:
     """A code for the person to type in at GitHub. `device_code` is for the server alone: it is what `finish` asks with."""
     found = _post(DEVICE, {"client_id": client_id}, opener)
     code, user, where = found.get("device_code"), found.get("user_code"), found.get("verification_uri")
@@ -102,7 +126,7 @@ def _pair(found: dict) -> dict | None:
     return {"token": token, "lasts": seconds(found.get("expires_in")), "refresh": refresh, "refresh_lasts": seconds(found.get("refresh_token_expires_in")) if refresh else None}
 
 
-def finish(client_id: str, device_code: str, opener=urllib.request.urlopen) -> tuple[str, str | None, int | None, dict | None]:
+def finish(client_id: str, device_code: str, opener=straight) -> tuple[str, str | None, int | None, dict | None]:
     """(how it stands, the person's token when ok, how many seconds the token lasts when GitHub says, and the
     whole of what was handed over when ok: `_pair`)."""
     found = _post(TOKEN, {"client_id": client_id, "device_code": device_code, "grant_type": GRANT}, opener)
@@ -124,13 +148,13 @@ def authorize_url(client_id: str, redirect_uri: str, state: str, code_challenge:
                                                      "code_challenge": code_challenge, "code_challenge_method": "S256"})
 
 
-def exchange(client_id: str, secret: str, code: str, redirect_uri: str, verifier: str, opener=urllib.request.urlopen) -> dict | None:
+def exchange(client_id: str, secret: str, code: str, redirect_uri: str, verifier: str, opener=straight) -> dict | None:
     """The code GitHub sent the browser back with, swapped for the person's token (`_pair`). None when GitHub
     will not: the code was used already, is too old, or is not this sign-in's."""
     return _pair(_post(TOKEN, {"client_id": client_id, "client_secret": secret, "code": code, "redirect_uri": redirect_uri, "code_verifier": verifier}, opener, "finish the sign-in"))
 
 
-def renew(client_id: str, refresh_token: str, secret: str | None = None, opener=urllib.request.urlopen) -> dict | None:
+def renew(client_id: str, refresh_token: str, secret: str | None = None, opener=straight) -> dict | None:
     """The next token and the next refresh token (`_pair`), bought with this one, which is then spent. None when
     GitHub says no: the sign-in is over. SignInError when GitHub could not be asked, which says nothing either way.
     `secret` is for a token that came by one click; one that came by a code is renewed without."""

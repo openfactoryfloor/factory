@@ -133,6 +133,79 @@ class TheWebFlow(unittest.TestCase):
                 self.assertTrue(said.exception.__suppress_context__ or said.exception.__context__ is None)
 
 
+class Elsewhere(http.server.BaseHTTPRequestHandler):
+    """A made-up token address that says "ask over there", and the "over there" that would hand out a token."""
+    asked = []
+
+    def _answer(self):
+        type(self).asked.append((self.command, self.path))
+        if self.path == "/login/oauth/access_token" or self.path == "/login/device/code":
+            self.send_response(self.server.how)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_address[1]}/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = json.dumps({**pair("X"), "device_code": "dev-x", "user_code": "XXXX-0000", "verification_uri": "https://github.com/login/device"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = _answer
+
+    def log_message(self, *args):
+        pass
+
+
+class NoRedirect(unittest.TestCase):
+    """GitHub's sign-in addresses answer for themselves: an answer that sends the asker elsewhere is a failure."""
+
+    def setUp(self):
+        Elsewhere.asked = []
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        there = f"http://127.0.0.1:{self.server.server_address[1]}"
+        for name, path in (("TOKEN", "/login/oauth/access_token"), ("DEVICE", "/login/device/code")):
+            patch = mock.patch.object(signin, name, there + path)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_redirect_from_githubs_addresses_is_followed_nowhere_and_nobody_is_signed_in(self):
+        asks = (lambda: signin.exchange("Iv1.client", SECRET_MARK, "the-code", BACK, "the-verifier"), lambda: signin.renew("Iv1.client", REFRESH_MARK, SECRET_MARK),
+                lambda: signin.finish("Iv1.client", "dev-1"), lambda: signin.begin("Iv1.client"))
+        for how in (301, 302, 303, 307, 308):
+            self.server.how = how
+            for ask in asks:
+                with self.assertRaises(signin.SignInError) as said:
+                    ask()
+                for mark in (SECRET_MARK, REFRESH_MARK, "the-code", "elsewhere", "127.0.0.1"):
+                    self.assertNotIn(mark, str(said.exception))
+        self.assertEqual(len(Elsewhere.asked), 20)
+        self.assertEqual({path for _, path in Elsewhere.asked}, {"/login/oauth/access_token", "/login/device/code"})      # "over there" was never asked
+        self.assertEqual({method for method, _ in Elsewhere.asked}, {"POST"})
+
+    def test_the_ordinary_opener_would_have_taken_the_answer_from_elsewhere_as_githubs(self):
+        self.server.how = 302                                                   # what this guards against, shown with the opener that follows
+        self.assertEqual(signin.exchange("Iv1.client", SECRET_MARK, "the-code", BACK, "the-verifier", urllib.request.urlopen)["token"], TOKEN_MARK + "X")
+        self.assertIn(("GET", "/elsewhere"), Elsewhere.asked)
+
+    def test_every_request_to_github_to_sign_in_goes_by_the_opener_that_follows_none(self):
+        import inspect
+        for ask in (signin.begin, signin.finish, signin.exchange, signin.renew):
+            self.assertIs(inspect.signature(ask).parameters["opener"].default, signin.straight, ask.__name__)
+        self.assertIs(app.SignIns("Iv1.client", "example/shop").opener, signin.straight)
+        self.assertIs(app.SignIns("Iv1.client", "example/shop", secret=SECRET_MARK, address="https://" + NAME).opener, signin.straight)
+
+    def test_an_opener_that_hands_back_a_redirect_as_an_answer_is_not_believed_either(self):
+        class Moved(Resp):
+            status = 302
+        with self.assertRaises(signin.SignInError):
+            signin.exchange("Iv1.client", SECRET_MARK, "the-code", BACK, "the-verifier", lambda req, timeout: Moved(pair("X")))
+
+
 class OneClick(unittest.TestCase):
     """`SignIns` given the app's secret and its own address: begun (`start`), and the browser come back (`came_back`)."""
 
@@ -166,15 +239,52 @@ class OneClick(unittest.TestCase):
         self.assertIsNone(self.signins.projects_for(held))
         self.assertEqual(self.signins.pending, {})
 
-    def test_a_state_that_is_not_this_sign_ins_is_refused_and_the_attempt_is_spent(self):
-        held, shown = self.begun()
+    def test_a_state_that_is_not_this_sign_ins_is_refused_and_the_attempt_stays_good_for_the_real_way_back(self):
         other, theirs = self.begun()
-        for wrong in (theirs["state"], shown["state"][:-1], shown["state"] + "x", "", None, ["x"], "é"):
+        for wrong in (theirs["state"], "", None, ["x"], "é"):
             held, shown = self.begun()
-            self.assertEqual(self.signins.came_back(held, wrong, "the-code"), ("mismatch", None, None), wrong)
+            for sent in (wrong, shown["state"][:-1], shown["state"] + "x"):     # any site can send the browser here: with a wrong state, or none
+                self.assertEqual(self.signins.came_back(held, sent, "the-code"), ("mismatch", None, None), sent)
+                self.assertEqual(self.signins.came_back(held, sent, None, refused=True), ("mismatch", None, None), sent)
+                self.assertEqual((self.gh.asked, self.signins.signed, self.made), ([], {}, []))           # GitHub is never asked on a wrong state
+                self.signins.pending[held]["wrong"] = 0                         # (well short of the limit, for this test)
+            self.assertIn(held, self.signins.pending)
             self.gh.answers = [pair("A")]
-            self.assertEqual(self.signins.came_back(held, shown["state"], "the-code")[0], "expired")      # it was good once, and that was it
-        self.assertEqual((self.gh.asked, self.signins.signed, self.made), ([], {}, []))                   # GitHub was never asked
+            how, sid, _ = self.signins.came_back(held, shown["state"], "the-code")                        # the person's own way back from GitHub still works
+            self.assertEqual((how, self.signins.projects_for(sid).token), ("", TOKEN_MARK + "A"))
+            self.signins.out(sid)
+            self.gh.asked.clear()
+            self.made.clear()
+
+    def test_a_few_wrong_states_spend_the_attempt_so_nothing_is_had_by_guessing(self):
+        held, shown = self.begun()
+        self.assertGreaterEqual(len(shown["state"]), 43)                        # 43 random characters: not to be guessed in a handful of tries, or ever
+        self.assertLessEqual(app.WRONG_STATES, 5)
+        for n in range(app.WRONG_STATES):
+            self.assertIn(held, self.signins.pending, n)
+            self.assertEqual(self.signins.came_back(held, f"guess-{n}", "the-code")[0], "mismatch")
+        self.assertNotIn(held, self.signins.pending)                            # spent: its place is given up too
+        self.gh.answers = [pair("A")]
+        self.assertEqual(self.signins.came_back(held, shown["state"], "the-code"), ("expired", None, None))
+        self.assertEqual(self.signins.came_back(held, "guess", "the-code"), ("expired", None, None))
+        self.assertEqual((self.gh.asked, self.signins.signed), ([], {}))
+
+    def test_the_right_state_spends_the_attempt_whatever_comes_of_the_exchange(self):
+        for answer, refused, how in (({"error": "bad_verification_code"}, False, "refused"), (urllib.error.URLError("down"), False, "unreachable"), (None, True, "refused_there")):
+            held, shown = self.begun()
+            self.assertEqual(self.signins.came_back(held, "not-the-state", "the-code")[0], "mismatch")    # one wrong visit first changes nothing
+            self.gh.answers = [answer] if answer else []
+            self.assertEqual(self.signins.came_back(held, shown["state"], "the-code", refused=refused)[0], how)
+            self.gh.answers = [pair("A")]
+            self.assertEqual(self.signins.came_back(held, shown["state"], "the-code"), ("expired", None, None), how)
+            self.assertNotIn(held, self.signins.pending)
+        self.assertEqual(self.signins.signed, {})
+
+    def test_the_state_is_compared_in_constant_time(self):
+        held, shown = self.begun()
+        with mock.patch.object(app.hmac, "compare_digest", wraps=app.hmac.compare_digest) as compared:
+            self.signins.came_back(held, "not-the-state", "the-code")
+        compared.assert_called_once_with(b"not-the-state", shown["state"].encode())
 
     def test_a_callback_played_again_signs_nobody_in(self):
         held, shown = self.begun()
@@ -208,10 +318,19 @@ class OneClick(unittest.TestCase):
         held, shown = self.begun()
         for nobody in (None, "", "a-guess", held[:-1], 7):
             self.assertEqual(self.signins.came_back(nobody, shown["state"], "the-code"), ("expired", None, None))
-        sid, _ = self.signins.begin()                                           # a sign-in begun with a code is not finished this way,
-        self.assertEqual(self.signins.came_back(sid, shown["state"], "the-code")[0], "expired")
+        # a sign-in begun with a code (were one ever held here) is not finished this way,
+        self.signins.pending["by-a-code"] = {"device_code": "dev-1", "interval": 5, "asked": self.now[0], "began": self.now[0], "until": self.now[0] + 900}
+        self.assertEqual(self.signins.came_back("by-a-code", shown["state"], "the-code")[0], "expired")
         self.assertEqual(self.signins.check(held), "expired")                   # nor a one-click one by asking as for a code
-        self.assertEqual([url for url, _ in self.gh.asked], [signin.DEVICE])
+        self.assertEqual(self.gh.asked, [])
+
+    def test_a_server_with_the_secret_begins_no_sign_in_by_code_and_asks_github_nothing(self):
+        with self.assertRaises(signin.SignInError) as said:
+            self.signins.begin()
+        self.assertIn("with one click, not with a code", str(said.exception))
+        self.assertEqual((self.gh.asked, self.signins.pending, self.signins.signed), ([], {}, {}))
+        plain = app.SignIns("Iv1.client", "example/shop", opener=self.gh, clock=lambda: self.now[0], make=Person)      # without the secret: as it always was
+        self.assertEqual(plain.begin()[1]["user_code"], "ABCD-1234")
 
     def test_githubs_word_that_the_person_did_not_approve_ends_it(self):
         held, shown = self.begun()
@@ -300,6 +419,8 @@ class Going(unittest.TestCase):
         return sid
 
     def by_a_code(self, answer):
+        # (on a server without the secret: one with it signs nobody in by a code)
+        self.signins = app.SignIns("Iv1.client", "example/shop", opener=self.gh, clock=lambda: self.now[0], make=Person)
         sid, _ = self.signins.begin()
         self.gh.answers = [answer]
         self.now[0] += 6
@@ -366,6 +487,27 @@ class Going(unittest.TestCase):
         self.gh.answers = [pair("B")]
         self.assertEqual((self.signins.projects_for(sid).token, len(self.renewals())), (TOKEN_MARK + "B", 2))
         self.assertEqual(self.renewals()[1]["refresh_token"], REFRESH_MARK + "A")                         # the refresh token was not spent by the try that failed
+
+    def test_a_renewal_that_hangs_is_waited_for_once_and_not_by_each_request_queued_behind_it(self):
+        sid = self.by_one_click(pair("A"))
+        self.now[0] += 28800 - 60
+        hung = []
+
+        def hangs(req, timeout):                                                # GitHub's token address says nothing for its whole timeout
+            hung.append(self.now[0])
+            self.now[0] += timeout
+            raise TimeoutError("timed out")
+        self.signins.opener = hangs
+        for _ in range(5):                                                      # five requests, one behind the other, as the lock lets them through
+            self.assertEqual(self.signins.projects_for(sid).token, TOKEN_MARK + "A")      # each goes through on the token held
+        self.assertEqual(len(hung), 1)                                          # and only the first waited
+        self.assertEqual(self.signins.signed[sid]["tried"], hung[0] + 30)       # the mark is from when the try ended
+        self.assertIsNone(self.signins._renew(self.signins.signed[sid], TOKEN_MARK + "A"))      # one GitHub has just refused: no token to try again with, and no second wait
+        self.assertEqual(len(hung), 1)
+        self.now[0] += app.RENEW_AGAIN
+        self.signins.opener = self.gh
+        self.gh.answers = [pair("B")]
+        self.assertEqual(self.signins.projects_for(sid).token, TOKEN_MARK + "B")                 # tried again when the time has passed
 
     def test_two_renewals_at_once_are_one(self):
         sid = self.by_one_click(pair("A"))
@@ -578,7 +720,7 @@ class OverTheWire(unittest.TestCase):
         code, raw, _ = self.ask("GET", "/api/v1/me", cookies=[mine])
         self.assertEqual((json.loads(raw)["signed_in"], json.loads(raw)["login"]), (True, "person-A"))
 
-    def refusal(self, code, body, headers, status, words):
+    def refusal(self, code, body, headers, status, words, kept=False):
         self.assertEqual(code, status, body)
         self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
         self.assertIn(words, body)
@@ -586,21 +728,25 @@ class OverTheWire(unittest.TestCase):
         self.assertIn('<a class="go" href="/signin/start">Try again</a>', body)      # a way to try again
         self.assertNotIn("location.replace", body)                              # it goes nowhere by itself
         self.assertNotIn("__Host-factory_session=", str(headers.get_all("Set-Cookie")))      # and nobody is signed in
-        self.assertIn("Max-Age=0", self.cookies(headers)["__Host-factory_signin"])
+        if kept:                                                                # a wrong state: the browser keeps what ties it to its attempt
+            self.assertIsNone(headers.get_all("Set-Cookie"))
+        else:
+            self.assertIn("Max-Age=0", self.cookies(headers)["__Host-factory_signin"])
 
     def test_every_refusal_is_said_in_words_on_a_page_with_a_way_to_try_again(self):
         back = lambda **sent: "/signin/callback?" + urllib.parse.urlencode(sent)      # noqa: E731
         # the state does not match
         pair_, shown, _, _ = self.begin()
-        self.refusal(*self.ask("GET", back(code="the-code", state="not-the-state"), cookies=[pair_]), 400, "does not match the sign-in this browser began")
-        # ...and that spent the attempt: the right state is too late
+        self.refusal(*self.ask("GET", back(code="the-code", state="not-the-state"), cookies=[pair_]), 400, "does not match the sign-in this browser began", kept=True)
+        # ...and the right state, once it has been used, is too late
+        self.refusal(*self.ask("GET", back(code="the-code", state=shown["state"]), cookies=[pair_]), 403, "used already or had run out")
         self.refusal(*self.ask("GET", back(code="the-code", state=shown["state"]), cookies=[pair_]), 400, "it was used already")
         # no cookie: this browser began nothing
         pair_, shown, _, _ = self.begin()
         self.refusal(*self.ask("GET", back(code="the-code", state=shown["state"])), 400, "This browser did not begin it")
         # somebody else's cookie with this one's state
         other, theirs, _, _ = self.begin(forwarded="203.0.113.10")
-        self.refusal(*self.ask("GET", back(code="the-code", state=shown["state"]), cookies=[other]), 400, "does not match")
+        self.refusal(*self.ask("GET", back(code="the-code", state=shown["state"]), cookies=[other]), 400, "does not match", kept=True)
         # GitHub said no there
         pair_, shown, _, _ = self.begin(forwarded="203.0.113.11")
         self.refusal(*self.ask("GET", back(error="access_denied", error_description="The user has denied", state=shown["state"]), cookies=[pair_]), 403, "cancelled or refused on GitHub")
@@ -628,8 +774,42 @@ class OverTheWire(unittest.TestCase):
         self.assertEqual((code, "would not say whether this factory is open to you, so nothing was signed in" in body), (503, True))
         # a state or a code given twice is not one
         pair_, shown, _, _ = self.begin(forwarded="203.0.113.13")
-        self.refusal(*self.ask("GET", f"/signin/callback?code=a&state={shown['state']}&state={shown['state']}", cookies=[pair_]), 400, "does not match")
-        self.assertEqual((self.signins.signed, self.signins.pending), ({}, {}))
+        self.refusal(*self.ask("GET", f"/signin/callback?code=a&state={shown['state']}&state={shown['state']}", cookies=[pair_]), 400, "does not match", kept=True)
+        self.assertEqual(self.signins.signed, {})
+        # (what is still held: the one that was only shown a wrong state, and has not yet run out)
+        self.assertEqual([wait.get("wrong") for wait in self.signins.pending.values()], [1])
+
+    def test_another_website_cannot_use_up_a_persons_sign_in_by_sending_their_browser_to_the_way_back(self):
+        pair_, shown, _, _ = self.begin()
+        for sent in ({}, {"code": "x"}, {"code": "x", "state": "a-guess"}, {"error": "access_denied"}):
+            code, body, headers = self.ask("GET", "/signin/callback?" + urllib.parse.urlencode(sent), cookies=[pair_], more={"Sec-Fetch-Site": "cross-site"})
+            self.assertEqual((code, headers.get_all("Set-Cookie")), (400, None), sent)                    # refused, and the attempt's cookie is left alone
+            self.assertIn("does not match the sign-in this browser began", body)
+        self.assertEqual(self.gh.asked, [])
+        self.gh.answers = [pair("A")]
+        code, body, headers = self.ask("GET", "/signin/callback?" + urllib.parse.urlencode({"code": "the-code", "state": shown["state"]}), cookies=[pair_])
+        self.assertEqual(code, 200)                                             # the person comes back from GitHub and is signed in all the same
+        self.assertIn("__Host-factory_session", self.cookies(headers))
+        self.assertIn("Max-Age=0", self.cookies(headers)["__Host-factory_signin"])
+
+    def test_a_server_with_the_secret_refuses_the_code_way_in_words_and_asks_github_nothing(self):
+        pair_, shown, _, _ = self.begin()
+        self.gh.answers = [pair("A")]
+        _, _, headers = self.ask("GET", "/signin/callback?" + urllib.parse.urlencode({"code": "c", "state": shown["state"]}), cookies=[pair_])
+        mine = self.cookies(headers)["__Host-factory_session"].split(";")[0]
+        asked = len(self.gh.asked)
+        for path in ("/api/v1/sign-in", "/api/v1/sign-in/check", "/api/v1/sign-in/", "/api/v1/sign-in/check?x=1"):
+            for cookies in (None, [mine], [pair_]):
+                code, raw, headers = self.ask("POST", path, cookies=cookies)
+                self.assertEqual((code, headers.get_all("Set-Cookie")), (403, None), path)                # no session is begun or named
+                self.assertEqual(json.loads(raw), {"error": 'This server signs people in with one click, not with a code. Use the "Sign in with GitHub" button on its page.'})
+        self.assertEqual((len(self.gh.asked), self.signins.pending), (asked, {}))                         # nothing was asked of GitHub, nothing is waiting
+        self.assertEqual(self.ask("GET", "/api/v1/projects/example/shop/state", cookies=[mine])[0], 200)  # and whoever was signed in still is
+        for n in range(8):                                                      # refusing costs the caller nothing of their allowance to begin
+            self.ask("POST", "/api/v1/sign-in", forwarded="203.0.113.77")
+        self.assertEqual(self.ask("GET", "/signin/start", forwarded="203.0.113.77")[0], 302)
+        self.assertEqual(self.ask("POST", "/api/v1/sign-out", cookies=[mine])[0], 200)                    # signing out is as it was
+        self.assertEqual(self.ask("GET", "/api/v1/projects/example/shop/state", cookies=[mine])[0], 401)
 
     def test_the_house_being_full_is_said_on_a_page(self):
         self.signins.signed = {f"session-{n}": {"projects": Person("x"), "until": 10.0 ** 9} for n in range(app.MAX_SESSIONS)}
@@ -645,7 +825,7 @@ class OverTheWire(unittest.TestCase):
         self.assertEqual((code, headers["Location"], headers.get_all("Set-Cookie")), (429, None, None))
         self.assertIn("Too many sign-ins were begun from where you are.", body)
         self.assertEqual(len(self.signins.pending), 4)
-        self.assertEqual(self.ask("POST", "/api/v1/sign-in")[0], 429)           # the one limit counts both ways of beginning
+        self.assertEqual(self.ask("POST", "/api/v1/sign-in")[0], 403)           # (the code way is not open here at all)
         self.assertEqual(self.ask("GET", "/signin/start", forwarded="203.0.113.50")[0], 302)
         code, body, headers = self.ask("GET", "/signin/start", forwarded="203.0.113.51", more={"Sec-Fetch-Site": "cross-site"})
         self.assertEqual((code, headers["Location"]), (403, None))

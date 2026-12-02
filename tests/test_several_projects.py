@@ -38,15 +38,23 @@ class Resp:
 
 
 class SignInGitHub:
-    """GitHub's sign-in addresses, made up: the next person to finish a code is `who`."""
+    """GitHub's sign-in addresses, made up: the next person to finish a code is `who`. With `lasts`, their token
+    lapses and comes with a refresh token; asked to renew, it answers with `renewed` (a token's name, "down" for
+    no answer, or None for GitHub's no)."""
 
     def __init__(self):
-        self.who = "A"
+        self.who, self.lasts, self.renewed, self.renewals = "A", None, None, 0
 
     def __call__(self, req, timeout):
         if req.full_url == signin.DEVICE:
             return Resp({"device_code": "dev-1", "user_code": "ABCD-1234", "verification_uri": "https://github.com/login/device", "interval": 5, "expires_in": 900})
-        return Resp({"access_token": self.who})
+        more = lambda name: {"expires_in": self.lasts, "refresh_token": "refresh-" + name, "refresh_token_expires_in": 15897600} if self.lasts else {}      # noqa: E731
+        if b"grant_type=refresh_token" in req.data:
+            self.renewals += 1
+            if self.renewed == "down":
+                raise urllib.error.URLError("unreachable")
+            return Resp({"access_token": self.renewed, **more(self.renewed)} if self.renewed else {"error": "bad_refresh_token"})
+        return Resp({"access_token": self.who, **more(self.who)})
 
 
 class World:
@@ -67,6 +75,12 @@ class World:
             def get(self, path):
                 world.asked.append((self.token, self.repo))
                 right = world.rights.get((self.token, self.repo), "gone")
+                if right == "refused":                   # GitHub refuses the token itself: asked once more with a renewed one, if there is one (app.Renewing)
+                    was, mine = self.token, world.people[self.token]
+                    if not (mine.renewer and mine.renewer(was)) or self.token == was:
+                        raise urllib.error.HTTPError("u", 401, "Bad credentials", {}, None)
+                    world.people[self.token] = mine
+                    return self.get(path)
                 if right == "down":
                     raise OSError("unreachable")
                 if right == "gone":
@@ -225,13 +239,63 @@ class AsTheSessionGoesOn(unittest.TestCase):
         self.assertEqual(ids(self.answer("projects")[1]["projects"]), [SHOP, SITE, TILL])
         self.assertEqual(self.answer(f"projects/{TILL}/state")[0], 200)
 
-    def test_every_project_taken_away_leaves_them_signed_in_and_shown_nothing(self):
+    ENDED = (401, {"error": "GitHub no longer lets you in to any project here, so you have been signed out.", "sign_in": True, "ended": "no_access"})
+
+    def test_every_project_taken_away_ends_the_sign_in_and_forgets_the_token(self):
+        signins = self.world.signins
+        (sid, held), = signins.signed.items()
+        self.world.rights.update({("A", SHOP): "gone", ("A", SITE): READ})      # a real no from GitHub on each: one gone for them, one they may only read
+        self.world.later(app.KEPT_SECONDS + 1)
+        self.assertEqual(self.answer("projects"), self.ENDED)
+        self.assertEqual((signins.signed, signins.projects_for(sid)), ({}, None))                 # signed out: the next request is told to sign in
+        self.assertEqual((held["token"], held["refresh"], held["over"]), (None, None, True))      # and nothing of theirs is kept
+        self.assertEqual((self.mine.token, [floor.tokens for floor in self.mine.floors.values()]), ("", [{SHOP: ""}, {SITE: ""}, {TILL: ""}]))
+        self.assertIsNone(signins._renew(held))
+
+    def test_the_last_floor_closing_under_somebody_ends_the_sign_in_too(self):
         self.world.rights.update({("A", SHOP): "gone", ("A", SITE): READ})
         self.world.later(app.KEPT_SECONDS + 1)
-        self.assertEqual(self.answer("projects"), (200, {"projects": []}))
-        for name in (SHOP, SITE):
-            self.assertEqual(self.answer(f"projects/{name}/state")[0], 404)
-        self.assertEqual(self.answer("me")[1]["login"], "person-a")             # the page can still say who they are, and offer to sign out
+        self.assertEqual(self.answer(f"projects/{SHOP}/state")[0], 404)         # one floor closed: GitHub has not been asked about the other
+        self.assertEqual(len(self.world.signins.signed), 1)
+        self.assertEqual(self.answer(f"projects/{SITE}/state"), self.ENDED)     # the other, and with it the last
+        self.assertEqual(self.world.signins.signed, {})
+
+    def test_deciding_on_the_last_floor_that_closed_is_answered_the_same_way(self):
+        self.world.rights.update({("A", SHOP): "gone", ("A", SITE): "gone"})
+        self.world.later(app.KEPT_SECONDS + 1)
+        self.assertEqual(app.act(self.mine, f"/api/v1/projects/{SHOP}/merge", {}, b'{"change": 1}')[0], 404)
+        self.assertEqual(app.act(self.mine, f"/api/v1/projects/{SITE}/merge", {}, b'{"change": 1}'), self.ENDED)
+
+    def test_nobody_is_signed_out_on_a_blip(self):
+        signins = self.world.signins
+        for blip in ("down", "limited"):
+            self.world.rights.update({("A", SHOP): "gone", ("A", SITE): blip})  # a no on one, and no answer about the other
+            self.world.later(4 * app.KEPT_SECONDS)
+            code, said = self.answer("projects")
+            self.assertEqual((code, len(signins.signed)), (503, 1), blip)       # not a no on every one: still signed in, and told what is true
+            self.assertEqual(said, {"error": "GitHub could not be asked which projects here are open to you. Try again shortly."})
+            for name in (SHOP, SITE):
+                self.assertIn(self.answer(f"projects/{name}/state")[0], (404, 503), blip)
+            self.assertEqual(len(signins.signed), 1, blip)
+        self.world.rights.update({("A", SHOP): "down", ("A", SITE): "down"})    # GitHub wholly out of reach, for as long as you like
+        for _ in range(6):
+            self.world.later(4 * app.KEPT_SECONDS)
+            self.assertEqual(self.answer("projects")[0], 503)
+            self.assertIn(self.answer(f"projects/{SHOP}/state")[0], (404, 503))
+        self.assertEqual(len(signins.signed), 1)
+        self.world.rights.update({("A", SHOP): WRITE, ("A", SITE): WRITE})      # and when it is back, so are they
+        self.world.later(app.REFUSED_SECONDS + 1)
+        self.assertEqual(ids(self.answer("projects")[1]["projects"]), [SHOP, SITE])
+
+    def test_a_no_that_has_aged_is_asked_again_before_it_counts_towards_signing_anybody_out(self):
+        self.world.rights.update({("A", SHOP): "gone", ("A", SITE): READ})
+        self.world.later(app.KEPT_SECONDS + 1)
+        self.assertEqual(self.answer(f"projects/{SHOP}/state")[0], 404)         # a no on the shop, now
+        self.world.rights[("A", SHOP)] = WRITE                                  # ...and access given back
+        self.world.later(app.REFUSED_SECONDS + 1)
+        self.assertEqual(self.answer(f"projects/{SITE}/state")[0], 404)         # a no on the site, a minute later: the shop's no is too old to count
+        self.assertEqual(len(self.world.signins.signed), 1)
+        self.assertEqual(ids(self.answer("projects")[1]["projects"]), [SHOP])
 
     def test_github_not_answering_keeps_a_floor_open_a_short_while_and_then_closes_it(self):
         self.assertEqual(self.answer(f"projects/{SHOP}/state")[0], 200)
@@ -257,6 +321,60 @@ class AsTheSessionGoesOn(unittest.TestCase):
         self.world.rights[("A", SHOP)] = "down"
         self.world.later(app.REFUSED_SECONDS + 1)
         self.assertEqual(self.answer(f"projects/{SHOP}/state")[0], 404)         # no grace after a no
+
+
+class ATokenGitHubRefuses(unittest.TestCase):
+    """GitHub refuses the person's token before its time, and the renewal that would mend it cannot be asked."""
+
+    def setUp(self):
+        self.world = World(self)
+        self.world.github.lasts = 28800
+        self.world.rights.update({("A", SHOP): WRITE, ("A", SITE): WRITE, ("A2", SHOP): WRITE, ("A2", SITE): WRITE})
+        how, self.sid = self.world.sign_in("A")
+        self.assertEqual(how, "signed_in")
+        self.mine = self.world.signins.projects_for(self.sid)
+        self.assertEqual(self.answer(f"projects/{SHOP}/state")[0], 200)
+        self.world.rights.update({("A", SHOP): "refused", ("A", SITE): "refused"})
+        self.world.later(app.KEPT_SECONDS + 1)
+
+    def answer(self, path):
+        return app.answer(self.mine, "/api/v1/" + path, {})
+
+    def test_it_is_said_that_github_could_not_be_asked_and_not_that_no_floor_is_open(self):
+        self.world.github.renewed = "down"
+        self.assertEqual(self.answer("projects"), (503, {"error": "GitHub could not be asked which projects here are open to you. Try again shortly."}))
+        for what in ("state", "history", "access"):
+            code, said = self.answer(f"projects/{SHOP}/{what}")
+            self.assertEqual(code, 503, what)                                   # not "this server does not answer for that project"
+            self.assertIn("GitHub could not be asked whether this project is still open to you", said["error"])
+        self.assertEqual(app.act(self.mine, f"/api/v1/projects/{SHOP}/merge", {}, b'{"change": 1}')[0], 409)      # nothing is decided meanwhile: said in words
+        self.assertEqual(len(self.world.signins.signed), 1)                     # and nobody is signed out for it
+
+    def test_a_project_they_were_never_let_in_to_is_still_answered_as_one_nobody_has_heard_of(self):
+        self.world.github.renewed = "down"
+        self.answer("projects")
+        asked = len(self.world.asked)
+        unknown = self.answer("projects/example/nothing/state")
+        self.assertEqual(unknown[0], 404)
+        self.assertEqual(self.answer(f"projects/{TILL}/state"), unknown)        # nothing is told of a project that was never theirs,
+        self.assertEqual(len(self.world.asked), asked)                          # and nothing asked
+
+    def test_it_mends_as_soon_as_the_renewal_may_be_tried_again_and_not_a_minute_later(self):
+        self.world.github.renewed = "down"
+        self.assertEqual(self.answer("projects")[0], 503)
+        self.assertEqual(self.answer(f"projects/{SHOP}/state")[0], 503)
+        self.assertEqual(self.world.github.renewals, 1)                         # GitHub's token address is not asked again for each of these
+        self.world.github.renewed = "A2"                                        # GitHub is back
+        self.world.later(app.RENEW_AGAIN + 1)
+        self.assertLess(app.RENEW_AGAIN, app.REFUSED_SECONDS)
+        self.assertEqual(self.answer(f"projects/{SHOP}/state")[0], 200)
+        self.assertEqual(ids(self.answer("projects")[1]["projects"]), [SHOP, SITE])
+        self.assertEqual((self.mine.token, self.world.github.renewals), ("A2", 2))
+
+    def test_a_renewal_github_answers_with_a_no_ends_the_sign_in_as_it_always_did(self):
+        self.world.github.renewed = None
+        self.assertNotEqual(self.answer("projects")[0], 200)
+        self.assertIsNone(self.world.signins.projects_for(self.sid))
 
 
 class NothingCrosses(unittest.TestCase):
@@ -341,6 +459,22 @@ class OverTheWire(unittest.TestCase):
         cookie, how = self.sign_in("Z")
         self.assertEqual(how, "not_allowed")
         self.assertEqual(self.ask("GET", "/api/v1/projects", cookie)[0], 401)
+
+    def test_somebody_github_no_longer_lets_in_to_anything_is_signed_out_and_told_why(self):
+        a, _ = self.sign_in("A")
+        b, _ = self.sign_in("B")
+        self.assertEqual(self.ask("GET", f"/api/v1/projects/{SHOP}/state", a)[0], 200)
+        self.world.rights.update({("A", SHOP): READ, ("A", SITE): "gone"})
+        self.world.later(app.KEPT_SECONDS + 1)
+        code, said, cookie = self.ask("GET", "/api/v1/projects", a)
+        self.assertEqual((code, said), (401, {"error": "GitHub no longer lets you in to any project here, so you have been signed out.", "sign_in": True, "ended": "no_access"}))
+        self.assertIn("__Host-factory_session=;", cookie)                       # the session's cookie is taken away
+        self.assertIn("Max-Age=0", cookie)
+        code, said, _ = self.ask("GET", f"/api/v1/projects/{SHOP}/state", a)    # after that they are anybody who has not signed in
+        self.assertEqual((code, said), (401, {"error": "Sign in with GitHub to see this.", "sign_in": True}))
+        self.assertEqual(self.ask("POST", f"/api/v1/projects/{SHOP}/merge", a)[0], 401)
+        self.assertFalse(self.ask("GET", "/api/v1/me", a)[1]["signed_in"])
+        self.assertEqual(ids(self.ask("GET", "/api/v1/projects", b)[1]["projects"]), [TILL])      # and nobody else is touched
 
     def test_nobody_who_has_not_signed_in_is_told_which_projects_are_here_or_how_many(self):
         seen = [self.ask("GET", path)[:2] for path in ("/", "/api/v1/me", "/api/v1/projects", f"/api/v1/projects/{SHOP}/state", "/api/v1/projects/example/nothing/state", "/healthz")]
@@ -515,6 +649,15 @@ class ThePage(unittest.TestCase):
         self.assertIn('if (oneClick) { location.assign("/signin/start"); return; }', go)
         self.assertIn("oneClick = !!me.one_click;", self.page)
         self.assertIn('<p id="signin-ended" hidden>Your sign-in here has ended. Sign in again to carry on.</p>', self.page)
+        self.assertIn("if (me && me.sign_in) oneClick = !!me.one_click;", self.page)      # known for somebody signed in too: their sign-in may end while they look
+
+    def test_a_sign_in_the_server_ended_shows_the_sign_in_card_with_the_reason(self):
+        self.assertIn('if (no.signIn && body.ended === "no_access") endedWhy = "no_access";', self.page)
+        ask = self.part("function askToSignIn()", "\n}\n")
+        self.assertIn('briefly("factory.ended", endedWhy || "1"); return location.reload();', ask)      # nothing of the session stays in the page
+        self.assertIn('const ended = briefly("factory.ended") || endedWhy', ask)
+        self.assertIn('if (ended === "no_access") said.textContent = "GitHub no longer lets you in to any project here, so you have been signed out.', ask)
+        self.assertIn("said.hidden = !ended;", ask)
 
 
 if __name__ == "__main__":

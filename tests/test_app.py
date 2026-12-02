@@ -354,6 +354,64 @@ class Page(unittest.TestCase):
         self.assertNotIn('spots["hold:review"] = spots.review', build)           # not left on the belt in the tests' queue
         self.assertIn('kind === "review" || !reviewed ? placedAt("hold:review")', build)      # and the tests' window lists it
 
+    def test_a_lines_holding_bay_stops_short_of_completed_whatever_stations_the_line_names(self):
+        build = self.part("function build() {", "function lineNow(")
+        # Under the gate; with no gate, under the last station (or the middle of a line with none): never at a fixed
+        # place hard against the box, which is where a bay as wide as a one-station line's ran into it.
+        self.assertIn("const under = gated ? G.gateX[line.id] : stations.length ? x1 - step / 2 : (x0 + x1) / 2, gx = bayAt(under, bw, liveX);", build)
+        self.assertNotIn("x1 - 60", build)
+        self.assertIn("const bayAt = (under, width, box) => Math.min(under, box - BAY_CLEAR - width / 2);", self.part("const BAY_CLEAR", "function build() {"))
+        clear, left = (int(n) for n in re.search(r"const BAY_CLEAR = (\d+), BAY_LEFT = (\d+);", pathlib.Path(app.PAGE).read_text(encoding="utf-8")).groups())
+        self.assertIn("bw = Math.min(260, Math.max(150, step - 10));", build)
+        self.assertIn("pw = step - 22 >= 76 ? Math.min(PW, step - 22) : Math.max(44, Math.min(76, step - 17));", build)
+        # The ordinary line of four stations in a narrow window keeps its stations at 76, their names whole: narrower only when 76 would crowd.
+        width = lambda step: min(138, step - 22) if step - 22 >= 76 else max(44, min(76, step - 17))      # noqa: E731
+        self.assertEqual([width(s) for s in (160, 98, 95, 93, 90, 70, 50)], [138, 76, 76, 76, 73, 53, 44])
+        self.assertIn("liveX = G.lowX - 136", build)
+        self.assertIn("x0 = 300, x1 = liveX - 30", build)
+        self.assertIn('x: x + pw / 2 + 5, y: y - 3, width: 7,', build)           # the gate's bar: twelve pixels past the gate
+        # The page's own sums, done again here for every width it lays out to and every place a gate can stand:
+        # the bay ends before "completed" and begins after the bin, and no station (or gate's bar) reaches the next.
+        for wide in range(900, 1901, 10):
+            box, x0 = wide - 100 - 136, 300
+            x1 = box - 30
+            for count in range(0, 6):            # none to five stations; a sixth still fits from about 960 wide
+                step = (x1 - x0) / count if count else 0
+                pw, bw = max(44, min(128, step - 22)), min(260, max(150, step - 10))
+                if count:
+                    self.assertGreaterEqual(step - pw, 22, (wide, count))
+                for under in [x0 + step * k + step / 2 for k in range(count)] or [(x0 + x1) / 2]:
+                    at = min(under, box - clear - bw / 2)
+                    self.assertLessEqual(at + bw / 2, box - clear, (wide, count))
+                    self.assertGreaterEqual(at - bw / 2, left, (wide, count))
+        # Its words are fitted to the room on both sides of it, and so are the words that stand beside a line's stations.
+        self.assertIn('["holding bay: held for a person", "held for a person", "held"], "wait", 2 * Math.min(gx - BAY_LEFT, liveX - BAY_CLEAR - gx))', build)
+        self.assertIn("(stations.length ? x0 + step / 2 - pw / 2 : x1) - 84 - 8, [34, 26, 18, 10].map(most => \"takes changes to \" + short(", build)
+        self.assertIn("const binRoom = (G.lastBay == null ? W : G.lastBay) - 10 - (G.binX + 96);", build)
+        self.assertNotIn("if (W >= 1150)", build)
+
+    def test_a_line_with_no_gate_still_has_a_bay_for_what_is_held_on_it(self):
+        # The release gate holds every release on a line with no gate station, so "held" is real there.
+        from factory import release_gate
+        (line,) = release_gate.lines({"raw": {"lines": [{"id": "cli", "feeds": ["cli/**"], "stations": ["publish"]}]}})
+        self.assertIsNone(line["gate"])
+        self.assertIn('_answer(HOLD, [_reason("gate.none"', pathlib.Path(release_gate.__file__).read_text(encoding="utf-8"))
+        build = self.part("function build() {", "function lineNow(")
+        bay = build[build.index("const gated = "):build.index('spots["wait:" + line.id]')]
+        self.assertIn('spots["gate:" + line.id] = {', bay)                       # where a held crate is set down (liveLayout: "gate:" + l.line)
+        self.assertNotIn("if (gated) {", bay)                                    # drawn for every line, gate or none
+        self.assertIn("if (!stations.length) bay.prepend(", bay)                 # a line that names no station: its bay hangs from the belt
+
+    def test_the_rework_loops_words_are_fitted_beside_the_last_hopper(self):
+        build = self.part("function build() {", "function lineNow(")
+        self.assertIn('2 * ((G.bench + lastDoor) / 2 - (px + hw / 2 + 10)), ["← rework loop: sent back, round again to whoever built it", "← rework loop: sent back, round again", "← rework loop"]', build)
+
+    def test_what_was_left_of_the_allowance_is_said_as_of_the_reading_it_came_with(self):
+        stamp = self.part("function stamp() {", "async function read(")
+        self.assertIn('" GitHub requests left after it"', stamp)                 # after THIS reading, whose time begins the same line:
+        self.assertIn('"as of " + ', stamp)
+        self.assertNotIn("left this hour", pathlib.Path(app.PAGE).read_text(encoding="utf-8"))                          # it is not what is left now
+
     def test_the_cost_is_asked_for_only_when_cost_is_pressed_and_is_shown_as_text_at_list_price(self):
         page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
         self.assertEqual(page.count('"/cost"'), 1)                               # one place asks for it,

@@ -2,11 +2,11 @@
 
 On your own machine the [factory app](APP.md) is yours alone. Hosted, it is one always-on copy at a web address: each person on the team opens the address, signs in with GitHub, and sees and decides with **their own** access. Nobody installs anything.
 
-One hosted copy serves one project. It holds no secret: no token of its own, no client secret, no private key, no database.
+One hosted copy serves one project, or [several](#several-projects-on-one-server): people sign in once and see the floors GitHub lets them in to. It holds no token of its own, no private key and no database. People sign in by typing a short code at github.com, which needs no secret at all, or, when you give the copy the GitHub App's client secret, [with one click](#signing-in-with-one-click).
 
 ## What you need
 
-1. **A GitHub App to sign in with**, registered once, with device flow on and installed on the project's repository. [Signing in with GitHub](APP.md#signing-in-with-github) says how. Its client id is public.
+1. **A GitHub App to sign in with**, registered once, with device flow on and installed on each project's repository. [Signing in with GitHub](APP.md#signing-in-with-github) says how. Its client id is public.
 2. **An https address**, such as `https://floor.example.com`.
 3. **Somewhere that runs a container** behind a proxy or load balancer which holds the certificate for that address, passes requests on over plain http, and adds the caller's address to `X-Forwarded-For`. Every ordinary container service does this.
 
@@ -29,6 +29,8 @@ docker run -p 8080:8080 \
 | `FACTORY_HOSTED` | The https address people will use. Nothing after the name. |
 | `FACTORY_SIGN_IN` | The GitHub App's public client id. |
 | `GITHUB_REPOSITORY` | The project, as `OWNER/REPO`. |
+| `GITHUB_REPOSITORIES` | In its place, for [several projects on one server](#several-projects-on-one-server): `OWNER/REPO,OWNER/REPO`, with commas between. |
+| `FACTORY_SIGN_IN_SECRET` | The GitHub App's client secret. Optional: with it people [sign in with one click](#signing-in-with-one-click); without it they type a code. **Only ever set here, in the environment.** |
 | `FACTORY_DECIDE` | `1` lets people decide from the page (merge, send back, release, go-ahead), each as themselves. Without it the app only looks. |
 | `FACTORY_LET_IN` | `write` (the default) or `read`: see below. |
 | `FACTORY_KEEP` | Where to keep the history across restarts: see [Keeping the history](#keeping-the-history). Optional. |
@@ -97,7 +99,7 @@ Step by step, for a floor called `shop` at `https://shop.floor.example.com`:
    rm sign-in-secret.txt
    ```
 
-   `read` and `printf` are part of the shell, so the secret is never an argument to a program, never in the history, and never on the screen. Do it in a directory of your own, not a shared one. The answer from AWS names the secret and does not show it.
+   Type these a line at a time: run the first three lines, paste the secret at the silent prompt and press Enter, and only then run the last two. (Pasted as one block into some shells, the `aws` line would be read as the value.) `read` and `printf` are part of the shell, so the secret is never an argument to a program, never in the history, and never on the screen. Do it in a directory of your own, not a shared one. The answer from AWS names the secret and does not show it.
 3. **Tell the floor:**
 
    ```
@@ -121,6 +123,56 @@ Naming a *different* secret (`update shop --secret factory/another`) also works:
 
 **What the tool asks of AWS for this**, and nothing else: `secretsmanager describe-secret`; `iam get-role`, `list-role-policies`, `list-attached-role-policies`; `iam put-role-policy` and `delete-role-policy` for the one policy `read-sign-in-secret`; and `apprunner create-service` or `update-service` with `RuntimeEnvironmentSecrets` naming the secret's ARN.
 
+## Signing in with one click
+
+There are two ways to sign in, and the copy uses one or the other.
+
+- **With a code** (the way it is without anything more). The page shows a short code; the person opens github.com, types it in and approves. This is GitHub's device flow. It needs no secret, so the copy holds none.
+- **With one click.** The page shows one button, "Sign in with GitHub". It takes the person to github.com, where they approve (the first time; after that GitHub knows they have), and GitHub sends them straight back, signed in. There is nothing to type. This is GitHub's web flow, and GitHub will not complete it without the app's **client secret**. So this way the copy holds one secret, in memory.
+
+The copy signs people in with one click when `FACTORY_SIGN_IN_SECRET` is set, and with a code when it is not. Nothing else changes: the same door, the same limits, the same people let in.
+
+**To switch it on**, in the GitHub App's settings (Settings, Developer settings, GitHub Apps, your app):
+
+1. **Callback URL**: add `https://NAME/signin/callback`, where `https://NAME` is exactly what `FACTORY_HOSTED` says, such as `https://floor.example.com/signin/callback`. GitHub sends people back only to an address listed here, letter for letter.
+2. **Client secrets**: press "Generate a new client secret". GitHub shows it once.
+3. **Leave "Enable Device Flow" ticked.** It is what the copy falls back to whenever it is started without the secret, and what the app uses on a person's own machine.
+4. Leave "Expire user authorization tokens" on, as it is for a new app: a token then lasts eight hours and the copy renews it by itself ([below](#what-to-know)).
+
+Then give the copy the secret as the environment variable `FACTORY_SIGN_IN_SECRET`, the way your platform keeps secrets for a container (its secrets store, mounted as an environment variable), and restart it.
+
+**Where the secret goes, and where it must never go.**
+
+- **Only in the environment.** There is no command-line flag for it, on purpose: what is typed after a command shows in the machine's list of running programs, and in shell history.
+- **Never in the factory file, never in the repository, never in an image.** The factory file is read by everybody who can read the project. Do not put the secret in a `Dockerfile` or bake it into a container either.
+- **The copy sends it to one place**: GitHub's own token address, `https://github.com/login/oauth/access_token`, when a person comes back from GitHub and when a token is renewed. It is never logged, never part of an error, never sent to the page, and never kept on disk. The copy takes it out of its own environment as it starts.
+- **If it leaks**, generate a new one in the app's settings, delete the old one there, and restart the copy with the new one. Whoever holds the secret still cannot sign in as anybody: it is one half of what GitHub asks for, and the other half (a code GitHub hands a person's browser, good once, for ten minutes) they do not have.
+
+**What the copy does with a one-click sign-in.** It makes up a `state` and one half of a puzzle (PKCE) that only it knows, remembers them for ten minutes, and gives the browser a cookie that names that attempt and nothing else. GitHub must send back the same `state`, to the same browser, and the copy must show GitHub the other half of the puzzle, or nobody is signed in. An attempt is good once. Every refusal (the state does not match, the ten minutes ran out, the person said no on GitHub, the door does not let them in, the house is full) is said in plain words on a page with a way to try again. If GitHub says the callback address is not one of the app's, step 1 above was missed.
+
+## Several projects on one server
+
+One copy can show several projects. People sign in once, and each sees the floors GitHub lets **them** in to.
+
+```
+docker run -p 8080:8080 \
+  -e FACTORY_HOSTED=https://floor.example.com \
+  -e FACTORY_SIGN_IN=Iv23... \
+  -e GITHUB_REPOSITORIES=example/shop,example/site,example/till \
+  factory-app
+```
+
+Without a container, give `--repo` once for each: `--repo example/shop --repo example/site`. Fifty at most; each must be `OWNER/REPO`, and none may be given twice. The GitHub App must be installed on every one of them. `GITHUB_REPOSITORY` and a single `--repo` work as they always did.
+
+- **The door is asked about each project.** Everything under [Who is let in](#who-is-let-in) holds project by project: at sign-in the copy asks GitHub, with the person's own access, what they may do on each one, and asks again every few minutes about the ones they are looking at. `FACTORY_LET_IN` is one rule for all of them.
+- **Signed in means let in to at least one.** Somebody GitHub lets in to none is told so, and nothing of theirs is kept.
+- **A person is shown only their own floors.** The page lists the projects they are let in to and no others. Asked about any other project, the copy answers exactly as it does for a project it has never heard of. Nobody learns which projects a copy shows by asking it, signed in or not.
+- **When GitHub cannot say, the floor is not shown.** A project GitHub will not answer about at sign-in is left out. One it said yes to a short while ago goes on being shown for a quarter of an hour, as with one project, and then is closed until GitHub answers.
+- **Access taken away on one project closes that floor and no other.** The page says so and moves to another of the person's floors. With none left they stay signed in, are shown nothing, and are told which account they are signed in as.
+- **Nothing is shared between projects.** Everything [the people let in share](#what-to-know) (the reading, the history, the cost report, the note of what was already asked for, the one-at-a-time turn for decisions) they share within one project. A person's token is their own, and the same on every floor.
+- **Each project's history is kept in a folder of its own** under the place `FACTORY_KEEP` names: `PLACE/owner/repo/history.json`, in small letters. With one project the history stays exactly where it has always been (`PLACE/OWNER__REPO.history.json`). So a copy that goes from one project to several begins that project's kept history again: move the old file to the new name first if you want to carry it over. It is a cache either way.
+- **The address says which floor**: `https://floor.example.com/#example/site` opens that one, for somebody let in to it.
+
 ## Who is let in
 
 Signing in proves who somebody is. It does not make them one of the team, and anybody with a GitHub account can sign in to a GitHub App. So a hosted copy asks GitHub one more thing, with the person's own access: what may they do on this project?
@@ -143,15 +195,15 @@ A container's disk goes when the container is replaced, so without more a hosted
 - **A directory on a disk that stays**: `FACTORY_KEEP=/var/factory`, a volume mounted into the container and writable by the user it runs as.
 - **An S3 bucket**: `FACTORY_KEEP=s3://BUCKET/PREFIX`. The container uses the AWS access it was given as a container (its task or instance role); give that role `s3:GetObject` and `s3:PutObject` on `BUCKET/PREFIX/*` and nothing else. (Without leave to list the bucket, S3 answers "refused" where it would answer "not there", so the very first start, with nothing kept yet, says once in the log that S3 refused, and carries on.) `AWS_REGION` must say the bucket's region, and the bucket's name must have no dots. The access is read where a container is given it (ECS, Fargate, App Runner) or from the usual `AWS_…` environment variables; a plain EC2 instance profile and EKS pod identity are not read. Nothing else from AWS is used and no AWS library is needed.
 
-**What is kept** is what GitHub said about the project (titles and review notes are other people's words), the notes of what people decided from the app, with their GitHub names, and a small dated summary of each cost report made (the day, the totals, and the figures by how each change ended: numbers only, one for a day, the last ninety). The cost report itself is held in memory for an hour and not kept: after a restart the first person to press "Cost" has it worked out again. For a private project that is private text: keep the bucket or the disk private and encrypted, as you would the repository, and **writable by the app alone**: whoever can write there can change what the floor shows. **No token is ever kept**, and sign-ins are not kept: a restart still signs everybody out. It is a cache: deleting it loses the steps older than a week and nothing more.
+**What is kept** is what GitHub said about the project (titles and review notes are other people's words), the notes of what people decided from the app, with their GitHub names, and a small dated summary of each cost report made (the day, the totals, and the figures by how each change ended: numbers only, one for a day, the last ninety). The cost report itself is held in memory for an hour and not kept: after a restart the first person to press "Cost" has it worked out again. For a private project that is private text: keep the bucket or the disk private and encrypted, as you would the repository, and **writable by the app alone**: whoever can write there can change what the floor shows. **No token is ever kept**, nor a refresh token, nor the client secret, and sign-ins are not kept: a restart still signs everybody out. It is a cache: deleting it loses the steps older than a week and nothing more.
 
 If the place cannot be read or written, the app says so once in its log and carries on without it.
 
 ## What a hosted copy does differently
 
 - **It answers at its own address only.** A request that names it any other way is turned away, and deciding is accepted only from its own page at its https address.
-- **The session cookie is for https and that one name only** (`__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict`).
-- **Beginning a sign-in is limited** to five in ten minutes from one caller. The caller is the address the proxy reports in `X-Forwarded-For`, believed only when the connection comes from inside the private network, where the proxy is. So the container must sit behind **one** proxy and not be reachable around it: a second proxy in front would make the whole team one caller.
+- **The session cookie is for https and that one name only** (`__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict`). A one-click sign-in uses a second cookie for the ten minutes it takes (`__Host-factory_signin`, `Secure`, `HttpOnly`, `SameSite=Lax`): it names the attempt so that GitHub's answer can be matched to the browser that asked, and opens nothing. It is `Lax` because the way back from github.com is a visit another site began, on which a browser sends no `Strict` cookie. For the same reason the copy does not simply send the browser on to the floor when it comes back: it answers with a small page of its own, which goes there.
+- **Beginning a sign-in is limited** to five in ten minutes from one caller, whichever way people sign in. The caller is the address the proxy reports in `X-Forwarded-For`, believed only when the connection comes from inside the private network, where the proxy is. So the container must sit behind **one** proxy and not be reachable around it: a second proxy in front would make the whole team one caller.
 - **Codes nobody typed in do not keep people out for long.** At most 200 people can be signed in or signing in at once. When that room is full, a new sign-in takes the place of the oldest one that was begun, never finished, and is at least two minutes old; whoever was part-way through that one is told their code has lapsed, and begins again. So filling the room with sign-ins that are never finished shuts a newcomer out for two minutes at most, not for the fifteen a code lasts. Nobody who is signed in is ever put out.
 - **A sign-in is safe for its first two minutes,** which is enough to type the code and approve. However many sign-ins a crowd begins after yours, none of them puts yours out in that time. When the room is full and every unfinished sign-in in it is younger than two minutes, a newcomer is turned away and asked to try again in a couple of minutes, without GitHub being asked for a code; so is one who finds the room full of signed-in people.
 - **The limits slow a crowd down; they do not stop one.** A crowd can no longer push out somebody who is in the middle of signing in. What it can still do is keep the room full, so that a newcomer cannot begin: every place not held by a signed-in person must be taken again as soon as it goes stale. With few people signed in that is close to 200 sign-ins begun every two minutes, and at five in ten minutes from one caller that takes some two hundred addresses, kept up for as long as people are to be kept out. If that matters to you, have the proxy admit only the addresses your team comes from.
@@ -161,8 +213,9 @@ If the place cannot be read or written, the app says so once in its log and carr
 ## What to know
 
 - **Run one copy.** Sign-ins are held in memory. Two copies behind one address would each know only their own.
-- **Restarting it signs everybody out.** That includes every update. People sign in again with a new code.
-- **At most 200 people** can be signed in or signing in at once; a sign-in left unfinished for two minutes gives up its place first (above).
+- **Restarting it signs everybody out.** That includes every update. Sessions, tokens and sign-ins part-way through are held in memory and nowhere else, so nothing of them comes back. People sign in again: one click, or a new code. Somebody who was on their way back from GitHub when it restarted is told the sign-in cannot be finished, and tries again.
+- **A sign-in lasts up to a week.** GitHub's token for a person lasts eight hours and comes with a refresh token that buys the next one, once. The copy keeps both in memory with the session and renews the token ten minutes before it lapses, the next time the person asks for anything, or at once if GitHub refuses it early; one renewal at a time for a session. So somebody who comes back the next morning is still signed in. After seven days they sign in again. If GitHub refuses a renewal (the person took the app's authorization away, or the refresh token was used elsewhere) the session ends there and the page asks them to sign in again. A code sign-in is renewed without any secret; a one-click sign-in needs the secret to renew. Where the app's tokens do not expire, a session lasts twelve hours, as before.
+- **At most 200 people** can be signed in or signing in at once; a sign-in left unfinished for two minutes gives up its place first (above). When every place is a signed-in person's, a session nobody has used since its token lapsed gives up its place to a newcomer; nobody whose token is good is put out.
 - **The people let in share one reading.** Everybody the door lets in may read the project, so the newest reading any of them made, and the history built from the readings, is handed to all of them. Only the first person pays for a full reading of GitHub (several hundred requests on a busy project, from their own hourly allowance), and with [the history kept](#keeping-the-history) only the first person ever; the others are given it, and when it has aged whoever asks next reads only what has changed. Tokens, who somebody is and what they may do are never shared. "Read again" always reads with your own access.
 - **The people let in share one cost report.** Pressing "Cost" works the report out with the access of whoever pressed first (several hundred requests from their own hourly allowance, more on a busy project), one at a time, and everybody let in is given that one for an hour. It carries nothing that depends on who asked ([why](COST.md#in-the-app)).
 - **A decision made by one person is known to the others.** Pressing the same thing twice within a quarter of an hour is caught whoever pressed first, also when two people press at the same moment: what has been asked for is remembered once for everybody let in, and decisions are taken one at a time across all of them. After a restart the note in [the kept history](#keeping-the-history) still says it was asked.

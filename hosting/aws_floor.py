@@ -147,6 +147,12 @@ def secret_there(aws: Aws, named: str, account: str, region: str) -> str:
     """The whole ARN of a secret that is already in this account and region, or a stop. It asks whether the secret is
     there (describe-secret, which never answers with the value) and nothing else: the value is never asked for."""
     given = SECRET_ARN.fullmatch(named)
+    # A client secret is forty letters and digits, which is also a fair name for a secret. Something of that shape is
+    # taken for the secret itself, given by mistake: it is not sent on to AWS (a second command line, and AWS's own
+    # record of the request) and not said back.
+    if re.fullmatch(r"[0-9a-fA-F]{40}", named):
+        raise Stop("--secret takes the NAME of a secret in AWS Secrets Manager, and that looks like a secret itself. Nothing was sent anywhere. "
+                   "If it was the real one, it is now in this shell's history: make a new one in the GitHub App's settings and delete that one.")
     if not given and not SECRET_NAME.fullmatch(named):
         raise Stop("--secret is the name or the ARN of a secret in AWS Secrets Manager (letters, digits and /_+=.@-), never the secret itself.")
     here = f"this account and region ({account}, {region})"
@@ -154,7 +160,7 @@ def secret_there(aws: Aws, named: str, account: str, region: str) -> str:
         raise Stop(f"That secret is in another account or region ({given.group(2)}, {given.group(1)}): it must be in {here}. Nothing was changed.")
     found = aws("secretsmanager", "describe-secret", "--secret-id", named, missing=("ResourceNotFoundException",))
     if found is None:
-        raise Stop(f"There is no secret called {named} in {here}. Nothing was changed: put it into Secrets Manager first (docs/HOSTING.md says how).")
+        raise Stop(f"There is no secret by that name in {here}. Nothing was changed: put it into Secrets Manager first (docs/HOSTING.md says how).")
     whole = SECRET_ARN.fullmatch(found.get("ARN") or "")
     if not whole:
         raise Stop(f"Secrets Manager did not say which secret {named} is. Nothing was changed.")
@@ -254,7 +260,13 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             continue
         if secret is not KEEP and secret is not None and had != secret:
             aws.sleep(10)                                # a leave just given takes a moment before it holds
-        aws("apprunner", "update-service", "--service-arn", floor["arn"], "--source-configuration", json.dumps(new))
+        try:
+            aws("apprunner", "update-service", "--service-arn", floor["arn"], "--source-configuration", json.dumps(new))
+        except Exception:
+            # Refused outright: the floor is as it was, so the role's leave is put back as it was too.
+            if secret is not KEEP and secret is not None and had != secret:
+                give_leave(aws, role, [had]) if had else take_leave(aws, role)
+            raise
         aws.say(f"{name}: updating" + (f" to {version}" if version else "") + ("" if decide is None else f", deciding {'on' if decide else 'off'}")
                 + ("" if repos is None else f", {len(repos)} project{'' if len(repos) == 1 else 's'}") + ("" if secret is KEEP else ", signing in by code" if secret is None else ", signing in by one click") + "…")
         aws.sleep(30)                                    # App Runner says "running" for a moment before it begins
@@ -439,6 +451,8 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
         raise Stop(f"There is already a floor called {name}, for {', '.join(existing['repos'])} at {existing['address']}. Choose another name"
                    + (f", or change its projects with `update {name} --repo …`." if existing["address"] == f"https://{host}" else "."))
     if existing:
+        if secret:
+            aws.say(f"{name} is already there, so --secret was not used: `update {name} --secret NAME` is what changes a floor that exists.")
         arn, decide, secret = existing["arn"], existing["decide"], existing["secret"]        # as it is: `update` is what changes a floor that exists
         ensure_role(aws, name, account)                          # its role's leave for its folder is brought to what this version gives; its leave for a secret is left as it is
         aws.say(f"{name} is already there: carrying on with its address.")

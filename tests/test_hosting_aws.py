@@ -563,7 +563,7 @@ class Secrets(unittest.TestCase):
             for cloud in made:
                 cloud.secrets.update({"shared": {"ARN": elsewhere}, "copied": {"ARN": abroad}, "going": {"ARN": SECRET, "DeletedDate": "2026-01-01T00:00:00+00:00"}, "odd": {"ARN": ""}})
             return made
-        for named, words in (("nosuch", "There is no secret called nosuch"),                     # not there
+        for named, words in (("nosuch", "There is no secret by that name"),                     # not there
                              (elsewhere, "another account or region (999999999999"),            # named as another account's
                              (abroad, "another account or region (123456789012, us-east-1)"),   # named as another region's
                              ("shared", "another account or region (999999999999"),             # found, and it turns out to be another account's
@@ -868,6 +868,22 @@ class Images(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("hosting/Dockerfile", packed)                          # not only the directory it was run in
         self.assertIn("factory/__init__.py", packed)
+
+
+class TheSecretGivenByMistake(unittest.TestCase):
+    def test_something_shaped_like_a_secret_is_not_sent_to_aws_and_not_said_back(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+        looks = "0123456789abcdef0123456789abcdef01234567"
+        cloud = Cloud(service("shop"))
+        code, said = run(cloud, "update", "shop", "--secret", looks)
+        self.assertEqual(code, 2)
+        self.assertNotIn(looks, said)
+        self.assertIn("looks like a secret itself", said)
+        self.assertFalse([d for d in cloud.did if "secretsmanager" in json.dumps(d)])
+        code, said = run(Cloud(service("shop")), "update", "shop", "--secret", "factory/no-such-one")
+        self.assertEqual(code, 2)
+        self.assertNotIn("factory/no-such-one", said)                # a name that is not there is not said back either
 
 
 if __name__ == "__main__":

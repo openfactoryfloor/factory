@@ -44,6 +44,13 @@ class KeepError(Exception):
     """It could not be kept, or read back. The message is safe to show: it never holds access or content."""
 
 
+class Clash(KeepError):
+    """Somebody else wrote it first: what is there is not what this writer read (`Bucket.store`)."""
+
+
+SAME = object()                                          # `Bucket.fetch`: what is there is what the asker already has
+
+
 class Files:
     """Kept as files in one directory, each readable only by whoever runs the app."""
 
@@ -197,6 +204,64 @@ class Bucket:
 
     def save(self, name: str, text: str) -> None:
         self._send("PUT", name, text.encode("utf-8"))
+
+    # Reading and writing ON A CONDITION, for a thing several copies of the server may write (a shared store:
+    # store.py, shared.py). S3 gives every object a tag (`ETag`) that changes when the object does. Three of S3's
+    # own conditions are used, and nothing else:
+    #
+    #     GET  If-None-Match: TAG    "only if it is no longer this": 304 when it still is
+    #     PUT  If-None-Match: *      "only if nothing is there":     412 when something is
+    #     PUT  If-Match: TAG         "only if it is still this":     412 when it is not (409 when another write of
+    #                                                                the same object is under way: the same to us)
+    #
+    # A writer reads, changes what it read, and writes on the condition that nobody wrote meanwhile. The one who
+    # loses (`Clash`) reads again and tries again: no writer can undo another's work without knowing.
+
+    def _ask(self, method: str, name: str, body: bytes | None, more: dict, timeout: float = 15):
+        """(status, body, tag). One request; 304 and 404 are answers here, not failures."""
+        if not NAME.fullmatch(name):
+            raise KeepError("That is not a name this app keeps things under.")
+        host, path = f"{self.bucket}.s3.{self.region}.amazonaws.com", "/" + (self.prefix + "/" if self.prefix else "") + name
+        headers = {**({"content-type": "application/json"} if body is not None else {}), **more}
+        signed = sign(method, host, path, headers, hashlib.sha256(body or b"").hexdigest(), self.region, self._access(), self.clock())
+        try:
+            with self.opener(urllib.request.Request(f"https://{host}{path}", data=body, method=method, headers=signed), timeout=timeout) as resp:
+                found, tag = resp.read(LARGEST + 1), resp.headers.get("ETag") if getattr(resp, "headers", None) is not None else None
+        except urllib.error.HTTPError as e:
+            if e.code in (304, 404, 409, 412):
+                return e.code, b"", None
+            raise KeepError(f"S3 refused to {'keep' if body is not None else 'give back'} {name} (HTTP {e.code}).") from None
+        except Exception as e:  # noqa: BLE001
+            raise KeepError(f"S3 could not be reached for {name} ({type(e).__name__}).") from None
+        if len(found) > LARGEST:
+            raise KeepError(f"What S3 holds as {name} is too large to be this app's.")
+        return 200, found, tag if isinstance(tag, str) and re.fullmatch(r'[!-~]{1,200}', tag) else None
+
+    def fetch(self, name: str, tag: str | None = None):
+        """(the text, its tag). (SAME, tag) when what is there still carries `tag`; (None, None) when nothing is there."""
+        status, found, new = self._ask("GET", name, None, {"if-none-match": tag} if tag else {})
+        if status == 304:
+            return SAME, tag
+        if status == 404:
+            return None, None
+        if status != 200 or new is None:
+            raise KeepError(f"S3 gave back {name} without saying which version it is.")
+        try:
+            return found.decode("utf-8"), new
+        except ValueError:
+            raise KeepError(f"What S3 holds as {name} cannot be read.") from None
+
+    def store(self, name: str, text: str, tag: str | None = None) -> str:
+        """Write it only if what is there still carries `tag` (None: only if nothing is there). The new tag.
+        Clash when somebody else wrote first."""
+        status, _, new = self._ask("PUT", name, text.encode("utf-8"), {"if-match": tag} if tag else {"if-none-match": "*"})
+        if status in (409, 412):
+            raise Clash(f"{name} was written by another copy first.")
+        if status != 200:
+            raise KeepError(f"S3 refused to keep {name} (HTTP {status}).")
+        if new is None:
+            raise KeepError(f"S3 kept {name} without saying which version it is.")
+        return new
 
 
 def keeper(where: str, environ=os.environ):

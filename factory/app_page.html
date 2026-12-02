@@ -604,11 +604,16 @@ function holdingBay(x, y, w, h, label, tone, room) {
 const BAY_CLEAR = 12, BAY_LEFT = 190;      // the room kept between a line's bay and "completed"; and where the bin's skip ends, left of every bay
 const bayAt = (under, width, box) => Math.min(under, box - BAY_CLEAR - width / 2);
 // Quiet lines are drawn folded. A floor of several release lines is mostly lines on which nothing is happening, so
-// a line with nothing on it is one thin strip: its belt carries on, with a label lying on it. QUIET is judged from
-// the view being shown. Now: no release held, undone or failed on the line. In the replay: at the step shown no
-// crate waits on the line, stands in one of its stations or in its bays, the step is not that line's own, and no
-// crate the step moves set out from it. A line with anything on it is always drawn open; a quiet one is folded
-// unless a person opened it, and that choice is kept in this browser, by project and line.
+// a line with nothing on it is one thin strip: its belt carries on, with a label lying on it. A line folds only
+// when the page KNOWS it is quiet: whenever it does not know, or the line needs a person, the line is drawn open.
+// QUIET is judged from the view being shown. Now: the reading has the line's releases, it could say whether an
+// alert is stopping the line and none is, and the line's newest run was not held, undone, failed, or stopped before
+// the gate. In the replay: at the step shown no crate waits on the line, stands in one of its stations or in its
+// bays, the step is not that line's own, and no crate the step moves set out from it; and a line whose releases the
+// reading could not give is open at every step, because the page cannot vouch for what it shows of it. (An alert
+// open now, and how the newest run ended, are of now: the replay shows each step's own lamps, and folds by them.)
+// A line with anything on it is always drawn open; a quiet one is folded unless a person opened it, and that
+// choice is kept in this browser, by project and line.
 // Which lines are folded in the replay depends on the step alone, never on how the step was reached: a line opens
 // for the step that happens on it and folds again at the next step that leaves it quiet. So stepping back gives
 // what stepping forward gave, and a step played leaves every crate where setting that step down afresh puts it.
@@ -626,6 +631,18 @@ function openByChoice() {
   if (keptOpen.size !== had.length && !shape.lines_error) keepChoices();
   return keptOpen;
 }
+function lineUnread(line) {
+  // The reading could not give this line's releases: none of the lines' could be read, or this one is not among
+  // them. (A line that names no workflow is not followed at all, which the page knows and says.) Before the first
+  // reading of all there is nothing to have failed: the lines say "still reading".
+  return !!state && !!line.workflow && !(state.lines || []).some(l => l.line === line.id);
+}
+function needsLooking(line) {
+  // Why a line with nothing drawn on it is still open now: the page does not know that it is quiet, or it needs a person.
+  if (!state || !line.workflow) return false;
+  const now = (state.lines || []).find(l => l.line === line.id);
+  return !now || !Array.isArray(now.stopped_by) || now.stopped_by.length > 0 || (!!now.now && ["held", "undone", "failed", "stopped"].includes(now.now.what));
+}
 function foldsWanted() {
   // Which lines to draw folded in the view being shown; which have something on them; and which stay folded all
   // through the replay (`sized`: what the floor's scale is judged by there, so that it does not change as lines
@@ -641,9 +658,10 @@ function foldsWanted() {
     if (step && step.line) busy.add(step.line);
     if (at > 0) for (const c of pastLayout(at - 1).crates) if (stands.get(c.id) !== c.where) note(c.where);      // what this step moves off a line sets out from it
     ever = new Set(past.steps.map(s => s.line).filter(Boolean));
+    for (const line of shape.lines) if (lineUnread(line)) { busy.add(line.id); ever.add(line.id); }      // not known: open at every step alike
   } else {
     for (const c of liveLayout()) note(c.where);
-    for (const l of (state && state.lines) || []) if (l.now && ["held", "undone", "failed"].includes(l.now.what)) busy.add(l.line);
+    for (const line of shape.lines) if (needsLooking(line)) busy.add(line.id);
   }
   const chosen = openByChoice(), quiet = ids.filter(id => !chosen.has(id) && !busy.has(id)), sized = ever ? quiet.filter(id => !ever.has(id)) : quiet;
   return {folded: new Set(quiet), sized: new Set(sized), busy, key: JSON.stringify([quiet, sized])};
@@ -651,9 +669,12 @@ function foldsWanted() {
 function quietWords(line, completed) {
   // What a folded line says of itself, longest first: only what the page knows. Now, that is the last reading's;
   // in the replay, that nothing is on it at the step shown, and how many changes it had released by then.
+  // "Quiet" is said only of a line the page knows to be quiet (`foldsWanted` folds no other): a line whose
+  // releases are not followed says that; before the first reading every line says "still reading"; and should a
+  // line the reading could not give ever be folded, it says so and never that it is quiet.
   const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null, then = at != null && past && past.steps.length;
-  const first = !state ? "still reading" : !then && now && (now.stopped_by || []).length ? "stopped by an alert" : "quiet", count = completed ? (completed[line.id] || 0) + " completed" : null;
-  const last = then || !state ? null : !line.workflow ? "releases not followed" : now && now.last_released ? "last release " + now.last_released.ago + " ago" : now ? "no release seen yet" : null;
+  const first = !state ? "still reading" : !line.workflow ? "releases not followed" : lineUnread(line) ? "releases not read" : "quiet", count = completed ? (completed[line.id] || 0) + " completed" : null;
+  const last = then || !state || !line.workflow ? null : now && now.last_released ? "last release " + now.last_released.ago + " ago" : now ? "no release seen yet" : null;
   return [[first, count, last], [first, count], [count || first]].map(parts => parts.filter(Boolean).join(" · ")).filter((w, i, all) => all.indexOf(w) === i);
 }
 function sayQuiet(completed) {
@@ -909,6 +930,7 @@ function lineNow(id) {
   if (now.stopped_by.length) return "Stopped: an alert is open (" + now.stopped_by.map(x => "#" + x.number).join(", ") + "). Nothing more goes out by itself until a person closes it.";
   if (now.now && now.now.what === "held") return "Held for a person, " + now.now.ago + " ago" + (now.now.carries.length ? ", carrying " + now.now.carries.map(x => "#" + x).join(", ") : "") + ". " + (now.now.why || "");
   if (now.now && (now.now.what === "undone" || now.now.what === "failed")) return "The last release was " + now.now.what + ", " + now.now.ago + " ago.";
+  if (now.now && now.now.what === "stopped") return "The newest release run was stopped before the gate, " + now.now.ago + " ago" + (now.now.station ? ", at “" + short(now.now.station, 30) + "”" : "") + ": nothing was released. " + (now.now.why || "");
   return now.last_released ? "Flowing." : "No release decided by the factory's gate has been seen yet.";
 }
 
@@ -1374,7 +1396,13 @@ function setFold(id, open) {
   if (open) kept.add(id); else kept.delete(id);
   keepChoices(); redraw(() => partY(id));
   const now = [...svg.querySelectorAll("[data-line]")].find(g => g.getAttribute("data-line") === id);
-  if (now) now.focus({preventScroll: true});                // the strip, or the control that folds it again: the keyboard stays on the line
+  if (!now) return;
+  now.focus({preventScroll: true});                         // the strip, or the control that folds it again: the keyboard stays on the line
+  // The control that folds an open line stands above its belt: where the strip was near the top of the window it
+  // would be left just out of sight, with the focus on it. It is brought into view, no further than it must be.
+  const box = now.getBoundingClientRect(), room = window.innerHeight - document.getElementById("history").offsetHeight;
+  const by = box.top < 12 ? box.top - 12 : box.bottom > room - 12 ? Math.min(box.top - 12, box.bottom - room + 12) : 0;
+  if (by) window.scrollBy(0, by);
 }
 document.getElementById("foldall").addEventListener("click", e => {
   const kept = openByChoice(), button = e.currentTarget;

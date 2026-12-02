@@ -407,7 +407,7 @@ class Page(unittest.TestCase):
         wanted = self.part("function foldsWanted(", "function quietWords(")
         # Now: what the last reading puts on the line, and a release that is held, undone or failed there.
         self.assertIn("for (const c of liveLayout()) note(c.where);", wanted)
-        self.assertIn('if (l.now && ["held", "undone", "failed"].includes(l.now.what)) busy.add(l.line);', wanted)
+        self.assertIn("for (const line of shape.lines) if (needsLooking(line)) busy.add(line.id);", wanted)
         # In the replay: what stands on the line at the step shown, the step's own line, and where what it moves set out from.
         self.assertIn("const here = pastLayout(at).crates, step = past.steps[at]", wanted)
         self.assertIn("if (step && step.line) busy.add(step.line);", wanted)
@@ -417,6 +417,36 @@ class Page(unittest.TestCase):
         self.assertIn("quiet = ids.filter(id => !chosen.has(id) && !busy.has(id))", wanted)
         build = self.part("function build() {", "function lineNow(")
         self.assertIn("if (nLines > 1 && !folds.busy.has(line.id)) {", build)    # the control that folds a line is only on one with nothing on it
+
+    def test_a_line_folds_only_when_the_page_knows_it_is_quiet(self):
+        looking = self.part("function needsLooking(", "function foldsWanted(")
+        self.assertIn("if (!state || !line.workflow) return false;", looking)    # before the first reading ("still reading"), and a line that is not followed
+        self.assertIn("const now = (state.lines || []).find(l => l.line === line.id);", looking)      # none of the lines' releases could be read: no line has one
+        for why in ("!now", "!Array.isArray(now.stopped_by)", "now.stopped_by.length > 0", '["held", "undone", "failed", "stopped"].includes(now.now.what)'):
+            self.assertIn(why, looking, why)     # its releases not read; its alerts not read; an alert open; its newest run held, undone, failed, or stopped before the gate
+        # The reading's own words for how a run ended, which is all the page goes by.
+        from factory import status
+        words = pathlib.Path(status.__file__).read_text(encoding="utf-8")
+        self.assertIn('what = "stopped"         # a station of the project\'s own stopped the run before the gate', words)
+        self.assertIn('line["stopped_by"] = None            # could not be read: the report says so', words)
+        self.assertEqual(set(status.RELEASE_WORDS.values()) - {"released"} - {None}, {"held", "undone", "failed"})
+        unread = self.part("function lineUnread(", "function needsLooking(")
+        self.assertIn("return !!state && !!line.workflow && !(state.lines || []).some(l => l.line === line.id);", unread)
+        wanted = self.part("function foldsWanted(", "function quietWords(")
+        self.assertIn("for (const line of shape.lines) if (lineUnread(line)) { busy.add(line.id); ever.add(line.id); }", wanted)      # in the replay too, and at every step alike
+        said = self.part("function quietWords(", "function sayQuiet(")
+        self.assertEqual(said.count('"quiet"'), 1)                               # said in one place, and only of a line that is followed and was read
+        self.assertNotIn("stopped by an alert", pathlib.Path(app.PAGE).read_text(encoding="utf-8"))      # a line an alert is stopping is open: no strip says so
+        now = self.part("function lineNow(", "function placedAt(")
+        self.assertIn('"Its releases could not be read."', now)                  # what the open line's own window says of these
+        self.assertIn('"Whether an alert is stopping it could not be read."', now)
+        self.assertIn('if (now.now && now.now.what === "stopped") return "The newest release run was stopped before the gate, "', now)      # and such a line, open, is not called flowing
+
+    def test_the_control_a_strip_opens_to_is_brought_into_view_with_the_focus(self):
+        chosen = self.part("function setFold(", 'document.getElementById("foldall")')
+        self.assertLess(chosen.index("now.focus({preventScroll: true});"), chosen.index("const box = now.getBoundingClientRect()"))
+        self.assertIn("const by = box.top < 12 ? box.top - 12 : box.bottom > room - 12 ? Math.min(box.top - 12, box.bottom - room + 12) : 0;", chosen)
+        self.assertIn("if (by) window.scrollBy(0, by);", chosen)
 
     def test_a_floor_of_one_line_is_never_folded_and_is_laid_out_by_the_sums_it_always_was(self):
         wanted = self.part("function foldsWanted(", "function quietWords(")
@@ -468,9 +498,9 @@ class Page(unittest.TestCase):
         self.assertIn('tabindex: "0", role: "button", "aria-expanded": "true"', build[build.index("// Open because a person opened it"):])      # the control that folds it again
         said = self.part("function quietWords(", "function sayQuiet(")
         self.assertIn('!state ? "still reading"', said)                          # before a reading, it is not called quiet
-        self.assertIn('(now.stopped_by || []).length ? "stopped by an alert" : "quiet"', said)
+        self.assertIn('!line.workflow ? "releases not followed" : lineUnread(line) ? "releases not read" : "quiet"', said)
         self.assertIn('count = completed ? (completed[line.id] || 0) + " completed" : null', said)      # the same count the box shows for an open line
-        self.assertIn('then || !state ? null : !line.workflow ? "releases not followed" : now && now.last_released ? "last release " + now.last_released.ago + " ago"', said)      # the reading's own words for when; nothing is said of it in the replay
+        self.assertIn('then || !state || !line.workflow ? null : now && now.last_released ? "last release " + now.last_released.ago + " ago"', said)      # the reading's own words for when; nothing is said of it in the replay
         self.assertNotIn("api(", said)                                           # nothing new is asked of the server
         self.assertIn("sayQuiet(completed);", self.part("function doneCount(", "function jump("))      # the count moves with the box's counts
         fit = self.part("function sayQuiet(", "function build() {")

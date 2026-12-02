@@ -176,6 +176,7 @@ class Floor:
     def __init__(self, one_click=True):
         self.now, self.gh, self.kms, self.place, self.said, self.made = [T0], GitHub(), Kms(), Place(), [], []
         self.one_click, self.standings, self.who_is = one_click, {}, {}
+        self.door_gate, self.at_the_door = None, threading.Event()      # to hold somebody at the door while something else happens
         self.start()
 
     def key(self):
@@ -190,6 +191,9 @@ class Floor:
             return self.made[-1]
 
         def standing(mine):
+            if self.door_gate is not None:
+                self.at_the_door.set()
+                self.door_gate.wait(5)
             found = self.standings.get(mine.token[-1], "write")
             if found == "down":
                 raise OSError("GitHub would not say")
@@ -696,6 +700,20 @@ class AfterARestart(Kept):
         waking.join(5)
         self.assertEqual((got, floor.signins.signed, floor.kept()), ([None], {}, []))
 
+    def test_signing_out_while_the_door_is_being_asked_leaves_nobody_signed_in(self):
+        floor = self.floor
+        sid = floor.sign_in("A")
+        floor.restart()
+        floor.door_gate, floor.gh.answers = threading.Event(), [pair("B")]
+        got = []
+        waking = threading.Thread(target=lambda: got.append(floor.signins.projects_for(sid)))
+        waking.start()
+        self.assertTrue(floor.at_the_door.wait(5))                              # GitHub has renewed, and the new refresh token is kept
+        floor.signins.out(sid)
+        floor.door_gate.set()
+        waking.join(5)
+        self.assertEqual((got, floor.signins.signed, floor.kept()), ([None], {}, []))
+
     def test_a_renewed_token_that_is_somebody_elses_lets_nobody_in(self):
         floor = self.floor
         sid = floor.sign_in("A")
@@ -712,6 +730,15 @@ class AfterARestart(Kept):
             floor.restart(one_click=not was)
             self.assertIsNone(floor.signins.projects_for(sid))
             self.assertEqual((floor.kms.did("Decrypt"), floor.gh.renewals(), floor.kept()), ([], [], []))
+
+    def test_when_githubs_tokens_no_longer_lapse_the_person_is_brought_back_and_nothing_more_is_kept(self):
+        floor = self.floor
+        sid = floor.sign_in("A")
+        floor.restart()
+        floor.gh.answers = [pair("B", lasts=None, refresh=False)]
+        self.assertEqual(floor.signins.projects_for(sid).token, TOKEN_MARK + "B")
+        self.assertEqual((floor.kept(), floor.signins.signed[sid]["refresh"], floor.signins.signed[sid]["kept"]), ([], None, None))
+        self.assertLessEqual(floor.signins.signed[sid]["until"], T0 + WEEK)
 
     def test_a_full_house_is_not_made_fuller_and_the_record_waits(self):
         floor = self.floor

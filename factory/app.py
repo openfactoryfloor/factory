@@ -1142,6 +1142,8 @@ class SignIns:
         self.signed = {k: v for k, v in self.signed.items() if v["until"] > now}
         if self.staying is not None:                     # what is kept of a session ends when the session does
             self.staying.sweep()
+            if self.waking:                              # and nobody's turn is held for a record that is gone
+                self.waking = {name: mark for name, mark in self.waking.items() if self.staying.find(name) is not None}
 
     # A sign-in begun and not finished may be put out for a newcomer only once it is stale: SAFE_SECONDS old.
     def _stale(self) -> list:
@@ -1469,7 +1471,7 @@ class SignIns:
         # is done; if this run dies before it is written, the next finds the spent one, GitHub refuses it, and
         # the person signs in again. A record dropped while GitHub was asked (signed out) is not brought back.
         fresh = pair.get("refresh") if pair.get("lasts") else None
-        if not (self.staying.put(name, None, kept["how"], kept["began"], kept["until"], fresh, new=False) if fresh else self.staying.drop(name)):
+        if not (self.staying.put(name, None, kept["how"], kept["began"], kept["until"], fresh, new=False) if fresh else self.staying.find(name)):
             return None
         # The door, exactly as at sign-in: nothing is shown on the strength of what was kept.
         mine, verdict = self._door(pair["token"])
@@ -1488,9 +1490,11 @@ class SignIns:
         # It began when it began, and ends when it was always going to: a restart never makes a sign-in longer.
         held.update(began=kept["began"], until=min(held["until"], kept["until"]), kept=name if fresh else None)
         with self.lock:
-            if mark["out"] or (fresh and self.staying.find(name) is None) or not self._make_room():
+            if mark["out"] or self.staying.find(name) is None or not self._make_room():
                 return None
             self.signed[sid] = held
+        if not fresh:                                    # GitHub's tokens for this app no longer lapse: there is no refresh token to keep
+            self.staying.drop(name)
         return held
 
     def projects_for(self, sid: str | None):

@@ -599,6 +599,48 @@ class Starting(unittest.TestCase):
         self.assertEqual([signins.rooms[name].history is several[name] for name in (SHOP, SITE)], [True, True])
 
 
+class WhatWasLeft(unittest.TestCase):
+    """The figure for GitHub's hourly allowance is each floor's own, from the end of its own last reading."""
+
+    def test_each_floor_says_what_github_said_when_its_own_reading_ended_and_goes_on_saying_it(self):
+        account = {"left": 5000}                         # one login, one allowance at GitHub
+
+        class Hub:
+            def __init__(self, repo, token):
+                self.repo, self.counts, self.allowance = repo, {"asked": 0, "free": 0, "paid": 0}, None
+
+            def start_counting(self):
+                self.counts = {"asked": 0, "free": 0, "paid": 0}
+
+            def _request(self, method, path, body=None, accept=None):
+                return b"version: 1\n"
+
+            def get(self, path):
+                return {"permissions": {"push": True, "pull": True}}
+
+        def gather(gh, cfg, days, keep_events=True, remembered=None):
+            paid = {"example/shop": 581, "example/site": 1042}[gh.repo]
+            account["left"] -= paid
+            gh.counts, gh.allowance = {"asked": paid, "free": 0, "paid": paid}, {"limit": 5000, "remaining": account["left"], "resets": 0}
+            return {"repository": gh.repo, "days": 7, "rules": "r", "open": [], "accepted": [], "closed": [], "lines": None, "as_of": "2026-01-16T12:00:00Z"}
+        now = [0.0]
+        with mock.patch.object(app.status, "gather", gather), mock.patch.object(app.config, "parse", lambda text: {}):
+            floors = app.Projects({"example/shop": "t", "example/site": "t"}, clock=lambda: now[0], hub=Hub, start=lambda work: work())
+            shop = floors.state("example/shop")
+            site = floors.state("example/site")
+            now[0] = 60                                  # the same minute or the next: nothing is read again
+            again = floors.state("example/shop")
+        self.assertIsNot(floors.hubs["example/shop"], floors.hubs["example/site"])       # a hub for each floor, each with the last word GitHub gave IT
+        self.assertEqual((shop["github"]["allowance"]["remaining"], site["github"]["allowance"]["remaining"]), (4419, 3377))
+        self.assertEqual(site["github"]["last_reading"]["paid"], 1042)           # the difference is what was spent between the two
+        self.assertEqual((again["as_of"], account["left"]), (shop["as_of"], 3377))      # kept with the reading, and handed out again with it:
+        self.assertEqual(again["github"]["allowance"]["remaining"], 4419)        # 4,419, though the login now has 3,377
+        # So the page does not call it what is left now: it is what was left after the reading whose time it gives.
+        page = app.PAGE.read_text(encoding="utf-8")
+        self.assertIn('" GitHub requests left after it"', page)
+        self.assertNotIn("left this hour", page)
+
+
 class ThePage(unittest.TestCase):
     """The page is one file with no build step; what it does about floors is read from its source."""
 
@@ -616,6 +658,19 @@ class ThePage(unittest.TestCase):
         self.assertIn("if (floors.length < 2)", choose)                         # with one floor there is no chooser, and no name in the address
         self.assertIn("el(\"option\", null, f.id)", choose)                     # a project's name is put on the page as text
         self.assertIn('<select class="project" id="floors" hidden', self.page)
+
+    def test_the_chooser_is_as_wide_as_the_name_chosen_and_is_still_the_browsers_own(self):
+        choose = self.part("function chooseFloor()", "document.getElementById(\"floors\").addEventListener")
+        self.assertLess(choose.index("pick.replaceChildren("), choose.index("chooserWidth(pick);"))      # measured once its names are in it
+        width = self.part("function chooserWidth(pick)", "function chooseFloor()")
+        self.assertIn('only = el("option", null, pick.value)', width)            # a chooser that holds the chosen name alone, as text,
+        self.assertIn('probe.style.cssText = "position: absolute; visibility: hidden; width: auto;"', width)      # measured out of sight,
+        self.assertIn('probe.removeAttribute("id"); probe.setAttribute("aria-hidden", "true"); probe.tabIndex = -1;', width)      # never reached by keyboard or read out,
+        self.assertIn("probe.remove();", width)                                  # and thrown away
+        self.assertIn('pick.style.width = wide ? Math.ceil(wide) + "px" : "";', width)
+        self.assertIn('<select class="project" id="floors" hidden aria-label="Which factory floor"', self.page)      # a real chooser: the keyboard works it as it does any other
+        self.assertIn("select.project { background: transparent;", self.page)
+        self.assertIn("max-width: 100%; box-sizing: border-box; }", self.page)   # a long name still never runs off a narrow window
 
     def test_what_is_remembered_in_the_browser_is_only_asked_for_inside_a_try(self):
         import re

@@ -25,7 +25,7 @@
   header { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; padding: 14px 22px 10px; }
   h1 { font: 600 19px/1.2 var(--sans); margin: 0; }
   .project { font: 500 13.5px var(--mono); color: var(--accent); }
-  select.project { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 2px 4px; margin: -3px -5px; cursor: pointer; max-width: 100%; }
+  select.project { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 2px 4px; margin: -3px -5px; cursor: pointer; max-width: 100%; box-sizing: border-box; }
   select.project:hover, select.project:focus-visible { border-color: var(--rule); background: var(--card); }
   .meta { color: var(--soft); font-size: 13px; margin-left: auto; display: flex; gap: 10px; align-items: center; }
   button { font: inherit; font-size: 13px; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
@@ -593,6 +593,11 @@ function holdingBay(x, y, w, h, label, tone, room) {
   add(g, S("line", {class: "bay-line " + tone, x1: x, y1: y - 14, x2: x, y2: y}), S("rect", {class: "bay " + tone, x: x - w / 2, y: y, width: w, height: h, rx: 6}), room ? fit(text, room, label) : add(text, [].concat(label)[0]));
   return g;
 }
+// Where a release line's holding bay hangs: under its gate (or, with no gate, its last station) when that leaves it
+// clear of "completed", the box every line runs into; otherwise as near as it can be and still clear it. A line may
+// name any stations in any order, so the gate may be the last of several, hard against the box.
+const BAY_CLEAR = 12, BAY_LEFT = 190;      // the room kept between a line's bay and "completed"; and where the bin's skip ends, left of every bay
+const bayAt = (under, width, box) => Math.min(under, box - BAY_CLEAR - width / 2);
 function build() {
   // The building, from the factory's shape alone, laid out to the width there is. Where crates may stand is
   // remembered in `spots`, and the belts' geometry in `G`, which is what a crate's journey is routed along.
@@ -613,6 +618,7 @@ function build() {
   const PW = Math.max(96, Math.min(128, Math.round(W * 0.12 - 46))), BAYW = Math.min(PW + 30, Math.round(W * 0.12) - 8);       // a machine and its bay always clear the next
   const over = BELT + BT + 132, top2 = over + BT + 28, H = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 158 : 112);
   spots = {}; arms = {}; lamps = {}; counts = {}; crates = new Map(); where = new Map(); fitted = [];
+  const sized = (t, space, ways) => { fitted.push([t, space, ways]); return fitText(t, space, ways); };      // words that must fit a width (`fit`, by another name: here `fit` is how far the floor is scaled)
   G = {W, on: BELT + (BT - CH) / 2, loopY: BELT - 128, loop: BELT - 128 + (BT - CH) / 2, over, overOn: over + (BT - CH) / 2, rightX: W - 100, lowX: W - 100, trunkX: 30,
        bench: W * 0.34, tests: W * 0.46, review: W * 0.58, merge: W * 0.70, done: W * 0.83, readyB: W - 120, lineOn: {}, gateX: {}, stations: {}, binX: 30 + BT / 2 + 58};
   G.upright = x => x + (BT - CW) / 2;                      // where a crate rides in an upright belt at x
@@ -654,7 +660,8 @@ function build() {
   const lastDoor = door.length ? Math.max(...door.map(st => G[st.kind === "checks" ? "tests" : "review"])) : G.review, lx = x => x - BT / 2;
   add(svg, band(lx(lastDoor) + BT, G.loopY, lx(G.bench), G.loopY, "rework"), band(lx(G.bench), G.loopY, lx(G.bench), BELT - TOP, "rework"));
   for (const st of door) { const x = G[st.kind === "checks" ? "tests" : "review"]; svg.append(band(lx(x), BELT - TOP, lx(x), G.loopY, "rework")); }
-  svg.append(S("text", {class: "bay-text stop", x: (G.bench + lastDoor) / 2, y: G.loopY - 10, "text-anchor": "middle"}, "← rework loop: sent back, round again to whoever built it"));
+  // Its words, in the room there is beside the last hopper: in a narrow window the long wording would run into it.
+  svg.append(sized(S("text", {class: "bay-text stop", x: (G.bench + lastDoor) / 2, y: G.loopY - 10, "text-anchor": "middle"}), 2 * ((G.bench + lastDoor) / 2 - (px + hw / 2 + 10)), ["← rework loop: sent back, round again to whoever built it", "← rework loop: sent back, round again", "← rework loop"]));
   // Built here: where a request becomes a change, and where a change that was sent back is reworked.
   svg.append(hit(portal(G.bench, BELT, PW, "built here", ["by people and agents", "people and agents", "people, agents"], "st:built"), "Where changes are built", () => drawer("Built here", [["What it is", "Where a request becomes a change: a person, or their agent, or the factory's builder writes it and opens a pull request."],
     ["Sent back", "A change that fails its tests or its review comes round the rework loop to here, and waits below until a new version is pushed."]], null, {title: "Sent back, waiting to be reworked", items: placedAt("back").map(c => ({...c, open: () => openChange(c)}))})));
@@ -718,10 +725,11 @@ function build() {
   if (!nLines && !shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "This factory names no release lines yet."));
   const gateOf = {};
   shape.lines.forEach((line, i) => {
-    const y = top2 + i * lineGap + 78, stations = line.stations, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(76, Math.min(PW, step - 22));
+    const y = top2 + i * lineGap + 78, stations = line.stations, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(44, Math.min(PW, step - 22));      // a station and a gate's bar always clear the next station
     G.lineOn[line.id] = y + (BT - CH) / 2;
     add(svg, band(G.trunkX + BT - 6, y, G.lowX - 136, y), S("text", {class: "zone", x: 96, y: y - 42}, "release line"), plate(150, y - 34, short(line.id, 16)),
-        S("text", {class: "small", x: 84, y: y + BT + 16}, "takes changes to " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), 34)));
+        // What feeds it, in the room there is before the line's first station: the paths are cut shorter where that is little.
+        sized(S("text", {class: "small", x: 84, y: y + BT + 16}), (stations.length ? x0 + step / 2 - pw / 2 : x1) - 84 - 8, [34, 26, 18, 10].map(most => "takes changes to " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), most))));
     G.stations[line.id] = [];
     stations.forEach((st, k) => {
       const x = x0 + step * k + step / 2;
@@ -736,11 +744,19 @@ function build() {
         G.gateX[line.id] = x;
       } else svg.append(hit(portal(x, y, pw, short(st.id, Math.floor(pw / 9)), WHAT[st.id.toLowerCase()] || "", "st:st:" + line.id + ":" + k), "Station " + st.id + " on line " + line.id, () => drawer("Station: " + st.id, [["Line", line.id], ["What it is", "A step of this line's own. The project decides what happens here."]])));
     });
-    if (G.gateX[line.id] == null) G.gateX[line.id] = x1 - 60;
-    const gx = G.gateX[line.id], bw = Math.min(260, Math.max(150, step - 10));
-    { const bay = holdingBay(gx, y + BT + 40, bw, 52, "holding bay: held for a person", "wait"); svg.append(gateOf[line.id] ? hit(bay, "What the gate on line " + line.id + " is holding", () => openGate(line, gateOf[line.id])) : bay); }
-    spots["gate:" + line.id] = {x: gx - bw / 2 + 6, y: y + BT + 44, cols: Math.max(2, Math.floor((bw - 8) / STEP)), rows: 2, dx: STEP, dy: CH + 3, at: gx};
-    spots["in:gate:" + line.id] = inside(gx, y, pw, gx, "wait:" + line.id);
+    // The holding bay: under the gate. A line with no gate station has one too, because its releases can still be
+    // held for a person (the release gate holds everything on such a line): it hangs under the line's last station,
+    // or under the belt when the line names no station. Wherever it hangs, it and its words stop short of "completed".
+    const gated = G.gateX[line.id] != null, bw = Math.min(260, Math.max(150, step - 10));
+    const under = gated ? G.gateX[line.id] : stations.length ? x1 - step / 2 : (x0 + x1) / 2, gx = bayAt(under, bw, liveX);
+    if (!gated) G.gateX[line.id] = under;
+    // (Three pixels nearer the line than the bays under the main belt: its words must clear the lamps of the line below.)
+    { const bay = holdingBay(gx, y + BT + 37, bw, 52, ["holding bay: held for a person", "held for a person", "held"], "wait", 2 * Math.min(gx - BAY_LEFT, liveX - BAY_CLEAR - gx));
+      if (!stations.length) bay.prepend(S("line", {class: "bay-line wait", x1: gx, y1: y + BT, x2: gx, y2: y + BT + 26}));      // no station above it: the line comes down from the belt
+      svg.append(gateOf[line.id] ? hit(bay, "What the gate on line " + line.id + " is holding", () => openGate(line, gateOf[line.id])) : bay); }
+    if (i === nLines - 1) G.lastBay = gx - bw / 2;
+    spots["gate:" + line.id] = {x: gx - bw / 2 + 6, y: y + BT + 41, cols: Math.max(2, Math.floor((bw - 8) / STEP)), rows: 2, dx: STEP, dy: CH + 3, at: gx};
+    spots["in:gate:" + line.id] = inside(under, y, pw, under, "wait:" + line.id);
     // Accepted, on this line, and waiting for its next release.
     spots["wait:" + line.id] = {x: 214, y: G.lineOn[line.id], cols: Math.max(1, Math.floor((x0 + step / 2 - pw / 2 - 220) / STEP)), rows: 3, dx: STEP, dy: -(CH + 3)};
     const lamp = S("circle", {class: "lamp idle", cx: liveX + 108, cy: y - 14, r: 6}), live = S("g");
@@ -763,7 +779,9 @@ function build() {
       {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => i.change ? openStuck(i) : openRequest(i, "the bin")}))})));
     spots.bin = {x: G.binX - 56, y: lastY + BT + 58, cols: 3, rows: 2, dx: STEP, dy: CH + 3};
     G.binTop = lastY + BT + 32; G.lastLine = nLines ? shape.lines[nLines - 1].id : null;
-    if (W >= 1150) svg.append(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 88}, "marked for the bin: drops out here"));
+    // Its words are written in the room there is before the last line's holding bay, and left out where there is none.
+    const binRoom = (G.lastBay == null ? W : G.lastBay) - 10 - (G.binX + 96);
+    if (binRoom >= 90) svg.append(sized(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 88}), binRoom, ["marked for the bin: drops out here", "for the bin: drops out here", "drops out here"]));
   }
   crateLayer = S("g"); moreLayer = S("g");
   svg.append(crateLayer, moreLayer);
@@ -1306,6 +1324,16 @@ const remember = name => { try { if (name) localStorage.setItem("factory.floor",
 const briefly = (key, value) => { try { if (value === undefined) { const was = sessionStorage.getItem(key); sessionStorage.removeItem(key); return was; } sessionStorage.setItem(key, value); } catch (e) { /* said or not, the page goes on */ } return null; };
 function named() { let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ } return FLOOR.test(name) ? name : ""; }
 function goToFloor(name) { remember(name); history.replaceState(null, "", "#" + name); location.reload(); }
+function chooserWidth(pick) {
+  // As wide as the name chosen, not as the longest name in its list, so that its arrow stays beside the name. A
+  // chooser is as wide as its widest option: one that holds the chosen name alone is measured, and thrown away.
+  const probe = pick.cloneNode(false), only = el("option", null, pick.value);
+  probe.removeAttribute("id"); probe.setAttribute("aria-hidden", "true"); probe.tabIndex = -1; probe.style.cssText = "position: absolute; visibility: hidden; width: auto;";
+  probe.append(only); pick.after(probe);
+  const wide = probe.getBoundingClientRect().width;
+  probe.remove();
+  pick.style.width = wide ? Math.ceil(wide) + "px" : "";      // not measurable (the page is not shown): it keeps the width the browser gives it
+}
 function chooseFloor() {
   // The address's, if it is one of theirs; else the last one chosen here; else the first.
   const asked = named(), ids = floors.map(f => f.id);
@@ -1316,6 +1344,7 @@ function chooseFloor() {
   if (floors.length < 2) { if (asked && asked !== project) history.replaceState(null, "", location.pathname + location.search); return; }
   label.hidden = true; pick.hidden = false;
   pick.replaceChildren(...floors.map(f => { const o = el("option", null, f.id); o.value = f.id; o.selected = f.id === project; return o; }));
+  chooserWidth(pick);
   remember(project); history.replaceState(null, "", "#" + project);
 }
 document.getElementById("floors").addEventListener("change", e => goToFloor(e.target.value));
@@ -1339,7 +1368,10 @@ function noFloor() {
 
 function notice(text, stopTone) { const box = document.getElementById("notices"); box.replaceChildren(); if (text) box.append(el("div", "notice" + (stopTone ? " stop" : ""), text)); }
 function stamp() {
-  const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left this hour" : "";
+  // What was left of the hourly allowance is what GitHub said when THIS reading of THIS floor ended, and is said so:
+  // a reading is handed out again for five minutes, and whatever else the same login has asked GitHub since (a
+  // reading of another floor, a cost report, anything outside this app) has used more. It is not a figure for now.
+  const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left after it" : "";
   const d = new Date(state.as_of), today = d.toDateString() === new Date().toDateString();
   document.getElementById("asof").textContent = "as of " + (today ? "" : d.toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"}) + " ") + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
     + (state.reading ? " · reading GitHub for anything newer…" : g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "");

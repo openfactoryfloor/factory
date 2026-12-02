@@ -51,7 +51,7 @@ Everything the status report says, as data (`python3 -m factory.status --json` g
 | `accepted`, `closed`, `summary` | What merged or closed lately, and the counts |
 | `lines` | For each line that names its workflow: `now`, `last_released`, `recent`, `stopped_by`, and counts. Null when the releases could not be read |
 | `hoppers` | What waits in each hopper, what is in the bin and why, and how long requests take. Each waiting request says whether work on it may start by itself (`start`, `why`), and `builder.next` names the one the builder would take. On a hosted server, somebody who may only read the project is not given those three for a hopper an agent may start from: GitHub tells them only to people who may write, and the reading may be a writer's |
-| `github` | What this reading cost: `last_reading` (`asked`, `free`, `paid`) and `allowance` (`limit`, `remaining`, `resets`), or null when not known |
+| `github` | What this reading cost: `last_reading` (`asked`, `free`, `paid`) and `allowance` (`limit`, `remaining`, `resets`) as GitHub gave it when this reading of this project ended (it is kept with the reading and handed out again with it, so it is as old as `as_of`, and is not what is left now), or null when not known. A reading somebody else made, handed to you on a hosted server, has no `github` |
 
 ## Who is looking
 

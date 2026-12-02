@@ -363,7 +363,10 @@ class Page(unittest.TestCase):
         self.assertIn("const bayAt = (under, width, box) => Math.min(under, box - BAY_CLEAR - width / 2);", self.part("const BAY_CLEAR", "function build() {"))
         clear, left = (int(n) for n in re.search(r"const BAY_CLEAR = (\d+), BAY_LEFT = (\d+);", pathlib.Path(app.PAGE).read_text(encoding="utf-8")).groups())
         self.assertIn("bw = Math.min(260, Math.max(150, step - 10));", build)
-        self.assertIn("step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(44, Math.min(PW, step - 22));", build)
+        self.assertIn("pw = step - 22 >= 76 ? Math.min(PW, step - 22) : Math.max(44, Math.min(76, step - 17));", build)
+        # The ordinary line of four stations in a narrow window keeps its stations at 76, their names whole: narrower only when 76 would crowd.
+        width = lambda step: min(138, step - 22) if step - 22 >= 76 else max(44, min(76, step - 17))      # noqa: E731
+        self.assertEqual([width(s) for s in (160, 98, 95, 93, 90, 70, 50)], [138, 76, 76, 76, 73, 53, 44])
         self.assertIn("liveX = G.lowX - 136", build)
         self.assertIn("x0 = 300, x1 = liveX - 30", build)
         self.assertIn('x: x + pw / 2 + 5, y: y - 3, width: 7,', build)           # the gate's bar: twelve pixels past the gate

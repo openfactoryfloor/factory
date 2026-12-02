@@ -26,9 +26,12 @@ any other key are refused, whatever else the container's access could open.
 
 WHAT GOES WRONG is one of two things, and the difference matters to what is kept:
 
-    Refused       KMS answered, and the answer is no: the bytes are not what was locked, the words differ, the key
-                  is switched off or gone, or this container may not use it. Asking again will not help.
-    Unreachable   KMS could not be asked, did not answer in time, or said to ask again later. Says nothing either way.
+    Refused       KMS answered that the locked bytes themselves will not do: they are not what this key locked, or
+                  the words differ. Asking again will not help, and the bytes may be somebody's forgery.
+    Unreachable   Everything else, which says nothing about the bytes and may mend itself: KMS could not be asked,
+                  did not answer in time, said to ask again later, said the key is switched off or may not be used
+                  by this container (`about_the_key`: then it is so for everything the key locked), or said
+                  something this code does not know.
 
 Neither ever carries what was sent, what came back, or the container's access in its words.
 """
@@ -49,10 +52,14 @@ from . import keep, signin
 KEY = re.compile(r"(?:arn:aws[a-z-]*:kms:(?P<region>[a-z]{2}(?:-[a-z]+)+-\d):\d{12}:)?(?:key/[A-Za-z0-9-]{1,128}|alias/[A-Za-z0-9/_-]{1,250}|[A-Za-z0-9-]{1,128})")
 LARGEST = 4096                   # the most KMS locks in one request, in bytes
 TIMEOUT = 5                      # seconds: KMS answers in a few hundredths of one. Nobody waits long on it
-AGAIN = ("ThrottlingException", "LimitExceededException", "RequestLimitExceeded", "KMSInternalException", "DependencyTimeoutException", "KeyUnavailableException",
-         "ServiceUnavailableException", "InternalFailure", "RequestExpired", "ExpiredTokenException")      # "ask again later", in AWS's words
-KNOWN = ("InvalidCiphertextException", "IncorrectKeyException", "AccessDeniedException", "DisabledException", "NotFoundException", "KMSInvalidStateException",
-         "InvalidKeyUsageException", "ValidationException", "UnrecognizedClientException", "InvalidSignatureException")      # refusals whose name is said: each is AWS's own word, and none holds anything of the request
+# The refusals that are about the locked bytes themselves, in AWS's words: they are not what this key locked, or not
+# for these words. Asking again cannot help, and such bytes may have been put there by somebody else.
+SPOILED = ("InvalidCiphertextException", "IncorrectKeyException")
+# The refusals that are about the key, or this container's leave to use it. They can mend themselves (a key switched
+# off for a while, a policy changed part-way through a rollout), and they are the same for everything the key locked.
+THE_KEY = ("AccessDeniedException", "DisabledException", "KMSInvalidStateException", "NotFoundException", "KeyUnavailableException", "InvalidKeyUsageException")
+KNOWN = (*SPOILED, *THE_KEY, "ThrottlingException", "LimitExceededException", "KMSInternalException", "DependencyTimeoutException", "ValidationException",
+         "UnrecognizedClientException", "InvalidSignatureException", "ExpiredTokenException")      # the names that are said: each is AWS's own word, and none holds anything of the request
 
 
 class Refused(Exception):
@@ -60,7 +67,9 @@ class Refused(Exception):
 
 
 class Unreachable(Exception):
-    """KMS could not be asked, or said to ask again later. The message is safe to show."""
+    """KMS could not be asked, or its no may mend itself: ask again later. The message is safe to show.
+    `about_the_key`: KMS said the key itself cannot be used just now, which is so whatever was to be unlocked."""
+    about_the_key = False
 
 
 class Key:
@@ -102,9 +111,11 @@ class Key:
                     e.close()
                 except Exception:  # noqa: BLE001
                     pass
-            if kind in AGAIN or not 400 <= e.code < 500:
-                raise Unreachable(f"KMS could not answer just now (HTTP {e.code}).") from None
-            raise Refused(f"KMS refused ({kind if kind in KNOWN else 'HTTP ' + str(e.code)}).") from None
+            if kind in SPOILED and 400 <= e.code < 500:
+                raise Refused(f"KMS refused ({kind}).") from None
+            no = Unreachable(f"KMS will not just now ({kind if kind in KNOWN else 'HTTP ' + str(e.code)}).")
+            no.about_the_key = kind in THE_KEY
+            raise no from None
         except (Refused, Unreachable):
             raise
         except Exception as e:  # noqa: BLE001  out of reach, too slow, or an answer that is not KMS's

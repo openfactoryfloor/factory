@@ -358,13 +358,22 @@ class WhatIsKept(Kept):
         floor.signins.projects_for(sid)
         self.assertEqual([r["session"] for r in floor.kept()], [hash_of(sid)])
 
-    def test_a_key_that_refuses_keeps_nothing_and_says_so_once(self):
+    def test_a_key_that_cannot_be_used_keeps_nothing_yet_says_so_once_and_is_tried_again(self):
         floor = self.floor
-        floor.kms.how = "AccessDeniedException"
-        for mark in "AB":
-            self.assertIsNotNone(floor.signins.projects_for(floor.sign_in(mark)))
+        floor.kms.how = "AccessDeniedException"                                 # the role's leave is not there yet, say, part-way through a rollout
+        sids = [floor.sign_in(mark) for mark in "AB"]
+        for sid in sids:
+            self.assertIsNotNone(floor.signins.projects_for(sid))               # signed in all the same
         self.assertEqual(floor.kept(), [])
-        self.assertEqual([line for line in floor.said if "could not be kept" in line], ["A sign-in could not be kept: KMS refused (AccessDeniedException). That person signs in again after a restart."])
+        self.assertEqual([line for line in floor.said if "could not be kept" in line], ["A sign-in could not be kept yet: KMS will not just now (AccessDeniedException). It will be tried again."])
+        asked = len(floor.kms.did("Encrypt"))
+        floor.now[0] += stay.AGAIN_SECONDS + 1
+        floor.signins.projects_for(sids[0])                                     # tried again: the key is asked once, not once for everybody waiting
+        self.assertEqual(len(floor.kms.did("Encrypt")), asked + 1)
+        floor.kms.how = None
+        floor.now[0] += stay.AGAIN_SECONDS + 1
+        floor.signins.projects_for(sids[0])
+        self.assertEqual(sorted(r["session"] for r in floor.kept()), sorted(hash_of(sid) for sid in sids))      # and when it may be used, everybody's is kept
 
     def test_changes_are_written_one_at_a_time_and_only_the_newest(self):
         floor, gate, waiting = self.floor, threading.Event(), []
@@ -588,22 +597,69 @@ class AfterARestart(Kept):
         self.assertIn(hash_of(newcomer), [r["session"] for r in floor.kept()])
         self.assertEqual(len(floor.kept()), stay.MOST)
 
-    def test_kms_refusing_drops_the_record_and_the_person_signs_in_again(self):
-        for how in ("AccessDeniedException", "DisabledException", "SomethingNew"):
+    def test_only_a_no_about_the_locked_token_itself_drops_the_record(self):
+        floor = self.floor
+        sid = floor.sign_in("A")
+        record = floor.kept()[0]
+        floor.put_back([{**record, "refresh": base64.b64encode(b"never locked by any KMS at all").decode()}])      # put there by somebody who can write the place
+        floor.restart()
+        self.assertIsNone(floor.signins.projects_for(sid))
+        self.assertIsNone(floor.signins.projects_for(sid))
+        self.assertEqual((len(floor.kms.did("Decrypt")), floor.gh.renewals(), floor.text()), (1, [], stay.NOTHING))      # asked once, and gone: asking again could not help
+
+    def test_a_key_switched_off_for_a_while_costs_nobody_their_sign_in(self):
+        for how in ("AccessDeniedException", "DisabledException"):
             floor = self.floor = Floor()
-            sid = floor.sign_in("A")
+            sids = [floor.sign_in(mark) for mark in "ABCDE"]
             floor.restart()
             floor.kms.how = how
-            self.assertIsNone(floor.signins.projects_for(sid))
-            self.assertEqual((floor.gh.renewals(), floor.signins.signed), ([], {}))
-            floor.kms.how = None
-            self.assertIsNone(floor.signins.projects_for(sid))                  # it is not tried again: the record is gone
-            self.assertEqual((len(floor.kms.did("Decrypt")), floor.text()), (1, stay.NOTHING))
-            self.assertIsNotNone(floor.signins.projects_for(floor.sign_in("B")))
+            for sid in sids:                                                    # everybody arrives while the key cannot be used
+                self.assertIsNone(floor.signins.projects_for(sid))              # each sees the sign-in card
+            self.assertEqual((len(floor.kms.did("Decrypt")), floor.gh.renewals(), len(floor.kept())), (1, [], 5))      # the key was asked once for all of them, and nobody's record is gone
+            floor.now[0] += app.RENEW_AGAIN + 1
+            for sid in sids:
+                self.assertIsNone(floor.signins.projects_for(sid))
+            self.assertEqual(len(floor.kms.did("Decrypt")), 2)                  # and once more half a minute on, not five times
+            self.assertEqual(len([line for line in floor.said if "cannot be opened just now" in line]), 1)
+            floor.kms.how = None                                                # the key is switched on again
+            floor.now[0] += app.RENEW_AGAIN + 1
+            floor.gh.answers = [pair(mark) for mark in "VWXYZ"]
+            for sid in sids:
+                self.assertIsNotNone(floor.signins.projects_for(sid))           # and each is back on the cookie they had
+            self.assertEqual((len(floor.signins.signed), len(floor.kept())), (5, 5))
             self.nothing_secret_was_said()
 
-    def test_kms_failing_says_nothing_either_way_and_the_person_is_back_when_it_is(self):
-        for how in ("down", "ThrottlingException", "KMSInternalException"):
+    def test_four_hundred_records_of_somebodys_own_making_cannot_make_the_server_hammer_kms(self):
+        floor = self.floor
+        floor.sign_in("A")
+        mine = floor.kept()[0]
+        cookies = [f"a-cookie-of-the-forgers-own-{n:04d}" for n in range(stay.MOST)]
+        forged = [{**mine, "session": hash_of(cookie)} for cookie in cookies]   # well made to look at, each under a cookie the forger holds
+        for how, each_round in (("DisabledException", 1), ("AccessDeniedException", 1), ("SomethingNew", stay.MOST), ("ThrottlingException", stay.MOST)):
+            floor.put_back(forged)
+            floor.restart()
+            floor.kms.how = how
+            before = len(floor.kms.did("Decrypt"))
+            for _ in range(3):                                                  # every cookie sent, three times over, within the half minute
+                for cookie in cookies:
+                    self.assertIsNone(floor.signins.projects_for(cookie))
+            self.assertEqual(len(floor.kms.did("Decrypt")) - before, each_round, how)      # a no about the key: once for the whole server. Otherwise once for each record, never more
+            floor.now[0] += app.RENEW_AGAIN + 1
+            for cookie in cookies:
+                floor.signins.projects_for(cookie)
+            self.assertEqual(len(floor.kms.did("Decrypt")) - before, 2 * each_round, how)
+            self.assertEqual(floor.gh.renewals(), [])
+        floor.put_back(forged)
+        floor.restart()
+        floor.kms.how = None                                                    # and when KMS answers, each is asked about once and dropped
+        before = len(floor.kms.did("Decrypt"))
+        for _ in range(2):
+            for cookie in cookies:
+                self.assertIsNone(floor.signins.projects_for(cookie))
+        self.assertEqual((len(floor.kms.did("Decrypt")) - before, floor.text(), floor.gh.renewals()), (stay.MOST, stay.NOTHING, []))
+
+    def test_kms_failing_or_saying_something_unknown_says_nothing_either_way_and_the_person_is_back_when_it_is(self):
+        for how in ("down", "ThrottlingException", "KMSInternalException", "SomethingNew", "AccessDeniedException", "DisabledException"):
             floor = self.floor = Floor()
             sid = floor.sign_in("A")
             floor.restart()
@@ -845,17 +901,20 @@ class TheKey(unittest.TestCase):
                 work()
         self.assertEqual(made_up.asked, [])
 
-    def test_a_no_and_no_answer_are_told_apart(self):
+    def test_a_no_about_the_locked_bytes_a_no_about_the_key_and_no_answer_are_told_apart(self):
         made_up = Kms()
         key = self.key(made_up)
-        for how, kind, words in (("AccessDeniedException", kms.Refused, "KMS refused (AccessDeniedException)."), ("DisabledException", kms.Refused, "KMS refused (DisabledException)."),
-                                 ("SomethingNew", kms.Refused, "KMS refused (HTTP 400)."), ("ThrottlingException", kms.Unreachable, "KMS could not answer just now (HTTP 400)."),
-                                 ("KMSInternalException", kms.Unreachable, "KMS could not answer just now (HTTP 500)."), ("down", kms.Unreachable, "KMS could not be reached (URLError).")):
+        for how, words, about_the_key in (("AccessDeniedException", "KMS will not just now (AccessDeniedException).", True), ("DisabledException", "KMS will not just now (DisabledException).", True),
+                                          ("SomethingNew", "KMS will not just now (HTTP 400).", False), ("ThrottlingException", "KMS will not just now (ThrottlingException).", False),
+                                          ("KMSInternalException", "KMS will not just now (KMSInternalException).", False), ("down", "KMS could not be reached (URLError).", False)):
             made_up.how = how
             for work in (lambda: key.lock(b"x", {"a": "b"}), lambda: key.unlock("QUJDREVGR0hJSktMTU5PUA==", {"a": "b"})):
-                with self.assertRaises(kind) as said:
+                with self.assertRaises(kms.Unreachable) as said:                # none of these says anything about what was to be unlocked
                     work()
-                self.assertEqual(str(said.exception), words)
+                self.assertEqual((str(said.exception), said.exception.about_the_key), (words, about_the_key))
+        for kind in ("KMSInvalidStateException", "NotFoundException", "KeyUnavailableException", "InvalidKeyUsageException"):
+            self.assertIn(kind, kms.THE_KEY)
+        self.assertEqual(kms.SPOILED, ("InvalidCiphertextException", "IncorrectKeyException"))      # the only two that drop anything (the test above this one shows the first)
 
     def test_what_goes_wrong_is_said_without_the_token_the_access_or_kms_own_words(self):
         def redirect(req, timeout):
@@ -1024,10 +1083,52 @@ class OverTheWire(unittest.TestCase):
         floor.gh.answers = [pair("A")]
         self.assertEqual(post("/api/v1/sign-in/check", given[0].split(";")[0]), ({"state": "signed_in"}, None))      # no lifetime, and nothing given again
 
+    def me(self, sid=None):
+        found = json.loads(self.ask("GET", "/api/v1/me", sid)[1])
+        return found["sign_in_lasts"], found["sign_in_survives_restart"]
+
+    def test_the_page_is_told_how_long_a_sign_in_lasts_and_whether_an_update_ends_it_as_the_server_knows_them(self):
+        floor = self.floor
+        self.assertEqual(self.me(), (WEEK, True))                               # nobody has signed in yet: a renewable sign-in's week, on a server that keeps them
+        week, _ = self.by_one_click(pair("A"))
+        self.assertEqual(self.me(week), (WEEK, True))
+        floor.now[0] += 3 * 86400                                               # it is how long the sign-in lasts, not how long is left: the page says "up to"
+        floor.gh.answers = [pair("B")]
+        self.assertEqual(self.me(week), (WEEK, True))
+        short, _ = self.by_one_click(pair("C", lasts=None, refresh=False))      # this app's tokens are not renewed: twelve hours,
+        self.assertEqual(self.me(short), (app.SESSION_SECONDS, False))          # and nothing of it is kept, so an update ends it, whatever the server keeps
+        self.assertEqual(self.me(), (app.SESSION_SECONDS, False))               # and that is what a newcomer is now told to expect
+        self.assertEqual(self.me(week), (WEEK, True))                           # each person is told of their own
+        floor.restart()
+        self.serve()
+        floor.gh.answers = [pair("D")]
+        self.assertEqual(self.me(week), (WEEK, True))                           # brought back after a restart: still the week it was
+        floor.start(keeps=False)                                                # a server that keeps none
+        self.serve()
+        self.assertEqual(self.me(), (WEEK, False))
+        sid, _ = self.by_one_click(pair("E"))
+        self.assertEqual(self.me(sid), (WEEK, False))
+        for answer in self.seen:
+            for mark in (TOKEN_MARK, REFRESH_MARK, SECRET_MARK):
+                self.assertNotIn(mark, answer)
+
+    def test_on_your_own_machine_the_page_is_told_neither(self):
+        floor = Floor(one_click=False)
+        local = app.SignIns("Iv1.client", "example/shop", opener=floor.gh, clock=lambda: floor.now[0], make=Person)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), app.handler(None, b"<p>the page</p>", local))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        conn.request("GET", "/api/v1/me")
+        me = json.loads(conn.getresponse().read())
+        conn.close()
+        self.assertEqual((me["sign_in"], "sign_in_lasts" in me, "sign_in_survives_restart" in me), (True, False, False))      # there the cookie goes when the browser closes
+
     def test_the_page_is_told_whether_sign_ins_are_kept_and_nothing_more(self):
         me = json.loads(self.ask("GET", "/api/v1/me")[1])
         self.assertEqual((me["sign_ins_kept"], me["signed_in"]), (True, False))
-        self.assertEqual(sorted(me), ["factory_version", "let_in", "login", "may", "one_click", "read_only", "sign_in", "sign_ins_kept", "signed_in", "where"])
+        self.assertEqual(sorted(me), ["factory_version", "let_in", "login", "may", "one_click", "read_only", "sign_in", "sign_in_lasts", "sign_in_survives_restart", "sign_ins_kept", "signed_in", "where"])
         sid = self.floor.sign_in("A")
         me = json.loads(self.ask("GET", "/api/v1/me", sid)[1])
         self.assertEqual((me["sign_ins_kept"], me["signed_in"]), (True, True))
@@ -1061,6 +1162,43 @@ class OverTheWire(unittest.TestCase):
                 self.assertNotIn(mark, answer)
         for mark in (TOKEN_MARK, REFRESH_MARK, SECRET_MARK, ACCESS["secret"], KMS_WORDS, sid, *floor.kms.held):
             self.assertNotIn(mark, "\n".join(floor.said))
+
+
+class ThePagesWords(unittest.TestCase):
+    """What the page tells people about staying signed in: the sentence, from the server's figures."""
+
+    def setUp(self):
+        self.page = (pathlib.Path(app.__file__).with_name("app_page.html")).read_text(encoding="utf-8")
+
+    def words(self, cases):
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        script = self.page[self.page.index("function stayWords(me) {"):self.page.index("async function signOut() {")]
+        done = subprocess.run(["node", "-e", script + "\nconsole.log(JSON.stringify(" + json.dumps(cases) + ".map(stayWords)))"], capture_output=True, text=True, timeout=30)
+        return json.loads(done.stdout or "null")
+
+    def test_the_sentence_is_true_to_the_server_in_each_case(self):
+        shared = "On a shared computer, sign out when you leave."
+        self.assertEqual(self.words([{"sign_in_lasts": WEEK, "sign_in_survives_restart": True}, {"sign_in_lasts": WEEK, "sign_in_survives_restart": False},
+                                     {"sign_in_lasts": app.SESSION_SECONDS, "sign_in_survives_restart": False}, {"sign_in_lasts": 3600, "sign_in_survives_restart": False},
+                                     {"sign_in_lasts": 86400, "sign_in_survives_restart": True}, {"sign_in": True}, {"sign_in_lasts": 0}, {"sign_in_lasts": "<b>7</b>"}, None]),
+                         ["You stay signed in on this browser for up to 7 days, also after closing it. An update of this floor no longer signs you out. " + shared,
+                          "You stay signed in on this browser for up to 7 days, also after closing it. An update of this floor still signs everybody out. " + shared,
+                          "You stay signed in on this browser for up to 12 hours, also after closing it. An update of this floor still signs everybody out. " + shared,
+                          "You stay signed in on this browser for up to 1 hour, also after closing it. An update of this floor still signs everybody out. " + shared,
+                          "You stay signed in on this browser for up to 1 day, also after closing it. An update of this floor no longer signs you out. " + shared,
+                          "", "", "", ""])                                        # a server that does not say (your own machine, an older one) is told nothing of
+
+    def test_it_is_on_the_sign_in_card_and_on_both_sign_out_buttons_as_plain_text(self):
+        page = self.page
+        self.assertIn('<p id="signin-kept" hidden></p>', page)                  # one paragraph of the card, before the button, for both ways of signing in
+        self.assertLess(page.index('id="signin-kept"'), page.index('id="signin-go"'))
+        self.assertLess(page.index('id="signin-go"'), page.index('id="signin-code"'))
+        self.assertIn('kept.textContent = stayWords(me); kept.hidden = !kept.textContent;', page)      # as text, never as markup
+        self.assertIn('out.title = words; document.getElementById("nofloor-out").title = words;', page)
+        self.assertNotIn("innerHTML", page[page.index("function stayWords(me) {"):page.index("async function signOut() {")])
 
 
 class SeveralProjects(unittest.TestCase):

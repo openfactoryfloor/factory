@@ -34,6 +34,13 @@ name: it cannot be listed, and nothing can be deleted from it. One object can be
 listing, emptied by writing it empty, and a write that failed is mended by the next one, which carries
 everything. It stays small: at most `most` records of a few hundred bytes.
 
+A KEY THAT WILL NOT BE USED IS NOT A REASON TO FORGET ANYBODY. When KMS says the key is switched off, or that this
+server may not use it, or anything this code does not know, the record stays and is asked about again later: a key
+switched off for a few minutes costs nobody their sign-in. Only when KMS says the locked token itself will not do
+(not this key's, or not for these words) is the record dropped. And because a no about the key is a no for every
+record, KMS is then not asked to unlock anything at all for `AGAIN_SECONDS` (`shut`): however many records
+somebody put in the kept place, and however many cookies they send, a key that says no is asked once in that time.
+
 WHAT GOES WRONG NEVER STOPS ANYBODY. A token that could not be locked or an object that could not be written is
 said once in the log, without anything of the token in it, and tried again later (`nudge`). Until it is kept, a
 restart signs that person out, as it always did. What is ill made, out of date, another server's, or will not
@@ -126,6 +133,7 @@ class Stay:
         self.start = start or (lambda work: threading.Thread(target=work, daemon=True).start())
         self.lock, self.records, self.todo, self.count = threading.Lock(), {}, {}, 0      # todo: {hash: (a refresh token waiting to be locked, its turn)}
         self.working, self.again, self.failed, self.told = False, False, None, set()
+        self.shut = None             # when KMS last said the key itself cannot be used: nothing is unlocked again for a while
         text = None
         try:
             text = keeper.load(NAME)
@@ -221,13 +229,20 @@ class Stay:
                 raise Gone
             if name in self.todo or not record["refresh"]:
                 raise NotNow
+            if self.shut is not None and 0 <= self.clock() - self.shut < AGAIN_SECONDS:
+                raise NotNow                             # the key said no a moment ago, and that was not about any one record
             locked, said = record["refresh"], words(self.server, record)
         try:
             token = self.key.unlock(locked, said).decode("ascii")
-        except kms.Refused:
+            self.shut = None
+        except kms.Refused:                              # the locked token itself will not do
             token = None
-        except Exception:  # noqa: BLE001  KMS could not be asked: that says nothing about the record
+        except Exception as e:  # noqa: BLE001  KMS could not be asked, or the key cannot be used just now: that says nothing about the record
+            if getattr(e, "about_the_key", False):
+                self.shut = self.clock()
+                self._tell("key", f"Kept sign-ins cannot be opened just now: {e} Nobody's is dropped for it; people see the sign-in card until the key can be used again.")
             raise NotNow from None
+        self.told.discard("key")
         if token is None or not TOKEN.fullmatch(token):
             with self.lock:
                 if (self.records.get(name) or {}).get("refresh") == locked:
@@ -266,7 +281,7 @@ class Stay:
                 for name, one, said in waiting:
                     try:
                         locked = self.key.lock(one[0].encode("ascii"), said)
-                    except kms.Refused as e:             # it will not be locked however often it is asked: not kept
+                    except kms.Refused as e:             # not something that can be locked at all: not kept
                         with self.lock:
                             if self.todo.get(name) is one:
                                 del self.todo[name]
@@ -276,6 +291,8 @@ class Stay:
                     except Exception as e:  # noqa: BLE001
                         failed = True
                         self._tell("lock", "A sign-in could not be kept yet: " + (str(e) if isinstance(e, kms.Unreachable) else f"({type(e).__name__}).") + " It will be tried again.")
+                        if getattr(e, "about_the_key", False):
+                            break                        # the key cannot be used: the rest would be told the same. All are tried again later
                         continue
                     with self.lock:
                         if self.todo.get(name) is one and name in self.records:      # not replaced, and not dropped, while KMS was asked

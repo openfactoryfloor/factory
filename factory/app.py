@@ -1135,6 +1135,7 @@ class SignIns:
         self.lock, self.pending, self.signed = threading.Lock(), {}, {}
         # Sign-ins kept beyond this run (stay.Stay), or None: then nothing of a sign-in outlives it.
         self.staying, self.waking = staying, {}          # waking: {a session's hash: whose turn it is to bring it back, and when that last failed}
+        self.usual = None            # (how many seconds the last session made here was to last, whether its token can be renewed): what a newcomer may expect
 
     def _sweep(self) -> None:
         now = self.clock()
@@ -1228,6 +1229,7 @@ class SignIns:
         held = {"projects": mine, "web": web, "token": pair["token"], "refresh": refresh, "token_until": now + lasts if lasts else None, "began": now, "kept": None,
                 "early": min(RENEW_BEFORE, lasts / 2) if lasts else 0, "renewing": threading.Lock(), "tried": None, "over": False,
                 "until": now + (min(RENEWED_SECONDS, pair.get("refresh_lasts") or RENEWED_SECONDS) if refresh else min(SESSION_SECONDS, lasts or SESSION_SECONDS))}
+        self.usual = (held["until"] - now, bool(refresh))
         if hasattr(mine, "renewer"):
             mine.renewer = lambda sent: self._renew(held, sent)
         if hasattr(mine, "unrenewed"):                   # the last try to renew could not be asked, and none has worked since
@@ -1511,6 +1513,18 @@ class SignIns:
             return None                                  # the token lapsed and could not be renewed: signed out
         return held["projects"]
 
+    def lasting(self, sid: str | None = None) -> tuple[int, bool]:
+        """What the page may truthfully tell somebody about a sign-in here: (how many seconds one lasts at most,
+        whether a restart of this server leaves it signed in). For the session `sid` names; for anybody else, as
+        the last session made here was (GitHub decides whether an app's tokens can be renewed, and it is known
+        only once somebody has signed in: until then, the week a renewable sign-in lasts). A sign-in outlives a
+        restart only when the server keeps sign-ins AND its token can be renewed: it is the refresh token that is
+        kept. Nothing secret is in either."""
+        with self.lock:
+            held = self.signed.get(sid) if isinstance(sid, str) else None
+            seconds, renewed = (held["until"] - held["began"], bool(held.get("refresh"))) if held is not None else self.usual or (RENEWED_SECONDS, True)
+        return max(1, int(seconds)), bool(renewed and self.staying is not None)
+
     def left(self, sid: str | None) -> int | None:
         """How many whole seconds this session has before it must end, rounded down; None when nobody is signed in
         by it. It only looks: nothing is renewed, brought back or asked of anybody. A hosted server gives the
@@ -1606,6 +1620,14 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
         def _mine(self) -> Projects | None:
             """Whose `Projects` this request is answered from: the server's own, or the signed-in person's."""
             return projects if signins is None else signins.projects_for(self._sid())
+
+        def _lasting(self, sid) -> dict:
+            """For /me on a hosted server, where the cookie outlives the browser being closed: how long a sign-in
+            lasts at most, and whether an update of the server leaves it signed in. The page says both in words."""
+            if not site.hosted:
+                return {}
+            seconds, survives = signins.lasting(sid)
+            return {"sign_in_lasts": seconds, "sign_in_survives_restart": survives}
 
         def _json(self, code: int, body: dict, cookie: str | None = None, lasts: int | None = None) -> None:
             self._cookie, self._lasts = cookie, lasts
@@ -1706,12 +1728,12 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 # A server people sign in to, and this person has not: it says so, and nothing else.
                 if where.rstrip("/") == "/api/v1/me":
                     return self._json(200, {"login": None, "where": "sign-in", "may": [], "sign_in": True, "signed_in": False, "let_in": signins.let_in or None,
-                                            "one_click": one_click, "sign_ins_kept": kept_in, "factory_version": __version__, "read_only": True})
+                                            "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(None), "factory_version": __version__, "read_only": True})
                 return self._json(401, {"error": "Sign in with GitHub to see this.", "sign_in": True})
             try:
                 code, body = answer(mine, self.path, self.headers)
                 if signins is not None and where.rstrip("/") == "/api/v1/me":
-                    body = {**body, "where": "sign-in", "sign_in": True, "signed_in": True, "one_click": one_click, "sign_ins_kept": kept_in}
+                    body = {**body, "where": "sign-in", "sign_in": True, "signed_in": True, "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(self._sid())}
             except Exception as e:  # noqa: BLE001  whatever went wrong, the page is told in words
                 code, body = 503, {"error": f"The factory could not work that out ({type(e).__name__}). Try reading again."}
             if code == 401 and signins is not None:      # the sign-in was ended (GitHub says no to every project): the cookie names nothing now

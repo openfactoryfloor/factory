@@ -46,13 +46,80 @@ python3 hosting/aws_floor.py create shop --repo OWNER/REPO --address https://sho
 python3 hosting/aws_floor.py list
 python3 hosting/aws_floor.py update --all --version 0.58.0
 python3 hosting/aws_floor.py update shop --decide on
+python3 hosting/aws_floor.py update shop --repo OWNER/REPO --repo OWNER/OTHER      # the floor's projects become exactly these
+python3 hosting/aws_floor.py update shop --secret factory/shop-sign-in             # one-click sign-in; `--secret none` takes it away
 ```
 
 - **`create`** makes what a floor needs and nothing more: one small service running one copy, a role that can read and write the floor's own folder of one private bucket in your own account (so one floor cannot read another's history, and a bucket of the same name in somebody else's account is never used), and the address. With `--zone` it writes the DNS records to that Route 53 zone, never over a name that already says something else; without, it prints them for you to add. A floor only looks unless you give `--decide`. Everything that can be refused is asked before anything is made: a role of the floor's name that allows other things, a bucket of the shared name that is not the tool's, and, with `--zone`, the address already in the zone. Run again, it carries on from where it stopped and makes nothing twice. It knows the bucket is its own by the tag `project=factory`, which it puts on last: a bucket without it that is empty, untagged and has no rule of anybody else's is one whose setting up was stopped part-way, and is finished. Any other bucket of that name is never taken over: `create` stops and changes nothing. So leave that tag on; if it is taken off a bucket in use, put it back.
-- **`update`** changes the version, or whether a named floor lets people decide, and nothing else: every other setting is read from the running floor and sent back as it was. It looks at every floor before it touches one, and stops if any is not running. After each it reads the floor back, and stops if App Runner has put the old version back. Updating a floor restarts it, which signs everybody out of it.
-- **After `create`** two things are left for a person: installing the GitHub App on the repository, and signing in.
+- **`update`** changes the version, whether a named floor lets people decide, a named floor's projects, or its secret, and nothing else: every other setting is read from the running floor and sent back as it was (its projects and its secret among them, when they are not what is being changed). It looks at every floor before it touches one, and stops if any is not running. After each it reads the floor back, and stops if App Runner has put the old version back. Updating a floor restarts it, which signs everybody out of it.
+- **`list`** shows each floor's version, whether it is running, whether it decides or only looks, how people sign in (`click` when it has a secret, `code` when not), its address and its projects: all of them, or the first and `+N more` when the line would be too long.
+- **After `create`** two things are left for a person: installing the GitHub App on the repository (on each, when there are several), and signing in.
 
 It costs what one small always-on App Runner service costs, for each floor, and a few pence of storage.
+
+**What it has been run against.** Everything the tool does is tested against a made-up AWS (`tests/test_hosting_aws.py`). The parts for several projects and for the secret, below, have so far been run against that only, and not yet against AWS itself: the first real run of each is a trial. The commands it sends are few and are named below, so they can be checked against AWS's own documentation.
+
+### Several projects on one floor
+
+A floor can serve several projects at one address. Give `--repo` once for each, up to fifty:
+
+```
+python3 hosting/aws_floor.py create shop --repo OWNER/SHOP --repo OWNER/TILL --address https://shop.floor.example.com \
+                                         --client-id Iv23... --version 0.57.0
+python3 hosting/aws_floor.py update shop --repo OWNER/SHOP --repo OWNER/TILL --repo OWNER/STOCK
+```
+
+- With one project the floor is set up exactly as before (`GITHUB_REPOSITORY`). With several it is given the list (`GITHUB_REPOSITORIES`, separated by commas) and not the single name. It needs a version of the app that reads the list.
+- **`update NAME --repo … --repo …` sets the floor's projects to exactly the ones given**, for one named floor. It is not "add": name every project the floor is to have. The tool says which were added and which were removed. `update` without `--repo` leaves the projects as they are.
+- **Removing a project deletes nothing.** What was kept for it stays in the floor's folder of the bucket; the floor just stops showing it. Delete it from the bucket yourself if you want it gone.
+- The floor keeps every project under its own folder of the bucket, so its role needs no more leave than it had, and one floor still cannot read another's.
+- **Install the GitHub App on each project.** The tool cannot do that, and a project without it cannot be read.
+- A project named twice (GitHub's names do not differ by their case), a name that is not `OWNER/REPO`, and more than fifty are refused before anything is changed.
+
+### One-click sign-in on a floor
+
+Without more, people sign in by typing a code. With the GitHub App's **client secret**, the app signs people in by one click instead ([Signing in with GitHub](APP.md#signing-in-with-github)). The client secret is a real secret: whoever has it can pass themselves off as the app. So it is kept in AWS Secrets Manager, App Runner hands it to the container when it starts, and **the tool never reads it and never sees it, and nor does a command line**. The tool asks Secrets Manager only whether the secret is there (`describe-secret`, which never answers with the value), and refuses by its own hand to send any other command to Secrets Manager.
+
+Step by step, for a floor called `shop` at `https://shop.floor.example.com`:
+
+1. **In the GitHub App's settings**, add the callback URL `https://shop.floor.example.com/signin/callback` (the floor's address, then `/signin/callback`), and press **Generate a new client secret**. GitHub shows the secret once. Copy it and do not put it anywhere else: not in a chat, a ticket, or a file in a repository.
+2. **Put it into Secrets Manager yourself**, in the same AWS account and region as the floor, as plain text: the value alone, not a key and a value. Either way below. Do **not** give it as an argument on a command line (`--secret-string THE-SECRET`): an argument is written into your shell's history, and can be read by anybody else on the machine while the command runs.
+
+   *In the console:* Secrets Manager, **Store a new secret**, **Other type of secret**, the **Plaintext** tab; clear what is in the box and paste the client secret, so that the box holds the secret and nothing else. Leave the encryption key as it is (`aws/secretsmanager`). Give it a name, such as `factory/shop-sign-in`. No rotation.
+
+   *From a command line,* typed at a prompt that does not show it, and passed to AWS as a file that is deleted straight after:
+
+   ```
+   ( umask 077                       # the file is readable by you alone
+     read -rs VALUE                  # paste the client secret and press Enter: nothing is shown
+     printf %s "$VALUE" > sign-in-secret.txt )
+   aws secretsmanager create-secret --name factory/shop-sign-in --secret-string file://sign-in-secret.txt
+   rm sign-in-secret.txt
+   ```
+
+   `read` and `printf` are part of the shell, so the secret is never an argument to a program, never in the history, and never on the screen. Do it in a directory of your own, not a shared one. The answer from AWS names the secret and does not show it.
+3. **Tell the floor:**
+
+   ```
+   python3 hosting/aws_floor.py update shop --secret factory/shop-sign-in
+   ```
+
+   (or its whole ARN; `create` takes `--secret` the same way). Before it changes anything the tool asks whether the secret is there, and refuses one that is not there, is marked to be deleted, or is in another account or region. It refuses, too, if the floor's role allows anything the tool did not give it, or can be taken by anybody but App Runner's running containers. Then it gives the floor's role leave to read **that one secret and no other** (a policy of its own on the role, called `read-sign-in-secret`), sets the floor to be handed the secret as `FACTORY_SIGN_IN_SECRET`, and restarts it. If App Runner will not start the floor with it and goes back to what ran before, the role's leave is put back as it was. `list` then shows `click` for the floor. It needs a version of the app that signs in by one click; an older one does not look at the setting and carries on with codes.
+
+**A key of your own.** A secret encrypted with the usual key (`aws/secretsmanager`) needs nothing more. If you chose a key of your own for it, the floor's role (`factory-floor-NAME`) also needs `kms:Decrypt` on that one key. The tool says so and does not give it. Allow the role in that key's own policy, and only that role, only that key; do not add a policy to the role itself, or the tool will find the role "allows other things" and refuse to change it.
+
+**Changing the secret (rotating it).** GitHub lets an app have two client secrets at once, so nobody need be locked out:
+
+1. In the GitHub App's settings, generate a new client secret. Leave the old one for now.
+2. Put the new value into the same secret in Secrets Manager: in the console, **Retrieve secret value**, **Edit**; or as in step 2 above with `aws secretsmanager put-secret-value --secret-id factory/shop-sign-in --secret-string file://sign-in-secret.txt` in place of the `create-secret` line.
+3. **Deploy the floor again.** This much is certain, from AWS's documentation: a running App Runner service does not pick up a changed value by itself; it reads secrets only when it is deployed. An `update` that changes something (a new version, say) deploys it. `update shop --secret factory/shop-sign-in` again does **not**: the floor is already so, and is left alone. To deploy it with nothing changed, ask App Runner: `aws apprunner start-deployment --service-arn ARN` (the ARN from `aws apprunner list-services`). That this reads the new value is what AWS's words say; it has not been tried here. Either way it restarts the floor, which signs everybody out.
+4. When people can sign in again, delete the old client secret in the GitHub App's settings.
+
+Naming a *different* secret (`update shop --secret factory/another`) also works: the floor may read both while it changes over, and only the new one once it runs with it.
+
+**Turning it off.** `python3 hosting/aws_floor.py update shop --secret none` takes the setting off the floor, and then takes away its role's leave to read the secret. People sign in by code again. The secret itself is left in Secrets Manager, and the client secret is still good at GitHub: delete both yourself if they are not wanted (in Secrets Manager, and in the GitHub App's settings), and take the callback URL off the app. A secret that really is called `none` can be named by its ARN.
+
+**What the tool asks of AWS for this**, and nothing else: `secretsmanager describe-secret`; `iam get-role`, `list-role-policies`, `list-attached-role-policies`; `iam put-role-policy` and `delete-role-policy` for the one policy `read-sign-in-secret`; and `apprunner create-service` or `update-service` with `RuntimeEnvironmentSecrets` naming the secret's ARN.
 
 ## Who is let in
 

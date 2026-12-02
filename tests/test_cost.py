@@ -26,8 +26,8 @@ def note(**said):
 class Hub:
     repo = "example/shop"
 
-    def __init__(self, runs, jobs=None, annotations=None):
-        self.runs, self.jobs, self.annotations, self.asked = runs, jobs or {}, annotations or {}, []
+    def __init__(self, runs, jobs=None, annotations=None, pulls=()):
+        self.runs, self.jobs, self.annotations, self.asked, self.pulls = runs, jobs or {}, annotations or {}, [], list(pulls)
 
     def get(self, path):
         self.asked.append(path)
@@ -36,6 +36,9 @@ class Hub:
             first, last = path.split("created=", 1)[1].split("&", 1)[0].split("..")
             mine = [r for r in self.runs if first <= r["created_at"] <= last][:1000]      # GitHub gives a thousand for a search, and no more
             return {"workflow_runs": mine[(page - 1) * 100:page * 100]}
+        if path.startswith("pulls?"):
+            page = int(path.rsplit("page=", 1)[1])
+            return sorted(self.pulls, key=lambda p: p["updated_at"], reverse=True)[(page - 1) * 100:page * 100]
         if path.startswith("actions/runs/"):
             return {"jobs": self.jobs.get(int(path.split("/")[2]), [])}
         if path.startswith("check-runs/"):
@@ -82,8 +85,8 @@ class Costs(unittest.TestCase):
         self.assertEqual((by["tests.yml"]["runs"], by["tests.yml"]["minutes"]["linux"], by["tests.yml"]["machine_usd"]), (3, 4, 0.024))
         self.assertEqual((by["deploy.yml"]["what"], by["deploy.yml"]["minutes"]["linux"]), ("the release of “api”", 10))
         self.assertEqual((report["machine_usd"], report["runs"], report["public"], report["model_calls"]), (0.08, 4, False, 0))
-        self.assertEqual(report["changes"], [{"change": 7, "runs": 2, "machine_usd": 0.024, "model_usd": 0.0}])
-        self.assertEqual(len(hub.asked), 7)                      # one question for each day: no run of these asks a model
+        self.assertEqual(report["changes"], [{"change": 7, "ended": "still open", "runs": 2, "machine_usd": 0.024, "model_usd": 0.0}])
+        self.assertEqual(len(hub.asked), 8)                      # one question for each day: no run of these asks a model
         self.assertIn("created=2026-11-24T12:00:00Z..2026-11-25T12:00:00Z", hub.asked[0])
 
     def test_exact_adds_up_each_jobs_minutes_by_the_kind_of_machine(self):
@@ -107,8 +110,59 @@ class Costs(unittest.TestCase):
         self.assertEqual((by["factory-reviewer.yml"]["calls"], by["factory-reviewer.yml"]["tokens"], by["factory-reviewer.yml"]["model_usd"]), (2, 1203, 0.04))
         self.assertEqual((by["factory-builder.yml"]["calls"], by["factory-builder.yml"]["model_usd"], by["tests.yml"]["calls"]), (1, 0.5, 0))
         self.assertEqual((report["model_usd"], report["model_calls"], report["model_runs_read"]), (0.54, 3, 2))
-        self.assertEqual(report["changes"][0], {"change": 9, "runs": 2, "machine_usd": 0.012, "model_usd": 0.04})
+        self.assertEqual(report["changes"][0], {"change": 9, "ended": "still open", "runs": 2, "machine_usd": 0.012, "model_usd": 0.04})
         self.assertFalse(any(p.startswith("actions/runs/2/") for p in hub.asked))      # the tests' run is not asked about
+
+    def test_cost_is_put_against_how_each_change_ended(self):
+        def on(n, file, start, end, branch, event="pull_request", source="example/shop"):
+            return {**run(n, file, start, end), "event": event, "head_branch": branch, "head_repository": {"full_name": source}}
+
+        def change(n, branch, opened, closed=None, merged=False, labels=(), state=None, source="example/shop"):
+            return {"number": n, "head": {"ref": branch, "repo": {"full_name": source}}, "created_at": opened, "closed_at": closed, "updated_at": closed or opened,
+                    "merged_at": closed if merged else None, "state": state or ("closed" if closed else "open"), "labels": [{"name": lb} for lb in labels]}
+        pulls = [change(1, "fix", "2026-11-30T09:00:00Z", "2026-11-30T11:00:00Z", merged=True),
+                 change(2, "idea", "2026-11-30T09:00:00Z", labels=["Factory-Bin"]),
+                 change(3, "old", "2026-11-30T09:00:00Z", "2026-11-30T10:00:00Z"),
+                 change(4, "fix", "2026-11-30T12:00:00Z"),                                     # the branch name used again, later
+                 change(5, "factory/item-8", "2026-11-30T14:03:00Z", labels=["factory-bin"]),
+                 change(6, "theirs", "2026-11-30T09:00:00Z", source="someone/shop")]
+        runs = [on(1, "tests.yml", "2026-11-30T09:01:00Z", "2026-11-30T09:03:00Z", "fix"),                       # #1, merged
+                on(2, "review.yml", "2026-11-30T11:00:30Z", "2026-11-30T11:01:30Z", "fix", "pull_request_target"),   # #1: started by its closing
+                on(3, "tests.yml", "2026-11-30T12:01:00Z", "2026-11-30T12:02:00Z", "fix"),                       # #4, the later one
+                on(4, "tests.yml", "2026-11-30T09:01:00Z", "2026-11-30T09:06:00Z", "idea"),                      # #2, in the bin
+                on(5, "tests.yml", "2026-11-30T09:01:00Z", "2026-11-30T09:02:00Z", "old"),                       # #3, closed
+                on(6, "tests.yml", "2026-11-30T10:30:00Z", "2026-11-30T10:31:00Z", "old"),                       # after #3 closed: no change's
+                on(7, "factory-builder.yml", "2026-11-30T14:00:00Z", "2026-11-30T14:04:00Z", "main", "workflow_dispatch"),   # built #5
+                on(8, "factory-builder.yml", "2026-11-30T15:00:00Z", "2026-11-30T15:04:00Z", "main", "workflow_dispatch"),   # built nothing
+                on(9, "gate.yml", "2026-11-30T09:01:00Z", "2026-11-30T09:02:00Z", "main", "issue_comment"),
+                on(10, "tests.yml", "2026-11-30T09:01:00Z", "2026-11-30T09:02:00Z", "theirs"),                   # the same branch name in this repository, not the fork's
+                on(11, "tests.yml", "2026-11-30T09:01:00Z", "2026-11-30T09:02:00Z", "theirs", source="someone/shop")]
+        cfg = {"raw": {"bin": {"label": "factory-bin"}}}
+        report = cost.gather(Hub(runs, pulls=pulls), cfg, 7, self.PRICES, False, NOW)
+        self.assertEqual([(o["ended"], o["changes"], o["runs"], o["machine_usd"]) for o in report["outcomes"]],
+                         [("merged", 1, 2, 0.018), ("in the bin", 2, 2, 0.054), ("closed without merging", 1, 1, 0.006), ("still open", 2, 2, 0.012)])
+        self.assertEqual(report["on_no_change"], {"runs": 4, "machine_usd": 0.042, "model_usd": 0.0})
+        self.assertEqual(sum(o["runs"] for o in report["outcomes"]) + report["on_no_change"]["runs"], report["runs"])
+        self.assertEqual([(c["change"], c["ended"]) for c in report["changes"][:3]], [(2, "in the bin"), (5, "in the bin"), (1, "merged")])      # the five that cost most, dearest first
+        self.assertEqual(len(report["changes"]), 5)
+        text = cost.render(report)
+        self.assertIn("in the bin                  2 changes     2 runs", text)
+        self.assertIn("on no one change", text)
+        self.assertFalse(report["changes_cut_short"])
+        without = cost.gather(Hub(runs, pulls=pulls), None, 7, self.PRICES, False, NOW)      # no factory file: no bin to be in
+        self.assertEqual([o["ended"] for o in without["outcomes"]], ["merged", "closed without merging", "still open"])
+
+    def test_two_changes_that_fit_a_run_are_none_and_changes_untouched_in_the_period_are_not_read(self):
+        both = [{"number": n, "head": {"ref": "fix"}, "created_at": "2026-11-30T09:00:00Z", "closed_at": None, "updated_at": "2026-11-30T09:00:00Z", "state": "open"} for n in (1, 2)]
+        long_ago = {"number": 3, "head": {"ref": "was"}, "created_at": "2026-10-01T09:00:00Z", "closed_at": None, "updated_at": "2026-10-01T09:00:00Z", "state": "open"}
+        runs = [{**run(1, "tests.yml", "2026-11-30T09:01:00Z", "2026-11-30T09:02:00Z"), "event": "pull_request", "head_branch": "fix"},
+                {**run(2, "tests.yml", "2026-11-30T09:01:00Z", "2026-11-30T09:02:00Z"), "event": "pull_request", "head_branch": "was"},
+                {**run(3, "tests.yml", "2026-11-30T09:01:00Z", "2026-11-30T09:02:00Z", pulls=[3]), "event": "pull_request", "head_branch": "was"}]
+        report = cost.gather(Hub(runs, pulls=[*both, long_ago]), None, 7, self.PRICES, False, NOW)
+        self.assertEqual((report["on_no_change"]["runs"], report["outcomes"]), (2, [{"ended": "still open", "changes": 1, "runs": 1, "machine_usd": 0.006, "model_usd": 0.0}]))
+        many = [{"number": n, "head": {"ref": f"b{n}"}, "created_at": "2026-11-30T09:00:00Z", "updated_at": "2026-11-30T09:00:00Z", "state": "open"} for n in range(1, 1002)]
+        self.assertTrue(cost.gather(Hub([], pulls=many), None, 7, self.PRICES, False, NOW)["changes_cut_short"])
+        self.assertIn("NOT EVERY CHANGE WAS READ", cost.render({**report, "changes_cut_short": True}))
 
     def test_a_public_repository_and_a_list_cut_short_are_said(self):
         busy = [run(n, "tests.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z", private=False) for n in range(2500)]      # one day with more than GitHub will list

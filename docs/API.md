@@ -55,7 +55,7 @@ Everything the status report says, as data (`python3 -m factory.status --json` g
 
 ## Who is looking
 
-`/projects` lists the projects: `{"projects": [{"id": "OWNER/REPO"}, …]}`. On a server people sign in to, it lists **only the projects the person asking is let in to**, each with what they may do there: `standing` (`admin`, `write` or `read`), `archived`, and `may` (as in `/access`, below). It may be empty: somebody signed in whom GitHub no longer lets in to anything. Every other request about a project they are not let in to answers 404 with the same body as a project the server has never heard of.
+`/projects` lists the projects: `{"projects": [{"id": "OWNER/REPO"}, …]}`. On a server people sign in to, it lists **only the projects the person asking is let in to**, each with what they may do there: `standing` (`admin`, `write` or `read`), `archived`, and `may` (as in `/access`, below). It is never empty on a guess. When GitHub says no to the person on every project, their sign-in is ended: this request, or the one about their last project, answers 401 with `sign_in: true`, `ended: "no_access"` and `error` in words, the session cookie is cleared, and their tokens are forgotten. When none can be listed because GitHub could not be asked about some, it answers 503 with `error` in words, and nobody is signed out. Every other request about a project they are not let in to answers 404 with the same body as a project the server has never heard of.
 
 `/me` says who is asking: `login` and `name` as GitHub gives them, `where` (`local`), and `may` (what they may do through this API: `look`, and `decide` when the server allows it and GitHub lets them write). On your own machine you are whoever the GitHub access belongs to (`gh auth login`, or the token given); GitHub is asked once, and again after five minutes if it would not say.
 
@@ -84,7 +84,7 @@ A hosted server will fill the same two answers from a sign-in with GitHub in pla
 
 ## Signing in
 
-On a server started with `--sign-in`, `/me` answers `sign_in: true` and `signed_in`, and `one_click` says which of the two ways the server signs people in. Until a person has signed in every other request answers 401 with `sign_in: true`. A session that has ended (its token could not be renewed) answers the same 401.
+On a server started with `--sign-in`, `/me` answers `sign_in: true` and `signed_in`, and `one_click` says which of the two ways the server signs people in. Until a person has signed in every other request answers 401 with `sign_in: true`. A session that has ended (its token could not be renewed) answers the same 401. The request that ends one because GitHub no longer lets the person in to any project here says so: the 401 also carries `ended: "no_access"`.
 
 **With a code** (`one_click: false`):
 
@@ -94,16 +94,16 @@ On a server started with `--sign-in`, `/me` answers `sign_in: true` and `signed_
 | Has the person approved? | `POST /api/v1/sign-in/check` | `state`: `waiting`, `signed_in`, `refused` or `expired`; on a hosted server also `not_allowed` (GitHub does not let them in to this project) and `unchecked` (GitHub would not say) |
 | End | `POST /api/v1/sign-out` | clears the session |
 
-These are POSTs under the same rules as deciding (the server's own page only). GitHub is asked no more often than it said. The device code and the token never leave the server ([`factory/signin.py`](../factory/signin.py)).
+These are POSTs under the same rules as deciding (the server's own page only). GitHub is asked no more often than it said. A server that signs people in with one click (`one_click: true`) refuses the first two: 403 with `error` in words, no cookie, and nothing asked of GitHub ([why](HOSTING.md#signing-in-with-one-click)). The device code and the token never leave the server ([`factory/signin.py`](../factory/signin.py)).
 
 **With one click** (`one_click: true`: a [hosted server](HOSTING.md#signing-in-with-one-click) given the GitHub App's client secret). These two are visits a browser makes, not requests a script sends, and they answer with a redirect or a small page, never JSON:
 
 | | Request | Answer |
 |---|---|---|
 | Begin | `GET /signin/start` | 302 to `https://github.com/login/oauth/authorize`, with the app's client id, this server's own callback address, a `state` and a PKCE challenge (`S256`); sets `__Host-factory_signin` (`SameSite=Lax`, ten minutes), which ties the browser to the attempt. Takes nothing from its own address: a query string is ignored. Refused when another website began the visit (`Sec-Fetch-Site: cross-site`), with 429 for a caller who begins too often, and with 503 when the house is full, each on a page in words |
-| GitHub sends the browser back | `GET /signin/callback?code=…&state=…` | 200 with a small page that goes to `/`, and the session cookie, when the `state` is the attempt's, the attempt is this browser's and unused, GitHub swaps the code, and the door lets the person in. Otherwise a page saying why in words, with a link to begin again: 400 (not this browser's attempt, used already, older than ten minutes, or the state does not match), 403 (refused on GitHub, the code would not swap, or the person is not let in), 503 (GitHub could not be asked, or would not say whether they are let in) |
+| GitHub sends the browser back | `GET /signin/callback?code=…&state=…` | 200 with a small page that goes to `/`, and the session cookie, when the `state` is the attempt's, the attempt is this browser's and unused, GitHub swaps the code, and the door lets the person in. Otherwise a page saying why in words, with a link to begin again: 400 (not this browser's attempt, used already, older than ten minutes, or the state does not match: that last one leaves the attempt and its cookie as they were), 403 (refused on GitHub, the code would not swap, or the person is not let in), 503 (GitHub could not be asked, or would not say whether they are let in) |
 
-An attempt is good once, whatever comes of it. Nothing from the callback's address is ever put into a page or decides where the browser goes next. The `state`'s other half, the PKCE verifier, the client secret, the token and the refresh token never leave the server. `POST /api/v1/sign-out` ends a session begun either way.
+An attempt is good once: a callback that carries its `state` spends it, whatever comes of it. One without it, or with a wrong one, is refused without GitHub being asked and spends nothing, until the fifth such, which spends the attempt. Nothing from the callback's address is ever put into a page or decides where the browser goes next. The `state`'s other half, the PKCE verifier, the client secret, the token and the refresh token never leave the server. `POST /api/v1/sign-out` ends a session begun either way.
 
 A [hosted server](HOSTING.md) (`--hosted https://NAME`) answers at that address only, expects `Origin: https://NAME` on every POST, names its cookie `__Host-factory_session`, says in `/me` whom it lets in (`let_in`: `write` or `read`), answers 429 to a caller who begins sign-ins too often (either way), and answers `ok` at `/healthz`. It may answer for [several projects](HOSTING.md#several-projects-on-one-server): then `/projects` is the list of the asker's own.
 
@@ -146,9 +146,10 @@ What the factory cost to run over the last seven days, and how that has moved. T
 
 | Status | Meaning |
 |---|---|
+| 401 | Nobody is signed in with this request (`sign_in: true`). With `ended: "no_access"`: the sign-in was ended just now, because GitHub no longer lets the person in to any project here |
 | 403 | You may not look at this |
 | 404 | Nothing at that address, or a project this server does not answer for. On a server people sign in to, a project the asker is not let in to answers this too, word for word |
-| 503 | A fair question that could not be answered now: GitHub refused or could not be reached, or the factory file cannot be used. `error` says which, in words safe to show |
+| 503 | A fair question that could not be answered now: GitHub refused or could not be reached, or the factory file cannot be used. `error` says which, in words safe to show. On a server people sign in to, this is also the answer about a project the asker has been let in to when GitHub refuses their token and could not be asked to renew it |
 
 ## Built to be hosted
 

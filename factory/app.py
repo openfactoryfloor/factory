@@ -168,6 +168,13 @@ class CannotAnswer(Exception):
     """The question was a fair one and could not be answered now. The message is safe to show."""
 
 
+class SignedOut(Exception):
+    """GitHub says no to this person on every project here, so their sign-in was ended. The message is safe to show."""
+
+
+NO_ACCESS = "GitHub no longer lets you in to any project here, so you have been signed out."
+
+
 def who(headers) -> dict:
     """Who is asking, and what they may do. On your own machine that is you, and you may look.
 
@@ -741,7 +748,13 @@ class Floors:
         project (NotFound: the same answer as for a name it has never heard of), so nobody learns which projects a
         server hosts by asking;
       - when GitHub cannot say, the project is not shown. Somebody GitHub said yes to a short while ago goes on
-        being shown it for a while (`Projects._still_let_in`), project by project.
+        being shown it for a while (`Projects._still_let_in`), project by project;
+      - when GitHub says no on EVERY project (an answer on each, none of them old), the sign-in is ended
+        (`_all_no`, SignedOut). When it lets them in to none and would not say about some, nobody is signed out
+        and nothing is listed on a guess: the listing says GitHub could not be asked (CannotAnswer);
+      - when GitHub refuses the token itself and the renewal that would mend it could not be asked, that is no
+        answer about any project: a project they have been let in to says GitHub could not be asked, and is
+        asked about again as soon as the renewal may be tried again (RENEW_AGAIN), not a minute later.
 
     A project this session has never been let in to is not asked about when it is named in a question: only the
     door and the listing ask. So how long an answer takes says nothing either.
@@ -753,9 +766,12 @@ class Floors:
         self.token, self.clock, self.floors = token, clock, {}
         self.asking, self.me = threading.Lock(), None
         self._whoami = whoami or (lambda: github_login(self.token))
-        self.refused = {}            # project: (when, False for GitHub's no or None for no answer): not asked again for REFUSED_SECONDS
+        self.refused = {}            # project: (when, False for GitHub's no or None for no answer, how long it is not asked again,
+                                     # whether it is no answer because the token's renewal could not be asked)
         self.known = set()           # the projects GitHub has let this person in to at some time in this session
         self.renewer = None          # set by SignIns: the way to a renewed token when GitHub refuses this one (Renewing)
+        self.unrenewed = None        # set by SignIns: says whether the token's renewal could not be asked of GitHub when last tried
+        self.closer = None           # set by SignIns: ends the session, when GitHub says no to this person on every project
 
     def whoami(self) -> dict | None:
         """Who the token is, asked of GitHub once for all the person's floors."""
@@ -785,8 +801,9 @@ class Floors:
         if floor.room is None:
             return True
         held = self.refused.get(project)
-        if held and self.clock() - held[0] < REFUSED_SECONDS:
+        if held and 0 <= self.clock() - held[0] < held[2]:
             return held[1]
+        verdict, wait, unasked = None, REFUSED_SECONDS, False
         try:
             floor._still_let_in(project)
             self.refused.pop(project, None)
@@ -796,10 +813,36 @@ class Floors:
             # GitHub's no is a standing that is not let in, or "no such project" for them. Anything else is no answer.
             cause = e.__cause__
             verdict = False if cause is None or (isinstance(cause, urllib.error.HTTPError) and cause.code == 404) else None
+            # GitHub refused the token itself, and the renewal that would have mended it could not be asked: that
+            # says nothing about the project. Not a yes; asked again as soon as the renewal may be tried again.
+            if isinstance(cause, urllib.error.HTTPError) and cause.code == 401 and self._unrenewed():
+                wait, unasked = RENEW_AGAIN, True
         except Exception:  # noqa: BLE001  whatever went wrong, it is not a yes
             verdict = None
-        self.refused[project] = (self.clock(), verdict)
+        self.refused[project] = (self.clock(), verdict, wait, unasked)
         return verdict
+
+    def _unrenewed(self) -> bool:
+        try:
+            return bool(self.unrenewed and self.unrenewed())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _unasked(self, project: str) -> bool:
+        """Was the last answer about this project no answer at all, because the token's renewal could not be asked?"""
+        held = self.refused.get(project)
+        return bool(held and held[1] is None and held[3] and 0 <= self.clock() - held[0] < held[2])
+
+    def _all_no(self) -> None:
+        """When GitHub's last word on EVERY project here is a no (an answer, each of them, and none of them old),
+        this person is no longer anybody this server is for: the session is ended (`closer`), and SignedOut says
+        so. One project GitHub would not answer about is enough to leave them be: nobody is signed out on a blip."""
+        now = self.clock()
+        said = [self.refused.get(name) for name in self.floors]
+        if self.closer is None or not said or not all(one and one[1] is False and 0 <= now - one[0] < one[2] for one in said):
+            return
+        self.closer()
+        raise SignedOut(NO_ACCESS)
 
     def _ask_all(self) -> dict:
         names = list(self.floors)
@@ -817,7 +860,15 @@ class Floors:
         return "unchecked" if any(verdict is None for verdict in found.values()) else "not_allowed"
 
     def names(self) -> list[str]:
-        return [name for name, verdict in self._ask_all().items() if verdict is True]
+        """The projects GitHub lets this person in to now. With none: SignedOut when GitHub said no to every one
+        (the session is ended), CannotAnswer when it would not say about some. Never an empty list on a guess."""
+        found = self._ask_all()
+        yes = [name for name, verdict in found.items() if verdict is True]
+        if not yes and found:
+            self._all_no()
+            if any(verdict is None for verdict in found.values()):
+                raise CannotAnswer("GitHub could not be asked which projects here are open to you. Try again shortly.")
+        return yes
 
     def listing(self) -> list[dict]:
         """The projects this person is let in to, each with what they may do there. One GitHub will not answer
@@ -851,8 +902,17 @@ class Floors:
         verdict = self._let_in(project)
         if verdict is True:
             return floor
-        if verdict is None and getattr(floor, "let_in_at", None) is not None:      # GitHub said yes before, and now does not answer
+        # GitHub said yes before, and now does not answer; or it refused the token and could not be asked to renew it.
+        if verdict is None and (getattr(floor, "let_in_at", None) is not None or self._unasked(project)):
             raise CannotAnswer("GitHub could not be asked whether this project is still open to you. Try again shortly.")
+        if verdict is False:
+            # Perhaps the last floor that was theirs. When GitHub's last word on every floor they have been let in
+            # to is a no, it is asked about the rest as well (as the listing asks), and if every answer is a no
+            # the sign-in ends here.
+            now = self.clock()
+            if all((one := self.refused.get(name)) and one[1] is False and 0 <= now - one[0] < one[2] for name in self.known):
+                self._ask_all()
+                self._all_no()
         raise NotFound(project)
 
 
@@ -931,7 +991,12 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
                      "read_only": not getattr(projects, "deciding", False)}
     if path == "/api/v1/projects":
         # Behind a sign-in: only the projects this person is let in to, each with what they may do there (Floors).
-        return 200, {"projects": projects.listing() if isinstance(projects, Floors) else [{"id": name} for name in projects.names()]}
+        try:
+            return 200, {"projects": projects.listing() if isinstance(projects, Floors) else [{"id": name} for name in projects.names()]}
+        except SignedOut as e:
+            return 401, {"error": str(e), "sign_in": True, "ended": "no_access"}
+        except CannotAnswer as e:
+            return 503, {"error": str(e)}
     route = ROUTE.fullmatch(path)
     if not route or not PROJECT.fullmatch(route["project"]):
         return 404, {"error": "There is nothing at that address."}
@@ -946,6 +1011,8 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
         body = getattr(projects, {"cost": "what_it_cost"}.get(route["what"], route["what"]))(route["project"])
     except NotFound:
         return 404, {"error": "This server does not answer for that project."}
+    except SignedOut as e:
+        return 401, {"error": str(e), "sign_in": True, "ended": "no_access"}
     except CannotAnswer as e:
         return 503, {"error": str(e)}
     return 200, body
@@ -971,6 +1038,8 @@ def act(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
         return 200, projects.act(route["project"], route["what"], asked)
     except NotFound:
         return 404, {"error": "This server does not answer for that project."}
+    except SignedOut as e:
+        return 401, {"error": str(e), "sign_in": True, "ended": "no_access"}
     except decide.NotKnown as e:
         return 409, {"error": str(e), "not_known": True}
     except (decide.Refused, CannotAnswer) as e:
@@ -984,6 +1053,7 @@ RENEWED_SECONDS = 7 * 24 * 3600  # how long a sign-in lasts at most when its tok
 RENEW_BEFORE = 600               # a token is renewed this long before it lapses (a reading can take a minute or more)
 RENEW_AGAIN = 30                 # when GitHub could not be asked to renew, it is not asked again sooner than this
 ATTEMPT_SECONDS = 600            # how long a one-click sign-in has to come back from GitHub: as long as GitHub's own code lasts
+WRONG_STATES = 5                 # how many times a browser may come back without the attempt's own state before the attempt is spent
 MAX_SESSIONS = 200               # people signed in or signing in at once. When that is reached, a sign-in begun and never
                                  # finished gives up its place to a new one, the oldest first: codes nobody typed in cannot
                                  # keep people out for long.
@@ -1006,12 +1076,19 @@ class SignIns:
     flow). Either way the token is the person's, the door then asks GitHub what they may do on each project, and
     the same places and limits apply.
 
+    ONE WAY OR THE OTHER, never both. A code can be begun by one person and typed in by another who was talked
+    into it, and the one who began it is then signed in as the one who typed. One click cannot be turned that
+    way. So a server that has the secret refuses the code way altogether (`begin`), and asks GitHub nothing.
+
+    WHEN THE DOOR SAYS NO TO EVERYTHING. Somebody GitHub no longer lets in to any project here (an answered no on
+    each, never "could not say") is signed out: the session and both tokens are forgotten (`_close`).
+
     A SIGN-IN THAT GOES ON. A GitHub App's token lasts eight hours and comes with a refresh token, good once, for
     the next pair. Both are kept here, in memory, with the session. The token is renewed shortly before it lapses,
     when the person next asks for something (`projects_for`), or when GitHub refuses it (`Renewing`): one renewal
     at a time for a session. If GitHub refuses the renewal the session ends, and the person signs in again."""
 
-    def __init__(self, client_id: str, project, deciding: bool = False, opener=urllib.request.urlopen, clock=time.time, make=None, let_in: str = "", standing=None, history=None,
+    def __init__(self, client_id: str, project, deciding: bool = False, opener=signin.straight, clock=time.time, make=None, let_in: str = "", standing=None, history=None,
                  secret: str = "", address: str = ""):
         # The clock is the wall's: a session's hours pass while the machine sleeps too.
         self.client_id, self.deciding, self.opener, self.clock = client_id, deciding, opener, clock
@@ -1090,7 +1167,10 @@ class SignIns:
             self.pending[held] = wait
 
     def begin(self) -> tuple[str, dict]:
-        """With a code: (a new session id, what the page shows: the code to type and where)."""
+        """With a code: (a new session id, what the page shows: the code to type and where). Refused, with nothing
+        asked of GitHub, on a server that signs people in with one click."""
+        if self.one_click:
+            raise signin.SignInError(NO_CODE)
         self._room_for_one()
         found = signin.begin(self.client_id, self.opener)
         sid = secrets.token_urlsafe(32)
@@ -1129,7 +1209,21 @@ class SignIns:
                 "until": now + (min(RENEWED_SECONDS, pair.get("refresh_lasts") or RENEWED_SECONDS) if refresh else min(SESSION_SECONDS, lasts or SESSION_SECONDS))}
         if hasattr(mine, "renewer"):
             mine.renewer = lambda sent: self._renew(held, sent)
+        if hasattr(mine, "unrenewed"):                   # the last try to renew could not be asked, and none has worked since
+            mine.unrenewed = lambda: held["tried"] is not None and not held["over"]
+        if hasattr(mine, "closer"):
+            mine.closer = lambda: self._close(held)
         return held
+
+    def _close(self, held: dict) -> None:
+        """End a session from the inside: GitHub says no to this person on every project (Floors). Nothing of
+        theirs is kept: the session, the token and the refresh token are let go, and no renewal is made after."""
+        held["over"] = True
+        with self.lock:
+            self.signed = {sid: one for sid, one in self.signed.items() if one is not held}
+        held.update(token=None, refresh=None, token_until=None)
+        if hasattr(held["projects"], "renew"):
+            held["projects"].renew("")                   # the floors hold no token either
 
     def _renew(self, held: dict, sent: str | None = None) -> str | None:
         """The session's token, renewed first when it is time. `sent` is a token GitHub has just refused: renewed
@@ -1152,8 +1246,12 @@ class SignIns:
             try:
                 pair = signin.renew(self.client_id, held["refresh"], self._secret() if held["web"] else None, self.opener)
             except Exception:  # noqa: BLE001  GitHub could not be asked, which says nothing either way: the token held may still be good
-                held["tried"] = now
-                return held["token"] if sent is None else None
+                # Marked when the try ENDS. It may have hung for its whole timeout with others queued behind it:
+                # marked from before the wait, each of them would find the mark already old and hang in turn.
+                held["tried"] = self.clock()
+                return None if held["over"] else held["token"] if sent is None else None
+            if held["over"]:                             # signed out while GitHub was being asked (`_close`): nothing is kept
+                return None
             if pair is None:                             # GitHub says no: the sign-in is over
                 held["over"] = True
                 with self.lock:
@@ -1212,19 +1310,28 @@ class SignIns:
         (how it went, the new session's id when signed in, the person's GitHub name when they are known and not
         let in). How it went: "" signed in; "expired" this browser began no sign-in that is still waiting (or it
         was used already: an attempt is good once, whatever comes of it); "mismatch" the state is not this
-        sign-in's; "refused_there" GitHub said the person did not approve; "refused" GitHub would not swap the
+        sign-in's (nothing is asked of GitHub, and the attempt is not spent by it until WRONG_STATES such
+        visits); "refused_there" GitHub said the person did not approve; "refused" GitHub would not swap the
         code; "unreachable" GitHub could not be asked; "not_allowed" and "unchecked" as the door says."""
         with self.lock:
             self._sweep()
             wait = self.pending.get(held) if isinstance(held, str) else None
             if wait is None or not wait.get("web") or wait.get("used"):
                 return "expired", None, None
-            wait["used"] = True                          # once only. It keeps its place until this is done.
+            # The attempt is spent only by a visit that carries its own state: that is what GitHub sends back, and
+            # no other website can know it. A visit without it (any site can send a browser here, and the browser
+            # brings the attempt's cookie along) is refused and the attempt stays good for the real way back. The
+            # state is 43 random characters, compared in constant time, and after WRONG_STATES wrong ones the
+            # attempt is spent anyway: nothing is to be had by guessing.
+            if not isinstance(state, str) or not hmac.compare_digest(state.encode("utf-8", "replace"), wait["state"].encode()):
+                wait["wrong"] = wait.get("wrong", 0) + 1
+                if wait["wrong"] >= WRONG_STATES:
+                    del self.pending[held]
+                return "mismatch", None, None
+            wait["used"] = True                          # once only, whatever comes of it. It keeps its place until this is done.
         how, mine, pair, name = "refused", None, None, None
         try:
-            if not isinstance(state, str) or not hmac.compare_digest(state.encode("utf-8", "replace"), wait["state"].encode()):
-                how = "mismatch"
-            elif refused:
+            if refused:
                 how = "refused_there"
             elif isinstance(code, str) and signin.CODE.fullmatch(code):
                 pair = signin.exchange(self.client_id, self._secret(), code, self.redirect, wait["verifier"], self.opener)
@@ -1286,6 +1393,7 @@ SAID_PAGE = """<!doctype html>
 </main>{script}</body></html>
 """
 AGAIN = (("/signin/start", "Try again"), ("/", "Back to the factory"))
+NO_CODE = "This server signs people in with one click, not with a code. Use the \"Sign in with GitHub\" button on its page."
 SIGN_IN_SAID = {
     "expired": (400, "That sign-in cannot be finished", ["This browser did not begin it, or it was used already, or it took longer than ten minutes.", "Nothing was signed in."]),
     "mismatch": (400, "That sign-in cannot be finished", ["What came back from GitHub does not match the sign-in this browser began.", "Nothing was signed in."]),
@@ -1388,7 +1496,9 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 sent = {}
             one = lambda name: sent[name][0] if len(sent.get(name) or []) == 1 else None      # noqa: E731
             how, sid, name = signins.came_back(self._held(attempt_cookie), one("state"), one("code"), refused="error" in sent)
-            gone = (self._attempt(),)                        # the attempt is over, however it went
+            # The attempt is over, however it went: except when the visit did not carry the attempt's own state.
+            # Then it may not be GitHub's way back at all, and the browser keeps what ties it to its attempt.
+            gone = () if how == "mismatch" else (self._attempt(),)
             if not how:
                 # Signed in. The session's cookie is `SameSite=Strict`, and this visit was begun by github.com, so
                 # the browser is not simply sent on: it is shown this page, which goes to the floor itself. That
@@ -1430,6 +1540,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                     body = {**body, "where": "sign-in", "sign_in": True, "signed_in": True, "one_click": one_click}
             except Exception as e:  # noqa: BLE001  whatever went wrong, the page is told in words
                 code, body = 503, {"error": f"The factory could not work that out ({type(e).__name__}). Try reading again."}
+            if code == 401 and signins is not None:      # the sign-in was ended (GitHub says no to every project): the cookie names nothing now
+                return self._json(code, body, cookie="")
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
 
         def do_POST(self):                               # noqa: N802
@@ -1446,6 +1558,10 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             if not 0 <= length <= 4096:
                 return self._send(400, "application/json; charset=utf-8", b'{"error": "The request could not be read."}')
             sent, where = self.rfile.read(length), self.path.split("?", 1)[0].rstrip("/")
+            if signins is not None and signins.one_click and where in ("/api/v1/sign-in", "/api/v1/sign-in/check"):
+                # A server that signs people in with one click refuses the code way, whole: nothing is begun,
+                # nothing is asked of GitHub, nobody is signed out, and no cookie is set.
+                return self._json(403, {"error": NO_CODE})
             if signins is not None and where in ("/api/v1/sign-in", "/api/v1/sign-in/check", "/api/v1/sign-out"):
                 try:
                     if where == "/api/v1/sign-in":
@@ -1469,6 +1585,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 code, body = act(mine, self.path, self.headers, sent)
             except Exception as e:  # noqa: BLE001  it may or may not have been sent: say so, never just hang up
                 code, body = 409, {"error": f"Something went wrong here ({type(e).__name__}), so it is not known whether this was done. Look on GitHub before trying again.", "not_known": True}
+            if code == 401 and signins is not None:
+                return self._json(code, body, cookie="")
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
 
         def log_message(self, *args):                    # quiet: the terminal is for the address and for failures

@@ -182,7 +182,7 @@ const NS = "http://www.w3.org/2000/svg";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
 const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
-const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; throw no; } return body; };
+const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; throw no; } return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
 const BELT = 232, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
@@ -1300,7 +1300,7 @@ function writeLog() {
 // and the last one chosen is remembered in this browser. Going to another floor loads the page afresh: nothing
 // read, drawn or opened for one floor is ever carried into another.
 const FLOOR = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
-let floors = [], floorNote = "", me = null;
+let floors = [], floorNote = "", me = null, endedWhy = "";
 const recall = () => { try { return localStorage.getItem("factory.floor") || ""; } catch (e) { return ""; } };
 const remember = name => { try { if (name) localStorage.setItem("factory.floor", name); else localStorage.removeItem("factory.floor"); } catch (e) { /* a browser that keeps nothing: the address still says which */ } };
 const briefly = (key, value) => { try { if (value === undefined) { const was = sessionStorage.getItem(key); sessionStorage.removeItem(key); return was; } sessionStorage.setItem(key, value); } catch (e) { /* said or not, the page goes on */ } return null; };
@@ -1447,10 +1447,13 @@ document.getElementById("refresh").addEventListener("click", () => { pause(); at
 // and for no longer than the code lasts.
 let oneClick = false;
 function askToSignIn() {
-  if (state || document.getElementById("nofloor").hidden === false) { briefly("factory.ended", "1"); return location.reload(); }      // a session that ended: nothing of it stays in the page
+  if (state || document.getElementById("nofloor").hidden === false) { briefly("factory.ended", endedWhy || "1"); return location.reload(); }      // a session that ended: nothing of it stays in the page
   hideFloor();
   document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("foot").textContent = "Nothing is shown until you have signed in.";
-  document.getElementById("signin-ended").hidden = !briefly("factory.ended");
+  // Why the last sign-in ended, when the server said: it signs somebody out when GitHub no longer lets them in to any project here.
+  const ended = briefly("factory.ended") || endedWhy, said = document.getElementById("signin-ended");
+  if (ended === "no_access") said.textContent = "GitHub no longer lets you in to any project here, so you have been signed out. Ask whoever runs the project for access, then sign in again.";
+  said.hidden = !ended;
   document.getElementById("signin").hidden = false; document.getElementById("signin-code").hidden = true; document.getElementById("signin-go").hidden = false;
 }
 document.getElementById("signin-go").addEventListener("click", async () => {
@@ -1482,8 +1485,8 @@ document.getElementById("nofloor-out").addEventListener("click", signOut);
 (async () => {
   try { me = await api("me"); } catch (e) { /* an older or broken server: read as before */ }
   if (named()) remember(named());                          // a link to one floor: still the one wanted after signing in
+  if (me && me.sign_in) oneClick = !!me.one_click;        // also for somebody signed in: their sign-in may end while they look
   if (me && me.sign_in && !me.signed_in) {
-    oneClick = !!me.one_click;
     const who = document.getElementById("signin-who");
     if (me.let_in) { who.textContent = me.let_in === "write" ? "It is open to people GitHub lets write to the project." : "It is open to people GitHub lets read the project."; who.hidden = false; }
     return askToSignIn();

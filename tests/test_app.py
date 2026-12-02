@@ -383,7 +383,8 @@ class Page(unittest.TestCase):
                     self.assertGreaterEqual(at - bw / 2, left, (wide, count))
         # Its words are fitted to the room on both sides of it, and so are the words that stand beside a line's stations.
         self.assertIn('["holding bay: held for a person", "held for a person", "held"], "wait", 2 * Math.min(gx - BAY_LEFT, liveX - BAY_CLEAR - gx))', build)
-        self.assertIn("(stations.length ? x0 + step / 2 - pw / 2 : x1) - 84 - 8, [34, 26, 18, 10].map(most => \"takes changes to \" + short(", build)
+        self.assertIn("(stations.length ? x0 + step / 2 - pw / 2 : x1) - 84 - 8, takes(line)));", build)
+        self.assertIn('const takes = line => [34, 26, 18, 10].map(most => "takes changes to " + short(', self.part("// Quiet lines are drawn folded.", "function build() {"))
         self.assertIn("const binRoom = (G.lastBay == null ? W : G.lastBay) - 10 - (G.binX + 96);", build)
         self.assertNotIn("if (W >= 1150)", build)
 
@@ -398,6 +399,127 @@ class Page(unittest.TestCase):
         self.assertIn('spots["gate:" + line.id] = {', bay)                       # where a held crate is set down (liveLayout: "gate:" + l.line)
         self.assertNotIn("if (gated) {", bay)                                    # drawn for every line, gate or none
         self.assertIn("if (!stations.length) bay.prepend(", bay)                 # a line that names no station: its bay hangs from the belt
+
+    def test_a_quiet_line_is_folded_and_a_line_with_anything_on_it_is_always_open(self):
+        wanted = self.part("function foldsWanted(", "function quietWords(")
+        # Now: what the last reading puts on the line, and a release that is held, undone or failed there.
+        self.assertIn("for (const c of liveLayout()) note(c.where);", wanted)
+        self.assertIn('if (l.now && ["held", "undone", "failed"].includes(l.now.what)) busy.add(l.line);', wanted)
+        # In the replay: what stands on the line at the step shown, the step's own line, and where what it moves set out from.
+        self.assertIn("const here = pastLayout(at).crates, step = past.steps[at]", wanted)
+        self.assertIn("if (step && step.line) busy.add(step.line);", wanted)
+        self.assertIn("for (const c of pastLayout(at - 1).crates) if (stands.get(c.id) !== c.where) note(c.where);", wanted)
+        self.assertIn('!w.startsWith("dock:")', wanted)                         # what a line has released is in "completed": it does not keep the line open
+        # Folded only when quiet and not opened by a person: whatever the person chose, a line with something on it is open.
+        self.assertIn("quiet = ids.filter(id => !chosen.has(id) && !busy.has(id))", wanted)
+        build = self.part("function build() {", "function lineNow(")
+        self.assertIn("if (nLines > 1 && !folds.busy.has(line.id)) {", build)    # the control that folds a line is only on one with nothing on it
+
+    def test_a_floor_of_one_line_is_never_folded_and_is_laid_out_by_the_sums_it_always_was(self):
+        wanted = self.part("function foldsWanted(", "function quietWords(")
+        self.assertIn('if (ids.length < 2) return {folded: new Set(), sized: new Set(), busy: new Set(ids), key: ""};', wanted)
+        build = self.part("function build() {", "function lineNow(")
+        self.assertIn("all.hidden = nLines < 2;", build)                         # and nothing to open or fold them all with
+        self.assertLess(build.index("all.hidden = nLines < 2;"), build.index("key.offsetHeight"))      # hidden before the key is measured, so the floor gets the room it had
+        self.assertIn('<button id="foldall" type="button" hidden></button>', pathlib.Path(app.PAGE).read_text(encoding="utf-8"))
+        # The page's own sums, done again here. With nothing folded every line is where it was: 222 below the one
+        # before, the first 78 under the return belt, and the floor as tall as it was, with a bin and without.
+        fold = self.part("// Quiet lines are drawn folded.", "function build() {")
+        up, down, fold_up, fold_first = (int(n) for n in re.search(r"const LINE_UP = (\d+), LINE_DOWN = (\d+), FOLD_UP = (\d+), FOLD_FIRST = (\d+), FOLD_DOWN = BT \+ 8;", fold).groups())
+        self.assertIn("const beltsAt = (top, folds) => { let y = top; return shape.lines.map((line, i) => { const f = folds.has(line.id); y += f ? (i ? FOLD_UP : FOLD_FIRST) : LINE_UP; const here = y; y += f ? FOLD_DOWN : LINE_DOWN; return here; }); };", fold)
+        self.assertIn("return (ys.length ? ys[ys.length - 1] : top2 + LINE_UP) + BT + (shape.bin ? 158 : lastFolded(set) ? 24 : 112); };", build)
+        belt, thick = 232, 36
+        fold_down, top2 = thick + 8, belt + thick + 132 + thick + 28
+
+        def belts(folded):
+            y, out = top2, []
+            for i, f in enumerate(folded):
+                y += (fold_up if i else fold_first) if f else up
+                out.append(y)
+                y += fold_down if f else down
+            return out
+
+        def high(folded, has_bin):
+            ys = belts(folded)
+            return (ys[-1] if ys else top2 + up) + thick + (158 if has_bin else 24 if folded and folded[-1] else 112)
+        for n in range(0, 7):
+            self.assertEqual(belts([False] * n), [top2 + 78 + i * 222 for i in range(n)])
+            for has_bin in (True, False):
+                self.assertEqual(high([False] * n, has_bin), belt + thick + 132 + thick + 28 + (max(n, 1) - 1) * 222 + 78 + thick + (158 if has_bin else 112))
+        # Folded, a line takes its belt and a little: the turntable where it begins (ten wider than the belt) clears
+        # the next one's, and the first leaves "completed" the room for its name (26 above the belt).
+        self.assertGreaterEqual(fold_up + fold_down, thick + 10 + 4)
+        self.assertLessEqual(fold_up + fold_down, 56)
+        self.assertGreaterEqual(fold_first, 26 + 4)
+        self.assertLess(high([True] * 5, True), high([False] * 5, True) - 4 * 160)   # five quiet lines: a floor of little more than one line's height
+
+    def test_a_folded_line_says_what_it_is_and_only_what_the_page_knows_and_opens_from_the_keyboard(self):
+        build = self.part("function build() {", "function lineNow(")
+        strip = build[build.index("if (folded.has(line.id)) {"):build.index("// Open because a person opened it")]
+        self.assertIn('tabindex: "0", role: "button", "aria-expanded": "false"', strip)
+        self.assertIn('"aria-label": "Release line " + line.id + ", folded away while nothing is on it. Open it."', strip)
+        self.assertIn("pressed(strip, () => setFold(line.id, true))", strip)
+        self.assertIn('if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); }', build[build.index("const pressed = (g, go)"):build.index("if (folded.has(line.id)) {")])
+        self.assertIn("band(G.trunkX + BT - 6, y, G.lowX - 136, y)", strip)      # the belt carries on, as wide as everywhere
+        self.assertIn('"What has been released on line " + line.id, released', strip)      # and what it has released can still be opened
+        self.assertIn('tabindex: "0", role: "button", "aria-expanded": "true"', build[build.index("// Open because a person opened it"):])      # the control that folds it again
+        said = self.part("function quietWords(", "function sayQuiet(")
+        self.assertIn('!state ? "still reading"', said)                          # before a reading, it is not called quiet
+        self.assertIn('(now.stopped_by || []).length ? "stopped by an alert" : "quiet"', said)
+        self.assertIn('count = completed ? (completed[line.id] || 0) + " completed" : null', said)      # the same count the box shows for an open line
+        self.assertIn('then || !state ? null : !line.workflow ? "releases not followed" : now && now.last_released ? "last release " + now.last_released.ago + " ago"', said)      # the reading's own words for when; nothing is said of it in the replay
+        self.assertNotIn("api(", said)                                           # nothing new is asked of the server
+        self.assertIn("sayQuiet(completed);", self.part("function doneCount(", "function jump("))      # the count moves with the box's counts
+        fit = self.part("function sayQuiet(", "function build() {")
+        self.assertIn("if (left >= 110) fitText(q.feeds, left, takes(q.line)); else q.feeds.textContent = \"\";", fit)      # what it takes, in the room what it says leaves
+
+    def test_what_a_person_opened_is_kept_in_this_browser_by_project_and_line(self):
+        fold = self.part("// Quiet lines are drawn folded.", "function foldsWanted(")
+        self.assertIn('localStorage.getItem("factory.folds")', fold)
+        self.assertIn("all[project] = [...keptOpen]; else delete all[project];", fold)
+        self.assertEqual(fold.count("try {"), fold.count("catch (e)"))           # a browser that keeps nothing still shows the floor
+        self.assertGreaterEqual(fold.count("try {"), 2)
+        self.assertIn("keptOpen = new Set(had.filter(id => ids.includes(id)));", fold)      # a line the factory file no longer names is forgotten
+        self.assertIn("if (keptOpen.size !== had.length && !shape.lines_error) keepChoices();", fold)      # but not because the file could not be read this once
+        chosen = self.part("function setFold(", "function words(")
+        self.assertIn("if (open) kept.add(id); else kept.delete(id);", chosen)
+        self.assertIn("if (folded.size) for (const line of shape.lines) kept.add(line.id); else kept.clear();", chosen)      # all at once
+        self.assertIn("now.focus({preventScroll: true});", chosen)               # the keyboard stays on the line that was opened or folded
+
+    def test_the_replay_folds_by_the_step_alone_so_a_step_played_is_the_step_set_down(self):
+        snap = self.part("function snap() {", "function tallies(")
+        self.assertLess(snap.index("refit(then ? past.steps[at] : null);"), snap.index("arrange("))      # the lines this step folds, before anything is set down
+        self.assertLess(snap.index("refit(then ? past.steps[at] : null);"), snap.index("pastLayout(at)"))      # and the step is laid out on the floor as it is drawn for it
+        build = self.part("function build() {", "function lineNow(")
+        self.assertLess(build.index("G.stations[line.id] = stations.map((st, k) => ({id: st.id, spot:"), build.index("if (folded.has(line.id)) {"))      # a folded line's stations keep their names: the history is laid out by them
+        play = self.part("async function play() {", "function pause(")
+        self.assertLess(play.index("if (refit(past.steps[at])) {"), play.index("await arrange(laid.crates, true, run, past.steps[at]);"))
+        self.assertLess(play.index("if (refit(past.steps[at])) {"), play.index("const laid = pastLayout(at);"))
+        again = play[play.index("if (refit(past.steps[at])) {"):play.index("setGates(laid.gates); words(); follow(past.steps[at]);")]
+        self.assertIn("const was = at > 0 ? pastLayout(at - 1) : null;", again)   # drawn again, the floor is set down as the step before left it
+        self.assertIn("arrange(was ? was.crates : rawCrates(true), false, run);", again)
+        refit = self.part("function refit(", "function redraw(")
+        self.assertIn("foldsWanted().key === foldsBuilt) return false;", refit)   # only when the folded lines are not the ones wanted
+        wanted = self.part("function foldsWanted(", "function quietWords(")
+        self.assertNotIn("playing", wanted)                                       # which lines are folded never depends on how the step was reached
+        self.assertNotIn("foldsBuilt", wanted)
+        self.assertIn("ever = new Set(past.steps.map(s => s.line).filter(Boolean));", wanted)      # the floor's scale in the replay: by the lines the history is ever on
+        build = self.part("function build() {", "function lineNow(")
+        self.assertIn("const tall = high(folds.sized), fit = room / tall;", build)
+        self.assertIn("const ys = beltsAt(top2, folded), H = high(folded);", build)
+        self.assertIn('svg.style.maxHeight = fits ? (H === tall ? room : room * H / tall) + "px" : "";', build)      # drawn smaller to fit, it keeps one scale while lines fold
+
+    def test_a_fold_never_makes_the_page_jump_and_one_made_during_a_ride_sets_everything_down(self):
+        held = self.part("function partY(", "function refit(")
+        self.assertIn("if (about && seen(partY(about))) return about;", held)     # the part the step is about, when it is in view
+        self.assertIn("if (Math.abs(by) > 0.5) window.scrollBy(0, by);", held)    # held where it was, at once
+        self.assertNotIn("smooth", held)
+        redraw = self.part("function redraw(", "function setFold(")
+        self.assertIn("const was = playing; pause(); running++;", redraw)         # whatever was riding stops,
+        self.assertIn("keeping(still, () => { build(); snap(); });", redraw)      # and is set down where its step leaves it
+        self.assertIn("if (was && past && at != null && at < past.steps.length - 1) play();", redraw)
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        self.assertNotIn("transition", page[page.index("/* A quiet release line, folded"):page.index(".crate { cursor: pointer;")])      # no animation to a fold, so none to switch off for reduced motion
 
     def test_the_rework_loops_words_are_fitted_beside_the_last_hopper(self):
         build = self.part("function build() {", "function lineNow(")

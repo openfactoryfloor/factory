@@ -57,6 +57,9 @@
   .bay-text { fill: color-mix(in srgb, var(--wait) 70%, var(--ink)); font: 600 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; } .bay-text.stop { fill: color-mix(in srgb, var(--stop) 75%, var(--ink)); } .bay-text.go { fill: color-mix(in srgb, var(--go) 70%, var(--ink)); }
   .turntable circle { fill: var(--steel); stroke: var(--card); stroke-width: 2; } .turntable .hub { fill: var(--card); stroke: none; } .turntable path { fill: none; stroke: var(--card); stroke-width: 2; stroke-linecap: round; }
   .livebox { fill: color-mix(in srgb, var(--go) 16%, var(--card)); stroke: var(--go); stroke-width: 2; }
+  /* A quiet release line, folded: a label lying on its belt. And the small control that folds an open one. */
+  .fold, .refold { cursor: pointer; } .cover, .refold rect { fill: var(--card); stroke: var(--rule); stroke-width: 1.5; } .fold:hover .cover, .refold:hover rect { stroke: var(--soft); }
+  .chevron { fill: none; stroke: var(--soft); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .crate { cursor: pointer; transition: opacity .4s; }
   .more { pointer-events: none; } .more rect { fill: var(--card); stroke: var(--soft); stroke-width: 1.5; stroke-dasharray: 2 2; } .more text { fill: var(--ink); font: 700 11px var(--mono); text-anchor: middle; }
   .crate rect { fill: var(--crate); stroke: var(--crate-edge); stroke-width: 1.5; }
@@ -85,6 +88,7 @@
   #what { flex: 1 1 100%; font-size: 13.5px; color: var(--ink); min-height: 1.45em; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   @media (max-width: 900px) { #what { min-height: 2.9em; } }
   .key { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 2px 22px 10px; font-size: 12.5px; color: var(--soft); }
+  .key button { margin-left: auto; font-size: inherit; color: var(--soft); background: none; border: 0; border-radius: 3px; padding: 0; text-decoration: underline; } .key button:disabled { text-decoration: none; }
   .key i { display: inline-block; width: 14px; height: 11px; border-radius: 2px; background: var(--crate); border: 2px solid var(--crate-edge); vertical-align: -1px; margin-right: 5px; }
   .key i.k-stop { border-color: var(--stop); background: color-mix(in srgb, var(--stop) 55%, var(--card)); } .key i.k-wait { border-color: color-mix(in srgb, var(--wait) 60%, var(--ink)); background: color-mix(in srgb, var(--wait) 70%, var(--card)); } .key i.k-go { border-color: var(--go); background: color-mix(in srgb, var(--go) 45%, var(--card)); } .key i.k-raw { background: var(--card); border: 1.5px dashed var(--steel-dark); }
   .speed { font-size: 13px; color: var(--soft); } .speed select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 3px 6px; }
@@ -161,6 +165,7 @@
 <div class="key" id="key" hidden>
   <span><i class="k-raw"></i>a request, not started</span><span><i></i>a change, on its way</span><span><i class="k-wait"></i>needs a person</span>
   <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span><i class="k-draft"></i>a draft</span><span>✓ a station passed it · ✗ sent it back</span>
+  <button id="foldall" type="button" hidden></button>
 </div>
 <div id="history" hidden>
   <button id="play" type="button">▶ Play the history</button>
@@ -598,10 +603,80 @@ function holdingBay(x, y, w, h, label, tone, room) {
 // name any stations in any order, so the gate may be the last of several, hard against the box.
 const BAY_CLEAR = 12, BAY_LEFT = 190;      // the room kept between a line's bay and "completed"; and where the bin's skip ends, left of every bay
 const bayAt = (under, width, box) => Math.min(under, box - BAY_CLEAR - width / 2);
+// Quiet lines are drawn folded. A floor of several release lines is mostly lines on which nothing is happening, so
+// a line with nothing on it is one thin strip: its belt carries on, with a label lying on it. QUIET is judged from
+// the view being shown. Now: no release held, undone or failed on the line. In the replay: at the step shown no
+// crate waits on the line, stands in one of its stations or in its bays, the step is not that line's own, and no
+// crate the step moves set out from it. A line with anything on it is always drawn open; a quiet one is folded
+// unless a person opened it, and that choice is kept in this browser, by project and line.
+// Which lines are folded in the replay depends on the step alone, never on how the step was reached: a line opens
+// for the step that happens on it and folds again at the next step that leaves it quiet. So stepping back gives
+// what stepping forward gave, and a step played leaves every crate where setting that step down afresh puts it.
+const LINE_UP = 78, LINE_DOWN = 144, FOLD_UP = 8, FOLD_FIRST = 34, FOLD_DOWN = BT + 8;      // the room a line takes above its belt's top edge and from there down: open, and folded (the first has "completed"'s name over it)
+const beltsAt = (top, folds) => { let y = top; return shape.lines.map((line, i) => { const f = folds.has(line.id); y += f ? (i ? FOLD_UP : FOLD_FIRST) : LINE_UP; const here = y; y += f ? FOLD_DOWN : LINE_DOWN; return here; }); };
+const takes = line => [34, 26, 18, 10].map(most => "takes changes to " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), most));
+let folded = new Set(), foldsBuilt = "", keptOpen = null, quietSaid = {};
+const keptFolds = () => { try { const all = JSON.parse(localStorage.getItem("factory.folds") || "{}"); return all && typeof all === "object" && !Array.isArray(all) ? all : {}; } catch (e) { return {}; } };
+function keepChoices() { try { const all = keptFolds(); if (keptOpen.size) all[project] = [...keptOpen]; else delete all[project]; localStorage.setItem("factory.folds", JSON.stringify(all)); } catch (e) { /* a browser that keeps nothing: the choice lasts as long as the page */ } }
+function openByChoice() {
+  // The lines a person opened on this floor. A choice for a line the factory file no longer names is forgotten.
+  if (keptOpen) return keptOpen;
+  const mine = keptFolds()[project], ids = shape.lines.map(l => l.id), had = Array.isArray(mine) ? mine : [];
+  keptOpen = new Set(had.filter(id => ids.includes(id)));
+  if (keptOpen.size !== had.length && !shape.lines_error) keepChoices();
+  return keptOpen;
+}
+function foldsWanted() {
+  // Which lines to draw folded in the view being shown; which have something on them; and which stay folded all
+  // through the replay (`sized`: what the floor's scale is judged by there, so that it does not change as lines
+  // open and fold from step to step). A floor of one line is never folded.
+  const ids = shape.lines.map(l => l.id), busy = new Set(), then = at != null && past && past.steps.length;
+  if (ids.length < 2) return {folded: new Set(), sized: new Set(), busy: new Set(ids), key: ""};
+  const onLine = w => { const net = netOf(w); return net && net.startsWith("line:") && !w.startsWith("dock:") ? net.slice(5) : null; };      // "completed" is not the line: what a line has released does not keep it open
+  const note = w => { const id = onLine(w); if (id) busy.add(id); };
+  let ever = null;
+  if (then) {
+    const here = pastLayout(at).crates, step = past.steps[at], stands = new Map(here.map(c => [c.id, c.where]));
+    for (const c of here) note(c.where);
+    if (step && step.line) busy.add(step.line);
+    if (at > 0) for (const c of pastLayout(at - 1).crates) if (stands.get(c.id) !== c.where) note(c.where);      // what this step moves off a line sets out from it
+    ever = new Set(past.steps.map(s => s.line).filter(Boolean));
+  } else {
+    for (const c of liveLayout()) note(c.where);
+    for (const l of (state && state.lines) || []) if (l.now && ["held", "undone", "failed"].includes(l.now.what)) busy.add(l.line);
+  }
+  const chosen = openByChoice(), quiet = ids.filter(id => !chosen.has(id) && !busy.has(id)), sized = ever ? quiet.filter(id => !ever.has(id)) : quiet;
+  return {folded: new Set(quiet), sized: new Set(sized), busy, key: JSON.stringify([quiet, sized])};
+}
+function quietWords(line, completed) {
+  // What a folded line says of itself, longest first: only what the page knows. Now, that is the last reading's;
+  // in the replay, that nothing is on it at the step shown, and how many changes it had released by then.
+  const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null, then = at != null && past && past.steps.length;
+  const first = !state ? "still reading" : !then && now && (now.stopped_by || []).length ? "stopped by an alert" : "quiet", count = completed ? (completed[line.id] || 0) + " completed" : null;
+  const last = then || !state ? null : !line.workflow ? "releases not followed" : now && now.last_released ? "last release " + now.last_released.ago + " ago" : now ? "no release seen yet" : null;
+  return [[first, count, last], [first, count], [count || first]].map(parts => parts.filter(Boolean).join(" · ")).filter((w, i, all) => all.indexOf(w) === i);
+}
+function sayQuiet(completed) {
+  // The words on each folded line, in the room its label has: what the line says of itself, and, in what is left
+  // beside that, what it takes.
+  for (const id in quietSaid) {
+    const q = quietSaid[id];
+    fitText(q.said, Math.max(60, q.room - 110), quietWords(q.line, completed));
+    const left = q.room - (q.said.isConnected ? q.said.getComputedTextLength() : q.room) - 18;
+    if (left >= 110) fitText(q.feeds, left, takes(q.line)); else q.feeds.textContent = "";
+  }
+}
 function build() {
   // The building, from the factory's shape alone, laid out to the width there is. Where crates may stand is
   // remembered in `spots`, and the belts' geometry in `G`, which is what a crate's journey is routed along.
-  const stage = document.getElementById("stage"), nLines = shape.lines.length, lineGap = 222, STEP = CW + 3;
+  const stage = document.getElementById("stage"), nLines = shape.lines.length, STEP = CW + 3;
+  // Which lines are folded, and how tall that makes the floor: under the last line there is the bin, or the room
+  // its holding bay takes, or (folded, with no bin) only the end of "completed".
+  const over = BELT + BT + 132, top2 = over + BT + 28, folds = foldsWanted(), lastFolded = set => nLines > 0 && set.has(shape.lines[nLines - 1].id);
+  const high = set => { const ys = beltsAt(top2, set); return (ys.length ? ys[ys.length - 1] : top2 + LINE_UP) + BT + (shape.bin ? 158 : lastFolded(set) ? 24 : 112); };
+  folded = folds.folded; foldsBuilt = folds.key; quietSaid = {};
+  // Opening and folding all at once: only where there is more than one line. (Set before the key is measured.)
+  { const all = document.getElementById("foldall"); all.hidden = nLines < 2; all.textContent = folded.size ? "Open every line" : "Fold the quiet lines"; all.disabled = !folded.size && !openByChoice().size; }
   // The floor is laid out to the width there is. When it is only a little taller than the room left in the
   // window, it is drawn wider and scaled down so that the whole of it shows; a floor of many lines keeps its size,
   // scrolls, and (while the history plays) follows the action.
@@ -612,11 +687,11 @@ function build() {
   const under = (bar.offsetHeight || 78) + key.offsetHeight + 4;
   bar.hidden = barHidden;
   const wide = Math.round(stage.clientWidth || 1200), room = Math.max(360, window.innerHeight - stage.getBoundingClientRect().top - window.scrollY - under);
-  const tall = BELT + BT + 132 + BT + 28 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 158 : 112), fit = room / tall;
+  const tall = high(folds.sized), fit = room / tall;
   fits = fit >= 0.68;
   W = Math.max(900, Math.min(1900, Math.round(fits && fit < 1 ? wide / fit : wide)));
   const PW = Math.max(96, Math.min(128, Math.round(W * 0.12 - 46))), BAYW = Math.min(PW + 30, Math.round(W * 0.12) - 8);       // a machine and its bay always clear the next
-  const over = BELT + BT + 132, top2 = over + BT + 28, H = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78 + BT + (shape.bin ? 158 : 112);
+  const ys = beltsAt(top2, folded), H = high(folded);
   spots = {}; arms = {}; lamps = {}; counts = {}; crates = new Map(); where = new Map(); fitted = [];
   const sized = (t, space, ways) => { fitted.push([t, space, ways]); return fitText(t, space, ways); };      // words that must fit a width (`fit`, by another name: here `fit` is how far the floor is scaled)
   G = {W, on: BELT + (BT - CH) / 2, loopY: BELT - 128, loop: BELT - 128 + (BT - CH) / 2, over, overOn: over + (BT - CH) / 2, rightX: W - 100, lowX: W - 100, trunkX: 30,
@@ -627,7 +702,7 @@ function build() {
   add(svg, S("text", {class: "zone", x: 30, y: 20}, "What comes in: hoppers, where requests wait"));
   // The belts first, so that everything else stands over them: the main belt, down the right side, back along
   // under the front door, and down the left side to each line. One belt, one width, all the way.
-  const lastY = top2 + (Math.max(nLines, 1) - 1) * lineGap + 78, liveX = G.lowX - 136, boxTop = top2 + 78 - 26;
+  const lastY = nLines ? ys[nLines - 1] : top2 + LINE_UP, liveX = G.lowX - 136, boxTop = (nLines ? ys[0] : top2 + LINE_UP) - 26;
   add(svg, band(30, BELT, G.rightX + BT, BELT), band(G.rightX, BELT, G.rightX, boxTop), band(G.rightX + BT, over, G.trunkX, over), band(G.trunkX, over, G.trunkX, lastY + BT + (shape.bin ? 32 : 0)));
   // Where the right side meets the return belt, the belt divides: work that needs no release carries straight on
   // down into "completed"; everything else turns back along the return belt and round to its release line. The
@@ -706,7 +781,7 @@ function build() {
   // On the way down: accepted work that no release line carries is done, and leaves here.
   // "Completed": one box at the end, under the right side. Every release line runs into it from the left, and
   // work that needed no release drops into it from above.
-  add(svg, S("rect", {class: "livebox", x: liveX, y: boxTop, width: G.rightX + BT + 10 - liveX, height: lastY + BT + 32 - boxTop, rx: 8}), plate(liveX + 52, boxTop + 6, "completed", 88));
+  add(svg, S("rect", {class: "livebox", x: liveX, y: boxTop, width: G.rightX + BT + 10 - liveX, height: lastY + BT + (lastFolded(folded) ? 12 : 32) - boxTop, rx: 8}), plate(liveX + 52, boxTop + 6, "completed", 88));
   // "No release needed": a station of its own, after the merge. Accepted work that no release line carries is
   // taken in, ticked as done, and sent on down the right side into "completed". Everything else rides past it.
   outText = S("text", {class: "small", x: G.done, y: BELT + BT + 50, "text-anchor": "middle"}, ""); unsureText = S("text", {class: "small", x: G.done, y: BELT + BT + 65, "text-anchor": "middle"}, "");
@@ -720,20 +795,52 @@ function build() {
   const turn = (cx, cy, title, ways) => { const g = S("g", {class: "turntable"}); add(g, S("circle", {cx, cy, r: BT / 2 + 5}), S("circle", {class: "hub", cx, cy, r: 4}), S("path", {d: `M${cx - 11} ${cy - 5} a12 12 0 0 1 22 0 M${cx + 11} ${cy + 5} a12 12 0 0 1 -22 0`}));
     svg.append(hit(g, "Turntable: " + title, () => drawer("Turntable: " + title, [["What it is", "A place where the belt divides. Each piece of work is turned one way or the other here."], ...ways]))); };
   turn(G.rightX + BT / 2, over + BT / 2, "release, or no release", [["Straight on, down", "Accepted work that no release line carries: it is done, and drops into “completed”."], ["Turned back along the return belt", "Accepted work a release line carries, on its way to that line" + (shape.bin ? "; and work marked for the bin." : ".")]]);
-  shape.lines.forEach((line, i) => { if (i < nLines - 1 || shape.bin) turn(G.trunkX + BT / 2, top2 + i * lineGap + 78 + BT / 2, "line “" + line.id + "”, or onwards", [["Turned onto the line", "Accepted work that this line releases (it is fed by " + line.feeds.slice(0, 4).join(", ") + ")."], ["Straight on, down", i < nLines - 1 ? "Work for the lines below" + (shape.bin ? ", and work marked for the bin." : ".") : "Work marked for the bin."]]); });
+  shape.lines.forEach((line, i) => { if (i < nLines - 1 || shape.bin) turn(G.trunkX + BT / 2, ys[i] + BT / 2, "line “" + line.id + "”, or onwards", [["Turned onto the line", "Accepted work that this line releases (it is fed by " + line.feeds.slice(0, 4).join(", ") + ")."], ["Straight on, down", i < nLines - 1 ? "Work for the lines below" + (shape.bin ? ", and work marked for the bin." : ".") : "Work marked for the bin."]]); });
   if (shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "The factory file's lines cannot be used: " + short(shape.lines_error, 150)));
   if (!nLines && !shape.lines_error) svg.append(S("text", {class: "small", x: 80, y: top2 + 30}, "This factory names no release lines yet."));
   const gateOf = {};
   shape.lines.forEach((line, i) => {
-    const y = top2 + i * lineGap + 78, stations = line.stations, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(44, Math.min(PW, step - 22));      // a station and a gate's bar always clear the next station
+    const y = ys[i], stations = line.stations, x0 = 300, x1 = liveX - 30, step = stations.length ? (x1 - x0) / stations.length : 0, pw = Math.max(44, Math.min(PW, step - 22));      // a station and a gate's bar always clear the next station
     G.lineOn[line.id] = y + (BT - CH) / 2;
+    const released = () => { const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null;
+      drawer("Line “" + line.id + "”: completed", [["Fed by", line.feeds.slice(0, 12)], ["Right now", lineNow(line.id)], ["Last released", now && now.last_released ? now.last_released.ago + " ago" + (now.last_released.by_hand ? ", started by a person" : "") + (now.last_released.carries.length ? ", carrying " + now.last_released.carries.map(x => "#" + x).join(", ") : "") : null],
+        ["In the last " + (state ? state.days : 7) + " days", now ? plural(now.released, "release") + ", " + now.held + " held, " + now.undone + " undone, " + now.failed + " failed" : null],
+        ["Watched afterwards", line.watch ? "Yes, by " + line.watch : "No watch is named for this line."]], now && now.now ? now.now.url : null); };
+    // The line's stations by name, folded or not: the history is laid out by them (which station stopped a release).
+    G.stations[line.id] = stations.map((st, k) => ({id: st.id, spot: st.kind === "gate" && st.gate ? "in:gate:" + line.id : "in:st:" + line.id + ":" + k, gate: st.kind === "gate" && !!st.gate}));
+    const pressed = (g, go) => { g.addEventListener("click", go); g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } }); return g; };
+    if (folded.has(line.id)) {
+      // A quiet line, folded: its belt carries on, and a label lying on the belt says which line it is, what it
+      // takes, and what the page knows of it (how many changes it has completed is said here, not in the box).
+      // Nothing is on it, so nothing else of it is drawn: no stations, no bays. The whole strip opens it, by a
+      // click or from the keyboard. Its lamp stands in "completed" beside the crates it last released, and that
+      // part still opens what the line has released.
+      const xa = 84, name = short(line.id, 16), nw = Math.max(54, name.length * 7.6 + 16), from = xa + 26 + nw + 10, to = x1 - 12, mid = y + BT / 2;
+      const strip = S("g", {class: "fold", tabindex: "0", role: "button", "aria-expanded": "false", "data-line": line.id, "aria-label": "Release line " + line.id + ", folded away while nothing is on it. Open it."});
+      const feeds = S("text", {class: "small", x: from, y: mid + 4}), said = S("text", {class: "small", x: to, y: mid + 4, "text-anchor": "end"});
+      add(strip, S("title", null, "Open release line " + line.id), S("rect", {x: 72, y: y - 2, width: liveX - 72, height: BT + 4, fill: "transparent"}), S("rect", {class: "cover", x: xa, y: y + 4, width: x1 - xa, height: BT - 8, rx: 5}),
+          S("path", {class: "chevron", d: `M${xa + 11} ${mid - 5} l5 5 l-5 5`}), plate(xa + 26 + nw / 2, mid - 9, name), feeds, said);
+      add(svg, band(G.trunkX + BT - 6, y, G.lowX - 136, y), pressed(strip, () => setFold(line.id, true)));
+      quietSaid[line.id] = {line, feeds, said, room: to - from};
+      // No crate stands on a folded line. Its places are still named, on its belt, so that nothing ever falls off the floor.
+      G.gateX[line.id] = (x0 + x1) / 2;
+      for (const place of ["wait:" + line.id, "gate:" + line.id, "in:gate:" + line.id, ...G.stations[line.id].map(st => st.spot)]) spots[place] = {x: 214, y: G.lineOn[line.id], cols: 1, rows: 1, dx: 0, dy: 0};
+      const lamp = S("circle", {class: "lamp idle", cx: liveX + 129, cy: mid, r: 6}), live = S("g");
+      lamps[line.id] = lamp;
+      svg.append(hit(add(live, S("rect", {x: liveX, y: y - 2, width: 136, height: BT + 4, fill: "transparent"}), lamp), "What has been released on line " + line.id, released));
+      spots["dock:" + line.id] = spots["undone:" + line.id] = {x: liveX + 8, y: G.lineOn[line.id], cols: 3, rows: 1, dx: STEP, dy: 0};
+      return;
+    }
     add(svg, band(G.trunkX + BT - 6, y, G.lowX - 136, y), S("text", {class: "zone", x: 96, y: y - 42}, "release line"), plate(150, y - 34, short(line.id, 16)),
         // What feeds it, in the room there is before the line's first station: the paths are cut shorter where that is little.
-        sized(S("text", {class: "small", x: 84, y: y + BT + 16}), (stations.length ? x0 + step / 2 - pw / 2 : x1) - 84 - 8, [34, 26, 18, 10].map(most => "takes changes to " + short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), most))));
-    G.stations[line.id] = [];
+        sized(S("text", {class: "small", x: 84, y: y + BT + 16}), (stations.length ? x0 + step / 2 - pw / 2 : x1) - 84 - 8, takes(line)));
+    // Open because a person opened it, with nothing on it: a small control beside its name folds it away again.
+    if (nLines > 1 && !folds.busy.has(line.id)) {
+      const again = S("g", {class: "refold", tabindex: "0", role: "button", "aria-expanded": "true", "data-line": line.id, "aria-label": "Release line " + line.id + " is open with nothing on it. Fold it away."});
+      svg.append(pressed(add(again, S("title", null, "Fold this line away while nothing is on it"), S("rect", {x: 70, y: y - 55, width: 17, height: 17, rx: 4}), S("path", {class: "chevron", d: `M73.5 ${y - 48.5} l5 5 l5 -5`})), () => setFold(line.id, false)));
+    }
     stations.forEach((st, k) => {
       const x = x0 + step * k + step / 2;
-      G.stations[line.id].push({id: st.id, spot: st.kind === "gate" && st.gate ? "in:gate:" + line.id : "in:st:" + line.id + ":" + k, gate: st.kind === "gate" && !!st.gate});
       if (!(st.kind === "gate" && st.gate)) spots["in:st:" + line.id + ":" + k] = inside(x, y, pw, x, null);
       if (st.kind === "gate" && st.gate) {
         const holding = ((state && state.lines) || []).some(l => l.line === line.id && l.now && l.now.what === "held");
@@ -763,10 +870,7 @@ function build() {
     lamps[line.id] = lamp;
     counts[line.id] = S("text", {class: "count", x: liveX + 61, y: y + BT + 22, "text-anchor": "middle"}, "");
     add(live, S("rect", {x: liveX, y: y - 26, width: 122, height: BT + 58, fill: "transparent"}), lamp, counts[line.id]);
-    svg.append(hit(live, "What has been released on line " + line.id, () => { const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null;
-      drawer("Line “" + line.id + "”: completed", [["Fed by", line.feeds.slice(0, 12)], ["Right now", lineNow(line.id)], ["Last released", now && now.last_released ? now.last_released.ago + " ago" + (now.last_released.by_hand ? ", started by a person" : "") + (now.last_released.carries.length ? ", carrying " + now.last_released.carries.map(x => "#" + x).join(", ") : "") : null],
-        ["In the last " + (state ? state.days : 7) + " days", now ? plural(now.released, "release") + ", " + now.held + " held, " + now.undone + " undone, " + now.failed + " failed" : null],
-        ["Watched afterwards", line.watch ? "Yes, by " + line.watch : "No watch is named for this line."]], now && now.now ? now.now.url : null); }));
+    svg.append(hit(live, "What has been released on line " + line.id, released));
     spots["dock:" + line.id] = {x: liveX + 8, y: G.lineOn[line.id], cols: 3, rows: 1, dx: STEP, dy: 0};
     // A release that went out and was undone, or failed part-way, is not binned: it waits here for a person.
     // It drops out of the bottom of "completed" into a bay that hangs off the box.
@@ -785,9 +889,12 @@ function build() {
   }
   crateLayer = S("g"); moreLayer = S("g");
   svg.append(crateLayer, moreLayer);
-  svg.style.maxHeight = fits ? room + "px" : "";
+  // A floor drawn smaller to fit is given the room there is. In the replay, where it is at times shorter than the
+  // height its scale was judged by (lines fold), it is given that share of the room, so that its scale stays the same.
+  svg.style.maxHeight = fits ? (H === tall ? room : room * H / tall) + "px" : "";
   stage.replaceChildren(svg);
   for (const [t, space, ways] of fitted) fitText(t, space, ways);      // now that it is on the page, each can be measured
+  sayQuiet(null);                                           // each folded line's words; its count is written when the counts are
   document.getElementById("followbox").hidden = fits;
 }
 function lineNow(id) {
@@ -1230,6 +1337,47 @@ function follow(step) {
   const room = window.innerHeight - bar, by = top < 0 ? top - 12 : bottom > room ? Math.min(top - 12, bottom - room + 12) : 0;      // no further than it must
   if (by) window.scrollBy({top: by, behavior: reduced ? "auto" : "smooth"});
 }
+// When which lines are folded changes, the floor is drawn again, and lines above the part being watched change
+// height. So that the page does not jump, one part is held still on the screen while it does: the part the step
+// is about when that is in view (the main belt, or the line a release is on), otherwise the belt nearest the
+// middle of the window. `follow` then moves the page only if the step's part is still not all in view.
+function partY(part) { const box = svg.getBoundingClientRect(); return box.top + (part === "main" ? BELT : G.lineOn[part]) * box.height / svg.viewBox.baseVal.height; }
+function heldStill(step) {
+  const room = window.innerHeight - document.getElementById("history").offsetHeight, about = step ? step.line || "main" : null, seen = y => y >= 0 && y <= room;
+  if (about && seen(partY(about))) return about;
+  let best = "main", far = Infinity;
+  for (const part of ["main", ...shape.lines.map(l => l.id)]) { const d = Math.abs(partY(part) - room / 2); if (d < far) { far = d; best = part; } }
+  return best;
+}
+function keeping(still, draw) { const before = still(); draw(); const by = still() - before; if (Math.abs(by) > 0.5) window.scrollBy(0, by); }      // at once: there is no animation to a fold
+function refit(step) {
+  // Draw the floor again if the lines that should be folded are not the ones that are. Says whether it did: the
+  // crates are then gone from the floor, and whoever asked sets them down.
+  if (!shape || !svg || foldsWanted().key === foldsBuilt) return false;
+  const part = heldStill(step);
+  keeping(() => partY(part), build);
+  return true;
+}
+function redraw(still) {
+  // A person opened or folded a line. Whatever was riding is set down where its step leaves it, on the floor as
+  // it is now drawn, and a history that was playing plays on from there.
+  const was = playing; pause(); running++;
+  keeping(still, () => { build(); snap(); });
+  if (was && past && at != null && at < past.steps.length - 1) play();
+}
+function setFold(id, open) {
+  // The person's choice for one line: kept, and the line they chose stays where it is on the screen.
+  const kept = openByChoice();
+  if (open) kept.add(id); else kept.delete(id);
+  keepChoices(); redraw(() => partY(id));
+  const now = [...svg.querySelectorAll("[data-line]")].find(g => g.getAttribute("data-line") === id);
+  if (now) now.focus({preventScroll: true});                // the strip, or the control that folds it again: the keyboard stays on the line
+}
+document.getElementById("foldall").addEventListener("click", e => {
+  const kept = openByChoice(), button = e.currentTarget;
+  if (folded.size) for (const line of shape.lines) kept.add(line.id); else kept.clear();
+  keepChoices(); redraw(() => button.getBoundingClientRect().top);
+});
 function words() {
   const then = at != null && past && past.steps.length, when = document.getElementById("when"), what = document.getElementById("what"), scrub = document.getElementById("scrub");
   if (then) { const s = past.steps[at]; when.textContent = new Date(s.when).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"}); what.textContent = "Step " + (at + 1) + " of " + past.steps.length + ": " + sentence(s); }
@@ -1247,8 +1395,10 @@ function words() {
 function snap() {
   // Set the floor down as it was at `at`, or as it is now, with nothing moving.
   running++;
+  const then = at != null && past && past.steps.length;
+  refit(then ? past.steps[at] : null);                      // the lines this view folds, before anything is set down on them
+  const laid = then ? pastLayout(at) : null;
   for (const key in lamps) if (key.startsWith("st:")) lamps[key].setAttribute("class", "lamp idle");
-  const then = at != null && past && past.steps.length, laid = then ? pastLayout(at) : null;
   for (const g of leavingNow) g.remove();                   // crates that were on their way out when the floor was set down afresh
   leavingNow.clear();
   arrange(then ? laid.crates : liveLayout(), false, running); setGates(then ? laid.gates : null); words();
@@ -1263,10 +1413,15 @@ function tallies(waited) {
 }
 async function play() {
   if (reading || !past || !past.steps.length) return;
-  if (at == null || at >= past.steps.length - 1) { at = -1; running++; arrange(rawCrates(true), false, running); setGates({}); tallies({}); doneCount(0, {}, 0); }
+  if (at == null || at >= past.steps.length - 1) { at = -1; running++; refit(null); arrange(rawCrates(true), false, running); setGates({}); tallies({}); doneCount(0, {}, 0); }
   playing = true; const run = ++running;
   while (playing && run === running && at < past.steps.length - 1) {
     at++;
+    if (refit(past.steps[at])) {
+      // This step opens or folds a line: the floor was drawn again, and is set down as the step before left it, for the step to move from.
+      const was = at > 0 ? pastLayout(at - 1) : null;
+      arrange(was ? was.crates : rawCrates(true), false, run); setGates(was ? was.gates : {}); doneCount(was ? was.done : 0, was ? was.completed : {}, was ? was.unsure : 0); tallies(was ? was.waited : {});
+    }
     const laid = pastLayout(at);
     setGates(laid.gates); words(); follow(past.steps[at]);
     await arrange(laid.crates, true, run, past.steps[at]);
@@ -1285,6 +1440,7 @@ function doneCount(n, completed, unsure) {
   if (outText) { if (n) fitText(outText, room, [n + " needed no release", n + " no release"]); else outText.textContent = ""; }
   if (unsureText) { if (unsure) fitText(unsureText, room, [n ? unsure + " more, release not known" : unsure + " accepted, release not known", "+" + unsure + " not known"]); else unsureText.textContent = ""; }
   for (const line of shape.lines) if (counts[line.id]) counts[line.id].textContent = completed ? plural(completed[line.id] || 0, "change") : "";
+  sayQuiet(completed);                                      // a folded line says its count on its own label
 }
 function jump(to) { pause(); if (!past || !past.steps.length) return; at = Math.max(0, Math.min(past.steps.length - 1, to)); snap(); }
 document.getElementById("play").addEventListener("click", () => { if (playing) { pause(); running++; snap(); } else play(); });

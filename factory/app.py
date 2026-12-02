@@ -56,7 +56,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-from . import __version__, config, cost, decide, describe, keep, kept, review_gate, signin, status
+from . import __version__, config, cost, decide, describe, keep, kept, kms, review_gate, signin, status, stay
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
@@ -1069,7 +1069,7 @@ class SignIns:
     Each person who signs in gets floors of their own (`Floors`: a `Projects` for each project), reading and
     deciding with THEIR token, and keeping what it reads in memory only: one person's reading is never handed to
     another except through a project's `Room`. Sessions are named by a long random id in a cookie the page's
-    script cannot read. Tokens live in memory, never on disk or in a log.
+    script cannot read. Tokens live in memory, never on disk or in a log (but see KEPT BEYOND A RESTART, below).
 
     TWO WAYS IN, and one door. With a code (`begin`, `check`: GitHub's device flow, which needs no secret), or,
     when the server was given the GitHub App's client secret, with one click (`start`, `came_back`: GitHub's web
@@ -1086,10 +1086,18 @@ class SignIns:
     A SIGN-IN THAT GOES ON. A GitHub App's token lasts eight hours and comes with a refresh token, good once, for
     the next pair. Both are kept here, in memory, with the session. The token is renewed shortly before it lapses,
     when the person next asks for something (`projects_for`), or when GitHub refuses it (`Renewing`): one renewal
-    at a time for a session. If GitHub refuses the renewal the session ends, and the person signs in again."""
+    at a time for a session. If GitHub refuses the renewal the session ends, and the person signs in again.
+
+    KEPT BEYOND A RESTART, only on a server told to (`staying`: stay.py, `--keep-sign-ins`). Then each session's
+    REFRESH token is also kept outside this run, locked by AWS KMS, under a hash of the session's id; the token
+    itself never is. After a restart nobody is signed in until their cookie arrives (`_wake`): its record is
+    unlocked, GitHub is asked to renew, the new refresh token is put in the old one's place, and the door is
+    asked afresh, exactly as at sign-in. Any no along the way and they sign in again, as they always did. The
+    session ends when it would have ended: a restart never moves that. Without `staying` nothing of a sign-in
+    is kept anywhere but here, in memory."""
 
     def __init__(self, client_id: str, project, deciding: bool = False, opener=signin.straight, clock=time.time, make=None, let_in: str = "", standing=None, history=None,
-                 secret: str = "", address: str = ""):
+                 secret: str = "", address: str = "", staying=None):
         # The clock is the wall's: a session's hours pass while the machine sleeps too.
         self.client_id, self.deciding, self.opener, self.clock = client_id, deciding, opener, clock
         # One project (a name) or several (a list of names). `project` is the first: where there is one, the only one.
@@ -1125,11 +1133,18 @@ class SignIns:
         self._secret = (lambda: secret) if self.one_click else (lambda: None)
         self.redirect = address.rstrip("/") + "/signin/callback" if self.one_click else ""
         self.lock, self.pending, self.signed = threading.Lock(), {}, {}
+        # Sign-ins kept beyond this run (stay.Stay), or None: then nothing of a sign-in outlives it.
+        self.staying, self.waking = staying, {}          # waking: {a session's hash: whose turn it is to bring it back, and when that last failed}
+        self.usual = None            # (how many seconds the last session made here was to last, whether its token can be renewed): what a newcomer may expect
 
     def _sweep(self) -> None:
         now = self.clock()
         self.pending = {k: v for k, v in self.pending.items() if v["until"] > now}
         self.signed = {k: v for k, v in self.signed.items() if v["until"] > now}
+        if self.staying is not None:                     # what is kept of a session ends when the session does
+            self.staying.sweep()
+            if self.waking:                              # and nobody's turn is held for a record that is gone
+                self.waking = {name: mark for name, mark in self.waking.items() if self.staying.find(name) is not None}
 
     # A sign-in begun and not finished may be put out for a newcomer only once it is stale: SAFE_SECONDS old.
     def _stale(self) -> list:
@@ -1156,15 +1171,22 @@ class SignIns:
             # is told it has lapsed, and begins again. Nobody signed in with a good token is ever put out, and
             # nobody in the first SAFE_SECONDS of signing in: if no place can be had (the house filled while GitHub
             # was asked), the newcomer is turned away.
-            while len(self.pending) + len(self.signed) >= MAX_SESSIONS and (old := self._stale()):
-                del self.pending[min(old, key=lambda one: self.pending[one]["began"])]
-            while len(self.pending) + len(self.signed) >= MAX_SESSIONS and (old := self._lapsed()):
-                del self.signed[min(old, key=lambda one: self.signed[one]["token_until"])]
+            self._make_room()
             if len(self.signed) >= MAX_SESSIONS:
                 raise signin.SignInError("Too many people are signed in to this server at once. Try again later.")
             if len(self.pending) + len(self.signed) >= MAX_SESSIONS:
                 raise signin.SignInError("Too many people are signing in to this server at once. Try again in a couple of minutes.")
             self.pending[held] = wait
+
+    def _make_room(self) -> bool:
+        """(With the lock held.) When every place is taken, the oldest stale sign-in that was never finished gives
+        up its place; failing that, a session nobody has used since its token lapsed does, and what was kept of
+        it goes too. Is there a place now?"""
+        while len(self.pending) + len(self.signed) >= MAX_SESSIONS and (old := self._stale()):
+            del self.pending[min(old, key=lambda one: self.pending[one]["began"])]
+        while len(self.pending) + len(self.signed) >= MAX_SESSIONS and (old := self._lapsed()):
+            self._kept({**self.signed.pop(min(old, key=lambda one: self.signed[one]["token_until"])), "over": True})
+        return len(self.pending) + len(self.signed) < MAX_SESSIONS
 
     def begin(self) -> tuple[str, dict]:
         """With a code: (a new session id, what the page shows: the code to type and where). Refused, with nothing
@@ -1201,12 +1223,13 @@ class SignIns:
             return mine, "unchecked"
 
     def _session(self, mine, pair: dict, web: bool) -> dict:
-        """What is held for somebody signed in. In memory only."""
+        """What is held for somebody signed in. In memory only (`_keep` is what keeps any of it beyond the run)."""
         now, lasts = self.clock(), pair.get("lasts")
         refresh = pair.get("refresh") if lasts else None      # a token that does not lapse needs none
-        held = {"projects": mine, "web": web, "token": pair["token"], "refresh": refresh, "token_until": now + lasts if lasts else None,
+        held = {"projects": mine, "web": web, "token": pair["token"], "refresh": refresh, "token_until": now + lasts if lasts else None, "began": now, "kept": None,
                 "early": min(RENEW_BEFORE, lasts / 2) if lasts else 0, "renewing": threading.Lock(), "tried": None, "over": False,
                 "until": now + (min(RENEWED_SECONDS, pair.get("refresh_lasts") or RENEWED_SECONDS) if refresh else min(SESSION_SECONDS, lasts or SESSION_SECONDS))}
+        self.usual = (held["until"] - now, bool(refresh))
         if hasattr(mine, "renewer"):
             mine.renewer = lambda sent: self._renew(held, sent)
         if hasattr(mine, "unrenewed"):                   # the last try to renew could not be asked, and none has worked since
@@ -1221,6 +1244,7 @@ class SignIns:
         held["over"] = True
         with self.lock:
             self.signed = {sid: one for sid, one in self.signed.items() if one is not held}
+        self._kept(held)                                 # and nothing of theirs stays kept beyond this run either
         held.update(token=None, refresh=None, token_until=None)
         if hasattr(held["projects"], "renew"):
             held["projects"].renew("")                   # the floors hold no token either
@@ -1256,10 +1280,12 @@ class SignIns:
                 held["over"] = True
                 with self.lock:
                     self.signed = {sid: one for sid, one in self.signed.items() if one is not held}
+                self._kept(held)
                 return None
             lasts = pair.get("lasts")
             held.update(token=pair["token"], refresh=pair.get("refresh") if lasts else None, token_until=now + lasts if lasts else None,
                         early=min(RENEW_BEFORE, lasts / 2) if lasts else 0, tried=None)
+            self._kept(held)                             # the old refresh token is spent: the new one takes its place in what is kept, at once
             if hasattr(held["projects"], "renew"):
                 held["projects"].renew(pair["token"])
             return pair["token"]
@@ -1294,13 +1320,15 @@ class SignIns:
                 self.pending.pop(sid, None)
                 if verdict:                              # the token goes with `mine`: nothing of theirs is kept
                     return verdict
-                self.signed[sid] = self._session(mine if mine is not None else self.make(token), pair, web=False)
-                return "signed_in"
-            if how == signin.SLOW:
+                made = self.signed[sid] = self._session(mine if mine is not None else self.make(token), pair, web=False)
+            elif how == signin.SLOW:
                 wait["interval"] = min(60, wait["interval"] + 5)
-            if how in (signin.EXPIRED, signin.REFUSED):
+            elif how in (signin.EXPIRED, signin.REFUSED):
                 self.pending.pop(sid, None)
                 return how
+        if how == signin.OK:
+            self._keep(sid, made)
+            return "signed_in"
         return "waiting"
 
     def came_back(self, held: str | None, state, code, refused: bool = False) -> tuple[str, str | None, str | None]:
@@ -1348,23 +1376,177 @@ class SignIns:
             if how or not still:                         # the token goes with `mine`: nothing of theirs is kept
                 return how or "expired", None, name if still else None
             sid = secrets.token_urlsafe(32)              # a new name for the session: never the one the attempt went by
-            self.signed[sid] = self._session(mine, pair, web=True)
-            return "", sid, None
+            made = self.signed[sid] = self._session(mine, pair, web=True)
+        self._keep(sid, made)
+        return "", sid, None
+
+    # Sign-ins kept beyond this run (stay.py). Everything below does nothing on a server that was not told to keep
+    # them. None of it may fail a request: whatever goes wrong, the person is at worst asked to sign in again.
+
+    def _keep(self, sid: str, held: dict) -> None:
+        """A session has just been made: its refresh token is kept, locked, so that a restart does not end it.
+        The token itself is not kept, and a session whose token does not lapse (it has no refresh token) is not
+        kept at all."""
+        if self.staying is None or not held.get("refresh"):
+            return
+        try:
+            who = (held["projects"].login() or {}).get("login") if hasattr(held["projects"], "login") else None
+        except Exception:  # noqa: BLE001  not knowing their name stops nothing: it is kept without
+            who = None
+        try:
+            with held["renewing"]:                       # not across a renewal: the refresh token kept is the newest
+                with self.lock:
+                    if self.signed.get(sid) is held and not held["over"] and held.get("refresh"):      # (not signed out again meanwhile)
+                        held["kept"] = stay.name_of(sid)
+                        self.staying.put(held["kept"], who, "click" if held["web"] else "code", held["began"], held["until"], held["refresh"], new=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _kept(self, held: dict) -> None:
+        """A session's refresh token has changed, or the session is over: what is kept of it follows. The new
+        token only ever takes the place of a record that is still there, so a renewal that was under way when
+        somebody signed out brings nothing back."""
+        if self.staying is None or not held.get("kept"):
+            return
+        try:
+            if held["over"] or not held.get("refresh"):
+                self.staying.drop(held["kept"])
+            else:
+                self.staying.put(held["kept"], None, "click" if held["web"] else "code", held["began"], held["until"], held["refresh"], new=False)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _wake(self, sid) -> dict | None:
+        """A cookie this run does not know, on a server that keeps sign-ins: the session it names, brought back,
+        or None. A cookie that matches nothing kept costs a hash and a look, and nothing is asked of anybody.
+
+        One at a time for a session: two requests that arrive together make one unlocking and one renewal, and
+        the second is given what the first one got. Different people do not wait for each other."""
+        if self.staying is None or not isinstance(sid, str) or not 16 <= len(sid) <= 256:
+            return None
+        name = stay.name_of(sid)
+        if self.staying.find(name) is None:
+            return None
+        with self.lock:
+            mark = self.waking.setdefault(name, {"lock": threading.Lock(), "tried": None, "out": False})
+        with mark["lock"]:
+            try:
+                held = self._woken(sid, name, mark)
+            except Exception:  # noqa: BLE001  whatever went wrong, nobody comes in by it
+                held = None
+        with self.lock:
+            if self.waking.get(name) is mark and (held is not None or self.staying.find(name) is None):
+                del self.waking[name]
+        return held
+
+    def _woken(self, sid: str, name: str, mark: dict) -> dict | None:
+        with self.lock:
+            if sid in self.signed:
+                return self.signed[sid]                  # brought back while this request waited its turn
+            if not self._make_room():
+                return None                              # every place is somebody's: not now. The record stays
+        kept, now = self.staying.find(name), self.clock()
+        if kept is None or mark["out"]:
+            return None
+        if mark["tried"] is not None and 0 <= now - mark["tried"] < RENEW_AGAIN:
+            return None                                  # KMS or GitHub could not be asked a moment ago: not asked again at once
+        web = kept["how"] == "click"
+        if web != self.one_click:                        # this server signs people in the other way now: they sign in again, that way
+            self.staying.drop(name)
+            return None
+        try:
+            refresh = self.staying.open(name)            # unlocked by KMS, for this server and this session and no other
+        except stay.Gone:
+            return None
+        except Exception:  # noqa: BLE001  KMS could not be asked, which says nothing either way
+            mark["tried"] = self.clock()
+            return None
+        try:
+            pair = signin.renew(self.client_id, refresh, self._secret() if web else None, self.opener)
+        except Exception:  # noqa: BLE001  GitHub could not be asked. (If it did renew and its answer was lost, the token kept is spent: the next try is refused, and they sign in again.)
+            mark["tried"] = self.clock()
+            return None
+        if pair is None:                                 # GitHub says no: the sign-in is over
+            self.staying.drop(name)
+            return None
+        # GitHub has spent the old refresh token. The new one takes its place in what is kept before anything else
+        # is done; if this run dies before it is written, the next finds the spent one, GitHub refuses it, and
+        # the person signs in again. A record dropped while GitHub was asked (signed out) is not brought back.
+        fresh = pair.get("refresh") if pair.get("lasts") else None
+        if not (self.staying.put(name, None, kept["how"], kept["began"], kept["until"], fresh, new=False) if fresh else self.staying.find(name)):
+            return None
+        # The door, exactly as at sign-in: nothing is shown on the strength of what was kept.
+        mine, verdict = self._door(pair["token"])
+        if verdict == "not_allowed":
+            self.staying.drop(name)
+            return None
+        if verdict:                                      # GitHub would not say: nobody comes in on a guess. Tried again shortly
+            mark["tried"] = self.clock()
+            return None
+        if kept["login"] and hasattr(mine, "login"):     # the name kept is not what lets anybody in; but a token that is somebody else's lets nobody in
+            who = (mine.login() or {}).get("login")
+            if isinstance(who, str) and who.lower() != kept["login"].lower():
+                self.staying.drop(name)
+                return None
+        held = self._session(mine, pair, web)
+        # It began when it began, and ends when it was always going to: a restart never makes a sign-in longer.
+        held.update(began=kept["began"], until=min(held["until"], kept["until"]), kept=name if fresh else None)
+        with self.lock:
+            if mark["out"] or self.staying.find(name) is None or not self._make_room():
+                return None
+            self.signed[sid] = held
+        if not fresh:                                    # GitHub's tokens for this app no longer lapse: there is no refresh token to keep
+            self.staying.drop(name)
+        return held
 
     def projects_for(self, sid: str | None):
         with self.lock:
             self._sweep()
             held = self.signed.get(sid)
+        if self.staying is not None:
+            self.staying.nudge()                         # what could not be kept a while ago is tried again
+            if held is None:
+                held = self._wake(sid)
         if held is None:
             return None
         if held.get("token_until") is not None and self._renew(held) is None:
             return None                                  # the token lapsed and could not be renewed: signed out
         return held["projects"]
 
+    def lasting(self, sid: str | None = None) -> tuple[int, bool]:
+        """What the page may truthfully tell somebody about a sign-in here: (how many seconds one lasts at most,
+        whether a restart of this server leaves it signed in). For the session `sid` names; for anybody else, as
+        the last session made here was (GitHub decides whether an app's tokens can be renewed, and it is known
+        only once somebody has signed in: until then, the week a renewable sign-in lasts). A sign-in outlives a
+        restart only when the server keeps sign-ins AND its token can be renewed: it is the refresh token that is
+        kept. Nothing secret is in either."""
+        with self.lock:
+            held = self.signed.get(sid) if isinstance(sid, str) else None
+            seconds, renewed = (held["until"] - held["began"], bool(held.get("refresh"))) if held is not None else self.usual or (RENEWED_SECONDS, True)
+        return max(1, int(seconds)), bool(renewed and self.staying is not None)
+
+    def left(self, sid: str | None) -> int | None:
+        """How many whole seconds this session has before it must end, rounded down; None when nobody is signed in
+        by it. It only looks: nothing is renewed, brought back or asked of anybody. A hosted server gives the
+        session's cookie this lifetime, so the browser lets go of it when the server would."""
+        with self.lock:
+            held = self.signed.get(sid) if isinstance(sid, str) else None
+            left = int(held["until"] - self.clock()) if held is not None else 0
+        return left if left > 0 else None
+
     def out(self, sid: str | None) -> None:
         with self.lock:
             self.pending.pop(sid, None)
             self.signed.pop(sid, None)
+            if self.staying is not None and isinstance(sid, str):
+                mark = self.waking.pop(stay.name_of(sid), None)
+                if mark is not None:
+                    mark["out"] = True                   # being brought back at this moment: it is not
+        if self.staying is not None and isinstance(sid, str):
+            try:
+                self.staying.drop(stay.name_of(sid))     # signed out is signed out after a restart too, whether or not this run had seen the cookie
+            except Exception:  # noqa: BLE001
+                pass
 
     def drop(self, held: str | None) -> None:
         """Let go of a one-click sign-in that was begun and not finished. It never signs anybody out."""
@@ -1418,6 +1600,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
     site = site or Site()
     callers = callers or (Callers() if site.hosted else None)
     one_click = bool(signins is not None and signins.one_click and site.hosted)
+    kept_in = bool(signins is not None and getattr(signins, "staying", None) is not None)      # does a restart leave people signed in? Said in /me, and nowhere else
     attempt_cookie = "__Host-" + ATTEMPT_COOKIE
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -1438,8 +1621,16 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             """Whose `Projects` this request is answered from: the server's own, or the signed-in person's."""
             return projects if signins is None else signins.projects_for(self._sid())
 
-        def _json(self, code: int, body: dict, cookie: str | None = None) -> None:
-            self._cookie = cookie
+        def _lasting(self, sid) -> dict:
+            """For /me on a hosted server, where the cookie outlives the browser being closed: how long a sign-in
+            lasts at most, and whether an update of the server leaves it signed in. The page says both in words."""
+            if not site.hosted:
+                return {}
+            seconds, survives = signins.lasting(sid)
+            return {"sign_in_lasts": seconds, "sign_in_survives_restart": survives}
+
+        def _json(self, code: int, body: dict, cookie: str | None = None, lasts: int | None = None) -> None:
+            self._cookie, self._lasts = cookie, lasts
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
 
         def _send(self, code: int, kind: str, body: bytes, more: tuple = ()) -> None:
@@ -1449,9 +1640,14 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             if getattr(self, "_cookie", None) is not None:      # a session's name: not for the page's script, and only for this site
+                # Hosted, a signed-in session's cookie lasts as long as the session has left and no longer (`lasts`,
+                # from SignIns.left): closing the browser does not sign anybody out, and the browser lets go of the
+                # cookie when the server would. It is given once, when the session is made. Nothing gives it again
+                # later (not a renewal, not a restart), so nothing can make it last longer.
+                lasts = getattr(self, "_lasts", None)
                 self.send_header("Set-Cookie", f"{site.cookie}={self._cookie}; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if site.hosted else "")
-                                 + ("" if self._cookie else "; Max-Age=0"))
-                self._cookie = None
+                                 + (f"; Max-Age={int(lasts)}" if self._cookie and site.hosted and lasts and lasts > 0 else "" if self._cookie else "; Max-Age=0"))
+                self._cookie = self._lasts = None
             for name, value in more:
                 self.send_header(name, value)
             if site.hosted:                              # this address is only ever https
@@ -1467,8 +1663,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             and a `Strict` cookie is not sent on one. It opens nothing: it only names an attempt, for ten minutes."""
             return "Set-Cookie", f"{attempt_cookie}={held}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={ATTEMPT_SECONDS if held else 0}"
 
-        def _said(self, code: int, title: str, words: list[str], ways=AGAIN, go: str = "", cookie: str | None = None, more: tuple = ()) -> None:
-            self._cookie = cookie
+        def _said(self, code: int, title: str, words: list[str], ways=AGAIN, go: str = "", cookie: str | None = None, more: tuple = (), lasts: int | None = None) -> None:
+            self._cookie, self._lasts = cookie, lasts
             # (No address is passed on from these pages: the one GitHub sent the browser back to carries its code.)
             self._send(code, "text/html; charset=utf-8", said_page(title, words, ways, go), (("Referrer-Policy", "no-referrer"), *more))
 
@@ -1503,7 +1699,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 # Signed in. The session's cookie is `SameSite=Strict`, and this visit was begun by github.com, so
                 # the browser is not simply sent on: it is shown this page, which goes to the floor itself. That
                 # next visit is one this server's own page began.
-                return self._said(200, "Signed in", ["Opening the factory floor…"], (("/", "Open the factory floor"),), go="/", cookie=sid, more=gone)
+                return self._said(200, "Signed in", ["Opening the factory floor…"], (("/", "Open the factory floor"),), go="/", cookie=sid, more=gone, lasts=signins.left(sid))
             if how == "not_allowed":
                 several = len(signins.projects) > 1
                 return self._said(403, "This factory is not open to you",
@@ -1532,12 +1728,12 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 # A server people sign in to, and this person has not: it says so, and nothing else.
                 if where.rstrip("/") == "/api/v1/me":
                     return self._json(200, {"login": None, "where": "sign-in", "may": [], "sign_in": True, "signed_in": False, "let_in": signins.let_in or None,
-                                            "one_click": one_click, "factory_version": __version__, "read_only": True})
+                                            "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(None), "factory_version": __version__, "read_only": True})
                 return self._json(401, {"error": "Sign in with GitHub to see this.", "sign_in": True})
             try:
                 code, body = answer(mine, self.path, self.headers)
                 if signins is not None and where.rstrip("/") == "/api/v1/me":
-                    body = {**body, "where": "sign-in", "sign_in": True, "signed_in": True, "one_click": one_click}
+                    body = {**body, "where": "sign-in", "sign_in": True, "signed_in": True, "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(self._sid())}
             except Exception as e:  # noqa: BLE001  whatever went wrong, the page is told in words
                 code, body = 503, {"error": f"The factory could not work that out ({type(e).__name__}). Try reading again."}
             if code == 401 and signins is not None:      # the sign-in was ended (GitHub says no to every project): the cookie names nothing now
@@ -1573,7 +1769,13 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                     if where == "/api/v1/sign-out":
                         signins.out(self._sid())
                         return self._json(200, {"signed_in": False}, cookie="")
-                    return self._json(200, {"state": signins.check(self._sid())})
+                    sid = self._sid()
+                    state = signins.check(sid)
+                    # Signed in by a code: the cookie given at the start, which named only an attempt, is given
+                    # again with the lifetime the session has left. (Asked again later it says the time left
+                    # then, never more.)
+                    left = signins.left(sid) if state == "signed_in" and site.hosted else None
+                    return self._json(200, {"state": state}, cookie=sid if left else None, lasts=left)
                 except signin.SignInError as e:
                     return self._json(503, {"error": str(e)})
                 except Exception as e:  # noqa: BLE001
@@ -1655,6 +1857,9 @@ def main(argv: list[str] | None = None) -> int:
                         "the project (default: write). `read` on a public project lets in anybody with a GitHub account.")
     parser.add_argument("--keep", metavar="WHERE", default=os.environ.get("FACTORY_KEEP", ""), help="with --hosted: where to keep the project's history so that a restart does not "
                         "begin from nothing: a directory on a disk that stays, or s3://BUCKET/PREFIX (docs/HOSTING.md)")
+    parser.add_argument("--keep-sign-ins", metavar="KEY", default=os.environ.get("FACTORY_SESSIONS_KEY", ""), help="with --hosted and --keep: keep people signed in across a "
+                        "restart. KEY is an AWS KMS key (its id, an alias, or its ARN). Each session's refresh token is then kept in the kept place, locked by that key; "
+                        "no access token is. Without it nothing of a sign-in is kept, and a restart signs everybody out (docs/HOSTING.md)")
     parser.add_argument("--bind", metavar="IP", default="", help="with --hosted: the address to listen on (default: every address). Without --hosted the app listens on 127.0.0.1 only.")
     args = parser.parse_args(argv)
     args.sign_in = args.sign_in or os.environ.get("FACTORY_SIGN_IN", "")
@@ -1676,6 +1881,24 @@ def main(argv: list[str] | None = None) -> int:
     if site.hosted and not args.sign_in:
         print("--hosted needs --sign-in: a hosted server has no access of its own, and each person uses theirs.", file=sys.stderr)
         return 2
+    # Keeping people signed in across a restart: only when a key to lock what is kept was named, only hosted, and
+    # only beside a kept history. Everything that can be known to be wrong without asking anybody is refused
+    # here, in words, before anything is listened on. The locking is AWS KMS's or nobody's: there is no cipher
+    # in this app to fall back on, and none is made up.
+    locker = None
+    if args.keep_sign_ins:
+        if not (site.hosted and args.keep):
+            print("--keep-sign-ins goes with --hosted and --keep: sign-ins are kept beside the history, in the place --keep names. Nothing was started.", file=sys.stderr)
+            return 2
+        try:
+            locker = kms.key(args.keep_sign_ins, os.environ)
+        except ValueError as e:
+            print(f"{e} Nothing was started.", file=sys.stderr)
+            return 2
+        if not keep.given_access(os.environ):
+            print("--keep-sign-ins needs AWS KMS to lock what it keeps, and this container was given no AWS access to ask it with. Nothing else is used in its place: "
+                  "no sign-in is ever kept unlocked, or locked by something home-made. Nothing was started. Run it where a container is given a role, or without --keep-sign-ins.", file=sys.stderr)
+            return 2
     # The GitHub App's client secret, for the one-click sign-in. From the environment alone (what is typed after a
     # command shows in the machine's list of what is running), taken out of it at once, and never printed.
     secret = os.environ.pop("FACTORY_SIGN_IN_SECRET", "")
@@ -1700,7 +1923,7 @@ def main(argv: list[str] | None = None) -> int:
     if not token and not args.sign_in:
         print("No GitHub access found: sign in with `gh auth login`, or set GITHUB_TOKEN to a token that can read the repository.", file=sys.stderr)
         return 2
-    history = None
+    history, staying = None, None
     if args.keep:
         try:
             keeper = keep.keeper(args.keep, os.environ)
@@ -1719,10 +1942,16 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             back = sum(1 for one in history.values() if one.reading)
             print(f"The histories are kept in {keeper}, each project's in a folder of its own: what was kept has been read back for {back} of {len(projects)}.", flush=True)
+        if locker is not None:
+            staying = stay.Stay(keeper, locker, "https://" + site.host, RENEWED_SECONDS, say=lambda text: print(f"Keeping sign-ins: {text}", file=sys.stderr, flush=True))
+            print(f"Sign-ins are kept in {keeper}, as {stay.NAME}: for each, a refresh token locked by AWS KMS, and no access token. People stay signed in across a restart, "
+                  f"until the week their sign-in lasts is up. {staying.read_back} kept from before.", flush=True)
+        else:                                            # not kept: and so nothing an earlier run kept is left behind
+            stay.forget(keeper, say=lambda text: print(text, file=sys.stderr, flush=True))
     try:
         server = http.server.ThreadingHTTPServer((args.bind or ("0.0.0.0" if site.hosted else "127.0.0.1"), args.port),
                                                  handler(None, PAGE.read_bytes(), SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "",
-                                                                                         history=history, secret=secret, address="https://" + site.host if site.hosted else ""), site) if args.sign_in
+                                                                                         history=history, secret=secret, address="https://" + site.host if site.hosted else "", staying=staying), site) if args.sign_in
                                                  else handler(Projects({project: token}, deciding=args.decide), PAGE.read_bytes()))
     except OSError:
         print(f"Port {args.port} cannot be listened on here: give another with --port.", file=sys.stderr)

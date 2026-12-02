@@ -13,6 +13,7 @@ otherwise a dozen by hand, and it reads what is there before it changes anything
     python3 hosting/aws_floor.py update shop --decide on
     python3 hosting/aws_floor.py update shop --repo OWNER/REPO --repo OWNER/OTHER
     python3 hosting/aws_floor.py update shop --secret NAME-OR-ARN | none
+    python3 hosting/aws_floor.py update shop --keep-sign-ins on | off
 
 It drives the `aws` command you are already signed in with (AWS_PROFILE and AWS_REGION choose the account and the
 region), and `docker` for `image`. It holds no secret and makes none: the floor's container is given a role that
@@ -24,9 +25,15 @@ already in AWS Secrets Manager (the GitHub App's client secret, for signing in b
 it and never sees it: it asks only whether it is there, tells App Runner to hand it to the container, and gives the
 floor's role leave to read that one secret.
 
-`update` changes the version, whether deciding is on, the projects or the secret, and nothing else: every other
-setting is read from the running service and sent back as it was. Updating a floor restarts it, which signs
-everybody out of it.
+`--keep-sign-ins on` has a floor keep people signed in across a restart. The app then keeps each session's refresh
+token in the floor's folder, locked by AWS KMS, so the floor is given a KMS key of its own (found again by its alias,
+`alias/factory-floor-NAME-sign-ins`), leave to lock and unlock with exactly that key, and the key's name as
+FACTORY_SESSIONS_KEY. This tool never locks or unlocks anything with it. `off` takes the setting and the leave
+away and leaves the key, which costs about a dollar a month until you delete it.
+
+`update` changes the version, whether deciding is on, the projects, the secret or whether sign-ins are kept, and
+nothing else: every other setting is read from the running service and sent back as it was. Updating a floor
+restarts it, which signs everybody out of it unless it keeps sign-ins.
 """
 from __future__ import annotations
 
@@ -48,6 +55,9 @@ ZONE = re.compile(r"[A-Z0-9]{8,40}")
 SECRET_NAME = re.compile(r"[A-Za-z0-9/_+=.@][A-Za-z0-9/_+=.@-]{0,511}")
 SECRET_ARN = re.compile(r"arn:aws[a-z-]*:secretsmanager:([a-z0-9-]+):(\d{12}):secret:[A-Za-z0-9/_+=.@-]{1,519}")
 SECRET_VAR, SECRET_LEAVE, FOLDER_LEAVE = "FACTORY_SIGN_IN_SECRET", "read-sign-in-secret", "keep-own-folder"
+KEY_VAR, KEY_LEAVE = "FACTORY_SESSIONS_KEY", "lock-sign-ins"
+KEY_ARN = re.compile(r"arn:aws[a-z-]*:kms:([a-z0-9-]+):(\d{12}):key/[A-Za-z0-9-]{1,128}")
+KEY_ASKS = ("describe-key", "list-resource-tags", "create-key", "create-alias")      # all this tool ever asks of KMS
 TASKS = "tasks.apprunner.amazonaws.com"          # who may take a floor's role: App Runner's running containers, nobody else
 MOST_REPOS = 50
 KEEP = object()                                  # "as it is", where None already means "take it away"
@@ -70,6 +80,8 @@ class Aws:
     def __call__(self, *args: str, missing: tuple = (), text: bool = False):
         if args[0] == "secretsmanager" and args[1:2] != ("describe-secret",):
             raise Stop("This tool asks Secrets Manager whether a secret is there and nothing else: it never reads one.")      # held here, whatever is written below
+        if args[0] == "kms" and args[1:2] not in [(ask,) for ask in KEY_ASKS]:
+            raise Stop("This tool asks KMS to find, make and name a key and nothing else: it never locks or unlocks anything, and never changes or deletes a key.")      # held here too
         done = self.run(["aws", *args, "--output", "text" if text else "json"], capture_output=True, text=True)
         if done.returncode != 0:
             if any(word in (done.stderr or "") for word in missing):
@@ -113,6 +125,7 @@ def floors(aws: Aws) -> list[dict]:
         out.append({"name": service["ServiceName"][len(PREFIX):], "arn": service["ServiceArn"], "status": service["Status"], "source": service["SourceConfiguration"],
                     "version": image["ImageIdentifier"].rsplit(":", 1)[-1], "address": env.get("FACTORY_HOSTED"), "repos": repos_of(env),
                     "decide": env.get("FACTORY_DECIDE") == "1", "keep": env.get("FACTORY_KEEP"), "secret": (config.get("RuntimeEnvironmentSecrets") or {}).get(SECRET_VAR),
+                    "key": env.get(KEY_VAR) or None,
                     "role": ((service.get("InstanceConfiguration") or {}).get("InstanceRoleArn") or "").rsplit("/", 1)[-1]})
     return out
 
@@ -173,6 +186,58 @@ def secret_there(aws: Aws, named: str, account: str, region: str) -> str:
     return found["ARN"]
 
 
+def key_alias(name: str) -> str:
+    return f"alias/{PREFIX}{name}-sign-ins"
+
+
+def key_there(aws: Aws, name: str, account: str, region: str) -> str | None:
+    """The floor's own key for locking the sign-ins it keeps, found by its alias: its whole name (ARN), or None when
+    there is none yet. A key of that alias that cannot be the floor's stops everything: one this tool did not make
+    (no tag project=factory), one of another kind, one switched off or marked to be deleted. It only asks."""
+    alias = key_alias(name)
+    found = aws("kms", "describe-key", "--key-id", alias, missing=("NotFoundException",))
+    if found is None:
+        return None
+    meta = found.get("KeyMetadata") or {}
+    whole = KEY_ARN.fullmatch(meta.get("Arn") or "")
+    if not whole or (whole.group(2), whole.group(1)) != (account, region):
+        raise Stop(f"KMS did not say that {alias} is a key in this account and region ({account}, {region}). Nothing was changed.")
+    if (meta.get("KeyManager"), meta.get("KeyUsage"), meta.get("KeySpec"), meta.get("Origin", "AWS_KMS")) != ("CUSTOMER", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT", "AWS_KMS"):
+        raise Stop(f"The key called {alias} is not of the kind this tool makes (a symmetric key of your own, for locking and unlocking). Nothing was changed.")
+    if meta.get("KeyState") != "Enabled":
+        raise Stop(f"The key called {alias} is {meta.get('KeyState') or 'in no state KMS would say'}: switched off, or marked to be deleted. Nothing was changed: "
+                   "enable it again in the KMS console, or delete the alias there and run this again to have a new key made.")
+    tags = aws("kms", "list-resource-tags", "--key-id", meta["Arn"]).get("Tags") or []
+    if not any(t.get("TagKey") == "project" and t.get("TagValue") == "factory" for t in tags):
+        raise Stop(f"There is already a key called {alias} that this tool did not make (it has no tag project=factory). Nothing was changed: "
+                   "if it is the floor's, put that tag on it; otherwise delete the alias, or choose another name for the floor.")
+    return meta["Arn"]
+
+
+def make_key(aws: Aws, name: str) -> str:
+    """A key of the floor's own, and its alias, by which the next run finds it. AWS's usual key policy is left on it:
+    the account itself, and so only those the account's own IAM policies allow."""
+    made = aws("kms", "create-key", "--description", f"The hosted factory floor {name}: locks the sign-ins it keeps", "--key-usage", "ENCRYPT_DECRYPT", "--key-spec", "SYMMETRIC_DEFAULT",
+               "--tags", json.dumps([{"TagKey": t["Key"], "TagValue": t["Value"]} for t in TAGS]))["KeyMetadata"]
+    try:
+        aws("kms", "create-alias", "--alias-name", key_alias(name), "--target-key-id", made["KeyId"])
+    except Stop as e:
+        raise Stop(f"{e}\nA key was made ({made['Arn']}) and could not be given its name, {key_alias(name)}, so the next run will not find it and will make another. "
+                   "It costs about a dollar a month for as long as it is there: give it that alias, or schedule its deletion, in the KMS console.") from None
+    aws.say(f"Made a KMS key for {name}'s sign-ins ({key_alias(name)}). It costs about a dollar a month, and is never deleted by this tool.")
+    return made["Arn"]
+
+
+def give_key_leave(aws: Aws, role: str, key: str) -> None:
+    """Leave to lock and unlock with exactly this key and no other, as a policy of its own name."""
+    aws("iam", "put-role-policy", "--role-name", role, "--policy-name", KEY_LEAVE, "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": ["kms:Encrypt", "kms:Decrypt"], "Resource": key}]}))
+
+
+def take_key_leave(aws: Aws, role: str) -> None:
+    aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", KEY_LEAVE, missing=("NoSuchEntity",))
+
+
 def has_image(aws: Aws, version: str) -> bool:
     return aws("ecr", "describe-images", "--repository-name", IMAGES, "--image-ids", f"imageTag={version}", missing=("ImageNotFoundException", "RepositoryNotFoundException")) is not None
 
@@ -188,9 +253,10 @@ def wait_running(aws: Aws, arn: str, what: str, tries: int = 80) -> None:
     raise Stop(f"{what}: still not running after {tries * 15 // 60} minutes. It may yet come up; `list` shows it.")
 
 
-def sent_back(source: dict, version: str | None = None, decide: bool | None = None, repos: list[str] | None = None, secret=KEEP) -> dict:
+def sent_back(source: dict, version: str | None = None, decide: bool | None = None, repos: list[str] | None = None, secret=KEEP, key=KEEP) -> dict:
     """A service's source settings as they are, to send back whole, with only what was asked for changed: the
-    version, deciding, the projects, the secret (an ARN, or None to take it away).
+    version, deciding, the projects, the secret (an ARN, or None to take it away), the key sign-ins are locked
+    with (an ARN, or None for sign-ins not kept).
     (App Runner replaces these as one: anything left out would be dropped.)"""
     image = source["ImageRepository"]
     config = dict(image.get("ImageConfiguration") or {})
@@ -201,6 +267,10 @@ def sent_back(source: dict, version: str | None = None, decide: bool | None = No
         env.pop("FACTORY_DECIDE", None)
     if repos:
         set_repos(env, repos)
+    if key is None:
+        env.pop(KEY_VAR, None)
+    elif key is not KEEP:
+        env[KEY_VAR] = key
     config["RuntimeEnvironmentVariables"] = env
     secrets = dict(config.pop("RuntimeEnvironmentSecrets", None) or {})      # references only: App Runner never hands back a value
     if secret is None:
@@ -216,9 +286,9 @@ def sent_back(source: dict, version: str | None = None, decide: bool | None = No
     return out
 
 
-def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP) -> int:
-    if version is None and decide is None and repos is None and secret is KEEP:
-        raise Stop("Update what? Give --version, --decide on|off, --repo, or --secret.")
+def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, stay: bool | None = None) -> int:
+    if version is None and decide is None and repos is None and secret is KEEP and stay is None:
+        raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, or --keep-sign-ins on|off.")
     if version and not has_image(aws, version):
         raise Stop(f"There is no image for version {version} yet: make it with `image {version}`.")
     there = floors(aws)
@@ -230,6 +300,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         raise Stop("Deciding is turned on or off for floors you name, never for --all.")
     if secret is not KEEP and everything:
         raise Stop("The secret is set or taken away for floors you name, never for --all.")
+    if stay is not None and everything:
+        raise Stop("Keeping sign-ins is turned on or off for floors you name, never for --all.")
     if repos is not None and (everything or len(chosen) != 1):
         raise Stop("--repo sets the projects of one floor: name that floor, and only that one.")
     for floor in chosen:                                 # all looked at before any is touched
@@ -246,19 +318,46 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                 raise Stop(f"The role {PREFIX + floor['name']} is not there any more. Nothing was changed.")
             if secret is not None:
                 tasks_only(role, PREFIX + floor["name"])
+    keys = {}
+    if stay is not None:                                 # and everything about the key and the roles: asked, and only asked
+        account, region = aws.account(), aws.region()
+        for floor in chosen:
+            if floor["role"] != PREFIX + floor["name"]:
+                raise Stop(f"{floor['name']} does not run with the role this tool makes ({PREFIX + floor['name']}). Nothing was changed.")
+            role = role_there(aws, floor["name"])
+            if role is None:
+                raise Stop(f"The role {PREFIX + floor['name']} is not there any more. Nothing was changed.")
+            if stay:
+                tasks_only(role, PREFIX + floor["name"])
+                if not floor["keep"]:
+                    raise Stop(f"{floor['name']} keeps no history (it has no FACTORY_KEEP), so it has nowhere to keep sign-ins. Nothing was changed.")
+                keys[floor["name"]] = key_there(aws, floor["name"], account, region)
     for floor in chosen:
-        name, role, had = floor["name"], PREFIX + floor["name"], floor["secret"]
-        new = sent_back(floor["source"], version, decide, repos, secret)
+        name, role, had, had_key, key = floor["name"], PREFIX + floor["name"], floor["secret"], floor["key"], KEEP
+        if stay:
+            # The key (made only now, when everything that could be refused has been asked), then the leave, then the
+            # setting: a floor never runs asking for a key it may not use.
+            key = keys[name] or make_key(aws, name)
+            give_key_leave(aws, role, key)
+        elif stay is False:
+            key = None
+        new = sent_back(floor["source"], version, decide, repos, secret, key)
         if secret is not KEEP and secret is not None:
             # The leave comes before the setting, and while the floor changes from one secret to another it has
             # leave for both: whichever of the two App Runner ends up running, it can read its own.
             give_leave(aws, role, [had, secret] if had and had != secret else [secret])
+
+        def key_leave_back():                            # the floor is as it was, so its leave for a key is put back as it was
+            if stay and had_key != key:
+                give_key_leave(aws, role, had_key) if had_key and KEY_ARN.fullmatch(had_key) else take_key_leave(aws, role)
         if new == sent_back(floor["source"]):
             if secret is None:
                 take_leave(aws, role)
+            if stay is False:
+                take_key_leave(aws, role)
             aws.say(f"{name}: already so, left alone.")
             continue
-        if secret is not KEEP and secret is not None and had != secret:
+        if (secret is not KEEP and secret is not None and had != secret) or (stay and had_key != key):
             aws.sleep(10)                                # a leave just given takes a moment before it holds
         try:
             aws("apprunner", "update-service", "--service-arn", floor["arn"], "--source-configuration", json.dumps(new))
@@ -266,21 +365,35 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             # Refused outright: the floor is as it was, so the role's leave is put back as it was too.
             if secret is not KEEP and secret is not None and had != secret:
                 give_leave(aws, role, [had]) if had else take_leave(aws, role)
+            key_leave_back()
             raise
         aws.say(f"{name}: updating" + (f" to {version}" if version else "") + ("" if decide is None else f", deciding {'on' if decide else 'off'}")
-                + ("" if repos is None else f", {len(repos)} project{'' if len(repos) == 1 else 's'}") + ("" if secret is KEEP else ", signing in by code" if secret is None else ", signing in by one click") + "…")
+                + ("" if repos is None else f", {len(repos)} project{'' if len(repos) == 1 else 's'}") + ("" if secret is KEEP else ", signing in by code" if secret is None else ", signing in by one click")
+                + ("" if stay is None else ", keeping sign-ins" if stay else ", not keeping sign-ins") + "…")
         aws.sleep(30)                                    # App Runner says "running" for a moment before it begins
         wait_running(aws, floor["arn"], name)
         now = aws("apprunner", "describe-service", "--service-arn", floor["arn"])["Service"]["SourceConfiguration"]
         if sent_back(now) != new:                        # App Runner puts the old one back when the new one will not start
             if secret is not KEEP and secret is not None and had != secret:      # and so the role's leave is put back as it was, too
                 give_leave(aws, role, [had]) if had else take_leave(aws, role)
+            key_leave_back()
             raise Stop(f"{name}: the change did not take: App Runner went back to what was running before. Nothing further was changed. Its log in the App Runner console says why.")
         if secret is None:
             take_leave(aws, role)                        # only once the floor no longer asks for it
         elif secret is not KEEP and had and had != secret:
             give_leave(aws, role, [secret])              # the secret it had before is no longer its to read
-        aws.say(f"{name}: running. Everybody was signed out of it by the restart.")
+        if stay is False:
+            take_key_leave(aws, role)                    # only once the floor no longer asks for the key
+        if had_key and stay is not False:                # it kept sign-ins before this restart and keeps them still
+            aws.say(f"{name}: running. It was restarted, and it keeps sign-ins: people stay signed in, if its version is one that keeps them.")
+        else:
+            aws.say(f"{name}: running. Everybody was signed out of it by the restart.")
+        if stay:
+            aws.say(f"{name}: sign-ins are kept from now on: people stay signed in across a restart, for up to the week a sign-in lasts. "
+                    f"The floor may lock and unlock with {key} and no other key. It needs a version of the app that keeps sign-ins; an older one does not look at the setting.")
+        elif stay is False:
+            aws.say(f"{name}: sign-ins are not kept any more. The app removes what it kept as it starts, and the floor may no longer use the key. "
+                    f"The key itself ({key_alias(name)}) is left, and costs about a dollar a month: schedule its deletion in the KMS console if it is not wanted.")
         if repos is not None:
             was, kept = floor["repos"], {r.lower() for r in floor["repos"]}
             added, removed = [r for r in repos if r.lower() not in kept], [r for r in was if r.lower() not in {x.lower() for x in repos}]
@@ -356,7 +469,7 @@ def role_there(aws: Aws, name: str) -> dict | None:
     if found is not None:
         inline = aws("iam", "list-role-policies", "--role-name", role).get("PolicyNames") or []
         attached = aws("iam", "list-attached-role-policies", "--role-name", role).get("AttachedPolicies") or []
-        if attached or set(inline) - {FOLDER_LEAVE, SECRET_LEAVE}:
+        if attached or set(inline) - {FOLDER_LEAVE, SECRET_LEAVE, KEY_LEAVE}:
             raise Stop(f"There is already a role called {role} that allows other things. Nothing was changed: remove it, or choose another name for the floor.")
     return found
 
@@ -392,16 +505,17 @@ def take_leave(aws: Aws, role: str) -> None:
     aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", SECRET_LEAVE, missing=("NoSuchEntity",))
 
 
-def ensure_role(aws: Aws, name: str, account: str, secret=KEEP) -> str:
+def ensure_role(aws: Aws, name: str, account: str, secret=KEEP, key=KEEP) -> str:
     """The floor's own role: its own folder of the bucket, and nothing else but, when asked, one secret to read
-    (`secret`: its ARN; None for no secret; KEEP to leave that leave as it is)."""
+    (`secret`: its ARN; None for no secret; KEEP to leave that leave as it is) and one key to lock and unlock
+    sign-ins with (`key`, the same way)."""
     role, bucket = PREFIX + name, bucket_name(account)
     found = role_there(aws, name)
     if found is None:
         found = aws("iam", "create-role", "--role-name", role, "--description", f"The hosted factory floor {name}: its own folder of one bucket", "--tags", json.dumps(TAGS),
                     "--assume-role-policy-document", json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": TASKS}, "Action": "sts:AssumeRole",
                                                                                                            "Condition": {"StringEquals": {"aws:SourceAccount": account}}}]}))
-    elif secret is not KEEP and secret is not None:
+    elif (secret is not KEEP and secret is not None) or (key is not KEEP and key is not None):
         tasks_only(found, role)
     # Its own folder, in a bucket of this account, and nothing else. (Not even listing: a first start with nothing
     # kept is told "refused" by S3 where it would be told "not there", and the app says so once and carries on.)
@@ -411,6 +525,10 @@ def ensure_role(aws: Aws, name: str, account: str, secret=KEEP) -> str:
         take_leave(aws, role)                            # a role left from an earlier floor of this name keeps no secret
     elif secret is not KEEP:
         give_leave(aws, role, [secret])
+    if key is None:
+        take_key_leave(aws, role)                        # nor leave for a key
+    elif key is not KEEP:
+        give_key_leave(aws, role, key)
     return found["Role"]["Arn"]
 
 
@@ -441,7 +559,7 @@ def write_dns(aws: Aws, zone: str, wanted: list[dict]) -> None:
         {"Action": "UPSERT", "ResourceRecordSet": {"Name": r["Name"], "Type": r["Type"], "TTL": 300, "ResourceRecords": [{"Value": r["Value"]}]}} for r in wanted]}))
 
 
-def create(aws: Aws, name: str, repos: list[str], address: str, client: str, version: str, zone: str | None, decide: bool, secret: str | None = None) -> int:
+def create(aws: Aws, name: str, repos: list[str], address: str, client: str, version: str, zone: str | None, decide: bool, secret: str | None = None, stay: bool = False) -> int:
     host = ADDRESS.fullmatch(address).group(1)
     account, region = aws.account(), aws.region()
     if not has_image(aws, version):
@@ -453,7 +571,9 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
     if existing:
         if secret:
             aws.say(f"{name} is already there, so --secret was not used: `update {name} --secret NAME` is what changes a floor that exists.")
-        arn, decide, secret = existing["arn"], existing["decide"], existing["secret"]        # as it is: `update` is what changes a floor that exists
+        if stay:
+            aws.say(f"{name} is already there, so --keep-sign-ins was not used: `update {name} --keep-sign-ins on` is what changes a floor that exists.")
+        arn, decide, secret, stay = existing["arn"], existing["decide"], existing["secret"], bool(existing["key"])        # as it is: `update` is what changes a floor that exists
         ensure_role(aws, name, account)                          # its role's leave for its folder is brought to what this version gives; its leave for a secret is left as it is
         aws.say(f"{name} is already there: carrying on with its address.")
     else:
@@ -464,15 +584,18 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
         if secret:
             secret = secret_there(aws, secret, account, region)
         role = role_there(aws, name)
-        if role and secret:
+        if role and (secret or stay):
             tasks_only(role, PREFIX + name)
+        key = key_there(aws, name, account, region) if stay else None      # a key of the floor's alias that is not the floor's stops it here
         state = bucket_state(aws, account)
         if zone and in_zone(aws, zone, host):            # a new floor's address is a new name: one already there says something else
             raise Stop(f"The zone already has {host}. saying something else. Nothing was made: remove it or choose another address.")
-        role = ensure_role(aws, name, account, secret)   # the role and all its leave, before the bucket and the service: stopped here, there is a role that can do nothing yet, and the next run carries on
+        if stay:
+            key = key or make_key(aws, name)             # the first thing made. Stopped after it, the next run finds it by its alias
+        role = ensure_role(aws, name, account, secret, key)   # the role and all its leave, before the bucket and the service: stopped here, there is a role that can do nothing yet, and the next run carries on
         one, pull = ensure_shared(aws, account, region, state)
         env = {"FACTORY_HOSTED": f"https://{host}", "FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{bucket_name(account)}/{name}", "AWS_REGION": region,
-               **({"FACTORY_DECIDE": "1"} if decide else {})}
+               **({"FACTORY_DECIDE": "1"} if decide else {}), **({KEY_VAR: key} if key else {})}
         set_repos(env, repos)
         asked = ["apprunner", "create-service", "--service-name", PREFIX + name, "--tags", json.dumps(TAGS), "--auto-scaling-configuration-arn", one,
                  "--instance-configuration", json.dumps({"Cpu": "256", "Memory": "512", "InstanceRoleArn": role}),
@@ -504,6 +627,8 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
             + (" Deciding is on." if decide else " It only looks: `update " + name + " --decide on` lets people decide from it."))
     aws.say(f"People sign in by one click: the GitHub App needs the callback URL https://{host}/signin/callback." if secret
             else f"People sign in by typing a code. `update {name} --secret NAME` turns on signing in by one click (docs/HOSTING.md says how).")
+    aws.say("It keeps sign-ins: people stay signed in across a restart, for up to the week a sign-in lasts." if stay
+            else f"A restart signs everybody out. `update {name} --keep-sign-ins on` has it keep people signed in (docs/HOSTING.md says what is then kept).")
     return 0
 
 
@@ -555,7 +680,7 @@ def show(aws: Aws) -> int:
     if not there:
         aws.say("No floors here yet.")
     for f in there:
-        aws.say(f"{f['name']:<16} {f['version']:<9} {f['status'].lower():<22} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {f['address']}  ({shown(f['repos'])})")
+        aws.say(f"{f['name']:<16} {f['version']:<9} {f['status'].lower():<22} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {'kept' if f['key'] else '-   '}  {f['address']}  ({shown(f['repos'])})")
     return 0
 
 
@@ -580,6 +705,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     new.add_argument("--zone", default="", help="a Route 53 hosted zone id to write the DNS records to (otherwise they are printed)")
     new.add_argument("--decide", action="store_true", help="let people decide from the floor")
     new.add_argument("--secret", default="", help="the name or ARN of the Secrets Manager secret holding the GitHub App's client secret: turns on signing in by one click")
+    new.add_argument("--keep-sign-ins", choices=("on", "off"), default="off", help="on: people stay signed in across a restart. The floor is given a KMS key of its own to lock what it keeps")
     up = sub.add_parser("update", help="change floors' version, whether one lets people decide, one's projects, or its secret")
     up.add_argument("names", nargs="*")
     up.add_argument("--all", action="store_true")
@@ -587,6 +713,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     up.add_argument("--decide", choices=("on", "off"))
     up.add_argument("--repo", action="append", help="OWNER/REPO; the floor's projects become exactly the ones given")
     up.add_argument("--secret", help="the name or ARN of a Secrets Manager secret, or `none` to take it away")
+    up.add_argument("--keep-sign-ins", choices=("on", "off"), help="whether people stay signed in across a restart, for floors you name")
     args = parser.parse_args(argv)
     aws = aws or Aws()
     try:
@@ -600,14 +727,14 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             if args.all and args.names:
                 raise Stop("Name floors, or give --all: not both.")
             return update(aws, args.names, args.all, args.version, None if args.decide is None else args.decide == "on", checked_repos(args.repo) if args.repo else None,
-                          KEEP if args.secret is None else None if args.secret == "none" else args.secret)
+                          KEEP if args.secret is None else None if args.secret == "none" else args.secret, None if args.keep_sign_ins is None else args.keep_sign_ins == "on")
         for value, rule, words in ((args.name, NAME, "A floor's name is lower-case letters, digits and dashes, starting with a letter."),
                                    (args.address, ADDRESS, "--address is the https address people will use, such as https://shop.floor.example.com, with nothing after the name."),
                                    (args.client_id, CLIENT, "--client-id is the GitHub App's public client id (it starts with Iv), not a secret."),
                                    (args.zone or "ZZZZZZZZ", ZONE, "--zone is a Route 53 hosted zone id, such as Z0123456789ABCDEFGHIJ.")):
             if not rule.fullmatch(value):
                 raise Stop(words)
-        return create(aws, args.name, checked_repos(args.repo), args.address, args.client_id, args.version, args.zone or None, args.decide, None if args.secret in ("", "none") else args.secret)
+        return create(aws, args.name, checked_repos(args.repo), args.address, args.client_id, args.version, args.zone or None, args.decide, None if args.secret in ("", "none") else args.secret, args.keep_sign_ins == "on")
     except Stop as e:
         print(str(e), file=sys.stderr)
         return 2

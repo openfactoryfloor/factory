@@ -27,4 +27,8 @@ EXPOSE 8080
 #   FACTORY_DECIDE     1 to allow deciding from the page (optional)
 #   FACTORY_LET_IN     write (the default) or read (optional)
 #   FACTORY_KEEP       where to keep the history across restarts: a mounted directory, or s3://BUCKET/PREFIX (optional)
+#   FACTORY_SESSIONS_KEY  an AWS KMS key (id, alias or ARN): people then stay signed in across a restart (optional, with
+#                      FACTORY_KEEP). Without it no token of any kind is kept anywhere but in memory. With it, each
+#                      signed-in person's refresh token is kept beside the history, locked by that key, and nothing else
+#                      that could become access: no access token, and not the client secret. docs/HOSTING.md says more.
 ENTRYPOINT ["python3", "-m", "factory.app", "--port", "8080"]

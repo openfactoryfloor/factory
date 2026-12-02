@@ -10,8 +10,12 @@ in pays for a full reading of GitHub. `--keep` names somewhere that outlives the
 WHAT IS KEPT is one project's history: what GitHub said about it (titles and review notes are other people's
 words), the notes of what people decided from the app, with their GitHub names, and a small dated summary of each
 cost report the app made (numbers only). For a private project that is
-private text: keep it somewhere only the app can read. No token is ever kept, and none is needed to read it back.
+private text: keep it somewhere only the app can read. No token is kept in it, and none is needed to read it back.
 It is a cache: deleting it loses the steps older than a week and nothing more.
+
+ONE THING MORE, only on a server told to keep people signed in (`--keep-sign-ins`, stay.py): an object of its own
+beside the history, holding for each signed-in person a refresh token that AWS KMS has locked (kms.py), and never
+an access token. Without that setting nothing about a sign-in is kept here at all.
 
 S3 is spoken to directly, signed as AWS asks (Signature Version 4), with nothing but the standard library. The
 access comes from where a container is given it: the environment, or the address AWS hands a running container.
@@ -77,20 +81,30 @@ class Files:
         except OSError as e:
             raise KeepError(f"{name} could not be kept ({type(e).__name__}).") from None
 
+    def remove(self, name: str) -> None:
+        """Delete it. Nothing there is no failure."""
+        try:
+            (self.directory / name).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise KeepError(f"{name} could not be removed ({type(e).__name__}).") from None
 
-def sign(method: str, host: str, path: str, headers: dict, payload_hash: str, region: str, access: dict, now: datetime.datetime) -> dict:
-    """The headers to send, with AWS's signature among them (Signature Version 4, for S3, no query string).
-    `path` is already made only of characters that need no escaping."""
+
+def sign(method: str, host: str, path: str, headers: dict, payload_hash: str, region: str, access: dict, now: datetime.datetime, service: str = "s3") -> dict:
+    """The headers to send, with AWS's signature among them (Signature Version 4, no query string). The one signer
+    for everything this app asks of AWS: S3 for what is kept, and KMS (`service="kms"`, kms.py) to lock a kept
+    sign-in. `path` is already made only of characters that need no escaping."""
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     sending = {**{k.lower(): " ".join(str(v).split()) for k, v in headers.items()}, "host": host, "x-amz-content-sha256": payload_hash, "x-amz-date": stamp}
     if access.get("token"):
         sending["x-amz-security-token"] = access["token"]
     names = sorted(sending)
     request = "\n".join([method, path, "", *(f"{n}:{sending[n]}" for n in names), "", ";".join(names), payload_hash])
-    scope = f"{stamp[:8]}/{region}/s3/aws4_request"
+    scope = f"{stamp[:8]}/{region}/{service}/aws4_request"
     to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(request.encode()).hexdigest()])
     key = ("AWS4" + access["secret"]).encode()
-    for part in (stamp[:8], region, "s3", "aws4_request"):
+    for part in (stamp[:8], region, service, "aws4_request"):
         key = hmac.new(key, part.encode(), hashlib.sha256).digest()
     signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
     return {**sending, "Authorization": f"AWS4-HMAC-SHA256 Credential={access['id']}/{scope}, SignedHeaders={';'.join(names)}, Signature={signature}"}
@@ -118,26 +132,42 @@ def container_access(environ=os.environ, opener=urllib.request.urlopen) -> dict:
         raise KeepError(f"The container's AWS access could not be read ({type(e).__name__}).") from None
 
 
+def given_access(environ=os.environ) -> bool:
+    """Was this container given any AWS access at all? Looked for where `container_access` reads it, and nothing
+    is asked of anybody: it can be said at the start, before anything is listened on."""
+    return bool((environ.get("AWS_ACCESS_KEY_ID") and environ.get("AWS_SECRET_ACCESS_KEY"))
+                or environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") or environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"))
+
+
+class Access:
+    """The container's AWS access, held in memory and asked for again shortly before it lapses. One of these for
+    each thing that signs requests with it (a bucket, a KMS key)."""
+
+    def __init__(self, ask=container_access, clock=None):
+        self.ask, self.clock = ask, clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
+        self.held, self.lock = None, threading.Lock()
+
+    def __call__(self) -> dict:
+        with self.lock:
+            held = self.held
+            if held is None or (held["until"] is not None and held["until"] - self.clock() < datetime.timedelta(minutes=5)):
+                held = self.held = self.ask()
+            return held
+
+
 class Bucket:
     """Kept as objects in one S3 bucket, under one prefix."""
 
     def __init__(self, bucket: str, prefix: str, region: str, access=container_access, opener=urllib.request.urlopen, clock=None):
         self.bucket, self.prefix, self.region, self.access, self.opener = bucket, prefix.strip("/"), region, access, opener
         self.clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
-        self.held, self.lock = None, threading.Lock()
+        self._access = Access(access, self.clock)
 
     def __str__(self):
         return f"the S3 bucket {self.bucket}" + (f" under {self.prefix}/" if self.prefix else "")
 
     def under(self, parts: tuple):
         return Bucket(self.bucket, "/".join([*([self.prefix] if self.prefix else []), *parts]), self.region, self.access, self.opener, self.clock)
-
-    def _access(self) -> dict:
-        with self.lock:
-            held = self.held
-            if held is None or (held["until"] is not None and held["until"] - self.clock() < datetime.timedelta(minutes=5)):
-                held = self.held = self.access()
-            return held
 
     def _send(self, method: str, name: str, body: bytes | None = None) -> bytes | None:
         if not NAME.fullmatch(name):

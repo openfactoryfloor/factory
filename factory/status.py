@@ -270,7 +270,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
         item.update(stands=where, since=(event or {}).get("time") or pr.get("created_at"))
         if where == "sent_back" and event is not None:
             actor = event.get("actor") or {}
-            item["by"] = "the automatic reviewer" if actor.get("kind") == "agent" else name(actor.get("id")) if actor.get("kind") == "person" else None
+            item["by"] = events.agent_words(actor, name) if actor.get("kind") == "agent" else name(actor.get("id")) if actor.get("kind") == "person" else None
             ident, item["in_short"] = comment_id(event.get("evidence")), []
             if ident:
                 try:

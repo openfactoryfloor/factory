@@ -205,10 +205,16 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     from earlier readings, brought up to date here. A change is settled, and not asked about again, when the events
     remembered for it were themselves READ at least SETTLED_SECONDS after it was merged or closed, and GitHub says
     it has not been touched since. That is most of a week's changes, and each costs several requests. A change
-    still open is always read. So is one last read soon after it ended: a check still running at the merge
-    reports without touching the pull request, and a reading taken minutes after the merge has not seen it. What
-    is remembered is dropped whole when the factory file changes, since the events depend on it. A check that
-    first reports more than SETTLED_SECONDS after the change ended is not picked up."""
+    still open is always read. So is one last read soon after it ended: GitHub's lists can run a little behind,
+    and a reading taken moments after the merge may not have seen the last status or check before it. What is
+    remembered is dropped whole when the factory file changes, since the events depend on it.
+
+    Nothing is lost by not asking again later. A test result that ends AFTER its change was merged or closed is
+    left out of the record whenever it is read (events.checks_events, docs/EVENTS.md), as is a review status set
+    after it; anything else that happens to an ended change (a comment, a label) touches it, and it is read again.
+
+    The release lines are read side by side with the changes: neither needs anything the other finds, and a
+    reading is then as long as the longer of the two, not their sum."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     since = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -230,6 +236,12 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
             if held and len(held) == 3 and p.get("updated_at") and held[0] == p["updated_at"] and ended and held[2] >= later(ended, SETTLED_SECONDS):
                 settled[p["number"]] = held[1]
     numbers = [p["number"] for p in open_prs + closed if p["number"] not in settled]
+    # The releases are a separate set of questions (the release workflow's runs and what each carried). They are
+    # begun here and collected below, so that they are asked while the changes are being read and not after.
+    kept: list = []
+    beside = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    releases = beside.submit(release_lines, gh, cfg, since, stamp, now, kept)
+    beside.shutdown(wait=False)      # no more is given to it; what it was given goes on to its end
     by_number = {**read_changes(gh, cfg, numbers, context, stamp), **settled}
     if remembered is not None:
         fresh = {p["number"]: remembered[p["number"]] if p["number"] in settled else (p.get("updated_at"), by_number.get(p["number"], []), stamp) for p in closed}
@@ -250,7 +262,9 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 "draft": bool(pr.get("draft")), "opened": pr.get("created_at"), "updated": pr.get("updated_at"), "head": head or None,
                 # Whether the review station let this version through without a review (the factory file skips it
                 # for changes like this one): a record against it would not hold it back.
-                "review_skipped": any(e.get("outcome") == "skipped" and not events.is_checks(e) and (e["change"].get("commit") or "").lower() == head for e in own),
+                # It is what the station LAST said of this version that counts: a version first let through and
+                # then reviewed after all (the rules changed under it) is reviewed, and a record against it holds.
+                "review_skipped": (stand(pr, own)[1] or {}).get("outcome") == "skipped",
                 "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)][:30], "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
                 "item": hoppers.built_for(pr, gh.repo),      # the request this was built for, when the builder built it
                 # The tests of the version that is there now: "passed", "failed" (with the checks' names, which are
@@ -300,8 +314,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
             if item["opened"] and item["ended"] else None
         item["minutes"] = minutes(item["opened"], item["ended"]) if item["opened"] and item["ended"] else None
         out["accepted" if pr.get("merged_at") else "closed"].append({k: v for k, v in item.items() if keep_events or k != "events"})
-    kept: list = []
-    out["lines"] = release_lines(gh, cfg, since, stamp, now, kept)
+    out["lines"] = releases.result()                    # begun above, beside the changes; what went wrong there is raised here
     out["hoppers"] = waiting(gh, cfg, now, since, out["open"], [p for p in closed if p.get("merged_at")], kept)
     took = [c["minutes"] for c in out["accepted"] if c["minutes"] is not None]
     out["summary"] = {"accepted": len(out["accepted"]), "accepted_first_time": sum(1 for c in out["accepted"] if not c["sent_back"]),

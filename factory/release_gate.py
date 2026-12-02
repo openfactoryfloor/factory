@@ -49,6 +49,8 @@ PERSON, MERGE = "person", "merge"
 SHA = re.compile(r"[0-9a-f]{40}")
 KIND = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 LINE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
+INPUT = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,99}")      # the name of a workflow's input
+RELEASE_INPUT = "release"        # the release workflow's input a person types into, unless the line names another
 WAITS = ("previous_watch_running",)
 WORKFLOW_FILES = [".github/workflows/**", ".github/actions/**"]
 APART = re.compile(r"\.github/workflows/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml"
@@ -157,7 +159,7 @@ def _gate(value, where: str) -> dict:
 
 
 def lines(cfg: dict) -> list[dict]:
-    """The factory file's lines: [{"id", "feeds", "gate": {...} or None}]. Raises GateError if `lines` is there but
+    """The factory file's lines: [{"id", "feeds", "gate": {...} or None, "workflow", "watch", "release_input"}]. Raises GateError if `lines` is there but
     cannot be used. A line with no gate station has `gate: None`, and `decide` holds everything on it.
 
     A key or a station that looks like a slip (`Gate`, `gates`, `gate` beside `stations`) is refused, not passed
@@ -178,7 +180,7 @@ def lines(cfg: dict) -> list[dict]:
         if ident in seen:
             raise GateError(f"two lines are called {ident}")
         seen.add(ident)
-        unknown = sorted((k for k in line if k not in ("id", "feeds", "adapter", "stations", "workflow", "watch")), key=str)
+        unknown = sorted((k for k in line if k not in ("id", "feeds", "adapter", "stations", "workflow", "watch", "release_input")), key=str)
         if unknown:
             raise GateError(f"line {ident} has a key it does not know: {str(unknown[0])[:40]}" + (" (a gate goes under `stations`)" if "gate" in str(unknown[0]).lower() or unknown[0] == "station" else ""))
         workflow = line.get("workflow")
@@ -188,6 +190,10 @@ def lines(cfg: dict) -> list[dict]:
         if apart is not None and not (isinstance(apart, str) and WORKFLOW.fullmatch(apart) and workflow and apart != workflow):
             raise GateError(f"line {ident}: `watch` is the file name of the workflow the watch runs in when that is not the release workflow, "
                             "such as release-watch.yml; the line must name its `workflow` too")
+        typed = line.get("release_input")
+        if typed is not None and not (isinstance(typed, str) and INPUT.fullmatch(typed) and workflow):
+            raise GateError(f"line {ident}: `release_input` is the name of the release workflow's input that a person types the word into, "
+                            f"such as {RELEASE_INPUT}; the line must name its `workflow` too")
         feeds = _patterns(line.get("feeds"), f"line {ident} feeds")
         if not feeds:
             raise GateError(f"line {ident} has no `feeds`: nothing would ever be on it")
@@ -212,7 +218,8 @@ def lines(cfg: dict) -> list[dict]:
                 raise GateError(f"line {ident}: station {name!r} has a gate's settings; they go under `gate`")
         if len(gates) > 1:
             raise GateError(f"line {ident} has more than one gate")
-        out.append({"id": ident, "feeds": feeds, "gate": _gate(gates[0], f"line {ident} gate") if gates else None, "workflow": workflow, "watch": apart})
+        out.append({"id": ident, "feeds": feeds, "gate": _gate(gates[0], f"line {ident} gate") if gates else None, "workflow": workflow, "watch": apart,
+                    "release_input": typed or RELEASE_INPUT})
     return out
 
 

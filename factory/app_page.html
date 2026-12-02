@@ -1107,7 +1107,7 @@ async function whoIsLooking() {
   // decided from this page. Not knowing never stops anybody looking.
   try {
     access = await api("projects/" + project + "/access");
-    const can = {admin: "an admin of this project", write: "may change this project", read: "may read this project", none: "no standing on this project"}[access.standing] || "";
+    const can = access.archived && access.standing !== "none" ? "this project is archived: nobody can change it" : {admin: "an admin of this project", write: "may change this project", read: "may read this project", none: "no standing on this project"}[access.standing] || "";
     const who = document.getElementById("who");
     who.textContent = (access.login ? "@" + access.login : "your GitHub access") + (can ? " · " + can : "");
     if (mayDecide()) { who.textContent += " · can decide from here"; document.getElementById("foot").textContent = "This page can decide: it merges a change that has passed, sends one back or to the bin with your reason, releases what a gate holds, or gives a request the go-ahead, when you press and confirm. Each is done on GitHub as you. It does nothing by itself."; }

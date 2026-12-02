@@ -59,9 +59,11 @@ It costs what one small always-on App Runner service costs, for each floor, and 
 Signing in proves who somebody is. It does not make them one of the team, and anybody with a GitHub account can sign in to a GitHub App. So a hosted copy asks GitHub one more thing, with the person's own access: what may they do on this project?
 
 - **`write` (the default).** Only people GitHub lets write to the project come in. Everybody else is told the factory is not open to them, and nothing of theirs is kept.
-- **`read`.** Anybody GitHub lets read the project. (They share the readings of people who can write, which say a little more than their own would: which waiting requests an agent may start on.) For a private project that is the people it has been shared with. **For a public project it is everybody with a GitHub account.**
+- **`read`.** Anybody GitHub lets read the project. They share the readings of people who can write, less the one thing in them that GitHub tells only to people who may write: whether work on a request waiting in a hopper an agent may start from may begin by itself. Somebody who may only read is not shown that, whoever made the reading. For a private project that is the people it has been shared with. **For a public project it is everybody with a GitHub account.**
 
 If GitHub says there is no such project for them (a private project they cannot see), they are told it is not open to them. If GitHub will not answer at all, nobody comes in on a guess: the person is asked to try again.
+
+An archived project lets the same people in, to look. The page says it is archived, and nothing can be decided there by anybody: nobody can change an archived repository.
 
 Being let in is checked at sign-in and again every few minutes while somebody is looking, with their own access. Somebody whose access is taken away on GitHub is shown nothing more, and can decide nothing: every decision is done on GitHub as them, and GitHub refuses it.
 
@@ -83,7 +85,8 @@ If the place cannot be read or written, the app says so once in its log and carr
 - **It answers at its own address only.** A request that names it any other way is turned away, and deciding is accepted only from its own page at its https address.
 - **The session cookie is for https and that one name only** (`__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict`).
 - **Beginning a sign-in is limited** to five in ten minutes from one caller. The caller is the address the proxy reports in `X-Forwarded-For`, believed only when the connection comes from inside the private network, where the proxy is. So the container must sit behind **one** proxy and not be reachable around it: a second proxy in front would make the whole team one caller.
-- **The limit slows one caller down; it does not keep a crowd out.** At most 200 people can be signed in or signing in at once, and a few dozen addresses beginning sign-ins they never finish can fill that room, so that nobody new can sign in until the unused codes lapse (fifteen minutes). People already signed in are not affected. If that matters to you, have the proxy admit only the addresses your team comes from.
+- **Codes nobody typed in do not keep people out.** At most 200 people can be signed in or signing in at once. When that room is full, a new sign-in takes the place of the oldest one that was begun and never finished; whoever was part-way through that one is told their code has lapsed, and begins again. So filling the room with sign-ins that are never finished no longer shuts anybody out for the fifteen minutes a code lasts. Nobody who is signed in is ever put out, and only a room full of 200 signed-in people turns a newcomer away.
+- **The limits slow a crowd down; they do not stop one.** To push out a sign-in that somebody is in the middle of, every place not held by a signed-in person must be filled with newer ones while they type their code. With few people signed in that is close to 200: at five in ten minutes from one caller, some forty addresses spending all they have at once, which they can do once in ten minutes. The fuller the room is with signed-in people, the fewer it takes; and a much larger crowd can keep doing it. If that matters to you, have the proxy admit only the addresses your team comes from.
 - **The page cannot be shown inside another site's page.**
 - **It never opens a browser**, and stops cleanly when the container is stopped.
 
@@ -91,8 +94,8 @@ If the place cannot be read or written, the app says so once in its log and carr
 
 - **Run one copy.** Sign-ins are held in memory. Two copies behind one address would each know only their own.
 - **Restarting it signs everybody out.** That includes every update. People sign in again with a new code.
-- **At most 200 people** can be signed in or signing in at once.
+- **At most 200 people** can be signed in or signing in at once; a sign-in left unfinished gives up its place first (above).
 - **The people let in share one reading.** Everybody the door lets in may read the project, so the newest reading any of them made, and the history built from the readings, is handed to all of them. Only the first person pays for a full reading of GitHub (several hundred requests on a busy project, from their own hourly allowance), and with [the history kept](#keeping-the-history) only the first person ever; the others are given it, and when it has aged whoever asks next reads only what has changed. Tokens, who somebody is and what they may do are never shared. "Read again" always reads with your own access.
-- **A decision made by one person is known to the others.** Pressing the same thing twice within a quarter of an hour is caught whoever pressed first.
+- **A decision made by one person is known to the others.** Pressing the same thing twice within a quarter of an hour is caught whoever pressed first, also when two people press at the same moment: what has been asked for is remembered once for everybody let in, and decisions are taken one at a time across all of them. After a restart the note in [the kept history](#keeping-the-history) still says it was asked.
 - **Its log says nothing about who did what.** The record of every decision is on GitHub, under the name of the person who made it.
 - **Updating** is building the container from a newer version and replacing the running copy.

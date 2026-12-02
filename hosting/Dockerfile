@@ -17,10 +17,13 @@ COPY factory ./factory
 USER 65534:65534
 EXPOSE 8080
 
-# What it is told when it is run (none of it secret):
+# What it is told when it is run (none of it secret, but the one marked so):
 #   FACTORY_HOSTED     the https address people will use, e.g. https://floor.example.com
 #   FACTORY_SIGN_IN    the public client id of the GitHub App people sign in with
 #   GITHUB_REPOSITORY  OWNER/REPO, the project
+#   GITHUB_REPOSITORIES  in its place, several projects on one server: OWNER/REPO,OWNER/REPO (optional)
+#   FACTORY_SIGN_IN_SECRET  SECRET. The GitHub App's client secret: people then sign in with one click (optional).
+#                      Give it when the container is run, from where the platform keeps secrets. Never write it in this file.
 #   FACTORY_DECIDE     1 to allow deciding from the page (optional)
 #   FACTORY_LET_IN     write (the default) or read (optional)
 #   FACTORY_KEEP       where to keep the history across restarts: a mounted directory, or s3://BUCKET/PREFIX (optional)

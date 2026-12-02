@@ -93,18 +93,29 @@ python3 -m factory.app --repo OWNER/REPO --sign-in Iv23...
 ```
 
 - **How it goes.** The page shows a short code and a link to github.com. You type the code there and approve; the page notices and shows the floor. "Sign out" ends it. There is no password and no secret anywhere: this is GitHub's device flow.
+- **With one click, on a hosted copy that has been set up for it.** The page shows one button, "Sign in with GitHub", and no code. It takes you to github.com to approve (the first time; after that GitHub remembers), and brings you straight back to the floor. If anything stops it (you said no on GitHub, it took more than ten minutes, GitHub does not let you in to the project) a page says which, in words, with a button to try again. [Hosting](HOSTING.md#signing-in-with-one-click) says how a copy is set up for it.
 - **What `CLIENT_ID` is.** The public client id of a GitHub App you register once (Settings, Developer settings, GitHub Apps) with "Enable Device Flow" ticked, no webhook, and repository permissions for contents, pull requests, issues and actions (read and write) and checks, commit statuses and metadata (read). It is not a secret. No client secret or private key is used by the app.
 - **What a signed-in person can reach.** Only what both they and the GitHub App can. To decide anything, or to read a private project, the App must be installed on the repository (its settings, Install App; no private key is needed for that, whatever its settings page suggests). A public project can be read without installing it.
-- **Whose is what.** Each person has their own reading, kept in memory only and never handed to anyone else. Their token is held in memory by the server while they are signed in (at most twelve hours, or until GitHub's token lapses), is never written to disk or a log, and never reaches the page. The session is a cookie the page's script cannot read.
+- **Whose is what.** Each person has their own reading, kept in memory only and never handed to anyone else. Their token is held in memory by the server while they are signed in, is never written to disk or a log, and never reaches the page. GitHub's token lasts eight hours; the server renews it by itself, so a sign-in lasts up to a week (twelve hours where the GitHub App's tokens do not expire). If GitHub will not renew it, the page says the sign-in has ended and asks you to sign in again. The session is a cookie the page's script cannot read.
 - **What the token is good for.** It is that person's access to every repository the GitHub App is installed on that they can reach, not only this project. The server uses it for this project alone. Restarting the server signs everybody out. At most 200 people can be signed in or signing in at once.
 - **For a team.** Started like this the server still answers only on 127.0.0.1, for the machine it runs on. [Hosting the app for a team](HOSTING.md) puts one copy at a web address, and lets in only the people GitHub lets write to the project.
+
+### Several floors
+
+A hosted copy can show [several projects](HOSTING.md#several-projects-on-one-server). You sign in once.
+
+- **With one floor open to you, the page looks as it always has.** The project's name is beside the title.
+- **With more than one, the project's name is a chooser.** Choose another floor there and the page goes to it. It loads afresh as it goes, so nothing of the floor you left (its replay, its open windows, its cost) comes with you.
+- **The address says which floor** (`…/#example/site`), so a link opens the right one, and the browser remembers the last one you chose. A link to a floor that is not open to you opens one that is, and says so.
+- **You see only the floors GitHub lets you in to.** If your access to the one you are looking at is taken away, the page says so and moves to another of yours.
+- **With none open to you**, the page says so, names the account you are signed in as, and offers "Sign out". That is the place to start if you signed in to GitHub as the wrong account.
 
 ## What it does and does not do
 
 - **Started as usual it looks, and changes nothing.** Only when started with `--decide` does it have buttons, and then five: merge a change that has passed, send one back or to the bin with a reason, release what a gate holds, and give a request the go-ahead ([above](#what-you-see)). Each is done on GitHub as you, after you confirm it.
 - **It runs for you alone.** The server listens on this machine only (127.0.0.1) and reads GitHub with the access you already have: `GITHUB_TOKEN` if it is set, otherwise the one `gh` is signed in with. The token stays in the server; the page never sees it.
 - **It keeps what GitHub said, on your machine, so that asking again is nearly free** (below). The file is in your own cache directory (`~/.cache/factory/`), readable by you alone, and holds what GitHub said about the project: for a private repository that is private text. Your token is never kept. Delete the file whenever you like; it is only a cache.
-- **It shows one project.**
+- **It shows one project.** A [hosted copy](#several-floors) can show several.
 
 Titles and review notes are other people's words. The page shows them as text, exactly as written.
 

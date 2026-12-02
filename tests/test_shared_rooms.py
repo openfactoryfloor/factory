@@ -9,6 +9,7 @@ import pathlib
 import random
 import sys
 import threading
+import time
 import unittest
 import urllib.parse
 from unittest import mock
@@ -378,7 +379,7 @@ class Readings(Rooms):
         self.assertEqual(self.world.room()["jobs"]["reading"]["by"], shared.name_of(self.bob))
         self.assertEqual(self.a.signins.run_jobs(), 1)
 
-    def test_a_reading_that_failed_is_said_on_every_copy_and_not_tried_again_for_five_minutes(self):
+    def test_a_reading_that_failed_is_said_to_whoever_asked_on_every_copy_and_not_tried_again_for_five_minutes(self):
         self.a.ask(self.ann, "state")
         self.world.later(app.KEPT_SECONDS + 1)
 
@@ -388,11 +389,23 @@ class Readings(Rooms):
         code, said = self.a.ask(self.ann, "state")
         self.assertEqual((code, said["reading"], said["reading_failed"]), (200, False, "GitHub could not be reached, or its answer could not be read."))
         self.world.read_how = None
-        self.assertEqual(self.b.ask(self.bob, "state")[1]["reading_failed"], said["reading_failed"])
-        self.assertEqual(len(self.world.read), 1)
+        self.assertEqual(self.b.ask(self.ann, "state")[1]["reading_failed"], said["reading_failed"])      # the same on the other copy,
+        self.assertEqual(len(self.world.read), 1)                                                         # which does not try again at once
         self.world.later(app.KEPT_SECONDS)
-        self.assertIsNone(self.b.ask(self.bob, "state")[1].get("reading_failed"))
+        self.assertIsNone(self.b.ask(self.ann, "state")[1].get("reading_failed"))
         self.assertEqual(len(self.world.read), 2)
+
+    def test_one_persons_failed_reading_is_theirs_alone_and_stops_nobody_else_reading(self):
+        self.a.ask(self.ann, "state")
+        self.world.later(app.KEPT_SECONDS + 1)
+
+        def fails(gh):
+            raise app.kept.LowAllowance("GitHub's hourly allowance for your login is nearly used (12 of 5,000 requests left).")
+        self.world.read_how = fails
+        self.assertIn("12 of 5,000", self.a.ask(self.ann, "state")[1]["reading_failed"])
+        self.world.read_how = None
+        code, said = self.b.ask(self.bob, "state")       # Bob is told nothing of Ann's allowance, and his own access reads
+        self.assertEqual((code, said.get("reading_failed"), self.world.read[-1]), (200, None, self.token(self.bob)))
 
     def test_read_again_reads_with_your_own_access_whatever_is_shared(self):
         self.a.ask(self.ann, "state")
@@ -576,6 +589,31 @@ class TheCost(Rooms):
         code, said = app.answer(mine, f"/api/v1/projects/{SHOP}/cost", {})
         self.assertEqual((code, said["error"], self.world.costed), (503, "The cost could not be asked for just now. Try again in a moment.", []))
         self.world.table.how = None
+
+
+class WorkThatTakesAWhile(unittest.TestCase):
+    """The lease a copy holds while it works (shared.Held)."""
+
+    def test_a_copy_that_is_still_working_keeps_its_lease_and_one_that_has_stopped_loses_it(self):
+        kept = store.Memory()
+        with mock.patch.object(shared, "LEASE", 1), mock.patch.object(shared, "BEAT", 0.1):
+            working, dead = shared.Held(kept, "job/reading/example/shop"), shared.Held(kept, "job/cost/example/shop")
+            self.assertTrue(working.take() and dead.take())
+            dead.over.set()                              # this copy died, or was frozen: it takes its lease again no more
+            time.sleep(2.2)
+            self.assertFalse(kept.lease("job/reading/example/shop", "another", 1))      # still working: still its own, long after one lease's length
+            self.assertTrue(kept.lease("job/cost/example/shop", "another", 1))          # lapsed: another copy has it
+            working.give_back()
+            self.assertTrue(kept.lease("job/reading/example/shop", "another", 1))
+
+    def test_a_cost_report_that_cannot_be_read_back_is_worked_out_again_at_the_next_ask(self):
+        world = World(self)
+        a, b = world.copies
+        ann = world.sign_in(a, a)
+        self.assertEqual(a.ask(ann, "cost")[1]["report"]["made"], 1)
+        del world.s3.held["/floors/cost.json"]           # somebody removed it from the bucket
+        self.assertIsNone(b.ask(ann, "cost")[1]["report"])
+        self.assertEqual(b.ask(ann, "cost")[1]["report"]["made"], 2)
 
 
 class OverTheWire(unittest.TestCase):

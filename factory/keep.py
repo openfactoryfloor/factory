@@ -217,7 +217,7 @@ class Bucket:
     # A writer reads, changes what it read, and writes on the condition that nobody wrote meanwhile. The one who
     # loses (`Clash`) reads again and tries again: no writer can undo another's work without knowing.
 
-    def _ask(self, method: str, name: str, body: bytes | None, more: dict, timeout: float = 15):
+    def _ask(self, method: str, name: str, body: bytes | None, more: dict, timeout: float = 8):      # a copy's other people may be waiting behind this one
         """(status, body, tag). One request; 304 and 404 are answers here, not failures."""
         if not NAME.fullmatch(name):
             raise KeepError("That is not a name this app keeps things under.")

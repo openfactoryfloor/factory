@@ -34,7 +34,8 @@ THE TOKEN IS THE PERSON'S. It is held in memory by the server for as long as the
 to disk or to a log, and never reaches the page. The refresh token GitHub sends with it is held the same way, with
 one exception that is off unless asked for: a hosted server told to keep people signed in across a restart
 (stay.py) keeps the refresh token, and only that, outside its memory, locked by AWS KMS. It is never in a log or on
-the page there either.
+the page there either. A hosted server whose copies share a store (shared.py) keeps both tokens in that store,
+locked by AWS KMS, so that any copy can answer for a session: also off unless asked for.
 
 THE SECRET IS THE APP'S. It is sent to GitHub's one token address and nowhere else. Nothing here ever puts it, a
 token, or anything GitHub answered into an error's words.

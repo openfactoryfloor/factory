@@ -86,8 +86,11 @@ class Promises:
         self.assertEqual(self.store.count("c/one", 0), 0)
         self.assertEqual([self.store.count("c/one"), self.store.count("c/one"), self.store.count("c/one", 5)], [1, 2, 7])
         self.assertEqual(self.store.count("c/one", 0), 7)
+        self.assertEqual(self.store.count("c/never", 0), 0)
+        self.assertTrue(self.store.put_new("c/never", {}))                    # asking what a counter is makes nothing
         self.assertEqual([self.store.count("c/two", 1, until=T0 + 60), self.store.count("c/two", 1, until=T0 + 6000)], [1, 2])
         self.later(60)                                   # the first to count said when it lapses; the second did not move that
+        self.assertEqual(self.store.count("c/two", 0), 0)
         self.assertEqual(self.store.count("c/two", 1, until=T0 + 600), 1)
 
     def test_many_counting_at_the_same_instant_lose_nothing(self):

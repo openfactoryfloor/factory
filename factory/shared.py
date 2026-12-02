@@ -793,7 +793,9 @@ class SignIns(app.SignIns):
 #                               decided   when somebody last decided something (a reading begun before is not the newest)
 #                               history   which version of the kept history is the current one
 #                               jobs      what is left to be done (below)
-#                               failed    why the last try at a reading, or at a cost report, failed, and when
+#                               failed    why the last try at a cost report failed, and when; and for each person whose
+#                                         reading failed (a hash of their session), why and when. One person's failed
+#                                         reading is theirs alone: it may speak of their own hourly allowance
 #                               cost      which cost report is the current one, when it was made, what it cost to ask
 #                               prompt    who has just decided something, and is owed a reading at once
 #     asked/PROJECT/HASH      one for each thing asked of GitHub from here, for a quarter of an hour
@@ -1082,15 +1084,21 @@ class Room(app.Room):
         except stores.StoreError:
             return False
 
-    def finish(self, kind: str, why: str | None = None, **more) -> None:
-        """The job is done, or could not be: it is no longer left to be done, and why it failed is kept a while."""
+    def finish(self, kind: str, why: str | None = None, by=None, **more) -> None:
+        """The job is done, or could not be: it is no longer left to be done, and why it failed is kept a while.
+        A reading's failure is kept for the person whose reading it was (`by`), and said to nobody else."""
         now = self.clock()
 
         def done(said):
             said["jobs"] = {k: v for k, v in (said.get("jobs") or {}).items() if k != kind}
-            said["failed"] = {k: v for k, v in (said.get("failed") or {}).items() if k != kind}
-            if why is not None:
-                said["failed"][kind] = {"why": str(why)[:500], "at": now}
+            failed = said["failed"] = dict(said.get("failed") or {})
+            if kind == "reading":
+                theirs = {k: v for k, v in (failed.get("reading") or {}).items() if k != str(by) and now - v["at"] < app.KEPT_SECONDS}
+                failed["reading"] = {**theirs, **({str(by): {"why": str(why)[:500], "at": now}} if why is not None else {})}
+            else:
+                failed.pop(kind, None)
+                if why is not None:
+                    failed[kind] = {"why": str(why)[:500], "at": now}
             said.update(more)
             return said
         quietly(lambda: self.alter(done))
@@ -1228,9 +1236,7 @@ class Projects(app.Projects):
             self.afresh.discard(project)
             return self._read(project)
         wall = room.clock()
-        job, failed = (said.get("jobs") or {}).get("reading"), (said.get("failed") or {}).get("reading")
-        if failed is not None and wall - failed["at"] >= app.KEPT_SECONDS:
-            failed = None
+        job, failed = (said.get("jobs") or {}).get("reading"), self._failed(said)
         if job is None and failed is None:
             if not room.ask("reading", self.session):
                 return self._read(project)               # it cannot be left to be done: it is done now
@@ -1243,17 +1249,22 @@ class Projects(app.Projects):
             shared = self._newest(said, held)
             if shared is not None:
                 return shared
-            job, failed = (said.get("jobs") or {}).get("reading"), (said.get("failed") or {}).get("reading")
+            job, failed = (said.get("jobs") or {}).get("reading"), self._failed(said)
         elif job is not None:
             if wall - job["asked"] >= JOB_GRACE:         # left to be done, and nobody has had the chance: this request does it, if nobody is
                 done = self._do("reading", lambda: self.run("reading"))
                 if done is not NOT_MINE and done is not None:
                     return done
                 if done is None:                         # it was tried, here and now, and failed: said as any failed reading is
-                    job, failed = None, (room.glance().get("failed") or {}).get("reading")
+                    job, failed = None, self._failed(room.glance())
             else:
                 room.kick()
         return {**old, "reading": job is not None, "reading_failed": failed["why"] if failed else None}
+
+    def _failed(self, said: dict) -> dict | None:
+        """Why this person's last reading failed, when it did so in the last five minutes: it is not tried again sooner."""
+        failed = ((said.get("failed") or {}).get("reading") or {}).get(str(self.session))
+        return failed if failed is not None and self.room.clock() - failed["at"] < app.KEPT_SECONDS else None
 
     def run(self, kind: str):
         """Do one job that was left to be done, as this person, and say in the store how it went. -> the reading
@@ -1267,7 +1278,7 @@ class Projects(app.Projects):
                 why = str(e)
             except Exception as e:  # noqa: BLE001  a reading left to be done must not take the server down
                 why = f"The factory could not work that out ({type(e).__name__})."
-            room.finish("reading", why)
+            room.finish("reading", why, by=self.session)
             return report
         why, report, asked = self._cost_now(project)
         more = {}
@@ -1300,12 +1311,14 @@ class Projects(app.Projects):
 
         def watch(said):
             decided = mine[0] or self.session in (said.get("prompt") or {})      # (they may have decided through another copy)
-            failed = (said.get("failed") or {}).get("reading")
+            theirs = dict((said.get("failed") or {}).get("reading") or {})
+            failed = theirs.get(str(self.session))
             mine[1] = bool(failed and wall - failed["at"] < 60 and not decided)
             if mine[1]:
-                return None                              # the last reading failed a moment ago: not again at once
+                return None                              # their last reading failed a moment ago: not again at once
+            theirs.pop(str(self.session), None)          # (somebody who has just decided is owed one reading now, whatever went wrong before)
             said["prompt"] = {k: v for k, v in (said.get("prompt") or {}).items() if k != self.session}
-            said["failed"] = {k: v for k, v in (said.get("failed") or {}).items() if k != "reading" or not decided}
+            said["failed"] = {**(said.get("failed") or {}), "reading": theirs}
             said["newest"], said["decided"] = None, wall
             return said
         quietly(lambda: room.alter(watch))
@@ -1365,6 +1378,8 @@ class Projects(app.Projects):
         except stores.StoreError:
             raise app.CannotAnswer("The cost could not be asked for just now. Try again in a moment.") from None
         report = room.cost_report(cost["tag"]) if cost else None
+        if cost and report is None and job is None:      # the report that was kept cannot be read back: the next ask works it out again
+            quietly(lambda: room.alter(lambda said: {**said, "cost": None} if said.get("cost") == cost else None))
         failed = None if job is not None or failed is None else failed["why"]
         if report is None and failed:
             raise app.CannotAnswer(failed)

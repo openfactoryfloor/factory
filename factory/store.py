@@ -12,7 +12,7 @@ operations chosen so that a key-value database with conditional writes and expir
     put_new(key, value, until)            keep it only if nothing is there                     -> version, or None
     put_if(key, value, version, until)    keep it only if what is there is the version read    -> version, or None
     delete(key, version)                  remove it (only that version, when one is given)     -> was it done?
-    count(key, by, until)                 add to a counter, in one step, and say what it is now
+    count(key, by, until)                 add to a counter, in one step, and say what it is now (by 0: only say)
     lease(key, owner, seconds)            a lock with an owner that lapses by itself           -> is it mine?
     release(key, owner)                   give a lease back, if it is still mine
 
@@ -182,6 +182,8 @@ class Memory:
         _fair(key)
         with self.lock:
             one = self._there(key)
+            if not by:                                   # only asked what it is: nothing is made
+                return one["count"] if one is not None and "count" in one else 0
             if one is None:                              # the first to count sets when the counter lapses; nobody after moves it
                 one = self.held[key] = {"count": 0, "until": _ends(until)}
             one["count"] += int(by)
@@ -374,6 +376,13 @@ class Dynamo:
     def count(self, key: str, by: int = 1, until=None) -> int:
         _fair(key)
         name, until = self._name(key), _ends(until)
+        if not by:                                       # only asked what it is: a read, and nothing is made
+            one = self._ask("GetItem", get_item(self.table, name)).get("Item")
+            try:
+                lapsed = isinstance(one, dict) and "until" in one and int(one["until"]["N"]) <= self.clock()
+                return int(one["count"]["N"]) if isinstance(one, dict) and "count" in one and not lapsed else 0
+            except (KeyError, TypeError, ValueError):
+                raise Unreachable("The store's answer could not be read.") from None
         for _ in range(4):
             try:
                 found = self._ask("UpdateItem", add_to_count(self.table, name, by, until, self._now()))

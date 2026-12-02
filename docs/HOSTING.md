@@ -2,7 +2,7 @@
 
 On your own machine the [factory app](APP.md) is yours alone. Hosted, it is one always-on copy at a web address: each person on the team opens the address, signs in with GitHub, and sees and decides with **their own** access. Nobody installs anything.
 
-One hosted copy serves one project, or [several](#several-projects-on-one-server): people sign in once and see the floors GitHub lets them in to. It holds no token of its own, no private key and no database. People sign in by typing a short code at github.com, which needs no secret at all, or, when you give the copy the GitHub App's client secret, [with one click](#signing-in-with-one-click).
+One hosted copy serves one project, or [several](#several-projects-on-one-server): people sign in once and see the floors GitHub lets them in to. It holds no token of its own, no private key and no database. Unless you [ask it to keep people signed in](#staying-signed-in-across-a-restart), it keeps nothing of anybody's sign-in outside its own memory. People sign in by typing a short code at github.com, which needs no secret at all, or, when you give the copy the GitHub App's client secret, [with one click](#signing-in-with-one-click).
 
 ## What you need
 
@@ -34,6 +34,7 @@ docker run -p 8080:8080 \
 | `FACTORY_DECIDE` | `1` lets people decide from the page (merge, send back, release, go-ahead), each as themselves. Without it the app only looks. |
 | `FACTORY_LET_IN` | `write` (the default) or `read`: see below. |
 | `FACTORY_KEEP` | Where to keep the history across restarts: see [Keeping the history](#keeping-the-history). Optional. |
+| `FACTORY_SESSIONS_KEY` | An AWS KMS key. With it, and `FACTORY_KEEP`, people [stay signed in across a restart](#staying-signed-in-across-a-restart). Optional, and it changes what is kept: read that section first. |
 
 The container listens on port 8080. Point the proxy's health check at `/healthz`, which answers `ok` and nothing else. Without a container the same thing is `python3 -m factory.app --hosted https://floor.example.com --sign-in Iv23... --repo OWNER/REPO`.
 
@@ -50,16 +51,17 @@ python3 hosting/aws_floor.py update --all --version 0.58.0
 python3 hosting/aws_floor.py update shop --decide on
 python3 hosting/aws_floor.py update shop --repo OWNER/REPO --repo OWNER/OTHER      # the floor's projects become exactly these
 python3 hosting/aws_floor.py update shop --secret factory/shop-sign-in             # one-click sign-in; `--secret none` takes it away
+python3 hosting/aws_floor.py update shop --keep-sign-ins on                        # people stay signed in across a restart; `off` ends that
 ```
 
 - **`create`** makes what a floor needs and nothing more: one small service running one copy, a role that can read and write the floor's own folder of one private bucket in your own account (so one floor cannot read another's history, and a bucket of the same name in somebody else's account is never used), and the address. With `--zone` it writes the DNS records to that Route 53 zone, never over a name that already says something else; without, it prints them for you to add. A floor only looks unless you give `--decide`. Everything that can be refused is asked before anything is made: a role of the floor's name that allows other things, a bucket of the shared name that is not the tool's, and, with `--zone`, the address already in the zone. Run again, it carries on from where it stopped and makes nothing twice. It knows the bucket is its own by the tag `project=factory`, which it puts on last: a bucket without it that is empty, untagged and has no rule of anybody else's is one whose setting up was stopped part-way, and is finished. Any other bucket of that name is never taken over: `create` stops and changes nothing. So leave that tag on; if it is taken off a bucket in use, put it back.
-- **`update`** changes the version, whether a named floor lets people decide, a named floor's projects, or its secret, and nothing else: every other setting is read from the running floor and sent back as it was (its projects and its secret among them, when they are not what is being changed). It looks at every floor before it touches one, and stops if any is not running. After each it reads the floor back, and stops if App Runner has put the old version back. Updating a floor restarts it, which signs everybody out of it.
-- **`list`** shows each floor's version, whether it is running, whether it decides or only looks, how people sign in (`click` when it has a secret, `code` when not), its address and its projects: all of them, or the first and `+N more` when the line would be too long.
+- **`update`** changes the version, whether a named floor lets people decide, a named floor's projects, its secret, or whether it keeps sign-ins, and nothing else: every other setting is read from the running floor and sent back as it was (its projects, its secret and its key for sign-ins among them, when they are not what is being changed). It looks at every floor before it touches one, and stops if any is not running. After each it reads the floor back, and stops if App Runner has put the old version back. Updating a floor restarts it, which signs everybody out of it, unless it [keeps sign-ins](#keeping-sign-ins-on-a-floor).
+- **`list`** shows each floor's version, whether it is running, whether it decides or only looks, how people sign in (`click` when it has a secret, `code` when not), whether it keeps sign-ins (`kept`, or `-`), its address and its projects: all of them, or the first and `+N more` when the line would be too long.
 - **After `create`** two things are left for a person: installing the GitHub App on the repository (on each, when there are several), and signing in.
 
-It costs what one small always-on App Runner service costs, for each floor, and a few pence of storage.
+It costs what one small always-on App Runner service costs, for each floor, and a few pence of storage. A floor that keeps sign-ins has a KMS key of its own as well: about a dollar a month.
 
-**What it has been run against.** Everything the tool does is tested against a made-up AWS (`tests/test_hosting_aws.py`). The parts for several projects and for the secret, below, have so far been run against that only, and not yet against AWS itself: the first real run of each is a trial. The commands it sends are few and are named below, so they can be checked against AWS's own documentation.
+**What it has been run against.** Everything the tool does is tested against a made-up AWS (`tests/test_hosting_aws.py`). The parts for several projects, for the secret and for keeping sign-ins, below, have so far been run against that only, and not yet against AWS itself: the first real run of each is a trial. The commands it sends are few and are named below, so they can be checked against AWS's own documentation.
 
 ### Several projects on one floor
 
@@ -122,6 +124,26 @@ Naming a *different* secret (`update shop --secret factory/another`) also works:
 **Turning it off.** `python3 hosting/aws_floor.py update shop --secret none` takes the setting off the floor, and then takes away its role's leave to read the secret. People sign in by code again. The secret itself is left in Secrets Manager, and the client secret is still good at GitHub: delete both yourself if they are not wanted (in Secrets Manager, and in the GitHub App's settings), and take the callback URL off the app. A secret that really is called `none` can be named by its ARN.
 
 **What the tool asks of AWS for this**, and nothing else: `secretsmanager describe-secret`; `iam get-role`, `list-role-policies`, `list-attached-role-policies`; `iam put-role-policy` and `delete-role-policy` for the one policy `read-sign-in-secret`; and `apprunner create-service` or `update-service` with `RuntimeEnvironmentSecrets` naming the secret's ARN.
+
+### Keeping sign-ins on a floor
+
+Without more, updating a floor signs everybody out of it. `--keep-sign-ins on` has the floor [keep people signed in across a restart](#staying-signed-in-across-a-restart). **Read that section before turning it on: it changes what the floor keeps.** In short, the floor then keeps each signed-in person's refresh token in its folder of the bucket, locked by a key that AWS KMS holds.
+
+```
+python3 hosting/aws_floor.py update shop --keep-sign-ins on
+python3 hosting/aws_floor.py update shop --keep-sign-ins off
+python3 hosting/aws_floor.py create shop … --keep-sign-ins on
+```
+
+- **On.** The tool finds the floor's own KMS key by its alias, `alias/factory-floor-NAME-sign-ins`, or makes one (a symmetric key, tagged `project=factory`, with AWS's usual key policy, which leaves who may use it to your account's own IAM). It gives the floor's role leave to lock and unlock (`kms:Encrypt`, `kms:Decrypt`) with **exactly that key and no other**, as a policy of its own on the role called `lock-sign-ins`. Then it sets the floor's `FACTORY_SESSIONS_KEY` to the key's whole name (its ARN, not the alias: an alias moved later changes nothing), and restarts it. That restart still signs everybody out, once; after it they stay.
+- **Everything that can be refused is asked before anything is made**: a key of that alias that this tool did not make (no tag), that is switched off or marked to be deleted, or that is not a plain symmetric key of this account and region; a role that allows other things, or that others than App Runner's containers may take; a floor that keeps no history. Then nothing is changed.
+- **If App Runner will not start the floor with it** and goes back to what ran before, the role's leave is taken away again. The key stays, and is found by its alias next time.
+- **Off.** The tool takes the setting off the floor and restarts it, and then takes away the role's leave for the key. The app, started without the setting, removes what it had kept ([how](#staying-signed-in-across-a-restart)). **The key itself is left**: deleting a KMS key takes at least a week and cannot be undone, and anything it locked can then never be opened. It goes on costing about a dollar a month until you schedule its deletion yourself, in the KMS console.
+- **The tool never uses the key.** It asks KMS to find, make and name a key, and refuses by its own hand to send any other command to KMS: it cannot lock, unlock, switch off, change or delete one.
+- **It needs a version of the app that keeps sign-ins.** An older one does not look at the setting and signs everybody out at a restart, as before.
+- **What a key costs.** About one US dollar a month for each key, and a few cents for every ten thousand requests; a floor asks KMS once when somebody signs in, once every eight hours for each person who is using it, and twice for each person who comes back after a restart. AWS's own price list is the word on it.
+
+**What the tool asks of AWS for this**, and nothing else: `kms describe-key` (by the alias) and `kms list-resource-tags`; `kms create-key` (`--key-usage ENCRYPT_DECRYPT --key-spec SYMMETRIC_DEFAULT`, with a description and the tag) and `kms create-alias`, only when there is no key yet; `iam get-role`, `list-role-policies`, `list-attached-role-policies`; `iam put-role-policy` and `delete-role-policy` for the one policy `lock-sign-ins`; and `apprunner create-service` or `update-service` with `FACTORY_SESSIONS_KEY` among the plain settings (a key's name is not a secret). Whoever runs the tool needs leave for those: for the key, `kms:CreateKey`, `kms:TagResource`, `kms:CreateAlias`, `kms:DescribeKey` and `kms:ListResourceTags`.
 
 ## Signing in with one click
 
@@ -198,9 +220,75 @@ A container's disk goes when the container is replaced, so without more a hosted
 - **A directory on a disk that stays**: `FACTORY_KEEP=/var/factory`, a volume mounted into the container and writable by the user it runs as.
 - **An S3 bucket**: `FACTORY_KEEP=s3://BUCKET/PREFIX`. The container uses the AWS access it was given as a container (its task or instance role); give that role `s3:GetObject` and `s3:PutObject` on `BUCKET/PREFIX/*` and nothing else. (Without leave to list the bucket, S3 answers "refused" where it would answer "not there", so the very first start, with nothing kept yet, says once in the log that S3 refused, and carries on.) `AWS_REGION` must say the bucket's region, and the bucket's name must have no dots. The access is read where a container is given it (ECS, Fargate, App Runner) or from the usual `AWS_…` environment variables; a plain EC2 instance profile and EKS pod identity are not read. Nothing else from AWS is used and no AWS library is needed.
 
-**What is kept** is what GitHub said about the project (titles and review notes are other people's words), the notes of what people decided from the app, with their GitHub names, and a small dated summary of each cost report made (the day, the totals, and the figures by how each change ended: numbers only, one for a day, the last ninety). The cost report itself is held in memory for an hour and not kept: after a restart the first person to press "Cost" has it worked out again. For a private project that is private text: keep the bucket or the disk private and encrypted, as you would the repository, and **writable by the app alone**: whoever can write there can change what the floor shows. **No token is ever kept**, nor a refresh token, nor the client secret, and sign-ins are not kept: a restart still signs everybody out. It is a cache: deleting it loses the steps older than a week and nothing more.
+**What is kept** is what GitHub said about the project (titles and review notes are other people's words), the notes of what people decided from the app, with their GitHub names, and a small dated summary of each cost report made (the day, the totals, and the figures by how each change ended: numbers only, one for a day, the last ninety). The cost report itself is held in memory for an hour and not kept: after a restart the first person to press "Cost" has it worked out again. For a private project that is private text: keep the bucket or the disk private and encrypted, as you would the repository, and **writable by the app alone**: whoever can write there can change what the floor shows. It is a cache: deleting it loses the steps older than a week and nothing more.
+
+**What is never kept, and the one thing that is when you ask.** No access token is ever kept, nor the client secret, nor a session's cookie. Without `FACTORY_SESSIONS_KEY`, no refresh token is kept either and nothing else of anybody's sign-in: a restart signs everybody out. With it, the copy keeps one more object in the same place, `sign-ins.json`, holding each signed-in person's refresh token, locked by AWS KMS, and nothing else that could become access: [Staying signed in across a restart](#staying-signed-in-across-a-restart) says exactly what. The history itself never holds any of it.
 
 If the place cannot be read or written, the app says so once in its log and carries on without it.
+
+## Staying signed in across a restart
+
+Sessions live in the copy's memory, so every restart, and so every update, signs everybody out. You can have the copy keep people signed in instead. **It is off unless you turn it on, and turning it on changes a promise**: a copy without it keeps no token of any kind anywhere; a copy with it keeps, outside its memory, one locked refresh token for each signed-in person. Decide with that in mind.
+
+**To turn it on**, give the copy three things: somewhere to keep things (`FACTORY_KEEP`, [above](#keeping-the-history)), an AWS KMS key (`FACTORY_SESSIONS_KEY`, or `--keep-sign-ins KEY`: the key's id, an alias such as `alias/floor-sign-ins`, or its ARN), and leave for the container's role to use that key: `kms:Encrypt` and `kms:Decrypt` on that one key and nothing else. On AWS App Runner [the tool does all of it](#keeping-sign-ins-on-a-floor). The key's region is the one its ARN names, or `AWS_REGION`.
+
+**Why KMS, and nothing else.** A token kept must be locked, and Python's standard library has no cipher; this app takes no dependency and makes no cipher of its own. So the locking is done by AWS: the copy sends the refresh token to KMS over https, KMS locks it with a key that never leaves KMS, and the copy keeps what comes back. A copy asked to keep sign-ins that has no kept place, no usable key name, no region or no AWS access **refuses to start**, and says why. There is no weaker way it falls back to. The kept place may be an S3 bucket or a directory; either way the lock is KMS's.
+
+**What is kept**, in `sign-ins.json` in the kept place (beside the history, never inside it), for each signed-in session:
+
+| | |
+|---|---|
+| `session` | A SHA-256 of the session's id. The id itself, which is the cookie's value, is never kept: what is kept cannot be used as a cookie, and the id cannot be worked back from it. |
+| `login` | The person's GitHub name, when GitHub said it. |
+| `how` | `code` or `click`: which way they signed in. |
+| `began`, `until` | When the session began and when it must end, in seconds. |
+| `refresh` | The session's **refresh token, locked by KMS**. |
+
+and the address of the copy that wrote it. Nothing else. **The access token is not kept**, locked or otherwise, nor the client secret. The object is private text (it says who is signed in, and since when): keep the place private, and writable by the app alone, as for the history. A session whose token does not expire has no refresh token, so nothing is kept for it and a restart signs that person out as before.
+
+**What the lock is tied to.** KMS locks each refresh token together with a few plain words (its "encryption context"): this copy's address, the session's hash, how, and when it began and must end. It unlocks only when given the very same words, and the copy names its own key when it asks. So a locked token copied onto another record, onto another copy's object, or under a later ending does not open. The person's name is not among the words, because AWS writes them into its own record of each request (CloudTrail).
+
+**What happens after a restart.** Nothing is unlocked at the start. When a browser brings a cookie whose hash matches a record, and only then:
+
+1. KMS is asked to unlock that record's refresh token, for the record's own words.
+2. GitHub is asked to renew it. That gives a new access token and a new refresh token, and spends the old one. The new refresh token is locked and put in the old one's place at once.
+3. [The door](#who-is-let-in) is asked afresh, exactly as at sign-in, with the new token: what may this person do on each project now? If GitHub's name for the token is not the name in the record, nobody is let in.
+4. Only then is the person signed in again, and shown what the door allows.
+
+Two requests on the same cookie arriving together make one unlocking and one renewal. A cookie that matches nothing costs nothing: neither KMS nor GitHub is asked. A record is trusted for nothing by itself; anything ill made, past its end, from another address, or made the other way of signing in than the copy uses now is dropped.
+
+**A restart never makes a sign-in longer.** A sign-in lasts a week from when the person signed in ([below](#what-to-know)), and the week goes on counting across restarts: `until` is set once, is part of what the lock is tied to, and is never moved.
+
+**When something says no, the person signs in again, and nothing worse.**
+
+| What happens | What the person sees | What becomes of the record |
+|---|---|---|
+| KMS says no (the record was changed or swapped, the key is switched off, the role may not use it) | The sign-in card | Removed |
+| KMS cannot be reached, or is slow (it is given five seconds) | The sign-in card for now; the same cookie works again once KMS answers, tried no more often than every half minute. Nobody else waits | Stays |
+| GitHub refuses the renewal (the person took the app's authorization away; the refresh token was used elsewhere) | The sign-in card | Removed |
+| GitHub cannot be reached | The sign-in card for now; tried again after half a minute | Stays |
+| The door says no on every project | The sign-in card | Removed |
+| The door could not be asked | The sign-in card for now; tried again after half a minute | Stays, holding the new refresh token |
+| The copy dies between GitHub's answer and the new refresh token being written | After the next start, GitHub refuses the spent token that was kept: the sign-in card | Removed |
+| A sign-in could not be locked or written (KMS or the place failed) | Nothing: they are signed in. Tried again at their next request after half a minute. Until it is kept, a restart signs them out, as it always did. Said once in the log | Not there yet |
+| What was kept cannot be read at the start | Everybody signs in again | Begun afresh |
+
+Signing out, the end of the week, a renewal GitHub refuses and GitHub's no on every project each remove the record at once. No request ever fails because something could not be kept or removed.
+
+**How it is written.** One object, written whole after every change, behind the scenes, one write at a time and only the newest. One object and not one for each session, because the copy can only read and write the kept place by name: it has no leave to list it or to delete from it. It holds at most 400 records of a few hundred bytes: the 200 people who can be signed in at once, and as many left from before a restart that nobody has yet come back for.
+
+**Who can do what with it.**
+
+- **Somebody who reads the kept place and nothing else** learns who is signed in, how, and since when. They cannot sign in as anybody: the session ids are not there, and the refresh tokens are locked by a key they cannot use.
+- **Somebody who can also write the kept place** can sign people out by removing records. They cannot make a record that opens, move one to another cookie, or give one a later ending. One thing they can do: put back an older copy of the object, which makes a signed-out session's **old cookie** good again until its week is up, for whoever still holds that cookie. (A bucket set up by the tool keeps old copies of every object for a fortnight.) So the place must be writable by the app alone.
+- **Somebody who holds the copy's own role** (its AWS access: the place and the key) can unlock every kept refresh token. A refresh token that came by a code can be renewed at GitHub with nothing more, and one that came by one click with the client secret, which the same role can read. **So whoever holds the role can act on GitHub as each person who is signed in**, within what the GitHub App may do for that person. Without this setting the same thief would find no token anywhere but in the memory of the running container. That is the promise that changes. Keep the role to the container alone; every use of the key is in AWS's record (CloudTrail), with the copy's address and the session's hash, so an unlocking the copy did not make can be seen. A stolen refresh token is good once: when the thief uses it, the real person's next renewal is refused and they are signed out, and the other way about.
+- **AWS** is trusted with the refresh tokens: KMS is sent each one to lock it.
+
+**To sign everybody out at once**, start the copy without the setting (on a floor: `update NAME --keep-sign-ins off`): the restart empties its memory, and it removes what was kept. Turn it on again afterwards if you want it. Or, without the tool: delete `sign-ins.json` from the kept place **and restart the copy** (a running copy would write it again from its memory), or switch the key off in KMS and restart: while the key is off nothing kept can be opened by anybody, and nothing new is kept. None of these takes anything back at GitHub. **If you fear the tokens themselves were taken, revoke them at GitHub**: in the GitHub App's settings, "Revoke all user tokens".
+
+**To turn it off**, start the copy without `FACTORY_SESSIONS_KEY`. It then keeps nothing of any sign-in, and as it starts it removes what an earlier run kept: in a directory the file is deleted; in S3, where the copy has no leave to delete, the object is written empty (and when S3 will not say whether one is there, it is written empty anyway, so a floor that never kept sign-ins may gain one empty object). If it cannot, it says so in its log, and you should remove `sign-ins.json` by hand. In a bucket that keeps old versions, as the tool's does, the older copies of the object go when the bucket's own rule removes them (a fortnight): they hold locked tokens that only the key can open, most of them spent. Then take away the role's leave for the key, and delete the key when you are sure nothing needs it.
+
+**What it does not do.** It does not carry over a sign-in that was part-way through when the copy restarted. It does not make two copies share sessions: [run one copy](#what-to-know). And the session cookie is still one the browser may forget when it is closed.
 
 ## What a hosted copy does differently
 
@@ -215,8 +303,8 @@ If the place cannot be read or written, the app says so once in its log and carr
 
 ## What to know
 
-- **Run one copy.** Sign-ins are held in memory. Two copies behind one address would each know only their own.
-- **Restarting it signs everybody out.** That includes every update. Sessions, tokens and sign-ins part-way through are held in memory and nowhere else, so nothing of them comes back. People sign in again: one click, or a new code. Somebody who was on their way back from GitHub when it restarted is told the sign-in cannot be finished, and tries again.
+- **Run one copy.** Sign-ins are held in memory. Two copies behind one address would each know only their own, and with [sign-ins kept](#staying-signed-in-across-a-restart) each would spend the other's refresh tokens.
+- **Restarting it signs everybody out, unless you have it [keep sign-ins](#staying-signed-in-across-a-restart).** That includes every update. Without that setting, sessions, tokens and sign-ins part-way through are held in memory and nowhere else, so nothing of them comes back. People sign in again: one click, or a new code. With it, people who were signed in stay so; no access token is kept even then. Either way, somebody who was on their way back from GitHub when it restarted is told the sign-in cannot be finished, and tries again.
 - **A sign-in lasts up to a week.** GitHub's token for a person lasts eight hours and comes with a refresh token that buys the next one, once. The copy keeps both in memory with the session and renews the token ten minutes before it lapses, the next time the person asks for anything, or at once if GitHub refuses it early; one renewal at a time for a session. So somebody who comes back the next morning is still signed in. After seven days they sign in again. If GitHub refuses a renewal (the person took the app's authorization away, or the refresh token was used elsewhere) the session ends there and the page asks them to sign in again. If GitHub cannot be asked to renew (it is out of reach, or does not answer), nothing is decided either way: the copy carries on with the token it holds, waits for that one try and no more, and tries again half a minute later. Should GitHub refuse the held token meanwhile, the page says GitHub could not be asked, not that no project is open to the person, and it mends by itself when GitHub is back. A code sign-in is renewed without any secret; a one-click sign-in needs the secret to renew. Where the app's tokens do not expire, a session lasts twelve hours, as before.
 - **At most 200 people** can be signed in or signing in at once; a sign-in left unfinished for two minutes gives up its place first (above). When every place is a signed-in person's, a session nobody has used since its token lapsed gives up its place to a newcomer; nobody whose token is good is put out.
 - **The people let in share one reading.** Everybody the door lets in may read the project, so the newest reading any of them made, and the history built from the readings, is handed to all of them. Only the first person pays for a full reading of GitHub (several hundred requests on a busy project, from their own hourly allowance), and with [the history kept](#keeping-the-history) only the first person ever; the others are given it, and when it has aged whoever asks next reads only what has changed. Tokens, who somebody is and what they may do are never shared. "Read again" always reads with your own access.

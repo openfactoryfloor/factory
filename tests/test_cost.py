@@ -188,6 +188,17 @@ class Costs(unittest.TestCase):
         self.assertTrue(cost.gather(Hub([], pulls=many), None, 7, self.PRICES, False, NOW)["changes_cut_short"])
         self.assertIn("NOT EVERY CHANGE WAS READ", cost.render({**report, "changes_cut_short": True}))
 
+    def test_a_projects_own_name_for_its_caller_of_the_factory_is_named_for_what_it_calls(self):
+        runs = [run(n, f, "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z") for n, f in enumerate(["factory-shadow.yml", "factory-shadow.yml", "factory-two.yml", "factory-own.yml", "factory-gone.yml", "tests.yml"], 1)]
+        hub = Hub(runs)
+        hub.files = {"factory-shadow.yml": "jobs:\n  gate:\n    # v1\n    uses: someone/factory/.github/workflows/review-gate.yml@abc123\n",
+                     "factory-two.yml": "jobs:\n  a:\n    uses: someone/factory/.github/workflows/review-gate.yml@a\n  b:\n    uses: someone/factory/.github/workflows/builder.yml@a\n",
+                     "factory-own.yml": "jobs:\n  a:\n    runs-on: ubuntu-latest\n    # uses: someone/factory/.github/workflows/review-gate.yml@a\n"}
+        by = {r["workflow"]: r["what"] for r in cost.gather(hub, None, 7, self.PRICES, False, NOW)["workflows"]}
+        self.assertEqual(by, {"factory-shadow.yml": "the review gate", "factory-two.yml": None, "factory-own.yml": None, "factory-gone.yml": None, "tests.yml": None})
+        self.assertEqual(sorted(a for a in hub.asked if a.startswith(".github/workflows/")),
+                         [".github/workflows/factory-gone.yml", ".github/workflows/factory-own.yml", ".github/workflows/factory-shadow.yml", ".github/workflows/factory-two.yml"])
+
     def test_small_points(self):
         # A workflow with an ordinary name is the factory's only when its own text says so: asked once, however many runs.
         runs = [run(n, "review.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z") for n in (1, 2)] + [run(3, "gate.yml", "2026-11-30T10:00:00Z", "2026-11-30T10:01:00Z"),

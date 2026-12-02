@@ -109,6 +109,27 @@ def is_ours(gh, file: str) -> bool | None:
     return bool(RUNS_IT.search(said) or CALLS_IT.search(said) or (CALLS_ONE.search(said) and HANDS_REF.search(said)))
 
 
+CALLED = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?[A-Za-z0-9_.-]+/factory/\.github/workflows/([A-Za-z0-9._-]+\.ya?ml)@", re.M)
+# The factory's own reusable workflows, by their file names in its repository: what a project's caller of one is.
+REUSABLE = {"review-gate.yml": "the review gate", "reviewer.yml": "the automatic reviewer", "builder.yml": "the builder", "hopper-review.yml": "the hopper review",
+            "hopper-leftovers.yml": "leftovers", "reviewer-health.yml": "the reviewer's health check"}
+
+
+def what_it_calls(gh, file: str) -> str | None:
+    """What a project's workflow is, when its file is named `factory…` under a name the factory does not know and its
+    own text calls exactly one kind of the factory's workflows (a project may name its caller anything). One
+    question, asked only of files so named. None when it cannot be read, calls none, or calls more than one kind."""
+    try:
+        text = gh.raw_file(f".github/workflows/{file}", "HEAD")
+    except (urllib.error.HTTPError, OSError, ValueError):
+        return None
+    if not isinstance(text, str):
+        return None
+    said = "\n".join(re.split(r"(?:^|\s)#", line, maxsplit=1)[0] for line in text.splitlines())
+    kinds = {REUSABLE[name] for name in CALLED.findall(said) if name in REUSABLE}
+    return kinds.pop() if len(kinds) == 1 else None
+
+
 def names(cfg: dict | None) -> dict:
     """{workflow file name: what the factory calls it}: its own workflows, and each line's release and watch."""
     known = dict(OURS)
@@ -310,6 +331,11 @@ def gather(gh, cfg: dict | None, days: int, prices: dict, exact: bool, now: date
     untied = {"runs": 0, "machine_usd": 0.0, "model_usd": 0.0}
     for run in runs:
         file = str(run.get("path") or "").rsplit("/", 1)[-1] or "(unnamed)"
+        if file not in known and file.startswith("factory") and file not in checked:
+            checked.add(file)
+            called = what_it_calls(gh, file)
+            if called:
+                known[file] = called
         if file in ORDINARY and file in known and file not in checked:
             checked.add(file)
             ours = is_ours(gh, file)

@@ -18,6 +18,17 @@ TRUST = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal":
                                                  "Condition": {"StringEquals": {"aws:SourceAccount": ACCOUNT}}}]}
 
 
+def key_meta(n=1, **more):
+    """A made-up KMS key as `describe-key` tells of one. No key here locks anything: there is nothing to lock."""
+    made = f"{n:08d}-aaaa-bbbb-cccc-dddddddddddd"
+    return {"KeyId": made, "Arn": f"arn:aws:kms:{REGION}:{ACCOUNT}:key/{made}", "AWSAccountId": ACCOUNT, "Enabled": True, "KeyState": "Enabled", "KeyManager": "CUSTOMER",
+            "KeyUsage": "ENCRYPT_DECRYPT", "KeySpec": "SYMMETRIC_DEFAULT", "Origin": "AWS_KMS", **more}
+
+
+KEY = key_meta(1)["Arn"]
+OURS = [{"TagKey": "project", "TagValue": "factory"}]
+
+
 class Done:
     def __init__(self, out="", code=0, err=""):
         self.stdout, self.returncode, self.stderr = out if isinstance(out, str) else json.dumps(out), code, err
@@ -55,6 +66,18 @@ class Cloud:
             if held:
                 self.inline[name].append("read-sign-in-secret")
                 self.leave[name] = held
+        # KMS keys are known by their alias, and by their id once made. A floor that keeps sign-ins already has its
+        # key, its alias and its leave.
+        self.keys, self.made_keys, self.key_tags, self.key_leave, self.refuses_key_leave = {}, {}, {}, {}, False
+        for made in services:
+            name = made["ServiceName"]
+            arn = made["SourceConfiguration"].get("ImageRepository", {}).get("ImageConfiguration", {}).get("RuntimeEnvironmentVariables", {}).get("FACTORY_SESSIONS_KEY")
+            if arn:
+                meta = key_meta(len(self.made_keys) + 1)
+                assert meta["Arn"] == arn, "a made-up floor's key is the next one this cloud would make"
+                self.made_keys[meta["KeyId"]], self.keys[f"alias/{name}-sign-ins"], self.key_tags[arn] = meta, meta, list(OURS)
+                self.inline[name].append("lock-sign-ins")
+                self.key_leave[name] = arn
 
     def __call__(self, cmd, capture_output=True, text=True, input=None):
         a = cmd[1:]
@@ -90,6 +113,13 @@ class Cloud:
                 raise AssertionError("the tool asked Secrets Manager for more than whether a secret is there: " + what)
             found = next((s for n, s in self.secrets.items() if arg("--secret-id") in (n, s["ARN"])), None)
             return Done({"Name": "a-name", **found}) if found else Done(code=254, err="An error occurred (ResourceNotFoundException) when calling the DescribeSecret operation: Secrets Manager can't find the specified secret.")
+        if what == "kms describe-key":
+            found = self.keys.get(arg("--key-id")) or next((k for k in self.made_keys.values() if arg("--key-id") in (k["Arn"], k["KeyId"])), None)
+            return Done({"KeyMetadata": found}) if found else Done(code=254, err="An error occurred (NotFoundException) when calling the DescribeKey operation: Alias is not found.")
+        if what == "kms list-resource-tags":
+            return Done({"Tags": self.key_tags.get(arg("--key-id"), []), "Truncated": False})
+        if a[0] == "kms" and a[1] not in ("create-key", "create-alias"):      # nothing is ever locked or unlocked by the tool, and no key changed or deleted
+            raise AssertionError("the tool asked KMS for more than to find, make and name a key: " + what)
         if what == self.stops_at:
             return Done(code=254, err="An error occurred (ServiceUnavailable)")
         if what == "iam get-role":
@@ -107,7 +137,7 @@ class Cloud:
                                                                                  for d in self.domains.get(arn, [])]})
         if what == "route53 list-resource-record-sets":
             return Done({"ResourceRecordSets": [r for r in self.zone if r["Name"] >= arg("--start-record-name")][:1]})
-        if what == "iam put-role-policy" and arg("--policy-name") == "read-sign-in-secret" and self.refuses_leave:
+        if what == "iam put-role-policy" and ((arg("--policy-name") == "read-sign-in-secret" and self.refuses_leave) or (arg("--policy-name") == "lock-sign-ins" and self.refuses_key_leave)):
             return Done(code=254, err="An error occurred (AccessDenied) when calling the PutRolePolicy operation: not allowed")
         self.did.append(a[:-2])                          # without the trailing --output json
         if what == "iam put-role-policy":
@@ -116,12 +146,20 @@ class Cloud:
                 self.inline[arg("--role-name")].append(arg("--policy-name"))
             if arg("--policy-name") == "read-sign-in-secret":
                 self.leave[arg("--role-name")] = json.loads(arg("--policy-document"))["Statement"][0]["Resource"]
+            if arg("--policy-name") == "lock-sign-ins":
+                self.key_leave[arg("--role-name")] = json.loads(arg("--policy-document"))["Statement"][0]["Resource"]
         if what == "iam delete-role-policy":
             if arg("--policy-name") not in self.inline.get(arg("--role-name"), []):
                 del self.did[-1]
                 return Done(code=254, err="An error occurred (NoSuchEntity)")
             self.inline[arg("--role-name")].remove(arg("--policy-name"))
-            self.leave.pop(arg("--role-name"), None)
+            (self.key_leave if arg("--policy-name") == "lock-sign-ins" else self.leave).pop(arg("--role-name"), None)
+        if what == "kms create-key":
+            meta = key_meta(len(self.made_keys) + 1)
+            self.made_keys[meta["KeyId"]], self.key_tags[meta["Arn"]] = meta, json.loads(arg("--tags"))
+            return Done({"KeyMetadata": meta})
+        if what == "kms create-alias":
+            self.keys[arg("--alias-name")] = self.made_keys[arg("--target-key-id")]
         if what == "s3api create-bucket":
             self.bucket = True
         if what == "s3api put-bucket-tagging":
@@ -754,6 +792,242 @@ class Secrets(unittest.TestCase):
         said = "".join(run(cloud, *argv)[1] for argv in ((*self.ARGS, "--secret", "floor/sign-in"), ("list",), ("update", "shop", "--secret", "floor/next"), ("update", "shop", "--secret", "none")))
         self.assertIn(OTHER, said)                       # its name: fine
         self.assertNotIn("SecretString", said + json.dumps(cloud.did))
+
+
+class SignInsKept(unittest.TestCase):
+    """`--keep-sign-ins on|off`: a KMS key of the floor's own, leave for exactly that key, and the setting."""
+    ARGS = Creates.ARGS
+    ALIAS = "alias/factory-floor-shop-sign-ins"
+
+    def setUp(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+
+    def key_leave_written(self, cloud, since=0):
+        """Every writing of the role's leave to use a key, in order: (role, the whole of what it says)."""
+        out = []
+        for d in cloud.did[since:]:
+            if d[:2] == ["iam", "put-role-policy"] and d[d.index("--policy-name") + 1] == "lock-sign-ins":
+                out.append((d[d.index("--role-name") + 1], json.loads(d[d.index("--policy-document") + 1])))
+        return out
+
+    LEAVE = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["kms:Encrypt", "kms:Decrypt"], "Resource": KEY}]}
+
+    def test_a_floor_made_to_keep_sign_ins_is_given_a_key_of_its_own_and_leave_for_that_key_only(self):
+        cloud = Cloud()
+        code, said = run(cloud, *self.ARGS, "--keep-sign-ins", "on")
+        self.assertEqual(code, 0, said)
+        made = next(d for d in cloud.did if d[:2] == ["kms", "create-key"])
+        self.assertEqual(made[2:], ["--description", "The hosted factory floor shop: locks the sign-ins it keeps", "--key-usage", "ENCRYPT_DECRYPT", "--key-spec", "SYMMETRIC_DEFAULT",
+                                    "--tags", json.dumps(OURS)])
+        named = next(d for d in cloud.did if d[:2] == ["kms", "create-alias"])
+        self.assertEqual(named[2:], ["--alias-name", self.ALIAS, "--target-key-id", key_meta(1)["KeyId"]])
+        self.assertEqual(self.key_leave_written(cloud), [("factory-floor-shop", self.LEAVE)])      # to lock and unlock, with exactly that key, and nothing else
+        self.assertEqual(env_of(cloud, "shop")["FACTORY_SESSIONS_KEY"], KEY)                       # the key by its whole name, which an alias moved later cannot change
+        self.assertEqual(env_of(cloud, "shop")["FACTORY_KEEP"], f"s3://factory-floor-keep-{ACCOUNT}/shop")
+        order = did(cloud)
+        self.assertLess(order.index("kms create-alias"), order.index("iam create-role"))
+        self.assertLess(len(order) - 1 - order[::-1].index("iam put-role-policy"), order.index("apprunner create-service"))      # all its leave before the floor that needs it
+        self.assertIn("about a dollar a month", said)
+        self.assertIn("It keeps sign-ins", said)
+        self.assertEqual(cloud.inline["factory-floor-shop"], ["keep-own-folder", "lock-sign-ins"])
+
+    def test_a_floor_made_without_it_asks_kms_nothing_and_keeps_no_sign_ins(self):
+        cloud = Cloud()
+        code, said = run(cloud, *self.ARGS)
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("FACTORY_SESSIONS_KEY", env_of(cloud, "shop"))
+        self.assertEqual(([asked for asked in cloud.asked if asked.startswith("kms")], cloud.key_leave), ([], {}))
+        self.assertIn("A restart signs everybody out", said)
+
+    def test_turning_it_on_makes_the_key_then_gives_the_leave_then_the_setting_and_nothing_else_changes(self):
+        cloud = Cloud(service("shop", secret=SECRET, FACTORY_DECIDE="1", GITHUB_REPOSITORIES="example/shop,example/till"))
+        before, secrets = dict(env_of(cloud, "shop")), dict(config_of(cloud, "shop")["RuntimeEnvironmentSecrets"])
+        code, said = run(cloud, "update", "shop", "--keep-sign-ins", "on")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), ["kms create-key", "kms create-alias", "iam put-role-policy", "apprunner update-service"])
+        self.assertEqual(self.key_leave_written(cloud), [("factory-floor-shop", self.LEAVE)])
+        self.assertEqual(env_of(cloud, "shop"), {**before, "FACTORY_SESSIONS_KEY": KEY})          # that one setting more, and every other as it was
+        self.assertEqual((config_of(cloud, "shop")["RuntimeEnvironmentSecrets"], config_of(cloud, "shop")["Port"], cloud.leave), (secrets, "8080", {"factory-floor-shop": SECRET}))
+        self.assertEqual([asked for asked in cloud.asked if asked.startswith("kms")], ["kms describe-key", "kms create-key", "kms create-alias"])
+        for words in ("about a dollar a month", f"may lock and unlock with {KEY} and no other key", "needs a version of the app that keeps sign-ins", "Everybody was signed out of it by the restart"):
+            self.assertIn(words, said)
+        first = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--keep-sign-ins", "on")   # asked again: the key is found, not made twice; the floor is not restarted
+        self.assertEqual((code, did(cloud, first)), (0, ["iam put-role-policy"]))
+        self.assertIn("already so", said)
+        self.assertEqual(len(cloud.made_keys), 1)
+
+    def test_a_key_left_from_before_is_found_by_its_alias_and_used_again(self):
+        cloud = Cloud(service("shop", FACTORY_SESSIONS_KEY=KEY))
+        self.assertEqual(run(cloud, "update", "shop", "--keep-sign-ins", "off")[0], 0)
+        first = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--keep-sign-ins", "on")
+        self.assertEqual((code, did(cloud, first)), (0, ["iam put-role-policy", "apprunner update-service"]))
+        self.assertEqual((env_of(cloud, "shop")["FACTORY_SESSIONS_KEY"], len(cloud.made_keys), cloud.key_leave), (KEY, 1, {"factory-floor-shop": KEY}))
+
+    def test_turning_it_off_takes_the_setting_first_then_the_leave_and_leaves_the_key(self):
+        cloud = Cloud(service("shop", secret=SECRET, FACTORY_DECIDE="1", FACTORY_SESSIONS_KEY=KEY))
+        before, secrets = dict(env_of(cloud, "shop")), dict(config_of(cloud, "shop")["RuntimeEnvironmentSecrets"])
+        code, said = run(cloud, "update", "shop", "--keep-sign-ins", "off")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), ["apprunner update-service", "iam delete-role-policy"])
+        gone = cloud.did[-1]
+        self.assertEqual((gone[gone.index("--role-name") + 1], gone[gone.index("--policy-name") + 1]), ("factory-floor-shop", "lock-sign-ins"))
+        self.assertEqual(env_of(cloud, "shop"), {k: v for k, v in before.items() if k != "FACTORY_SESSIONS_KEY"})
+        self.assertEqual((config_of(cloud, "shop")["RuntimeEnvironmentSecrets"], cloud.leave, cloud.key_leave, cloud.inline["factory-floor-shop"]),
+                         (secrets, {"factory-floor-shop": SECRET}, {}, ["keep-own-folder", "read-sign-in-secret"]))
+        self.assertEqual([asked for asked in cloud.asked if asked.startswith("kms")], [])         # KMS is asked nothing: the key is neither changed nor deleted
+        for words in ("The app removes what it kept as it starts", "The key itself (alias/factory-floor-shop-sign-ins) is left", "about a dollar a month", "Everybody was signed out"):
+            self.assertIn(words, said)
+        code, said = run(cloud, "update", "shop", "--keep-sign-ins", "off")  # and a floor that keeps none is left alone
+        self.assertEqual((code, len(cloud.did)), (0, 2))
+        self.assertIn("already so", said)
+
+    def test_a_leave_left_behind_without_the_setting_is_cleared_by_off(self):
+        cloud = Cloud(service("shop"))
+        cloud.inline["factory-floor-shop"].append("lock-sign-ins")
+        cloud.key_leave["factory-floor-shop"] = KEY
+        self.assertEqual(run(cloud, "update", "shop", "--keep-sign-ins", "off")[0], 0)
+        self.assertEqual((did(cloud), cloud.key_leave), (["iam delete-role-policy"], {}))
+
+    def test_every_other_update_leaves_a_floor_keeping_its_sign_ins(self):
+        cloud = Cloud(service("shop", secret=SECRET, FACTORY_DECIDE="1", FACTORY_SESSIONS_KEY=KEY))
+        for argv in (("--version", "0.57.0"), ("--decide", "off"), ("--decide", "on"), ("--repo", "example/shop", "--repo", "example/till"), ("--secret", "floor/next"), ("--secret", "none")):
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual(code, 0, said)
+            self.assertEqual((env_of(cloud, "shop")["FACTORY_SESSIONS_KEY"], cloud.key_leave, "lock-sign-ins" in cloud.inline["factory-floor-shop"]), (KEY, {"factory-floor-shop": KEY}, True), argv)
+            self.assertIn("it keeps sign-ins: people stay signed in", said)
+            self.assertNotIn("Everybody was signed out", said)
+        self.assertEqual(run(cloud, "update", "--all", "--version", "0.56.0")[0], 0)
+        self.assertEqual(env_of(cloud, "shop")["FACTORY_SESSIONS_KEY"], KEY)
+        self.assertEqual([asked for asked in cloud.asked if asked.startswith("kms")], [])
+
+    def test_everything_that_can_be_refused_is_asked_before_a_key_is_made_or_anything_changed(self):
+        def untagged(cloud):
+            cloud.keys[self.ALIAS], cloud.made_keys["x"] = key_meta(7), key_meta(7)
+
+        def tagged(**more):
+            def put(cloud):
+                cloud.keys[self.ALIAS], cloud.made_keys["x"], cloud.key_tags[key_meta(7)["Arn"]] = key_meta(7, **more), key_meta(7, **more), list(OURS)
+            return put
+
+        def open_role(cloud):
+            cloud.trust["factory-floor-shop"] = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "sts:AssumeRole"}]}
+
+        def other_things(cloud):
+            cloud.inline["factory-floor-shop"].append("something-else")
+
+        def no_keep(cloud):
+            del env_of(cloud, "shop")["FACTORY_KEEP"]
+        for spoil, words in ((untagged, "this tool did not make"), (tagged(KeyState="Disabled", Enabled=False), "is Disabled"), (tagged(KeyState="PendingDeletion", Enabled=False), "is PendingDeletion"),
+                             (tagged(KeySpec="RSA_2048"), "not of the kind this tool makes"), (tagged(KeyUsage="SIGN_VERIFY"), "not of the kind"), (tagged(KeyManager="AWS"), "not of the kind"),
+                             (tagged(Arn=f"arn:aws:kms:{REGION}:999999999999:key/x"), "in this account and region"), (tagged(Arn=f"arn:aws:kms:us-east-1:{ACCOUNT}:key/x"), "in this account and region"),
+                             (open_role, "can be taken by others"), (other_things, "allows other things"), (no_keep, "nowhere to keep sign-ins")):
+            cloud = Cloud(service("shop"))
+            spoil(cloud)
+            code, said = run(cloud, "update", "shop", "--keep-sign-ins", "on")
+            self.assertEqual((code, cloud.did), (2, []), words)
+            self.assertIn(words, said)
+            self.assertIn("Nothing was changed", said)
+            if spoil not in (open_role, other_things, no_keep):               # and the same before a floor is made
+                cloud = Cloud()
+                spoil(cloud)
+                code, said = run(cloud, *self.ARGS, "--keep-sign-ins", "on")
+                self.assertEqual((code, cloud.did), (2, []), words)
+        for cloud, argv, words in ((Cloud(service("shop", status="OPERATION_IN_PROGRESS")), ("update", "shop", "--keep-sign-ins", "on"), "not running"),
+                                   (Cloud(service("shop"), service("trial")), ("update", "--all", "--keep-sign-ins", "on"), "never for --all"),
+                                   (Cloud(service("shop"), service("trial")), ("update", "--all", "--keep-sign-ins", "off"), "never for --all"),
+                                   (Cloud(service("shop")), ("update", "shop", "--keep-sign-ins", "perhaps"), "")):
+            try:
+                code, said = run(cloud, *argv)
+            except SystemExit as e:                      # (a word that is neither on nor off is refused before anything is read)
+                code, said = e.code, ""
+            self.assertEqual((code, cloud.did), (2, []), argv)
+            self.assertIn(words, said)
+
+    def test_every_floor_named_is_looked_at_before_a_key_is_made_for_any(self):
+        cloud = Cloud(service("shop"), service("trial"))
+        cloud.inline["factory-floor-trial"].append("something-else")
+        code, said = run(cloud, "update", "shop", "trial", "--keep-sign-ins", "on")
+        self.assertEqual((code, cloud.did), (2, []))
+
+    def test_a_change_app_runner_undid_takes_the_leave_back_and_says_the_key_is_there(self):
+        cloud = Cloud(service("shop"))
+        cloud.rolls_back = True
+        code, said = run(cloud, "update", "shop", "--keep-sign-ins", "on")
+        self.assertEqual(code, 2)
+        self.assertEqual(did(cloud), ["kms create-key", "kms create-alias", "iam put-role-policy", "apprunner update-service", "iam delete-role-policy"])
+        self.assertEqual((cloud.key_leave, cloud.inline["factory-floor-shop"]), ({}, ["keep-own-folder"]))
+        self.assertNotIn("FACTORY_SESSIONS_KEY", env_of(cloud, "shop"))
+        self.assertIn("did not take", said)
+        self.assertIn("Made a KMS key", said)            # the key is there, and was said to be: it is found again by its alias next time
+        cloud.rolls_back = False
+        first = len(cloud.did)
+        self.assertEqual(run(cloud, "update", "shop", "--keep-sign-ins", "on")[0], 0)
+        self.assertEqual((did(cloud, first), len(cloud.made_keys)), (["iam put-role-policy", "apprunner update-service"], 1))
+
+    def test_a_leave_that_cannot_be_written_stops_it_before_the_floor_is_touched(self):
+        cloud = Cloud(service("shop"))
+        cloud.refuses_key_leave = True
+        code, said = run(cloud, "update", "shop", "--keep-sign-ins", "on")
+        self.assertEqual((code, did(cloud)), (2, ["kms create-key", "kms create-alias"]))
+        self.assertNotIn("FACTORY_SESSIONS_KEY", env_of(cloud, "shop"))
+
+    def test_a_key_that_could_not_be_given_its_name_is_said_with_what_it_costs(self):
+        cloud = Cloud(service("shop"))
+        cloud.stops_at = "kms create-alias"
+        code, said = run(cloud, "update", "shop", "--keep-sign-ins", "on")
+        self.assertEqual((code, did(cloud)), (2, ["kms create-key"]))
+        for words in (KEY, self.ALIAS, "about a dollar a month", "schedule its deletion"):
+            self.assertIn(words, said)
+
+    def test_the_tool_cannot_be_made_to_lock_unlock_change_or_delete_with_a_key(self):
+        cloud = Cloud()
+        aws = floor.Aws(run=cloud, say=lambda text: None, sleep=lambda s: None)
+        for asked in (("decrypt", "--ciphertext-blob", "x"), ("encrypt", "--key-id", KEY, "--plaintext", "x"), ("generate-data-key", "--key-id", KEY), ("schedule-key-deletion", "--key-id", KEY),
+                      ("disable-key", "--key-id", KEY), ("put-key-policy", "--key-id", KEY), ("create-grant", "--key-id", KEY), ("update-alias", "--alias-name", self.ALIAS)):
+            with self.assertRaises(floor.Stop):
+                aws("kms", *asked)
+        self.assertEqual(cloud.asked, [])                # refused by its own hand: AWS was never asked
+
+    def test_list_says_which_floors_keep_sign_ins(self):
+        code, said = run(Cloud(service("shop", FACTORY_SESSIONS_KEY=KEY), service("trial")), "list")
+        shop, trial = said.splitlines()
+        self.assertIn("  kept  ", shop)
+        self.assertNotIn("kept", trial)
+        self.assertNotIn(KEY, said)
+
+    def test_carrying_on_with_a_floor_leaves_its_keeping_as_it_is(self):
+        cloud = Cloud()
+        run(cloud, *self.ARGS, "--keep-sign-ins", "on")
+        first = len(cloud.did)
+        code, said = run(cloud, *self.ARGS)              # run again without it: `update` is what turns it off
+        self.assertEqual(code, 0, said)
+        self.assertEqual((env_of(cloud, "shop")["FACTORY_SESSIONS_KEY"], cloud.key_leave, did(cloud, first)), (KEY, {"factory-floor-shop": KEY}, ["iam put-role-policy"]))
+        self.assertIn("It keeps sign-ins", said)
+        plain = Cloud()
+        run(plain, *self.ARGS)
+        code, said = run(plain, *self.ARGS, "--keep-sign-ins", "on")         # nor does carrying on turn it on
+        self.assertEqual((code, plain.key_leave, plain.made_keys), (0, {}, {}))
+        self.assertIn("`update shop --keep-sign-ins on` is what changes a floor that exists", said)
+
+    def test_a_role_left_from_an_earlier_floor_keeps_no_leave_for_a_key_the_new_floor_was_not_given(self):
+        cloud = Cloud()
+        cloud.roles.add("factory-floor-shop")
+        cloud.inline["factory-floor-shop"] = ["keep-own-folder", "lock-sign-ins"]
+        cloud.key_leave["factory-floor-shop"] = KEY
+        self.assertEqual(run(cloud, *self.ARGS)[0], 0)
+        self.assertEqual((cloud.key_leave, cloud.inline["factory-floor-shop"]), ({}, ["keep-own-folder"]))
+
+    def test_a_floor_stopped_after_its_key_was_made_carries_on_with_that_key(self):
+        cloud = Cloud()
+        cloud.stops_at = "iam create-role"
+        self.assertEqual(run(cloud, *self.ARGS, "--keep-sign-ins", "on")[0], 2)
+        self.assertEqual(did(cloud), ["kms create-key", "kms create-alias"])
+        cloud.stops_at = None
+        code, said = run(cloud, *self.ARGS, "--keep-sign-ins", "on")
+        self.assertEqual((code, len(cloud.made_keys), env_of(cloud, "shop")["FACTORY_SESSIONS_KEY"]), (0, 1, KEY))
 
 
 class Images(unittest.TestCase):

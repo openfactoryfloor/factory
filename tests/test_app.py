@@ -56,6 +56,7 @@ class Describes(unittest.TestCase):
     def test_a_file_that_names_little_is_described_as_little_and_a_part_that_cannot_be_used_says_why(self):
         d = describe.describe(config.parse(RULES), "example/shop")
         self.assertEqual((d["lines"], d["hoppers"], d["bin"], d["lines_error"], d["hoppers_error"]), ([], [], None, None, None))
+        self.assertEqual((d["merge"], describe.describe(config.parse(RULES + "merge: squash\n"), "example/shop")["merge"]), (None, "squash"))
         broken = describe.describe(config.parse(RULES + "lines:\n  - id: a\n    feeds: [x]\n    stations:\n      - gate: {unattended: perhaps}\nhoppers: yes\n"), "example/shop")
         self.assertEqual(broken["lines"], [])
         self.assertIn("unattended", broken["lines_error"])

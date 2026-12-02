@@ -156,6 +156,18 @@ class Stands(unittest.TestCase):
         for statuses, where in cases:
             self.assertEqual(self.one(statuses)[0]["stands"], where, statuses)
 
+    def test_skipped_is_what_the_review_station_last_said_of_the_version(self):
+        skipped = gate_status("2026-01-15T12:10:00Z", "success", "No code changed: no independent review needed")
+        self.assertTrue(self.one([skipped])[0]["review_skipped"])
+        # The rules changed under it, and the gate judged the same version again: it is reviewed now.
+        for later in (gate_status("2026-01-15T12:20:00Z", "success", PASS, ident=2), gate_status("2026-01-15T12:20:00Z", "failure", PERSON, ident=2),
+                      gate_status("2026-01-15T12:20:00Z", "failure", WAIT, ident=2)):
+            self.assertFalse(self.one([skipped, later])[0]["review_skipped"], later)
+        # The other way about: reviewed, and then the rules no longer ask for a review of it.
+        self.assertTrue(self.one([gate_status("2026-01-15T12:10:00Z", "success", PASS), {**skipped, "created_at": "2026-01-15T12:20:00Z", "id": 2}])[0]["review_skipped"])
+        self.assertFalse(self.one([])[0]["review_skipped"])
+        self.assertFalse(self.one([gate_status("2026-01-15T12:10:00Z", "success", PASS)])[0]["review_skipped"])
+
     def test_a_passed_change_that_clashes_with_what_was_merged_since_is_said_to(self):
         passed = [gate_status("2026-01-15T12:10:00Z", "success", PASS)]
 
@@ -326,6 +338,56 @@ class Recent(unittest.TestCase):
         plain = Hub(prs)
         status.gather(plain, config.parse(RULES), 7, NOW)
         self.assertEqual(len(plain.asked), len(first.asked))
+
+    def test_the_releases_are_asked_about_while_the_changes_are_being_read(self):
+        import threading
+
+        class Beside(Hub):
+            """Each side waits a moment for the other to have begun. Read one after the other, neither sees it."""
+
+            def __init__(self, prs):
+                super().__init__(prs)
+                self.releasing, self.changing, self.together = threading.Event(), threading.Event(), []
+
+            def get(self, path):
+                if path.startswith("actions/workflows/"):
+                    self.asked.append(path)
+                    self.releasing.set()
+                    self.together.append(("releases", self.changing.wait(3)))
+                    return {"workflow_runs": []}
+                return super().get(path)
+
+            def pages(self, path, limit):
+                if path.startswith("issues?"):
+                    return []
+                if path.endswith("/commits"):
+                    self.changing.set()
+                    self.together.append(("changes", self.releasing.wait(3)))
+                return super().pages(path, limit)
+        rules = RULES + "lines:\n  - id: api\n    feeds: [api/**]\n    workflow: release.yml\n"
+        gh = Beside([pull(12)])
+        report = gather(gh, rules)
+        self.assertEqual(sorted(gh.together), [("changes", True), ("releases", True)])
+        self.assertEqual(([c["number"] for c in report["open"]], [ln["line"] for ln in report["lines"]]), ([12], ["api"]))
+        # Nothing is asked that was not asked before, and what goes wrong on either side is still told as it was.
+        self.assertEqual(sorted(p for p in gh.asked if p.startswith("actions/")), ["actions/workflows/release.yml/runs?branch=main&per_page=20"])
+
+        class Down(Beside):
+            def get(self, path):
+                if path.startswith("actions/workflows/"):
+                    self.releasing.set()
+                    raise urllib.error.URLError("down")
+                return super().get(path)
+        self.assertIsNone(gather(Down([pull(12)]), rules)["lines"])          # the releases could not be read: the rest stands
+
+        class Refused(Beside):
+            def get(self, path):
+                if path.startswith("actions/workflows/"):
+                    self.releasing.set()
+                    raise RuntimeError("not one of the failures a reading passes over")
+                return super().get(path)
+        with self.assertRaises(RuntimeError):
+            gather(Refused([pull(12)]), rules)
 
     def test_a_list_cut_short_is_said(self):
         many = Hub([pull(n) for n in range(1, status.MAX_OPEN + 1)])

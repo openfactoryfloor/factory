@@ -160,6 +160,12 @@ REPORT = {"as_of": "2026-01-16T12:00:00Z", "days": 7, "open": [], "closed": [], 
           "accepted": [{"number": 9, "title": "Done", "url": "u", "item": None, "ended": "2026-01-14T09:30:00Z", "events": [{"type": "change.opened", "time": "2026-01-14T09:00:00Z"}]}]}
 
 
+def event(number, kind, **more):
+    """One of a change's events, as events.py writes them."""
+    return {"spec": "factory.event/0.1", "id": f"e-{number}-{kind}", "factory": "example", "building": "example/shop", "line": None, "time": "2026-01-14T09:00:00Z",
+            "recorded": "2026-01-16T12:00:00Z", "change": {"number": number, "commit": "a" * 40}, "type": kind, **more}
+
+
 class Memory:
     def __init__(self):
         self.held, self.saves, self.fail, self.gate = {}, [], False, None
@@ -240,9 +246,8 @@ class KeptHistory(unittest.TestCase):
 
     def test_a_kept_reading_that_is_not_one_this_app_wrote_is_read_afresh_and_odd_entries_are_left_out(self):
         good = {"as_of": "2026-01-16T12:00:00Z", "open": [], "accepted": [{"number": 9, "events": []}], "closed": [], "lines": None}
-        for reading, kept in ((good, True), ({**good, "accepted": {"number": 9}}, False), ({**good, "open": [3]}, False), ({**good, "closed": [{"number": "9"}]}, False),
-                              ({**good, "as_of": 5}, False), ({**good, "lines": "x"}, False), ({**good, "accepted": [{"number": 9, "events": "x"}]}, False), ({**good, "closed": [{"number": 9, "events": ["x"]}]}, False),
-                              ({**good, "open": [{"number": 9, "events": [{"type": 4}]}]}, False), ({**good, "open": [{"number": 9, "events": [{"type": "change.opened"}]}]}, True), ("x", False)):
+        for reading, kept in ((good, True), ({**good, "accepted": {"number": 9}}, False), ({**good, "as_of": 5}, False), ({**good, "lines": "x"}, False), ({**good, "hoppers": []}, False),
+                              ({**good, "open": [{"number": 9, "events": [event(9, "change.opened")]}]}, True), ("x", False)):
             mem = Memory()
             mem.held["p.json"] = json.dumps({"format": 1, "reading": reading, "waiting": {"4": "bugs", "x": "bugs", "5": 7}, "changes": {"9": {"title": "t"}, "y": {}, "8": 3}})
             h = kept_history.History(keeper=mem, name="p.json")
@@ -251,6 +256,70 @@ class KeptHistory(unittest.TestCase):
             found = app.history(REPORT)
             h.add(REPORT, found["steps"], found["changes"])              # and a reading added to it goes through
             self.assertEqual(h.answer(REPORT)["to"], REPORT["as_of"])
+
+    def test_what_is_ill_made_in_a_kept_reading_is_dropped_and_the_rest_is_kept(self):
+        tested = event(7, "station.finished", station="testing", outcome="failed", reason={"code": "checks.failed"}, data={"factory": {"checks": {"failed": ["tests"], "passed": []}}})
+        sound = [{"number": 9, "updated": "u9", "events": [event(9, "change.opened"), event(9, "change.merged")]}, {"number": 7, "updated": "u7", "events": [tested]}, {"number": 6}]
+        odd = [3, {"number": "9"}, {"number": 1, "events": "x"}, {"number": 1, "events": ["x"]}, {"number": 1, "events": [{"type": 4}]},
+               {"number": 1, "events": [{"type": "change.opened"}]},                                               # a type, and nothing else an event has
+               {"number": 1, "events": [event(1, "change.opened"), {**event(1, "change.merged"), "time": 5}]},      # one bad event spoils the change, not the reading
+               {"number": 1, "events": [{k: v for k, v in event(1, "action.cleared").items() if k != "change"}]},   # the spec lets it go without a change; a reading does not
+               {"number": 1, "events": [{**event(1, "change.opened"), "change": {"number": 2}}]},                   # another change's event
+               {"number": 1, "events": [{**event(1, "change.opened"), "actor": "somebody"}]},
+               {"number": 1, "events": [{**event(1, "change.opened"), "data": {"factory": "x"}}]},
+               {"number": 1, "events": [{**tested, "change": {"number": 1}, "data": {"factory": {"checks": {}}}}]},        # a checks event that does not say what failed
+               {"number": 1, "events": [{**tested, "change": {"number": 1}, "data": {"factory": {"checks": {"failed": 3}}}}]},
+               {"number": 1, "events": [{**event(1, "station.entered", station="testing"), "data": {"factory": {"checks": {"failed": []}}}}]}]      # a checks event with no outcome
+        for bad in odd:
+            mem = Memory()
+            reading = {"as_of": "2026-01-16T12:00:00Z", "rules": "abc", "open": [bad, sound[2]], "accepted": [sound[0], bad], "closed": [bad, sound[1]], "lines": [{"line": "api"}],
+                       "hoppers": {"hoppers": [{"id": "bugs", "waiting": []}], "bin": {"items": [{"number": 4}]}}}
+            mem.held["p.json"] = json.dumps({"format": 1, "reading": reading})
+            h = kept_history.History(keeper=mem, name="p.json")
+            self.assertEqual((h.reading["open"], h.reading["accepted"], h.reading["closed"]), ([sound[2]], [sound[0]], [sound[1]]), bad)
+            self.assertEqual((h.reading["lines"], h.reading["hoppers"], h.reading["rules"]), (reading["lines"], reading["hoppers"], "abc"))
+            # What a reading remembers of ended changes begins from it: only the sound ones, so the next reading goes through.
+            projects = app.Projects({"example/shop": "t"}, hub=lambda n, t: object(), histories=lambda n: h)
+            self.assertEqual(sorted(k for k in projects._settled("example/shop") if k != "rules"), [7, 9])
+        for part, value in (("lines", [3]), ("hoppers", {"bin": "x"}), ("hoppers", {"bin": {"items": [4]}}), ("hoppers", {"hoppers": "x"}), ("hoppers", {"hoppers": [{"waiting": [5]}]})):
+            mem = Memory()
+            mem.held["p.json"] = json.dumps({"format": 1, "reading": {"as_of": "2026-01-16T12:00:00Z", "open": [], "accepted": [sound[0]], "closed": [], "lines": None, part: value}})
+            h = kept_history.History(keeper=mem, name="p.json")
+            self.assertEqual((h.reading[part], h.reading["accepted"]), (None, [sound[0]]), value)
+
+    def test_a_reading_goes_through_after_a_kept_one_whose_ended_change_carried_what_is_not_an_event(self):
+        # The fault this guards: a kept ended change, settled, whose event has a type and no change. Remembered as
+        # it was, every reading failed on it for good (status.gather works from remembered events again each time).
+        from factory import status
+        spoiled = {"number": 9, "updated": "2026-01-14T09:30:00Z", "events": [{"type": "station.finished", "time": "2026-01-14T09:10:00Z", "station": "qa", "outcome": "skipped"}]}
+        mem = Memory()
+        mem.held["p.json"] = json.dumps({"format": 1, "reading": {"as_of": "2026-01-16T12:00:00Z", "open": [], "accepted": [spoiled], "closed": [], "lines": None}})
+        h = kept_history.History(keeper=mem, name="p.json")
+        projects = app.Projects({"example/shop": "t"}, hub=lambda n, t: object(), histories=lambda n: h)
+        remembered = projects._settled("example/shop")
+        self.assertEqual(remembered, {})
+
+        class Hub:
+            repo = "example/shop"
+
+            def get(self, path):
+                if path.startswith("pulls?state=closed"):
+                    return [{"number": 9, "merged_at": "2026-01-14T09:30:00Z", "closed_at": "2026-01-14T09:30:00Z", "updated_at": "2026-01-14T09:30:00Z", "created_at": "2026-01-14T09:00:00Z",
+                             "head": {"sha": "a" * 40}, "base": {"ref": "main"}}]
+                return []
+        cfg, now = {"raw": {"spec": "factory/0.1"}, "review": None, "risk": []}, datetime.datetime(2026, 1, 16, 12, 5, tzinfo=datetime.timezone.utc)
+        real, status.read_changes = status.read_changes, lambda gh, cfg, numbers, context, stamp: {n: [] for n in numbers}
+        try:
+            # As it was kept (what loading used to let through), the reading fails, and would again every time:
+            held = {9: ("2026-01-14T09:30:00Z", spoiled["events"], "2026-01-16T12:00:00Z"), "rules": status.hashlib.sha256(json.dumps(cfg["raw"], sort_keys=True, default=str).encode()).hexdigest()}
+            with self.assertRaises(KeyError):
+                status.gather(Hub(), cfg, 7, now, keep_events=True, remembered=held)
+            self.assertIn(9, held)
+            # As it is loaded now, the change is read again and the reading goes through.
+            report = status.gather(Hub(), cfg, 7, now, keep_events=True, remembered=remembered)
+            self.assertEqual([c["number"] for c in report["accepted"]], [9])
+        finally:
+            status.read_changes = real
 
 
 class Starting(unittest.TestCase):

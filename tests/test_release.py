@@ -283,6 +283,30 @@ class Decide(Command):
         self.assertEqual(last([{**j, "run_attempt": 1} for j in [*GO, closing]] + [{**j, "run_attempt": 2} for j in HELD], attempt=2), "false")
         self.assertEqual(last([*GO, closing]), "false")                                                # jobs that name no attempt are not the newest
 
+    def test_a_job_that_timed_out_or_was_cancelled_still_unmakes_the_release_whichever_job_it_was(self):
+        # GitHub's account of a job does not say which job releases, nor whether it was allowed to fail: a closing job
+        # that hit its time limit looks the same as a production job cancelled half way. Neither is counted.
+        def last(jobs, attempt=1, **run):
+            hub = Hub(files=[changed("api/x.py")], jobs={77: jobs})
+            for r in hub.runs:
+                if r["id"] == 77:
+                    r.update(run_attempt=attempt, **run)
+            return self.go(hub)[1]["go"]
+        for name in ("tidy", "production"):
+            for ended in ("timed_out", "cancelled", "startup_failure", "action_required", "stale", "neutral", None, "odd"):
+                self.assertEqual(last([{**j, "run_attempt": 1} for j in [*GO, {"name": name, "conclusion": ended}]]), "false", (name, ended))
+                # ... nor beside a job that was allowed to fail, nor in a later attempt after a clean one's gate held
+                self.assertEqual(last([{**j, "run_attempt": 1} for j in [*GO, {"name": "tidy", "conclusion": "failure"}, {"name": name, "conclusion": ended}]]), "false", (name, ended))
+                self.assertEqual(last([{**j, "run_attempt": 1} for j in HELD] + [{**j, "run_attempt": 2} for j in [*GO, {"name": name, "conclusion": ended}]], attempt=2), "false", (name, ended))
+        # The go job or the gate's own job ending any way but success is no release, allowed to fail or not.
+        for ended in ("failure", "timed_out", "cancelled", "skipped"):
+            self.assertEqual(last([{**GO[0], "run_attempt": 1}, {**GO[1], "run_attempt": 1, "conclusion": ended}]), "false", ended)
+            self.assertEqual(last([{**GO[0], "run_attempt": 1, "conclusion": ended}, {**GO[1], "run_attempt": 1}]), "false", ended)
+        # And a run GitHub did not conclude a success is none, whatever its jobs say.
+        for concluded in ("failure", "cancelled", "timed_out", "neutral"):
+            self.assertEqual(last([{**j, "run_attempt": 1} for j in [*GO, {"name": "tidy", "conclusion": "failure"}]], conclusion=concluded), "false", concluded)
+        self.assertEqual(last([{**j, "run_attempt": 1} for j in [*GO, {"name": "tidy", "conclusion": "failure"}]]), "true")      # the one case that is counted, as before
+
     def test_a_change_to_the_release_workflow_itself_always_holds(self):
         bare = RULES.split("          hold_when:")[0] + "\npeople:\n  action_needed: [octocat]\n"
         code, said, text = self.go(Hub(rules=bare, files=[changed("api/x.py"), changed(WORKFLOW)]))

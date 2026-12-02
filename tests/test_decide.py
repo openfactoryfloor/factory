@@ -4,7 +4,9 @@ import json
 import unittest
 import urllib.error
 
-from factory import app, config, decide
+from unittest import mock
+
+from factory import app, config, decide, release_gate
 
 RULES = """
 spec: factory/0.1
@@ -234,6 +236,51 @@ class TheTwoThings(unittest.TestCase):
         decide.merge(Hub(), CFG, report(), 12, sent, kind="squash")
         self.assertEqual(sent.seen[0][2], {"sha": HEAD, "merge_method": "squash"})
 
+    def test_the_factory_file_says_which_kind_of_merge_and_it_is_that_kind_or_none(self):
+        both = {"allow_merge_commit": True, "allow_squash_merge": True, "allow_rebase_merge": False}
+        self.assertEqual([decide.merge_kind(both, asked) for asked in (None, "commit", "squash")], ["merge", "merge", "squash"])
+        self.assertEqual([decide.merge_kind(said, "squash") for said in ({}, None, {"allow_squash_merge": None})], ["squash"] * 3)      # GitHub does not say: sent as asked
+        for said, asked, words in ((both, "rebase", "a rebase merge"), ({"allow_merge_commit": False, "allow_squash_merge": True}, "commit", "a merge commit"),
+                                   ({"allow_squash_merge": False}, "squash", "a squash merge")):
+            with self.assertRaises(decide.Refused) as said_so:
+                decide.merge_kind(said, asked)
+            self.assertIn(words, str(said_so.exception))
+            self.assertIn("Nothing was sent", str(said_so.exception))
+            self.assertNotIsInstance(said_so.exception, decide.NotKnown)
+        with self.assertRaises(decide.Refused):
+            decide.merge_kind(both, "fast-forward")                      # not a kind the file may ask for: never guessed at
+
+    def test_the_release_is_typed_into_the_input_the_line_names(self):
+        named = config.parse(RULES.replace("    workflow: deploy.yml\n", "    workflow: deploy.yml\n    release_input: confirm_release\n"))
+        sent = Sent()
+        decide.release_held(Hub(), named, report(), "api", sent)
+        self.assertEqual(sent.seen[0][2], {"ref": "main", "inputs": {"confirm_release": "release"}})
+        self.assertEqual((release_gate.lines(CFG)[0]["release_input"], release_gate.lines(named)[0]["release_input"]), ("release", "confirm_release"))
+        for bad in ("two words", "9lives", "-x", "a.b", "x" * 101, "''", "7", "[release]", "{a: b}", "true"):
+            with self.assertRaises(release_gate.GateError, msg=bad) as said:
+                release_gate.lines(config.parse(RULES.replace("    workflow: deploy.yml\n", f"    workflow: deploy.yml\n    release_input: {bad}\n")))
+            self.assertIn("release_input", str(said.exception))
+        with self.assertRaises(release_gate.GateError):                  # nothing to type it into
+            release_gate.lines(config.parse(RULES.replace("    workflow: deploy.yml\n", "    release_input: release\n")))
+        with self.assertRaises(decide.Refused):                          # and a file that cannot be used starts nothing
+            decide.release_held(Hub(), config.parse(RULES.replace("    workflow: deploy.yml\n", "    workflow: deploy.yml\n    release_input: two words\n")), report(), "api", sent)
+        self.assertEqual(len(sent.seen), 1)
+
+    def test_a_version_let_through_and_then_reviewed_after_all_can_be_sent_back(self):
+        from test_events import A, RULES as REVIEWED, status as gate_status
+        from test_status import NOW, PASS, Hub as Floor
+        from test_events import pull
+        from factory import status
+        skipped = gate_status("2026-01-15T12:10:00Z", "success", "No code changed: no independent review needed")
+        cfg, sent = config.parse(REVIEWED), Sent()
+        only = status.gather(Floor([pull(12)], statuses={A: [skipped]}), cfg, 7, NOW)
+        with self.assertRaises(decide.Refused) as said:                  # the gate would not count it: still refused
+            decide.send_back(Hub(), cfg, only, 12, "Needs a test for zero.", "bob", sent)
+        self.assertIn("needs no review", str(said.exception))
+        after = status.gather(Floor([pull(12)], statuses={A: [skipped, gate_status("2026-01-15T12:20:00Z", "success", PASS, ident=2)]}), cfg, 7, NOW)
+        self.assertEqual(decide.send_back(Hub(), cfg, after, 12, "Needs a test for zero.", "bob", sent)["did"], "send-back")
+        self.assertEqual(len(sent.seen), 1)
+
     def test_what_github_refuses_is_said_and_never_sent_again(self):
         for code in (403, 404, 422, 500, 502):
             sent = Sent(fail=code)
@@ -249,10 +296,10 @@ class TheTwoThings(unittest.TestCase):
         self.assertIn("not known whether", str(said.exception))
 
 
-def projects(deciding, hub=Hub, sent=None):
-    made = app.Projects({"example/shop": "t"}, hub=hub, whoami=lambda: {"login": "bob", "name": None}, deciding=deciding, opener=sent or Sent())
+def projects(deciding, hub=Hub, sent=None, room=None, cfg=CFG, who="bob"):
+    made = app.Projects({"example/shop": "t"}, hub=hub, whoami=lambda: {"login": who, "name": None}, deciding=deciding, opener=sent or Sent(), room=room)
     made._report = lambda project: report()
-    made._config = lambda project: CFG
+    made._config = lambda project: cfg
     return made
 
 
@@ -415,6 +462,26 @@ class FromTheApp(unittest.TestCase):
             self.assertEqual(made.access("example/shop")["may"], ["look"])
             self.assertEqual((app.act(made, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')[0], sent.seen), (409, []))
 
+    def test_an_archived_project_is_said_to_be_and_offers_no_deciding_to_anybody(self):
+        for rights in ({"admin": True, "push": True, "pull": True}, {"push": True, "pull": True}):
+            sent = Sent()
+            made = projects(True, hub=lambda n, t, rights=rights: Hub(archived=True, rights=rights), sent=sent)
+            found = made.access("example/shop")
+            self.assertEqual((found["archived"], found["could_decide"], found["may"]), (True, False, ["look"]))
+            for what, body in (("release", b'{"line": "api"}'), ("merge", b'{"change": 12}'), ("go-ahead", b'{"request": 6}'), ("bin", b'{"change": 12, "reason": "Not wanted."}')):
+                code, said = app.act(made, f"/api/v1/projects/example/shop/{what}", {}, body)
+                self.assertEqual((code, sent.seen), (409, []), what)
+                self.assertIn("archived", said["error"])
+        reader = projects(True, hub=lambda n, t: Hub(archived=True, rights={"pull": True}))      # a reader is told what was already true of them
+        self.assertNotIn("archived", app.act(reader, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')[1]["error"])
+        self.assertEqual(projects(True).access("example/shop")["archived"], False)
+        # Behind a door its writers are still let in to look, and the page is given the word to say.
+        room = app.Room()
+        looking = app.Projects({"example/shop": "t"}, hub=lambda n, t: Hub(archived=True), whoami=lambda: {"login": "bob", "name": None}, deciding=True, room=room)
+        self.assertEqual((looking.access("example/shop")["standing"] in room.allowed, looking.access("example/shop")["may"]), (True, ["look"]))
+        page = app.PAGE.read_text(encoding="utf-8")
+        self.assertIn('access.archived && access.standing !== "none" ? "this project is archived: nobody can change it"', page)
+
     def test_what_cannot_be_read_or_found_is_turned_away(self):
         deciding = projects(True)
         self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/release", {}, b"not json")[0], 400)
@@ -434,6 +501,143 @@ class FromTheApp(unittest.TestCase):
         again = projects(True, sent=sent)
         again.histories["example/shop"] = first.histories["example/shop"]
         self.assertEqual((app.act(again, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')[0], sent.seen), (409, []))
+
+
+class WhichMerge(unittest.TestCase):
+    """The factory file's `merge:`, from the app: that kind, said before the person confirms, or nothing sent."""
+
+    def asked(self, kind, **allows):
+        sent = Sent()
+        made = projects(True, hub=lambda n, t: Hub(), sent=sent, cfg=config.parse(RULES + (f"merge: {kind}\n" if kind else "")))
+        made.hubs["example/shop"].said.update(allows)
+        return made, sent
+
+    def test_where_both_are_allowed_the_file_chooses_and_without_it_nothing_changes(self):
+        both = {"allow_merge_commit": True, "allow_squash_merge": True, "allow_rebase_merge": True}
+        for kind, method in ((None, "merge"), ("commit", "merge"), ("squash", "squash"), ("rebase", "rebase")):
+            made, sent = self.asked(kind, **both)
+            self.assertEqual(made.access("example/shop")["merge_kind"], method, kind)      # what the page says before the person confirms
+            code, body = app.act(made, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')
+            self.assertEqual((code, body["kind"], sent.seen[0][2]), (200, method, {"sha": HEAD, "merge_method": method}), kind)
+
+    def test_a_kind_the_project_does_not_allow_is_refused_and_never_swapped_for_another(self):
+        made, sent = self.asked("squash", allow_merge_commit=True, allow_squash_merge=False)
+        code, body = app.act(made, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')
+        self.assertEqual((code, sent.seen, body.get("not_known")), (409, [], None))
+        self.assertIn("merge: squash", body["error"])
+        self.assertEqual(made.histories["example/shop"].answer(report())["steps"], [])      # nothing was asked: nothing is noted,
+        made.hubs["example/shop"].said["allow_squash_merge"] = True                         # and once it is allowed it goes through at once
+        self.assertEqual((app.act(made, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')[0], sent.seen[0][2]["merge_method"]), (200, "squash"))
+
+    def test_a_file_that_cannot_be_read_asks_for_nothing_on_the_way_in_and_merges_nothing(self):
+        made, sent = self.asked("squash", allow_merge_commit=True, allow_squash_merge=True)
+
+        def broken(project):
+            raise app.CannotAnswer("The factory file cannot be used: merge must be one of: commit, squash, rebase")
+        made._config = broken
+        self.assertEqual(made.access("example/shop")["merge_kind"], "merge")
+        self.assertEqual((app.act(made, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')[0], sent.seen), (409, []))
+
+
+class Floor:
+    """Readings of a project, counted, that can be made to fail."""
+
+    def __init__(self):
+        self.read, self.failing = [], False
+
+    def gather(self, gh, cfg, days, keep_events=True, remembered=None):
+        self.read.append(gh.token)
+        if self.failing:
+            raise OSError("down")
+        return {**report(), "repository": "example/shop", "days": 7, "rules": "r", "accepted": [], "closed": [], "as_of": f"2026-01-05T00:{len(self.read):02d}:00Z"}
+
+
+class Together(unittest.TestCase):
+    """Behind a door, what has been asked for is everybody's; and whoever decided sees it come through promptly."""
+
+    def test_two_people_behind_one_door_cannot_each_ask_for_the_same_thing(self):
+        room, sent = app.Room(), Sent()
+        a, b = projects(True, sent=sent, room=room, who="alice"), projects(True, sent=sent, room=room, who="bob")
+        self.assertIs(a.acting, b.acting)                                # one decision at a time, across both
+        ask = lambda made, what="release", body=b'{"line": "api"}': app.act(made, f"/api/v1/projects/example/shop/{what}", {}, body)      # noqa: E731
+        self.assertEqual(ask(a)[0], 200)
+        room.history.steps.clear()                                       # (not by the kept note: by what the room itself remembers)
+        code, body = ask(b)
+        self.assertEqual((code, len(sent.seen)), (409, 1))
+        self.assertIn("already asked", body["error"])
+        self.assertEqual(ask(b, "go-ahead", b'{"request": 6}')[0], 200)  # another thing is its own
+        self.assertEqual((ask(a, "go-ahead", b'{"request": 6}')[0], len(sent.seen)), (409, 2))
+        lost = Sent(fail=502)                                            # an answer that was lost holds the other person back too
+        c, d = projects(True, sent=lost, room=(other := app.Room())), projects(True, sent=lost, room=other)
+        self.assertEqual(ask(c)[1].get("not_known"), True)
+        self.assertEqual((ask(d)[0], len(lost.seen)), (409, 1))
+
+    def test_a_restart_behind_a_door_does_not_forget_what_anybody_asked(self):
+        room, sent = app.Room(), Sent()
+        ask = lambda made: app.act(made, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')      # noqa: E731
+        self.assertEqual(ask(projects(True, sent=sent, room=room, who="alice"))[0], 200)
+        again = app.Room(history=room.history)                           # a new run of the server over the history it kept
+        self.assertEqual(again.asked, {})
+        code, body = ask(projects(True, sent=sent, room=again, who="bob"))
+        self.assertEqual((code, len(sent.seen)), (409, 1))
+        self.assertIn("already asked", body["error"])
+
+    def test_without_a_door_each_persons_asking_is_their_own(self):
+        sent = Sent()
+        a, b = projects(True, sent=sent), projects(True, sent=sent)
+        self.assertIsNot(a.acting, b.acting)
+        for made in (a, b):
+            self.assertEqual(app.act(made, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')[0], 200)
+
+    def floor(self):
+        floor, now = Floor(), [0.0]
+        patch = mock.patch.object(app.status, "gather", floor.gather)
+        patch.start()
+        self.addCleanup(patch.stop)
+        made = app.Projects({"example/shop": "t"}, clock=lambda: now[0], hub=Hub, start=lambda work: work(), whoami=lambda: {"login": "bob", "name": None}, deciding=True, opener=Sent())
+        made._config = lambda project: CFG
+        return floor, now, made
+
+    def test_whoever_has_just_decided_is_read_for_at_once_though_a_reading_failed_a_moment_before(self):
+        floor, now, made = self.floor()
+        watch = lambda: app.answer(made, "/api/v1/projects/example/shop/state?watch=1", {})[1]      # noqa: E731
+        made.state("example/shop")
+        now[0], floor.failing = app.KEPT_SECONDS + 1, True
+        self.assertTrue(made.state("example/shop")["reading_failed"])    # the reading behind the scenes failed
+        now[0] += 5
+        watch()                                                          # nobody decided anything: not again at once
+        self.assertEqual(len(floor.read), 2)
+        floor.failing = False
+        self.assertEqual(app.act(made, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')[0], 200)
+        now[0] += 1
+        seen = watch()                                                   # they decided, and are waiting to see it: read now
+        self.assertEqual((len(floor.read), seen.get("reading_failed"), seen["as_of"]), (3, None, "2026-01-05T00:03:00Z"))
+
+    def test_a_failing_github_is_still_not_asked_over_and_over_after_a_decision(self):
+        floor, now, made = self.floor()
+        watch = lambda: app.answer(made, "/api/v1/projects/example/shop/state?watch=1", {})[1]      # noqa: E731
+        made.state("example/shop")
+        now[0], floor.failing = app.KEPT_SECONDS + 1, True
+        made.state("example/shop")
+        self.assertEqual(app.act(made, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)
+        now[0] += 1
+        self.assertTrue(watch()["reading_failed"])                       # the one reading the decision was owed: it failed too
+        self.assertEqual(len(floor.read), 3)
+        for _ in range(5):                                               # the page goes on watching: none of these reads again
+            now[0] += 5
+            watch()
+        self.assertEqual(len(floor.read), 3)
+        now[0] += 60
+        watch()                                                          # a minute on, like any other watch
+        self.assertEqual(len(floor.read), 4)
+        lost = app.Projects({"example/shop": "t"}, hub=Hub, deciding=True, opener=Sent(fail=502), whoami=lambda: {"login": "bob", "name": None})
+        lost._report, lost._config = lambda project: report(), lambda project: CFG
+        app.act(lost, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
+        self.assertEqual(lost.prompt, {"example/shop"})                  # it may have been done: they are owed a look as well
+        refused = app.Projects({"example/shop": "t"}, hub=Hub, deciding=True, opener=Sent(fail=403), whoami=lambda: {"login": "bob", "name": None})
+        refused._report, refused._config = lambda project: report(), lambda project: CFG
+        app.act(refused, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
+        self.assertEqual(refused.prompt, set())                          # nothing was done: nothing to hurry for
 
 
 if __name__ == "__main__":

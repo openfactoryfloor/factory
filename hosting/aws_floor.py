@@ -38,6 +38,7 @@ VERSION = re.compile(r"\d+\.\d+\.\d+")
 ZONE = re.compile(r"[A-Z0-9]{8,40}")
 PREFIX, IMAGES, ONE_COPY, PULL_ROLE = "factory-floor-", "factory-app", "factory-one-copy", "AppRunnerECRAccessRole"
 TAGS = [{"Key": "project", "Value": "factory"}]
+LIFECYCLE = {"ID": "old-versions", "Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 14}}      # old copies kept a fortnight
 
 
 class Stop(Exception):
@@ -161,27 +162,44 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     return 0
 
 
-def ensure_shared(aws: Aws, account: str, region: str) -> tuple[str, str]:
-    """What every floor in the account shares: the bucket, the one-copy setting, the role that pulls the image.
-    Made only if absent. -> (the one-copy setting's arn, the pulling role's arn)"""
+def bucket_state(aws: Aws, account: str) -> str:
+    """How the shared bucket stands, asked before anything is made: "absent", "ours" (it carries the tag this tool
+    puts on last), or "unfinished" (made by this tool and stopped before its settings were all on). A bucket of
+    that name that is none of these stops everything: it is never taken over."""
     bucket, ours = bucket_name(account), ("--expected-bucket-owner", account)
     # The bucket's name can be guessed, so every question about it says whose it must be: a bucket of that name in
     # somebody else's account is never used.
-    made = aws("s3api", "head-bucket", "--bucket", bucket, *ours, missing=("404", "Not Found", "NoSuchBucket")) is None
-    if made:
+    if aws("s3api", "head-bucket", "--bucket", bucket, *ours, missing=("404", "Not Found", "NoSuchBucket")) is None:
+        return "absent"
+    tags = (aws("s3api", "get-bucket-tagging", "--bucket", bucket, *ours, missing=("NoSuchTagSet",)) or {}).get("TagSet") or []
+    if any(t.get("Key") == "project" and t.get("Value") == "factory" for t in tags):
+        return "ours"
+    # No tag of ours. The tag is put on last, so a bucket this tool made and was stopped at is exactly this: no tags
+    # at all, nothing in it, and no rule but the one this tool sets. Only that is finished. Anything else was made
+    # or changed by somebody, and setting it up would write over their tags and rules.
+    held = aws("s3api", "list-object-versions", "--bucket", bucket, *ours, "--max-items", "1")
+    rules = (aws("s3api", "get-bucket-lifecycle-configuration", "--bucket", bucket, *ours, missing=("NoSuchLifecycleConfiguration",)) or {}).get("Rules") or []
+    if tags or held.get("Versions") or held.get("DeleteMarkers") or any(not isinstance(r, dict) or r.get("ID") != LIFECYCLE["ID"] for r in rules):
+        raise Stop(f"There is already a bucket called {bucket} in this account that this tool did not make, or whose tag project=factory was taken off: "
+                   "it holds something, or has tags or rules of its own. Nothing was changed. If it is the factory's, put the tag project=factory back on it and run this again.")
+    return "unfinished"
+
+
+def ensure_shared(aws: Aws, account: str, region: str, state: str) -> tuple[str, str]:
+    """What every floor in the account shares: the bucket, the one-copy setting, the role that pulls the image.
+    Made only if absent. `state` is bucket_state's answer. -> (the one-copy setting's arn, the pulling role's arn)"""
+    bucket, ours = bucket_name(account), ("--expected-bucket-owner", account)
+    if state == "absent":
         aws("s3api", "create-bucket", "--bucket", bucket, *(["--create-bucket-configuration", f"LocationConstraint={region}"] if region != "us-east-1" else []))
-    else:
-        # The tag is put on last, so a bucket of ours without it is one whose setting up was cut short: finished now.
-        tags = aws("s3api", "get-bucket-tagging", "--bucket", bucket, *ours, missing=("NoSuchTagSet",)) or {}
-        made = not any(t.get("Key") == "project" and t.get("Value") == "factory" for t in tags.get("TagSet") or [])
-    if made:
+    if state != "ours":
         # Private, and old copies kept a fortnight. Set when it is made, and left as its owner has it after that.
+        # The tag goes on last and says the setting up was finished: stopped anywhere before it, the next run
+        # finds a bucket without the tag and does these again.
         aws("s3api", "put-public-access-block", "--bucket", bucket, *ours, "--public-access-block-configuration", "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true")
         aws("s3api", "put-bucket-versioning", "--bucket", bucket, *ours, "--versioning-configuration", "Status=Enabled")
-        aws("s3api", "put-bucket-lifecycle-configuration", "--bucket", bucket, *ours, "--lifecycle-configuration",
-            json.dumps({"Rules": [{"ID": "old-versions", "Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 14}}]}))
+        aws("s3api", "put-bucket-lifecycle-configuration", "--bucket", bucket, *ours, "--lifecycle-configuration", json.dumps({"Rules": [LIFECYCLE]}))
         aws("s3api", "put-bucket-tagging", "--bucket", bucket, *ours, "--tagging", json.dumps({"TagSet": TAGS}))
-        aws.say(f"Made the bucket {bucket}.")
+        aws.say(f"Made the bucket {bucket}." if state == "absent" else f"Finished setting up the bucket {bucket}, which an earlier run made and was stopped at.")
     scaling = [c for c in aws("apprunner", "list-auto-scaling-configurations", "--auto-scaling-configuration-name", ONE_COPY).get("AutoScalingConfigurationSummaryList") or []]
     if scaling:
         one = scaling[0]["AutoScalingConfigurationArn"]
@@ -196,20 +214,27 @@ def ensure_shared(aws: Aws, account: str, region: str) -> tuple[str, str]:
     return one, pull["Role"]["Arn"]
 
 
-def ensure_role(aws: Aws, name: str, account: str) -> str:
-    """The floor's own role: its own folder of the bucket, and nothing else."""
-    role, bucket = PREFIX + name, bucket_name(account)
+def role_there(aws: Aws, name: str) -> dict | None:
+    """The role of the floor's name, if there is one, and only if it can be the floor's: it allows nothing but what
+    this tool gives it. It only asks, so it can be asked before anything is made."""
+    role = PREFIX + name
     found = aws("iam", "get-role", "--role-name", role, missing=("NoSuchEntity",))
-    if found is None:
-        found = aws("iam", "create-role", "--role-name", role, "--description", f"The hosted factory floor {name}: its own folder of one bucket", "--tags", json.dumps(TAGS),
-                    "--assume-role-policy-document", json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "tasks.apprunner.amazonaws.com"}, "Action": "sts:AssumeRole",
-                                                                                                           "Condition": {"StringEquals": {"aws:SourceAccount": account}}}]}))
-    else:
-        # A role of this name that is already there is the floor's only if it allows nothing but what this tool gives it.
+    if found is not None:
         inline = aws("iam", "list-role-policies", "--role-name", role).get("PolicyNames") or []
         attached = aws("iam", "list-attached-role-policies", "--role-name", role).get("AttachedPolicies") or []
         if attached or set(inline) - {"keep-own-folder"}:
             raise Stop(f"There is already a role called {role} that allows other things. Nothing was changed: remove it, or choose another name for the floor.")
+    return found
+
+
+def ensure_role(aws: Aws, name: str, account: str) -> str:
+    """The floor's own role: its own folder of the bucket, and nothing else."""
+    role, bucket = PREFIX + name, bucket_name(account)
+    found = role_there(aws, name)
+    if found is None:
+        found = aws("iam", "create-role", "--role-name", role, "--description", f"The hosted factory floor {name}: its own folder of one bucket", "--tags", json.dumps(TAGS),
+                    "--assume-role-policy-document", json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "tasks.apprunner.amazonaws.com"}, "Action": "sts:AssumeRole",
+                                                                                                           "Condition": {"StringEquals": {"aws:SourceAccount": account}}}]}))
     # Its own folder, in a bucket of this account, and nothing else. (Not even listing: a first start with nothing
     # kept is told "refused" by S3 where it would be told "not there", and the app says so once and carries on.)
     aws("iam", "put-role-policy", "--role-name", role, "--policy-name", "keep-own-folder", "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
@@ -228,11 +253,16 @@ def records(aws: Aws, arn: str, host: str) -> list[dict]:
     raise Stop("AWS has not yet said which DNS records the address needs. Run `create` again in a few minutes: it carries on from here.")
 
 
+def in_zone(aws: Aws, zone: str, name: str) -> list[dict]:
+    """The zone's records of exactly this name."""
+    there = aws("route53", "list-resource-record-sets", "--hosted-zone-id", zone, "--start-record-name", name, "--max-items", "1").get("ResourceRecordSets") or []
+    return [r for r in there if r["Name"].rstrip(".").lower() == name.rstrip(".").lower()]
+
+
 def write_dns(aws: Aws, zone: str, wanted: list[dict]) -> None:
     """Add the records to a Route 53 zone. A name that is already there saying something else is never overwritten."""
     for record in wanted:
-        there = aws("route53", "list-resource-record-sets", "--hosted-zone-id", zone, "--start-record-name", record["Name"], "--max-items", "1").get("ResourceRecordSets") or []
-        same = [r for r in there if r["Name"].rstrip(".").lower() == record["Name"].rstrip(".").lower()]
+        same = in_zone(aws, zone, record["Name"])
         if same and not (same[0]["Type"] == record["Type"] and [v["Value"].rstrip(".") for v in same[0].get("ResourceRecords") or []] == [record["Value"].rstrip(".")]):
             raise Stop(f"The zone already has {record['Name']} saying something else. Nothing was written: remove it or choose another address.")
     aws("route53", "change-resource-record-sets", "--hosted-zone-id", zone, "--change-batch", json.dumps({"Changes": [
@@ -252,8 +282,15 @@ def create(aws: Aws, name: str, repo: str, address: str, client: str, version: s
         ensure_role(aws, name, account)                          # its role's leave is brought to what this version gives
         aws.say(f"{name} is already there: carrying on with its address.")
     else:
-        role = ensure_role(aws, name, account)             # first: a role that cannot be used stops it before anything else is made
-        one, pull = ensure_shared(aws, account, region)
+        # Everything that can be refused is asked first, and only asked: a role of the floor's name that allows other
+        # things, a bucket of the shared name that is not this tool's, the address already in the zone. A refusal
+        # then leaves nothing half made.
+        role_there(aws, name)
+        state = bucket_state(aws, account)
+        if zone and in_zone(aws, zone, host):            # a new floor's address is a new name: one already there says something else
+            raise Stop(f"The zone already has {host}. saying something else. Nothing was made: remove it or choose another address.")
+        role = ensure_role(aws, name, account)
+        one, pull = ensure_shared(aws, account, region, state)
         env = {"FACTORY_HOSTED": f"https://{host}", "FACTORY_SIGN_IN": client, "GITHUB_REPOSITORY": repo, "FACTORY_KEEP": f"s3://{bucket_name(account)}/{name}", "AWS_REGION": region,
                **({"FACTORY_DECIDE": "1"} if decide else {})}
         asked = ["apprunner", "create-service", "--service-name", PREFIX + name, "--tags", json.dumps(TAGS), "--auto-scaling-configuration-arn", one,
@@ -304,7 +341,12 @@ def image(aws: Aws, version: str, run=subprocess.run) -> int:
     tagged = run(["git", "tag", "--points-at", "HEAD"], capture_output=True, text=True)
     if tagged.returncode != 0 or "v" + version not in (tagged.stdout or "").split():
         raise Stop(f"The commit checked out is not the one tagged v{version}: the image would not be the version it is named for. Check out v{version} (or tag the release first).")
-    packed = run(["git", "archive", "--format=tar", "HEAD"], capture_output=True)
+    # git packs only the directory it is run in, and the build needs the whole commit (hosting/Dockerfile is named
+    # from the top): so it is packed at the top of the checkout, whichever directory this was run from.
+    top = run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode != 0 or not (top.stdout or "").strip():
+        raise Stop("git could not say where the top of this checkout is. Run `image` at the top of a checkout of the version you name.")
+    packed = run(["git", "archive", "--format=tar", "HEAD"], capture_output=True, cwd=top.stdout.strip())
     if packed.returncode != 0 or not packed.stdout:
         raise Stop("git could not hand over the commit to build from.")
     if aws("ecr", "describe-repositories", "--repository-names", IMAGES, missing=("RepositoryNotFoundException",)) is None:

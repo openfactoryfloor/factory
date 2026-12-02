@@ -14,6 +14,7 @@ SPEC_PREFIX = "factory/0."
 REVIEW = "independent-review"
 BOT_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\[bot\]")
 AUTOMATIC_LEVELS = ("code", "high")      # the levels an automatic reviewer's pass can be allowed to count for
+MERGE = ("commit", "squash", "rebase")   # how the app merges a change for a person, when the file says (`merge:`)
 
 
 class ConfigError(ValueError):
@@ -102,7 +103,8 @@ REVIEW_KEYS = ("station", "uses", "standard", "skip_when_only", "never_skip", "a
 
 
 def parse(text: str) -> dict:
-    """The factory file as {"review": the independent-review station or None, "risk": [...], "raw": everything}."""
+    """The factory file as {"review": the independent-review station or None, "risk": [...], "merge": how the app
+    merges or None, "raw": everything}."""
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as e:
@@ -115,6 +117,12 @@ def parse(text: str) -> dict:
         raise ConfigError(f"{FILE} must be a mapping")
     if not str(raw.get("spec", "")).startswith(SPEC_PREFIX):
         raise ConfigError(f"{FILE} must say `spec: factory/0.1`")
+
+    # How a person's merge from the app is made (decide.py). Not given: as the project allows, a merge commit first.
+    # A value that is not one of the three is refused, not passed over: read as absent it would merge another way.
+    merge = raw.get("merge")
+    if merge is not None and (not isinstance(merge, str) or merge not in MERGE):
+        raise ConfigError(f"merge must be one of: {', '.join(MERGE)} (how the app merges a change)")
 
     review = None
     intake = raw["intake"] if raw.get("intake") is not None else []
@@ -150,4 +158,4 @@ def parse(text: str) -> dict:
             raise ConfigError(f"risk area {area['area']!r} has no paths")
         risk.append({"area": str(area["area"]), "why": str(area["why"]), "paths": paths})
 
-    return {"review": review, "risk": risk, "raw": raw}
+    return {"review": review, "risk": risk, "merge": merge, "raw": raw}

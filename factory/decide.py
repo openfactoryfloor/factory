@@ -2,14 +2,16 @@
 
     merge        merge a change that has passed and is waiting for a person: the same as pressing GitHub's own
                  merge button, and only the version this app read (GitHub refuses if it has moved since, or if
-                 the project's own rules are not met)
+                 the project's own rules are not met). By the kind of merge the factory file asks for (`merge:`),
+                 and never by another; where it asks for none, a merge commit if the project allows one
     send back    send a change back with the person's reason for what needs altering: a review record with open
                  findings, in the person's own name and words, which the review gate reads like any other
                  (docs/REVIEW_STANDARD.md). It goes round the rework loop to whoever built it.
     bin          reject a change outright: the bin's label, and the person's reason as a comment. It lands in
                  the bin, where a person decides what happens next (docs/HOPPERS.md).
     release      start a line's release by hand, when its gate is holding one for a person: the same as running
-                 the line's release workflow on the releasing branch and typing "release" (docs/RELEASE.md)
+                 the line's release workflow on the releasing branch and typing "release" (docs/RELEASE.md),
+                 into the input the line names (`release_input`; `release` when it names none)
     go-ahead     give a waiting request the project's go-ahead label, so that the builder may start on it
                  (docs/HOPPERS.md)
 
@@ -36,7 +38,7 @@ import urllib.request
 
 from . import hoppers, release, release_gate, review_gate
 
-INPUT = "release"                # the release workflow's input a person types into (the starter's name for it)
+INPUT = release_gate.RELEASE_INPUT      # the release workflow's input a person types into (the starter's name for it), unless the line names its own
 
 
 class Refused(Exception):
@@ -81,7 +83,7 @@ def release_held(gh, cfg: dict, report: dict, line_id: str, opener=urllib.reques
         raise Refused("Nothing is held on that line now. Read the project again: it may have been released already.")
     raw = cfg.get("raw") or {}
     branch = raw["branch"] if isinstance(raw.get("branch"), str) and raw["branch"] else "main"
-    send(gh, f"actions/workflows/{urllib.parse.quote(line['workflow'], safe='')}/dispatches", {"ref": branch, "inputs": {INPUT: release.TYPED}}, opener)
+    send(gh, f"actions/workflows/{urllib.parse.quote(line['workflow'], safe='')}/dispatches", {"ref": branch, "inputs": {line.get("release_input") or INPUT: release.TYPED}}, opener)
     return {"did": "release", "line": line_id, "carries": [n for n in now.get("carries") or [] if type(n) is int], "workflow": line["workflow"], "branch": branch}
 
 
@@ -109,11 +111,28 @@ def go_ahead(gh, cfg: dict, report: dict, number: int, opener=urllib.request.url
 MERGE_KINDS = (("allow_merge_commit", "merge"), ("allow_squash_merge", "squash"), ("allow_rebase_merge", "rebase"))
 
 
-def merge_kind(repository) -> str:
-    """How this project merges: a merge commit where it allows one, otherwise the kind it does allow (GitHub's own
-    account of the repository says which). A merge commit when GitHub does not say."""
+ASKED_KINDS = {"commit": ("allow_merge_commit", "merge", "a merge commit"), "squash": ("allow_squash_merge", "squash", "a squash merge"),
+               "rebase": ("allow_rebase_merge", "rebase", "a rebase merge")}      # the factory file's word: GitHub's setting, GitHub's word, ours
+
+
+def merge_kind(repository, asked: str | None = None) -> str:
+    """How a change is merged here, in GitHub's word for it. With nothing asked for in the factory file: a merge
+    commit where the project allows one, otherwise the kind it does allow (GitHub's own account of the repository
+    says which), and a merge commit when GitHub does not say.
+
+    `asked` is the factory file's `merge:` (commit, squash or rebase). Then it is that kind or nothing: refused
+    when GitHub says the project does not allow it, and never swapped for another. Where GitHub does not say
+    either way, it is sent as asked, and GitHub refuses it if it is not allowed."""
     said = repository if isinstance(repository, dict) else {}
-    return next((kind for key, kind in MERGE_KINDS if said.get(key) is True), "merge")
+    if asked is None:
+        return next((kind for key, kind in MERGE_KINDS if said.get(key) is True), "merge")
+    if asked not in ASKED_KINDS:
+        raise Refused("The factory file's `merge` is not a kind of merge this app knows, so nothing was sent.")
+    key, kind, words = ASKED_KINDS[asked]
+    if said.get(key) is False:
+        raise Refused(f"The factory file asks for {words} (`merge: {asked}`), and this project does not allow that kind on GitHub. Nothing was sent. "
+                      "Allow it in the repository's settings, or change the factory file.")
+    return kind
 
 
 def merge(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlopen, kind: str = "merge") -> dict:
@@ -186,7 +205,7 @@ def send_back(gh, cfg: dict, report: dict, number: int, reason, who: str | None,
     if not cfg.get("review"):
         raise Refused("This factory has no review station, so there is nothing that reads a send-back.")
     change, lines = at_the_merge_point(open_change(report, number)), reason_lines(reason)
-    if change.get("review_skipped"):
+    if change.get("review_skipped"):         # as the review station last said of this version (status.gather)
         raise Refused("By this factory's rules that change needs no review (it touches only what the review is skipped for), so a send-back would not hold it: "
                       "it would stay ready to merge. Reject it to the bin instead, or say what you want on GitHub.")
     own = bool(who) and who == change.get("author")

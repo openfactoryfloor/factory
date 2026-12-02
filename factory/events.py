@@ -64,6 +64,7 @@ TYPES = ("change.opened", "change.updated", "change.closed", "station.entered", 
          "action.needed", "action.cleared")
 OUTCOMES = ("pass", "sent_back", "failed", "held", "skipped", "error")
 ACTOR_KINDS = ("agent", "person", "system")
+ACCOUNT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}(?:\[bot\])?")     # a GitHub account's name, as status.py shows one
 TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z\Z")
 
 
@@ -694,6 +695,9 @@ def problems(event) -> list[str]:
     actor = event.get("actor")
     if actor is not None and (not isinstance(actor, dict) or actor.get("kind") not in ACTOR_KINDS):
         found.append("`actor.kind` must be agent, person or system")
+    elif actor is not None and "via" in actor and not (isinstance(actor["via"], str) and ACCOUNT.fullmatch(actor["via"])):
+        # The account an agent worked through is shown to people as a name: it is one, or it is not there.
+        found.append("`actor.via` must be an account's name, or be left out")
     if event.get("data") is not None and not isinstance(event["data"], dict):
         found.append("`data` must be an object")
     return found

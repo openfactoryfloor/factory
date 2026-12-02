@@ -22,7 +22,7 @@ import os
 import pathlib
 import threading
 
-from . import kept
+from . import events, kept
 
 FORMAT = 1
 MAX_STEPS = 20_000               # the oldest go first
@@ -60,18 +60,50 @@ def waiting_steps(report: dict) -> tuple[list[dict], dict, dict, bool]:
     return steps, where, named, whole
 
 
+def an_event(event, number: int) -> bool:
+    """Is this one of change `number`'s events as events.py writes them, with every part a reading goes on to use
+    (status.gather, app.history) of the kind it is used as? Being a mapping with a `type` is not enough: a reading
+    reads the event's change, its time, and for a checks station's event its outcome and which checks failed."""
+    if events.problems(event) or not isinstance(event.get("change"), dict) or event["change"].get("number") != number:
+        return False
+    made = (event.get("data") or {}).get("factory")
+    if made is not None and not isinstance(made, dict):
+        return False
+    checks = (made or {}).get("checks")
+    return checks is None or (isinstance(checks, dict) and event["type"] == "station.finished" and isinstance(checks.get("failed"), list)
+                              and all(isinstance(name, str) for name in checks["failed"]))
+
+
+def a_change(change) -> bool:
+    """Is this a change as a reading carries one: numbered, and every event it carries an event of its own?"""
+    return isinstance(change, dict) and type(change.get("number")) is int and isinstance(change.get("events", []), list) \
+        and all(an_event(e, change["number"]) for e in change.get("events", []))
+
+
 def well_made(reading):
-    """A kept reading, if it is one this app could have written: the parts the app goes on to use are of the kind
-    it expects. Otherwise None, and GitHub is read afresh."""
+    """A kept reading, with whatever in it this app could not have written left out. None when it is not a reading
+    at all (GitHub is then read afresh).
+
+    What is ill made is dropped, never kept and never a reason to stop: an ended change's events are remembered
+    and worked from again at every reading (status.gather), so one that is not an event, kept here, would fail
+    every reading until somebody able to write to the kept place mended it. A change dropped is simply read from
+    GitHub again."""
     if not isinstance(reading, dict) or not isinstance(reading.get("as_of"), str):
         return None
-    for part in ("open", "accepted", "closed"):
-        if not isinstance(reading.get(part), list) or not all(isinstance(c, dict) and type(c.get("number")) is int and isinstance(c.get("events", []), list)
-                                                                 and all(isinstance(e, dict) and isinstance(e.get("type"), str) for e in c.get("events", [])) for c in reading[part]):
-            return None
+    if any(not isinstance(reading.get(part), list) for part in ("open", "accepted", "closed")):
+        return None
     if not isinstance(reading.get("lines"), (list, type(None))) or not isinstance(reading.get("hoppers"), (dict, type(None))):
         return None
-    return reading
+    out = {**reading, **{part: [c for c in reading[part] if a_change(c)] for part in ("open", "accepted", "closed")}}
+    if reading.get("lines") is not None and not all(isinstance(line, dict) for line in reading["lines"]):
+        out["lines"] = None
+    found = reading.get("hoppers") or {}
+    listed = lambda held: isinstance(held, list) and all(isinstance(i, dict) for i in held)      # noqa: E731
+    the_bin = found.get("bin")
+    if not (isinstance(found.get("hoppers", []), list) and all(isinstance(h, dict) and listed(h.get("waiting", [])) for h in found.get("hoppers", []))
+            and (the_bin is None or (isinstance(the_bin, dict) and listed(the_bin.get("items", []))))):
+        out["hoppers"] = None
+    return out
 
 
 class History:

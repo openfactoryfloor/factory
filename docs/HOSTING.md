@@ -40,7 +40,7 @@ The container listens on port 8080. Point the proxy's health check at `/healthz`
 [`hosting/aws_floor.py`](../hosting/aws_floor.py) sets a floor up on AWS App Runner by one command, and updates floors by another. It drives the `aws` command you are signed in with (`AWS_PROFILE` and `AWS_REGION` choose the account and region) and holds no secret.
 
 ```
-python3 hosting/aws_floor.py image 0.57.0          # build and push the container, at a checkout of the commit tagged v0.57.0
+python3 hosting/aws_floor.py image 0.57.0          # build and push the container, at a checkout of the commit tagged v0.57.0 (from any directory in it)
 python3 hosting/aws_floor.py create shop --repo OWNER/REPO --address https://shop.floor.example.com \
                                          --client-id Iv23... --version 0.57.0 --zone ZONE_ID
 python3 hosting/aws_floor.py list
@@ -48,7 +48,7 @@ python3 hosting/aws_floor.py update --all --version 0.58.0
 python3 hosting/aws_floor.py update shop --decide on
 ```
 
-- **`create`** makes what a floor needs and nothing more: one small service running one copy, a role that can read and write the floor's own folder of one private bucket in your own account (so one floor cannot read another's history, and a bucket of the same name in somebody else's account is never used), and the address. With `--zone` it writes the DNS records to that Route 53 zone, never over a name that already says something else; without, it prints them for you to add. A floor only looks unless you give `--decide`. Run again, it carries on from where it stopped and makes nothing twice. It knows the bucket is its own by the tag `project=factory`: leave that tag on, or the next `create` takes the bucket for a new one and sets it up again (its settings and tags are put back as the tool makes them; nothing kept in it is touched).
+- **`create`** makes what a floor needs and nothing more: one small service running one copy, a role that can read and write the floor's own folder of one private bucket in your own account (so one floor cannot read another's history, and a bucket of the same name in somebody else's account is never used), and the address. With `--zone` it writes the DNS records to that Route 53 zone, never over a name that already says something else; without, it prints them for you to add. A floor only looks unless you give `--decide`. Everything that can be refused is asked before anything is made: a role of the floor's name that allows other things, a bucket of the shared name that is not the tool's, and, with `--zone`, the address already in the zone. Run again, it carries on from where it stopped and makes nothing twice. It knows the bucket is its own by the tag `project=factory`, which it puts on last: a bucket without it that is empty, untagged and has no rule of anybody else's is one whose setting up was stopped part-way, and is finished. Any other bucket of that name is never taken over: `create` stops and changes nothing. So leave that tag on; if it is taken off a bucket in use, put it back.
 - **`update`** changes the version, or whether a named floor lets people decide, and nothing else: every other setting is read from the running floor and sent back as it was. It looks at every floor before it touches one, and stops if any is not running. After each it reads the floor back, and stops if App Runner has put the old version back. Updating a floor restarts it, which signs everybody out of it.
 - **After `create`** two things are left for a person: installing the GitHub App on the repository, and signing in.
 
@@ -59,9 +59,11 @@ It costs what one small always-on App Runner service costs, for each floor, and 
 Signing in proves who somebody is. It does not make them one of the team, and anybody with a GitHub account can sign in to a GitHub App. So a hosted copy asks GitHub one more thing, with the person's own access: what may they do on this project?
 
 - **`write` (the default).** Only people GitHub lets write to the project come in. Everybody else is told the factory is not open to them, and nothing of theirs is kept.
-- **`read`.** Anybody GitHub lets read the project. (They share the readings of people who can write, which say a little more than their own would: which waiting requests an agent may start on.) For a private project that is the people it has been shared with. **For a public project it is everybody with a GitHub account.**
+- **`read`.** Anybody GitHub lets read the project. They share the readings of people who can write, less the one thing in them that GitHub tells only to people who may write: whether work on a request waiting in a hopper an agent may start from may begin by itself. Somebody who may only read is not shown that, whoever made the reading. For a private project that is the people it has been shared with. **For a public project it is everybody with a GitHub account.**
 
 If GitHub says there is no such project for them (a private project they cannot see), they are told it is not open to them. If GitHub will not answer at all, nobody comes in on a guess: the person is asked to try again.
+
+An archived project lets the same people in, to look. The page says it is archived, and nothing can be decided there by anybody: nobody can change an archived repository.
 
 Being let in is checked at sign-in and again every few minutes while somebody is looking, with their own access. Somebody whose access is taken away on GitHub is shown nothing more, and can decide nothing: every decision is done on GitHub as them, and GitHub refuses it.
 
@@ -83,7 +85,8 @@ If the place cannot be read or written, the app says so once in its log and carr
 - **It answers at its own address only.** A request that names it any other way is turned away, and deciding is accepted only from its own page at its https address.
 - **The session cookie is for https and that one name only** (`__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict`).
 - **Beginning a sign-in is limited** to five in ten minutes from one caller. The caller is the address the proxy reports in `X-Forwarded-For`, believed only when the connection comes from inside the private network, where the proxy is. So the container must sit behind **one** proxy and not be reachable around it: a second proxy in front would make the whole team one caller.
-- **The limit slows one caller down; it does not keep a crowd out.** At most 200 people can be signed in or signing in at once, and a few dozen addresses beginning sign-ins they never finish can fill that room, so that nobody new can sign in until the unused codes lapse (fifteen minutes). People already signed in are not affected. If that matters to you, have the proxy admit only the addresses your team comes from.
+- **Codes nobody typed in do not keep people out.** At most 200 people can be signed in or signing in at once. When that room is full, a new sign-in takes the place of the oldest one that was begun and never finished; whoever was part-way through that one is told their code has lapsed, and begins again. So filling the room with sign-ins that are never finished no longer shuts anybody out for the fifteen minutes a code lasts. Nobody who is signed in is ever put out, and only a room full of 200 signed-in people turns a newcomer away.
+- **The limits slow a crowd down; they do not stop one.** To push out a sign-in that somebody is in the middle of, every place not held by a signed-in person must be filled with newer ones while they type their code. With few people signed in that is close to 200: at five in ten minutes from one caller, some forty addresses spending all they have at once, which they can do once in ten minutes. The fuller the room is with signed-in people, the fewer it takes; and a much larger crowd can keep doing it. If that matters to you, have the proxy admit only the addresses your team comes from.
 - **The page cannot be shown inside another site's page.**
 - **It never opens a browser**, and stops cleanly when the container is stopped.
 
@@ -91,8 +94,8 @@ If the place cannot be read or written, the app says so once in its log and carr
 
 - **Run one copy.** Sign-ins are held in memory. Two copies behind one address would each know only their own.
 - **Restarting it signs everybody out.** That includes every update. People sign in again with a new code.
-- **At most 200 people** can be signed in or signing in at once.
+- **At most 200 people** can be signed in or signing in at once; a sign-in left unfinished gives up its place first (above).
 - **The people let in share one reading.** Everybody the door lets in may read the project, so the newest reading any of them made, and the history built from the readings, is handed to all of them. Only the first person pays for a full reading of GitHub (several hundred requests on a busy project, from their own hourly allowance), and with [the history kept](#keeping-the-history) only the first person ever; the others are given it, and when it has aged whoever asks next reads only what has changed. Tokens, who somebody is and what they may do are never shared. "Read again" always reads with your own access.
-- **A decision made by one person is known to the others.** Pressing the same thing twice within a quarter of an hour is caught whoever pressed first.
+- **A decision made by one person is known to the others.** Pressing the same thing twice within a quarter of an hour is caught whoever pressed first, also when two people press at the same moment: what has been asked for is remembered once for everybody let in, and decisions are taken one at a time across all of them. After a restart the note in [the kept history](#keeping-the-history) still says it was asked.
 - **Its log says nothing about who did what.** The record of every decision is on GitHub, under the name of the person who made it.
 - **Updating** is building the container from a newer version and replacing the running copy.

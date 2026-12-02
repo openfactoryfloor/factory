@@ -1600,7 +1600,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
     site = site or Site()
     callers = callers or (Callers() if site.hosted else None)
     one_click = bool(signins is not None and signins.one_click and site.hosted)
-    kept_in = bool(signins is not None and getattr(signins, "staying", None) is not None)      # does a restart leave people signed in? Said in /me, and nowhere else
+    # Does a restart leave people signed in? Said in /me, and nowhere else. (`shared`: sessions are in a store all copies share: shared.py.)
+    kept_in = bool(signins is not None and (getattr(signins, "staying", None) is not None or getattr(signins, "shared", False)))
     attempt_cookie = "__Host-" + ATTEMPT_COOKIE
 
     class Handler(http.server.BaseHTTPRequestHandler):

@@ -52,7 +52,7 @@ The pages are served over HTTPS only (plain http is sent to https), TLS 1.2 or l
 
 `publisher` prints the repository variables to set (none is secret): `SITE_REGION`, and for each site `SITE_ORG_ROLE`, `SITE_ORG_BUCKET`, `SITE_ORG_DISTRIBUTION` (and the same with `COM`). From then on every push to `main` that changes `docs/`, `site/` or `README.md` builds both sites, runs their tests, and publishes each site whose variables are set. It can also be run by hand from the Actions tab. It never runs on a pull request.
 
-To publish from your own machine instead: `python3 site/build.py`, then `python3 hosting/aws_site.py publish org --from site/out/org`. Only the files that changed are sent. Files whose names carry a fingerprint (the stylesheet and the script) may be cached for a year; everything else for five minutes.
+To publish from your own machine instead: `python3 site/build.py`, then `python3 hosting/aws_site.py publish org --from site/out/org`. Only the files that changed are sent. Given `--bucket`, it writes only to the site's own bucket (`factory-site-NAME-ACCOUNT`, tagged as that site's), and refuses any other before anything is written or removed. Files whose names carry a fingerprint (the stylesheet and the script) may be cached for a year; everything else for five minutes.
 
 ## The interest form
 
@@ -64,7 +64,7 @@ It is made, once the .com itself has been made, with:
 python3 hosting/aws_site.py contact com --zone ZONE_ID
 ```
 
-That makes the SES identity for the site's domain (Easy DKIM: its three DKIM records are written to the zone, and it waits a while for SES to see them), the function, its role, its log and its function URL, and adds the origin and the `/api/contact` behaviour to the site's distribution. The email is sent from `contact@` the site's domain, in the region you run it in (the account is expected to be out of the SES sandbox there; the tool checks, and says what to do if it is not, since in the sandbox mail to an unverified address is refused).
+That makes the SES identity for the site's domain (Easy DKIM: its three DKIM records are written to the zone, and it waits a while for SES to see them), a small DynamoDB table of counters, the function, its role, its log and its function URL, and adds the origin and the `/api/contact` behaviour to the site's distribution. The behaviour sends on every header the browser sent except `Host` (AWS's managed origin request policy "AllViewerExceptHostHeader"), so the function sees the page's `Origin` and `Content-Type`; a function URL refuses a `Host` that is not its own. The email is sent from `contact@` the site's domain, in the region you run it in (the account is expected to be out of the SES sandbox there; the tool checks, and says what to do if it is not, since in the sandbox mail to an unverified address is refused).
 
 It does not set who receives the messages. It ends by printing the one command that does:
 
@@ -74,17 +74,19 @@ python3 hosting/aws_site.py recipient com
 
 which asks for the address and reads it from standard input, never from an argument (so it is never in your shell's history), checks it looks like an address, adds it to the function's settings keeping all the others, and says only "recipient set". `python3 hosting/aws_site.py list` says whether each site's form has a recipient, yes or no, and never who. **The recipient's address lives only in the function's settings.** It is not in this repository or either site, and nobody else is ever told it. Until it is set the form answers that it cannot take messages, and the page says the message could not be sent.
 
-**The origin secret.** The tool makes a long random value (`secrets.token_urlsafe(48)`) and puts it in two places only: the function's settings and the distribution's origin header. It never prints it, never writes it to a file, and never shows it in `--plan`; a later run reads it back from the function so that the two stay the same. Anybody who may read the function's or the distribution's configuration in the AWS account can read it. It only stops people going round CloudFront to the function's own address; it is not a password to anything else.
+**The cap.** The form sends at most 20 emails an hour and 100 a day, whoever sends them. `contact com --zone ZONE_ID --per-hour N --per-day N` changes that, and a later `contact` without them keeps what was set. Before sending, the function adds one to this hour's and this day's counter in its table, each only while it is under its cap; when either is full it answers 429 ("Too many messages just now. Please try again later.") and sends nothing. Only a request that came through the site, is well formed and passed the hidden field and the timer is counted, so rubbish does not use up the allowance; one that is counted and then fails to send stays counted. If DynamoDB cannot be asked, the form fails closed: 503, and nothing is sent. The counters lapse by themselves (DynamoDB's time to live). So the most the form can put in the mailbox, or take from the account's SES allowance, is the cap. What it cannot do is tell a flood from real people: a flood that uses up the hour's allowance means real people are told to try later until the hour (or the day) has passed.
+
+**The origin secret.** The tool makes a long random value (`secrets.token_urlsafe(48)`) and puts it in two places only: the function's settings and the distribution's origin header. It never prints it, never writes it to a file, and never shows it in `--plan`; a later run reads it back from the function so that the two stay the same. Anybody who may read the function's or the distribution's configuration in the AWS account can read it. It only stops people going round CloudFront to the function's own address; it is not a password to anything else. A stronger way is known and left for later: CloudFront can sign its requests to the function URL with an origin access control, and the URL can then be closed to everybody else.
 
 What the function does:
 
-- It refuses, with 403, anything without the right `x-origin-secret` (compared in constant time), and takes POST only, a JSON object only, at most 20,000 bytes.
+- It refuses, with 403, anything without the right `x-origin-secret` (compared in constant time) or with an `Origin` that is not the site's own (`https://DOMAIN` or `https://www.DOMAIN`), with 415 anything not sent as `Content-Type: application/json`, and takes POST only, a JSON object only, at most 20,000 bytes.
 - A hidden field a person never sees (`website`, which programs fill in), or less than two and a half seconds on the page, gets the answer "sent" and nothing is sent.
 - Name (120 characters), email address (200, of a plausible shape) and message (5,000) are needed; project or organisation (200) is not. Line breaks and tabs are taken out of every one-line field, so nothing typed can reach an email header. The subject is "Website enquiry: NAME".
 - It answers in small JSON of its own words, never cached, and never repeats what was sent. Its log says only that a message of so many bytes was sent, or why one was not: never a message, never an address.
-- At most three copies run at once, for at most ten seconds each (256 MB), so a flood can neither run up a bill nor fill a mailbox. Its log is kept 90 days.
+- It sends no more than the cap (above). At most three copies run at once, for at most ten seconds each (256 MB), which bounds what the function itself can cost. Its log is kept 90 days.
 
-Its role may write its own log and send email as `contact@` the site's domain, and nothing else (`ses:SendEmail` with the condition `ses:FromAddress`).
+Its role may write its own log, update items in its own table of counters (`dynamodb:UpdateItem` on that one table), and send email from the domain's SES identity as `contact@` the site's domain (`ses:SendEmail` on `arn:aws:ses:REGION:ACCOUNT:identity/DOMAIN`, with the condition `ses:FromAddress`), and nothing else.
 
 ## What it costs
 
@@ -93,7 +95,7 @@ In plain words, for two small sites like these:
 - **S3 and CloudFront:** pennies a month. A few hundred kilobytes stored, and CloudFront's charges for requests and data, which at this size come to a few pence. The first thousand invalidations a month are free, and a publish makes one.
 - **The certificates:** nothing. Certificates from AWS Certificate Manager used with CloudFront are free.
 - **DNS:** the Route 53 zone you already have. Lookups of alias records that point at CloudFront are not charged for.
-- **The form:** nothing while nobody uses it. A Lambda function costs nothing standing still, and each message costs a tiny fraction of a penny in Lambda and SES.
+- **The form:** nothing while nobody uses it. A Lambda function and an on-demand DynamoDB table cost nothing standing still, and each message costs a tiny fraction of a penny in Lambda, DynamoDB and SES.
 - **GitHub Actions:** a minute or two of a runner for each change to the guides.
 
 Check AWS's prices for your region; none of this is a quote.
@@ -105,7 +107,7 @@ Check AWS's prices for your region; none of this is a quote.
 | A publish | Revert the change on `main` (the workflow publishes the reverted pages), or build an older commit and `publish` it by hand. The bucket also keeps older copies of every file for 30 days |
 | The workflow publishing | Delete the site's three repository variables: its step is then skipped. Or disable the workflow in the Actions tab |
 | Who receives the form's messages | Run `recipient com` again with another address. To stop all mail, remove the `RECIPIENT` setting from the function in the Lambda console: the form then answers that it cannot take messages |
-| A whole site | `python3 hosting/aws_site.py delete org` says what it would remove, and removes nothing. `delete org --yes --zone ZONE_ID` removes the DNS records that point at it, the distribution (switched off first, which takes CloudFront a while: run it again if it says so), the CloudFront function, header policy and origin access control, the certificate, the bucket and every file in it, the form's function and role, and the publishing role. It refuses unless every part is its own |
+| A whole site | `python3 hosting/aws_site.py delete org` says what it would remove, and removes nothing. `delete org --yes --zone ZONE_ID` removes the DNS records that point at it, the distribution (switched off first, which takes CloudFront a while: run it again if it says so), the CloudFront function, header policy and origin access control, the certificate, the bucket and every file in it, the form's function, role and table of counters, and the publishing role. It refuses unless every part is its own |
 | What `delete` leaves | The form's log group (`aws logs delete-log-group --log-group-name /aws/lambda/factory-site-NAME-contact`), the SES identity for the domain and its three DKIM records (other mail from the domain may rely on them: `aws sesv2 delete-email-identity --email-identity DOMAIN`), the DNS record that proved the domain for the certificate (a CNAME whose name starts with an underscore), and GitHub's OpenID Connect provider, which other roles in the account may trust |
 
 Everything the tool makes is named `factory-site-NAME…` and tagged `project=factory` and `factory-site=NAME` (or, where AWS allows no tags, says so in its description), so it can always be found and told apart from anything else in the account.

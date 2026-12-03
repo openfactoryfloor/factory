@@ -14,7 +14,33 @@ spec.loader.exec_module(handler)
 
 SECRET = "made-up-origin-secret-" + "x" * 40
 OWNER = "owner@example.net"
-ENV = {"ORIGIN_SECRET": SECRET, "SITE_DOMAIN": "openfactoryfloor.com", "RECIPIENT": OWNER}
+ENV = {"ORIGIN_SECRET": SECRET, "SITE_DOMAIN": "openfactoryfloor.com", "RECIPIENT": OWNER, "TABLE_NAME": "factory-site-com-contact"}
+NOW = 1796313600.0                                       # a made-up moment: 2026-12-03 at 16:00 UTC
+
+
+class Refusal(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code, "Message": "no"}}
+
+
+class Table:
+    """DynamoDB's UpdateItem, made up: the condition is worked out as DynamoDB would, on one item per window."""
+
+    def __init__(self, fails=False):
+        self.items, self.asked, self.fails = {}, [], fails
+
+    def update_item(self, **kw):
+        self.asked.append(kw)
+        if self.fails:
+            raise Refusal("ProvisionedThroughputExceededException")
+        key = kw["Key"]["window"]["S"]
+        held = self.items.get(key)
+        most = int(kw["ExpressionAttributeValues"][":cap"]["N"])
+        if held is not None and held["count"] >= most:
+            raise Refusal("ConditionalCheckFailedException")
+        self.items[key] = {"count": (held or {"count": 0})["count"] + 1, "until": (held or {}).get("until") or int(kw["ExpressionAttributeValues"][":until"]["N"])}
+        return {}
 GOOD = {"name": "Ada Lovelace", "email": "ada@example.org", "organisation": "Analytical Engines", "message": "We would like a floor\nfor our team.", "website": "", "elapsed": 12000}
 
 
@@ -33,20 +59,33 @@ def event(body=None, method="POST", secret=SECRET, raw=None, b64=False):
     text = raw if raw is not None else json.dumps(body if body is not None else GOOD)
     if b64:
         text = base64.b64encode(text.encode()).decode()
-    headers = {"content-type": "application/json"}
+    headers = {"content-type": "application/json", "origin": "https://openfactoryfloor.com"}
     if secret is not None:
         headers["x-origin-secret"] = secret
     return {"requestContext": {"http": {"method": method}}, "headers": headers, "body": text, "isBase64Encoded": b64}
 
 
-class Contact(unittest.TestCase):
-    def run_one(self, ev, ses=None, env=ENV):
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.table = Table()
+
+    def run_one(self, ev, ses=None, env=ENV, now=NOW):
         ses = ses or SES()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            got = handler.handle(ev, ses=ses, env=env)
+            got = handler.handle(ev, ses=ses, env=env, db=self.table, now=now)
         return got, ses, out.getvalue()
 
+    def refused(self, ev, status=400):
+        got, ses, logged = self.run_one(ev)
+        self.assertEqual(got["statusCode"], status, got["body"])
+        self.assertEqual(ses.sent, [])
+        self.assertEqual(json.loads(logged)["verdict"], "refused")
+        return got
+
+
+
+class Contact(Base):
     def test_a_good_message_is_one_plain_text_email(self):
         got, ses, _ = self.run_one(event())
         self.assertEqual((got["statusCode"], json.loads(got["body"])), (200, {"ok": True}))
@@ -97,13 +136,6 @@ class Contact(unittest.TestCase):
         for name in ("name", "organisation", "message", "email"):
             got, _, _ = self.run_one(event({**GOOD, name: "<script>" * 1000}))
             self.assertNotIn("script", got["body"])
-
-    def refused(self, ev, status=400):
-        got, ses, logged = self.run_one(ev)
-        self.assertEqual(got["statusCode"], status, got["body"])
-        self.assertEqual(ses.sent, [])
-        self.assertEqual(json.loads(logged)["verdict"], "refused")
-        return got
 
     def test_only_post(self):
         for method in ("GET", "PUT", "OPTIONS", "DELETE", ""):
@@ -169,6 +201,84 @@ class Contact(unittest.TestCase):
     def test_no_address_in_the_code(self):
         code = (ROOT / "hosting" / "contact" / "handler.py").read_text()
         self.assertNotRegex(code, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}")
+
+
+class Cap(Base):
+    """The cap kept in DynamoDB: so many an hour and so many a day, whoever sends."""
+
+    def send(self, n, env=ENV, now=NOW):
+        return [self.run_one(event(), env=env, now=now) for _ in range(n)]
+
+    def test_under_the_cap_sends_and_at_it_429_and_nothing_sent(self):
+        env = {**ENV, "PER_HOUR": "3", "PER_DAY": "10"}
+        for got, ses, _ in self.send(3, env):
+            self.assertEqual(got["statusCode"], 200)
+            self.assertEqual(len(ses.sent), 1)
+        got, ses, logged = self.run_one(event(), env=env)
+        self.assertEqual((got["statusCode"], json.loads(got["body"])), (429, {"error": "Too many messages just now. Please try again later."}))
+        self.assertEqual(ses.sent, [])
+        self.assertIn("hour cap", logged)
+        got, ses, _ = self.run_one(event(), env=env, now=NOW + 3600)          # the next hour
+        self.assertEqual((got["statusCode"], len(ses.sent)), (200, 1))
+
+    def test_the_day_cap_with_the_hour_cap_not_reached(self):
+        env = {**ENV, "PER_HOUR": "5", "PER_DAY": "6"}
+        self.send(5, env)
+        got, ses, _ = self.run_one(event(), env=env, now=NOW + 3600)
+        self.assertEqual(got["statusCode"], 200)
+        got, ses, logged = self.run_one(event(), env=env, now=NOW + 7200)
+        self.assertEqual((got["statusCode"], ses.sent), (429, []))
+        self.assertIn("day cap", logged)
+
+    def test_the_defaults_are_twenty_an_hour_and_a_hundred_a_day(self):
+        self.send(20)
+        got, ses, _ = self.run_one(event())
+        self.assertEqual((got["statusCode"], ses.sent), (429, []))
+        update = self.table.asked[0]
+        self.assertEqual(update["ConditionExpression"], "attribute_not_exists(#n) OR #n < :cap")
+        self.assertEqual(update["TableName"], "factory-site-com-contact")
+        caps = {a["Key"]["window"]["S"].split("#")[0]: a["ExpressionAttributeValues"][":cap"]["N"] for a in self.table.asked}
+        self.assertEqual(caps, {"hour": "20", "day": "100"})
+        self.assertEqual(self.table.items["hour#2026-12-03T16"]["until"], int(NOW) + 7200)        # each window lapses by itself
+
+    def test_dynamodb_failing_fails_closed(self):
+        self.table = Table(fails=True)
+        got, ses, logged = self.run_one(event())
+        self.assertEqual(got["statusCode"], 503)
+        self.assertEqual(ses.sent, [])
+        self.assertEqual(json.loads(logged)["kind"], "Refusal")
+        got, ses, _ = self.run_one(event(), env={k: v for k, v in ENV.items() if k != "TABLE_NAME"})
+        self.assertEqual((got["statusCode"], ses.sent), (503, []))
+
+    def test_rubbish_does_not_use_up_the_allowance(self):
+        for ev in (event(secret="wrong"), event(method="GET"), event({**GOOD, "website": "x"}), event({**GOOD, "elapsed": 1}),
+                   event({**GOOD, "email": "bad"}), event(raw="nope"), event({**GOOD, "name": "a\u202eb"})):
+            self.run_one(ev)
+        self.assertEqual(self.table.asked, [])
+
+    def test_origin_and_content_type(self):
+        ev = event()
+        ev["headers"]["origin"] = "https://elsewhere.example"
+        got = self.refused(ev, 403)
+        ev = event()
+        ev["headers"]["origin"] = "https://www.openfactoryfloor.com"
+        self.assertEqual(self.run_one(ev)[0]["statusCode"], 200)
+        ev = event()
+        del ev["headers"]["origin"]                                     # a request with no Origin (not a browser's cross-site one) is let through
+        self.assertEqual(self.run_one(ev)[0]["statusCode"], 200)
+        for kind in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"):
+            ev = event()
+            ev["headers"]["content-type"] = kind
+            self.refused(ev, 415)
+        ev = event()
+        ev["headers"]["content-type"] = "application/json; charset=utf-8"
+        self.assertEqual(self.run_one(ev)[0]["statusCode"], 200)
+
+    def test_a_header_that_is_not_text_is_refused(self):
+        for value in (["x"], 5, None):
+            ev = event()
+            ev["headers"]["x-origin-secret"] = value
+            self.refused(ev, 403)
 
 
 if __name__ == "__main__":

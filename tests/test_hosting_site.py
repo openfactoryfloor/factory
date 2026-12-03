@@ -46,6 +46,8 @@ class Cloud:
         self.records = {}
         self.roles, self.lambdas, self.logs, self.providers = {}, {}, {}, []
         self.identities, self.production, self.ses_sees = {}, True, True
+        self.tables = {}
+        self.echo = ()                                   # commands for which `aws` fails with an error line that repeats every argument it was given
         self.zone_name = "openfactoryfloor.org."
         self.cert_status = "ISSUED"
         self.cli = "aws-cli/2.43.1 Python/3.13.9 Darwin/25.1.0 exe/arm64"
@@ -67,6 +69,8 @@ class Cloud:
         self.asked.append(args)
         if not args[1].startswith(ASKING):
             self.did.append(args)
+            if what in self.echo:
+                return Done(code=255, err="An error occurred (Made-up) when given: " + " ".join(args))
 
         def arg(flag, default=None):
             return args[args.index(flag) + 1] if flag in args else default
@@ -300,6 +304,34 @@ class Cloud:
         self.identities[arg("--email-identity")] = {"verified": False, "tags": [dict(p.split("=", 1) for p in t.split(",")) for t in given], "tokens": ["tok1", "tok2", "tok3"]}
         return Done({"VerifiedForSendingStatus": False, "DkimAttributes": {"Tokens": ["tok1", "tok2", "tok3"]}})
 
+    def dynamodb_describe_table(self, arg, args):
+        held = self.tables.get(arg("--table-name"))
+        if held is None:
+            return no("ResourceNotFoundException")
+        return Done({"Table": {"TableArn": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{arg('--table-name')}", "TableStatus": "ACTIVE",
+                               "KeySchema": held["keys"], "BillingModeSummary": {"BillingMode": "PAY_PER_REQUEST"}}})
+
+    def dynamodb_list_tags_of_resource(self, arg, args):
+        return Done({"Tags": self.tables[arg("--resource-arn").rsplit("/", 1)[1]]["tags"]})
+
+    def dynamodb_describe_time_to_live(self, arg, args):
+        held = self.tables[arg("--table-name")]
+        return Done({"TimeToLiveDescription": {"TimeToLiveStatus": "ENABLED", "AttributeName": held["ttl"]} if held.get("ttl") else {"TimeToLiveStatus": "DISABLED"}})
+
+    def dynamodb_create_table(self, arg, args):
+        assert arg("--billing-mode") == "PAY_PER_REQUEST"
+        given = args[args.index("--tags") + 1:]
+        self.tables[arg("--table-name")] = {"keys": [{"AttributeName": "window", "KeyType": "HASH"}], "tags": [dict(p.split("=", 1) for p in t.split(",")) for t in given]}
+        return Done({})
+
+    def dynamodb_update_time_to_live(self, arg, args):
+        self.tables[arg("--table-name")]["ttl"] = "until"
+        return Done({})
+
+    def dynamodb_delete_table(self, arg, args):
+        del self.tables[arg("--table-name")]
+        return Done({})
+
     def logs_describe_log_groups(self, arg, args):
         return Done({"logGroups": [{"logGroupName": n, **g} for n, g in self.logs.items() if n.startswith(arg("--log-group-name-prefix"))]})
 
@@ -493,6 +525,7 @@ class Create(unittest.TestCase):
         self.assertIn("'https://openfactoryfloor.org' + uri", fn["code"])
         self.assertIn("uri + 'index.html'", fn["code"])
         self.assertLess(fn["code"].index("'/api/'"), fn["code"].index("index.html"))      # /api/… is left alone, first
+        self.assertEqual(fn["code"].count("+ query(request.querystring)"), 2)               # both redirects keep the query string
 
     def test_create_twice_changes_nothing(self):
         cloud = Cloud()
@@ -634,11 +667,30 @@ class Publish(unittest.TestCase):
         self.assertNotIn("guides/setup/index.html", cloud.objects[BUCKET])
         # With the two ids given, nothing else is looked up: the publisher role may do nothing else.
         looked = [" ".join(a[:2]) for a in cloud.asked[asked:] if a[1].startswith(ASKING)]
-        self.assertEqual(looked, ["sts get-caller-identity", "s3api list-objects-v2"])      # (who is asking needs no leave)
+        self.assertEqual(looked, ["sts get-caller-identity", "s3api get-bucket-tagging", "s3api list-objects-v2"])      # (who is asking needs no leave)
         before = len(cloud.did)
         code, out, _ = run(cloud, "publish", "org", "--from", str(root), "--bucket", BUCKET, "--distribution", did)
         self.assertEqual(cloud.did[before:], [])
         self.assertIn("nothing has changed", out)
+
+    def test_publish_writes_only_to_the_sites_own_bucket(self):
+        cloud = Cloud()
+        made(cloud)
+        (did,) = cloud.dists
+        com = f"factory-site-com-{ACCOUNT}"
+        cloud.buckets[com] = {"tags": [{"Key": "project", "Value": "factory"}, {"Key": "factory-site", "Value": "com"}]}
+        cloud.buckets["somebody-elses"] = {"tags": [{"Key": "owner", "Value": "someone"}]}
+        cloud.objects["somebody-elses"] = {"keep.txt": {"md5": "x"}}
+        root = self.site({"index.html": b"x", "404.html": b"x"})
+        for other in (com, "somebody-elses"):
+            before = len(cloud.did)
+            code, _, err = run(cloud, "publish", "org", "--from", str(root), "--bucket", other, "--distribution", did)
+            self.assertEqual(code, 2, other)
+            self.assertIn("Nothing was written or removed", err)
+            self.assertEqual(cloud.did[before:], [])
+        self.assertEqual(cloud.objects["somebody-elses"], {"keep.txt": {"md5": "x"}})
+        cloud.buckets[BUCKET]["tags"] = []                                    # its own name, but no longer tagged as the site's
+        self.assertEqual(run(cloud, "publish", "org", "--from", str(root), "--bucket", BUCKET, "--distribution", did)[0], 2)
 
     def test_publish_refuses_what_is_not_a_built_site(self):
         cloud = Cloud()
@@ -672,8 +724,11 @@ class Contact(unittest.TestCase):
         cloud, out = with_form()
         role = cloud.roles["factory-site-org-contact"]
         fn = cloud.lambdas["factory-site-org-contact"]
-        self.assertEqual(sorted(role["inline"]), ["send-as-contact", "write-own-log"])
-        self.assertEqual(role["inline"]["send-as-contact"]["Statement"], [{"Effect": "Allow", "Action": "ses:SendEmail", "Resource": "*",
+        self.assertEqual(sorted(role["inline"]), ["count-own-messages", "send-as-contact", "write-own-log"])
+        self.assertEqual(role["inline"]["count-own-messages"]["Statement"], [{"Effect": "Allow", "Action": "dynamodb:UpdateItem",
+                                                                              "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/factory-site-org-contact"}])
+        self.assertEqual(role["inline"]["send-as-contact"]["Statement"], [{"Effect": "Allow", "Action": "ses:SendEmail",
+                                                                           "Resource": f"arn:aws:ses:{REGION}:{ACCOUNT}:identity/openfactoryfloor.org",
                                                                            "Condition": {"StringEquals": {"ses:FromAddress": "contact@openfactoryfloor.org"}}}])
         self.assertEqual(role["inline"]["write-own-log"]["Statement"], [{"Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
                                                                          "Resource": f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/lambda/factory-site-org-contact:*"}])
@@ -683,7 +738,12 @@ class Contact(unittest.TestCase):
         self.assertEqual((config["Architectures"], config["MemorySize"], config["Timeout"], config["Runtime"]), (["arm64"], 256, 10, "python3.13"))
         self.assertEqual(fn["copies"], 3)
         env = config["Environment"]["Variables"]
-        self.assertEqual(set(env), {"ORIGIN_SECRET", "SITE_DOMAIN"})                  # no recipient: the tool is never given one
+        self.assertEqual(set(env), {"ORIGIN_SECRET", "SITE_DOMAIN", "TABLE_NAME", "PER_HOUR", "PER_DAY"})      # no recipient: the tool is never given one
+        self.assertEqual((env["TABLE_NAME"], env["PER_HOUR"], env["PER_DAY"]), ("factory-site-org-contact", "20", "100"))
+        table = cloud.tables["factory-site-org-contact"]
+        self.assertEqual((table["tags"], table["ttl"]), (OURS, "until"))
+        self.assertIn("at most 20 emails an hour and 100 a day", out)
+        self.assertNotIn("neither", out)
         self.assertEqual(env["SITE_DOMAIN"], "openfactoryfloor.org")
         self.assertGreaterEqual(len(env["ORIGIN_SECRET"]), 60)
         self.assertEqual(fn["policy"], ["FunctionURLAllowInvokeAction", "FunctionURLAllowPublicAccess"])
@@ -753,7 +813,7 @@ class Contact(unittest.TestCase):
         cloud.cloudfront_update_distribution = original
         for text in texts:
             self.assertNotIn(secret, text)
-        self.assertIn("(the secret)", err3)
+        self.assertIn("(not shown)", err3)
         code, out4, err4 = run(cloud, *CONTACT, "--plan")
         self.assertNotIn(secret, out4 + err4)
 
@@ -768,8 +828,21 @@ class Contact(unittest.TestCase):
         self.assertEqual(cloud.lambdas["factory-site-org-contact"]["config"]["Environment"]["Variables"]["RECIPIENT"], OWNER)
         again = sorted({" ".join(a[:2]) for a in cloud.did[before:]})
         self.assertEqual(again, ["iam put-role-policy", "iam update-assume-role-policy", "lambda put-function-concurrency"])
+        self.assertEqual(len(cloud.tables), 1)
         self.assertIn("The recipient is set.", out)
         self.assertNotIn(OWNER, out + err)
+
+    def test_create_again_repairs_the_distributions_copy_of_the_secret(self):
+        cloud, _ = with_form()
+        (dist,) = cloud.dists.values()
+        origin = next(o for o in dist["config"]["Origins"]["Items"] if o["Id"] == "contact")
+        origin["CustomHeaders"]["Items"][0]["HeaderValue"] = "an-old-secret-that-differs"
+        code, out, err = run(cloud, *CREATE)
+        self.assertEqual(code, 0, err)
+        origin = next(o for o in dist["config"]["Origins"]["Items"] if o["Id"] == "contact")
+        self.assertEqual(origin["CustomHeaders"]["Items"][0]["HeaderValue"], the_secret(cloud))
+        self.assertIn("with the form's secret as the function holds it", out)
+        self.assertNotIn(the_secret(cloud), out + err)
 
     def test_create_again_keeps_the_form(self):
         cloud, _ = with_form()
@@ -820,6 +893,60 @@ class Contact(unittest.TestCase):
         self.assertEqual(cloud.asked, [])
 
 
+class Capped(unittest.TestCase):
+    def test_per_hour_and_per_day_change_the_caps_and_are_kept_after(self):
+        cloud, _ = with_form()
+        code, _, err = run(cloud, *CONTACT, "--per-hour", "5", "--per-day", "30")
+        self.assertEqual(code, 0, err)
+        env = cloud.lambdas["factory-site-org-contact"]["config"]["Environment"]["Variables"]
+        self.assertEqual((env["PER_HOUR"], env["PER_DAY"]), ("5", "30"))
+        run(cloud, *CONTACT)
+        env = cloud.lambdas["factory-site-org-contact"]["config"]["Environment"]["Variables"]
+        self.assertEqual((env["PER_HOUR"], env["PER_DAY"]), ("5", "30"))        # a run without them keeps what was set
+        for bad in ("0", "-1", "100000"):
+            self.assertEqual(run(cloud, *CONTACT, "--per-hour", bad)[0], 2)
+
+    def test_a_table_that_is_not_its_own_stops_it(self):
+        cloud = Cloud()
+        made(cloud)
+        cloud.tables["factory-site-org-contact"] = {"keys": [{"AttributeName": "window", "KeyType": "HASH"}], "tags": []}
+        before = len(cloud.did)
+        code, _, err = run(cloud, *CONTACT)
+        self.assertEqual(code, 2)
+        self.assertIn("table", err)
+        self.assertEqual(cloud.did[before:], [])
+
+    def test_plan_makes_the_table_and_asks_nothing(self):
+        cloud = Cloud()
+        code, out, err = run(cloud, *CONTACT, "--plan")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(cloud.asked, [])
+        self.assertIn("aws dynamodb create-table --table-name factory-site-org-contact --billing-mode PAY_PER_REQUEST", out)
+        self.assertIn("count-own-messages", out)
+
+
+class Scrubbed(unittest.TestCase):
+    """Whatever the `aws` command says when it fails, the secret and the recipient are never shown."""
+
+    def test_an_aws_that_repeats_its_arguments_shows_neither(self):
+        cloud, _ = with_form()
+        run(cloud, "recipient", "org", stdin=OWNER + "\n")
+        secret = the_secret(cloud)
+        (dist,) = cloud.dists.values()
+        dist["config"]["DefaultCacheBehavior"]["ViewerProtocolPolicy"] = "allow-all"                       # so create has one too
+        cloud.echo = ("cloudfront update-distribution", "lambda update-function-configuration")
+        for argv in (CREATE, (*CONTACT, "--per-hour", "9"), ("delete", "org", "--yes", "--zone", ZONE)):
+            code, out, err = run(cloud, *argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("(not shown)", err, argv)
+            self.assertNotIn(secret, out + err, argv)
+            self.assertNotIn(OWNER, out + err, argv)
+        code, out, err = run(cloud, "recipient", "org", stdin="another@example.net\n")
+        self.assertEqual(code, 2)
+        self.assertNotIn("another@example.net", out + err)
+        self.assertNotIn(secret, out + err)
+
+
 class Recipient(unittest.TestCase):
     def test_the_address_is_read_from_standard_input_merged_and_never_said(self):
         cloud, _ = with_form()
@@ -828,7 +955,8 @@ class Recipient(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(out.strip(), "recipient set")
         env = cloud.lambdas["factory-site-org-contact"]["config"]["Environment"]["Variables"]
-        self.assertEqual(env, {"ORIGIN_SECRET": secret, "SITE_DOMAIN": "openfactoryfloor.org", "RECIPIENT": OWNER})
+        self.assertEqual(env, {"ORIGIN_SECRET": secret, "SITE_DOMAIN": "openfactoryfloor.org", "TABLE_NAME": "factory-site-org-contact", "PER_HOUR": "20", "PER_DAY": "100",
+                               "RECIPIENT": OWNER})
         self.assertNotIn(OWNER, out + err)
         code, out, _ = run(cloud, "list")
         self.assertIn("recipient: yes", out)
@@ -880,7 +1008,7 @@ class Publisher(unittest.TestCase):
                                                                    "token.actions.githubusercontent.com:sub": "repo:theaiengineers/factory:ref:refs/heads/main"}})
         self.assertEqual(list(role["inline"]), ["publish-own-site"])
         self.assertEqual(role["inline"]["publish-own-site"]["Statement"], [
-            {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": f"arn:aws:s3:::{BUCKET}"},
+            {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:GetBucketTagging"], "Resource": f"arn:aws:s3:::{BUCKET}"},
             {"Effect": "Allow", "Action": ["s3:PutObject", "s3:DeleteObject"], "Resource": f"arn:aws:s3:::{BUCKET}/*"},
             {"Effect": "Allow", "Action": "cloudfront:CreateInvalidation", "Resource": dist["arn"]}])
         self.assertIn(f"SITE_ORG_DISTRIBUTION={did}", out)
@@ -923,9 +1051,10 @@ class Delete(unittest.TestCase):
 
     def test_delete_removes_everything_in_a_safe_order_and_says_what_is_left(self):
         cloud = self.everything()
+        start = len(cloud.did)
         code, out, err = run(cloud, "delete", "org", "--yes", "--zone", ZONE)
         self.assertEqual(code, 0, err)
-        for held in (cloud.buckets, cloud.dists, cloud.oacs, cloud.functions, cloud.policies, cloud.certs, cloud.roles, cloud.lambdas):
+        for held in (cloud.buckets, cloud.dists, cloud.oacs, cloud.functions, cloud.policies, cloud.certs, cloud.roles, cloud.lambdas, cloud.tables):
             self.assertEqual(held, {} if isinstance(held, dict) else [], held)
         self.assertNotIn(("openfactoryfloor.org", "A"), cloud.records)
         self.assertIn(("openfactoryfloor.org", "MX"), cloud.records)
@@ -933,8 +1062,8 @@ class Delete(unittest.TestCase):
         self.assertIn("/aws/lambda/factory-site-org-contact", cloud.logs)
         self.assertIn("openfactoryfloor.org", cloud.identities)                   # SES identity: left, and said
         self.assertIn("aws sesv2 delete-email-identity", out)
-        order = [" ".join(a[:2]) for a in cloud.did]
-        self.assertLess(order.index("route53 change-resource-record-sets", len(order) - 30), order.index("cloudfront update-distribution"))
+        order = [" ".join(a[:2]) for a in cloud.did[start:]]
+        self.assertLess(order.index("route53 change-resource-record-sets"), order.index("cloudfront update-distribution"))
         self.assertLess(order.index("cloudfront delete-distribution"), order.index("acm delete-certificate"))
         self.assertIn("Left", out)
 

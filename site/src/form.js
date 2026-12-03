@@ -48,8 +48,8 @@
         form.reset();
         say("Thank you. Your message was sent, and we will write when hosted floors are ready.", true);
       } else {
-        var why = result.data && typeof result.data.error === "string" && result.data.error.length < 200 ? result.data.error + " " : "";
-        say(why + failed, false);
+        var why = result.data && typeof result.data.error === "string" && result.data.error.length < 200 ? result.data.error : "";
+        say(why ? "Your message could not be sent: " + why + " Nothing was kept." : failed, false);
         button.disabled = false;
       }
     }).catch(function () {

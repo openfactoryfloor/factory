@@ -4,12 +4,19 @@ One small AWS Lambda function. The page posts to its own site, `POST /api/contac
 path on to this function's URL, adding a header only CloudFront knows (`x-origin-secret`). A request without it
 came round CloudFront, and is refused.
 
-It checks what was typed and sends it, as ONE plain-text email through Amazon SES, to the address in the setting
-RECIPIENT, with Reply-To set to the sender's address. The address is set by the owner (`aws_site.py recipient`),
+It checks what was typed, counts it against a cap kept in DynamoDB (so many an hour, so many a day), and sends
+it, as ONE plain-text email through Amazon SES, to the address in the setting RECIPIENT, with Reply-To set to
+the sender's address. The address is set by the owner (`aws_site.py recipient`),
 and is in nothing but that setting. Its answers are small JSON of its own words: nothing that was sent is ever
 said back. Its log holds no message and no address: only that a message of N bytes was sent, or why one was not.
 
-Settings: ORIGIN_SECRET (the header CloudFront adds), SITE_DOMAIN (the From address is contact@ that), RECIPIENT.
+Settings: ORIGIN_SECRET (the header CloudFront adds), SITE_DOMAIN (the From address is contact@ that), RECIPIENT,
+TABLE_NAME (the counters), PER_HOUR and PER_DAY (the caps; 20 and 100 when not set).
+
+THE CAP. Only a request that came through the site, is well formed and passed the trap and the timer is counted.
+It adds one to this hour's counter and then this day's, each on the condition that it is still under its cap;
+either refused, the answer is 429 and nothing is sent. If DynamoDB cannot be asked, or no table is set, the
+form FAILS CLOSED: 503 and nothing is sent. A message counted and then not sent (SES refused it) stays counted.
 Standard library and boto3 only; boto3 is already in Lambda's Python.
 """
 from __future__ import annotations
@@ -20,6 +27,7 @@ import hmac
 import json
 import os
 import re
+import time
 import unicodedata
 
 MOST_BYTES = 20_000                                      # a whole request body, before anything else is looked at
@@ -29,7 +37,10 @@ FASTEST = 2500                                           # milliseconds: a perso
 EMAIL = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
                    r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}")
 
-_ses = None
+PER_HOUR, PER_DAY = 20, 100                              # the caps when the settings do not say
+TOO_MANY = "Too many messages just now. Please try again later."
+
+_ses = _db = None
 
 
 class Refused(Exception):
@@ -127,19 +138,56 @@ def letter(fields: dict, domain: str) -> str:
             "Reply to this email to answer them: it goes to the address they gave.\n")
 
 
-def handle(event: dict, ses=None, env=None) -> dict:
+class Full(Exception):
+    """A cap is reached."""
+
+
+def cap(env, name: str, default: int) -> int:
+    try:
+        return max(0, int(env.get(name) or default))
+    except ValueError:
+        return default
+
+
+def count(db, table: str, env, now: float) -> None:
+    """Add one to this hour's and this day's counters, each only while under its cap. Full when one is at it;
+    any other failure is raised as it is (and the caller fails closed)."""
+    hour, day = time.strftime("%Y-%m-%dT%H", time.gmtime(now)), time.strftime("%Y-%m-%d", time.gmtime(now))
+    for key, most, keep in (("hour#" + hour, cap(env, "PER_HOUR", PER_HOUR), 2 * 3600), ("day#" + day, cap(env, "PER_DAY", PER_DAY), 2 * 86400)):
+        try:
+            db.update_item(TableName=table, Key={"window": {"S": key}},
+                           UpdateExpression="ADD #n :one SET #u = if_not_exists(#u, :until)",
+                           ConditionExpression="attribute_not_exists(#n) OR #n < :cap",
+                           ExpressionAttributeNames={"#n": "count", "#u": "until"},
+                           ExpressionAttributeValues={":one": {"N": "1"}, ":cap": {"N": str(most)}, ":until": {"N": str(int(now) + keep)}})
+        except Exception as e:
+            if ((getattr(e, "response", None) or {}).get("Error") or {}).get("Code") == "ConditionalCheckFailedException":
+                raise Full(key.split("#")[0]) from None
+            raise
+
+
+def handle(event: dict, ses=None, env=None, db=None, now=None) -> dict:
     env = os.environ if env is None else env
     headers = {str(k).lower(): v for k, v in (event.get("headers") or {}).items()}
     secret = env.get("ORIGIN_SECRET") or ""
-    given = headers.get("x-origin-secret") or ""
-    if not secret or not hmac.compare_digest(given.encode(), secret.encode()):
+    given = headers.get("x-origin-secret")
+    if not isinstance(given, str) or not secret or not hmac.compare_digest(given.encode(), secret.encode()):
         log(verdict="refused", why="not through the site")
         return answer(403, {"error": "Forbidden."})
     method = (((event.get("requestContext") or {}).get("http") or {}).get("method") or "").upper()
     if method != "POST":
         log(verdict="refused", why="not a POST")
         return answer(405, {"error": "This address only takes the form."})
-    recipient, domain = env.get("RECIPIENT") or "", env.get("SITE_DOMAIN") or ""
+    domain = env.get("SITE_DOMAIN") or ""
+    origin = headers.get("origin")
+    if origin is not None and (not isinstance(origin, str) or origin.rstrip("/") not in (f"https://{domain}", f"https://www.{domain}")):
+        log(verdict="refused", why="from another site")
+        return answer(403, {"error": "Forbidden."})
+    kind = headers.get("content-type")
+    if not isinstance(kind, str) or kind.split(";")[0].strip().lower() != "application/json":
+        log(verdict="refused", why="not json")
+        return answer(415, {"error": "The form sends JSON."})
+    recipient = env.get("RECIPIENT") or ""
     if not recipient or not domain:
         log(verdict="refused", why="the form has no recipient yet" if not recipient else "the form has no domain set")
         return answer(503, {"error": "The form cannot take messages yet."})
@@ -154,6 +202,17 @@ def handle(event: dict, ses=None, env=None) -> dict:
     except Refused as no:
         log(verdict="refused", why=no.why)
         return answer(no.status, {"ok": True} if no.status == 200 else {"error": no.words})     # a program is told it went, and nothing is sent
+    table = env.get("TABLE_NAME") or ""
+    try:
+        if not table:
+            raise LookupError("no table")
+        count(db or counters(), table, env, time.time() if now is None else now)
+    except Full as full:
+        log(verdict="refused", why=f"the {full} cap is reached")
+        return answer(429, {"error": TOO_MANY})
+    except Exception as e:                               # the cap cannot be checked: nothing is sent
+        log(verdict="failed", why="could not count", kind=type(e).__name__)
+        return answer(503, {"error": "The form cannot take messages just now. Please try again later."})
     try:
         (ses or client()).send_email(
             FromEmailAddress=f'"{domain} website" <contact@{domain}>',
@@ -174,6 +233,14 @@ def client():
         import boto3                                     # in Lambda's Python already; only needed when a message is sent
         _ses = boto3.client("sesv2")
     return _ses
+
+
+def counters():
+    global _db
+    if _db is None:
+        import boto3
+        _db = boto3.client("dynamodb")
+    return _db
 
 
 def lambda_handler(event, context):

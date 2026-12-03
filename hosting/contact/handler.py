@@ -48,15 +48,28 @@ def log(**what) -> None:
     print(json.dumps(what, sort_keys=True))
 
 
+REFUSED_KINDS = ("Cf", "Cc", "Cs", "Co", "Cn", "Zl", "Zp")      # invisible formatting (direction overrides, zero-width), controls, surrogates, private, unassigned, line and paragraph separators
+
+
 def one_line(value: str) -> str:
-    """A one-line field: line breaks and tabs taken out (so nothing typed can reach an email header), and any
-    other control character with them."""
-    return "".join(ch for ch in value if ch not in "\r\n\t" and unicodedata.category(ch) not in ("Cc", "Zl", "Zp")).strip()
+    """A one-line field: line breaks and tabs taken out, so nothing typed can reach an email header. (What is left
+    is still checked for every other character that is refused.)"""
+    return "".join(ch for ch in value if ch not in "\r\n\t").strip()
 
 
 def many_lines(value: str) -> str:
-    value = value.replace("\r\n", "\n").replace("\r", "\n")
-    return "".join(ch for ch in value if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Zl", "Zp")).strip()
+    """The message: its line endings made plain newlines, and tabs spaces. Nothing else is changed."""
+    return value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").strip()
+
+
+def clean(name: str, value: str) -> None:
+    """Refuse a field holding a character that could make it read as something other than what was typed, or that
+    is not text at all: newline is let through in the message and nowhere else."""
+    for ch in value:
+        if ch == "\n" and name == "message":
+            continue
+        if unicodedata.category(ch) in REFUSED_KINDS:
+            raise Refused(400, "The form holds invalid characters.", f"invalid characters in {name}")
 
 
 def field(data: dict, name: str) -> str:
@@ -66,6 +79,7 @@ def field(data: dict, name: str) -> str:
     if not isinstance(value, str):
         raise Refused(400, "Something in the form was not text.", f"{name} is not text")
     value = many_lines(value) if name == "message" else one_line(value)
+    clean(name, value)
     if len(value) > MOST[name]:
         raise Refused(400, "Something in the form is too long.", f"{name} too long")
     if name in NEEDED and not value:

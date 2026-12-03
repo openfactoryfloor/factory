@@ -139,8 +139,18 @@ class Contact(unittest.TestCase):
         self.assertNotRegex(subject, r"[\r\n\t]")
         self.assertIn("Project or organisation: ABC\n", ses.sent[0]["Content"]["Simple"]["Body"]["Text"]["Data"])
         self.refused(event({**GOOD, "email": "ada@example.org\nBcc: x@example.org"}))
-        got, ses, _ = self.run_one(event({**GOOD, "message": "one\r\ntwo\tend\x00"}))
-        self.assertIn("one\ntwo\tend\n", ses.sent[0]["Content"]["Simple"]["Body"]["Text"]["Data"])
+        got, ses, _ = self.run_one(event({**GOOD, "message": "one\r\ntwo\tend"}))
+        self.assertIn("one\ntwo end\n", ses.sent[0]["Content"]["Simple"]["Body"]["Text"]["Data"])
+
+    def test_invisible_and_non_text_characters_are_refused_not_stripped(self):
+        cases = [("name", "Ada \u202eecalevol"),            # a right-to-left override in the name
+                 ("email", "ada\u200b@example.org"),        # a zero-width space in the email
+                 ("message", "one\u2028two"),               # a line separator in the message
+                 ("organisation", "A\u2066B"), ("name", "\ufeffAda"), ("message", "bell\x07"), ("message", "nul\x00"),
+                 ("name", "private\ue000"), ("organisation", "unassigned\U000e0080"), ("message", "para\u2029graph"), ("email", "ada@exa\u00admple.org")]
+        for name, value in cases:
+            got = self.refused(event({**GOOD, name: value}))
+            self.assertEqual(json.loads(got["body"]), {"error": "The form holds invalid characters."}, (name, value))
 
     def test_the_email_must_look_like_one(self):
         for bad in ("ada", "ada@", "@example.org", "ada@example", "ada@@example.org", "ada@exa mple.org", "a" * 65 + "@example.org", "ada.@example.org"):

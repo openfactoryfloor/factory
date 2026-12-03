@@ -16,7 +16,7 @@ Lambda changes what a copy may assume:
 
 Until now the copy kept a great deal in its own memory: who is signed in, sign-ins part-way through, what was already asked of GitHub, whose turn it is to decide, the newest reading. That ties it to one process that never stops. So everything that must outlive one request, or be the same for every copy, now has a home outside the copy.
 
-The first half of this page is the store, which any hosted copy can be given. The second half is the floor [on Lambda](#on-aws-lambda), which needs it: the entry, [setting one up](#setting-one-up), [one key for every floor](#one-key-for-every-floor), and [what it costs](#what-a-floor-costs-a-month). **It ran on AWS itself for the first time on 3 December 2026**, as a trial floor for one project; what that showed, and what on this page has still only been run against a made-up AWS, is [at the end](#what-it-has-been-run-against).
+The first half of this page is the store, which any hosted copy can be given. The second half is the floor [on Lambda](#on-aws-lambda), which needs it: the entry, [setting one up](#setting-one-up), [an address of its own](#an-address-of-its-own) and [moving an always-on floor to Lambda](#moving-a-floor-from-the-always-on-kind-to-lambda), [one key for every floor](#one-key-for-every-floor), and [what it costs](#what-a-floor-costs-a-month). **It ran on AWS itself for the first time on 3 December 2026**, as a trial floor for one project; what that showed, and what on this page has still only been run against a made-up AWS, is [at the end](#what-it-has-been-run-against).
 
 ## Turning it on
 
@@ -222,11 +222,11 @@ Everything above is tested against a made-up DynamoDB, S3, KMS and GitHub (`test
 
 ## On AWS Lambda
 
-A floor on Lambda is the same server, built from the same settings, with a store. One function, [`factory/on_lambda.py`](../factory/on_lambda.py), at a public address of its own (a Lambda *function URL*). It runs for the length of a request and is frozen, or gone, between. While nobody asks, nothing runs and nothing is paid for but its share of [the key the floors share](#one-key-for-every-floor).
+A floor on Lambda is the same server, built from the same settings, with a store. One function, [`factory/on_lambda.py`](../factory/on_lambda.py), at a public address: its Lambda *function URL* (`https://ID.lambda-url.REGION.on.aws`), or [an address of its own](#an-address-of-its-own) (`https://floor.example.com`) through an API Gateway HTTP API, and then no function URL at all. It runs for the length of a request and is frozen, or gone, between. While nobody asks, nothing runs and nothing is paid for but its share of [the key the floors share](#one-key-for-every-floor).
 
 **Nothing listens, and there is one handler.** Lambda hands the function one event for each request and takes one answer back. The entry writes the event out as the request it stands for and hands it to `app.py`'s own request handler, in the same process: the very class the HTTP server runs, reading from a buffer where it would read from a connection. What it wrote is read back and handed to Lambda. No server runs inside the function, nothing is added to the app (there is no adapter and no new dependency), and there is no second copy of any route, check or header to keep in step with the first.
 
-That the two answer the same is tested, not taken on trust ([`tests/test_on_lambda_same.py`](../tests/test_on_lambda_same.py)): the same conversations are held over HTTP with the real server and through the entry, each with a world made afresh, and every answer is compared: the status, every header, every cookie, and the body byte for byte. They cover the page, every question of the API and every way each can fail, deciding and every way it is refused, signing in with a code and with one click and every way those go wrong, a hosted floor's own address, health check and limit on sign-ins, a floor with a shared store from sign-in to sign-out, `HEAD` and the other methods this server has no answer to, a 2.6 MB answer, a page that is not text, bodies that are not ASCII, and headers and cookies sent several at a time.
+That the two answer the same is tested, not taken on trust ([`tests/test_on_lambda_same.py`](../tests/test_on_lambda_same.py)): the same conversations are held over HTTP with the real server and through the entry, by both fronts (as a function URL hands a request over, and as an HTTP API's `$default` route and stage do), each body plain and as base64, each with a world made afresh, and every answer is compared: the status, every header, every cookie, and the body byte for byte. They cover the page, every question of the API and every way each can fail, deciding and every way it is refused, signing in with a code and with one click and every way those go wrong, a hosted floor's own address, health check and limit on sign-ins, a floor with a shared store from sign-in to sign-out, `HEAD` and the other methods this server has no answer to, a 2.6 MB answer, a page that is not text, bodies that are not ASCII, and headers and cookies sent several at a time.
 
 **Where the two differ**, all of it written down:
 
@@ -236,10 +236,11 @@ That the two answer the same is tested, not taken on trust ([`tests/test_on_lamb
 - An answer whose body is over 4.4 MB cannot be carried by Lambda (6 MB for a whole answer, and the body goes as base64). It is answered 503, in words.
 - Something the handler did not foresee is answered 500, in words, where the HTTP server would drop the connection. Only the kind of failure is logged.
 - An event that could not have been a request (a path with a space or a line end in it, a header value with a line end) is answered 400 and never reaches the handler: nothing a caller sends can become a header they did not send.
+- An event AWS says was sent to another address than the floor's own (`requestContext.domainName`) is answered 403, and one that came by a stage or a route other than `$default` 404, before the handler sees either ([why](#how-a-request-reaches-the-function)).
 
 **Who is calling** is what AWS states: `requestContext.http.sourceIp`. A container behind a proxy of ours believes the proxy's `X-Forwarded-For`; here anything in a header was, or could have been, written by the caller. So the handler built for Lambda never reads that header at all (`app.handler(…, proxied=False)`), not even when the address AWS states is a private one, where a proxy of ours would be. An address that cannot be read counts as one caller, as before. The limit on beginning sign-ins (five in ten minutes for each caller, counted in the table for all copies) rests on this.
 
-`Host` is checked against the function's own address exactly as before: `FACTORY_HOSTED` is `https://ID.lambda-url.REGION.on.aws`. **A custom domain later, through CloudFront, is not built, and would change four things:** the function URL must then be reachable by CloudFront alone (signed requests from CloudFront, not a public URL), since everything below rests on that; `Host` would arrive as the function URL's while the page's `Origin` is the custom domain, so the entry would take the host from what CloudFront states and nobody else can; `sourceIp` would be CloudFront's, so the caller would be `CloudFront-Viewer-Address`, believed only because nothing but CloudFront can reach the function; and CloudFront gives an origin 30 seconds to answer, which is then the real limit on a request.
+`Host` is checked against the floor's own address exactly as before: `FACTORY_HOSTED`, which is `https://ID.lambda-url.REGION.on.aws` for a floor at its function URL and `https://floor.example.com` for one at [an address of its own](#an-address-of-its-own). (A custom domain through CloudFront was the other way considered, and is not built: it would leave the function URL public unless CloudFront signed its requests, `Host` would arrive as the URL's while the page's `Origin` is the custom name, and the caller would have to be taken from a header CloudFront writes. An HTTP API changes none of that: [below](#how-a-request-reaches-the-function).)
 
 **Built once, and safe to freeze.** Everything is built once for each copy, from the function's environment variables, and kept for as long as the copy lives. Nothing relies on a thread running between requests, on a timer, or on a connection kept open:
 
@@ -317,7 +318,7 @@ The function has **one** timeout, for requests and jobs alike: 300 seconds, size
 
 Everything slow in that table is GitHub being slow, and is the same on a container. A later stage could give requests a short timeout of their own by running the jobs in a second function; that is two functions to keep in step, and is not done.
 
-**Five copies at most** run at once (reserved concurrency), so a flood cannot run up a bill or ask more of GitHub than five copies can. When all five are busy AWS answers 429 itself; the app is not reached. The page says that ask failed (in the browser's words, since the answer is AWS's and not the app's), and an ask the page makes by itself is made again at its next turn.
+**Five copies at most** run at once (reserved concurrency), so a flood cannot run up a bill or ask more of GitHub than five copies can. When all five are busy AWS answers 429 itself; the app is not reached. (A floor at an address of its own has a second, earlier limit, [its API's](#an-address-of-its-own), and a gateway that waits 30 seconds at most: [what that cuts off](#a-request-that-takes-over-30-seconds).) The page says that ask failed (in the browser's words, since the answer is AWS's and not the app's), and an ask the page makes by itself is made again at its next turn.
 
 ## Setting one up
 
@@ -327,6 +328,8 @@ Everything slow in that table is GitHub being slow, and is the same on a contain
 python3 hosting/aws_serverless.py image 0.74.0          # at a checkout of the commit tagged v0.74.0
 python3 hosting/aws_serverless.py create shop --repo OWNER/REPO --client-id Iv23... --version 0.74.0 --plan      # a dry look: asks AWS nothing
 python3 hosting/aws_serverless.py create shop --repo OWNER/REPO --client-id Iv23... --version 0.74.0 [--decide] [--secret factory/shop-sign-in] [--own-key]
+python3 hosting/aws_serverless.py create shop … --address https://floor.example.com --zone Z0123456789ABCDEFGHIJ        # an address of its own: below
+python3 hosting/aws_serverless.py switch shop --zone Z0123456789ABCDEFGHIJ [--plan]                                    # take the address over from an always-on floor
 python3 hosting/aws_serverless.py list
 python3 hosting/aws_serverless.py update shop --version 0.75.0        # or --all; --decide on|off; --repo …; --secret NAME|none
 python3 hosting/aws_serverless.py update shop --shared-key            # or --own-key: which KMS key it locks with
@@ -380,13 +383,13 @@ A function only has an address once it is there, and the app must be told its ad
 
 - **`--secret NAME`** is as for an always-on floor ([how the secret is put into Secrets Manager](HOSTING.md#one-click-sign-in-on-a-floor)), with one difference: the function is told the secret's *name* and reads it itself. The tool asks only whether the secret is there. The GitHub App's callback URL is the floor's address and `/signin/callback`, which `create` prints.
 - **`update`** changes the version, whether a named floor decides, its projects, its secret, or which key it locks with, and nothing else: every other setting is read from the function and sent back as it was. A secret's leave is given before the setting and taken away after it. Updating signs nobody out, since sessions are in the table: **except a change of key**, which signs everybody on that floor out once ([below](#one-key-for-every-floor)).
-- **`list`** shows each floor's version, whether it is running (`unfinished`: made, and not yet public; `asleep`: unused for weeks, and woken by the next request), whether it decides, how people sign in, whether it locks with the shared key or one of its own, its address and its projects; and then which floors share the one key.
+- **`list`** shows each floor's version, whether it is running (`unfinished`: made, and not yet public; `behind`: at an address of its own, finished, and the name still leads elsewhere, [until `switch`](#switch); `asleep`: unused for weeks, and woken by the next request), whether it decides, how people sign in, whether it locks with the shared key or one of its own, its address and its projects; and then which floors share the one key.
 - **`delete NAME`** removes the address, the function and the role. It **leaves, and says so**: the table, the floor's folder of the bucket, the key and the log group. They hold what was kept, and a key cannot be brought back. The shared key is left too, and when the floor taken away was the last that locked with it, that is said, with what the key goes on costing. Nothing is ever removed that this tool did not make.
-- **`cost NAME`** reads the function's own figures from CloudWatch (requests, time, how many were turned away, the table's read and write units, bytes of log) and prints what they come to at list prices, for the days asked and as a month of the same. A shared key is one key: its dollar is divided among the floors that lock with it, and the line says among how many and which.
+- **`cost NAME`** reads the function's own figures from CloudWatch (requests, time, how many were turned away, the table's read and write units, bytes of log, and for an address of its own the API's requests) and prints what they come to at list prices, for the days asked and as a month of the same. A shared key is one key: its dollar is divided among the floors that lock with it, and the line says among how many and which.
 
 **On a public repository GitHub may not start the project's own factory workflows.** Since about 2 December 2026 GitHub restricts the `pull_request_target` trigger on public repositories by default. In its words: "GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy." ([GitHub's note](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target).) The factory's workflows that start from that trigger are the gate's run when a pull request is opened or updated (its first status), the automatic reviewer's on the same, and the leftovers workflow's when one is closed. On a public project they do not start until the project's owner allows the trigger in the repository's Actions settings. The gate's run that follows a review record being posted (an issue comment) is not affected, and a private repository is not affected. These workflows never check out or run the pull request's own code. This says what is so: nothing in the factory changes it. (A floor only shows a project's factory; [setting the factory up](SETUP.md) on the project is where this bites.)
 
-**What the tool will not do.** It never reads a secret's value and never prints one. Every `aws` command it can run is one of some fifty pairs of service and command written out at the top of the file (`ASKS`), for ten services, and beside them `aws --version`, which asks the command itself and not AWS; anything else, of those services or of any other, is refused by the tool's own hand before it is run. So it cannot run a function, read or scan a table, read a log, fetch or write an object in a bucket, read a secret's value, lock or unlock with a key, or attach a policy. (`hosting/aws_floor.py` is held to a list of its own in the same way.) Of a function's settings it keeps the ones it gives and reads; of any other, which somebody put there by hand, it keeps the name and lets the value go, and since Lambda replaces a function's settings whole it refuses a change that would have to send them back. A function that somebody has given the secret itself, in its settings, is not touched.
+**What the tool will not do.** It never reads a secret's value and never prints one. Every `aws` command it can run is one of some eighty pairs of service and command written out at the top of the file (`ASKS`), for fourteen services (App Runner among them, only to be looked at, by `switch`), and beside them `aws --version`, which asks the command itself and not AWS; anything else, of those services or of any other, is refused by the tool's own hand before it is run. So it cannot run a function, read or scan a table, read a log, fetch or write an object in a bucket, read a secret's value, lock or unlock with a key, or attach a policy. (`hosting/aws_floor.py` is held to a list of its own in the same way.) Of a function's settings it keeps the ones it gives and reads; of any other, which somebody put there by hand, it keeps the name and lets the value go, and since Lambda replaces a function's settings whole it refuses a change that would have to send them back. A function that somebody has given the secret itself, in its settings, is not touched.
 
 **A floor of the same name as an always-on one** keeps its history in the same folder. That is what moving a floor from App Runner to Lambda wants. Do not run both at once: the always-on one writes the history whole, over whatever is there. It does not lock with the always-on floor's key unless it is made with `--own-key` (a floor's own key has the same alias under both tools); nothing is lost either way, since a floor with a store keeps its sessions in its table and takes nothing from the sign-ins an always-on floor kept.
 
@@ -399,6 +402,150 @@ Making a function URL public takes two leaves: `lambda:InvokeFunctionUrl`, and `
 - The tool never goes round it: by no road does it give everybody `lambda:InvokeFunction` without that condition.
 
 (2.43 is this project's reading of the one failure it met, not AWS's stated figure: it is `CLI_NEEDS` at the top of the tool. Whether the URL would also have answered on the second leave alone, and so whether giving it first leaves the floor closed for certain, has not been run against AWS.)
+
+## An address of its own
+
+A floor at its function URL answers at `https://ID.lambda-url.REGION.on.aws`. To answer at a name of your own (`https://floor.example.com`, a name in a Route 53 zone of the same account), give `create` the address and the zone:
+
+```
+python3 hosting/aws_serverless.py create shop --repo OWNER/REPO --client-id Iv23... --version 0.75.0 --secret factory/shop-sign-in \
+    --address https://floor.example.com --zone Z0123456789ABCDEFGHIJ [--plan]
+```
+
+**The way in is an API Gateway HTTP API, and nothing else.** Such a floor has no function URL at all. Its function may be called by one thing: its own API (Lambda's resource policy, below). The API's own address (`https://ID.execute-api.REGION.amazonaws.com`) is switched off, so the API is reached by the custom domain alone. And the app itself answers only a request that AWS says was sent to its own address. Why an HTTP API: it hands the function an event of the same shape as a function URL's (payload format 2.0) and takes the same answer, so the entry and every check in the app are the ones that already ran; a custom domain needs only a certificate in the floor's own region and a record in the zone; and it is paid for by the request, about a dollar a million. (Not CloudFront: that would leave the function URL public, or need it signed for, and would hide who is calling behind a header.)
+
+**What `create --address` makes**, after asking everything that can be refused ([as for any floor](#setting-one-up), and also: is the zone public, and is the name in it; is there a certificate, an API or a custom domain of the floor's that this tool did not make, or not as it makes them; may anything but the floor's own API call its function; has it a function URL):
+
+| | What | The `aws` commands |
+|---|---|---|
+| 1 | **The certificate** for the name, in the floor's own region, proved by DNS: the record ACM names is written to the zone (never over a record of that name that says something else), and the certificate is waited for. It is the slow part, so it is made first: stopped while it waits, nothing else has been made | `acm request-certificate`, `route53 change-resource-record-sets`, `acm describe-certificate` |
+| 2–6 | The key, the bucket, the table, the log group and the role, as for any floor; the role's leave to use the key is held to `https://floor.example.com` and written before the function is made | as [above](#setting-one-up) |
+| 7 | The function, **told its address as it is made** (it is known beforehand), and its limits. Nothing may call it yet | `lambda create-function`, `put-function-concurrency`, `put-function-event-invoke-config` |
+| 8 | The HTTP API, `factory-floor-NAME`, with its own address switched off; one Lambda proxy integration with the function, payload format 2.0, 30 seconds; one route, `$default`; one stage, `$default`, which deploys itself and holds every request to **5 a second, 25 at once**. No access log (the function's own log says what it did) | `apigatewayv2 create-api`, `create-integration`, `create-route`, `create-stage` |
+| 9 | **Leave for that API, and nothing else, to call the function** | `lambda add-permission` |
+| 10 | The API's custom domain for the name (regional, TLS 1.2, with the certificate), and the mapping that takes all of it to the `$default` stage | `apigatewayv2 create-domain-name`, `create-api-mapping` |
+| 11 | **Last: the name**, an alias record to the custom domain's regional address. Made only if the zone has no record of the name: it is a `CREATE`, which Route 53 refuses if one has come meanwhile. If the name has a record already, `create` stops before this step: [below](#looking-at-a-new-floor-before-anybody-is-sent-to-it) | `route53 change-resource-record-sets` |
+
+Everything is tagged `project=factory`, `floor=NAME`, `address=` the name and `zone=` the zone (the certificate, the API and its stage, the custom domain), and found again by those and by its name. **Stopped anywhere, `create` with the same words carries on and makes nothing twice**; the test cuts it short at every one of its steps. **The certificate is waited for ten minutes**, asked every ten seconds. ACM usually takes a few minutes once the record is in the zone, now and then half an hour. If it has not issued it by then, `create` stops, having made nothing public, and says so: run it again with the same words and it carries on, waiting again. If it still waits after an hour, the zone given is probably not the one the world asks about the name (compare `dig NS example.com` with the zone's own name servers). `create … --plan` prints every command of a first run, as for any floor, taking the name to have no record yet.
+
+**Who may call the function.** Lambda's resource policy holds exactly one statement:
+
+```json
+{"Sid": "FactoryFloorGateway-API-ID", "Effect": "Allow", "Principal": {"Service": "apigateway.amazonaws.com"},
+ "Action": "lambda:InvokeFunction", "Resource": "arn:aws:lambda:REGION:ACCOUNT:function:factory-floor-NAME",
+ "Condition": {"ArnLike": {"AWS:SourceArn": "arn:aws:execute-api:REGION:ACCOUNT:API-ID/*"},
+               "StringEquals": {"AWS:SourceAccount": "ACCOUNT"}}}
+```
+
+`arn:aws:execute-api:REGION:ACCOUNT:API-ID/STAGE/METHOD/PATH` is the ARN API Gateway invokes under; the tool holds it to the one API and lets its stage, method and path be any (`/*`): the API has one route and one stage anyway, and a narrower pattern that turned out not to match AWS's would leave the floor answering nothing. (The console writes `API-ID/*/$default` for a `$default` route; that is narrower, and has not been tried here.) `create` refuses to carry on with a function that has any other statement (a function URL's leave, a stale API's), or a function URL, and says the command that takes it away. The role's own leave to run itself (`run-own-jobs`) is its own, not this.
+
+### How a request reaches the function
+
+The entry ([`factory/on_lambda.py`](../factory/on_lambda.py)) reads an HTTP API's event as it reads a function URL's: the same `as_request`, the same answer, the same tests. Where the two differ, and what is done about it:
+
+| | Function URL | HTTP API, `$default` route and stage | Done |
+|---|---|---|---|
+| The path | `rawPath`, as sent | `rawPath`, as sent. **A named stage puts its name in front** (`/prod/api/v1/me`) | Only `$default` is made; an event from any other stage or route is answered 404 and never reaches the app, rather than guessed at |
+| Where it was sent | `requestContext.domainName`: `ID.lambda-url.REGION.on.aws` | The custom domain, `floor.example.com` (or `ID.execute-api…`, switched off) | Must be the floor's own address, or 403 before the app sees it. Set by AWS from where the request was routed, not from anything the caller wrote |
+| `Host` | The URL's | The custom name | Checked by the app against `FACTORY_HOSTED`, as always |
+| Who is calling | `requestContext.http.sourceIp` | The same | The same: no header is ever believed |
+| A header sent twice | Joined by a comma | Joined by a comma | As [above](#on-aws-lambda) |
+| Cookies | In `cookies`, a list | In `cookies`, a list | Joined with `; ` into one `Cookie` header |
+| The question | `rawQueryString` | `rawQueryString` (and `queryStringParameters`, joined, not read) | `rawQueryString` alone |
+| The answer | `statusCode`, `headers`, `cookies`, `body`, `isBase64Encoded` | The same | Each `Set-Cookie` goes as one of `cookies`; the body always as base64 |
+| How large an answer | 6 MB (Lambda's own limit) | 10 MB for the API, but it carries Lambda's answer, so 6 MB | The body is held to 4.4 MB, answered 503 in words beyond |
+| How long | The function's timeout (300 s) | **30 seconds**, then the API answers for itself | [Below](#a-request-that-takes-over-30-seconds) |
+| `accountId`, `apiId` | `anonymous`, the URL's id | The account's, the API's | Not read |
+
+Everything the app builds on its own address uses the one configured address, `FACTORY_HOSTED`, and nothing read from a request: the `Host` it accepts, the session and attempt cookies (`__Host-…`, `Secure`, `Path=/`, no `Domain`, so they belong to `floor.example.com` alone), the `redirect_uri` sent to GitHub (`https://floor.example.com/signin/callback`, at both visits), the `server` in every word sent to KMS (which the role's leave is held to), and the name every record in the table begins with (`floor.example.com|…`). The tests run a floor at an address of its own through HTTP API events from one-click sign-in to sign-out, with the role's leave held to its address, and find every one of them so (`tests/test_on_lambda.py`, `AnAddressOfItsOwn`).
+
+**When the API's limit is reached** (more than 5 requests a second for longer than 25 at once allow), the API answers `429 Too Many Requests` itself, with a body of its own (`{"message":"Too Many Requests"}`); the function is not run. The page says that ask failed, in the browser's words, and an ask the page makes by itself is made again at its next turn, as when all five copies are busy. A person opening the page makes seven requests at once; a few people at once stay well within 25. Even a flood that the API turns away all month is bounded: 5 a second is some 13 million requests a month, about $13 at the API's list price, and the function behind it is held to five copies.
+
+**What it costs**, beyond [a floor at its function URL](#what-a-floor-costs-a-month): the API's requests, **$1.00 a million** (HTTP API, the first 300 million a month, a request of up to 512 kB counted once), which `cost NAME` adds (CloudWatch's `AWS/ApiGateway` `Count` for the API and its `$default` stage; `--per-gateway-request` sets the price). That is under half a cent a month for the quiet floor, and about ten cents for the busy one (some 103,000 requests through the API; the runs of the jobs do not go through it). The certificate costs nothing (ACM's public certificates are free), the custom domain nothing, and Route 53 does not charge for answering an alias to API Gateway, as AWS's price list has it; the zone itself is already paid for. Sent to browsers is charged as before.
+
+### A request that takes over 30 seconds
+
+An HTTP API waits 30 seconds for the function, and then answers the browser itself (`503 Service Unavailable`, with a body of its own). The function is not stopped: it runs on to the end of what it was doing, and its answer is thrown away.
+
+**Readings and cost reports never meet this limit**: on Lambda they are [jobs](#what-is-left-to-be-done-later), run by a call of the function's own that does not go through the API, and a request only leaves one. **An ordinary request takes well under a second** ([measured](#what-a-floor-costs-a-month)), and [the longest any request may wait](#how-long-a-request-can-take), in the ordinary course, is a few seconds. Only when GitHub, or AWS itself, is slow or failing can one of these run past 30 seconds:
+
+| Request | When | What the person sees, and what is so |
+|---|---|---|
+| The first request on a copy that has not seen them (the door) | GitHub failing: up to three tries of 60 s for each project | The ask failed; the page asks again. Nothing was changed |
+| `/signin/callback` | GitHub's token address slow (it is given 30 s), then the door | The gateway's page in place of "Signed in". The sign-in may finish behind it, but the browser never gets its cookie: the attempt is spent, and they begin again. Nothing is left that opens anything (the session's record lapses unused) |
+| A decision | Another decision holds the turn (30 s at most), then GitHub's 60 s for each request | The ask failed. **The decision is still sent once**, or refused, by the function that goes on running; its mark says which. Pressed again, it says it was already asked for. The page's watch shows it when GitHub does |
+| A renewal of somebody's token | GitHub's token address slow | The ask failed; the renewal is kept as usual and the next ask is answered |
+| A cold copy's first request | Secrets Manager failing (two tries of 5 s), then the table (3 s): 13 s at most | Under the limit: answered |
+
+None of these is new to Lambda (each is as slow on an always-on floor), and none of them lets anything through: the only difference is that the browser is told sooner that it failed.
+
+### Looking at a new floor before anybody is sent to it
+
+When the name already has a record (an always-on floor answers there today, through App Runner), `create --address` **never writes over it**. It makes everything else, stops before the last step, and says what the record says now and how to look at the new floor directly:
+
+```
+NOT SWITCHED. The name floor.example.com already has a record in the zone Z…, and it was left as it is:
+  CNAME floor.example.com. abcdefghij.eu-west-2.awsapprunner.com (TTL 300)
+The floor shop is ready behind it: everything is made but that record. …
+  curl --connect-to floor.example.com:443:d-abc123.execute-api.eu-west-2.amazonaws.com:443 https://floor.example.com/healthz
+When it is as it should be, `switch shop --zone Z… --was abcdefghij.eu-west-2.awsapprunner.com` takes the name to it …
+```
+
+`curl --connect-to NAME:443:TARGET:443 https://NAME/…` connects to the custom domain's regional address (`d-….execute-api.REGION.amazonaws.com`, which `create` prints) and says the floor's own name in the TLS handshake and in `Host`, exactly as a browser will once the name leads there. That is what an HTTP API's custom domain needs: it picks the domain by the name in the handshake, so asking the regional address by its own name, or with a `Host` header alone, reaches nothing (or a certificate that does not match). `curl --resolve NAME:443:IP https://NAME/…` does the same with one of the target's addresses (`dig +short d-….execute-api…`), which can change. `/healthz` answers `ok`; `/api/v1/me` answers that nobody is signed in, and says whether signing in is by one click. `list` shows the floor as `behind`.
+
+**Signing in on it first needs the browser's machine to take the name to it**, for a while: put one of the target's addresses in `/etc/hosts` as `floor.example.com`, sign in, look round, and take the line out again. Without that, GitHub sends the browser back to `floor.example.com/signin/callback`, which is still the always-on floor, which knows nothing of the sign-in and says it cannot be finished. (The GitHub App needs nothing new: the callback URL is the same address. Nor does the certificate: it is the new floor's own, for the same name.)
+
+### Moving a floor from the always-on kind to Lambda
+
+In order:
+
+1. **Make the Lambda floor by the same name as the always-on one**, at the same address, with the same `--repo`, `--client-id` and `--secret`: `create shop … --address https://floor.example.com --zone ZONE`. The same name means the same folder of the bucket (`shop/`), so **the kept history is already there**, and nothing is copied. (It is a new function, table, role and API; the always-on floor's App Runner service and role are other things of the same name, and neither tool touches the other's.) `create` stops before the name, as above.
+2. **Look at it** with `curl --connect-to …`, and sign in on it through `/etc/hosts` if you want to see a reading. A reading made there is added to the same history.
+3. **Switch**: `switch shop --zone ZONE` (`--plan` first shows the change and sends nothing). [Below](#switch).
+4. **Watch both for a few minutes.** Resolvers that asked just before keep sending people to the always-on floor for up to the old record's TTL (five minutes as `aws_floor.py` writes it).
+5. **Then pause the always-on floor** (`aws apprunner pause-service --service-arn …`, or the App Runner console), and remove it when you are sure (`hosting/aws_floor.py`, or the console). Until then it goes on costing what it costs. **Do not leave both running for long**: the always-on floor writes the history whole, from what it holds in memory, over whatever is there, so a reading made on it after the Lambda floor added to the history takes the Lambda floor's steps out again. The Lambda floor does the opposite: before each write it reads what is there and adds its own steps to it, on a condition, so it never takes anything out.
+
+**What people notice: everybody signs in again, once.** Sessions are in each floor's own place (the always-on floor's in its memory, or in `sign-ins.json` when it keeps them; the Lambda floor's in its table), and nothing carries over. The address, the bookmark and the GitHub App stay as they were. The Lambda floor empties the always-on floor's `sign-ins.json` the first time its jobs run (it keeps none there itself), so if the always-on floor restarts after that, its people sign in again there too.
+
+**The kept history.** Both kinds keep each project's history in the floor's folder of the one bucket, `s3://factory-floor-keep-ACCOUNT/NAME/`, under the same names:
+
+| | One project | Several projects |
+|---|---|---|
+| The history (with the last reading, and the short history of the cost) | `NAME/OWNER__REPO.history.json` | `NAME/owner/repo/history.json` (owner and repository in small letters) |
+| The last cost report (on Lambda only) | `NAME/OWNER__REPO.cost.json` | `NAME/owner/repo/cost.json` |
+
+A Lambda floor of the same name therefore reads the always-on floor's history as it finds it, and adds to it: it does not begin a new one, and it does not replace the one there. A Lambda floor of **another** name has a folder of its own, and its role may read only that. To bring the history over, copy each project's object before its first visit, with your own access (the tool cannot read or write an object):
+
+```
+aws s3 cp s3://factory-floor-keep-ACCOUNT/OLD/example__shop.history.json s3://factory-floor-keep-ACCOUNT/NEW/example__shop.history.json
+aws s3 cp s3://factory-floor-keep-ACCOUNT/OLD/example/till/history.json   s3://factory-floor-keep-ACCOUNT/NEW/example/till/history.json
+```
+
+If the Lambda floor has already written one, the copy replaces it (what the Lambda floor had added is lost, and GitHub is read again). A cost report need not be copied: it is worked out again when somebody asks.
+
+### switch
+
+```
+python3 hosting/aws_serverless.py switch shop --zone ZONE [--was VALUE] [--plan]
+```
+
+It replaces the one record the name has with the alias to this floor's API, **in a single Route 53 change**: the old record deleted and the alias made together, so the name is never without a record, and the old one is given to Route 53 exactly as it was read (its type, its TTL, its value), so that **if it has changed since it was looked at, Route 53 refuses the whole change** and nothing moves. `--was` says the value it must still hold, as `create` printed it. It refuses, and changes nothing, unless all of this is so:
+
+- the floor is at an address of its own, and finished behind it (its API, the leave to call it, its custom domain and mapping);
+- the name has exactly one record, and it is the one `hosting/aws_floor.py` writes for an always-on floor of ours: one `CNAME`, with one value, no routing policy, to the App Runner service in this account and region that answers at that address (asked of App Runner itself: `list-services`, `describe-service`, `describe-custom-domains`, which it only looks at);
+- or the record is already this floor's alias, and then it says so and does nothing.
+
+Afterwards it prints the one command that puts it back exactly as it was:
+
+```
+aws route53 change-resource-record-sets --hosted-zone-id ZONE --change-batch '{"Changes": [{"Action": "DELETE", "ResourceRecordSet": {…the alias…}}, {"Action": "CREATE", "ResourceRecordSet": {…the old CNAME, exactly…}}]}'
+```
+
+### Switching back
+
+Run the command `switch` printed. The name leads to the always-on floor again within the alias's own time (it follows the API's address, and resolvers hold it about a minute), and people there sign in again, once. **Resume the always-on floor first if you paused it** (`aws apprunner resume-service`), and do not let both write the history for long ([above](#moving-a-floor-from-the-always-on-kind-to-lambda)): a reading made on the always-on floor writes the history whole from what it read when it started. The Lambda floor is left as it is, behind its API (`list` shows it `behind`), and `switch` takes the name to it again.
+
+**`delete NAME`** of such a floor takes away, in this order: the name, only while it still leads to this floor's API (a record that says anything else is left, and said); the custom domain's mapping and the custom domain; the API (with its integration, route and stage); the function and its role; then the record that proved the name for the certificate (only if it says exactly what ACM said, and no other certificate in this account and region is for the same name, since ACM proves them all with one record) and **the certificate, unless ACM says something else uses it**: then both are left, and said. ACM may not let go of a certificate for a few minutes after its custom domain is gone; it is then left, costing nothing and usable by nothing, and `delete` again takes it. A `delete` cut short is finished by the next, which finds what is left by its tags. What holds what was kept is left as for any floor.
 
 ## One key for every floor
 
@@ -587,6 +734,10 @@ They are list prices and not a bill. The way to know what a floor really costs i
 - **`aws --version`**: that the command says `aws-cli/2.43.1 …` in the form the tool reads; and that 2.43 is the right figure.
 - **The two leaves in their new order**: whether a function URL stays closed with `lambda:InvokeFunction` alone.
 - **How far a reading has got**, and the page's new waits: the seven or so writes a reading now makes, and that a real reading's stages come in the order the page says them.
+- **Everything about [an address of its own](#an-address-of-its-own)**, and one-click sign-in on Lambda at all (the trial signed in by code). What it rests on, and how sure this project is of each:
+  - *Taken from AWS's documentation, and the app built so that being wrong fails closed:* that an HTTP API's `$default` stage and route hand the function payload format 2.0 with the path as sent, the custom domain in `requestContext.domainName` and the caller in `requestContext.http.sourceIp`, cookies in `cookies` and a header sent twice joined by a comma, and take the same answer as a function URL (a named stage, another route or another address is refused, so a difference there answers nothing rather than something wrong); that `--disable-execute-api-endpoint` leaves the custom domain the only way in; that Lambda's leave for `apigateway.amazonaws.com` held by `AWS:SourceArn` to `arn:aws:execute-api:REGION:ACCOUNT:API-ID/*` lets that API call the function and nothing else (if the ARN API Gateway calls under did not match, the floor would answer nothing, and say so in the API's own 500s); that an HTTP API's integration waits 30 seconds at most, and that its 10 MB is moot behind Lambda's 6.
+  - *To be watched on a real run:* how long ACM takes to issue a certificate proved in a zone of the same account; that API Gateway gives a regional custom domain to a name that an App Runner service in the same account already serves (they are separate services, and DNS decides which one a browser reaches: this is the step the whole move rests on); the regional address and zone `create-domain-name` answers with, and that the alias to them resolves; that `curl --connect-to` reaches the floor through the custom domain before the switch; what the API answers when it cuts a request off at 30 seconds (503 is this page's reading) and when its limit is reached (429); whether `AWS/ApiGateway` `Count` for an HTTP API is filed under `ApiId` and `Stage` as `cost` asks; whether API Gateway charges for requests it turned away at its limit; the alias's TTL as resolvers see it; and that `switch`'s one change is taken whole, and refused whole when the old record has changed.
+  - *One-click sign-in on Lambda:* the attempt cookie (`SameSite=Lax`, `__Host-`) going out through the `cookies` list and coming back on GitHub's way back through the gateway; the way back landing on a copy that has never seen the attempt (the tests do this, and a cold copy that cannot read its secret, whose page then says to load it again); and the secret read from Secrets Manager with the floor's role.
 
 What only AWS can confirm, beyond these and [the store's own list](#what-the-store-has-been-run-against), and one quiet trial did not:
 
@@ -603,5 +754,5 @@ What only AWS can confirm, beyond these and [the store's own list](#what-the-sto
 1. **Two floors sharing one key, on AWS itself**, with the list above in hand: that each role is held to its own address, and what KMS answers when it is not.
 2. **A busier floor**: several people at once, a project whose reading takes a minute, and what `cost` then says.
 3. **The page sent compressed**, and a lighter answer for the asks made while a reading is being made.
-4. **A custom domain through CloudFront**, and what that changes ([above](#on-aws-lambda)).
+4. **An address of its own, on AWS itself**: one floor that does not matter, made with `--address` in a zone of its own, looked at with `curl --connect-to`, then an always-on floor's address taken over with `switch` and put back, with the list above in hand.
 5. **Sharing what is still each copy's own**, where it is worth it: the door's last yes (so that the grace is the same on every copy, and a new copy asks GitHub less), and GitHub's "has this changed?" answers for the shared reading.

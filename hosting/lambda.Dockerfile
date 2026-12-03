@@ -7,10 +7,10 @@
 # thing. Move it in a reviewed pull request, and move it now and then: unlike a function sent to Lambda as a
 # zip file, an image is not patched by AWS.
 #
-# THE DIGEST BELOW IS NOT A REAL ONE YET (a row of noughts): `image` refuses to build until it is. Find the real
-# one with   docker buildx imagetools inspect public.ecr.aws/lambda/python:3.13   (the digest of the whole list,
-# which covers arm64), and put it here in a reviewed pull request.
-FROM public.ecr.aws/lambda/python:3.13@sha256:0000000000000000000000000000000000000000000000000000000000000000
+# The base image is named by its digest (that of the whole list, which covers arm64), as read on 3 December 2026
+# with   docker buildx imagetools inspect public.ecr.aws/lambda/python:3.13 . Move it in a reviewed pull request.
+# `image` refuses to build from a row of noughts, which is what stood here before the real one was looked up.
+FROM public.ecr.aws/lambda/python:3.13@sha256:35ed88703c369b1c3cb08485bbb10dd3afee93b950023f0a22f997d1897a30db
 
 ENV PYTHONDONTWRITEBYTECODE=1
 

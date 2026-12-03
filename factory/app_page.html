@@ -35,6 +35,8 @@
   svg { display: block; width: 100%; height: auto; margin: 0 auto; font-family: var(--sans); }
   .notice { margin: 8px 22px; background: color-mix(in srgb, var(--wait) 22%, var(--card)); border-radius: 8px; padding: 9px 14px; font-size: 14px; }
   .notice.stop { background: color-mix(in srgb, var(--stop) 22%, var(--card)); }
+  /* How far a reading that is being made has got, beside the words that say one is. Its room is kept from the first, so nothing moves when it is said, changes or goes. */
+  .far { display: inline-block; min-width: 29ch; white-space: nowrap; font-variant-numeric: tabular-nums; }
   /* The drawing. */
   .steel { fill: var(--steel); } .steel-dark { fill: var(--steel-dark); } .steel-light { fill: var(--steel-light); }
   .outline { stroke: var(--steel-dark); stroke-width: 2; fill: none; stroke-linejoin: round; }
@@ -188,7 +190,7 @@ const NS = "http://www.w3.org/2000/svg";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
 const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
-const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; no.reading = body.reading === true; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; throw no; } return body; };
+const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; no.reading = body.reading === true; no.progress = body.progress; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; throw no; } return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
 const BELT = 232, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
@@ -1424,8 +1426,9 @@ function words() {
     if (on) { const box = document.getElementById("log"); if (li.offsetTop < box.scrollTop + 30 || li.offsetTop + li.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = Math.max(0, li.offsetTop - box.clientHeight / 2); } }
   if (svg) svg.classList.toggle("paused", !!then && !playing);
 }
-function snap() {
-  // Set the floor down as it was at `at`, or as it is now, with nothing moving.
+function snap(moving) {
+  // Set the floor down as it was at `at`, or as it is now, with nothing moving. (`moving`, now: each crate rides
+  // from where it stands to where it belongs; that is how a newer reading is taken up, `takeUp`.)
   running++;
   const then = at != null && past && past.steps.length;
   refit(then ? past.steps[at] : null);                      // the lines this view folds, before anything is set down on them
@@ -1433,7 +1436,7 @@ function snap() {
   for (const key in lamps) if (key.startsWith("st:")) lamps[key].setAttribute("class", "lamp idle");
   for (const g of leavingNow) g.remove();                   // crates that were on their way out when the floor was set down afresh
   leavingNow.clear();
-  arrange(then ? laid.crates : liveLayout(), false, running); setGates(then ? laid.gates : null); words();
+  arrange(then ? laid.crates : liveLayout(), moving === true && !then, running); setGates(then ? laid.gates : null); words();
   // Now, the counts are the whole kept history's: what it shows needed no release, and what each line has released.
   const shown = then ? laid : past && past.steps.length ? pastLayout(past.steps.length - 1) : null;
   doneCount(shown ? shown.done : null, shown ? shown.completed : past ? {} : null, shown ? shown.unsure : 0);
@@ -1554,15 +1557,52 @@ function noFloor() {
   document.getElementById("nofloor").hidden = false;
 }
 
-function notice(text, stopTone) { const box = document.getElementById("notices"); box.replaceChildren(); if (text) box.append(el("div", "notice" + (stopTone ? " stop" : ""), text)); }
+function notice(text, stopTone, far) { const box = document.getElementById("notices"); box.replaceChildren(); if (text) box.append(add(el("div", "notice" + (stopTone ? " stop" : ""), text), far ? el("span", "far") : null)); }
+// HOW FAR A READING THAT IS BEING MADE HAS GOT, where the server says (one that runs only while it is asked makes
+// each reading in a run of its own, and says how far that has got). Said in the page's own words, from the stage
+// (one of three) and whole numbers: nothing the server sent is shown as it came. It is said beside the words that
+// say a reading is being made (`.far`), and it carries how long ago it was written: once that is too long, the
+// copy that was reading has died or been cut off, and the page says nothing of how far, never a count that has stopped.
+const WAIT_LIMIT = 4 * 60 * 1000;                           // how long the page goes on asking, by itself, whether a reading that is being made has come
+const waitFor = i => 1000 * Math.min(10, 2 + Math.floor(i / 2));      // between those asks: two seconds, growing to ten. Every ask is a request somebody pays for
+function howFar(p) {
+  if (!p || typeof p !== "object") return "";
+  const whole = v => Number.isInteger(v) && v >= 0 ? v : null, done = whole(p.done), total = whole(p.total);
+  return p.stage === "changes" ? (done != null && total ? "read " + Math.min(done, total) + " of " + plural(total, "change") : "reading the changes")
+    : p.stage === "lines" ? "reading the release lines" : p.stage === "hoppers" ? "reading the hoppers" : "";
+}
+let farTimer = null;
+function sayFar(p) {
+  clearTimeout(farTimer);
+  const text = howFar(p), left = p && Number.isFinite(p.age) && Number.isFinite(p.stale_after) ? (p.stale_after - p.age) * 1000 : 0, fresh = !!text && left > 0;
+  for (const e of document.querySelectorAll(".far")) e.textContent = fresh ? " · " + text : "";
+  if (fresh) farTimer = setTimeout(() => sayFar(null), left);      // no newer word by then: it is taken away, not left standing
+}
+function takeUp(fresh, again, words, stopTone) {
+  // A newer reading has come while the person is looking at "now". The building is drawn for it (its counts, and
+  // what each thing opens, are the reading's own), every crate that is in both is set down where it stood, and
+  // each then rides to where the new reading has it, as crates do between steps of the history. Nothing jumps,
+  // and the floor stays where it is on the screen whatever the words above it do. (Not when the lines that are
+  // folded have changed, or the person has asked for less motion: then it is set down as it now is.)
+  const stood = new Map(where), folds = foldsBuilt, box = svg ? svg.getAttribute("viewBox") : null;
+  running++;
+  keeping(() => svg ? partY("main") : 0, () => { state = fresh; past = again; build(); if (words !== undefined) notice(words, stopTone); stamp(); writeLog(); });
+  const same = !reduced && box != null && foldsBuilt === folds && svg.getAttribute("viewBox") === box;
+  if (same) for (const c of liveLayout()) { const was = stood.get(c.id); if (was) { setAt(crateFor(c), was.x, was.y); where.set(c.id, was); } }
+  snap(same);
+}
 function stamp() {
   // What was left of the hourly allowance is what GitHub said when THIS reading of THIS floor ended, and is said so:
   // a reading is handed out again for five minutes, and whatever else the same login has asked GitHub since (a
   // reading of another floor, a cost report, anything outside this app) has used more. It is not a figure for now.
   const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left after it" : "";
   const d = new Date(state.as_of), today = d.toDateString() === new Date().toDateString();
-  document.getElementById("asof").textContent = "as of " + (today ? "" : d.toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"}) + " ") + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
-    + (state.reading ? " · reading GitHub for anything newer…" : g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "");
+  const asof = document.getElementById("asof");
+  asof.textContent = "as of " + (today ? "" : d.toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"}) + " ") + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
+    + (state.reading ? " · reading again…" : state.gaveUp ? " · no newer reading has come: press “Read again”" : g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "");
+  // The reading shown is the last one kept, with when it was made, and a newer one is being made: how far that has got goes beside it.
+  if (state.reading) asof.append(el("span", "far"));
+  sayFar(state.reading ? state.progress : null);
 }
 async function read(again) {
   const button = document.getElementById("refresh");
@@ -1578,13 +1618,15 @@ async function read(again) {
     }
     if (!shape) { shape = await api("projects/" + project + "/describe"); build(); }
     if (!access) whoIsLooking();
-    if (!state) notice("Reading today's work from GitHub. A busy project takes up to a minute…");
+    if (!state) notice("Reading today's work from GitHub. A busy project takes up to a minute…", false, true);
     // A server that reads GitHub behind the scenes even the first time (one that runs only while it is asked) says
-    // "being read" where there is nothing to show yet: ask it (never GitHub) again, a bounded number of times.
+    // "being read" where there is nothing to show yet: ask it (never GitHub) again, at a growing interval and for a
+    // bounded time, and say how far the reading has got when the server says.
     let fresh = null;
+    const began = Date.now();
     for (let i = 0; !fresh; i++) {
       try { fresh = await api("projects/" + project + "/state" + (again && !i ? "?fresh=1" : "")); }
-      catch (e) { if (!e.reading || i >= 30) throw e; if (state) notice("Reading today's work from GitHub…"); await sleep(4000); }
+      catch (e) { if (!e.reading || Date.now() - began > WAIT_LIMIT) throw e; if (state) notice("Reading today's work from GitHub…", false, true); sayFar(e.progress); await sleep(waitFor(i)); }
     }
     state = fresh; at = null; build();
     past = await api("projects/" + project + "/history");
@@ -1592,7 +1634,7 @@ async function read(again) {
       : state.hoppers && state.hoppers.cut_short ? "This project has more waiting requests than were read: the hoppers show the first of them." : floorNote, !!state.reading_failed);
     floorNote = "";
     stamp(); writeLog(); snap(); document.getElementById("cost").hidden = false;
-    if (state.reading) { tries = 0; newer = setTimeout(lookForNewer, 8000); }
+    if (state.reading) { tries = 0; lookBegan = Date.now(); newer = setTimeout(lookForNewer, waitFor(0)); }
   } catch (e) {
     if (e.signIn) askToSignIn(); else if (e.noFloor) noFloor();
     else if (e.gone && me && me.sign_in && await closedToMe()) leaveFloor();
@@ -1600,10 +1642,12 @@ async function read(again) {
   }
   button.disabled = false; reading = false; document.getElementById("play").disabled = false;
 }
-// The floor was shown from the last reading that was kept, and this page's own server is reading GitHub behind
-// it. Ask the server (never GitHub) whether that has finished, a bounded number of times, and show the newer
-// reading when it has: at once if the person is looking at "now", otherwise when they come back to it.
-let newer = null, tries = 0, access = null;
+// The floor was shown AT ONCE from the last reading that was kept, with when that was made, and this page's own
+// server is reading GitHub behind it. Ask the server (never GitHub) whether that has finished, at a growing
+// interval and for a bounded time, and take the newer reading up BY ITSELF when it has, with nothing pressed:
+// at once if the person is looking at "now" (`takeUp`: crates ride to their new places, nothing jumps), otherwise
+// when they come back to it.
+let newer = null, tries = 0, lookBegan = 0, access = null;
 async function whoIsLooking() {
   // Who the app is looking as, and what GitHub lets them do on this project. Shown, not yet used: nothing can be
   // decided from this page. Not knowing never stops anybody looking.
@@ -1634,7 +1678,7 @@ async function watchOn() {
     for (let i = 0; fresh.reading && i < 30 && watching; i++) { await sleep(6000); fresh = await api("projects/" + project + "/state"); }
     if (!watching || reading) return;
     const again = await api("projects/" + project + "/history");
-    if (!playing && at == null) { waitingFloor = null; running++; state = fresh; past = again; build(); stamp(); writeLog(); snap(); }
+    if (!playing && at == null) { waitingFloor = null; takeUp(fresh, again); }
     else waitingFloor = {state: fresh, past: again};         // not swapped under them: kept for "Back to now"
     if (watching.shows(fresh)) { notice(watching.what.charAt(0).toUpperCase() + watching.what.slice(1) + " has come through."); watching = null; return; }
     if (Date.now() > watching.until) { notice("Stopped watching for " + watching.what + ": it has not shown yet. Press “Read again” later, or look on GitHub."); watching = null; return; }
@@ -1643,16 +1687,21 @@ async function watchOn() {
   } catch (e) { notice("Stopped watching for " + watching.what + ": " + String(e.message || e), true); watching = null; }
 }
 async function lookForNewer() {
-  if (reading || ++tries > 36) return;      // under five minutes in all: the server never starts a second reading for these asks
+  if (reading || !state) return;
+  // Four minutes in all, some thirty asks at the very most: the server never starts a second reading for these
+  // asks. Past that the page stops asking and says so; "Read again" is there.
+  if (Date.now() - lookBegan > WAIT_LIMIT) { state = {...state, reading: false, gaveUp: true}; stamp(); return; }
   try {
     const fresh = await api("projects/" + project + "/state");
-    if (fresh.reading) { newer = setTimeout(lookForNewer, 8000); return; }
-    if (playing || at != null) { newer = setTimeout(lookForNewer, 8000); return; }      // not while they watch the history: nothing jumps under them
+    if (reading) return;
+    if (fresh.reading) { sayFar(fresh.progress); newer = setTimeout(lookForNewer, waitFor(++tries)); return; }
     const again = await api("projects/" + project + "/history");
-    running++; state = fresh; past = again; build();
-    notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : "", !!state.reading_failed);
-    stamp(); writeLog(); snap();
-  } catch (e) { /* the next press of "Read again" says what is wrong */ }
+    if (reading) return;
+    const failed = fresh.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + fresh.reading_failed : "";
+    // Not swapped under somebody watching the history: it is kept for "Back to now", and nothing more is asked.
+    if (playing || at != null) { waitingFloor = {state: fresh, past: again}; state = {...state, reading: false}; stamp(); notice(failed || "A newer reading has come. “Back to now” shows it.", !!failed); return; }
+    takeUp(fresh, again, failed, !!failed);
+  } catch (e) { if (!e.signIn && !e.gone) newer = setTimeout(lookForNewer, waitFor(++tries)); }      // an ask that failed (every copy busy, the network) is made again at its next turn; "Read again" says what is wrong
 }
 // The line is laid out to the width there is: when the window changes, the building is drawn again to fit, and
 // the floor is set down where it was.

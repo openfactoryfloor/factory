@@ -520,7 +520,7 @@ class Page(unittest.TestCase):
         self.assertIn("now.focus({preventScroll: true});", chosen)               # the keyboard stays on the line that was opened or folded
 
     def test_the_replay_folds_by_the_step_alone_so_a_step_played_is_the_step_set_down(self):
-        snap = self.part("function snap() {", "function tallies(")
+        snap = self.part("function snap(moving) {", "function tallies(")
         self.assertLess(snap.index("refit(then ? past.steps[at] : null);"), snap.index("arrange("))      # the lines this step folds, before anything is set down
         self.assertLess(snap.index("refit(then ? past.steps[at] : null);"), snap.index("pastLayout(at)"))      # and the step is laid out on the floor as it is drawn for it
         build = self.part("function build() {", "function lineNow(")

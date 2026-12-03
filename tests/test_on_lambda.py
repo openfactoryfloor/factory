@@ -719,8 +719,50 @@ class ThePage(unittest.TestCase):
         self.assertIn("no.reading = body.reading === true;", page)
         loop = page[page.index("let fresh = null;"):page.index("state = fresh; at = null; build();")]
         self.assertIn('(again && !i ? "?fresh=1" : "")', loop)                # "Read again" is asked for once, not at every try
-        self.assertIn("if (!e.reading || i >= 30) throw e;", loop)            # anything else that goes wrong is said at once; this, after two minutes
-        self.assertIn("await sleep(4000)", loop)
+        self.assertIn("if (!e.reading || Date.now() - began > WAIT_LIMIT) throw e;", loop)      # anything else that goes wrong is said at once; this, after four minutes
+        self.assertIn("sayFar(e.progress); await sleep(waitFor(i));", loop)   # how far the reading has got, and then a wait that grows
+        self.assertIn("const WAIT_LIMIT = 4 * 60 * 1000;", page)
+
+
+    def run_in_node(self, script):
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        own = page[page.index("const WAIT_LIMIT ="):page.index("let farTimer = null;")]
+        done = subprocess.run(["node", "-e", 'const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");\n' + own + "\nconsole.log(JSON.stringify(" + script + "))"], capture_output=True, text=True, timeout=30)
+        return json.loads(done.stdout or "null")
+
+    def test_how_far_a_reading_has_got_is_said_in_the_pages_own_words_from_a_stage_and_whole_numbers(self):
+        cases = [{"stage": "changes", "done": 12, "total": 31}, {"stage": "changes", "done": 0, "total": 1}, {"stage": "changes", "done": 40, "total": 31}, {"stage": "changes", "done": None, "total": None},
+                 {"stage": "lines"}, {"stage": "hoppers", "done": 3, "total": 4}, {"stage": "<b>anything</b>", "done": 1, "total": 2}, {"stage": "changes", "done": "<i>12</i>", "total": "31"},
+                 {"words": "read everything"}, None, "read 12 of 31", 7]
+        self.assertEqual(self.run_in_node(json.dumps(cases) + ".map(howFar)"),
+                         ["read 12 of 31 changes", "read 0 of 1 change", "read 31 of 31 changes", "reading the changes", "reading the release lines", "reading the hoppers", "", "reading the changes", "", "", "", ""])
+
+    def test_the_page_asks_at_a_growing_interval_and_some_thirty_times_at_most_in_its_four_minutes(self):
+        asks = self.run_in_node("(() => { const at = []; let t = 0; for (let i = 0; t <= WAIT_LIMIT; i++) { t += waitFor(i); at.push(t / 1000); } return at; })()")
+        self.assertEqual(asks[:8], [2, 4, 7, 10, 14, 18, 23, 28])            # a reading of 25 seconds is had at the eighth ask, three seconds after it lands
+        self.assertEqual((asks[16] - asks[15], asks[-1] - asks[-2], len(asks)), (10, 10, 32))      # ten seconds apart from a minute and a half on; thirty-odd asks in all, and then no more
+
+    def test_a_kept_reading_is_shown_with_its_age_and_the_newer_one_is_taken_up_by_the_page_itself_without_a_jump(self):
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        stamp = page[page.index("function stamp() {"):page.index("async function read(again) {")]
+        self.assertIn('"as of " +', stamp)
+        self.assertIn('(state.reading ? " · reading again…" : state.gaveUp ? " · no newer reading has come: press “Read again”"', stamp)
+        self.assertIn('if (state.reading) asof.append(el("span", "far"));', stamp)
+        look = page[page.index("async function lookForNewer() {"):page.index("// The line is laid out to the width there is")]
+        self.assertIn("if (Date.now() - lookBegan > WAIT_LIMIT) {", look)     # it stops asking, and says so
+        self.assertIn("if (fresh.reading) { sayFar(fresh.progress); newer = setTimeout(lookForNewer, waitFor(++tries)); return; }", look)
+        self.assertIn("takeUp(fresh, again, failed, !!failed);", look)        # taken up with nothing pressed,
+        self.assertIn("waitingFloor = {state: fresh, past: again};", look)    # but never swapped under somebody watching the history
+        take = page[page.index("function takeUp(fresh, again, words, stopTone) {"):page.index("function stamp() {")]
+        self.assertIn('keeping(() => svg ? partY("main") : 0,', take)         # the floor stays where it is on the screen,
+        self.assertIn("setAt(crateFor(c), was.x, was.y); where.set(c.id, was);", take)      # each crate is set down where it stood,
+        self.assertIn("snap(same);", take)                                    # and rides from there to where the new reading has it
+        self.assertNotIn("innerHTML", page[page.index("const WAIT_LIMIT ="):page.index("function stamp() {")])      # as text, never as markup
+        self.assertIn(".far { display: inline-block; min-width: 29ch;", page)  # room kept for it from the first: nothing moves when it is said
 
 
 class TheSecret(unittest.TestCase):

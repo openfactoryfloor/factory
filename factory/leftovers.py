@@ -1,6 +1,7 @@
 """A reviewer's leftover points become one item in a hopper.
 
     python3 -m factory.leftovers --pr 42          (GITHUB_REPOSITORY and GITHUB_TOKEN from the environment)
+    python3 -m factory.leftovers --from-event     (started by `workflow_run`: the pull request is found, see from_run.py)
 
 A review that passes often leaves remarks: points that did not block the change and are worth doing later. They
 sit in the review record on a merged pull request, where nobody looks again. This reads the record that passed
@@ -34,7 +35,7 @@ import re
 import sys
 import urllib.parse
 
-from . import config, hoppers, release, review_gate
+from . import config, from_run, hoppers, release, review_gate
 
 MAX_REMARKS = 20
 MAX_COMMENTS = 1000
@@ -160,20 +161,43 @@ def catch(gh, number: int) -> tuple[str, int | None]:
 
 def main(argv: list[str] | None = None, env: dict | None = None, gh=None) -> int:
     parser = argparse.ArgumentParser(description="Put a merged pull request's review remarks into a hopper, as one issue.")
-    parser.add_argument("--pr", required=True)
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--pr")
+    which.add_argument("--from-event", action="store_true",
+                       help="find the merged pull request from the workflow_run event this job was started by")
     args = parser.parse_args(argv)
     env = dict(os.environ) if env is None else env
-    if not re.fullmatch(r"[0-9]{1,9}", args.pr):
+    if args.pr is not None and not re.fullmatch(r"[0-9]{1,9}", args.pr):
         print("--pr must be a pull request's number.", file=sys.stderr)
         return 2
     try:
         gh = gh or review_gate.GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"], env.get("FACTORY_REVIEWER_KEY", ""))
-        said, _ = catch(gh, int(args.pr))
+        numbers = [int(args.pr)] if args.pr is not None else merged_by_event(gh, env)
+        for number in numbers:
+            said, _ = catch(gh, number)
+            print(f"Leftovers of #{number}: {said}.")
     except (hoppers.HopperError, config.ConfigError) as e:
         print(f"The factory file cannot be used: {release.one(e)}", file=sys.stderr)
         return 1
-    print(f"Leftovers of #{args.pr}: {said}.")
     return 0
+
+
+def merged_by_event(gh, env) -> list[int]:
+    """The merged pull requests a `workflow_run` event is about (factory/from_run.py): those of this repository whose
+    head is the commit GitHub says the run was for, from the repository it says, and that have merged. Usually one;
+    none when the run was not a closing (the run's title is only a hint, so this looks for itself)."""
+    try:
+        seen = from_run.what_ran(from_run.read_event(env))
+    except from_run.NotUsable as e:
+        print(f"Nothing to do: {e}.")
+        return []
+    if seen is None:
+        print("Nothing to do: the run that finished was not a pull request's, or GitHub does not say which.")
+        return []
+    found = [p["number"] for p in from_run.pulls(gh, seen, "closed") if p.get("merged_at")]
+    if not found:
+        print(f"Nothing to do: no merged pull request has {seen['sha'][:7]} as its head from that repository.")
+    return found
 
 
 if __name__ == "__main__":

@@ -119,6 +119,7 @@ class AfterThePullRequestWorkflow(unittest.TestCase):
         allowed = {"if": ("github.event.workflow_run.display_title == 'pull request closed'",
                           "github.event_name == 'workflow_run'", "github.event_name != 'workflow_run'"),
                    "group": ("github.event.workflow_run.head_sha",)}
+        allowed["if"] += ("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",)
         for path in AFTER + CALLED:
             for where, text in strings(load(path)):
                 if "workflow_run" not in text or where[-1] in ("workflows", "description"):
@@ -158,7 +159,8 @@ class AfterThePullRequestWorkflow(unittest.TestCase):
     def test_a_caller_started_the_old_way_is_served_as_before(self):
         gate = load(WORKFLOWS / "review-gate.yml")
         self.assertIn("github.event_name == 'pull_request_target'", gate["jobs"]["gate"]["if"])
-        old = [s for s in gate["jobs"]["gate"]["steps"] if s.get("if") == "github.event_name != 'workflow_run'"]
+        old = [s for s in gate["jobs"]["gate"]["steps"]
+               if s.get("if") == "github.event_name == 'pull_request_target' || github.event_name == 'issue_comment'"]
         self.assertEqual([s["run"] for s in old], ['python3 -m factory.review_gate --pr "$PR_NUMBER" --context "$CONTEXT"'])
         self.assertEqual(set(gate["on"]["workflow_call"]["inputs"]), {"context", "factory_ref"})
         reviewer = load(WORKFLOWS / "reviewer.yml")
@@ -168,6 +170,26 @@ class AfterThePullRequestWorkflow(unittest.TestCase):
         self.assertEqual(leftovers["on"]["workflow_call"]["inputs"]["pr"]["type"], "number")
         given = [s for s in leftovers["jobs"]["leftovers"]["steps"] if s.get("if") == "inputs.pr != 0"]
         self.assertEqual([s["run"] for s in given], ['python3 -m factory.leftovers --pr "$PR"'])
+
+
+class Sweep(unittest.TestCase):
+    def test_the_starter_and_this_repository_sweep_every_half_hour_and_by_hand(self):
+        for path in (ROOT / "starter/factory-gate.yml", WORKFLOWS / "gate.yml"):
+            on = load(path)["on"]
+            self.assertEqual(on["schedule"], [{"cron": "11,41 * * * *"}], path.name)
+            self.assertIn("workflow_dispatch", on, path.name)
+
+    def test_the_reusable_gate_sweeps_only_on_a_schedule_or_by_hand_and_can_only_set_statuses(self):
+        gate = load(WORKFLOWS / "review-gate.yml")
+        steps = [s for s in gate["jobs"]["gate"]["steps"] if "--sweep" in s.get("run", "")]
+        self.assertEqual([s["if"] for s in steps], ["github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"])
+        self.assertNotIn("PR_NUMBER", steps[0]["env"])
+        self.assertEqual(gate["permissions"], {"statuses": "write", "pull-requests": "read", "contents": "read"})
+        self.assertEqual(set(gate["on"]["workflow_call"]["inputs"]), {"context", "factory_ref"})
+
+    def test_nothing_else_starts_on_a_schedule(self):
+        for path in (ROOT / "starter/factory-reviewer.yml", ROOT / "starter/factory-leftovers.yml", WORKFLOWS / "review.yml"):
+            self.assertNotIn("schedule", load(path)["on"], path.name)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,20 @@ on:
     types: [completed]
   issue_comment:
     types: [created, edited, deleted]
+  # The sweep: every half hour, the open pull requests are judged again and any status that is wrong is corrected.
+  # It puts right a status left standing when a pull request's base branch is changed while its runs are skipped
+  # (a skip instruction such as `[skip ci]` in the head commit's message stops factory-pull-request.yml, and so the
+  # gate), and gives a status to a pull request that never got one. It posts nothing and starts nothing else.
+  # It runs only from the default branch, and GitHub may start it late; on a public repository it is free, and
+  # GitHub turns schedules off after 60 days with no activity in the repository.
+  # Each sweep is one short run. On a private repository those minutes are billed: every half hour is some 1,500
+  # minutes a month. Make it rarer ("11 * * * *" is hourly) or take these two lines out; a private repository can
+  # also stay on pull_request_target, which needs no policy there. Without it, such a status lasts until somebody
+  # comments on the pull request or pushes to it.
+  schedule:
+    - cron: "11,41 * * * *"
+  # To run the sweep by hand: Actions, factory-gate, Run workflow.
+  workflow_dispatch:
 
 permissions:
   statuses: write

@@ -50,17 +50,31 @@ class Branches(FakeGitHub):
     def _pr(self, number, head=None):
         pr = super()._pr(number, head)
         repo_id, owner, branch = self._from(number)
-        pr["head"].update(repo={"id": repo_id, "full_name": f"{owner}/r"}, ref=branch, label=f"{owner}:{branch}")
+        pr["head"].update(repo={"id": repo_id, "full_name": f"{owner}/r", "owner": {"login": owner}}, ref=branch, label=f"{owner}:{branch}")
+        pr["base"]["repo"]["id"] = OURS
         pr["merged_at"] = "2026-01-15T13:00:00Z" if number in self.merged else None
         return pr
+
+    def get(self, path):
+        if path.startswith("commits/") and path.endswith("/status"):
+            self.paths.append(path)
+            self._maybe_fail("status")
+            sha, latest = path.split("/")[1], {}
+            for at, state, description, context in self.statuses:
+                if at == sha:
+                    latest[context] = {"context": context, "state": state, "description": description}
+            return {"statuses": list(latest.values())}
+        return super().get(path)
 
     def pages(self, path, limit):
         if path.startswith("pulls?"):
             self.listings.append(path)
+            self._maybe_fail("listing")
             query = urllib.parse.parse_qs(path.split("?", 1)[1])
-            (state,), (label,) = query["state"], query["head"]
-            listed = [self._pr(n) for n in sorted(self.prs)]
-            return [p for p in listed if p["head"]["label"] == label and p["state"] == state]
+            listed = [self._pr(n) for n in sorted(self.prs, reverse=True)]     # the newest change first
+            if "head" in query:
+                listed = [p for p in listed if p["head"]["label"] == query["head"][0]]
+            return [p for p in listed if p["state"] == query["state"][0]][:limit]
         if path.startswith("commits/") and path.endswith("/pulls"):
             return [p for p in super().pages(path, limit) if p["head"]["repo"]["id"] == OURS]
         return super().pages(path, limit)
@@ -289,6 +303,13 @@ class Leftovers(unittest.TestCase):
         code, out = self.leftovers(self.MergedShop(), run(sha=MERGED_HEAD, title="pull request closed"))
         self.assertEqual(code, 0)
         self.assertIn("Leftovers of #42: opened issue #77", out)
+
+    def test_whether_it_merged_is_decided_from_the_api_not_from_the_runs_title(self):
+        # With the starter's `if:` taken out, every run comes here: the title says nothing to the program.
+        code, out = self.leftovers(self.MergedShop(), run(sha=MERGED_HEAD, title="pull request edited"))
+        self.assertIn("Leftovers of #42: opened issue #77", out)
+        code, out = self.leftovers(self.MergedShop(merged=False), run(sha=MERGED_HEAD, title="pull request closed"))
+        self.assertIn("Nothing to do", out)
 
     def test_one_closed_without_merging_or_not_found_gets_nothing(self):
         for shop in (self.MergedShop(merged=False), self.MergedShop()):

@@ -23,7 +23,12 @@ permissions:
 jobs:
   leftovers:
     # The run's title is a hint, and a fork can write any: the leftovers look up the pull request and whether it
-    # merged for themselves. A false hint can only start them for nothing or leave a merged change's remarks out.
+    # merged for themselves. A false hint can only start them for nothing, or leave a merged change's remarks out of
+    # the hopper (they stay in the review record on the pull request; nothing about merging depends on them). It is
+    # kept because without it this job starts on every pull request event, a billed minute each on a private
+    # repository. To decide without the title, delete the `if:` line: the job then runs every time and finds for
+    # itself whether a pull request with that head has just merged. Either way a closing whose head commit says
+    # `[skip ci]` starts nothing, because GitHub skips the pull request workflow itself.
     if: github.event.workflow_run.display_title == 'pull request closed'
     uses: theaiengineers/factory/.github/workflows/hopper-leftovers.yml@COMMIT
     with:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hosted factory floors on AWS Lambda: set up, updated and taken away the same way every time. docs/SERVERLESS.md.
 
-One floor is one function running the factory app (factory/on_lambda.py) at a public address of its own (a Lambda
+One floor is one function running the Open Factory Floor app (factory/on_lambda.py) at a public address of its own (a Lambda
 FUNCTION URL). It runs while somebody is asking and costs nothing while nobody is. Everything it must remember is
 outside it: a DynamoDB table of its own, its own folder of the kept bucket, and a KMS key that locks every token
 in the table. hosting/aws_floor.py is the same thing for a floor that is always on (App Runner); this reuses its
@@ -276,7 +276,7 @@ def function_there(aws: Aws, name: str) -> dict | None:
         return None
     config, uri = found.get("Configuration") or {}, (found.get("Code") or {}).get("ImageUri") or ""
     if (found.get("Tags") or {}).get("project") != "factory" or config.get("PackageType") != "Image" or not uri.endswith(SUFFIX) or ":" not in uri:
-        raise NotOurs(f"There is already a function called {function_name(name)} that this tool did not make (it has no tag project=factory, or does not run the factory's image). "
+        raise NotOurs(f"There is already a function called {function_name(name)} that this tool did not make (it has no tag project=factory, or does not run Open Factory Floor's image). "
                       "Nothing was changed: choose another name for the floor.")
     env, others = settings(config)
     if "FACTORY_SIGN_IN_SECRET" in others:

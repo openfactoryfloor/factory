@@ -663,7 +663,7 @@ def record(gh, number: int, result, context: str = review_gate.CONTEXT, run_gate
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="The factory's automatic reviewer.")
+    parser = argparse.ArgumentParser(description="Open Factory Floor's automatic reviewer.")
     steps = parser.add_subparsers(dest="step", required=True)
     one = steps.add_parser("review", help="read the pull request, ask the model, write the result")
     one.add_argument("--pr", type=int, required=True)

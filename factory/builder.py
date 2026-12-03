@@ -506,7 +506,7 @@ def workflows(text: str) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="The factory's builder.")
+    parser = argparse.ArgumentParser(description="Open Factory Floor's builder.")
     steps = parser.add_subparsers(dest="step", required=True)
     one = steps.add_parser("build", help="pick an item, let the model build it, write the result")
     two = steps.add_parser("record", help="open the pull request, or put the item in the bin")

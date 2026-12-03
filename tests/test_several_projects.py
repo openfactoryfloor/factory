@@ -651,6 +651,12 @@ class ThePage(unittest.TestCase):
         start = self.page.index(begin)
         return self.page[start:self.page.index(end, start)]
 
+    def test_the_app_is_called_by_the_projects_name_and_a_floor_is_still_a_factory_floor(self):
+        self.assertIn("<title>Open Factory Floor</title>", self.page)
+        self.assertIn("<h1>Open Factory Floor</h1>", self.page)
+        self.assertNotIn("The factory floor</", self.page)
+        self.assertIn("No factory floor here is open to you", self.page)       # one project's floor keeps its plain name
+
     def test_it_asks_which_floors_are_theirs_and_names_the_one_shown_in_the_address(self):
         choose = self.part("function chooseFloor()", "document.getElementById(\"floors\").addEventListener")
         self.assertIn("[asked, recall()].find(name => ids.includes(name)) || ids[0]", choose)      # the address's, else the last chosen, else the first: only ever one of theirs

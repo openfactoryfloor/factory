@@ -38,7 +38,9 @@ Colour is only ever a state, the primary button, or what you are acting on: a li
 
 ## Type
 
-The sites use the reader's own system fonts, set once as two custom properties: `--font-sans` for reading and `--font-mono` for labels, code, numbers and commit ids. The design was drawn with Geist and Geist Mono, but those would have to be fetched from another site, which the sites never do (below). If a face is wanted later, it can be added to the site's own files and put first in either list, and nothing else changes.
+The sites are set in [Geist and Geist Mono](https://github.com/vercel/geist-font), by the Geist Project Authors, used under the SIL Open Font License 1.1. Each is one variable font file (weights 100 to 900) kept in [`site/src/fonts/`](../site/src/fonts) with the licence beside it, and served by each site itself, with the licence published beside them as `/fonts/OFL.txt`. Nothing is fetched from another site (below).
+
+They are set once as two custom properties: `--font-sans` (Geist, then the reader's system faces) for reading, and `--font-mono` (Geist Mono, then the system's monospace faces) for labels, code, numbers and commit ids. The stylesheet's `@font-face` rules say `font-display: swap`, so words show at once in a system face and change to Geist when it has loaded; a browser that cannot load it keeps the system face. The build writes the fonts' published names, which carry a fingerprint, into the stylesheet, and a test pins each file's SHA-256, so neither can change without anybody noticing. To change a font, replace its file, update its fingerprint in `tests/test_site.py`, and keep its licence beside it.
 
 - **Display** (the home pages' opening heading): 40 to 88 px, semibold, tight tracking, sentence case with a full stop.
 - **Section headings**: 28 to 44 px, semibold, also with a full stop on the home pages. A guide's headings have none, because they are the guide's own.
@@ -110,10 +112,10 @@ The example line on the .org home is the one drawing left on the sites: stations
 
 ## Nothing from elsewhere
 
-The sites load nothing from any other site: no fonts, scripts, images or stylesheets. Their Content-Security-Policy (`hosting/aws_site.py`) lets a page load only its own stylesheet, its own script and its own images, and refuses any style or script written into the page. So:
+The sites load nothing from any other site: no fonts, scripts, images or stylesheets. Their Content-Security-Policy (`hosting/aws_site.py`) lets a page load only its own stylesheet, its own script, its own images and its own fonts (`font-src 'self'`), and refuses any style or script written into the page. So:
 
 - every style lives in `site/src/style.css`, as a class; a page never carries a `style` attribute or a `<style>` block;
 - a picture written into a page (the brand mark, the belt) uses only SVG attributes such as `fill` and `stroke`, never `style`;
-- fonts are the reader's own until a face is added to the site's own files.
+- the fonts are the sites' own files, named in the stylesheet's `@font-face` rules, never a link to a font service.
 
 This keeps the pages fast, keeps them working when another site is down, and means nobody else learns who reads them.

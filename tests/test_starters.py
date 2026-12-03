@@ -162,7 +162,8 @@ class AfterThePullRequestWorkflow(unittest.TestCase):
         old = [s for s in gate["jobs"]["gate"]["steps"]
                if s.get("if") == "github.event_name == 'pull_request_target' || github.event_name == 'issue_comment'"]
         self.assertEqual([s["run"] for s in old], ['python3 -m factory.review_gate --pr "$PR_NUMBER" --context "$CONTEXT"'])
-        self.assertEqual(set(gate["on"]["workflow_call"]["inputs"]), {"context", "factory_ref"})
+        self.assertEqual(set(gate["on"]["workflow_call"]["inputs"]), {"context", "factory_ref", "sweep_limit"})
+        self.assertNotIn("required", str(gate["on"]["workflow_call"]["inputs"]))
         reviewer = load(WORKFLOWS / "reviewer.yml")
         self.assertEqual(set(reviewer["on"]["workflow_call"]["inputs"]), {"factory_ref", "context", "pr", "force", "model", "wait_minutes"})
         self.assertIn("github.event_name != 'workflow_run'", reviewer["jobs"]["review"]["if"])
@@ -185,7 +186,7 @@ class Sweep(unittest.TestCase):
         self.assertEqual([s["if"] for s in steps], ["github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"])
         self.assertNotIn("PR_NUMBER", steps[0]["env"])
         self.assertEqual(gate["permissions"], {"statuses": "write", "pull-requests": "read", "contents": "read"})
-        self.assertEqual(set(gate["on"]["workflow_call"]["inputs"]), {"context", "factory_ref"})
+        self.assertEqual(gate["on"]["workflow_call"]["inputs"]["sweep_limit"]["default"], 20)
 
     def test_nothing_else_starts_on_a_schedule(self):
         for path in (ROOT / "starter/factory-reviewer.yml", ROOT / "starter/factory-leftovers.yml", WORKFLOWS / "review.yml"):

@@ -58,6 +58,12 @@ on:
         description: The version of the factory to run. Use the same ref as in `uses:`.
         type: string
         default: main
+      sweep_limit:
+        description: >-
+          Only for a sweep (started by schedule or workflow_dispatch): how many commits one sweep judges. Each costs
+          about ten requests of the workflow token's 1,000 an hour.
+        type: number
+        default: 20
     secrets:
       reviewer_key:
         description: >-
@@ -112,5 +118,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CONTEXT: ${{ inputs.context }}
+          LIMIT: ${{ inputs.sweep_limit }}
           FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
-        run: python3 -m factory.review_gate --sweep --context "$CONTEXT"
+        run: python3 -m factory.review_gate --sweep --limit "$LIMIT" --context "$CONTEXT"

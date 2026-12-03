@@ -393,15 +393,18 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None,
     return {**base, "tier": tier, "state": state, "description": description, "standard": standard}
 
 
-def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None, judging: dict | None = None, also=()) -> dict:
+def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None, judging: dict | None = None, also=(),
+             listing: list | None = None) -> dict:
     """The status for one commit: the worst decision among the open pull requests whose head commit it is.
 
     The commit is `sha`, or the current head of pull request `number` when `sha` is not given. Every open pull
     request GitHub lists on the commit is judged. The pull request asked about is added when it is open and on the
     commit but missing from the listing, which is always so for a pull request from a fork; so is each of `also`,
-    further pull requests known to have been on the commit, and so is every other open pull request from the same
-    fork's same branch on the commit (same_branch: a fork's branch opened into two branches). Pull requests from a
-    DIFFERENT fork on the same commit are not found this way; the sweep (`sweep`) judges them together.
+    further pull requests known to have been on the commit. And because GitHub's listing for a commit leaves out
+    every fork's pull request, every open pull request of the repository is read as well (open_pulls, or `listing`
+    when the caller has just read them) and each whose head is the commit is judged too, whatever fork or branch it
+    comes from. Otherwise two pull requests on one commit could each be judged alone, and the last to be judged
+    would decide the commit's status.
 
     Returns {"pr", "open", "head_sha", "state", "description", "results": [one per pull request judged]}. `state` is
     None when no open pull request is on the commit: there is nothing to judge and nothing should be written.
@@ -423,7 +426,7 @@ def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None, jud
                 more = gh.get(f"pulls/{int(other)}")
                 if more.get("state") == "open" and more["head"]["sha"] == head_sha:
                     subjects.append(more)
-        for more in same_branch(gh, pr, head_sha):
+        for more in on_commit(listing if listing is not None else open_pulls(gh), head_sha):
             if more["number"] not in [p["number"] for p in subjects]:
                 subjects.append(more)
         if not subjects:
@@ -452,63 +455,100 @@ def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None, jud
     return result
 
 
-def same_branch(gh, pr: dict, sha: str) -> list[dict]:
-    """The open pull requests whose head is `sha` from the same fork and branch as pull request `pr`. GitHub's list
-    of a commit's pull requests leaves out a fork's, so without this a comment on one of two pull requests from one
-    fork branch judged only that one, and whoever commented last decided the shared commit's status. [] for a pull
-    request from this repository (GitHub's list has those) or when GitHub does not say where its head came from."""
-    head, base = pr.get("head") or {}, pr.get("base") or {}
-    repo = head.get("repo") if isinstance(head.get("repo"), dict) else None
-    if not repo or type(repo.get("id")) is not int or repo["id"] == (base.get("repo") or {}).get("id"):
-        return []
-    owner = (repo.get("owner") or {}).get("login") if isinstance(repo.get("owner"), dict) else None
-    branch = head.get("ref")
-    if not isinstance(owner, str) or not owner or not isinstance(branch, str) or not branch:
-        return []
-    return from_run.pulls(gh, {"sha": sha.lower(), "repo_id": repo["id"], "owner": owner, "branch": branch}, "open")
+OPEN_CEILING = 1000               # open pull requests read; with more, the gate cannot be sure, and says `error`
 
 
-SWEEP_LIMIT = 20                 # pull requests judged by one sweep, the most recently changed first
+class TooMany(RuntimeError):
+    """More open pull requests than the gate will read: it cannot know every one on a commit."""
+
+
+def open_pulls(gh) -> list[dict]:
+    """Every open pull request of the repository, the most recently changed first: one request for each hundred.
+    Raises TooMany when there are more than OPEN_CEILING, rather than judge a commit on part of the picture."""
+    listed = gh.pages("pulls?state=open&sort=updated&direction=desc", OPEN_CEILING + 1)
+    if len(listed) > OPEN_CEILING:
+        raise TooMany(f"more than {OPEN_CEILING} open pull requests, so the gate cannot see every one on a commit")
+    return [p for p in listed if isinstance(p, dict) and type(p.get("number")) is int and p.get("state") == "open"
+            and isinstance((p.get("head") or {}).get("sha"), str) and from_run.SHA.fullmatch(p["head"]["sha"].lower())]
+
+
+def on_commit(listed: list[dict], sha: str) -> list[dict]:
+    """The pull requests in `listed` whose head is commit `sha`."""
+    return [p for p in listed if p["head"]["sha"].lower() == sha.lower()]
+
+
+SWEEP_LIMIT = 20                 # commits judged by one sweep
+STATUS_PAGES = 10                # pages of a commit's statuses read, a hundred a page, looking for the gate's own
 
 
 def current(gh, sha: str, context: str) -> tuple[str, str] | None:
-    """(state, description) of the status called `context` on commit `sha` now, or None when there is none."""
-    combined = gh.get(f"commits/{sha}/status")
-    for s in (combined or {}).get("statuses") or []:
-        if isinstance(s, dict) and s.get("context") == context:
-            return s.get("state"), s.get("description") or ""
-    return None
+    """(state, description) of the status called `context` on commit `sha` now, or None when there is none. GitHub
+    gives the latest status of each name, a page at a time: with many other names on the commit the gate's own may
+    be on a later page, and missing it would mean writing it again on every sweep."""
+    for page in range(1, STATUS_PAGES + 1):
+        combined = gh.get(f"commits/{sha}/status?per_page=100&page={page}") or {}
+        statuses = combined.get("statuses") or []
+        for s in statuses:
+            if isinstance(s, dict) and s.get("context") == context:
+                return s.get("state"), s.get("description") or ""
+        if len(statuses) < 100:
+            return None
+    raise RuntimeError(f"more than {STATUS_PAGES * 100} statuses on {sha[:7]}")
 
 
-def sweep(gh, args) -> int:
+def chosen(groups: dict[str, list[dict]], limit: int, slot: int) -> list[str]:
+    """Which commits a sweep judges, at most `limit`. All of them when there are no more than that. Otherwise half
+    are the commits whose pull requests changed most recently (a new push whose runs were skipped, a change of
+    base), and the rest are taken in turn from every commit, in the order of their ids, starting at a place that
+    moves on by that many with each sweep (`slot` counts sweeps): so every commit is reached within
+    len(groups) / (limit - limit // 2) sweeps, whatever order anybody arranges the changes in."""
+    if len(groups) <= limit:
+        return list(groups)
+    recent = sorted(groups, key=lambda sha: max(str(p.get("updated_at") or "") for p in groups[sha]), reverse=True)
+    picked = recent[:limit // 2]
+    ring = sorted(groups)
+    turn = limit - len(picked)
+    start = (slot * turn) % len(ring)
+    for sha in ring[start:] + ring[:start]:
+        if len(picked) == limit:
+            break
+        if sha not in picked:
+            picked.append(sha)
+    return picked
+
+
+def sweep(gh, args, now=None) -> int:
     """Judges the open pull requests as a push would, and corrects a status only where it is not what is there.
 
     It is for the two things a push does not put right: a status left standing when a pull request's base branch
     changes while its runs are skipped (a skip instruction such as `[skip ci]` in the head commit's message stops
-    the pull request workflow, and so the gate), and a pull request that never got a status at all. The most
-    recently changed `args.limit` pull requests are judged; when there are more, it says so. Pull requests that
-    share a head commit are judged together, whichever fork they come from, and the worst answer is the one that
-    stands, as for any commit. Nothing is posted and nothing else is started: a status written with the workflow's
-    own token starts no workflow. Closed pull requests are not read.
+    the pull request workflow, and so the gate), and a pull request that never got a status at all.
 
-    Fails closed: a pull request it cannot read keeps the status it has (the job then fails); one it reads but
-    cannot judge gets `error`, through `settle`. Returns the job's exit code."""
-    listed = [p for p in gh.pages("pulls?state=open&sort=updated&direction=desc", args.limit + 1)
-              if isinstance(p, dict) and type(p.get("number")) is int and p.get("state") == "open"
-              and isinstance((p.get("head") or {}).get("sha"), str) and from_run.SHA.fullmatch(p["head"]["sha"].lower())]
-    if len(listed) > args.limit:
-        print(f"More than {args.limit} open pull requests: only the {args.limit} most recently changed are judged this time.")
-        listed = listed[:args.limit]
-    groups: dict[str, list[int]] = {}
+    Every open pull request is read first (open_pulls; with more than OPEN_CEILING the sweep judges nothing and
+    fails), and they are grouped by head commit over the whole list. Only then are the commits to judge chosen
+    (`chosen`: at most `args.limit`, reaching every one in turn), and each is judged with every open pull request
+    on it, whichever fork or branch it comes from: the worst answer stands, as for any commit. Nothing is posted
+    and nothing else is started: a status written with the workflow's own token starts no workflow. Closed pull
+    requests are not read. A judge, where the factory file names one, is run for each pull request judged.
+
+    Fails closed: a commit it cannot read keeps the status it has (the job then fails); one it reads but cannot
+    judge gets `error`, through `settle`. Returns the job's exit code."""
+    listed = open_pulls(gh)
+    groups: dict[str, list[dict]] = {}
     for p in listed:
-        groups.setdefault(p["head"]["sha"].lower(), []).append(p["number"])
+        groups.setdefault(p["head"]["sha"].lower(), []).append(p)
+    picked = chosen(groups, args.limit, int((now or time.time)() // 1800))
+    if len(picked) < len(groups):
+        print(f"{len(groups)} commits are the head of an open pull request: {len(picked)} are judged this time, the "
+              "most recently changed and the next in turn of all of them.")
     code = 0
-    for sha, numbers in groups.items():
+    for sha in picked:
+        numbers = sorted(p["number"] for p in groups[sha])
         named = ", ".join(f"#{n}" for n in numbers)
         judging: dict = {}
         try:
             there = current(gh, sha, args.context)
-            result = evaluate(gh, numbers[0], sha, None, judging, numbers[1:])
+            result = evaluate(gh, numbers[0], sha, None, judging, numbers[1:], listing=listed)
             if result["state"] is None:
                 print(f"{named}: no longer open on {sha[:7]}.")
                 continue
@@ -518,6 +558,7 @@ def sweep(gh, args) -> int:
             print(f"{named}: {sha[:7]} has {there[0] if there else 'no status'}, and should be {result['state']}.")
             if args.dry_run:
                 continue
+            # Written as any run writes: then looked at again, with every open pull request read afresh.
             code = max(code, settle(gh, numbers[0], sha, args, judging, numbers[1:]))
         except Exception as e:  # noqa: BLE001
             print(f"{named}: could not be judged ({type(e).__name__}): the status on {sha[:7]} is left as it is.")
@@ -588,7 +629,7 @@ def main(argv: list[str] | None = None) -> int:
                        help="find the pull request from the workflow_run event this job was started by")
     which.add_argument("--sweep", action="store_true",
                        help="judge the open pull requests and correct any status that is not what it should be")
-    ap.add_argument("--limit", type=int, default=SWEEP_LIMIT, help="with --sweep: pull requests judged (default: %(default)s)")
+    ap.add_argument("--limit", type=int, default=SWEEP_LIMIT, help="with --sweep: commits judged (default: %(default)s)")
     ap.add_argument("--context", default=CONTEXT, help="name of the status to set (default: %(default)s)")
     ap.add_argument("--dry-run", action="store_true", help="print the decision; set nothing")
     args = ap.parse_args(argv)

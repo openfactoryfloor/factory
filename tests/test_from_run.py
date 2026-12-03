@@ -43,6 +43,8 @@ class Branches(FakeGitHub):
         super().__init__(prs, **kw)
         self.origin = dict(origin or {})              # number -> (repository id, owner, branch)
         self.listings, self.merged = [], set()
+        self.updated = {}                             # number -> when it last changed; by default, its number
+        self.others = 0                               # statuses of other names on every commit, before the gate's
 
     def _from(self, number):
         return self.origin.get(number, (OURS, "o", f"branch-{number}"))
@@ -53,17 +55,24 @@ class Branches(FakeGitHub):
         pr["head"].update(repo={"id": repo_id, "full_name": f"{owner}/r", "owner": {"login": owner}}, ref=branch, label=f"{owner}:{branch}")
         pr["base"]["repo"]["id"] = OURS
         pr["merged_at"] = "2026-01-15T13:00:00Z" if number in self.merged else None
+        pr["updated_at"] = self.updated.get(number, f"2026-01-{number % 28 + 1:02d}T10:00:00Z")
         return pr
 
     def get(self, path):
-        if path.startswith("commits/") and path.endswith("/status"):
+        if path.startswith("commits/") and "/status?" in path:
+            # GitHub's combined status: the latest of each name, a page at a time (30 when no size is asked for).
             self.paths.append(path)
             self._maybe_fail("status")
-            sha, latest = path.split("/")[1], {}
+            query = urllib.parse.parse_qs(path.split("?", 1)[1])
+            size, page = int(query.get("per_page", ["30"])[0]), int(query.get("page", ["1"])[0])
+            sha = path.split("/")[1]
+            latest = {f"other-{i}": {"context": f"other-{i}", "state": "success", "description": ""} for i in range(self.others)}
             for at, state, description, context in self.statuses:
                 if at == sha:
+                    latest.pop(context, None)
                     latest[context] = {"context": context, "state": state, "description": description}
-            return {"statuses": list(latest.values())}
+            every = list(latest.values())
+            return {"statuses": every[(page - 1) * size:page * size], "total_count": len(every)}
         return super().get(path)
 
     def pages(self, path, limit):
@@ -71,7 +80,7 @@ class Branches(FakeGitHub):
             self.listings.append(path)
             self._maybe_fail("listing")
             query = urllib.parse.parse_qs(path.split("?", 1)[1])
-            listed = [self._pr(n) for n in sorted(self.prs, reverse=True)]     # the newest change first
+            listed = sorted((self._pr(n) for n in self.prs), key=lambda p: p["updated_at"], reverse=True)   # newest change first
             if "head" in query:
                 listed = [p for p in listed if p["head"]["label"] == query["head"][0]]
             return [p for p in listed if p["state"] == query["state"][0]][:limit]

@@ -178,6 +178,7 @@ class FakeGitHub:
         self.heads, self.lag, self.bad_files = {}, {}, set()
         self.permissions, self.unknown, self.lookup_error, self.fork = {"reviewer": "write"}, (), None, False
         self.permission_reads, self.paths, self.file_reads, self.comment_reads, self.sibling_reads = [], [], [], 0, 0
+        self.open_reads = 0
 
     # what a test makes happen
     def open(self, number, base, files, comments=(), head=HEAD):
@@ -221,6 +222,11 @@ class FakeGitHub:
         return self._pr(int(path.rsplit("/", 1)[1]))
 
     def pages(self, path, limit):
+        if path.startswith("pulls?"):
+            # Every open pull request, as it is now; a fork's is listed here, unlike for a commit.
+            self._maybe_fail("open")
+            self.open_reads += 1
+            return [p for p in (self._pr(n) for n in sorted(self.prs)) if p["state"] == "open"]
         if path.startswith("commits/"):
             self._maybe_fail("siblings")
             self.sibling_reads += 1

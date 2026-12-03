@@ -18,6 +18,7 @@ This page is written for an agent setting it up with the repository's owner. A p
 |---|---|
 | `factory.yml` | The rules: which checks must pass, which changes need a review, which paths are risky and why |
 | `docs/REVIEW_STANDARD.md` | What a reviewer checks and how the result is recorded |
+| `.github/workflows/factory-pull-request.yml` | A workflow that does nothing when a pull request is opened or changed, so that the gate can start after it |
 | `.github/workflows/factory-gate.yml` | A few lines that call the factory's gate at one fixed version |
 | A paragraph in the notes agents read (`AGENTS.md`, `CLAUDE.md` or the contributor guide) | How work is done here now |
 
@@ -35,7 +36,7 @@ git ls-remote --tags --sort=-v:refname https://github.com/theaiengineers/factory
 
 Take the 40-character id on the line for the newest tag; if a second line for the same tag ends `^{}`, take that one instead. That commit id is the version. Write it down with the tag name; it is used in steps 3 and 6.
 
-Use v0.5.0 or later. The starter files and the preview this guide uses arrived in v0.2.0, and the starter's `never_skip` line is read from v0.5.0; an earlier version ignores that line.
+Use a version later than v0.75.0: the gate workflow in step 6 starts in a way that earlier versions cannot be started in. (The starter files and the preview this guide uses arrived in v0.2.0, and the starter's `never_skip` line is read from v0.5.0.)
 
 Get a copy of the factory at that version to work from, in a new directory outside the repository you are setting up:
 
@@ -98,16 +99,29 @@ Change the rules and run it again until the owner is content. Its limits: it see
 
 Copy `docs/REVIEW_STANDARD.md` from the factory to the same path in the repository, or point `standard:` in `factory.yml` at a standard the team already has. If the team writes its own, it must keep the record section word for word: the gate reads that marker and nothing else.
 
-## Step 6. Add the workflow
+## Step 6. Add the workflows
 
-Copy `starter/factory-gate.yml` from the factory to `.github/workflows/factory-gate.yml` and replace `COMMIT`, in both places, with the id from step 2. Then tidy the comment at the top: the lines about copying the file and finding the commit id have done their job; keep the two sentences that say when the workflow starts and that it never runs a pull request's code.
+Copy two files from the factory:
 
-**On a public repository GitHub may not start this workflow on a pull request.** Since about 2 December 2026 GitHub restricts the `pull_request_target` trigger on public repositories by default. In its words: "GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy." ([GitHub's note](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target).) The factory's workflows that start from that trigger are the gate's run when a pull request is opened or updated (its first status), the automatic reviewer's on the same, and the leftovers workflow's when one is closed. On a public project they do not start until the project's owner allows the trigger in the repository's Actions settings. The gate's run that follows a review record being posted (an issue comment) is not affected, and a private repository is not affected. These workflows never check out or run the pull request's own code. This says what is so: nothing in the factory changes it. Until then a pull request on a public project gets no first status from the gate; ask the owner before step 8 makes that status required.
+- `starter/factory-pull-request.yml` to `.github/workflows/factory-pull-request.yml`, unchanged. Keep its `name:`: the gate starts when a workflow of that name finishes.
+- `starter/factory-gate.yml` to `.github/workflows/factory-gate.yml`, and replace `COMMIT`, in both places, with the id from step 2. Then tidy the comment at the top: the lines about copying the file and finding the commit id have done their job; keep the sentences that say when the workflow starts and that it never runs a pull request's code.
+
+**Why there are two.** The gate has to set a status on a pull request, including one from a fork, and may need a secret (the automatic reviewer's key), and it must never run the pull request's code. A workflow started by `pull_request` cannot do that for a fork's pull request: GitHub gives it no secrets and a token that can only read. So `factory-pull-request.yml` starts on `pull_request` and does nothing else; it exists so that its finishing is something to start after. The gate starts on `workflow_run` when it finishes, which GitHub always runs from the default branch, with the repository's secrets and a token that can write. On a fork's pull request the small workflow is the fork's own copy, which the fork can change, so the gate believes nothing it says or leaves behind: it looks the pull request up through GitHub's API from the commit GitHub says the run was for, and reads that pull request's head as it is at that moment. No Actions policy is needed, on a public repository or a private one. (Until v0.75.0 the gate started from `pull_request_target`, which GitHub has not started on a public repository since 2 December 2026 unless the owner allows it by a policy.)
+
+What this means day to day, which the owner should know:
+
+- The gate's first status comes after the small workflow has run: usually some 10 to 30 seconds later than when the gate started straight from the pull request, the time GitHub takes to queue and start one more short job.
+- The pull request no longer shows a check called `gate / gate`. A run started by `workflow_run` belongs to the default branch, so its check is not shown on the pull request. The `independent-review` status is unchanged, and its "Details" link still leads to the run. The pull request shows `factory-pull-request / changed` instead. Never require that one: on a fork's pull request it is the fork's to make green.
+- On a public repository GitHub holds the workflows of a first-time contributor's pull request until a maintainer approves them (the repository's Actions setting says whose). Until then the gate does not report, so the pull request cannot merge. GitHub also runs no `pull_request` workflow while a pull request has a merge conflict; the gate reports once it is resolved.
+- A fork can change its own copy of `factory-pull-request.yml` so that it does not run, or rename it. The gate then does not report on that commit, and with `independent-review` required (step 8) the pull request cannot merge. Such a change is a change under `.github/workflows/`, so keep `.github/` out of `skip_when_only`: a change to the workflows must need a review.
+- One case is weaker than before. A status belongs to a commit. If a fork has stopped its copy running and then changes the pull request's base branch, or opens a second pull request from the same branch, the commit keeps the status it already had; the old trigger judged it again. That status is green only when a writer recorded a review of that very commit (which the old trigger also counted after a change of base), or when the commit needed no review, which a commit that changes the workflow cannot unless `.github/` is skipped.
+
+**Already set up with `pull_request_target`?** You need not move if the repository is private, or if its owner has allowed `pull_request_target` by an Actions policy: the old starters keep working, and a newer factory version serves them exactly as before. To move, in one pull request: add `factory-pull-request.yml`; in `factory-gate.yml` replace the `pull_request_target:` trigger and its `types:` line with the three `workflow_run:` lines from the new starter (keep `issue_comment`); move both commit ids to a version later than v0.75.0. Do the same for the reviewer and the leftovers if you have them (see [the automatic reviewer](AUTOMATIC_REVIEWER.md) and [hoppers](HOPPERS.md)). That pull request is judged by the workflows already on the default branch. On a public repository whose old trigger has stopped starting, it gets its status when its review record is posted: the gate's run on a comment was never affected. Once it has merged, every pull request is judged the new way from its next push.
 
 Check before you commit:
 
 - Both places carry the same full commit id. A tag name or a branch name there means the code that judges every change can be swapped without a review.
-- The `permissions` block is unchanged. The job needs to write one status and read pull requests, and nothing more.
+- The `permissions` block is unchanged. The job needs to write one status and read pull requests, and nothing more. `factory-pull-request.yml` has `permissions: {}`, no secrets and no checkout, and must keep them: on a fork's pull request it runs as the fork wrote it, so it is never given anything worth taking.
 - The file is valid YAML: `"$FACTORY/.venv/bin/python" -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1]))' .github/workflows/factory-gate.yml` prints nothing when it is.
 
 If the repository already enforces a review rule of its own and the owner wants to compare before switching, uncomment `context: independent-review-trial`. The gate then reports under that name beside the existing rule, and step 8 leaves it out of the required checks.
@@ -148,7 +162,7 @@ The order from here, since steps 8 and 9 take turns:
 - require these status checks: each test check from the readiness report, and `independent-review`;
 - do not let administrators bypass the rules. An administrator's merge that skips the gate is the one nobody will notice.
 
-Require `independent-review` by that exact name. A pull request also shows a check called `gate / gate`: that is the workflow job that works the answer out, and it is green when it reached an answer, whichever answer that was. Do not require it in place of the status.
+Require `independent-review` by that exact name. A pull request also shows a check called `factory-pull-request / changed`: that is the small workflow the gate starts after, and on a fork's pull request it is the fork's own. Do not require it. (A repository still on the old trigger shows `gate / gate` instead, the job that works the answer out, green whenever it reached an answer; do not require that either.)
 
 GitHub's own "required approvals" can stay at zero. The independent review is recorded as a comment and enforced by the status, and where one account does all the work nobody could give a GitHub approval anyway. A team that already requires approvals can keep them; the two do not conflict.
 
@@ -186,7 +200,7 @@ The summary is on the workflow run's page: follow the "Details" link beside the 
 
 On one that is waiting, have the reviewer from step 7 do a real review and post the record. The status should turn to passed once the workflow has run again, which the comment starts. Then push another commit to it: the status should go back to not passed, saying the review is for the earlier commit.
 
-If the status never appears, look at the workflow's runs. The usual causes: the workflow is not on the default branch yet; outside workflows are not allowed (readiness A1); `COMMIT` was not replaced. If it says `error`, the description says what could not be read; it is usually `factory.yml` failing to parse on the default branch.
+If the status never appears, look at the workflow's runs. The usual causes: the workflow is not on the default branch yet; outside workflows are not allowed (readiness A1); `COMMIT` was not replaced; `factory-pull-request.yml` is missing, renamed, or did not run on the pull request (a first-time contributor's runs waiting for approval, or a merge conflict). The gate's run says in its log which pull request it found for the commit, or that it found none. If it says `error`, the description says what could not be read; it is usually `factory.yml` failing to parse on the default branch.
 
 ## Step 10. Hand over
 
@@ -206,7 +220,7 @@ Tell the owner, in plain words:
 
 **The automatic reviewer's credential.** If you use the automatic reviewer, its model credential will one day expire or be withdrawn. Nothing merges unreviewed when it does, but reviews stop until a person replaces it. Add the health check so that somebody is told: see [when the credential stops working](AUTOMATIC_REVIEWER.md#when-the-credential-stops-working).
 
-**Turning it off.** Remove `independent-review` from the required checks, then remove the workflow. Do it in that order, or merging is blocked in between. Both are the owner's decision.
+**Turning it off.** Remove `independent-review` from the required checks, then remove the workflows (`factory-gate.yml`, and `factory-pull-request.yml` once nothing else starts after it). Do it in that order, or merging is blocked in between. Both are the owner's decision.
 
 **Seeing what happened.** `python3 -m factory.events export` writes out the record of each change (opened, reviewed, sent back, merged) from what GitHub already holds; test results are not in it yet. See [the record of every step](EVENTS.md). For a short report in plain words of where every open change stands, `python3 -m factory.status`: see [how is the factory getting on?](STATUS.md).
 

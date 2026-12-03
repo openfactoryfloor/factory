@@ -679,6 +679,8 @@ class SignIns(app.SignIns):
             if held.unsaved and not self._save(name, held):
                 return None
             now = self.clock()
+            if self._refused_at(held) is not None:       # GitHub has refused this very pair, and the record has not moved on since (`_here` has just looked)
+                return self._still_refused(name, held)
             if sent is not None:
                 if held.token != sent:
                     return held.token                    # renewed while this one waited
@@ -706,6 +708,12 @@ class SignIns(app.SignIns):
                 if found.version != held.version:
                     self._adopt(name, held, found)
                     return held.token
+                # GitHub is not offered a refresh token it has already refused: another copy's refusal of this very
+                # pair is written in the store, and is taken as this copy's own.
+                noted = self.store.get("refused/" + name)
+                if noted is not None and noted.value.get("version") == held.version and isinstance(noted.value.get("at"), (int, float)):
+                    held.refused = (held.version, min(now, noted.value["at"]))
+                    return self._still_refused(name, held)
                 try:
                     pair = signin.renew(self.client_id, held.refresh, self._secret() if held.web else None, self.opener)
                 except Exception:  # noqa: BLE001  GitHub could not be asked, which says nothing either way: the token held may still be good
@@ -714,7 +722,7 @@ class SignIns(app.SignIns):
                 if held.over:                            # signed out while GitHub was being asked: nothing is kept
                     return None
                 if pair is None:
-                    return self._said_no(name, held, fall_back)
+                    return self._said_no(name, held)
                 lasts = pair.get("lasts")
                 held.token, held.refresh, held.tried = pair["token"], pair.get("refresh") if lasts else None, None
                 held.token_until, held.early = (now + lasts if lasts else None), (min(app.RENEW_BEFORE, lasts / 2) if lasts else 0)
@@ -729,7 +737,7 @@ class SignIns(app.SignIns):
                 if not held.unsaved:                     # (a pair not yet saved keeps its lease until it lapses: nobody else spends the old token meanwhile)
                     quietly(lambda: self.store.release("renewing/" + name, owner))
 
-    def _said_no(self, name: str, held, fall_back):
+    def _said_no(self, name: str, held):
         """GitHub would not renew with the refresh token this copy holds. That ends the session only if that
         token is still the one kept. A lease is told by clocks, and a copy can stall: another copy may have
         renewed meanwhile, and then the token refused here was simply spent, by a renewal that worked.
@@ -737,9 +745,20 @@ class SignIns(app.SignIns):
         So the record is read again, for a little while. If it has moved on, the other copy's pair is taken up
         and nothing is removed. If it has not, the other copy may hold the new pair and not have saved it yet
         (it stalled, or the store would not take it): the record is left alone for RENEW_GRACE seconds from the
-        first such no, counted in the store so that it is one wait for all copies, and the token held goes on
-        being used while it is good. Only after that is the session ended, and then only the version this copy
-        read is removed: never a record somebody has renewed since."""
+        first such no (`_still_refused`). Only after that is the session ended, and then only the version this
+        copy read is removed: never a record somebody has renewed since.
+
+        WHILE IT WAITS, NOTHING IS SHOWN. GitHub has refused this pair, and whether that is a renewal that
+        worked elsewhere or the person's leave taken away cannot be told yet. So until the record moves on the
+        session opens nothing on this copy: not a reading it holds, not what the door said a minute ago. The
+        person sees the sign-in card, and is back where they were, without signing in, as soon as the other
+        copy's pair is kept.
+
+        WHEN THE WAIT BEGAN is held in two places: this copy's own memory, and a note in the store (so that
+        other copies wait from the same moment, and do not offer GitHub the refused token again). Whichever is
+        earlier counts. Somebody who can write the table and removes the note therefore restarts nothing here;
+        on a copy that had not yet met the refusal it buys one more ask of GitHub and one more wait, in which
+        that copy shows nothing either."""
         ends = time.monotonic() + RENEW_WAIT
         while True:
             found = self.store.get("session/" + name)
@@ -755,14 +774,26 @@ class SignIns(app.SignIns):
         now = self.clock()
         self.store.put_new("refused/" + name, {"at": now, "version": held.version}, until=now + 10 * RENEW_GRACE)
         first = self.store.get("refused/" + name)
-        if first is not None and first.value.get("version") != held.version:      # (a note left about an earlier pair says nothing of this one)
+        if first is not None and (first.value.get("version") != held.version or not isinstance(first.value.get("at"), (int, float))):      # (a note left about an earlier pair says nothing of this one)
             self.store.put("refused/" + name, {"at": now, "version": held.version}, until=now + 10 * RENEW_GRACE)
             first = None
-        if first is None or now - first.value["at"] < RENEW_GRACE:
-            held.tried = self.clock()
-            return fall_back
-        self._over(name, held, gone=True, version=held.version)
-        quietly(lambda: self.store.delete("refused/" + name))
+        held.refused = (held.version, min(now, first.value["at"]) if first is not None else now)
+        return self._still_refused(name, held)
+
+    @staticmethod
+    def _refused_at(held):
+        """When GitHub first refused the pair this copy holds, as far as this copy knows; None when it has not."""
+        refused = getattr(held, "refused", None)
+        return refused[1] if refused is not None and refused[0] == held.version else None
+
+    def _still_refused(self, name: str, held) -> None:
+        """GitHub has refused the pair held, and the kept record is still that pair's. Nothing is opened by it
+        (None), and nobody is asked anything: not GitHub, which has answered, and not the store, which the
+        caller has just read. When RENEW_GRACE seconds have gone by since the first refusal the session is
+        ended, for every copy: only the version this copy read."""
+        if self.clock() - self._refused_at(held) >= RENEW_GRACE:
+            self._over(name, held, gone=True, version=held.version)
+            quietly(lambda: self.store.delete("refused/" + name))
         return None
 
     def _wait_for(self, name: str, held, sent, fall_back):

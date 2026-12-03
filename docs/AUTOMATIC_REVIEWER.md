@@ -112,6 +112,8 @@ Copy `starter/factory-reviewer.yml` to `.github/workflows/factory-reviewer.yml` 
 
 Like the gate, it starts working once it is on the default branch.
 
+**On a public repository GitHub may not start the reviewer.** Since about 2 December 2026 GitHub restricts the `pull_request_target` trigger on public repositories by default. In its words: "GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy." ([GitHub's note](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target).) The factory's workflows that start from that trigger are the gate's run when a pull request is opened or updated (its first status), the automatic reviewer's on the same, and the leftovers workflow's when one is closed. On a public project they do not start until the project's owner allows the trigger in the repository's Actions settings. The gate's run that follows a review record being posted (an issue comment) is not affected, and a private repository is not affected. These workflows never check out or run the pull request's own code. This says what is so: nothing in the factory changes it. Starting it by hand ([below](#starting-one-by-hand)) does not use that trigger.
+
 ### 5. Add the health check
 
 Copy `starter/factory-reviewer-health.yml` to `.github/workflows/factory-reviewer-health.yml`, pinned to the same commit id. It needs v0.4.0 or later, and issues switched on for the repository. Once a month it checks that the reviewer can still reach its model and opens an issue when it cannot. See [when the credential stops working](#when-the-credential-stops-working).

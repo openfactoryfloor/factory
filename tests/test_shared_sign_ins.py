@@ -555,13 +555,67 @@ class Renewal(Shared):
         self.a.signed_in(sid), self.b.signed_in(sid)
         self.due()
         self.gh.how = "no"
-        self.assertEqual(self.a.token(sid), self.gh.issued[0])                 # the record has not moved: for a while the token held goes on, and nothing is removed
+        self.assertIsNone(self.a.token(sid))             # the record has not moved: for a while nothing is removed, and nothing is opened by it either
         self.assertIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
+        for _ in range(5):                               # however often they ask, on whichever copy, GitHub is not offered the refused token again
+            self.later(app.RENEW_AGAIN / 3)
+            self.assertEqual((self.a.token(sid), self.b.token(sid)), (None, None))
+        self.assertEqual(len(self.gh.refused), 1)
         self.later(shared.RENEW_GRACE)
         self.assertFalse(self.b.signed_in(sid))          # still refused, still unchanged, by whichever copy: the sign-in is over
         self.assertFalse(self.a.signed_in(sid))
         self.assertNotIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
         self.assertNotIn(shared.name_of(sid), json.loads(self.table.items[NAME + "|house"]["value"]["S"])["s"])
+
+    def test_removing_the_note_of_a_refusal_restarts_no_wait_and_shows_nothing(self):
+        sid = self.world.sign_in()
+        self.a.signed_in(sid), self.b.signed_in(sid)
+        self.due()
+        self.gh.how = "no"
+        note = f"{NAME}|refused/{shared.name_of(sid)}"
+        self.assertIsNone(self.a.token(sid))
+        self.assertIn(note, self.table.items)
+        for _ in range(4):                               # somebody who can write the table takes the note away, again and again
+            self.later(shared.RENEW_GRACE / 4 - 1)
+            self.table.items.pop(note, None)
+            self.assertIsNone(self.a.token(sid))         # A remembers when GitHub first said no: it asks nobody, and opens nothing
+            self.assertNotIn(note, self.table.items)     # (and does not write the note again for it)
+        self.assertEqual(len(self.gh.refused), 1)
+        self.later(5)
+        self.assertIsNone(self.a.token(sid))             # the wait A began is over when it was always going to be: the session is ended
+        self.assertNotIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
+        self.assertEqual(len(self.gh.refused), 1)
+
+    def test_a_copy_that_had_not_met_the_refusal_is_bought_one_ask_and_one_wait_by_a_removed_note_and_shows_nothing_in_it(self):
+        sid = self.world.sign_in()
+        self.a.signed_in(sid), self.b.signed_in(sid)
+        self.due()
+        self.gh.how = "no"
+        note = f"{NAME}|refused/{shared.name_of(sid)}"
+        self.assertIsNone(self.a.token(sid))
+        self.later(shared.RENEW_GRACE - 5)
+        self.assertIsNone(self.b.token(sid))             # B reads the note: GitHub is not asked, and B waits from A's first no
+        self.assertEqual(len(self.gh.refused), 1)
+        third = self.world.another()
+        del self.table.items[note]                       # the note is taken away before a copy that knows nothing of it is asked
+        self.assertIsNone(third.token(sid))              # it asks GitHub once, is refused, and begins a wait of its own: opening nothing
+        self.assertEqual(len(self.gh.refused), 2)
+        self.later(10)
+        self.assertIsNone(self.a.token(sid))             # A and B end the session when their wait was always going to end, whatever the third copy thinks
+        self.assertNotIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
+
+    def test_a_note_that_says_the_refusal_is_yet_to_come_does_not_make_the_wait_longer(self):
+        sid = self.world.sign_in()
+        self.a.signed_in(sid), self.b.signed_in(sid)
+        self.due()
+        self.gh.how = "no"
+        self.assertIsNone(self.a.token(sid))
+        name = shared.name_of(sid)
+        self.a.store.put("refused/" + name, {"at": self.world.now[0] + 10**6, "version": self.a.signins.local[name].version})
+        self.assertIsNone(self.b.token(sid))             # B takes the note for GitHub's answer, and counts from now, not from the time written in it
+        self.later(shared.RENEW_GRACE)
+        self.assertIsNone(self.b.token(sid))
+        self.assertNotIn(f"{NAME}|session/{name}", self.table.items)
 
     def test_when_github_cannot_be_asked_to_renew_nothing_is_decided_and_it_is_tried_again_later(self):
         sid = self.world.sign_in()
@@ -605,10 +659,11 @@ class Renewal(Shared):
         self.assertEqual(self.b.token(sid), self.gh.issued[0])                 # within the lease nobody else spends anything
         self.assertEqual(self.gh.renewals, 1)
         self.later(shared.RENEW_LEASE + 1)
-        self.assertEqual(self.b.token(sid), self.gh.issued[0])                 # GitHub refuses the spent token; A might yet save, for all B knows
+        self.assertIsNone(self.b.token(sid))             # GitHub refuses the spent token; A might yet save, for all B knows: nothing is removed, and nothing opened
+        self.assertIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
         self.later(shared.RENEW_GRACE)
         self.assertIsNone(self.b.token(sid))             # nobody did: the session ends, and they sign in again
-        self.assertEqual(len(self.gh.refused), 2)
+        self.assertEqual(len(self.gh.refused), 1)        # and GitHub was offered the spent token once, not again at the end of the wait
         self.assertNotIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
         self.assertTrue(self.b.signed_in(self.world.sign_in(self.b, self.b)))
 
@@ -667,13 +722,12 @@ class Renewal(Shared):
         self.due()
         first, go, got = self.stalled(sid, "after")
         self.later(shared.RENEW_LEASE + 5)
-        self.assertEqual(self.b.token(sid), self.gh.issued[0])                 # B is refused the spent token, and leaves the record alone: A may hold the new pair
+        self.assertIsNone(self.b.token(sid))             # B is refused the spent token, and leaves the record alone: A may hold the new pair. Meanwhile B opens nothing
         self.assertIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
         go.set()
         first.join(10)
         self.assertEqual(got, [self.gh.issued[2]])       # A woke and saved it
-        self.later(app.RENEW_AGAIN)
-        self.assertEqual(self.b.token(sid), self.gh.issued[2])
+        self.assertEqual(self.b.token(sid), self.gh.issued[2])                 # and B's very next request takes it up: no half minute's wait, and nobody signs in again
         self.assertEqual((self.gh.renewals, len(self.gh.refused)), (2, 1))
 
     def test_copies_whose_clocks_are_a_hundred_seconds_apart_sign_nobody_out_at_any_renewal(self):
@@ -703,10 +757,9 @@ class Renewal(Shared):
         self.assertGreaterEqual(len([1 for op, name, *_ in self.table.asked if op == "PutItem" and "|session/" in name]), 4)      # tried again within the request
         self.table.how = self.gh.after_renewal = None
         self.later(shared.RENEW_LEASE + 1)               # the request went elsewhere, and A's lease has lapsed
-        self.assertEqual(self.b.token(sid), self.gh.issued[0])                 # B is refused the spent token and removes nothing
+        self.assertIsNone(self.b.token(sid))             # B is refused the spent token, removes nothing, and opens nothing
         self.assertEqual(self.a.token(sid), self.gh.issued[2])                 # A, asked again, saves what it held
-        self.later(app.RENEW_AGAIN)
-        self.assertEqual(self.b.token(sid), self.gh.issued[2])
+        self.assertEqual(self.b.token(sid), self.gh.issued[2])                 # and B takes it up at its next request
         self.assertEqual(len(self.gh.refused), 1)
 
     def test_a_pair_that_is_never_saved_ends_the_session_for_every_copy_alike(self):

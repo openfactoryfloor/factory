@@ -6,7 +6,7 @@ published and taken away the same way every time. See docs/SITES.md.
     python3 hosting/aws_site.py publish org --from site/out/org [--bucket B --distribution ID] [--plan]
     python3 hosting/aws_site.py contact com --zone ZONEID [--per-hour 20] [--per-day 100] [--plan]
     python3 hosting/aws_site.py recipient com [--plan]          (reads the address from standard input)
-    python3 hosting/aws_site.py publisher org --repo theaiengineers/factory [--make-provider] [--plan]
+    python3 hosting/aws_site.py publisher org --repo theaiengineers/factory [--subject-prefix PREFIX] [--make-provider] [--plan]
     python3 hosting/aws_site.py list
     python3 hosting/aws_site.py delete org [--yes]
 
@@ -43,7 +43,10 @@ messages, reading the address from standard input: never from an argument, and n
 
 `publisher NAME --repo OWNER/REPO` makes the role GitHub Actions takes, by OIDC, to publish the site: only from that
 repository's main branch, and only to list, put and delete files in that site's bucket and invalidate that
-distribution.
+distribution. Run again, it brings the role's trust up to what was asked, and says so, or changes nothing if it already
+matches. If GitHub Actions is refused with "Not authorized to perform sts:AssumeRoleWithWebIdentity", the repository
+uses GitHub's subject that carries numeric ids: find it with `gh api repos/OWNER/REPO/actions/oidc/customization/sub`
+and pass its `sub_claim_prefix` (such as repo:OWNER@123/REPO@456) as `--subject-prefix`. This tool never asks GitHub.
 
 `delete NAME` says what it would remove and removes nothing; `delete NAME --yes [--zone ZONEID]` removes it all, in a
 safe order, and only if every part is this tool's own (with --zone, the A and AAAA records that point at it too). It leaves the log group, the DNS record that proved the certificate and
@@ -66,6 +69,7 @@ import secrets
 import shlex
 import sys
 import tempfile
+import urllib.parse
 import zipfile
 
 _spec = importlib.util.spec_from_file_location("aws_serverless", pathlib.Path(__file__).with_name("aws_serverless.py"))
@@ -80,6 +84,9 @@ NAME = re.compile(r"[a-z][a-z0-9-]{0,19}")
 DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
 REPO = floor.REPO
 ZONE = floor.ZONE
+# What GitHub calls a sub_claim_prefix for a repository: repo:OWNER/REPO, or, for newer repositories, the same with
+# each name's numeric id (repo:OWNER@123/REPO@456). Nothing else: no wildcard, no space, no further colon.
+SUBJECT_PREFIX = re.compile(r"repo:([A-Za-z0-9][A-Za-z0-9-]{0,38})(?:@([0-9]{1,20}))?/([A-Za-z0-9._-]{1,100})(?:@([0-9]{1,20}))?")
 CERT_REGION = "us-east-1"                                # CloudFront takes certificates from here only
 CLOUDFRONT_ZONE = "Z2FDTNDATAQYW2"                       # the hosted zone every CloudFront address is in, for an alias record (the same in every account)
 CACHING_OPTIMIZED = "658327ea-f89d-4fab-a63d-7e88639e58f6"      # AWS's own cache policy that keeps what the bucket says (Cache-Control), and compresses
@@ -730,7 +737,10 @@ def role_there(aws: Aws, role: str, name: str, leaves: tuple) -> dict | None:
     attached = aws("iam", "list-attached-role-policies", "--role-name", role).get("AttachedPolicies") or []
     if not ours((found.get("Role") or {}).get("Tags"), name) or attached or set(inline) - set(leaves):
         raise NotOurs(f"There is already a role called {role} that this tool did not make, or that allows other things. Nothing was changed.")
-    return {"arn": found["Role"]["Arn"], "inline": inline}
+    trust = found["Role"].get("AssumeRolePolicyDocument")
+    if isinstance(trust, str):                              # the API gives it URL-encoded; the `aws` command usually decodes it
+        trust = json.loads(urllib.parse.unquote(trust))
+    return {"arn": found["Role"]["Arn"], "inline": inline, "trust": trust}
 
 
 def log_there(aws: Aws, name: str, account: str, region: str) -> dict | None:
@@ -987,9 +997,23 @@ def oidc_provider(aws: Aws, account: str, make: bool) -> str:
     return made["OpenIDConnectProviderArn"]
 
 
-def publisher_trust(provider: str, repo: str) -> dict:
+def subject_prefix(repo: str, prefix: str | None) -> str:
+    """The start of the token subject GitHub gives this repository's workflows: repo:OWNER/REPO unless told otherwise.
+    What is told must be exactly that, or that with both names' numeric ids, for the same OWNER/REPO."""
+    if prefix is None:
+        return f"repo:{repo}"
+    found = SUBJECT_PREFIX.fullmatch(prefix)
+    owner, name = repo.split("/", 1)
+    if (not found or bool(found.group(2)) != bool(found.group(4))
+            or found.group(1).lower() != owner.lower() or found.group(3).lower() != name.lower()):
+        raise Stop(f"--subject-prefix is the sub_claim_prefix GitHub gives {repo}: repo:{repo}, or repo:{owner}@ID/{name}@ID with both numeric ids "
+                   f"(see `gh api repos/{repo}/actions/oidc/customization/sub`). Nothing was asked of AWS.")
+    return prefix
+
+
+def publisher_trust(provider: str, prefix: str) -> dict:
     return {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Federated": provider}, "Action": "sts:AssumeRoleWithWebIdentity",
-                                                    "Condition": {"StringEquals": {f"{GITHUB_OIDC}:aud": "sts.amazonaws.com", f"{GITHUB_OIDC}:sub": f"repo:{repo}:ref:refs/heads/main"}}}]}
+                                                    "Condition": {"StringEquals": {f"{GITHUB_OIDC}:aud": "sts.amazonaws.com", f"{GITHUB_OIDC}:sub": f"{prefix}:ref:refs/heads/main"}}}]}
 
 
 def publisher_leave(bucket: str, distribution_arn: str) -> dict:
@@ -999,7 +1023,8 @@ def publisher_leave(bucket: str, distribution_arn: str) -> dict:
         {"Effect": "Allow", "Action": "cloudfront:CreateInvalidation", "Resource": distribution_arn}]}
 
 
-def publisher(aws: Aws, name: str, repo: str, make_provider: bool) -> int:
+def publisher(aws: Aws, name: str, repo: str, make_provider: bool, prefix: str | None = None) -> int:
+    prefix = subject_prefix(repo, prefix)
     account = aws.account()
     if bucket_state(aws, name, account) != "ours":
         raise Stop(f"There is no site called {name} here yet: make it with `create {name} …` first.")
@@ -1009,16 +1034,19 @@ def publisher(aws: Aws, name: str, repo: str, make_provider: bool) -> int:
     role = publisher_name(name)
     held = role_there(aws, role, name, (SITE_LEAVE,))
     provider = oidc_provider(aws, account, make_provider)
-    trust = json.dumps(publisher_trust(provider, repo))
+    wanted = publisher_trust(provider, prefix)
+    trust = json.dumps(wanted)
     if held is None:
         arn = aws("iam", "create-role", "--role-name", role, "--description", f"Publishes the site {name}, from {repo}'s main branch only", "--max-session-duration", "3600",
                   "--assume-role-policy-document", trust, "--tags", json.dumps(tags(name)))["Role"]["Arn"]
     else:
         arn = held["arn"]
-        aws("iam", "update-assume-role-policy", "--role-name", role, "--policy-document", trust)
+        if held.get("trust") != wanted:
+            aws("iam", "update-assume-role-policy", "--role-name", role, "--policy-document", trust)
+            aws.say(f"Updated who may take the role {role}: now a token whose subject is {prefix}:ref:refs/heads/main.")
     aws("iam", "put-role-policy", "--role-name", role, "--policy-name", SITE_LEAVE, "--policy-document", json.dumps(publisher_leave(bucket_name(name, account), dist["arn"])))
     upper = name.upper().replace("-", "_")
-    aws.say(f"The role {arn} may be taken by GitHub Actions running on the main branch of {repo}, and by nothing else. It may list, put and delete files in "
+    aws.say(f"The role {arn} may be taken by GitHub Actions running on the main branch of {repo} (token subject {prefix}:ref:refs/heads/main), and by nothing else. It may list, put and delete files in "
             f"{bucket_name(name, account)} and invalidate the distribution {dist['id']}, and do nothing else.")
     aws.say(f"Set these as variables of {repo} (Settings, Secrets and variables, Actions, Variables). None is a secret:")
     aws.say(f"  SITE_{upper}_ROLE={arn}\n  SITE_{upper}_BUCKET={bucket_name(name, account)}\n  SITE_{upper}_DISTRIBUTION={dist['id']}\n  SITE_REGION={aws.region()}")
@@ -1283,6 +1311,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None, stdin=None) -> i
     pub = sub.add_parser("publisher", help="make the role GitHub Actions takes to publish a site")
     pub.add_argument("name")
     pub.add_argument("--repo", required=True, help="OWNER/REPO whose main branch may publish")
+    pub.add_argument("--subject-prefix", default=None, help="the repository's sub_claim_prefix, from `gh api repos/OWNER/REPO/actions/oidc/customization/sub`, "
+                     "when GitHub gives it a subject with numeric ids (repo:OWNER@ID/REPO@ID)")
     pub.add_argument("--make-provider", action="store_true", help="add GitHub Actions' OpenID Connect provider to the account if it has none")
     pub.add_argument("--plan", action="store_true", help="ask AWS nothing and change nothing")
     gone = sub.add_parser("delete", help="say what a site has; with --yes, remove it all")
@@ -1330,9 +1360,10 @@ def main(argv: list[str] | None = None, aws: Aws | None = None, stdin=None) -> i
         if args.what == "publisher":
             if not REPO.fullmatch(args.repo):
                 raise Stop("--repo is OWNER/REPO.")
+            prefix = subject_prefix(args.repo, args.subject_prefix)
             if args.plan:
                 aws = planned(aws, site=True, name=args.name)
-            return publisher(aws, args.name, args.repo, args.make_provider)
+            return publisher(aws, args.name, args.repo, args.make_provider, prefix)
         return delete(aws, args.name, args.yes, args.zone or None)
     except Stop as e:
         print(str(e), file=sys.stderr)

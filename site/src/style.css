@@ -1,6 +1,10 @@
 /* Open Factory Floor: the one stylesheet of both sites. The look is called Control Room, and docs/DESIGN.md says
    what each part is for. Dark only. Colour is only ever a state (amber in work, green passed, red sent back) or the
-   one primary button. Nothing here is loaded from anywhere else: the fonts are the reader's own system fonts. */
+   one primary button. Nothing here is loaded from anywhere else: the fonts, Geist and Geist Mono, are the site's own
+   files (site/src/fonts/, SIL Open Font License; the build writes in their published names). */
+
+@font-face { font-family: "Geist"; src: url("fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono-Variable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
 
 :root {
   /* Grounds and rules */
@@ -34,9 +38,9 @@
   --brass: #C8A15A;
   --steel: #5A6673;
   --steel-dark: #2F3741;
-  /* Type: system faces for now. A self-hosted face can be put first in either list later. */
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  /* Type: the site's own Geist and Geist Mono, then the reader's system faces while they load or if they cannot. */
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   /* Measure */
   --wide: 1240px;
   --gutter: 16px;

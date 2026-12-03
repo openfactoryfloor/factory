@@ -226,9 +226,9 @@ def names(domain: str, www: bool) -> list[str]:
 
 def csp() -> str:
     """The Content-Security-Policy: what the built sites really load (site/build.py), and nothing else. Their own
-    stylesheet, script and icon; no inline script or style; nothing framed, nothing framing them; no form posted
+    stylesheet, script, pictures and fonts; no inline script or style; nothing framed, nothing framing them; no form posted
     anywhere (the form sends by script, to its own site's /api/contact)."""
-    return ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; "
+    return ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; manifest-src 'self'; "
             "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests")
 
 

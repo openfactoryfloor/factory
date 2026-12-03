@@ -5,7 +5,7 @@ Open Factory Floor has two small websites, both built from this repository and s
 - **openfactoryfloor.org** is the open-source home: what the factory is, how it works, how to set it up yourself for free, every guide in this `docs/` folder (each made into a page, so there is one copy to keep right), and how to contribute.
 - **openfactoryfloor.com** is the commercial side. For now it is one page saying hosted floors are coming, with a form to register interest, and a page saying exactly what happens to what is typed in it.
 
-Both are plain HTML, one small stylesheet, six station icons and, on the .com only, one small script for the form. Nothing is loaded from anybody else's servers, and there are no cookies and no trackers. How they look, and the rules for changing that, are in [the look of the sites](DESIGN.md).
+Both are plain HTML, one small stylesheet, two fonts (Geist and Geist Mono, with their licence), six station icons and, on the .com only, one small script for the form. Nothing is loaded from anybody else's servers, and there are no cookies and no trackers. How they look, and the rules for changing that, are in [the look of the sites](DESIGN.md).
 
 ## What is where
 
@@ -13,6 +13,7 @@ Both are plain HTML, one small stylesheet, six station icons and, on the .com on
 |---|---|
 | [`site/build.py`](../site/build.py) | Builds both sites into `site/out/org/` and `site/out/com/` (not kept in git) |
 | [`site/src/`](../site/src) | The words of each page (`org-*.html`, `com-*.html`), the stylesheet, the icon and the form's script |
+| [`site/src/fonts/`](../site/src/fonts) | The two fonts, Geist and Geist Mono, and their licence (`OFL.txt`, published beside them as `/fonts/OFL.txt`) |
 | [`site/src/art/`](../site/src/art) | The six station icons, one file each, from the Phosphor set (its MIT licence notice is beside them): [replacing one](DESIGN.md#replacing-a-station-icon) is replacing its file |
 | [`site/markup.py`](../site/markup.py) | Turns the guides' Markdown into HTML |
 | [`hosting/contact/handler.py`](../hosting/contact/handler.py) | The form's backend: a small AWS Lambda function that sends one email through Amazon SES |
@@ -46,7 +47,9 @@ python3 hosting/aws_site.py publisher com --repo theaiengineers/factory
 
 `create` makes a private bucket, a certificate proved by a DNS record in the Route 53 zone you name, a CloudFront distribution that alone may read the bucket, and the DNS records for the name and `www.`. It waits for the certificate (usually a few minutes); stopped anywhere, it carries on when run again. Add `--plan` to `create`, `publish`, `contact`, `recipient` or `publisher` to see every command a first run would send, without asking AWS anything.
 
-The pages are served over HTTPS only (plain http is sent to https), TLS 1.2 or later, HTTP/2 and HTTP/3, compressed, with HSTS, `nosniff`, no framing, a referrer policy and a strict Content-Security-Policy that lets a page load only the site's own stylesheet, script and icon. `/guides/setup/` is served from `guides/setup/index.html`, an address without its last slash is sent to the one with it, and `www.` is sent to the bare name.
+The pages are served over HTTPS only (plain http is sent to https), TLS 1.2 or later, HTTP/2 and HTTP/3, compressed, with HSTS, `nosniff`, no framing, a referrer policy and a strict Content-Security-Policy that lets a page load only the site's own stylesheet, script, pictures and fonts. `/guides/setup/` is served from `guides/setup/index.html`, an address without its last slash is sent to the one with it, and `www.` is sent to the bare name.
+
+**After a change to the headers.** The headers live in the site's CloudFront response headers policy, which `create` makes; `publish` never touches it. So when this tool's headers change, run `create` once more for each existing site, with the same arguments it was made with (`--plan` first shows what it would send). On a site that is already there it makes nothing new: each part that is already as this tool makes it is left alone (and one that is not is put back), and the response headers policy, which now differs, is rewritten in place (`update-response-headers-policy`, saying "Rewrote the site's response headers as this tool makes them.") when it differs; the distribution keeps the same policy, so the new headers reach readers as CloudFront spreads the change, with nothing to publish again. Version 0.82.0 is such a change: it adds `font-src 'self'` so the sites may load their own fonts. Until `create` has been run again, a site still sends the old policy, browsers refuse the fonts, and the pages simply show in the reader's system fonts.
 
 `publisher` makes the role GitHub Actions takes to publish one site: it may be taken only by a workflow running on this repository's `main` branch, and may only list, put and delete files in that site's bucket and refresh that site's distribution. It needs the account's OpenID Connect provider for GitHub; if there is none it says the one command that adds it, or `--make-provider` adds it. Run again, it brings the role's trust up to what was asked and says so, or changes nothing if it already matches.
 
@@ -54,7 +57,7 @@ If the workflow is refused with "Not authorized to perform sts:AssumeRoleWithWeb
 
 `publisher` prints the repository variables to set (none is secret): `SITE_REGION`, and for each site `SITE_ORG_ROLE`, `SITE_ORG_BUCKET`, `SITE_ORG_DISTRIBUTION` (and the same with `COM`). From then on every push to `main` that changes `docs/`, `site/` or `README.md` builds both sites, runs their tests, and publishes each site whose variables are set. It can also be run by hand from the Actions tab. It never runs on a pull request.
 
-To publish from your own machine instead: `python3 site/build.py`, then `python3 hosting/aws_site.py publish org --from site/out/org`. Only the files that changed are sent. Given `--bucket`, it writes only to the site's own bucket (`factory-site-NAME-ACCOUNT`, tagged as that site's), and refuses any other before anything is written or removed. Files whose names carry a fingerprint (the stylesheet and the script) may be cached for a year; everything else for five minutes.
+To publish from your own machine instead: `python3 site/build.py`, then `python3 hosting/aws_site.py publish org --from site/out/org`. Only the files that changed are sent. Given `--bucket`, it writes only to the site's own bucket (`factory-site-NAME-ACCOUNT`, tagged as that site's), and refuses any other before anything is written or removed. Files whose names carry a fingerprint (the stylesheet, the script, the fonts and the station icons) may be cached for a year; everything else for five minutes.
 
 ## The interest form
 

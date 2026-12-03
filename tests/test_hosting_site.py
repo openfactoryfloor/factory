@@ -518,8 +518,8 @@ class Create(unittest.TestCase):
         for rule in ("default-src 'none'", "script-src 'self'", "style-src 'self'", "frame-ancestors 'none'", "form-action 'none'", "base-uri 'none'", "connect-src 'self';"):
             self.assertIn(rule, csp)
         self.assertNotIn("lambda-url", csp)
-        for rule in ():
-            self.assertIn(rule, csp)
+        self.assertEqual(csp, "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; manifest-src 'self'; "
+                              "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests")
         self.assertNotIn("unsafe", csp)
         (fn,) = cloud.functions.values()
         self.assertEqual(fn["live"], fn["comment"])                      # published, not only written

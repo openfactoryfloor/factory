@@ -66,7 +66,15 @@ ART = {
     "watch": "A pulse line, as on a heart monitor.",
     "record": "A scroll.",
 }
-ART_NOTICES = {"LICENSE-phosphor.txt"}                  # kept beside the pictures, never published
+ART_NOTICES = {"LICENSE-phosphor.txt"}
+
+# The typefaces, Geist and Geist Mono (github.com/vercel/geist-font), served from each site itself. Their licence, the
+# SIL Open Font License, travels with them: it is kept beside them in site/src/fonts/ and published beside them on
+# both sites as /fonts/OFL.txt. The stylesheet names each font as url("fonts/NAME.woff2"); the build writes in the
+# fingerprinted name it is published under.
+FONTS = ("Geist-Variable.woff2", "GeistMono-Variable.woff2")
+FONT_LICENCE = "OFL.txt"
+FONT_URL = re.compile(r"""url\(\s*(["']?)fonts/([^"')\s]+)\1\s*\)""")                  # kept beside the pictures, never published
 ART_KINDS = (".svg", ".png")                             # what hosting/aws_site.py knows how to serve
 
 # The small mark beside the name: a station's housing over the belt, with one change in it.
@@ -282,16 +290,16 @@ def source_page(name: str) -> tuple[dict, str]:
 
 # What a picture on the sites never needs, each with the words that say so. A picture is shown through <img>, where
 # a browser runs none of these anyway; refusing them keeps every picture plain enough to be read and trusted at a glance.
-NEVER_IN_A_PICTURE = (
-    (r"<script\b", "a script"),
-    (r"<style\b|[\s:]style\s*=", "a style"),
+NEVER_IN_A_PICTURE = (                                  # P: any namespace prefix on an element's name (<svg:script>)
+    (r"<P(script)\b", "a script"),
+    (r"<P(style)\b|[\s:]style\s*=", "a style"),
     (r"href\s*=", "a link (an href, however it is prefixed)"),
     (r"[\s:]on[a-z]+\s*=", "an event handler"),
-    (r"<(set|animate|animateMotion|animateTransform|animateColor|mpath|discard)\b", "an animation"),
-    (r"<use\b", "a <use> of another part"),
-    (r"<foreignObject\b", "a <foreignObject>"),
-    (r"<(image|feImage|iframe|embed|object|audio|video|canvas)\b", "an embedded image or other content"),
-    (r"<a\b", "a link"),
+    (r"<P(set|animate|animateMotion|animateTransform|animateColor|mpath|discard)\b", "an animation"),
+    (r"<P(use)\b", "a <use> of another part"),
+    (r"<P(foreignObject)\b", "a <foreignObject>"),
+    (r"<P(image|feImage|iframe|embed|object|audio|video|canvas)\b", "an embedded image or other content"),
+    (r"<P(a)\b", "a link"),
     (r"<!(DOCTYPE|ENTITY)", "a document type or entity"),
     (r"<\?xml-stylesheet", "a stylesheet"),
     (r"@import|url\(\s*(?!['\"]?#)", "something fetched from a web address"),
@@ -302,7 +310,7 @@ NEVER_IN_A_PICTURE = (
 def check_plain_svg(where: str, text: str) -> None:
     """Stop the build if an SVG carries anything a plain picture never needs."""
     for pattern, words in NEVER_IN_A_PICTURE:
-        if re.search(pattern, text, flags=re.I):
+        if re.search(pattern.replace("<P", r"<\s*(?:[\w.-]+:)?"), text, flags=re.I):
             raise Broken(f"{where} has {words}, which a picture on the sites may not have.")
 
 
@@ -472,8 +480,16 @@ def file_for(path: str) -> str:
 
 def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
     """Make both sites. -> {"org": {file: bytes}, "com": {…}}, also written under `out`."""
-    css_bytes = (SRC / "style.css").read_bytes()
+    fonts = {name: (f"fonts/{name[:-len('.woff2')]}.{fingerprint(data)}.woff2", data)
+             for name, data in ((n, (SRC / "fonts" / n).read_bytes()) for n in FONTS)}
+
+    def font_url(m):
+        if m.group(2) not in fonts:
+            raise Broken(f"site/src/style.css names the font {m.group(2)}, which is not one of FONTS in site/build.py.")
+        return f'url("/{fonts[m.group(2)][0]}")'
+    css_bytes = FONT_URL.sub(font_url, (SRC / "style.css").read_text(encoding="utf-8")).encode()
     css = f"style.{fingerprint(css_bytes)}.css"
+    licence = (SRC / "fonts" / FONT_LICENCE).read_bytes()
     js_bytes = (SRC / "form.js").read_bytes()
     js = f"form.{fingerprint(js_bytes)}.js"
     guides = Guides()
@@ -483,6 +499,9 @@ def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
     for site in ("org", "com"):
         files = sites[site]
         files[css] = css_bytes
+        for file, data in fonts.values():
+            files[file] = data
+        files["fonts/OFL.txt"] = licence
         icon = (SRC / "favicon.svg").read_bytes()
         check_plain_svg("site/src/favicon.svg", icon.decode("utf-8"))
         files["favicon.svg"] = icon

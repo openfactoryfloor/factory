@@ -1,5 +1,6 @@
 """site/build.py: the two sites, openfactoryfloor.org and openfactoryfloor.com, built from site/src and docs/.
 Nothing here reaches the network: the sites are built into a temporary directory and read back."""
+import hashlib
 import html
 import importlib.util
 import pathlib
@@ -131,7 +132,38 @@ class Built(unittest.TestCase):
             text = files[css[0]].decode()
             self.assertNotIn("@import", text)
             self.assertNotRegex(text, r"url\(\s*['\"]?(https?:)?//", "nothing fetched by the stylesheet")
-            self.assertNotIn("@font-face", text)
+            for url in re.findall(r"url\(\s*['\"]?([^'\")]+)", text):          # every url() is one of the site's own files
+                self.assertTrue(url.startswith("/") and not url.startswith("//"), url)
+                self.assertIn(url.lstrip("/"), files, url)
+            faces = re.findall(r"@font-face\s*\{[^}]*\}", text)
+            self.assertEqual(len(faces), 2)
+            for face in faces:
+                self.assertIn("font-display: swap", face)
+                self.assertRegex(face, r'src: url\("/fonts/[A-Za-z-]+\.[0-9a-f]{10}\.woff2"\) format\("woff2"\)')
+
+    def test_the_fonts_are_the_sites_own_and_cannot_change_silently(self):
+        pinned = {"Geist-Variable.woff2": "2ffebe993e969069a9789d15164b7715d42491b5835516c5e3b935d5f81b05f1",
+                  "GeistMono-Variable.woff2": "afaacc4c5fbba89d2ebf7a02dc4070208540874592a5504d57175782fe893101"}
+        fonts = ROOT / "site" / "src" / "fonts"
+        self.assertEqual(set(build.FONTS), set(pinned))
+        for name, digest in pinned.items():
+            data = (fonts / name).read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), digest, f"{name} changed")
+            self.assertEqual(data[:4], b"wOF2")
+            for site in built().values():
+                published = f"fonts/{name[:-6]}.{digest[:10]}.woff2"
+                self.assertEqual(site[published], data, published)
+        licence = (fonts / "OFL.txt").read_text()
+        self.assertIn("SIL OPEN FONT LICENSE VERSION 1.1", licence.upper())
+        self.assertIn("Geist", licence)
+        for site in built().values():                                 # the licence travels with the fonts
+            self.assertEqual(site["fonts/OFL.txt"].decode(), licence)
+        css = (ROOT / "site" / "src" / "style.css").read_text()
+        self.assertRegex(css, r'--font-sans:\s*"Geist", ui-sans-serif,')
+        self.assertRegex(css, r'--font-mono:\s*"Geist Mono", ui-monospace,')
+        with self.assertRaises(build.Broken), tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(build, "FONTS", ("Geist-Variable.woff2",)):       # the stylesheet names a font the build does not have
+            build.build(pathlib.Path(out))
 
     def test_the_credit_and_the_way_to_the_other_site_are_on_every_page(self):
         for site, name, text in pages(built()):
@@ -208,6 +240,11 @@ class Built(unittest.TestCase):
                     '<svg viewBox="0 0 1 1"><animate attributeName="x" to="1"/></svg>',
                     '<svg viewBox="0 0 1 1"><animateTransform attributeName="transform"/></svg>',
                     '<svg viewBox="0 0 1 1"><animateMotion path="M0 0"/></svg>', '<svg viewBox="0 0 1 1"><foreignObject/></svg>',
+                    '<svg viewBox="0 0 1 1"><svg:script>x()</svg:script></svg>', '<svg viewBox="0 0 1 1"><svg:use/></svg>',
+                    '<svg viewBox="0 0 1 1"><svg:set attributeName="fill" to="red"/></svg>', '<svg viewBox="0 0 1 1"><x:animate/></svg>',
+                    '<svg viewBox="0 0 1 1"><svg:style>*{}</svg:style></svg>', '<svg viewBox="0 0 1 1"><svg:foreignObject/></svg>',
+                    '<svg viewBox="0 0 1 1"><svg:image/></svg>', '<svg viewBox="0 0 1 1"><svg:a>x</svg:a></svg>',
+                    '<svg viewBox="0 0 1 1"><my-ns.v2:script/></svg>',
                     '<svg viewBox="0 0 1 1"><rect fill="url(https://x.example/a.svg#p)"/></svg>',
                     '<!DOCTYPE svg [<!ENTITY a "b">]><svg viewBox="0 0 1 1"></svg>',
                     "<p>no svg</p>"):

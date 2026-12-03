@@ -124,6 +124,20 @@ class Promises:
         self.later(1)                                    # its holder died, or was frozen: it lapses, and another takes it
         self.assertTrue(self.store.lease("l/one", "me", 30))
 
+    def test_a_lease_that_lapsed_and_nobody_took_is_still_its_owners_to_give_back(self):
+        self.assertTrue(self.store.lease("l/one", "me", 30))
+        self.later(31)
+        self.assertTrue(self.store.release("l/one", "me"))
+        self.assertTrue(self.store.lease("l/two", "me", 30))
+        self.later(31)
+        self.assertTrue(self.store.lease("l/two", "you", 30))
+        self.assertFalse(self.store.release("l/two", "me"))                  # ...but not one somebody else has taken since
+
+    def test_a_counter_begun_without_an_ending_is_given_one_by_the_first_count_that_names_one(self):
+        self.assertEqual([self.store.count("c/open"), self.store.count("c/open", 1, until=T0 + 60), self.store.count("c/open", 1, until=T0 + 6000)], [1, 2, 3])
+        self.later(60)
+        self.assertEqual(self.store.count("c/open", 0), 0)
+
     def test_of_many_who_reach_for_a_lease_at_the_same_instant_exactly_one_has_it(self):
         for round_ in range(10):
             answers = self.together(lambda n: self.store.lease(f"l/{round_}", f"owner-{n}", 30))
@@ -304,6 +318,13 @@ class TheKeptPlaceOnACondition(unittest.TestCase):
         tag = self.bucket.store("history.json", "one")
         self.assertEqual(self.bucket.fetch("history.json", tag), (keep.SAME, tag))
         self.assertEqual(self.s3.asked[-1], ("GET", "/floors/shop/history.json", {"if-none-match": tag}))
+
+    def test_writing_over_something_that_is_no_longer_there_at_all_is_a_clash_and_not_a_refusal(self):
+        tag = self.bucket.store("history.json", "one")
+        del self.s3.held["/floors/shop/history.json"]
+        with self.assertRaises(keep.Clash):
+            self.bucket.store("history.json", "two", tag)                     # S3 answers 404 to `If-Match` on nothing
+        self.assertTrue(self.bucket.store("history.json", "two"))
 
     def test_another_write_of_the_same_thing_under_way_is_a_clash_too(self):
         self.s3.how, self.s3.only = 409, ("PUT",)

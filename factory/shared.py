@@ -41,7 +41,15 @@ not handed to another: each asks GitHub itself.
 RENEWAL. GitHub's refresh token works once. The copy that renews holds a lease on the session (`renewing/HASH`);
 any other copy waits a little and reads what the first one saved. A copy that dies while renewing leaves a lease
 that lapses in RENEW_LEASE seconds. If it died after GitHub answered and before the new pair was saved, the
-refresh token kept is spent: the next renewal is refused and the person signs in again, and nothing worse.
+refresh token kept is spent: the next renewal is refused and the person signs in again, and nothing worse. The
+lease only saves asking twice. What keeps a renewal that worked from being thrown away is that the new pair is
+saved over the very version that was read, and that a copy GitHub refuses reads the record again before it ends
+anything (`_said_no`): it never removes a record another copy has renewed.
+
+A SESSION ENDS WHEN ITS TOKENS WERE LOCKED TO END. `began` and `until` are among the words KMS unlocks for, every
+renewal locks for the same two, and each request compares that `until` with the clock (`_floors_of`). What the
+record says beside the lock (its own time-to-live, `token_until`, `login`) can be changed by anybody who can
+write the table, and nothing rests on it that would give anybody anything (docs/SERVERLESS.md says which).
 
 WHEN THE STORE CANNOT BE ASKED, nobody is taken to be signed in, no sign-in is begun or finished, and nothing is
 decided: the answer is the sign-in card, or a refusal in words. Nothing is ever done on a guess.
@@ -64,6 +72,10 @@ RENEW_LEASE = 45                 # how long one copy has to renew a token: longe
 RENEW_WAIT = 4                   # how long another copy waits for that renewal before it carries on with the token it holds
 ASK_LEASE = 45                   # how long one copy has to ask GitHub whether a code was approved
 TRIES = 12                       # how many times a change that lost to another copy's is made again
+RENEW_GRACE = 90                 # how long a refresh token GitHub refused is not taken as the session's end, while the kept record has not changed:
+                                 # another copy may hold the new pair and be about to save it
+SAVE_PAUSES = (0, 0.1, 0.3, 0.6, 1.0, 1.0)      # a renewed pair is the only good one there is: how its save is tried again within the request (seconds between tries)
+GHOST_SECONDS = 120              # a place taken for a session counts as nobody's after this long, until the session's own record says otherwise
 REMEMBERED = 400                 # sessions a copy remembers the unlocked token of, at most
 LEASE = 60                       # how long a piece of work's lease lasts without being taken again: a copy that dies or is frozen holds things up no longer
 BEAT = 15                        # how often a copy that is still working takes its lease again
@@ -106,14 +118,23 @@ class Callers:
         self.store, self.most, self.seconds, self.clock = store, most, seconds, clock
 
     def allow(self, caller: str) -> bool:
-        now, allowed = self.clock(), [False]
-
-        def one_more(held):
-            times = [t for t in (held or {}).get("times", []) if isinstance(t, (int, float)) and 0 <= now - t < self.seconds]
-            allowed[0] = len(times) < self.most
-            return {"times": times + [now]} if allowed[0] else None
-        change(self.store, "caller/" + name_of(caller), one_more, until=now + self.seconds)
-        return allowed[0]
+        """May this caller begin one more? The list in the store is only ever added to, or has left out what is
+        older than `seconds` by the clock of the copy that writes: never an entry for being newer than that
+        clock (another copy's clock may be ahead, and a request that began later may have written first). It
+        is written back only over the very version that was read. So whatever the order things happen in, and
+        whatever the copies' clocks say, what is counted is every beginning still young: the limit cannot leak.
+        A copy that keeps losing to others writing at the same moment gives up and allows nothing."""
+        key = "caller/" + name_of(caller)
+        for attempt in range(TRIES):
+            now, found = self.clock(), self.store.get(key)      # the clock is read afresh at every try, never once before
+            times = [t for t in (found.value.get("times") or [] if found is not None else []) if isinstance(t, (int, float)) and now - t < self.seconds]
+            if len(times) >= self.most:
+                return False
+            until = max([now, *times]) + self.seconds      # kept for as long as its newest entry counts, by anybody's clock
+            if (self.store.put_new(key, {"times": [*times, now]}, until) if found is None else self.store.put_if(key, {"times": [*times, now]}, found.version, until)):
+                return True
+            time.sleep(random.uniform(0, 0.01 * (attempt + 1)))
+        return False
 
 
 class _Spoiled(Exception):
@@ -198,16 +219,28 @@ class SignIns(app.SignIns):
     def _sweep(self) -> None:        # (nothing is swept here: what has lapsed is not in the store)
         pass
 
-    def _room_for_one(self) -> None:
+    def _room_for_one(self, again: bool = False) -> None:
         """Is there a place, or one that may be taken? Looked at before GitHub is asked for anything."""
         now, found = self.clock(), self.store.get("house")
         house = self._swept(found.value if found is not None else None, now)
         stale = any(now - began >= app.SAFE_SECONDS for began, _ in house["p"].values())
         lapsed = any(lapses is not None and now >= lapses for lapses, _ in house["s"].values())
+        if len(house["p"]) + len(house["s"]) >= app.MAX_SESSIONS and not stale and not lapsed and not again and self._ghosts(house, now):
+            return self._room_for_one(again=True)        # places were held by nobody: looked at once more without them
         if len(house["s"]) >= app.MAX_SESSIONS and not lapsed:
             raise signin.SignInError("Too many people are signed in to this server at once. Try again later.")
         if len(house["p"]) + len(house["s"]) >= app.MAX_SESSIONS and not stale and not lapsed:
             raise signin.SignInError("Too many people are signing in to this server at once. Try again in a couple of minutes.")
+
+    def _ghosts(self, house: dict, now: float) -> bool:
+        """The house is full and nobody in it may be put out. Before a newcomer is turned away, a few of the
+        places are looked at (ten, picked at random): one whose session has no record is held by nobody (its
+        copy died, or it was signed out while the house could not be told), and is given up. Were any?"""
+        settled = [name for name, (lapses, _) in house["s"].items() if lapses is None or not now < lapses <= now + GHOST_SECONDS]      # (not one being made this moment)
+        nobodys = [name for name in random.sample(settled, min(10, len(settled))) if self.store.get("session/" + name) is None]
+        if nobodys:
+            self._leave(*nobodys)
+        return bool(nobodys)
 
     def _take(self, name: str, began: float, until: float) -> None:
         """Take a place for a sign-in that has begun, or raise: the house is full. As app.SignIns._take and
@@ -220,7 +253,7 @@ class SignIns(app.SignIns):
             part, signed = house["p"], house["s"]
             del gone[:]
             while len(part) + len(signed) >= app.MAX_SESSIONS and (old := [k for k, one in part.items() if now - one[0] >= app.SAFE_SECONDS]):
-                gone.append(("attempt/", min(old, key=lambda k: part[k][0])))
+                gone.append(("attempt/", min(old, key=lambda k: part[k][0]), None))
                 del part[gone[-1][1]]
             while len(part) + len(signed) >= app.MAX_SESSIONS and (old := [k for k, one in signed.items() if one[0] is not None and now >= one[0]]):
                 oldest = min(old, key=lambda k: signed[k][0])
@@ -231,7 +264,7 @@ class SignIns(app.SignIns):
                 if truth is not None and (lapses is None or lapses > now):
                     signed[oldest][0] = lapses
                     continue
-                gone.append(("session/", oldest))
+                gone.append(("session/", oldest, truth.version if truth is not None else None))
                 del signed[oldest]
             if len(signed) >= app.MAX_SESSIONS:
                 raise signin.SignInError("Too many people are signed in to this server at once. Try again later.")
@@ -240,8 +273,9 @@ class SignIns(app.SignIns):
             part[name] = [began, until]
             return house
         change(self.store, "house", take)
-        for kind, old in gone:                           # whoever was part-way through it is told it has lapsed, and begins again
-            quietly(lambda: self.store.delete(kind + old))
+        for kind, old, version in gone:                  # whoever was part-way through it is told it has lapsed, and begins again.
+            if kind == "attempt/" or version is not None:      # (A session's record goes only as the version that was looked at: one renewed since stays.)
+                quietly(lambda: self.store.delete(kind + old, version))
 
     def _finish(self, attempt: str, name: str, lapses, until: float) -> bool:
         """A sign-in part-way through becomes a session, in its place: only if it still has one."""
@@ -253,7 +287,9 @@ class SignIns(app.SignIns):
             if not had[0]:
                 return None
             del house["p"][attempt]
-            house["s"][name] = [lapses, until]
+            # Until the session's own record is written the place is taken as one whose token lapses in two
+            # minutes: if the copy dies before it writes the record, the place is nobody's in minutes, not hours.
+            house["s"][name] = [now + GHOST_SECONDS, until]
             return house
         change(self.store, "house", finish)
         return had[0]
@@ -347,7 +383,11 @@ class SignIns(app.SignIns):
                 if verdict:                              # the token goes with `mine`: nothing of theirs is kept
                     self._end_attempt(name)
                     return verdict
-                return "signed_in" if self._begin_session(sid, name, mine if mine is not None else self.make(token), pair, web=False) else "expired"
+                try:
+                    return "signed_in" if self._begin_session(sid, name, mine if mine is not None else self.make(token), pair, web=False) else "expired"
+                except Exception:  # noqa: BLE001  GitHub has taken the code, and the sign-in could not be kept: the page is not left waiting on a spent code
+                    self._end_attempt(name)
+                    raise signin.SignInError("You approved on GitHub, but the sign-in could not be kept here just now, so nobody was signed in. Begin again.") from None
             if how == signin.SLOW:
                 quietly(lambda: self.store.put_if("attempt/" + name, {**wait, "asked": now, "interval": min(60, wait["interval"] + 5)}, version, until=wait["until"]))
             elif how in (signin.EXPIRED, signin.REFUSED):
@@ -411,15 +451,17 @@ class SignIns(app.SignIns):
             held.login = who if isinstance(who, str) and stay.LOGIN.fullmatch(who) else None
         except Exception:  # noqa: BLE001  not knowing their name stops nothing
             pass
-        locked = self._lock({"token": held.token, "refresh": held.refresh}, self._session_words(name, held))
+        locked = self._lock(self._inside(held), self._session_words(name, held))
         if not self._finish(attempt, name, held.token_until, until):
             quietly(lambda: self.store.delete("attempt/" + attempt))
             return False
         try:
             held.version = self.store.put("session/" + name, self._record(held, locked), until=until)
         except Exception:
+            quietly(lambda: self.store.delete("session/" + name))      # (it may have been written and only the answer lost: nobody has its cookie)
             quietly(lambda: self._leave(name))
             raise
+        self._told(name, held.token_until)
         if attempt != name:
             quietly(lambda: self.store.delete("attempt/" + attempt))
             quietly(lambda: self.store.delete("wrong/" + attempt))
@@ -435,9 +477,29 @@ class SignIns(app.SignIns):
         return self._words("session", name, held.began, held.until, "click" if held.web else "code")
 
     @staticmethod
+    def _inside(held) -> dict:
+        """What is locked: the two tokens, and when the token lapses. Nothing a copy acts on is taken from outside it."""
+        return {"token": held.token, "refresh": held.refresh, "token_until": held.token_until, "early": held.early}
+
+    def _opened(self, name: str, said: dict) -> dict:
+        """A session's record, unlocked: {"token", "refresh", "token_until", "early"}. KMS opens it only for the
+        record's own beginning, ending and way of signing in, so those are as they were when it was locked.
+        _Spoiled when it will never open, or holds what this app never locked."""
+        began, until = said.get("began"), said.get("until")
+        if type(began) is not int or type(until) is not int or not 0 < until - began <= app.RENEWED_SECONDS or said.get("how") not in stay.HOWS:
+            raise _Spoiled
+        opened = self._unlock(said.get("locked"), self._words("session", name, began, until, said["how"]))
+        number = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None      # noqa: E731
+        if not isinstance(opened.get("token"), str) or not opened["token"] or (opened.get("refresh") is not None and not isinstance(opened["refresh"], str)):
+            raise _Spoiled
+        return {"token": opened["token"], "refresh": opened.get("refresh") or None, "token_until": number(opened.get("token_until")), "early": number(opened.get("early")) or 0}
+
+    @staticmethod
     def _record(held, locked: str) -> dict:
+        # Outside the lock: the name (checked against GitHub's own before it is believed), and what the lock is
+        # tied to. `token_until` out here is for the house's count alone (`_take`); the one acted on is inside.
         return {"login": held.login, "how": "click" if held.web else "code", "began": held.began, "until": held.until, "token_until": held.token_until,
-                "early": held.early, "renewable": bool(held.refresh), "locked": locked}
+                "renewable": bool(held.refresh), "locked": locked}
 
     def _attach(self, name: str, held, mine) -> None:
         """The person's floors are told how to reach a renewed token, and how to end the session (as app.SignIns._session)."""
@@ -473,13 +535,14 @@ class SignIns(app.SignIns):
         if held is not None:
             held.over = True
 
-    def _over(self, name: str, held, gone: bool = False) -> None:
-        """The session is over. `gone`: and this copy is the one that ends it, for every copy."""
+    def _over(self, name: str, held, gone: bool = False, version: str | None = None) -> None:
+        """The session is over. `gone`: and this copy is the one that ends it, for every copy. `version`: only
+        if the record is still that one: when the ending rests on what this copy read (a token GitHub refused, a
+        name that did not match), a record another copy has renewed since is not this copy's to remove."""
         held.over = True
         self._forget(name)
         if gone:
-            quietly(lambda: self.store.delete("session/" + name))
-            quietly(lambda: self._leave(name))
+            quietly(lambda: self._leave(name) if self.store.delete("session/" + name, version) else None)
 
     def _close(self, name: str, held) -> None:
         """End a session from the inside: GitHub says no to this person on every project (app.Floors). The session
@@ -506,6 +569,12 @@ class SignIns(app.SignIns):
             return None
         held = self._here(name, found)
         if held is None:
+            return None
+        # THE ENDING IS THE ONE THE TOKENS WERE LOCKED FOR. `held.until` was among the words KMS unlocked them
+        # for; the store's own ending for the record is only tidying, and anybody who can write the table can
+        # move it. Past the locked ending the session is refused and removed, whatever the record says.
+        if self.clock() >= held.until:
+            self._over(name, held, gone=True)
             return None
         if held.token_until is not None and self._renew(name, held) is None:
             return None                                  # the token lapsed and could not be renewed: signed out
@@ -543,11 +612,11 @@ class SignIns(app.SignIns):
     def _adopt(self, name: str, held, found) -> bool:
         """Another copy renewed this session: what it saved is unlocked and used from now on."""
         said = found.value
-        opened = self._unlock(said["locked"], self._words("session", name, said["began"], said["until"], said["how"]))
-        if not isinstance(opened.get("token"), str) or not opened["token"]:
-            raise _Spoiled
-        held.token, held.refresh = opened["token"], opened.get("refresh") if isinstance(opened.get("refresh"), str) else None
-        held.token_until, held.early, held.version, held.tried, held.unsaved = said.get("token_until"), said.get("early") or 0, found.version, None, False
+        opened = self._opened(name, said)
+        if (said["began"], said["until"], said["how"] == "click") != (held.began, held.until, held.web):
+            raise _Spoiled                               # a session begins and ends when it did: a record that says otherwise is not this session's
+        held.token, held.refresh, held.token_until, held.early = opened["token"], opened["refresh"], opened["token_until"], opened["early"]
+        held.version, held.tried, held.unsaved = found.version, None, False
         if hasattr(held.projects, "renew"):
             held.projects.renew(held.token)
         return True
@@ -561,11 +630,12 @@ class SignIns(app.SignIns):
             quietly(lambda: self.store.delete("session/" + name))
             quietly(lambda: self._leave(name))
             return None
-        opened = self._unlock(said["locked"], self._words("session", name, said["began"], said["until"], said["how"]))
-        if not isinstance(opened.get("token"), str) or not opened["token"]:
-            raise _Spoiled
-        held = _Mine(token=opened["token"], refresh=opened.get("refresh") if isinstance(opened.get("refresh"), str) else None, token_until=said.get("token_until"),
-                     early=said.get("early") or 0, began=said["began"], until=said["until"], web=web, login=said.get("login"), version=found.version)
+        opened = self._opened(name, said)
+        held = _Mine(token=opened["token"], refresh=opened["refresh"], token_until=opened["token_until"], early=opened["early"], began=said["began"], until=said["until"],
+                     web=web, login=said.get("login") if isinstance(said.get("login"), str) else None, version=found.version)
+        if self.clock() >= held.until:                   # past the ending it was locked for (`_floors_of`)
+            self._over(name, held, gone=True)
+            return None
         mine = self.make(held.token)
         self._attach(name, held, mine)
         if held.token_until is not None and self._renew(name, held) is None:
@@ -579,8 +649,11 @@ class SignIns(app.SignIns):
             except Exception:  # noqa: BLE001  GitHub would not say: nobody comes in on a guess
                 verdict = "unchecked"
         who = (mine.login() or {}).get("login") if not verdict and held.login and hasattr(mine, "login") else None
-        if verdict == "not_allowed" or (isinstance(who, str) and who.lower() != held.login.lower()):
-            self._over(name, held, gone=True)            # GitHub's no on every project, or a token that is somebody else's: the session ends
+        if verdict == "not_allowed":
+            self._over(name, held, gone=True)            # GitHub's no on every project is about the person: the session ends, whatever its record is now
+            return None
+        if isinstance(who, str) and who.lower() != held.login.lower():
+            self._over(name, held, gone=True, version=held.version)      # a token that is somebody else's: that record goes
             return None
         if verdict or held.over:                         # GitHub would not say. Tried again shortly
             mark["tried"] = self.clock()
@@ -631,13 +704,12 @@ class SignIns(app.SignIns):
                     return None if held.over else held.token if sent is None else None
                 if held.over:                            # signed out while GitHub was being asked: nothing is kept
                     return None
-                if pair is None:                         # GitHub says no: the sign-in is over, for every copy
-                    self._over(name, held, gone=True)
-                    return None
+                if pair is None:
+                    return self._said_no(name, held, fall_back)
                 lasts = pair.get("lasts")
                 held.token, held.refresh, held.tried = pair["token"], pair.get("refresh") if lasts else None, None
                 held.token_until, held.early = (now + lasts if lasts else None), (min(app.RENEW_BEFORE, lasts / 2) if lasts else 0)
-                held.unsaved = True                      # GitHub has spent the old refresh token: the new pair must reach the store
+                held.unsaved, held.owner = True, owner   # GitHub has spent the old refresh token: the new pair must reach the store
                 if hasattr(held.projects, "renew"):
                     held.projects.renew(pair["token"])
                 return held.token if self._save(name, held) else None
@@ -647,6 +719,42 @@ class SignIns(app.SignIns):
             finally:
                 if not held.unsaved:                     # (a pair not yet saved keeps its lease until it lapses: nobody else spends the old token meanwhile)
                     quietly(lambda: self.store.release("renewing/" + name, owner))
+
+    def _said_no(self, name: str, held, fall_back):
+        """GitHub would not renew with the refresh token this copy holds. That ends the session only if that
+        token is still the one kept. A lease is told by clocks, and a copy can stall: another copy may have
+        renewed meanwhile, and then the token refused here was simply spent, by a renewal that worked.
+
+        So the record is read again, for a little while. If it has moved on, the other copy's pair is taken up
+        and nothing is removed. If it has not, the other copy may hold the new pair and not have saved it yet
+        (it stalled, or the store would not take it): the record is left alone for RENEW_GRACE seconds from the
+        first such no, counted in the store so that it is one wait for all copies, and the token held goes on
+        being used while it is good. Only after that is the session ended, and then only the version this copy
+        read is removed: never a record somebody has renewed since."""
+        ends = time.monotonic() + RENEW_WAIT
+        while True:
+            found = self.store.get("session/" + name)
+            if found is None:
+                self._over(name, held)
+                return None
+            if found.version != held.version:
+                self._adopt(name, held, found)
+                return held.token
+            if time.monotonic() >= ends:
+                break
+            time.sleep(0.05)
+        now = self.clock()
+        self.store.put_new("refused/" + name, {"at": now, "version": held.version}, until=now + 10 * RENEW_GRACE)
+        first = self.store.get("refused/" + name)
+        if first is not None and first.value.get("version") != held.version:      # (a note left about an earlier pair says nothing of this one)
+            self.store.put("refused/" + name, {"at": now, "version": held.version}, until=now + 10 * RENEW_GRACE)
+            first = None
+        if first is None or now - first.value["at"] < RENEW_GRACE:
+            held.tried = self.clock()
+            return fall_back
+        self._over(name, held, gone=True, version=held.version)
+        quietly(lambda: self.store.delete("refused/" + name))
+        return None
 
     def _wait_for(self, name: str, held, sent, fall_back):
         ends = time.monotonic() + RENEW_WAIT
@@ -665,20 +773,33 @@ class SignIns(app.SignIns):
         return fall_back
 
     def _save(self, name: str, held) -> bool:
-        """The renewed pair, locked and put in the old one's place, only if the session is still the one this copy
-        read. False when it is not (signed out meanwhile: a renewal brings nothing back). When the store or KMS
-        cannot be asked the pair is held here and tried again at this person's next request; if this copy dies
-        first, what is kept is the spent token, and they sign in again."""
-        for pause in (0, 0.1, 0.3):
+        """The renewed pair, locked for the session's own beginning and ending (which never change: a renewal
+        cannot make the week longer) and put in the old one's place, only if the record is still the one this
+        copy read. False when it is not: signed out meanwhile, and a renewal brings nothing back.
+
+        The new pair is the only good one there is, so the save is tried again within the request (SAVE_PAUSES),
+        with the renewal's lease taken again each time so that no other copy offers GitHub the spent token
+        meanwhile. If the store or KMS still will not, the pair is held here and saved at this person's next
+        request to this copy. Another copy asked first finds the old record, is refused by GitHub, and leaves
+        the record alone for RENEW_GRACE seconds (`_said_no`), which is this copy's time to save. If that runs
+        out, or this copy dies first, the session ends for every copy alike and the person signs in again."""
+        for pause in SAVE_PAUSES:
             time.sleep(pause)
+            if getattr(held, "owner", None):
+                quietly(lambda: self.store.lease("renewing/" + name, held.owner, RENEW_LEASE))
             try:
-                locked = self._lock({"token": held.token, "refresh": held.refresh}, self._session_words(name, held))
+                locked = self._lock(self._inside(held), self._session_words(name, held))
                 version = self.store.put_if("session/" + name, self._record(held, locked), held.version, until=held.until)
+                if not version:
+                    # Not over the version this copy read. Either the session is gone, or this very write was
+                    # done a moment ago and only its answer was lost: then what is kept opens to this pair.
+                    found = self.store.get("session/" + name)
+                    if found is None or self._opened(name, found.value)["token"] != held.token:
+                        self._over(name, held)
+                        return False
+                    version = found.version
             except Exception:  # noqa: BLE001
                 continue
-            if not version:
-                self._over(name, held)
-                return False
             held.version, held.unsaved = version, False
             self._told(name, held.token_until)
             return True
@@ -757,7 +878,10 @@ class SignIns(app.SignIns):
             found = self.store.get("session/" + name_of(sid))
         except stores.StoreError:
             return None
-        left = int(found.value["until"] - self.clock()) if found is not None else 0
+        with self.lock:
+            held = self.local.get(name_of(sid))
+        until = held.until if held is not None and not held.over else found.value.get("until") if found is not None else None      # (the ending it was locked for, where this copy has unlocked it)
+        left = int(until - self.clock()) if found is not None and type(until) is int else 0
         return left if left > 0 else None
 
     def out(self, sid: str | None) -> None:
@@ -769,7 +893,7 @@ class SignIns(app.SignIns):
         self._forget(name)
         self.store.delete("session/" + name)
         quietly(lambda: self.store.delete("attempt/" + name))
-        self._leave(name)
+        quietly(lambda: self._leave(name))               # signed out is signed out; a place the house could not be told of is found to be nobody's (`_ghosts`)
 
     def drop(self, held: str | None) -> None:
         """Let go of a one-click sign-in that was begun and not finished. It never signs anybody out."""
@@ -856,7 +980,12 @@ class Asked:
     moment: of two that write at once, the store lets one (put_new), and the other is told it was already asked.
     What is written stays for a quarter of an hour whether or not GitHub's answer comes back, and whether or not
     the copy lives to see it: a lost answer holds everybody back, on every copy. Only a decision that was refused
-    before anything was sent takes its mark back (`withdraw`)."""
+    before anything was sent takes its mark back (`withdraw`).
+
+    A mark says one of three things: written down and sending not begun; sending begun (`sending`, written by
+    `Sending` just before the request goes); sent (`sent`). The first, found by somebody in their own turn, is
+    taken over: nothing was sent. The second is all that is known when a copy died in the middle, and the
+    words then say so (`Projects.act`)."""
 
     def __init__(self, room):
         self.room, self.mine = room, threading.local()
@@ -866,19 +995,39 @@ class Asked:
 
     def get(self, mark, default=None):
         room, key = self.room, self._key(mark)
+        self.mine.unsure = False
         for _ in range(3):
             now = room.clock()
-            if room.store.put_new(key, {"at": now, "sent": False}, until=now + app.ASKED_SECONDS):
+            mine = {"at": now, "sending": False, "sent": False}
+            if room.store.put_new(key, mine, until=now + app.ASKED_SECONDS):
                 self.mine.claimed = [*getattr(self.mine, "claimed", []), key]
                 return default
             found = room.store.get(key)
-            if found is not None:                        # as a time by this copy's own clock, which is what the asker compares it with
-                return room.own_clock() - (now - found.value["at"])
+            if found is None:
+                continue
+            if not found.value.get("sending") and not found.value.get("sent"):
+                # Written down, and its sending never begun (`sending` is written before anything is sent). Whoever
+                # wrote it is not in their turn now, for this request is in its own; if they are only frozen they
+                # are refused when they wake (`Turn.confirm`). So nothing was sent, and the mark is taken over.
+                if room.store.put_if(key, mine, found.version, until=now + app.ASKED_SECONDS):
+                    self.mine.claimed = [*getattr(self.mine, "claimed", []), key]
+                    return default
+                continue
+            self.mine.unsure = not found.value.get("sent")      # sending had begun, and nothing says it ended: it may or may not have been asked
+            return room.own_clock() - (now - found.value["at"])      # as a time by this copy's own clock, which is what the asker compares it with
         raise stores.Unreachable("The store could not say whether this was asked for already.")
+
+    def sending(self) -> None:
+        """Said in the store just before anything is sent: from here on it is not known that nothing was sent.
+        Raises when it cannot be said, or the mark is no longer this request's: then nothing is sent."""
+        for key in getattr(self.mine, "claimed", []):
+            found = self.room.store.get(key)
+            if found is None or found.value.get("sending") or not self.room.store.put_if(key, {**found.value, "sending": True}, found.version, until=found.until):
+                raise stores.Unreachable("The mark that this is being asked for is no longer this request's.")
 
     def __setitem__(self, mark, when) -> None:           # it was sent: the mark stays, come what may
         now = self.room.clock()
-        quietly(lambda: self.room.store.put(self._key(mark), {"at": now, "sent": True}, until=now + app.ASKED_SECONDS))
+        quietly(lambda: self.room.store.put(self._key(mark), {"at": now, "sending": True, "sent": True}, until=now + app.ASKED_SECONDS))
 
     def pop(self, mark, default=None):
         quietly(lambda: self.room.store.delete(self._key(mark)))
@@ -889,7 +1038,7 @@ class Asked:
         for key in getattr(self.mine, "claimed", []):
             def back(key=key):
                 found = self.room.store.get(key)
-                if found is not None and not found.value.get("sent"):
+                if found is not None and not found.value.get("sent") and not found.value.get("sending"):
                     self.room.store.delete(key, found.version)
             quietly(back)
         self.mine.claimed = []
@@ -916,8 +1065,23 @@ class Turn:
             if time.monotonic() >= ends:
                 raise decide.Refused("Somebody else's decision on this project is still being taken, so nothing was sent. Try again in a moment.")
             time.sleep(0.05)
-        self.mine.held = held
+        self.mine.held, self.mine.entered = held, self.room.turns[0]      # (how many turns had been taken when this one began)
         return self
+
+    def confirm(self) -> None:
+        """Immediately before anything is sent: is this still this request's turn, and has nobody's come between?
+        A copy can be frozen for longer than a lease lasts, holding the turn; when it wakes, another decision
+        may have been taken and the reading it checked against be out of date. The lease must still be had
+        (taken again now), and the count of turns must be what it was when this turn began. Otherwise
+        decide.Refused: nothing is sent, and the person presses again."""
+        held = getattr(self.mine, "held", None)
+        try:
+            still = held is not None and held.store.lease(held.key, held.owner, LEASE) and self.room.store.count("turns/" + self.room.project, 0) == self.mine.entered
+        except stores.StoreError:
+            still = False
+        if not still:
+            raise decide.Refused("This server stopped for a while in the middle of this, and it is no longer its turn to decide, so nothing was sent. "
+                                 "Read the project again, look once more, and press again.")
 
     def __exit__(self, *exc):
         self.mine.held.give_back()
@@ -978,6 +1142,11 @@ class History(kept_history.History):
     def _load(self, known: bool = True) -> None:
         text, tag = self.place.fetch(self.thing, self.tag if known else None)
         if text is keep.SAME:
+            return
+        if text is None and self.tag is not None:
+            # It was there and is gone (somebody deleted it from the bucket). What this copy holds is all there
+            # is: it is kept, and written afresh by the next save, not thrown away for an empty one.
+            self.tag, self.undone = None, self.undone or [lambda: None]
             return
         fresh = kept_history.History(keeper=_Text(text), name=self.thing)      # read as history.History reads what was kept: nothing ill made comes through
         with self.lock:
@@ -1156,6 +1325,32 @@ class Room(app.Room):
 NOT_MINE = object()
 
 
+class Sending:
+    """How a decision reaches GitHub on a server whose copies share a store: through the person's own opener, but
+    not before the turn is confirmed to be this request's still (`Turn.confirm`) and the store has been told that
+    sending is beginning (`Asked.sending`). If either cannot be done, nothing is sent (decide.Refused). A
+    decision that is more than one request to GitHub is confirmed before each; when a later one cannot be, some
+    of it was sent, and that is said (decide.NotKnown)."""
+
+    def __init__(self, inner, room):
+        self.inner, self.room, self.mine = inner, room, threading.local()
+
+    def begin(self) -> None:
+        self.mine.sent = 0
+
+    def __call__(self, req, timeout: float = 60):
+        try:
+            self.room.acting.confirm()
+            if not getattr(self.mine, "sent", 0):
+                self.room.asked.sending()
+        except (decide.Refused, stores.StoreError) as e:
+            if getattr(self.mine, "sent", 0):
+                raise decide.NotKnown("Part of this was sent to GitHub and the rest could not be, so it is not known how it stands. Look on GitHub before trying again.") from None
+            raise e if isinstance(e, decide.Refused) else decide.Refused("The record of what is being decided here could not be reached, so nothing was sent. Try again in a moment.") from None
+        self.mine.sent = getattr(self.mine, "sent", 0) + 1
+        return self.inner(req, timeout=timeout)
+
+
 class Projects(app.Projects):
     """app.Projects for one person on one project, behind a door, on a server whose copies share a store: what
     the people let in share is the Room's (above), and what app.Projects did behind the scenes is left as a job."""
@@ -1229,7 +1424,8 @@ class Projects(app.Projects):
         shared = None if afresh else self._newest(said, held)
         if shared is not None:
             return shared                                # somebody else read it since, on whichever copy: GitHub is not asked again
-        if held and self.clock() - held[0] < app.KEPT_SECONDS:
+        # (Their own reading is current only if nobody has decided anything since it was made, through any copy.)
+        if held and self.clock() - held[0] < app.KEPT_SECONDS and not (said.get("decided") is not None and self._wall(held[0]) < said["decided"]):
             return held[1]
         old = held[1] if held else room.history.reading
         if afresh or not isinstance(old, dict) or "as_of" not in old:
@@ -1329,14 +1525,23 @@ class Projects(app.Projects):
     def act(self, project: str, what: str, asked: dict) -> dict:
         """As app.Projects.act, with what was asked already and whose turn it is known to every copy."""
         marks = self.room.asked
+        if not isinstance(self.opener, Sending):         # everything this person sends to GitHub from here goes through `Sending`
+            self.opener = Sending(self.opener, self.room)
+        self.opener.begin()
+        marks.mine.unsure = False
         try:
             done = super().act(project, what, asked)
         except decide.NotKnown:
             marks.settle()                               # it may have been done: the mark stays, for everybody
             self._prompted()
             raise
-        except decide.Refused:
+        except decide.Refused as e:
             marks.withdraw()                             # nothing was sent
+            if getattr(marks.mine, "unsure", False) and str(e).startswith("This was already asked for from here"):
+                # Somebody began sending this and nothing says how it ended (their copy died, or the answer was
+                # lost). The words must not say more than is known.
+                raise decide.NotKnown("This may already have been asked for from here a few minutes ago: sending it had begun, and it is not known whether it was sent. "
+                                      "Look on GitHub before trying again; it can be asked for from here again a quarter of an hour after that.") from None
             raise
         except stores.StoreError:
             marks.withdraw()

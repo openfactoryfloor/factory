@@ -101,8 +101,9 @@ class Copy:
     """One copy of the server. Its memory is its own; the store, KMS and GitHub are everybody's."""
 
     def __init__(self, world, letter):
-        self.world, self.letter, self.wire, self.made, self.said = world, letter, Wire(world.table), [], []
-        self.store = store.Dynamo(world.table.name, world.table.region, NAME, access=lambda: made_up_aws.ACCESS, opener=self.wire, clock=lambda: world.now[0], timeout=world.timeout)
+        self.world, self.letter, self.wire, self.made, self.said, self.fast = world, letter, Wire(world.table), [], [], 0      # fast: how many seconds this copy's clock is ahead
+        clock = self.clock = lambda: world.now[0] + self.fast
+        self.store = store.Dynamo(world.table.name, world.table.region, NAME, access=lambda: made_up_aws.ACCESS, opener=self.wire, clock=clock, timeout=world.timeout)
         key = kms.Key(before.KEY, "eu-west-2", access=lambda: made_up_aws.ACCESS, opener=world.kms, clock=lambda: datetime.datetime.fromtimestamp(world.now[0], datetime.timezone.utc))
 
         def make(token):
@@ -115,9 +116,9 @@ class Copy:
             if found == "down":
                 raise OSError("GitHub would not say")
             return found
-        self.signins = shared.SignIns("Iv1.client", "example/shop", self.store, key, SERVER, opener=world.gh, clock=lambda: world.now[0], make=make, let_in="write",
+        self.signins = shared.SignIns("Iv1.client", "example/shop", self.store, key, SERVER, opener=world.gh, clock=clock, make=make, let_in="write",
                                       standing=standing, secret=SECRET_MARK if world.one_click else "", say=self.said.append)
-        self.callers = shared.Callers(self.store, clock=lambda: world.now[0])
+        self.callers = shared.Callers(self.store, clock=clock)
 
     def signed_in(self, sid):
         return self.signins.projects_for(sid) is not None
@@ -276,9 +277,9 @@ class SignedInOnEveryCopy(Shared):
     def test_what_is_kept_of_a_session_is_a_hash_a_name_some_times_and_its_tokens_locked_and_nothing_else(self):
         sid = self.world.sign_in()
         kept = json.loads(self.table.items[f"{NAME}|session/{hashlib.sha256(sid.encode()).hexdigest()}"]["value"]["S"])
-        self.assertEqual(sorted(kept), ["began", "early", "how", "locked", "login", "renewable", "token_until", "until"])
+        self.assertEqual(sorted(kept), ["began", "how", "locked", "login", "renewable", "token_until", "until"])
         self.assertEqual((kept["login"], kept["how"], kept["began"], kept["until"], kept["renewable"]), ("octocat", "click", int(T0), int(T0) + app.RENEWED_SECONDS, True))
-        self.assertEqual(json.loads(self.world.kms.opened(kept["locked"])), {"token": self.gh.issued[0], "refresh": self.gh.issued[1]})
+        self.assertEqual(json.loads(self.world.kms.opened(kept["locked"])), {"token": self.gh.issued[0], "refresh": self.gh.issued[1], "token_until": T0 + HOURS, "early": app.RENEW_BEFORE})
         words = self.world.kms.held[kept["locked"]][1]
         self.assertEqual(words, {"factory": "session", "server": SERVER, "session": shared.name_of(sid), "how": "click", "began": str(int(T0)), "until": str(int(T0) + app.RENEWED_SECONDS)})
 
@@ -293,6 +294,57 @@ class SignedInOnEveryCopy(Shared):
         self.assertNotIn(at(mine), self.table.items)
         self.assertTrue(self.b.signed_in(theirs))
         self.assertEqual(self.b.token(theirs), self.gh.issued[2])
+
+    def at(self, sid):
+        return f"{NAME}|session/{shared.name_of(sid)}"
+
+    def test_a_session_ends_when_the_ending_it_was_locked_for_comes_whatever_a_table_writer_makes_the_record_say(self):
+        sid = self.world.sign_in(self.a, self.a)
+        self.assertTrue(self.a.signed_in(sid))
+        item = self.table.items[self.at(sid)]
+        item["until"]["N"] = str(int(T0) + 400 * 86400)                        # somebody who can write the table moves the record's own ending on a year,
+        said = json.loads(item["value"]["S"])
+        said["token_until"] = None                                             # and says the token never lapses
+        item["value"]["S"] = json.dumps(said)
+        forged = json.loads(json.dumps(item))
+        self.gh.how = "down"                             # (so that nothing but the ending itself can end it)
+        self.later(app.RENEWED_SECONDS - 5)
+        self.assertTrue(self.a.signed_in(sid))
+        self.later(5)
+        self.assertFalse(self.b.signed_in(sid))          # a copy that must unlock it: past the ending KMS unlocked it for
+        self.assertNotIn(self.at(sid), self.table.items)                       # and the record is removed
+        self.table.items[self.at(sid)] = forged          # put back, as it was
+        self.assertFalse(self.a.signed_in(sid))          # a copy that remembers it: refused all the same
+        self.assertNotIn(self.at(sid), self.table.items)
+        self.later(30 * 86400)
+        self.table.items[self.at(sid)] = json.loads(json.dumps(forged))
+        for one in (self.a, self.b, self.world.another()):
+            self.assertFalse(one.signed_in(sid), one.letter)
+
+    def test_what_a_copy_acts_on_is_what_was_locked_and_not_what_the_record_says_beside_it(self):
+        sid = self.world.sign_in(self.a, self.a)
+        item = self.table.items[self.at(sid)]
+        said = json.loads(item["value"]["S"])
+        said.update(token_until=T0 + 10 ** 9, renewable=False, early=0)        # "this token is good for thirty years, and cannot be renewed"
+        item["value"]["S"] = json.dumps(said)
+        self.assertTrue(self.b.signed_in(sid))
+        self.later(HOURS - 60)
+        self.assertEqual(self.b.token(sid), self.gh.issued[2])                 # renewed when the locked time said, all the same
+        for field, value in (("until", int(T0) + 400 * 86400), ("began", int(T0) + 86400), ("how", "code"), ("until", "never"), ("locked", "AAAAAAAAAAAAAAAAAAAAAAAA")):
+            sid = self.world.sign_in(self.a, self.a)
+            item = self.table.items[self.at(sid)]
+            item["value"]["S"] = json.dumps({**json.loads(item["value"]["S"]), field: value})
+            item["version"]["S"] = "a-writers-own"
+            for one in (self.b, self.a):                 # a copy that must unlock it, and one that remembers another version of it
+                self.assertFalse(one.signed_in(sid), field)
+            self.assertNotIn(self.at(sid), self.table.items, field)
+
+    def test_a_name_the_record_gives_that_is_not_githubs_name_for_the_token_lets_nobody_in(self):
+        sid = self.world.sign_in(self.a, self.a)
+        item = self.table.items[self.at(sid)]
+        item["value"]["S"] = json.dumps({**json.loads(item["value"]["S"]), "login": "somebody-else"})
+        self.assertFalse(self.b.signed_in(sid))
+        self.assertNotIn(self.at(sid), self.table.items)
 
     def test_a_sign_in_whose_token_does_not_lapse_is_kept_too_with_its_token_locked(self):
         self.gh.lasts = None
@@ -498,15 +550,18 @@ class Renewal(Shared):
         self.assertEqual(mine_b.renewer(was), self.gh.issued[2])               # and to one on B, which finds it renewed already
         self.assertEqual((self.gh.renewals, self.gh.refused), (1, []))
 
-    def test_a_renewal_github_refuses_ends_the_session_on_every_copy(self):
+    def test_a_renewal_github_refuses_ends_the_session_on_every_copy_once_no_copy_can_be_holding_a_new_pair(self):
         sid = self.world.sign_in()
         self.a.signed_in(sid), self.b.signed_in(sid)
         self.due()
         self.gh.how = "no"
+        self.assertEqual(self.a.token(sid), self.gh.issued[0])                 # the record has not moved: for a while the token held goes on, and nothing is removed
+        self.assertIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
+        self.later(shared.RENEW_GRACE)
+        self.assertFalse(self.b.signed_in(sid))          # still refused, still unchanged, by whichever copy: the sign-in is over
         self.assertFalse(self.a.signed_in(sid))
-        self.gh.how = None
-        self.assertFalse(self.b.signed_in(sid))
-        self.assertEqual(self.gh.renewals, 1)
+        self.assertNotIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
+        self.assertNotIn(shared.name_of(sid), json.loads(self.table.items[NAME + "|house"]["value"]["S"])["s"])
 
     def test_when_github_cannot_be_asked_to_renew_nothing_is_decided_and_it_is_tried_again_later(self):
         sid = self.world.sign_in()
@@ -550,8 +605,10 @@ class Renewal(Shared):
         self.assertEqual(self.b.token(sid), self.gh.issued[0])                 # within the lease nobody else spends anything
         self.assertEqual(self.gh.renewals, 1)
         self.later(shared.RENEW_LEASE + 1)
-        self.assertIsNone(self.b.token(sid))             # GitHub refuses the spent token: the session ends, and they sign in again
-        self.assertEqual(len(self.gh.refused), 1)
+        self.assertEqual(self.b.token(sid), self.gh.issued[0])                 # GitHub refuses the spent token; A might yet save, for all B knows
+        self.later(shared.RENEW_GRACE)
+        self.assertIsNone(self.b.token(sid))             # nobody did: the session ends, and they sign in again
+        self.assertEqual(len(self.gh.refused), 2)
         self.assertNotIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
         self.assertTrue(self.b.signed_in(self.world.sign_in(self.b, self.b)))
 
@@ -569,6 +626,133 @@ class Renewal(Shared):
         self.assertFalse(mine.unsaved)
         self.assertEqual(self.b.token(sid), self.gh.issued[2])
         self.assertEqual((self.gh.renewals, self.gh.refused), (1, []))
+
+    def stalled(self, sid, where):
+        """A begins a renewal and stalls, `where`: "before" asking GitHub, or "after" its answer. -> (A's thread, what lets it go on, where A's answer lands)"""
+        go, there, got, real = threading.Event(), threading.Event(), [], signin.renew
+
+        def renew(*a, **k):
+            if threading.current_thread() is first and where == "before":
+                there.set()
+                go.wait(10)
+            pair = real(*a, **k)
+            if threading.current_thread() is first and where == "after":
+                there.set()
+                go.wait(10)
+            return pair
+        patch = mock.patch.object(signin, "renew", renew)
+        patch.start()
+        self.addCleanup(patch.stop)
+        first = threading.Thread(target=lambda: got.append(self.a.token(sid)))
+        first.start()
+        self.assertTrue(there.wait(5))
+        return first, go, got
+
+    def test_a_copy_that_stalls_past_its_lease_before_asking_github_signs_nobody_out(self):
+        sid = self.world.sign_in()
+        self.a.signed_in(sid), self.b.signed_in(sid)
+        self.due()
+        first, go, got = self.stalled(sid, "before")
+        self.later(shared.RENEW_LEASE + 5)
+        self.assertEqual(self.b.token(sid), self.gh.issued[2])                 # B took the lapsed lease, renewed and saved
+        go.set()
+        first.join(10)
+        self.assertEqual(got, [self.gh.issued[2]])       # A woke, was refused the spent token, found the record moved on, and took B's pair up
+        self.assertEqual(len(self.gh.refused), 1)
+        self.assertEqual({one.token(sid) for one in self.world.copies}, {self.gh.issued[2]})      # nobody is signed out, and nothing was removed
+
+    def test_a_copy_that_stalls_past_its_lease_after_githubs_answer_still_saves_and_signs_nobody_out(self):
+        sid = self.world.sign_in()
+        self.a.signed_in(sid), self.b.signed_in(sid)
+        self.due()
+        first, go, got = self.stalled(sid, "after")
+        self.later(shared.RENEW_LEASE + 5)
+        self.assertEqual(self.b.token(sid), self.gh.issued[0])                 # B is refused the spent token, and leaves the record alone: A may hold the new pair
+        self.assertIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
+        go.set()
+        first.join(10)
+        self.assertEqual(got, [self.gh.issued[2]])       # A woke and saved it
+        self.later(app.RENEW_AGAIN)
+        self.assertEqual(self.b.token(sid), self.gh.issued[2])
+        self.assertEqual((self.gh.renewals, len(self.gh.refused)), (2, 1))
+
+    def test_copies_whose_clocks_are_a_hundred_seconds_apart_sign_nobody_out_at_any_renewal(self):
+        self.b.fast = 100                                # a lease taken by one is, to the other, lapsed already or good for too long
+        third = self.world.another()
+        third.fast = -60
+        sid = self.world.sign_in(self.a, self.b)
+        for round_ in range(8):
+            for one in self.world.copies:
+                self.assertIsNotNone(one.token(sid), round_)
+            self.later(HOURS - app.RENEW_BEFORE - 50)
+            answers = together(*(lambda one=one: one.token(sid) for one in self.world.copies))
+            self.assertTrue(all(isinstance(token, str) for token in answers), (round_, answers))
+            self.later(app.RENEW_AGAIN + 200)            # (past anybody's half-minute, and into everybody's time to renew)
+            self.assertEqual(len({one.token(sid) for one in self.world.copies}), 1, round_)      # they agree, on a token that is good
+            self.assertIn(self.world.copies[0].token(sid), self.gh.issued[-2:], round_)
+        self.assertIn(f"{NAME}|session/{shared.name_of(sid)}", self.table.items)
+
+    def test_a_pair_no_copy_could_save_is_saved_by_the_copy_that_holds_it_before_anybody_ends_the_session(self):
+        sid = self.world.sign_in()
+        self.a.signed_in(sid), self.b.signed_in(sid)
+        self.due()
+        self.gh.after_renewal = lambda: setattr(self.table, "how", "ThrottlingException")
+        with mock.patch.object(shared, "SAVE_PAUSES", (0, 0.01, 0.01)):
+            mine = self.a.signins.local[shared.name_of(sid)]
+            self.assertEqual(self.a.signins._renew(shared.name_of(sid), mine), self.gh.issued[2])
+        self.assertGreaterEqual(len([1 for op, name, *_ in self.table.asked if op == "PutItem" and "|session/" in name]), 4)      # tried again within the request
+        self.table.how = self.gh.after_renewal = None
+        self.later(shared.RENEW_LEASE + 1)               # the request went elsewhere, and A's lease has lapsed
+        self.assertEqual(self.b.token(sid), self.gh.issued[0])                 # B is refused the spent token and removes nothing
+        self.assertEqual(self.a.token(sid), self.gh.issued[2])                 # A, asked again, saves what it held
+        self.later(app.RENEW_AGAIN)
+        self.assertEqual(self.b.token(sid), self.gh.issued[2])
+        self.assertEqual(len(self.gh.refused), 1)
+
+    def test_a_pair_that_is_never_saved_ends_the_session_for_every_copy_alike(self):
+        sid = self.world.sign_in()
+        self.a.signed_in(sid), self.b.signed_in(sid)
+        self.due()
+        self.gh.after_renewal = lambda: setattr(self.table, "how", "ThrottlingException")
+        with mock.patch.object(shared, "SAVE_PAUSES", (0, 0.01)):
+            mine = self.a.signins.local[shared.name_of(sid)]
+            self.a.signins._renew(shared.name_of(sid), mine)
+        self.table.how = self.gh.after_renewal = None
+        self.later(shared.RENEW_LEASE + 1)
+        self.b.token(sid)
+        self.later(shared.RENEW_GRACE)
+        self.assertIsNone(self.b.token(sid))             # A was never asked again: B ends it
+        self.assertIsNone(self.a.token(sid))             # and A, holding a pair nobody else knows, does not go on alone
+        self.assertFalse(self.a.signed_in(sid) or self.b.signed_in(sid))
+
+    def test_a_save_that_was_done_and_whose_answer_was_lost_costs_nothing(self):
+        sid = self.world.sign_in()
+        self.a.signed_in(sid), self.b.signed_in(sid)
+        self.due()
+        real, lost = self.a.wire.table, []
+
+        def answer_lost(req, timeout):
+            found = real(req, timeout)
+            if b'"PutItem"' not in req.data and "PutItem" in dict(req.header_items()).get("X-amz-target", "") and b"|session/" in req.data and not lost:
+                lost.append(1)
+                raise TimeoutError("the answer was lost")
+            return found
+        self.a.wire.table = answer_lost
+        self.assertEqual(self.a.token(sid), self.gh.issued[2])                 # written, the answer lost, tried again, found to be its own
+        self.assertEqual(lost, [1])
+        self.assertEqual(self.b.token(sid), self.gh.issued[2])
+        self.assertEqual((self.gh.renewals, self.gh.refused), (1, []))
+
+    def test_every_renewal_locks_the_new_pair_for_the_sessions_first_beginning_and_ending(self):
+        sid = self.world.sign_in()
+        first = dict(self.world.kms.held[json.loads(self.table.items[f"{NAME}|session/{shared.name_of(sid)}"]["value"]["S"])["locked"]][1])
+        for _ in range(3):
+            self.later(HOURS - 300)
+            self.assertTrue(self.world.copies[_ % 2].signed_in(sid))
+        kept = json.loads(self.table.items[f"{NAME}|session/{shared.name_of(sid)}"]["value"]["S"])
+        self.assertEqual(self.world.kms.held[kept["locked"]][1], first)        # the week does not grow by being renewed
+        self.assertEqual((kept["began"], kept["until"]), (int(T0), int(T0) + app.RENEWED_SECONDS))
+        self.assertEqual(self.gh.renewals, 3)
 
     def test_signing_out_on_another_copy_while_a_renewal_is_under_way_brings_nothing_back(self):
         sid = self.world.sign_in()
@@ -599,6 +783,35 @@ class TheLimits(Shared):
         third = self.world.another()
         answers = together(*(lambda one=one: one.callers.allow("203.0.113.9") for one in (self.a, self.b, third) * 4))
         self.assertEqual(answers.count(True), 5, answers)
+
+    def test_sixty_at_once_from_one_address_over_three_copies_begin_five_and_no_more(self):
+        third = self.world.another()
+        for round_ in range(4):
+            caller = f"203.0.113.{round_}"
+            answers = together(*(lambda one=one: one.callers.allow(caller) for one in (self.a, self.b, third) * 20))
+            self.assertEqual((answers.count(True), answers.count(False)), (5, 55), round_)
+            self.assertFalse(self.a.callers.allow(caller))
+
+    def test_a_request_with_an_earlier_clock_reading_does_not_uncount_one_written_after_it_was_read(self):
+        clock = [T0]
+        callers = shared.Callers(self.a.store, clock=lambda: clock[0])
+        allowed = []
+        for n in range(12):                              # each reads its clock a millisecond "before" the last one did
+            clock[0] = T0 - n / 1000
+            allowed.append(callers.allow("203.0.113.9"))
+        self.assertEqual(allowed, [True] * 5 + [False] * 7)
+
+    def test_copies_whose_clocks_differ_by_some_seconds_still_count_five_between_them(self):
+        third = self.world.another()
+        self.b.fast, third.fast = 2, -1
+        allowed = [self.world.copies[n % 3].callers.allow("203.0.113.9") for n in range(30)]
+        self.assertEqual(allowed.count(True), 5, allowed)
+        self.b.fast, third.fast = 45, -45
+        self.assertEqual([self.world.copies[n % 3].callers.allow("203.0.113.77") for n in range(30)].count(True), 5)
+        self.later(600 - 46)                             # ...and none begins again before every copy's ten minutes are up, give or take the difference
+        self.assertFalse(third.callers.allow("203.0.113.77"))
+        self.later(100)
+        self.assertTrue(third.callers.allow("203.0.113.77"))
 
     def test_the_callers_address_is_kept_as_a_hash(self):
         self.a.callers.allow("203.0.113.9")
@@ -652,6 +865,79 @@ class TheLimits(Shared):
             self.assertTrue(self.a.signed_in(used))      # the one whose token is good kept its place
             self.assertFalse(self.b.signed_in(idle))     # the one nobody had used gave up its own
             self.assertTrue(self.b.signed_in(newcomer))
+
+
+class PlacesHeldByNobody(Shared):
+    def dies_writing_the_session(self, one):
+        """Somebody signs in through `one`, which dies after their place is taken and before their session is written."""
+        held, url = one.signins.start()
+        self.world.cookies.append(held)
+
+        def dies(op, name):
+            if op == "PutItem" and "|session/" in name:
+                self.table.before = None
+                raise Died()
+        self.table.before = dies
+        with self.assertRaises(Died):
+            one.signins.came_back(held, self.world.state(url), "the-code")
+
+    def test_places_taken_by_copies_that_died_before_writing_the_session_are_nobodys_within_minutes(self):
+        with mock.patch.object(app, "MAX_SESSIONS", 3):
+            for n in range(3):
+                self.dies_writing_the_session(self.world.copies[n % 2])
+            self.assertEqual(len(json.loads(self.table.items[NAME + "|house"]["value"]["S"])["s"]), 3)      # the house is full, of nobody
+            with self.assertRaises(signin.SignInError):
+                self.a.signins.start()                   # for the moment they might be sessions being written
+            self.later(shared.GHOST_SECONDS)
+            sid = self.world.sign_in(self.a, self.b)     # two minutes on, not eight hours, a newcomer comes in
+            self.assertTrue(self.b.signed_in(sid))
+
+    def test_a_real_sessions_place_is_never_taken_for_a_ghosts(self):
+        with mock.patch.object(app, "MAX_SESSIONS", 2):
+            first, second = self.world.sign_in(self.a, self.b), self.world.sign_in(self.b, self.a)
+            self.later(shared.GHOST_SECONDS + 60)
+            with self.assertRaises(signin.SignInError):
+                self.a.signins.start()
+            self.assertTrue(self.a.signed_in(first) and self.b.signed_in(second))
+
+    def test_a_sign_out_while_the_house_cannot_be_written_is_a_sign_out_and_its_place_is_found_to_be_nobodys(self):
+        with mock.patch.object(app, "MAX_SESSIONS", 2):
+            first, second = self.world.sign_in(self.a, self.a), self.world.sign_in(self.b, self.b)
+            self.table.how, self.table.only = "InternalServerError", lambda op, name: name.endswith("|house") and op != "GetItem"
+            self.a.signins.out(first)                    # no failure is said: they are signed out
+            self.table.how = None
+            self.assertFalse(self.b.signed_in(first))
+            self.assertIn(shared.name_of(first), json.loads(self.table.items[NAME + "|house"]["value"]["S"])["s"])      # the house still counts them
+            self.later(shared.GHOST_SECONDS + 1)
+            newcomer = self.world.sign_in(self.b, self.a)                      # a full house looks before it turns anybody away
+            self.assertTrue(self.a.signed_in(newcomer) and self.b.signed_in(second))
+
+    def test_a_session_whose_write_failed_leaves_no_record_behind(self):
+        held, url = self.a.signins.start()
+        self.world.cookies.append(held)
+        self.table.how, self.table.only = "InternalServerError", lambda op, name: op == "PutItem" and "|session/" in name
+        with self.assertRaises(store.StoreError):
+            self.b.signins.came_back(held, self.world.state(url), "the-code")
+        self.table.how = None
+        self.assertEqual(json.loads(self.table.items[NAME + "|house"]["value"]["S"]), {"p": {}, "s": {}})
+        self.assertEqual([name for name in self.table.items if "|session/" in name], [])
+
+
+class ACodeThatCouldNotBeKept(Shared):
+    one_click = False
+
+    def test_a_code_github_took_whose_session_could_not_be_kept_tells_the_page_so_and_does_not_leave_it_waiting(self):
+        sid, _ = self.a.signins.begin()
+        self.world.cookies.append(sid)
+        self.later(6)
+        self.table.how, self.table.only = "InternalServerError", lambda op, name: op == "PutItem" and "|session/" in name
+        with self.assertRaises(signin.SignInError) as said:
+            self.b.signins.check(sid)
+        self.assertIn("could not be kept here", str(said.exception))
+        self.table.how = None
+        self.later(6)
+        self.assertEqual(self.a.signins.check(sid), "expired")                 # not "waiting", on a code that is spent
+        self.assertFalse(self.a.signed_in(sid))
 
 
 class WhenTheStoreWillNot(Shared):
@@ -858,7 +1144,8 @@ class OverTheWire(unittest.TestCase):
             self.assertFalse(self.me(0, session)["signed_in"])
             self.assertEqual(self.ask(1, "GET", "/api/v1/projects", [session])[0], 401)
             self.assertEqual(self.ask(0, "GET", "/signin/start")[0], 503)
-            self.assertEqual(self.ask(1, "POST", "/api/v1/sign-out", [session])[0], 503)
+            code, raw, _ = self.ask(1, "POST", "/api/v1/sign-out", [session])
+            self.assertEqual((code, "The sign-out could not be done" in raw, "sign-in" in raw), (503, True, False))
         self.world.table.how = None
         self.assertTrue(self.me(1, session)["signed_in"])                      # the same cookie, once the store answers
         said = "\n".join(self.seen)

@@ -279,7 +279,9 @@ class Bucket:
             assert method == "PUT", method
             if headers.get("if-none-match") == "*" and there is not None:
                 raise no(412)
-            if "if-match" in headers and (there is None or headers["if-match"] != self.tag(there)):
+            if "if-match" in headers and there is None:
+                raise no(404)                            # as AWS documents it: nothing there to match
+            if "if-match" in headers and headers["if-match"] != self.tag(there):
                 raise no(412)
             self.held[url.path] = req.data.decode()
             return Resp(b"", {"ETag": self.tag(self.held[url.path])})

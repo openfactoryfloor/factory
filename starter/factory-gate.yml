@@ -1,11 +1,15 @@
 # Starter workflow for stage 1. Copy it to `.github/workflows/factory-gate.yml` in your repository.
 #
 # Replace the placeholder after `@` and after `factory_ref:` (the same value, in BOTH places) with the full
-# 40-character commit id of the factory version you are adopting: v0.5.0 or later. To find the newest one:
+# 40-character commit id of the factory version you are adopting: one later than v0.76.0. To find the newest one:
 #
 #   git ls-remote --tags --sort=-v:refname https://github.com/theaiengineers/factory | head -2
 #
 # and take the id on the newest tag's line (if a second line for it ends `^{}`, take that one). Use a commit id, not a tag name: a tag can be moved, a commit cannot.
+#
+# It works with starter/factory-pull-request.yml, copied beside it unchanged: when a pull request is opened or
+# changed, that workflow runs, and this one starts when it has finished. That way no Actions policy is needed on a
+# public repository. A version up to v0.76.0 cannot be started this way.
 #
 # This workflow only starts running once it is on your default branch. It never checks out or runs the code in a
 # pull request: it reads the list of changed files and the comments, and sets one status on the head commit.
@@ -13,10 +17,26 @@
 name: factory-gate
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_run:
+    workflows: [factory-pull-request]
+    types: [completed]
   issue_comment:
     types: [created, edited, deleted]
+  # The sweep: every half hour, the open pull requests are judged again (20 commits at a time, every one in turn)
+  # and any status that is wrong is corrected.
+  # It puts right a status left standing when a pull request's base branch is changed while its runs are skipped
+  # (a skip instruction such as `[skip ci]` in the head commit's message stops factory-pull-request.yml, and so the
+  # gate), and gives a status to a pull request that never got one. It posts nothing and starts nothing else.
+  # It runs only from the default branch, and GitHub may start it late; on a public repository it is free, and
+  # GitHub turns schedules off after 60 days with no activity in the repository.
+  # Each sweep is one short run. On a private repository those minutes are billed: every half hour is some 1,500
+  # minutes a month. Make it rarer ("11 * * * *" is hourly) or take these two lines out; a private repository can
+  # also stay on pull_request_target, which needs no policy there. Without it, such a status lasts until somebody
+  # comments on the pull request or pushes to it.
+  schedule:
+    - cron: "11,41 * * * *"
+  # To run the sweep by hand: Actions, factory-gate, Run workflow.
+  workflow_dispatch:
 
 permissions:
   statuses: write

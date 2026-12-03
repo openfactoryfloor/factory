@@ -2,11 +2,13 @@ name: review-gate
 
 # Sets the independent-review status on a pull request's head commit (factory/review_gate.py).
 #
-# Call it from a workflow in your own repository:
+# Call it from a workflow in your own repository (starter/factory-gate.yml is one to copy), beside the pull request
+# workflow it starts after (starter/factory-pull-request.yml):
 #
 #   on:
-#     pull_request_target:
-#       types: [opened, synchronize, reopened, ready_for_review, edited]
+#     workflow_run:
+#       workflows: [factory-pull-request]
+#       types: [completed]
 #     issue_comment:
 #       types: [created, edited, deleted]
 #   permissions:
@@ -21,6 +23,18 @@ name: review-gate
 #
 # The review record is a pull request comment, so the status is recomputed when a comment is written as well as
 # when a commit is pushed.
+#
+# TWO WAYS TO BE STARTED. When a pull request is opened or changed, a caller can start this from `workflow_run`
+# (the pull request workflow has finished) or, as before, from `pull_request_target`. GitHub will not start
+# `pull_request_target` on a public repository unless its owner allows it by policy (since 2 December 2026), so the
+# starters use `workflow_run`. Started that way, the pull request is not taken from the event: the gate looks it up
+# through the API from the commit and repository GitHub says the finished run was for (factory/from_run.py), and
+# nothing that run made or said is read. Nothing from that event is put in a command line here either.
+#
+# A SWEEP. Started by `schedule` or `workflow_dispatch`, it judges the open pull requests and corrects any status
+# that is not what the gate would set (`review_gate.py --sweep`). It puts right a status left standing when a pull
+# request's base changes while its runs are skipped, and gives a status to a pull request that never got one. It
+# posts nothing and starts nothing. A caller that has neither trigger never sweeps.
 #
 # PINNING. Pin both refs to a full commit id, not a tag, if the status this sets is one you require. Everything this
 # workflow then fetches is fixed by that commit: the factory's code, the checkout action (pinned by commit below) and
@@ -44,6 +58,12 @@ on:
         description: The version of the factory to run. Use the same ref as in `uses:`.
         type: string
         default: main
+      sweep_limit:
+        description: >-
+          Only for a sweep (started by schedule or workflow_dispatch): how many commits one sweep judges. Each costs
+          about ten requests of the workflow token's 1,000 an hour.
+        type: number
+        default: 20
     secrets:
       reviewer_key:
         description: >-
@@ -57,15 +77,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: review-gate-${{ inputs.context }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  # Started by workflow_run, the pull request is not known yet: runs for one commit wait for each other instead.
+  group: review-gate-${{ inputs.context }}-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_sha || 'sweep' }}
   cancel-in-progress: false
 
 jobs:
   gate:
     # Comments on plain issues are not this job's business.
-    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    if: >-
+      github.event_name == 'pull_request_target' || github.event_name == 'workflow_run' || github.event.issue.pull_request
+      || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 20 || 5 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
@@ -76,9 +99,25 @@ jobs:
         run: |
           python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
       - name: Set the status
+        if: github.event_name == 'pull_request_target' || github.event_name == 'issue_comment'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           CONTEXT: ${{ inputs.context }}
           FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
         run: python3 -m factory.review_gate --pr "$PR_NUMBER" --context "$CONTEXT"
+      - name: Set the status on the pull request the finished run was for
+        if: github.event_name == 'workflow_run'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CONTEXT: ${{ inputs.context }}
+          FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
+        run: python3 -m factory.review_gate --from-event --context "$CONTEXT"
+      - name: Judge the open pull requests and correct any status that is wrong
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CONTEXT: ${{ inputs.context }}
+          LIMIT: ${{ inputs.sweep_limit }}
+          FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
+        run: python3 -m factory.review_gate --sweep --limit "$LIMIT" --context "$CONTEXT"

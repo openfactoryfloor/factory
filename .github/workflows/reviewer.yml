@@ -6,8 +6,9 @@ name: reviewer
 # Call it from a workflow in your own repository (starter/factory-reviewer.yml is one to copy):
 #
 #   on:
-#     pull_request_target:
-#       types: [opened, synchronize, reopened, ready_for_review]
+#     workflow_run:
+#       workflows: [factory-pull-request]
+#       types: [completed]
 #   permissions: {}
 #   jobs:
 #     review:
@@ -23,10 +24,18 @@ name: reviewer
 #         reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}
 #         claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}     # or anthropic_api_key
 #
+# TWO WAYS TO BE STARTED, as for review-gate.yml: after the project's pull request workflow has finished
+# (`workflow_run`, what the starter uses), or from `pull_request_target` as before. Started by `workflow_run`, the
+# `find` job looks the pull request up through the API (factory/from_run.py): exactly one open pull request whose
+# head is the commit GitHub says the finished run was for, from the repository it says. Nothing that run made is
+# read. Its title is read only as a hint, to do nothing on an edit or a close as the old trigger did; a false hint
+# can only start a review that the next job checks for itself, or skip one, which leaves the review to a person.
+#
 # It does nothing unless the factory file on the default branch names an automatic reviewer (review station,
 # `automatic.account: github-actions[bot]`): without that the gate would not count the record.
 #
 # SAFETY. Two jobs with different powers.
+#   find     only when started by workflow_run: reads pull requests, holds no secret, and hands on one number.
 #   review   holds the model's credential and can only read. It never checks out or runs the pull request: it reads
 #            the diff and the changed files through the API as text and gives them to the model, which has no tools.
 #   record   can comment and set a status, and never holds the model's credential. It checks the review job's
@@ -80,13 +89,40 @@ on:
 permissions: {}
 
 jobs:
+  find:
+    if: github.event_name == 'workflow_run' && inputs.pr == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.find.outputs.pr }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install PyYAML, by hash, as a prebuilt wheel only
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Find the pull request the finished run was for
+        id: find
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -m factory.from_run --state open --skip edited,closed
+
   review:
+    needs: find
+    # Not after a failed `find`, nor when it found nothing. The find job is skipped when the pull request is known.
+    if: ${{ !cancelled() && (github.event_name != 'workflow_run' || inputs.pr != '' || needs.find.outputs.pr != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # A newer commit cancels a review of an older one. The record job below is never cancelled: stopped between
     # posting the record and running the gate, it would leave the status behind the record.
     concurrency:
-      group: reviewer-${{ inputs.context }}-${{ inputs.pr || github.event.pull_request.number }}
+      group: reviewer-${{ inputs.context }}-${{ inputs.pr || needs.find.outputs.pr || github.event.pull_request.number }}
       cancel-in-progress: true
     permissions:
       contents: read
@@ -114,7 +150,7 @@ jobs:
         id: review
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number }}
+          PR_NUMBER: ${{ inputs.pr || needs.find.outputs.pr || github.event.pull_request.number }}
           ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
           MODEL: ${{ inputs.model }}
@@ -127,9 +163,9 @@ jobs:
           echo "result=$(cat "$RUNNER_TEMP/result.json")" >> "$GITHUB_OUTPUT"
 
   record:
-    needs: review
+    needs: [find, review]
     # GitHub drops a job output that contains a secret, so an answer carrying the credential arrives here empty.
-    if: needs.review.outputs.result != ''
+    if: ${{ !cancelled() && needs.review.result == 'success' && needs.review.outputs.result != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -148,7 +184,7 @@ jobs:
       - name: Record the review and run the gate
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number }}
+          PR_NUMBER: ${{ inputs.pr || needs.find.outputs.pr || github.event.pull_request.number }}
           CONTEXT: ${{ inputs.context }}
           RESULT: ${{ needs.review.outputs.result }}
           FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}

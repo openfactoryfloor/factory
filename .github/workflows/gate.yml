@@ -1,12 +1,24 @@
 name: gate
 
 # This repository's own pull requests go through the gate it publishes.
+#
+# It starts when factory-pull-request.yml has finished, as the starter does. For now it ALSO starts from
+# pull_request_target, which this repository allows by policy: the gate kept working while the new way was first
+# tried here. Both judge the same commit the same way. Drop pull_request_target once runs from workflow_run have
+# been seen to work, on a pull request from a branch here and on one from a fork.
 
 on:
+  workflow_run:
+    workflows: [factory-pull-request]
+    types: [completed]
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, edited]
   issue_comment:
     types: [created, edited, deleted]
+  # The sweep (see starter/factory-gate.yml): corrects any status that is wrong, every half hour or by hand.
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
 
 permissions:
   statuses: write

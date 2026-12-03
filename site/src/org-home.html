@@ -1,0 +1,83 @@
+path: /
+title: Open Factory Floor
+description: Open Factory Floor runs a GitHub project as a factory line: every change passes your tests, an independent review and a release gate, and every step is recorded and drawn. Free and open source.
+---
+<div class="wrap">
+<section class="hero" aria-labelledby="hero-title">
+<p class="eyebrow">Free and open source, for GitHub projects</p>
+<h1 id="hero-title">Every change to your project goes down the same line</h1>
+<p class="lead">Open Factory Floor puts each pull request through the same stations: your own tests, then a review by someone who did not write it. After it merges, a release gate decides whether it may go out without a person, and a watch afterwards can undo it. Every step is recorded, and drawn as a factory floor you can look at.</p>
+<div class="buttons"><a class="button main" href="/get-started/">Get started</a><a class="button" href="{{repo}}" rel="noopener">See the code on GitHub</a></div>
+<figure class="floor">
+{{floor}}
+<figcaption>Each crate is one change. The drawing is how the factory app shows your project: what is waiting, what is being tested or reviewed, what was sent back, and what is waiting to go out.</figcaption>
+</figure>
+</section>
+
+<section aria-labelledby="why">
+<h2 id="why">Why you might want it</h2>
+<div class="split">
+<div>
+<p>AI agents can now write most of a change. Checking it is the slow part, and the part that is easiest to skip when there is a lot to get through.</p>
+<p>A factory line makes sure no change skips a station. A change that fails is sent back with its reasons, in plain words. What may go out without a person is decided by rules you wrote down, and anything risky waits for someone. Because every step is recorded, you can always see where a change is and what happened to it.</p>
+</div>
+<ul class="plates">
+<li><b>No skipped steps</b><p>Nothing merges until the tests pass and, where your rules ask for one, a review has passed for the exact commit.</p></li>
+<li><b>People where they matter</b><p>You say which paths are risky and why. Those changes wait for a person.</p></li>
+<li><b>Nothing hidden</b><p>Every send-back keeps its reasons. The record can be written out again from GitHub at any time.</p></li>
+</ul>
+</div>
+</section>
+</div>
+
+<section class="band" aria-labelledby="how">
+<div class="wrap">
+<p class="eyebrow">How it works</p>
+<h2 id="how">The stations on the line</h2>
+<p>A station is a step every change passes. Three are always your project's own (its tests, any trial run, and the release itself). The factory adds the rest, and records each one.</p>
+<ul class="grid">
+<li class="card">{{mini:hopper}}<h3>Hoppers</h3><p>Where requests wait before work starts: bugs, ideas, support. Each hopper has a rule for whether work may start without a person. An optional builder can pick an item up and open a pull request.</p></li>
+<li class="card">{{mini:tests}}<h3>Your tests</h3><p>The checks your project already runs on GitHub Actions. The line waits for them to pass on every change.</p></li>
+<li class="card">{{mini:review}}<h3>Independent review</h3><p>Someone who did not write the change reviews it: a person, or the optional automatic reviewer, a model using your own Claude subscription or API key. A gate on the pull request passes only when a review has passed for its exact head commit.</p></li>
+<li class="card">{{mini:gate}}<h3>Release gate</h3><p>After merging, the gate answers one question for each release line: may this go out without a person? Risky changes, changes to the rules, and anything after a release that went wrong wait for someone.</p></li>
+<li class="card">{{mini:watch}}<h3>The watch</h3><p>After a release it keeps asking your own check whether the live system is well. If not, it runs your own undo once, tells a person, and holds later releases.</p></li>
+<li class="card">{{mini:record}}<h3>The record</h3><p>What happened to each change, step by step, written out from what GitHub already holds: opened, tested, reviewed, sent back, merged, released, held or undone.</p></li>
+</ul>
+</div>
+</section>
+
+<div class="wrap">
+<section aria-labelledby="see">
+<div class="split">
+<div>
+<p class="eyebrow">Seeing it</p>
+<h2 id="see">A floor you can look at</h2>
+<p>One command opens the factory app on your own machine. It draws your project as a factory: hoppers as funnels, a belt through the tests and the review, a return belt for work sent back, a barrier on each release line, and each change as a crate. It shows today's work and replays the last week.</p>
+<p>It looks and changes nothing unless you start it to allow deciding. Beside it: a status report in plain words, a cost report, a page of the whole record, and a small connector so your own agent can answer "how is the factory getting on?".</p>
+<p><a href="{{guide:app}}">How to open the app</a></p>
+</div>
+<div class="card">{{mini:app}}<pre tabindex="0"><code>python3 -m factory.app --repo OWNER/REPO</code></pre></div>
+</div>
+</section>
+
+<section aria-labelledby="cost">
+<h2 id="cost">What it costs</h2>
+<p>The software is free, under the Apache 2.0 licence. It runs in your own repository on GitHub Actions, so it uses your Actions minutes. If you turn on the automatic reviewer, its model calls are paid from your own Claude subscription or API key. One command, <code>python3 -m factory.cost</code>, says what your factory cost over the last days, at list prices.</p>
+</section>
+
+<section aria-labelledby="ready">
+<h2 id="ready">Is it ready?</h2>
+<p>It is early, and usable. Every station the factory provides runs today, and each has been tried on throwaway projects and run beside one production system. None has had long real use yet, and the specifications are still drafts. It works with GitHub only, for now. This repository runs on itself: its own rules and gate judge every change to it.</p>
+</section>
+
+<div class="callout">
+<h2 id="start">Start with a check that changes nothing</h2>
+<p>The <a href="{{guide:readiness}}">readiness check</a> reads your repository and says which stage it can reach today and what to fix first. The guides are written so that you can hand them to an agent such as Claude Code and work through them together, and a person can follow them just as well.</p>
+<div class="buttons"><a class="button main" href="/get-started/">Get started</a><a class="button" href="/guides/">Read the guides</a></div>
+</div>
+
+<div class="callout">
+<h2 id="hosted">Rather not run it yourself?</h2>
+<p>Hosted floors are coming: your factory floor at your own address, signed in with GitHub, with nothing for you to run. <a href="{{com}}">Register your interest at openfactoryfloor.com</a>.</p>
+</div>
+</div>

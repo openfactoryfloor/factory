@@ -1,0 +1,357 @@
+"""site/build.py: the two sites, openfactoryfloor.org and openfactoryfloor.com, built from site/src and docs/.
+Nothing here reaches the network: the sites are built into a temporary directory and read back."""
+import html
+import importlib.util
+import pathlib
+import re
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("site_build", ROOT / "site" / "build.py")
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
+markup = sys.modules["markup"]
+
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_built = {}
+
+
+def built():
+    """Both sites, built once and kept: {"org": {file: bytes}, "com": {...}}."""
+    if not _built:
+        with tempfile.TemporaryDirectory() as out:
+            _built["sites"] = build.build(pathlib.Path(out))
+    return _built["sites"]
+
+
+def pages(sites):
+    for site, files in sites.items():
+        for name, data in sorted(files.items()):
+            if name.endswith(".html"):
+                yield site, name, data.decode()
+
+
+class Built(unittest.TestCase):
+    def test_the_same_input_gives_the_same_bytes(self):
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            first, second = build.build(pathlib.Path(one)), build.build(pathlib.Path(two))
+            self.assertEqual(first, second)
+            for site in ("org", "com"):
+                on_disk = {p.relative_to(pathlib.Path(one) / site).as_posix(): p.read_bytes() for p in (pathlib.Path(one) / site).rglob("*") if p.is_file()}
+                self.assertEqual(on_disk, first[site])
+
+    def test_every_guide_is_a_page(self):
+        org = built()["org"]
+        docs = sorted(p.name for p in (ROOT / "docs").glob("*.md"))
+        self.assertIn("EARLY_REVIEW_HISTORY.md", docs)
+        for name in docs:
+            slug = pathlib.Path(name).stem.lower().replace("_", "-")
+            if name == "EARLY_REVIEW_HISTORY.md":
+                self.assertNotIn(f"guides/{slug}/index.html", org)
+                continue
+            self.assertIn(f"guides/{slug}/index.html", org, name)
+            self.assertIn(f'href="/guides/{slug}/"', org["guides/index.html"].decode(), f"{name} is not on the guides index")
+        self.assertIn("guides/overview/index.html", org)
+
+    def test_the_pages_each_site_has(self):
+        org, com = built()["org"], built()["com"]
+        for name in ("index.html", "get-started/index.html", "guides/index.html", "contribute/index.html", "404.html", "robots.txt", "sitemap.xml", "favicon.svg"):
+            self.assertIn(name, org)
+        for name in ("index.html", "privacy/index.html", "404.html", "robots.txt", "sitemap.xml", "favicon.svg"):
+            self.assertIn(name, com)
+        self.assertNotIn("guides/index.html", com)
+
+    def test_every_internal_link_leads_somewhere(self):
+        sites = built()
+        bases = {"org": build.ORG, "com": build.COM}
+        checked = 0
+        for site, name, text in pages(sites):
+            ids = set(re.findall(r'\sid="([^"]+)"', text))
+            for href in (html.unescape(h) for h in re.findall(r'(?:href|src)="([^"]*)"', text)):
+                target, path = site, None
+                for other, base in bases.items():
+                    if href == base or href.startswith(base + "/"):
+                        target, path = other, href[len(base):] or "/"
+                if path is None and href.startswith("#"):
+                    self.assertIn(href[1:], ids, f"{site}/{name}: {href}")
+                    checked += 1
+                    continue
+                if path is None and href.startswith("/"):
+                    path = href
+                if path is None:
+                    self.assertTrue(href.startswith("https://"), f"{site}/{name}: {href} is neither internal nor https")
+                    continue
+                page, _, anchor = path.partition("#")
+                file = page.lstrip("/") + ("index.html" if page.endswith("/") else "")
+                self.assertIn(file, sites[target], f"{site}/{name}: {href}")
+                if anchor:
+                    self.assertIn(f'id="{anchor}"', sites[target][file].decode(), f"{site}/{name}: {href}")
+                checked += 1
+        self.assertGreater(checked, 500)
+
+    def test_links_between_guides_are_the_sites_own(self):
+        setup = built()["org"]["guides/setup/index.html"].decode()
+        self.assertIn('href="/guides/readiness/"', setup)
+        self.assertNotIn('href="READINESS.md"', setup)
+        self.assertIn(f'href="{build.REPO}/blob/main/spec/factory-file.md"', setup)
+        for _, name, text in pages(built()):
+            self.assertNotRegex(text, r'href="(?!https://github\.com/)[^"]*\.md(#[^"]*)?"', name)
+
+    def test_no_email_address_anywhere(self):
+        for site, files in built().items():
+            for name, data in files.items():
+                self.assertIsNone(EMAIL.search(data.decode("utf-8", "replace")), f"{site}/{name}")
+        for name, data in built()["com"].items():
+            self.assertIsNone(EMAIL.search(data.decode("utf-8", "replace")), name)
+
+    def test_never_the_word_foundation(self):
+        for sites in (built(),):
+            for site, files in sites.items():
+                for name, data in files.items():
+                    self.assertNotIn("foundation", data.decode("utf-8", "replace").lower(), f"{site}/{name}")
+
+    def test_nothing_is_loaded_from_elsewhere_and_nothing_inline(self):
+        for site, name, text in pages(built()):
+            for src in re.findall(r'<script[^>]*\ssrc="([^"]*)"', text):
+                self.assertTrue(src.startswith("/") and not src.startswith("//"), f"{site}/{name}: {src}")
+            self.assertNotRegex(text, r"<script(?![^>]*\ssrc=)[^>]*>", f"{site}/{name}: a script written into the page")
+            self.assertNotRegex(text, r"\sstyle=", f"{site}/{name}: a style written into the page")
+            self.assertNotRegex(text, r"<style", f"{site}/{name}")
+            self.assertNotRegex(text, r"\son[a-z]+=", f"{site}/{name}: a handler written into the page")
+            for tag in re.findall(r"<link[^>]*>", text):
+                if 'rel="stylesheet"' in tag or 'rel="icon"' in tag or "preload" in tag:
+                    self.assertRegex(tag, r'href="/[^/]', f"{site}/{name}: {tag}")
+            self.assertNotRegex(text.lower(), r"fonts\.(googleapis|gstatic)|cdn\.|unpkg|jsdelivr|googletagmanager|google-analytics|plausible\.io|segment\.(io|com)", f"{site}/{name}")
+        for site, files in built().items():
+            css = [n for n in files if n.endswith(".css")]
+            self.assertEqual(len(css), 1, "one stylesheet")
+            text = files[css[0]].decode()
+            self.assertNotIn("@import", text)
+            self.assertNotRegex(text, r"url\(\s*['\"]?(https?:)?//", "nothing fetched by the stylesheet")
+            self.assertNotIn("@font-face", text)
+
+    def test_the_credit_and_the_way_to_the_other_site_are_on_every_page(self):
+        for site, name, text in pages(built()):
+            self.assertIn("is an open-source project created by", text, f"{site}/{name}")
+            self.assertIn('href="https://theaiengineers.co.uk"', text, f"{site}/{name}")
+            self.assertIn("for the community", text, f"{site}/{name}")
+            other = build.COM if site == "org" else build.ORG
+            self.assertIn(f'href="{other}/"', text, f"{site}/{name}")
+            self.assertIn(f'href="{build.REPO}"', text, f"{site}/{name}")
+
+    def test_each_page_says_what_it_is(self):
+        for site, name, text in pages(built()):
+            self.assertRegex(text, r"<title>[^<]{3,}</title>", name)
+            self.assertRegex(text, r'<meta name="description" content="[^"]{20,}">', name)
+            self.assertIn('property="og:title"', text, name)
+            self.assertIn('<html lang="en-GB">', text, name)
+            self.assertEqual(text.count("<h1"), 1, f"{site}/{name}: one main heading")
+            if name == "404.html":
+                self.assertIn('content="noindex"', text)
+                self.assertNotIn('rel="canonical"', text)
+            else:
+                base = build.ORG if site == "org" else build.COM
+                path = "/" + name[: -len("index.html")]
+                self.assertIn(f'<link rel="canonical" href="{base}{path}">', text, name)
+                self.assertIn(f"<loc>{base}{path}</loc>", built()[site]["sitemap.xml"].decode(), name)
+
+    def test_every_drawing_says_what_it_shows(self):
+        drawn = 0
+        for site, name, text in pages(built()):
+            for svg in re.findall(r"<svg[^>]*>", text):
+                if 'aria-hidden="true"' in svg:
+                    continue
+                self.assertIn('role="img"', svg, f"{site}/{name}")
+                self.assertIn("aria-labelledby=", svg, f"{site}/{name}")
+                drawn += 1
+            for ident in re.findall(r'<svg[^>]*aria-labelledby="([^"]+)"', text):
+                for one in ident.split():
+                    self.assertRegex(text, rf'<(title|desc) id="{one}">[^<]+<', f"{site}/{name}")
+        self.assertGreater(drawn, 5)
+
+    def test_every_form_field_has_a_label(self):
+        com = built()["com"]["index.html"].decode()
+        for ident in re.findall(r'<(?:input|textarea)[^>]*\sid="([^"]+)"', com):
+            self.assertIn(f'<label for="{ident}">', com)
+
+    def test_robots_and_sitemap(self):
+        for site, base in (("org", build.ORG), ("com", build.COM)):
+            files = built()[site]
+            self.assertEqual(files["robots.txt"].decode(), f"User-agent: *\nAllow: /\n\nSitemap: {base}/sitemap.xml\n")
+            self.assertNotIn("404", files["sitemap.xml"].decode())
+
+
+class Form(unittest.TestCase):
+    def test_the_form_posts_to_its_own_site(self):
+        com = built()["com"]["index.html"].decode()
+        self.assertIn('<button type="submit" disabled>', com)
+        self.assertRegex(com, r'<script src="/form\.[0-9a-f]{10}\.js" defer></script>')
+        self.assertIn('name="website"', com)                    # the trap a person never sees
+        self.assertNotIn("action=", com)                        # nothing typed can end up in an address
+        self.assertNotIn("data-endpoint", com)
+        self.assertNotIn("lambda-url", com)
+        js = next(v.decode() for k, v in built()["com"].items() if k.startswith("form.") and k.endswith(".js"))
+        self.assertIn('fetch("/api/contact"', js)
+        self.assertNotRegex(js, r"https?://")
+        self.assertIn("could not be sent", js)
+        self.assertIn("elapsed: Date.now() - opened", js)
+
+    def test_only_the_com_has_a_script(self):
+        for name, text in ((n, d.decode()) for n, d in built()["org"].items() if n.endswith(".html")):
+            self.assertNotIn("<script", text, name)
+
+    def test_the_script_puts_nothing_in_the_address_or_the_browser(self):
+        js = (ROOT / "site" / "src" / "form.js").read_text()
+        for never in ("localStorage", "sessionStorage", "document.cookie", "location.search", "history.", "innerHTML"):
+            self.assertNotIn(never, js)
+        self.assertIn('credentials: "omit"', js)
+
+    def test_the_form_limits_are_the_backends(self):
+        com = built()["com"]["index.html"].decode()
+        spec = importlib.util.spec_from_file_location("contact_handler_limits", ROOT / "hosting" / "contact" / "handler.py")
+        handler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(handler)
+        for name, most in handler.MOST.items():
+            self.assertRegex(com, rf'name="{name}"[^>]*maxlength="{most}"')
+
+    def test_the_command_says_why_it_stopped(self):
+        import contextlib
+        import io
+        err = io.StringIO()
+        def broken(out):
+            raise build.Broken("docs/X.md: the link to 'NOWHERE.md' leads to NOWHERE.md, which is not in the repository.")
+        with mock.patch.object(build, "build", broken), contextlib.redirect_stderr(err), tempfile.TemporaryDirectory() as out:
+            self.assertEqual(build.main(["--out", out]), 2)
+        self.assertIn("The sites were not built. docs/X.md", err.getvalue())
+
+
+class Links(unittest.TestCase):
+    def setUp(self):
+        self.guides = build.Guides()
+
+    def test_a_link_to_a_guide_and_a_place_on_it(self):
+        self.assertEqual(self.guides.rewrite("docs/APP.md", "HOSTING.md#signing-in-with-one-click"), "/guides/hosting/#signing-in-with-one-click")
+        self.assertEqual(self.guides.rewrite("README.md", "docs/SETUP.md"), "/guides/setup/")
+        self.assertEqual(self.guides.rewrite("docs/SETUP.md", "#step-1-check-readiness"), "#step-1-check-readiness")
+
+    def test_a_link_to_a_file_or_folder_goes_to_github(self):
+        self.assertEqual(self.guides.rewrite("docs/HOSTING.md", "../hosting/aws_floor.py"), f"{build.REPO}/blob/main/hosting/aws_floor.py")
+        self.assertEqual(self.guides.rewrite("README.md", "starter/"), f"{build.REPO}/tree/main/starter")
+        self.assertEqual(self.guides.rewrite("docs/SETUP.md", "EARLY_REVIEW_HISTORY.md"), f"{build.REPO}/blob/main/docs/EARLY_REVIEW_HISTORY.md")
+
+    def test_a_link_that_leads_nowhere_stops_the_build(self):
+        for source, url in (("docs/APP.md", "NOWHERE.md"), ("docs/APP.md", "HOSTING.md#no-such-heading"), ("docs/APP.md", "#no-such-heading"),
+                            ("docs/APP.md", "../../outside.md"), ("docs/APP.md", "mailto:someone"), ("docs/APP.md", "ftp://x"), ("docs/APP.md", "../hosting/missing.py")):
+            with self.assertRaises(build.Broken, msg=url):
+                self.guides.rewrite(source, url)
+
+    def test_a_page_that_names_a_guide_that_is_not_there_stops_the_build(self):
+        filler = build.Filler(self.guides)
+        with self.assertRaises(build.Broken):
+            filler("x.html", '<a href="{{guide:no-such-guide}}">x</a>')
+        with self.assertRaises(build.Broken):
+            filler("x.html", '<a href="{{guide:setup#no-such-step}}">x</a>')
+        with self.assertRaises(build.Broken):
+            filler("x.html", '<a href="{{repo:no/such/file}}">x</a>')
+        with self.assertRaises(build.Broken):
+            filler("x.html", "{{unknown}}")
+
+    def test_a_link_between_built_pages_is_checked_too(self):
+        with self.assertRaises(build.Broken):
+            build.check_links({"org": {"index.html": b'<a href="/nowhere/">x</a>'}, "com": {}})
+        with self.assertRaises(build.Broken):
+            build.check_links({"org": {"index.html": b'<a href="#gone">x</a>'}, "com": {}})
+        with self.assertRaises(build.Broken):
+            build.check_links({"org": {"index.html": f'<a href="{build.COM}/privacy/">x</a>'.encode()}, "com": {"index.html": b""}})
+        build.check_links({"org": {"index.html": b'<p id="here"></p><a href="#here">x</a><a href="/">home</a>'}, "com": {}})
+
+
+class Markdown(unittest.TestCase):
+    def page(self, text):
+        return markup.Page(text, lambda url: "/x/" if url == "OTHER.md" else url)
+
+    def test_headings_have_githubs_ids(self):
+        p = self.page("# Title\n\n## Each hopper's rule\n\n## Step 1. Check `it`\n\n## Each hopper's rule\n")
+        self.assertIn('<h1 id="title">Title</h1>', p.html)
+        self.assertIn('id="each-hoppers-rule"', p.html)
+        self.assertIn('id="step-1-check-it"', p.html)
+        self.assertIn('id="each-hoppers-rule-1"', p.html)
+        self.assertEqual(p.title, "Title")
+
+    def test_code_is_text_and_nothing_else(self):
+        p = self.page("```yaml\na: <b>&\n```\n\nSay `<script>` and **this**, [a link](OTHER.md).\n")
+        self.assertIn('<pre tabindex="0"><code class="language-yaml">a: &lt;b&gt;&amp;</code></pre>', p.html)
+        self.assertIn("<code>&lt;script&gt;</code>", p.html)
+        self.assertIn("<strong>this</strong>", p.html)
+        self.assertIn('<a href="/x/">a link</a>', p.html)
+
+    def test_raw_html_is_shown_not_run(self):
+        p = self.page("<script>alert(1)</script>\n\n<!-- a note -->\n")
+        self.assertNotIn("<script>", p.html)
+        self.assertIn("&lt;script&gt;", p.html)
+
+    def test_tables(self):
+        p = self.page("| A | B |\n|---|--:|\n| `x \\| y` | 2 |\n| only |\n")
+        self.assertIn("<th>A</th>", p.html)
+        self.assertIn('<td class="right">2</td>', p.html)
+        self.assertIn("<code>x | y</code>", p.html)
+        self.assertIn('<td>only</td><td class="right"></td>', p.html)
+
+    def test_lists_with_code_inside(self):
+        p = self.page("1. First\n\n   ```\n   code here\n   ```\n\n   Then more.\n2. Second\n\n- a\n- b\n")
+        self.assertIn("<ol>", p.html)
+        self.assertIn("<pre tabindex=\"0\"><code>code here</code></pre>", p.html)
+        self.assertIn("<p>Then more.</p>", p.html)
+        self.assertIn("<li>a</li>", p.html)
+
+    def test_quotes_and_rules(self):
+        p = self.page("> **Note** here\n>\n> - one\n\n---\n")
+        self.assertIn("<blockquote>", p.html)
+        self.assertIn("<li>one</li>", p.html)
+        self.assertIn("<hr>", p.html)
+
+    def test_emphasis_leaves_names_with_underscores_alone(self):
+        p = self.page("Set my_long_name and *this* and _that_.\n")
+        self.assertIn("my_long_name", p.html)
+        self.assertIn("<em>this</em>", p.html)
+        self.assertIn("<em>that</em>", p.html)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class Workflow(unittest.TestCase):
+    """.github/workflows/site.yml: builds, checks and publishes the sites; never on a pull request."""
+
+    def setUp(self):
+        import yaml
+        self.text = (ROOT / ".github" / "workflows" / "site.yml").read_text()
+        self.flow = yaml.safe_load(self.text)
+
+    def test_never_on_a_pull_request(self):
+        on = self.flow[True] if True in self.flow else self.flow["on"]          # YAML 1.1 reads a bare `on:` as true
+        self.assertEqual(set(on), {"push", "workflow_dispatch"})
+        self.assertEqual(on["push"]["branches"], ["main"])
+        self.assertNotIn("pull_request", self.text)
+
+    def test_least_leave_and_no_secrets(self):
+        self.assertEqual(self.flow["permissions"], {"contents": "read"})
+        (job,) = self.flow["jobs"].values()
+        self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
+        self.assertNotIn("secrets.", self.text)
+        for step in job["steps"]:
+            if "uses" in step:
+                self.assertRegex(step["uses"], r"^actions/checkout@[0-9a-f]{40}$")
+        self.assertNotIn("${{", "".join(step.get("run", "") for step in job["steps"]), "nothing is written into a command: values come in as environment")
+
+    def test_each_publish_is_skipped_without_its_variables(self):
+        (job,) = self.flow["jobs"].values()
+        publishing = [s for s in job["steps"] if "aws_site.py publish" in s.get("run", "")]
+        self.assertEqual(len(publishing), 2)
+        for step, site in zip(publishing, ("ORG", "COM")):
+            for var in (f"SITE_{site}_ROLE", f"SITE_{site}_BUCKET", f"SITE_{site}_DISTRIBUTION", "SITE_REGION"):
+                self.assertIn(f"vars.{var} != ''", step["if"])

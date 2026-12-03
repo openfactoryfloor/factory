@@ -1,0 +1,47 @@
+path: /get-started/
+title: Get started
+description: How to set up Open Factory Floor on your own GitHub repository, for free: what you need, and the steps, each pointing into the full guide.
+---
+<div class="wrap">
+<p class="eyebrow">Run it yourself, for free</p>
+<h1>Get started</h1>
+<p class="lead">You can put your project on a factory line in stages. The first stage, your tests and then an independent review before anything merges, is a handful of files and one setting in your repository. Nothing has to be hosted.</p>
+
+<h2 id="what-you-need">What you need</h2>
+<ul>
+<li><strong>A repository on GitHub</strong> that you own or can administer, with GitHub Actions switched on. The factory works with GitHub only, for now.</li>
+<li><strong>Tests that run on every pull request.</strong> They are your project's own, and the line can only be as good as they are. The readiness check looks at them.</li>
+<li><strong>Python 3 and the <code>gh</code> command line</strong>, signed in, on your own machine.</li>
+<li><strong>Someone to review.</strong> A person, or an agent started by hand, or the optional automatic reviewer, which uses your own Claude subscription or API key.</li>
+<li><strong>Optionally, an agent.</strong> The guides are written so an agent such as Claude Code can work through them with you. You make the decisions; it proposes. A person can follow them just as well.</li>
+</ul>
+
+<h2 id="steps">The steps</h2>
+<ol class="steps">
+<li><h3>Check readiness</h3>
+<p>The <a href="{{guide:readiness}}">readiness check</a> reads your repository and changes nothing. It ends in a report saying which stage the repository can reach today, and what to fix first.</p></li>
+<li><h3>Know which parts are yours</h3>
+<p>The tests, any trial run, the release itself, and the check and undo the watch calls are always your project's own. <a href="{{guide:your-own-parts}}">The parts that are yours</a> says what each must do, and how little is needed to start.</p></li>
+<li><h3>Stage 1: tests, then an independent review</h3>
+<p>The <a href="{{guide:setup}}">setup guide</a> adds a <code>factory.yml</code> with your rules (which paths are risky, and why), a review standard and two small workflows, all by pull request. Before you switch anything on, <code>python3 -m factory.preview</code> shows what your rules would have said about changes that have already merged. Then the checks are made required.</p></li>
+<li><h3>Choose who reviews</h3>
+<p>People, agents started by hand, or <a href="{{guide:automatic-reviewer}}">the automatic reviewer</a>. Whoever it is follows <a href="{{guide:review-standard}}">the review standard</a> and leaves a record the gate can read.</p></li>
+<li><h3>Stage 2: the release half, when you have something live</h3>
+<p><a href="{{guide:setup-release}}">The release half</a> adds the release gate, your release, the watch afterwards and the record. You decide what always waits for a person, and when unattended releases are switched on.</p></li>
+<li><h3>Look at your floor</h3>
+<p>Open <a href="{{guide:app}}">the factory app</a> on your own machine, ask for <a href="{{guide:status}}">the status in plain words</a>, or see <a href="{{guide:cost}}">what it cost</a>.</p></li>
+</ol>
+
+<div class="callout">
+<h2 id="with-an-agent">Doing it with an agent</h2>
+<p>Ask your agent to follow the readiness check for your repository, show you the report, and then take you through the setup guide. Each guide marks the decisions that belong to the owner, and says to stop and ask at each one. The guides as files are in the repository's <a href="{{repo:docs}}" rel="noopener">docs folder</a>.</p>
+</div>
+
+<h2 id="later">Later, if you want them</h2>
+<ul>
+<li><a href="{{guide:hoppers}}">Hoppers and the bin</a>: where requests wait, and where work the line could not sort lands. A <a href="{{guide:hopper-review}}">hopper review</a> suggests what to do next, and <a href="{{guide:builder}}">the builder</a> can pick an item up and open a pull request.</li>
+<li><a href="{{guide:judge}}">A repository's own judge</a>, when paths alone cannot say how risky a change is.</li>
+<li><a href="{{guide:hosting}}">Hosting the app for a team</a>, on your own AWS account, so everyone signs in with GitHub and sees the same floor.</li>
+</ul>
+<p>Or skip the hosting: <a href="{{com}}">hosted floors are coming at openfactoryfloor.com</a>.</p>
+</div>

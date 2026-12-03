@@ -1,4 +1,4 @@
-# The factory app on AWS Lambda: one function, one or several projects. See docs/SERVERLESS.md.
+# The Open Factory Floor app on AWS Lambda: one function, one or several projects. See docs/SERVERLESS.md.
 # Built and pushed by hosting/aws_serverless.py (`image VERSION`), from the top of the repository:
 #   docker buildx build --platform linux/arm64 -f hosting/lambda.Dockerfile -t factory-app:VERSION-lambda .
 #

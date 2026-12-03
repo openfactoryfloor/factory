@@ -1,4 +1,4 @@
-# The factory app, hosted for a team: one container, one project. See docs/HOSTING.md.
+# The Open Factory Floor app, hosted for a team: one container, one project. See docs/HOSTING.md.
 # Build from the top of the repository:   docker build -f hosting/Dockerfile -t factory-app .
 #
 # The base image is named by its digest, so the same build gives the same thing. Move it in a reviewed pull request.

@@ -1,8 +1,8 @@
 name: factory-leftovers
 
-# Starter: a merged pull request's review remarks become one issue in a hopper (the factory's docs/HOPPERS.md).
+# Starter: a merged pull request's review remarks become one issue in a hopper (Open Factory Floor's docs/HOPPERS.md).
 # Copy to `.github/workflows/factory-leftovers.yml` and replace COMMIT, in both places, with the full commit id of
-# the factory version you use (one later than v0.76.0, to be started as below). In factory.yml, mark one hopper
+# the Open Factory Floor version you use (one later than v0.76.0, to be started as below). In factory.yml, mark one hopper
 # `leftovers: true`.
 #
 # It starts when starter/factory-pull-request.yml has finished (copy that too), runs only when that run says a pull

@@ -41,7 +41,7 @@ on:
         type: string
         required: true
       factory_ref:
-        description: The version of the factory to run. Use the same ref as in `uses:`.
+        description: The version of Open Factory Floor to run. Use the same ref as in `uses:`.
         type: string
         default: main
     outputs:

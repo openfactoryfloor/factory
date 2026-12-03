@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# YOURS: is the live system well? Copy to scripts/live_check.sh and replace the body. (The factory's docs/WATCH.md.)
+# YOURS: is the live system well? Copy to scripts/live_check.sh and replace the body. (Open Factory Floor's docs/WATCH.md.)
 #
 #   exit 0    it is well
 #   exit 10   it is NOT well (two of these in a row and the release is undone)

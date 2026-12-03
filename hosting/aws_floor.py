@@ -14,7 +14,7 @@ otherwise a dozen by hand, and it reads what is there before it changes anything
     python3 hosting/aws_floor.py update shop --repo OWNER/REPO --repo OWNER/OTHER
     python3 hosting/aws_floor.py update shop --secret NAME-OR-ARN | none
     python3 hosting/aws_floor.py update shop --keep-sign-ins on | off
-    python3 hosting/aws_floor.py delete shop [--zone ZONE_ID] [--plan]
+    python3 hosting/aws_floor.py delete shop [--zone ZONE_ID] [--plan] [--role-only]
 
 It drives the `aws` command you are already signed in with (AWS_PROFILE and AWS_REGION choose the account and the
 region), and `docker` for `image`. It holds no secret and makes none: the floor's container is given a role that
@@ -39,11 +39,13 @@ restarts it, which signs everybody out of it unless it keeps sign-ins.
 `delete` takes one named floor away: the DNS records it wrote (only those that still say what App Runner said for
 this floor), its address, its service and its role. It leaves what was kept (the floor's folder of the bucket), what
 floors share (the bucket, the images, the one-copy setting) and anything it never deletes (a secret, a KMS key), and
-says so by name. `--plan` prints every command it would send, in order, and sends none.
+says so by name. `--plan` prints every command it would send, in order, and sends none. It works in one region
+(said first), and leaves the role alone unless that region's floor is shown to be its own (see `delete`).
 """
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -77,7 +79,7 @@ ASKS = {
     "s3api": ("head-bucket", "get-bucket-tagging", "list-object-versions", "get-bucket-lifecycle-configuration", "create-bucket", "put-public-access-block", "put-bucket-versioning",
               "put-bucket-lifecycle-configuration", "put-bucket-tagging"),
     "iam": ("get-role", "list-role-policies", "list-attached-role-policies", "create-role", "attach-role-policy", "put-role-policy", "delete-role-policy",
-            "delete-role"),                              # for `delete` only, and only the floor's own role
+            "delete-role", "tag-role"),                  # for `delete` only, and only the floor's own role
     "route53": ("list-resource-record-sets", "change-resource-record-sets"),
     "secretsmanager": ("describe-secret",),
     "kms": KEY_ASKS,
@@ -87,6 +89,11 @@ MOST_REPOS = 50
 KEEP = object()                                  # "as it is", where None already means "take it away"
 PREFIX, IMAGES, ONE_COPY, PULL_ROLE = "factory-floor-", "factory-app", "factory-one-copy", "AppRunnerECRAccessRole"
 TAGS = [{"Key": "project", "Value": "factory"}]
+# IAM is the same in every region and App Runner is not: a role named for a floor is found from any region. `delete`
+# marks the role with this tag, saying in which region the floor's service is being deleted, before it deletes the
+# service: a later run that finds no service there may then finish by deleting the role, and a run anywhere else may not.
+MARK = "factory-floor-deleting"
+RECENT = datetime.timedelta(hours=48)            # `delete --role-only` refuses a role used more lately than this (why: at `delete`)
 LIFECYCLE = {"ID": "old-versions", "Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 14}}      # old copies kept a fortnight
 
 
@@ -741,6 +748,11 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
         if secret:
             secret = secret_there(aws, secret, account, region)
         role = role_there(aws, name)
+        used = ((role or {}).get("Role") or {}).get("RoleLastUsed") or {}
+        if used.get("Region") and used["Region"] != region:      # one role name for every region: a floor of this name elsewhere would share it
+            raise Stop(f"A role called {PREFIX + name} is there already, last used in {used['Region']}: most likely by a floor called {name} in that region. IAM roles are the same in "
+                       f"every region, so a floor of the same name here would share that role, and taking either away would break the other. Nothing was made: "
+                       f"choose another name, or make the floor in {used['Region']}.")
         if role and (secret or stay):
             tasks_only(role, PREFIX + name)
         key = key_there(aws, name, account, region) if stay else None      # a key of the floor's alias that is not the floor's stops it here
@@ -795,40 +807,60 @@ def is_ours(tags) -> bool:
     return any(isinstance(t, dict) and t.get("Key") == "project" and t.get("Value") == "factory" for t in tags or [])
 
 
-def service_of(aws: Aws, name: str) -> dict | None:
-    """The App Runner service of the floor's name as App Runner tells of it now, whoever made it; None when there is
-    none (one App Runner calls DELETED is none). Only the name is looked at here: whose it is, is asked after."""
-    wanted, token, arn = PREFIX + name, None, None
+def services_here(aws: Aws) -> list[dict]:
+    """Every App Runner service in this region, as list-services sums each up."""
+    found, token = [], None
     while True:
         page = aws("apprunner", "list-services", *(["--next-token", token] if token else []))
-        arn = next((s["ServiceArn"] for s in page.get("ServiceSummaryList") or [] if s.get("ServiceName") == wanted and s.get("Status") != "DELETED"), arn)
+        found += page.get("ServiceSummaryList") or []
         token = page.get("NextToken")
         if not token:
-            break
+            return found
+
+
+def service_of(aws: Aws, name: str, listed: list[dict]) -> dict | None:
+    """The App Runner service of the floor's name in this region as App Runner tells of it now, whoever made it; None
+    when there is none (one App Runner calls DELETED is none). Only the name is looked at here: whose it is, is
+    asked after."""
+    arn = next((s["ServiceArn"] for s in listed if s.get("ServiceName") == PREFIX + name and s.get("Status") != "DELETED"), None)
     if arn is None:
         return None
     found = (aws("apprunner", "describe-service", "--service-arn", arn, missing=("ResourceNotFoundException",)) or {}).get("Service")
     return found if found and found.get("Status") != "DELETED" else None
 
 
-def role_to_remove(aws: Aws, name: str) -> list[str] | None:
-    """The floor's own role, if it is there: the names of its policies, every one of them one that this tool writes.
-    A role of the floor's name that is anything else stops everything, saying what was found: it is not this tool's
-    to delete. It only asks."""
+def users_of(aws: Aws, role: str, listed: list[dict], but: str | None = None) -> list[str]:
+    """The other services in this region that run with this role: each one is asked which role it runs with."""
+    users = []
+    for summary in listed:
+        if summary.get("Status") == "DELETED" or summary.get("ServiceArn") == but:
+            continue
+        found = (aws("apprunner", "describe-service", "--service-arn", summary["ServiceArn"], missing=("ResourceNotFoundException",)) or {}).get("Service") or {}
+        if ((found.get("InstanceConfiguration") or {}).get("InstanceRoleArn") or "").rsplit("/", 1)[-1] == role and found.get("Status") != "DELETED":
+            users.append(found.get("ServiceName") or summary.get("ServiceName"))
+    return users
+
+
+def role_to_remove(aws: Aws, name: str) -> dict | None:
+    """The floor's own role, if it is there: its policies (every one of them one that this tool writes), the region
+    an earlier `delete` marked it with, and where and when IAM says it was last used. A role of the floor's name
+    that is anything else stops everything, saying what was found: it is not this tool's to delete. It only asks."""
     role = PREFIX + name
     found = aws("iam", "get-role", "--role-name", role, missing=("NoSuchEntity",))
     if found is None:
         return None
     inline = aws("iam", "list-role-policies", "--role-name", role).get("PolicyNames") or []
     attached = aws("iam", "list-attached-role-policies", "--role-name", role).get("AttachedPolicies") or []
-    wrong = []
-    if not is_ours((found.get("Role") or {}).get("Tags")):
+    told, wrong = found.get("Role") or {}, []
+    if not is_ours(told.get("Tags")):
         wrong.append("it has no tag project=factory")
     if attached:
         wrong.append("it has policies attached that this tool never attaches (" + ", ".join(p.get("PolicyName") or p.get("PolicyArn") or "unnamed" for p in attached) + ")")
     extra = [p for p in inline if p not in (FOLDER_LEAVE, SECRET_LEAVE, KEY_LEAVE)]
     if extra:
         wrong.append("it has policies of its own that this tool does not write (" + ", ".join(extra) + ")")
+    if told.get("PermissionsBoundary"):
+        wrong.append("it has a permissions boundary (" + str(told["PermissionsBoundary"].get("PermissionsBoundaryArn") or "unnamed") + "), which this tool never sets")
     try:
         tasks_only(found, role)
     except Stop:
@@ -836,7 +868,23 @@ def role_to_remove(aws: Aws, name: str) -> list[str] | None:
     if wrong:
         raise Stop(f"The role {role} is not as this tool makes a floor's role: " + "; ".join(wrong) + ". It is not this tool's to delete, so nothing was removed. "
                    "Look at it in the IAM console: take off what was added, or delete the role yourself, and run this again.")
-    return inline
+    return {"inline": inline, "mark": next((t.get("Value") for t in told.get("Tags") or [] if t.get("Key") == MARK), None), "last": told.get("RoleLastUsed") or {}}
+
+
+def when_used(last: dict) -> str:
+    return f"last used in {last.get('Region') or 'a region IAM does not say'} at {last['LastUsedDate']}" if last.get("LastUsedDate") else "never used, as far as IAM says"
+
+
+def used_lately(last: dict, now: datetime.datetime) -> bool:
+    """Was the role used within RECENT? A date that cannot be read counts as lately: the safe answer."""
+    if not last.get("LastUsedDate"):
+        return False
+    try:
+        when = datetime.datetime.fromisoformat(str(last["LastUsedDate"]).replace("Z", "+00:00"))
+        when = when if when.tzinfo else when.replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return True
+    return now - when < RECENT
 
 
 def says_the_same(there: dict, record: dict) -> bool:
@@ -868,13 +916,29 @@ def wait_gone(aws: Aws, arn: str, what: str, tries: int = 80) -> None:
     raise Stop(f"{what}: App Runner is still deleting the service after {tries * 15 // 60} minutes. Run this again later: it waits for that and finishes.")
 
 
-def delete(aws: Aws, name: str, zone: str | None) -> int:
+def delete(aws: Aws, name: str, zone: str | None, role_only: bool = False, now: datetime.datetime | None = None) -> int:
     """Take one floor away: the DNS records it wrote that still say what App Runner said for it, its address, its
     service and its role. Everything is asked first, and nothing is changed if anything is not as this tool leaves
     it. Each step can be run again: stopped anywhere, the next run finds what is left and finishes it. What was kept,
-    what floors share, and what this tool never deletes are left, and said by name."""
-    account, role = aws.account(), PREFIX + name
-    service, deleting, host, domain, wanted, secret, key_set = service_of(aws, name), False, None, None, [], None, None
+    what floors share, and what this tool never deletes are left, and said by name.
+
+    ONE REGION. App Runner is of one region and IAM of none: the role `factory-floor-NAME` is found from every region,
+    and may be the role of a floor of that name in another. So the role is deleted only when it is shown to be this
+    region's floor's: its service is here (and no other service here runs with the role, and IAM does not say it was
+    last used in another region), or an earlier run marked the role (MARK) before deleting its service in this very
+    region. The mark is the tool's own record, written before the service is touched; App Runner's own list of
+    deleted services is not relied on, since how long it shows one is not written down.
+    `role_only`: a role with no floor here, deleted only if IAM says it was never used, or last used in this region
+    and not within RECENT. A floor's running copy takes its role again about every hour, and IAM may report that some
+    hours late; two days leaves room for both, so a role used in the last two days is taken to belong to a running
+    floor."""
+    account, region, role = aws.account(), aws.region(), PREFIX + name
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    aws.say(f"ACCOUNT {account}, REGION {region}. Only this region is looked at: a floor called {name} in any other region is not this one, and is not touched.")
+    listed = services_here(aws)
+    service, deleting, host, domain, wanted, secret, key_set = service_of(aws, name, listed), False, None, None, [], None, None
+    if service is not None and role_only:
+        raise Stop(f"There is a floor called {name} in {region}: --role-only is for a role with no floor. Nothing was removed: run this again without it to take the whole floor away.")
     if service is not None:
         arn, status = service["ServiceArn"], service.get("Status")
         if not is_ours(aws("apprunner", "list-tags-for-resource", "--resource-arn", arn).get("Tags")):
@@ -910,7 +974,25 @@ def delete(aws: Aws, name: str, zone: str | None) -> int:
         wanted += [{"Name": r["Name"], "Type": r["Type"], "Value": r["Value"]} for r in (domain or {}).get("CertificateValidationRecords") or []]
     held = role_to_remove(aws, name)
     if service is None and held is None:
-        raise Stop(f"No such floor: {name}. Nothing was removed.")
+        raise Stop(f"No such floor: {name}, in {region}. Nothing was removed.")
+    if held is not None:
+        users = users_of(aws, role, listed, but=service and service["ServiceArn"])
+        if users:
+            raise Stop(f"The role {role} is also what {', '.join(users)} runs with, here in {region}. Deleting it would break {'that' if len(users) == 1 else 'those'}. Nothing was removed.")
+        last = held["last"]
+        if last.get("Region") and last["Region"] != region:
+            raise Stop(f"The role {role} was {when_used(last)}, not in {region}: a floor called {name} may be running there with it (IAM roles are the same in every region). "
+                       f"Nothing was removed. If that is the floor you mean, run this again with AWS_REGION={last['Region']}.")
+        if service is None and held["mark"] == region:
+            aws.say(f"{name}: an earlier run deleted its service here, in {region}, and marked its role so. Finishing with the role.")
+        elif service is None and role_only and used_lately(last, now):
+            raise Stop(f"The role {role} was {when_used(last)}, within the last {RECENT.days} days: a floor may still be running with it. Nothing was removed.")
+        elif service is None and not role_only:
+            raise Stop(f"There is no App Runner service called {role} in {region} (account {account}). A role of that name is there (IAM is the same in every region), "
+                       f"{when_used(last)}" + (f", marked by a run that was deleting its service in {held['mark']}" if held["mark"] else "") + ". "
+                       f"It is left alone: it may be the role of a floor called {name} in another region. Nothing was removed. If AWS_REGION is not the floor's region, "
+                       f"run this again with the right one. If you are sure no floor anywhere runs with it, `delete {name} --role-only` removes the role alone "
+                       f"(it refuses a role used in the last {RECENT.days} days, or last used in another region).")
     remove, left, absent = [], [], []
     for record in wanted if zone else []:
         same = in_zone(aws, zone, record["Name"])
@@ -921,28 +1003,41 @@ def delete(aws: Aws, name: str, zone: str | None) -> int:
 
     # Everything asked. From here on, changes: the DNS records first, so that no name of yours points at a service
     # that is going; then the address and the service; then the role, once nothing runs with it.
-    done = []
-    if remove:
-        aws("route53", "change-resource-record-sets", "--hosted-zone-id", zone, "--change-batch", json.dumps({"Comment": f"Take the hosted factory floor {name} away",
-                                                                                                         "Changes": [{"Action": "DELETE", "ResourceRecordSet": r} for r in remove]}))
-        done.append(f"from the zone {zone}, the DNS record{'' if len(remove) == 1 else 's'} it wrote: {', '.join(r['Name'] + ' ' + r['Type'] for r in remove)}")
-    if service is not None:
-        arn = service["ServiceArn"]
-        if not deleting:
-            if domain is not None and str(domain.get("Status") or "").lower() != "deleting":
-                aws("apprunner", "disassociate-custom-domain", "--service-arn", arn, "--domain-name", domain["DomainName"])
-                done.append(f"its address, {host}, unlinked from the service")
-            wait_settled(aws, arn, name)
-            aws("apprunner", "delete-service", "--service-arn", arn)
-            aws.say(f"{name}: App Runner is deleting the service {role}. Waiting for it to finish…")
-            aws.sleep(30)                                # App Runner says what it was for a moment before it begins
-        wait_gone(aws, arn, name)
-        done.append(f"the App Runner service {role}")
-    if held is not None:
-        for leave in held:
-            aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", leave, missing=("NoSuchEntity",))
-        aws("iam", "delete-role", "--role-name", role, missing=("NoSuchEntity",))
-        done.append(f"the role {role}" + (f", and its policies ({', '.join(held)})" if held else ""))
+    done, marked, policies = [], [], []
+    try:
+        if service is not None and held is not None and held["mark"] != region:
+            # The first change of all: the role is marked as this region's floor's, whose service is about to be
+            # deleted. A run stopped once the service is gone finds the mark here and finishes; one elsewhere does not.
+            aws("iam", "tag-role", "--role-name", role, "--tags", json.dumps([{"Key": MARK, "Value": region}]))
+            marked.append(f"marked the role {role} with {MARK}={region}")
+        if remove:
+            aws("route53", "change-resource-record-sets", "--hosted-zone-id", zone, "--change-batch", json.dumps({"Comment": f"Take the hosted factory floor {name} away",
+                                                                                                             "Changes": [{"Action": "DELETE", "ResourceRecordSet": r} for r in remove]}))
+            done.append(f"from the zone {zone}, the DNS record{'' if len(remove) == 1 else 's'} it wrote: {', '.join(r['Name'] + ' ' + r['Type'] for r in remove)}")
+        if service is not None:
+            arn = service["ServiceArn"]
+            if not deleting:
+                if domain is not None and str(domain.get("Status") or "").lower() != "deleting":
+                    aws("apprunner", "disassociate-custom-domain", "--service-arn", arn, "--domain-name", domain["DomainName"])
+                    done.append(f"its address, {host}, unlinked from the service")
+                wait_settled(aws, arn, name)
+                aws("apprunner", "delete-service", "--service-arn", arn)
+                aws.say(f"{name}: App Runner is deleting the service {role}. Waiting for it to finish…")
+                aws.sleep(30)                            # App Runner says what it was for a moment before it begins
+            wait_gone(aws, arn, name)
+            done.append(f"the App Runner service {role}")
+        if held is not None:
+            for leave in held["inline"]:
+                aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", leave, missing=("NoSuchEntity",))
+                policies.append(leave)
+            aws("iam", "delete-role", "--role-name", role, missing=("NoSuchEntity",))
+            done.append(f"the role {role}" + (f", and its policies ({', '.join(policies)})" if policies else ""))
+    except Stop as e:
+        if policies and not any(d.startswith(f"the role {role}") for d in done):
+            done.append(f"the polic{'y' if len(policies) == 1 else 'ies'} {', '.join(policies)} of the role {role} (the role itself is still there)")
+        if done or marked:                               # said exactly, before "run it again"
+            raise Stop(f"{e}\nThis run had already {'; '.join(marked + ['removed ' + d for d in done])}. Nothing else was changed. Run this again, in {region}, to finish.") from None
+        raise
 
     aws.say(f"Took the floor {name} away. Removed:")
     for line in done:
@@ -1009,6 +1104,8 @@ class Pretend:
             return Ran(self.ACCOUNT)
         if what == "apprunner list-services":
             return Ran({"ServiceSummaryList": [{"ServiceName": role, "ServiceArn": self.arn, "Status": "RUNNING"}]})
+        if what == "apprunner describe-service" and gone:
+            self.say("     (a real run asks this again every 15 seconds, for up to 20 minutes, until App Runner has finished deleting the service)")
         if what == "apprunner describe-service" and not gone:
             return Ran("RUNNING") if "--query" in args else Ran({"Service": {"ServiceName": role, "ServiceArn": self.arn, "Status": "RUNNING",
                                                                             "InstanceConfiguration": {"InstanceRoleArn": f"arn:aws:iam::{self.ACCOUNT}:role/{role}"},
@@ -1021,7 +1118,7 @@ class Pretend:
             said = next((r for r in ({"Name": self.host + ".", "Type": "CNAME", "Value": self.target}, self.check) if r["Name"] == arg("--start-record-name")), None)
             return Ran({"ResourceRecordSets": [{"Name": said["Name"], "Type": said["Type"], "TTL": 300, "ResourceRecords": [{"Value": said["Value"]}]}] if said else []})
         if what == "iam get-role":
-            return Ran({"Role": {"Arn": f"arn:aws:iam::{self.ACCOUNT}:role/{role}", "Tags": TAGS,
+            return Ran({"Role": {"Arn": f"arn:aws:iam::{self.ACCOUNT}:role/{role}", "Tags": TAGS, "RoleLastUsed": {"Region": self.region},
                                  "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": TASKS}, "Action": "sts:AssumeRole"}]}}})
         if what == "iam list-role-policies":
             return Ran({"PolicyNames": [FOLDER_LEAVE]})
@@ -1121,6 +1218,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     gone.add_argument("name")
     gone.add_argument("--zone", default="", help="the Route 53 hosted zone id its DNS records were written to: those that still say what App Runner said for this floor are removed")
     gone.add_argument("--plan", action="store_true", help="ask AWS nothing and change nothing: print every aws command `delete` would send, in order")
+    gone.add_argument("--role-only", action="store_true", help="remove only the role factory-floor-NAME, when no floor here has it: refused if it was used in the last two days or from another region")
     args = parser.parse_args(argv)
     aws = aws or Aws()
     try:
@@ -1136,11 +1234,11 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                 if not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d", region):
                     raise Stop("--plan asks AWS nothing, so it cannot ask your profile which region: set AWS_REGION.")
                 say = aws.say
-                say(f"What `delete {args.name}` would send, in order, for a floor as `create` leaves it. NOTHING IS ASKED OF AWS AND NOTHING IS CHANGED.")
+                say(f"REGION {region} (from AWS_REGION). What `delete {args.name}` would send there, in order, for a floor as `create` leaves it. NOTHING IS ASKED OF AWS AND NOTHING IS CHANGED.")
                 say(f"The account is written {Pretend.ACCOUNT}, the service SERVICE-ID, the address ADDRESS and its record for the certificate _VALIDATION. A real run asks the first of these "
                     "for real, and stops, changing nothing, if anything is not as this tool leaves it.")
                 aws = Aws(run=Pretend(say, region, args.name), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
-            return delete(aws, args.name, args.zone or None)
+            return delete(aws, args.name, args.zone or None, args.role_only)
         if args.what == "list":
             return show(aws)
         if args.what == "image":

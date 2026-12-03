@@ -89,11 +89,14 @@ class Kms:
 
     def __init__(self):
         self.asked, self.held, self.how, self.gate, self.hung, self.hangs_on = [], {}, None, threading.Event(), threading.Event(), None
+        self.denies = set()          # locked things it says "access denied" of, whoever asks and whatever words are sent: NOT as AWS documents it, for the tests of a KMS that surprises
 
     def __call__(self, req, timeout):
         headers = {k.lower(): v for k, v in req.header_items()}
         target, body = headers["x-amz-target"].rsplit(".", 1)[-1], json.loads(req.data)
         self.asked.append((target, req.full_url, headers, body, timeout))
+        if target == "Decrypt" and body.get("CiphertextBlob") in self.denies:
+            raise self.no(req, 400, "AccessDeniedException")
         if self.how == "down":
             raise urllib.error.URLError("no route, and " + ACCESS["secret"])
         if self.how in ("ThrottlingException", "AccessDeniedException", "DisabledException", "SomethingNew"):
@@ -123,6 +126,26 @@ class Kms:
     def opened(self, locked):
         """What a locked thing holds, as only KMS knows."""
         return base64.b64decode(self.held[locked][2]).decode()
+
+
+class HeldTo:
+    """A floor's role, as IAM holds it when its leave to use the key carries a condition on the words sent
+    (`kms:EncryptionContext:server` equal to the floor's own address, hosting/aws_serverless.py). It stands
+    between one floor and the made-up KMS and does what AWS documents: a request whose words name another
+    address, or no address, or that sends no words at all, is refused with AccessDeniedException BEFORE KMS looks
+    at what was sent. A request that passes goes on to KMS, which answers InvalidCiphertextException when the
+    words are not the ones the bytes were locked for (`Kms`)."""
+
+    def __init__(self, kms, server):
+        self.kms, self.server, self.refused, self.sent = kms, server, [], []
+
+    def __call__(self, req, timeout):
+        body = json.loads(req.data)
+        self.sent.append(body)
+        if (body.get("EncryptionContext") or {}).get("server") != self.server:
+            self.refused.append(body)
+            raise Kms.no(req, 400, "AccessDeniedException")
+        return self.kms(req, timeout)
 
 
 class Place:
@@ -368,8 +391,9 @@ class WhatIsKept(Kept):
         self.assertEqual([line for line in floor.said if "could not be kept" in line], ["A sign-in could not be kept yet: KMS will not just now (AccessDeniedException). It will be tried again."])
         asked = len(floor.kms.did("Encrypt"))
         floor.now[0] += stay.AGAIN_SECONDS + 1
-        floor.signins.projects_for(sids[0])                                     # tried again: the key is asked once, not once for everybody waiting
-        self.assertEqual(len(floor.kms.did("Encrypt")), asked + 1)
+        floor.signins.projects_for(sids[0])                                     # tried again: the key is asked once, not once for everybody waiting,
+        self.assertEqual(len(floor.kms.did("Encrypt")), asked + 2)              # and once more with the server's own test value, before the others are made to wait on that no
+        self.assertEqual(floor.kms.did("Encrypt")[-1][3]["EncryptionContext"], {"factory": "test", "server": SERVER})
         floor.kms.how = None
         floor.now[0] += stay.AGAIN_SECONDS + 1
         floor.signins.projects_for(sids[0])
@@ -628,6 +652,49 @@ class AfterARestart(Kept):
                 self.assertIsNotNone(floor.signins.projects_for(sid))           # and each is back on the cookie they had
             self.assertEqual((len(floor.signins.signed), len(floor.kept())), (5, 5))
             self.nothing_secret_was_said()
+
+    def test_one_record_that_draws_access_denied_from_a_key_in_good_order_holds_nobody_else_out(self):
+        floor = self.floor
+        planted, other = floor.sign_in("A"), floor.sign_in("B")
+        floor.restart()
+        floor.kms.denies = {r["refresh"] for r in floor.kept() if r["session"] == hash_of(planted)}      # KMS says "access denied" of this one record, and of nothing else
+        self.assertIsNone(floor.signins.projects_for(planted))
+        asked = [(target, body.get("EncryptionContext", {}).get("factory")) for target, _, _, body, _ in floor.kms.asked[-3:]]
+        self.assertEqual(asked, [("Decrypt", "sign-in"), ("Encrypt", "test"), ("Decrypt", "test")])      # the no was put to the test with the server's own value, which opened
+        floor.gh.answers = [pair("C")]
+        self.assertEqual(floor.signins.projects_for(other).token, TOKEN_MARK + "C")      # so nobody else waits: the other person is back at once
+        before = len(floor.kms.asked)
+        for _ in range(5):                                                      # the record presented again and again within the half minute: KMS is not asked
+            self.assertIsNone(floor.signins.projects_for(planted))
+        self.assertEqual((len(floor.kms.asked), len(floor.kept())), (before, 2))      # and it is not dropped: a no about leave says nothing about the record
+        self.assertEqual([line for line in floor.said if "cannot be opened just now" in line], [])      # nothing is said of the key: the key is in good order
+        floor.kms.denies = set()
+        floor.now[0] += app.RENEW_AGAIN + 1
+        floor.gh.answers = [pair("D")]
+        self.assertEqual(floor.signins.projects_for(planted).token, TOKEN_MARK + "D")
+        self.nothing_secret_was_said()
+
+    def test_a_server_held_to_its_own_address_keeps_sign_ins_as_before_and_another_servers_record_is_dropped_not_denied(self):
+        floor = self.floor
+        role = HeldTo(floor.kms, SERVER)                                        # the leave carries the condition: only words that name this server's address
+        floor.key = lambda: kms.Key(KEY, "eu-west-2", access=lambda: ACCESS, opener=role, clock=lambda: datetime.datetime.fromtimestamp(floor.now[0], datetime.timezone.utc))
+        floor.restart()
+        sid = floor.sign_in("A")
+        mine = floor.kept()[0]
+        # Another server sharing the key locks a token of its own, for its own address...
+        theirs = kms.Key(KEY, "eu-west-2", access=lambda: ACCESS, opener=HeldTo(floor.kms, "https://other.example.com")).lock(b"ghr_another-servers", {**stay.words("https://other.example.com", mine)})
+        cookie = "a-cookie-the-other-server-holds"
+        floor.put_back([mine, {**mine, "session": hash_of(cookie), "refresh": theirs}])      # ...and its record is put in this server's kept place
+        floor.restart()
+        self.assertIsNone(floor.signins.projects_for(cookie))
+        self.assertEqual(role.refused, [])                                      # this server sent its own address, so IAM let the request through,
+        self.assertEqual([r["session"] for r in floor.kept()], [hash_of(sid)])  # KMS said the bytes were not locked for those words, and the record is gone
+        floor.gh.answers = [pair("B")]
+        self.assertEqual(floor.signins.projects_for(sid).token, TOKEN_MARK + "B")      # with nobody else made to wait
+        self.assertGreater(len(role.sent), 3)
+        for body in role.sent:                                                  # and every lock and unlock this server ever asked for named its own address
+            self.assertEqual(body["EncryptionContext"]["server"], SERVER)
+        self.nothing_secret_was_said()
 
     def test_four_hundred_records_of_somebodys_own_making_cannot_make_the_server_hammer_kms(self):
         floor = self.floor

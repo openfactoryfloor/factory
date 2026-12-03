@@ -197,7 +197,7 @@ class SignIns(app.SignIns):
             for name, room in self.rooms.items():
                 room.kick, room.later = (lambda name=name: start(lambda: self.run_jobs(name))), self.later
         self.local, self.marks = {}, {}          # {a session's hash: what this copy remembers of it}; {hash: whose turn it is to bring it here}
-        self.shut, self.told = None, set()       # when KMS last said the key itself cannot be used; what has been said in the log already
+        self.refusals, self.told = kms.Refusals(key, address, clock, stay.AGAIN_SECONDS), set()      # what KMS refused a moment ago (the key for everybody, or one record alone); what has been said in the log already
         self.usual_at = None
 
     # The words everything locked is locked for (KMS's "encryption context"). None of them is secret.
@@ -209,21 +209,25 @@ class SignIns(app.SignIns):
 
     def _unlock(self, locked, words: dict) -> dict:
         """What was locked. _Spoiled when it will never open; anything else that goes wrong says nothing about it."""
-        now = self.clock()
-        if self.shut is not None and 0 <= now - self.shut < stay.AGAIN_SECONDS:
-            raise kms.Unreachable("The key said no a moment ago.")      # and that was not about any one record: it is not asked again at once
+        name = str(words.get("session"))
+        if self.refusals.waiting(name):
+            raise kms.Unreachable("The key said no a moment ago.")      # of everything, or of this one record: it is not asked again at once
         try:
             found = json.loads(self.key.unlock(locked, words))
         except kms.Refused:
             raise _Spoiled from None
         except Exception as e:  # noqa: BLE001
+            # "The key may not be used" makes everybody wait only when this copy's own test value, locked and
+            # unlocked for its own address, is refused too. One record that draws that answer from a key in good
+            # order (kms.py says how that could be) waits alone, and holds nobody else out.
             if getattr(e, "about_the_key", False):
-                self.shut = self.clock()
+                if not self.refusals.refused(name):
+                    raise kms.Unreachable("KMS would not open this one just now.") from None
                 if "key" not in self.told:
                     self.told.add("key")
                     self.say(f"Sign-ins cannot be opened just now: {e} Nobody's is dropped for it; people see the sign-in card until the key can be used again.")
             raise
-        self.shut = None
+        self.refusals.opened()
         self.told.discard("key")
         if not isinstance(found, dict):
             raise _Spoiled

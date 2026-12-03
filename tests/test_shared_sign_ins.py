@@ -100,11 +100,13 @@ class GitHub:
 class Copy:
     """One copy of the server. Its memory is its own; the store, KMS and GitHub are everybody's."""
 
-    def __init__(self, world, letter):
+    def __init__(self, world, letter, name=NAME, held_to=None):
         self.world, self.letter, self.wire, self.made, self.said, self.fast = world, letter, Wire(world.table), [], [], 0      # fast: how many seconds this copy's clock is ahead
         clock = self.clock = lambda: world.now[0] + self.fast
-        self.store = store.Dynamo(world.table.name, world.table.region, NAME, access=lambda: made_up_aws.ACCESS, opener=self.wire, clock=clock, timeout=world.timeout)
-        key = kms.Key(before.KEY, "eu-west-2", access=lambda: made_up_aws.ACCESS, opener=world.kms, clock=lambda: datetime.datetime.fromtimestamp(world.now[0], datetime.timezone.utc))
+        self.store = store.Dynamo(world.table.name, world.table.region, name, access=lambda: made_up_aws.ACCESS, opener=self.wire, clock=clock, timeout=world.timeout)
+        # `held_to`: the copy's role may use the key only for words that name this address (before.HeldTo), as a floor's is.
+        self.role = before.HeldTo(world.kms, held_to) if held_to else None
+        key = self.key = kms.Key(before.KEY, "eu-west-2", access=lambda: made_up_aws.ACCESS, opener=self.role or world.kms, clock=lambda: datetime.datetime.fromtimestamp(world.now[0], datetime.timezone.utc))
 
         def make(token):
             self.made.append(before.Person(token, world.who_is.get(token, "octocat")))
@@ -116,7 +118,7 @@ class Copy:
             if found == "down":
                 raise OSError("GitHub would not say")
             return found
-        self.signins = shared.SignIns("Iv1.client", "example/shop", self.store, key, SERVER, opener=world.gh, clock=clock, make=make, let_in="write",
+        self.signins = shared.SignIns("Iv1.client", "example/shop", self.store, key, "https://" + name, opener=world.gh, clock=clock, make=make, let_in="write",
                                       standing=standing, secret=SECRET_MARK if world.one_click else "", say=self.said.append)
         self.callers = shared.Callers(self.store, clock=clock)
 
@@ -160,7 +162,8 @@ class World:
 
     def secrets(self):
         """Everything that is, or could become, access: what GitHub issued, what browsers hold, and the rest."""
-        opened = [value for locked in self.kms.held for value in json.loads(self.kms.opened(locked)).values() if isinstance(value, str)]
+        opened = [value for locked in self.kms.held if self.kms.opened(locked) != kms.TEST_VALUE.decode()      # (a copy's own test value is no secret, and no record)
+                  for value in json.loads(self.kms.opened(locked)).values() if isinstance(value, str)]
         return {*self.gh.issued, *self.cookies, *opened, SECRET_MARK, made_up_aws.ACCESS["secret"], made_up_aws.ACCESS["token"]}
 
 
@@ -1093,6 +1096,128 @@ class WhenTheStoreWillNot(Shared):
         self.later(31)
         self.assertTrue(self.b.signed_in(first) and self.b.signed_in(second))
         self.assertEqual(self.gh.refused, [])
+
+
+OTHER = "other.example.com"
+
+
+class OneKeyForManyFloors(unittest.TestCase):
+    """Two floors, each with a table and an address of its own, sharing ONE KMS key. Each floor's role may use the
+    key only for words that name its own address (before.HeldTo: the condition hosting/aws_serverless.py puts on
+    the role's leave, enforced as AWS documents it)."""
+
+    def setUp(self):
+        self.world = World(0)
+        self.here = [Copy(self.world, letter, NAME, SERVER) for letter in "AB"]
+        self.there = [Copy(self.world, "X", OTHER, "https://" + OTHER)]
+        self.world.copies = [*self.here, *self.there]
+        self.a, self.b, self.x = *self.here, *self.there
+        self.addCleanup(self.nothing_secret_is_in_the_table_or_the_log)
+
+    def nothing_secret_is_in_the_table_or_the_log(self):
+        kept, said = self.world.table.texts(), "\n".join(line for one in self.world.copies for line in one.said)
+        for secret in (*self.world.secrets(), *self.world.kms.held):
+            self.assertNotIn(secret, said)
+        for secret in self.world.secrets():
+            self.assertNotIn(secret, kept)
+
+    def record(self, name, sid):
+        return self.world.table.items[f"{name}|session/{shared.name_of(sid)}"]
+
+    def test_every_lock_and_unlock_a_floor_asks_for_names_its_own_address_whichever_way_people_sign_in(self):
+        for one_click in (True, False):
+            world = self.world = World(0, one_click=one_click)
+            a, b = world.copies = [Copy(world, letter, NAME, SERVER) for letter in "AB"]
+            sid = world.sign_in(a, b)                    # an attempt locked on one copy and unlocked on the other, and a session locked
+            self.assertTrue(a.signed_in(sid))            # a copy that has not seen the session unlocks it
+            world.now[0] += HOURS - 60                   # the token is due: renewed, and the new pair locked
+            self.assertTrue(b.signed_in(sid))
+            self.assertTrue(a.signed_in(sid))            # and taken up by the other copy
+            sent = [*a.role.sent, *b.role.sent]
+            self.assertEqual(sorted({(("Decrypt" if "CiphertextBlob" in body else "Encrypt"), body["EncryptionContext"]["factory"]) for body in sent}),
+                             [("Decrypt", "session"), ("Decrypt", "sign-in"), ("Encrypt", "session"), ("Encrypt", "sign-in")])
+            for body in sent:
+                self.assertEqual((body["EncryptionContext"]["server"], body["KeyId"]), (SERVER, before.KEY))
+                self.assertLessEqual(set(body["EncryptionContext"]), {"factory", "server", "session", "began", "until", "how"})
+            self.assertEqual((a.role.refused, b.role.refused, world.gh.refused), ([], [], []))
+
+    def test_the_address_in_the_words_is_the_copys_own_setting_and_never_anything_a_record_says(self):
+        sid = self.world.sign_in(self.a, self.a)
+        item = self.record(NAME, sid)
+        said = json.loads(item["value"]["S"])
+        item["value"]["S"] = json.dumps({**said, "server": "https://" + OTHER, "address": "https://" + OTHER, "hosted": "https://" + OTHER})      # somebody who can write the table adds what they like
+        self.assertTrue(self.b.signed_in(sid))
+        self.assertEqual({body["EncryptionContext"]["server"] for body in self.b.role.sent}, {SERVER})
+
+    def test_another_floors_record_put_in_this_floors_table_is_dropped_and_nobody_else_waits(self):
+        mine, theirs = self.world.sign_in(self.a, self.a), self.world.sign_in(self.x, self.x)
+        self.world.table.items[f"{NAME}|session/{shared.name_of(theirs)}"] = dict(self.record(OTHER, theirs))      # the other floor's session, whole, under this floor's name
+        was = len(self.world.kms.asked)
+        self.assertFalse(self.b.signed_in(theirs))       # the other floor's cookie opens nothing here
+        self.assertEqual(self.b.role.refused, [])        # this floor sent its OWN address: IAM let it through, and KMS said the bytes were not locked for those words
+        self.assertEqual(len(self.world.kms.asked) - was, 1)
+        self.assertNotIn(f"{NAME}|session/{shared.name_of(theirs)}", self.world.table.items)      # the record is gone,
+        self.assertTrue(self.b.signed_in(mine))          # nobody else waited on it,
+        self.assertEqual(self.b.said, [])                # and nothing is said of the key, which is in good order
+        self.assertTrue(self.x.signed_in(theirs))        # on its own floor the session is as it was
+
+    def test_a_floors_role_cannot_have_kms_unlock_or_lock_anything_for_another_floors_address(self):
+        theirs = self.world.sign_in(self.x, self.x)
+        said = json.loads(self.record(OTHER, theirs)["value"]["S"])
+        words = self.x.signins._words("session", shared.name_of(theirs), said["began"], said["until"], said["how"])
+        self.assertEqual(self.x.signins._unlock(said["locked"], words)["token"], self.world.gh.issued[0])      # the other floor's own role opens it for these very words,
+        for ask in (lambda: self.a.key.unlock(said["locked"], words),                                         # and this floor's role is refused for them by IAM,
+                    lambda: self.a.key.unlock(said["locked"], {k: v for k, v in words.items() if k != "server"}),      # for words that name no address,
+                    lambda: self.a.key.lock(b"something this floor would have the other accept", words)):     # and may lock nothing the other floor would open
+            with self.assertRaises(kms.Unreachable) as no:
+                ask()
+            self.assertEqual((str(no.exception), no.exception.about_the_key), ("KMS will not just now (AccessDeniedException).", True))
+        with self.assertRaises(kms.Refused):             # and with its own address in the words, the bytes are not locked for them
+            self.a.key.unlock(said["locked"], {**words, "server": SERVER})
+        self.assertEqual(len(self.a.role.refused), 3)
+
+    def test_one_record_that_draws_access_denied_from_a_key_in_good_order_holds_nobody_else_out(self):
+        planted, other = self.world.sign_in(self.a, self.a), self.world.sign_in(self.a, self.a)
+        self.world.kms.denies = {json.loads(self.record(NAME, planted)["value"]["S"])["locked"]}      # KMS says "access denied" of this one record: not as AWS documents, and survived all the same
+        self.assertFalse(self.b.signed_in(planted))
+        self.assertEqual([("Decrypt" if "CiphertextBlob" in body else "Encrypt", body["EncryptionContext"]["factory"]) for body in self.b.role.sent],
+                         [("Decrypt", "session"), ("Encrypt", "test"), ("Decrypt", "test")])      # the no was put to the test with the copy's own value, which opened
+        self.assertTrue(self.b.signed_in(other))         # so the other person is let in at once, on the same copy
+        asked = len(self.world.kms.asked)
+        for _ in range(5):
+            self.assertFalse(self.b.signed_in(planted))  # presented again and again: KMS is not asked about it within the half minute
+        self.assertEqual(len(self.world.kms.asked), asked)
+        self.assertIn(f"{NAME}|session/{shared.name_of(planted)}", self.world.table.items)      # and the record stays: a no about leave says nothing about the record
+        self.assertEqual(self.b.said, [])
+        self.assertTrue(self.a.signed_in(planted))       # (the copy that remembers them needs no key)
+        self.world.kms.denies = set()
+        self.world.now[0] += 31
+        self.assertTrue(self.b.signed_in(planted))
+
+    def test_many_such_records_cost_one_test_between_them_and_still_hold_nobody_else_out(self):
+        sids = [self.world.sign_in(self.a, self.a) for _ in range(6)]
+        self.world.kms.denies = {json.loads(self.record(NAME, sid)["value"]["S"])["locked"] for sid in sids[:5]}
+        for sid in sids[:5]:
+            self.assertFalse(self.b.signed_in(sid))
+        self.assertEqual(len([body for body in self.b.role.sent if body["EncryptionContext"]["factory"] == "test"]), 2)      # one lock and one unlock of the test value, not five
+        self.assertTrue(self.b.signed_in(sids[5]))
+
+    def test_a_floor_whose_leave_names_another_address_shows_everybody_the_sign_in_card_and_drops_nobody(self):
+        first, second = self.world.sign_in(self.a, self.a), self.world.sign_in(self.a, self.a)
+        moved = Copy(self.world, "M", NAME, "https://an-address-it-had-before.example.com")      # the floor's address changed, and its role's leave has not been rewritten yet
+        self.world.copies.append(moved)
+        for _ in range(3):
+            self.assertFalse(moved.signed_in(first))
+            self.assertFalse(moved.signed_in(second))
+        self.assertEqual([("Decrypt" if "CiphertextBlob" in body else "Encrypt", body["EncryptionContext"]["factory"]) for body in moved.role.sent],
+                         [("Decrypt", "session"), ("Encrypt", "test")])      # the copy's own test value is refused too: the no is about the key, and everybody waits on it together
+        self.assertEqual(len(moved.said), 1)
+        self.assertIn("Sign-ins cannot be opened just now: KMS will not just now (AccessDeniedException).", moved.said[0])
+        for sid in (first, second):                      # nobody's record is dropped, and they are back once the leave is right
+            self.assertIn(f"{NAME}|session/{shared.name_of(sid)}", self.world.table.items)
+        moved.role.server = SERVER
+        self.world.now[0] += 31
+        self.assertTrue(moved.signed_in(first) and moved.signed_in(second))
 
 
 class AtRandom(unittest.TestCase):

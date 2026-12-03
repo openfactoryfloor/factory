@@ -1,0 +1,26 @@
+# This repository's own copy of starter/factory-pull-request.yml: gate.yml and review.yml start when it finishes.
+#
+# It does nothing. It exists so that a pull request being opened, changed or closed is something the factory's
+# workflows can start after (they start on `workflow_run`), because GitHub no longer starts `pull_request_target`
+# on a public repository unless its owner allows it. It has no secrets, no token that can write, and checks
+# nothing out. On a pull request from a fork it runs the fork's copy of this file, which the fork may have changed;
+# so the factory's workflows believe nothing it says or leaves behind, and look the pull request up for themselves.
+# If a fork's change stops it running, the gate does not run on that pull request's new commit, and a pull request
+# with no gate status cannot merge.
+
+name: factory-pull-request
+# What happened to the pull request, as a hint only: the reviewer does nothing on an edit or a close.
+run-name: "pull request ${{ github.event.action }}"
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, edited, closed]
+
+permissions: {}
+
+jobs:
+  changed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "The factory's workflows take it from here."

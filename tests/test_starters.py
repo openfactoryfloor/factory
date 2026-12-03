@@ -41,5 +41,134 @@ class Starters(unittest.TestCase):
         self.assertEqual((line["workflow"], line["watch"], line["gate"]["unattended"]), ("release.yml", "release-watch.yml", False))
 
 
+WORKFLOWS = ROOT / ".github/workflows"
+PULL_REQUEST = "factory-pull-request"
+# The workflows that start after the pull request workflow has finished, and the reusable ones they call.
+AFTER = [ROOT / "starter" / n for n in ("factory-gate.yml", "factory-reviewer.yml", "factory-leftovers.yml")] + \
+        [WORKFLOWS / n for n in ("gate.yml", "review.yml")]
+CALLED = [WORKFLOWS / n for n in ("review-gate.yml", "reviewer.yml", "hopper-leftovers.yml")]
+# What the old trigger listened for: the gate, the reviewer and the leftovers together.
+OLD_TYPES = {"opened", "synchronize", "reopened", "ready_for_review", "edited", "closed"}
+
+
+def load(path):
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["on"] = data.pop(True, data.get("on"))      # YAML 1.1 reads the key `on` as true
+    return data
+
+
+def strings(node, where=()):
+    """Every string in a parsed workflow, with the keys that lead to it."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from strings(v, where + (k,))
+    elif isinstance(node, list):
+        for v in node:
+            yield from strings(v, where)
+    elif isinstance(node, str):
+        yield where, node
+
+
+class PullRequestWorkflow(unittest.TestCase):
+    """The first of the two workflows. On a fork's pull request it is the fork's own copy that runs, so what keeps it
+    harmless is that it can do nothing: no secret, no token that can write, no checkout, no action, one step."""
+
+    COPIES = (ROOT / "starter/factory-pull-request.yml", WORKFLOWS / "factory-pull-request.yml")
+
+    def test_it_starts_on_pull_request_for_everything_the_old_trigger_listened_for(self):
+        for path in self.COPIES:
+            data = load(path)
+            self.assertEqual(data["name"], PULL_REQUEST, path)
+            self.assertEqual(list(data["on"]), ["pull_request"], path)
+            self.assertEqual(set(data["on"]["pull_request"]["types"]), OLD_TYPES, path)
+
+    def test_it_has_no_secret_no_write_token_no_checkout_and_one_step(self):
+        for path in self.COPIES:
+            data = load(path)
+            text = str(data)                              # what GitHub reads, without the comments
+            self.assertEqual(data["permissions"], {}, path)
+            self.assertNotIn("secrets", text, path)
+            self.assertNotIn("uses:", text, path)
+            self.assertNotIn("checkout", text.lower(), path)
+            (job,) = data["jobs"].values()
+            self.assertNotIn("permissions", job, path)
+            (step,) = job["steps"]
+            self.assertEqual(set(step), {"run"}, path)
+            self.assertNotIn("${{", step["run"], path)
+            # The one expression is GitHub's word for what happened, in the run's name.
+            self.assertEqual([s for _, s in strings(data) if "${{" in s], ["pull request ${{ github.event.action }}"], path)
+
+    def test_this_repositorys_copy_is_the_starter(self):
+        self.assertEqual(*(load(p) for p in self.COPIES))
+
+
+class AfterThePullRequestWorkflow(unittest.TestCase):
+    def test_each_starts_when_the_pull_request_workflow_completes(self):
+        for path in AFTER:
+            on = load(path)["on"]
+            self.assertEqual(on["workflow_run"], {"workflows": [PULL_REQUEST], "types": ["completed"]}, path.name)
+
+    def test_the_starters_no_longer_use_pull_request_target(self):
+        for path in AFTER[:3]:
+            self.assertNotIn("pull_request_target", load(path)["on"], path.name)
+
+    def test_nothing_from_the_finished_run_reaches_a_command_an_input_or_an_environment(self):
+        # What a workflow_run event says may be a fork's to choose (its branch, its title). It may be compared in an
+        # `if:` or group runs in `concurrency`, which evaluate nothing it says; it is never put where it is run, passed
+        # on, or handed to a program. The programs read the event from the runner's file and check it themselves.
+        allowed = {"if": ("github.event.workflow_run.display_title == 'pull request closed'",
+                          "github.event_name == 'workflow_run'", "github.event_name != 'workflow_run'"),
+                   "group": ("github.event.workflow_run.head_sha",)}
+        for path in AFTER + CALLED:
+            for where, text in strings(load(path)):
+                if "workflow_run" not in text or where[-1] in ("workflows", "description"):
+                    continue
+                with self.subTest(path=path.name, where=where):
+                    self.assertIn(where[-1], allowed, text)
+                    rest = text
+                    for ok in allowed[where[-1]]:
+                        rest = rest.replace(ok, "")
+                    self.assertNotIn("workflow_run", rest)
+
+    def test_no_command_line_holds_an_expression_and_no_pull_requests_code_is_checked_out(self):
+        for path in AFTER + CALLED:
+            data = load(path)
+            self.assertNotIn("pull_request.head", str(data), path.name)
+            for where, value in strings(data):
+                if where[-1] == "run":
+                    self.assertNotIn("${{", value, (path.name, value))
+            for job in (data.get("jobs") or {}).values():
+                for step in job.get("steps") or []:
+                    if str(step.get("uses", "")).startswith("actions/checkout@"):
+                        self.assertEqual((step["with"]["repository"], step["with"]["persist-credentials"]),
+                                         ("theaiengineers/factory", False), path.name)
+
+    def test_the_pull_request_is_found_through_the_api_when_started_by_workflow_run(self):
+        gate = load(WORKFLOWS / "review-gate.yml")["jobs"]["gate"]
+        new = [s for s in gate["steps"] if s.get("if") == "github.event_name == 'workflow_run'"]
+        self.assertEqual([s["run"] for s in new], ['python3 -m factory.review_gate --from-event --context "$CONTEXT"'])
+        self.assertNotIn("PR_NUMBER", new[0]["env"])
+        reviewer = load(WORKFLOWS / "reviewer.yml")["jobs"]
+        self.assertEqual(reviewer["find"]["steps"][-1]["run"], "python3 -m factory.from_run --state open --skip edited,closed")
+        self.assertEqual(reviewer["find"]["permissions"], {"contents": "read", "pull-requests": "read"})
+        self.assertNotIn("secrets", str(reviewer["find"]))
+        leftovers = load(WORKFLOWS / "hopper-leftovers.yml")["jobs"]["leftovers"]["steps"]
+        self.assertEqual(leftovers[-1]["run"], "python3 -m factory.leftovers --from-event")
+
+    def test_a_caller_started_the_old_way_is_served_as_before(self):
+        gate = load(WORKFLOWS / "review-gate.yml")
+        self.assertIn("github.event_name == 'pull_request_target'", gate["jobs"]["gate"]["if"])
+        old = [s for s in gate["jobs"]["gate"]["steps"] if s.get("if") == "github.event_name != 'workflow_run'"]
+        self.assertEqual([s["run"] for s in old], ['python3 -m factory.review_gate --pr "$PR_NUMBER" --context "$CONTEXT"'])
+        self.assertEqual(set(gate["on"]["workflow_call"]["inputs"]), {"context", "factory_ref"})
+        reviewer = load(WORKFLOWS / "reviewer.yml")
+        self.assertEqual(set(reviewer["on"]["workflow_call"]["inputs"]), {"factory_ref", "context", "pr", "force", "model", "wait_minutes"})
+        self.assertIn("github.event_name != 'workflow_run'", reviewer["jobs"]["review"]["if"])
+        leftovers = load(WORKFLOWS / "hopper-leftovers.yml")
+        self.assertEqual(leftovers["on"]["workflow_call"]["inputs"]["pr"]["type"], "number")
+        given = [s for s in leftovers["jobs"]["leftovers"]["steps"] if s.get("if") == "inputs.pr != 0"]
+        self.assertEqual([s["run"] for s in given], ['python3 -m factory.leftovers --pr "$PR"'])
+
+
 if __name__ == "__main__":
     unittest.main()

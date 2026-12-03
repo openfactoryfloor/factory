@@ -2,14 +2,17 @@ name: factory-leftovers
 
 # Starter: a merged pull request's review remarks become one issue in a hopper (the factory's docs/HOPPERS.md).
 # Copy to `.github/workflows/factory-leftovers.yml` and replace COMMIT, in both places, with the full commit id of
-# the factory version you use (0.23.0 or later). In factory.yml, mark one hopper `leftovers: true`.
+# the factory version you use (one later than v0.75.0, to be started as below). In factory.yml, mark one hopper
+# `leftovers: true`.
 #
-# It starts when a pull request closes and does something only when it merged. It never checks out or runs the
-# pull request's code.
+# It starts when starter/factory-pull-request.yml has finished (copy that too), runs only when that run says a pull
+# request closed, and does something only when the pull request it finds for itself has merged. It never checks out
+# or runs the pull request's code.
 
 on:
-  pull_request_target:
-    types: [closed]
+  workflow_run:
+    workflows: [factory-pull-request]
+    types: [completed]
 
 permissions:
   contents: read
@@ -19,11 +22,12 @@ permissions:
 
 jobs:
   leftovers:
-    if: github.event.pull_request.merged == true
+    # The run's title is a hint, and a fork can write any: the leftovers look up the pull request and whether it
+    # merged for themselves. A false hint can only start them for nothing or leave a merged change's remarks out.
+    if: github.event.workflow_run.display_title == 'pull request closed'
     uses: theaiengineers/factory/.github/workflows/hopper-leftovers.yml@COMMIT
     with:
       factory_ref: COMMIT
-      pr: ${{ github.event.pull_request.number }}
     # Only if you use the automatic reviewer and want its remarks carried too: the key its records are signed with,
     # the same one the review gate is given. Without it only a person's review record is read.
     # secrets:

@@ -24,7 +24,9 @@ TRUST = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal":
                                                  "Condition": {"StringEquals": {"aws:SourceAccount": ACCOUNT}}}]}
 OURS = {"project": "factory"}
 CREATE = ("create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--version", "0.74.0")
-ALLOWED = {"configure get", *(f"{service} {ask}" for service, asks in tool.ASKS.items() for ask in asks)}
+ALLOWED = {"configure get", tool.CLI_ASK, *(f"{service} {ask}" for service, asks in tool.ASKS.items() for ask in asks)}
+SHARED = "alias/factory-floors-sign-ins"
+HERE = f"https://shop0made0up.lambda-url.{REGION}.on.aws"
 ASKING = ("describe-", "get-", "list-", "head-")
 
 
@@ -54,14 +56,24 @@ class Cloud:
         self.secrets, self.secrets_asked = {"floor/sign-in": {"ARN": SECRET}, "floor/next": {"ARN": OTHER}}, []
         self.stops_at, self.refuses, self.role_not_yet, self.pending, self.metrics, self.measured, self.table_takes = None, set(), 0, 0, {}, [], 0
         self.wants_plain = False                         # True: a Lambda that does not say whose function it takes a role for, and so never meets the trust's condition
+        self.cli = "aws-cli/2.43.1 Python/3.13.9 Darwin/25.1.0 exe/arm64"      # what the `aws` command says of itself
 
     # What a test puts there beforehand.
-    def function(self, name="shop", version="0.74.0", public=True, tags=OURS, **env):
+    def key(self, name="shop", shared=False):
+        """A key as this tool makes one, there already: the floor's own, or the one floors share. -> its ARN."""
+        alias = SHARED if shared else f"alias/factory-floor-{name}-sign-ins"
+        if alias not in self.keys:
+            meta = key_meta(len(self.made_keys) + 1)
+            self.made_keys[meta["KeyId"]], self.keys[alias], self.key_tags[meta["Arn"]] = meta, meta, tool.SHARED_TAGS if shared else tool.floor.key_tags(name)
+        return self.keys[alias]["Arn"]
+
+    def function(self, name="shop", version="0.74.0", public=True, tags=OURS, shared=False, **env):
         fn = "factory-floor-" + name
         host = f"{name}0made0up.lambda-url.{REGION}.on.aws"
+        key = self.key(name, shared)
         self.functions[fn] = {"Configuration": {"FunctionName": fn, "FunctionArn": f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{fn}", "State": "Active", "LastUpdateStatus": "Successful",
                                                 "PackageType": "Image", "Role": f"arn:aws:iam::{ACCOUNT}:role/{fn}-lambda", "MemorySize": 512, "Timeout": 300, "Architectures": ["arm64"],
-                                                "Environment": {"Variables": {"FACTORY_SIGN_IN": "Iv23abcdefgh", "FACTORY_KEEP": f"s3://{BUCKET}/{name}", "FACTORY_SESSIONS_KEY": key_meta(1)["Arn"],
+                                                "Environment": {"Variables": {"FACTORY_SIGN_IN": "Iv23abcdefgh", "FACTORY_KEEP": f"s3://{BUCKET}/{name}", "FACTORY_SESSIONS_KEY": key,
                                                                               "FACTORY_STORE": f"dynamodb://{fn}", "GITHUB_REPOSITORY": "example/" + name,
                                                                               **({"FACTORY_HOSTED": "https://" + host} if public else {}), **env}}},
                               "Code": {"ImageUri": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/factory-app:{version}-lambda"}, "Tags": dict(tags), "Concurrency": {"ReservedConcurrentExecutions": 5},
@@ -81,6 +93,8 @@ class Cloud:
         self.asked.append(what)
         if what not in ALLOWED:                          # nothing is ever asked of AWS beyond the short lists, by any road
             raise AssertionError("the tool asked AWS for something it has no business asking: aws " + " ".join(a))
+        if what == tool.CLI_ASK:
+            return Done(self.cli)
         if what == "configure get":
             return Done("")
         if what == "sts get-caller-identity":
@@ -308,15 +322,19 @@ def env_of(cloud, fn=FN):
 
 
 class Making(unittest.TestCase):
-    def test_a_floor_is_made_with_a_table_a_key_a_role_a_log_and_a_function_of_its_own_and_made_public_last(self):
+    def test_a_floor_is_made_with_a_table_a_role_a_log_and_a_function_of_its_own_and_the_shared_key_and_made_public_last(self):
         cloud = Cloud()
         code, said = run(cloud, *CREATE, "--decide")
         self.assertEqual(code, 0, said)
+        self.assertEqual(cloud.asked[0], "--version")    # first of all: is the `aws` command new enough to finish what it begins
         self.assertEqual(did(cloud), ["kms create-key", "kms create-alias", "s3api create-bucket", "s3api put-public-access-block", "s3api put-bucket-versioning",
                                       "s3api put-bucket-lifecycle-configuration", "s3api put-bucket-tagging", "dynamodb create-table", "dynamodb update-time-to-live",
                                       "logs create-log-group", "logs put-retention-policy", "iam create-role", "iam put-role-policy", "iam put-role-policy", "iam put-role-policy",
-                                      "iam put-role-policy", "iam put-role-policy", "lambda create-function", "lambda put-function-concurrency", "lambda put-function-event-invoke-config",
-                                      "lambda create-function-url-config", "lambda update-function-configuration", "lambda add-permission", "lambda add-permission"])
+                                      "iam put-role-policy", "lambda create-function", "lambda put-function-concurrency", "lambda put-function-event-invoke-config",
+                                      "lambda create-function-url-config", "iam put-role-policy", "lambda update-function-configuration", "lambda add-permission", "lambda add-permission"])
+        self.assertEqual((list(cloud.keys), cloud.key_tags[key_meta(1)["Arn"]]), ([SHARED], [{"TagKey": "project", "TagValue": "factory"}, {"TagKey": "purpose", "TagValue": "sign-ins"},
+                                                                                             {"TagKey": "shared", "TagValue": "floors"}]))
+        self.assertIn(f"every token locked by the key floors here share ({SHARED}), which this floor's role may use only for its own address", said)
         made = next(d for d in cloud.did if d[:2] == ["lambda", "create-function"])
         self.assertEqual((flag(made, "--function-name"), flag(made, "--package-type"), flag(made, "--code"), flag(made, "--architectures"), flag(made, "--memory-size"), flag(made, "--timeout"), flag(made, "--tags")),
                          (FN, "Image", f"ImageUri={ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/factory-app:0.74.0-lambda", "arm64", "256", "300", "project=factory"))
@@ -326,7 +344,7 @@ class Making(unittest.TestCase):
                                          "FACTORY_DECIDE": "1", "GITHUB_REPOSITORY": "example/shop", "FACTORY_HOSTED": f"https://shop0made0up.lambda-url.{REGION}.on.aws"})
         self.assertNotIn("AWS_REGION", env_of(cloud))    # Lambda says that itself, and refuses to be told
         f = cloud.functions[FN]
-        self.assertEqual((f["Concurrency"], f["invoke"], f["policy"], f["Tags"]), ({"ReservedConcurrentExecutions": 5}, ("0", "60"), ["FunctionURLAllowPublicAccess", "FunctionURLAllowInvokeAction"], OURS))
+        self.assertEqual((f["Concurrency"], f["invoke"], f["policy"], f["Tags"]), ({"ReservedConcurrentExecutions": 5}, ("0", "60"), ["FunctionURLAllowInvokeAction", "FunctionURLAllowPublicAccess"], OURS))
         self.assertEqual((cloud.tables[TABLE]["lapses"], cloud.tables[TABLE]["tags"], cloud.logs[LOG]), ("until", [{"Key": "project", "Value": "factory"}], {"tags": OURS, "days": 14}))
         self.assertIn(f"The floor shop is at https://shop0made0up.lambda-url.{REGION}.on.aws/", said)
         self.assertIn("People sign in by typing a code", said)
@@ -341,7 +359,8 @@ class Making(unittest.TestCase):
         self.assertEqual(allowed, {
             "keep-own-folder": [{"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": f"arn:aws:s3:::{BUCKET}/shop/*", "Condition": {"StringEquals": {"s3:ResourceAccount": ACCOUNT}}}],
             "share-own-table": [{"Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"], "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{TABLE}"}],
-            "lock-sign-ins": [{"Effect": "Allow", "Action": ["kms:Encrypt", "kms:Decrypt"], "Resource": key_meta(1)["Arn"]}],
+            "lock-sign-ins": [{"Effect": "Allow", "Action": ["kms:Encrypt", "kms:Decrypt"], "Resource": key_meta(1)["Arn"],
+                               "Condition": {"StringEquals": {"kms:EncryptionContext:server": HERE}}}],      # the key, and only for words that name this floor's own address
             "run-own-jobs": [{"Effect": "Allow", "Action": "lambda:InvokeFunction", "Resource": f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{FN}"}],
             "write-own-log": [{"Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{LOG}:*"}],
             "read-sign-in-secret": [{"Effect": "Allow", "Action": "secretsmanager:GetSecretValue", "Resource": SECRET}]})
@@ -360,8 +379,131 @@ class Making(unittest.TestCase):
         self.assertLess(order.index("lambda create-function-url-config"), order.index("lambda update-function-configuration"))
         self.assertEqual(order[-2:], ["lambda add-permission", "lambda add-permission"])
         public = [d for d in cloud.did if d[:2] == ["lambda", "add-permission"]]
-        self.assertEqual([d[4:] for d in public], [["--statement-id", "FunctionURLAllowPublicAccess", "--action", "lambda:InvokeFunctionUrl", "--principal", "*", "--function-url-auth-type", "NONE"],
-                                                   ["--statement-id", "FunctionURLAllowInvokeAction", "--action", "lambda:InvokeFunction", "--principal", "*", "--invoked-via-function-url"]])
+        # The one an older `aws` cannot write goes first: by itself it opens nothing, so a command that fails on it leaves the floor closed.
+        self.assertEqual([d[4:] for d in public], [["--statement-id", "FunctionURLAllowInvokeAction", "--action", "lambda:InvokeFunction", "--principal", "*", "--invoked-via-function-url"],
+                                                   ["--statement-id", "FunctionURLAllowPublicAccess", "--action", "lambda:InvokeFunctionUrl", "--principal", "*", "--function-url-auth-type", "NONE"]])
+
+    def test_the_leave_to_use_the_key_is_written_once_the_address_is_known_and_before_the_function_is_told_it(self):
+        cloud = Cloud()
+        run(cloud, *CREATE)
+        puts = [(n, flag(d, "--policy-name")) for n, d in enumerate(cloud.did) if d[:2] == ["iam", "put-role-policy"]]
+        at = {" ".join(d[:2]): n for n, d in enumerate(cloud.did) if d[0] == "lambda"}
+        key_leave = [n for n, leave in puts if leave == "lock-sign-ins"]
+        self.assertEqual(len(key_leave), 1)              # never written without the address: a function that has not been told its address asks KMS nothing
+        self.assertLess(at["lambda create-function-url-config"], key_leave[0])
+        self.assertLess(key_leave[0], at["lambda update-function-configuration"])
+        self.assertLess(at["lambda update-function-configuration"], at["lambda add-permission"])
+
+    def test_a_floor_whose_address_has_changed_has_its_leave_rewritten_for_the_new_one(self):
+        cloud = Cloud()
+        run(cloud, *CREATE)
+        cloud.functions[FN]["url"] = f"https://another0address.lambda-url.{REGION}.on.aws/"      # its address was taken away and made again, by hand
+        code, said = run(cloud, *CREATE)
+        self.assertEqual(code, 0, said)
+        there = f"https://another0address.lambda-url.{REGION}.on.aws"
+        self.assertEqual((cloud.roles[ROLE]["inline"]["lock-sign-ins"]["Statement"][0]["Condition"], env_of(cloud)["FACTORY_HOSTED"]), ({"StringEquals": {"kms:EncryptionContext:server": there}}, there))
+
+    def test_the_second_floor_finds_the_shared_key_and_makes_none_and_each_role_is_held_to_its_own_address(self):
+        cloud = Cloud()
+        run(cloud, *CREATE)
+        since = len(cloud.did)
+        code, said = run(cloud, "create", "till", "--repo", "example/till", "--client-id", "Iv23abcdefgh", "--version", "0.74.0")
+        self.assertEqual(code, 0, said)
+        self.assertEqual([one for one in did(cloud, since) if one.startswith("kms")], [])
+        self.assertEqual((len(cloud.made_keys), env_of(cloud, "factory-floor-till")["FACTORY_SESSIONS_KEY"], env_of(cloud)["FACTORY_SESSIONS_KEY"]), (1, key_meta(1)["Arn"], key_meta(1)["Arn"]))
+        leaves = {name: cloud.roles[f"factory-floor-{name}-lambda"]["inline"]["lock-sign-ins"]["Statement"] for name in ("shop", "till")}
+        self.assertEqual(leaves, {name: [{"Effect": "Allow", "Action": ["kms:Encrypt", "kms:Decrypt"], "Resource": key_meta(1)["Arn"],
+                                          "Condition": {"StringEquals": {"kms:EncryptionContext:server": f"https://{name}0made0up.lambda-url.{REGION}.on.aws"}}}] for name in ("shop", "till")})
+        for asked in ("kms get-key-policy", "kms list-grants", "kms list-resource-tags"):      # a key the run did not just make is looked over before it is used, every time
+            self.assertIn(asked, cloud.asked[cloud.asked.index("--version", 1):])
+
+    def test_a_floor_made_with_own_key_has_a_key_of_its_own_and_its_leave_is_held_to_its_address_all_the_same(self):
+        cloud = Cloud()
+        run(cloud, *CREATE)
+        code, said = run(cloud, "create", "till", "--repo", "example/till", "--client-id", "Iv23abcdefgh", "--version", "0.74.0", "--own-key")
+        self.assertEqual(code, 0, said)
+        self.assertEqual((sorted(cloud.keys), env_of(cloud, "factory-floor-till")["FACTORY_SESSIONS_KEY"]), (["alias/factory-floor-till-sign-ins", SHARED], key_meta(2)["Arn"]))
+        self.assertEqual(cloud.key_tags[key_meta(2)["Arn"]], tool.floor.key_tags("till"))
+        self.assertEqual(cloud.roles["factory-floor-till-lambda"]["inline"]["lock-sign-ins"]["Statement"][0],
+                         {"Effect": "Allow", "Action": ["kms:Encrypt", "kms:Decrypt"], "Resource": key_meta(2)["Arn"], "Condition": {"StringEquals": {"kms:EncryptionContext:server": f"https://till0made0up.lambda-url.{REGION}.on.aws"}}})
+        self.assertIn("every token locked by its own key (alias/factory-floor-till-sign-ins)", said)
+        code, said = run(cloud, *CREATE, "--own-key")    # asked of a floor that is there and shares: not done, and said
+        self.assertEqual((code, env_of(cloud)["FACTORY_SESSIONS_KEY"], len(cloud.made_keys)), (0, key_meta(1)["Arn"], 2))
+        self.assertIn("so --own-key was not used: `update shop --own-key` is what changes a floor that exists", said)
+
+    def test_a_shared_key_that_is_not_as_this_tool_makes_one_is_refused_by_every_check_a_floors_own_key_gets(self):
+        theirs = {"Sid": "theirs", "Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{ACCOUNT}:user/somebody"}, "Action": ["kms:Decrypt"], "Resource": "*"}
+
+        def planted(named=True, tags=tool.SHARED_TAGS, **more):
+            def put(cloud):
+                meta = key_meta(1, **more.pop("meta", {}))
+                cloud.made_keys[meta["KeyId"]], cloud.key_tags[meta["Arn"]] = meta, tags
+                if named:
+                    cloud.keys[SHARED] = meta
+                for what, value in more.items():
+                    setattr(cloud, what, {meta["Arn"]: value})
+            return put
+        arn = key_meta(1)["Arn"]
+        opened = {**default_policy(arn), "Statement": [*default_policy(arn)["Statement"], theirs]}
+        for put, why in ((planted(tags=[]), "that this tool did not make"), (planted(key_policies=opened), "its policy has more than the one statement a new key has"),
+                         (planted(key_grants=[{"GrantId": "g"}]), "somebody has been granted the use of it"), (planted(meta={"KeyState": "Disabled"}), "switched off"),
+                         (planted(meta={"MultiRegion": True}), "not of the kind this tool makes"), (planted(meta={"KeyUsage": "SIGN_VERIFY"}), "not of the kind this tool makes"),
+                         (planted(named=False, key_policies=opened), "its policy has more than the one statement a new key has"),      # tagged as the shared key, and never named
+                         (planted(named=False, key_grants=[{"GrantId": "g"}]), "somebody has been granted the use of it")):
+            cloud = Cloud()
+            put(cloud)
+            code, said = run(cloud, *CREATE)
+            self.assertEqual((code, cloud.did), (2, []), why)
+            self.assertIn(why, said)
+        cloud = Cloud()                                  # two unnamed keys that both pass: the tool does not choose
+        for n in (1, 2):
+            meta = key_meta(n)
+            cloud.made_keys[meta["KeyId"]], cloud.key_tags[meta["Arn"]] = meta, tool.SHARED_TAGS
+        code, said = run(cloud, *CREATE)
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("2 keys without a name carry the tags of the key that floors here share for sign-ins", said)
+
+    def test_a_floors_own_key_from_an_earlier_floor_of_its_name_is_not_taken_for_the_shared_one(self):
+        cloud = Cloud()
+        cloud.key("shop")                                # a key of shop's own is there (an always-on floor of that name, or a floor made before keys were shared)
+        code, said = run(cloud, *CREATE)
+        self.assertEqual(code, 0, said)
+        self.assertEqual((sorted(cloud.keys), env_of(cloud)["FACTORY_SESSIONS_KEY"]), (["alias/factory-floor-shop-sign-ins", SHARED], key_meta(2)["Arn"]))
+
+    def test_an_aws_command_too_old_to_make_a_floor_public_safely_is_refused_before_anything_is_made(self):
+        for says, why in (("aws-cli/2.31.4 Python/3.13.7 Darwin/25.0.0 exe/arm64", "The AWS CLI here is version 2.31.4"), ("aws-cli/1.42.9 Python/3.12.1 Linux/6.1 botocore/1.40.9", "The AWS CLI here is version 1.42.9"),
+                          ("", "did not say which version"), ("something else entirely", "did not say which version")):
+            cloud = Cloud()
+            cloud.cli = says
+            code, said = run(cloud, *CREATE)
+            self.assertEqual((code, cloud.did, cloud.asked), (2, [], ["--version"]), says)      # nothing made, and AWS itself not asked a thing
+            for words in (why, "Nothing was made", "version 2.43 or later of the AWS CLI", "--invoked-via-function-url", "never gives everybody `lambda:InvokeFunction` without that condition"):
+                self.assertIn(words, said)
+        cloud = Cloud()
+        cloud.cli = "aws-cli/2.43.0 Python/3.13.9 Darwin/25.1.0 exe/arm64"
+        self.assertEqual(run(cloud, *CREATE)[0], 0)
+        self.assertEqual(cloud.asked.count("--version"), 1)                   # asked once
+
+    def test_an_aws_command_that_does_not_know_the_flag_after_all_leaves_the_floor_closed_and_is_never_gone_round(self):
+        cloud = Cloud()
+        real = cloud._lambda
+
+        def old(a, arg, what):
+            if what == "lambda add-permission" and "--invoked-via-function-url" in a:
+                del cloud.did[-1]
+                return Done(code=252, err="usage: aws [options] <command> <subcommand> [<subcommand> ...] [parameters]\n\nUnknown options: --invoked-via-function-url\n")
+            return real(a, arg, what)
+        cloud._lambda = old
+        code, said = run(cloud, *CREATE)
+        self.assertEqual((code, cloud.functions[FN]["policy"]), (2, []))      # nobody may call it: the leave that would have opened it was never reached
+        for words in ("Unknown options", "The floor shop was made and is not public: nobody can call its address yet", "version 2.43 or later of the AWS CLI"):
+            self.assertIn(words, said)
+        for d in cloud.did:                              # and by no road is everybody given lambda:InvokeFunction without the condition
+            if d[:2] == ["lambda", "add-permission"] and "lambda:InvokeFunction" in d:
+                self.assertIn("--invoked-via-function-url", d)
+        cloud._lambda = real
+        self.assertEqual(run(cloud, *CREATE)[0], 0)      # with a newer `aws`, the same words finish it
+        self.assertEqual(cloud.functions[FN]["policy"], ["FunctionURLAllowInvokeAction", "FunctionURLAllowPublicAccess"])
 
     def test_a_floor_made_with_a_secret_is_told_its_name_and_may_read_that_one_and_the_tool_only_asks_whether_it_is_there(self):
         cloud = Cloud()
@@ -403,7 +545,7 @@ class Making(unittest.TestCase):
         def key(**more):
             def put(cloud):
                 meta = key_meta(1, **more.pop("meta", {}))
-                cloud.made_keys[meta["KeyId"]], cloud.keys["alias/factory-floor-shop-sign-ins"], cloud.key_tags[meta["Arn"]] = meta, meta, more.get("tags", [])
+                cloud.made_keys[meta["KeyId"]], cloud.keys[SHARED], cloud.key_tags[meta["Arn"]] = meta, meta, more.get("tags", [])
             return put
 
         def bucket(cloud):
@@ -495,7 +637,7 @@ class Making(unittest.TestCase):
             cloud.key_policies = {meta["Arn"]: {**default_policy(meta["Arn"]), "Statement": [*default_policy(meta["Arn"])["Statement"], theirs]}}
             if named:
                 cloud.keys["alias/factory-floor-shop-sign-ins"] = meta
-            code, said = run(cloud, *CREATE)
+            code, said = run(cloud, *CREATE, "--own-key")
             self.assertEqual((code, cloud.did), (2, []), named)
             self.assertIn(meta["Arn"], said)
             self.assertIn("its policy has more than the one statement a new key has", said)
@@ -601,8 +743,18 @@ class ADryLook(unittest.TestCase):
         self.assertEqual([int(line.split(".")[0]) for line in said if re.match(r"\s*\d+\. aws ", line)], list(range(1, len(planned) + 1)))
         whole = "\n".join(said)
         for needed in ("--reserved-concurrent-executions 5", "--auth-type NONE", "lambda:InvokeFunctionUrl", '"aws:SourceAccount": "000000000000"', "Enabled=true,AttributeName=until",
-                       "--retention-in-days 14", "FACTORY_SIGN_IN_SECRET_FROM", "0.74.0-lambda", "(it would say: The floor shop is at https://url-id.lambda-url.eu-west-2.on.aws/)"):
+                       "--retention-in-days 14", "FACTORY_SIGN_IN_SECRET_FROM", "0.74.0-lambda", "(it would say: The floor shop is at https://url-id.lambda-url.eu-west-2.on.aws/)",
+                       "1. aws --version", "--alias-name alias/factory-floors-sign-ins", '"TagKey": "shared", "TagValue": "floors"',
+                       '"Condition": {"StringEquals": {"kms:EncryptionContext:server": "https://url-id.lambda-url.eu-west-2.on.aws"}}', "--invoked-via-function-url"):
             self.assertIn(needed, whole)
+
+    def test_a_plan_for_a_floor_with_a_key_of_its_own_prints_that_key_and_the_same_leave(self):
+        code, said, err = self.plan("--own-key")
+        whole = "\n".join(said)
+        self.assertEqual((code, err), (0, ""))
+        for needed in ("--alias-name alias/factory-floor-shop-sign-ins", '"TagKey": "floor", "TagValue": "shop"', '"kms:EncryptionContext:server": "https://url-id.lambda-url.eu-west-2.on.aws"'):
+            self.assertIn(needed, whole)
+        self.assertNotIn("factory-floors-sign-ins --target", whole)
 
     def test_a_plan_cannot_ask_which_region_so_it_must_be_told(self):
         said, err = [], io.StringIO()
@@ -724,17 +876,117 @@ class Updating(unittest.TestCase):
             self.assertIn(why, said)
 
 
+class MovingBetweenKeys(unittest.TestCase):
+    def leave(self, cloud, name="shop"):
+        return cloud.roles[f"factory-floor-{name}-lambda"]["inline"]["lock-sign-ins"]["Statement"]
+
+    def held_to(self, key, name="shop"):
+        return {"Effect": "Allow", "Action": ["kms:Encrypt", "kms:Decrypt"], "Resource": key, "Condition": {"StringEquals": {"kms:EncryptionContext:server": f"https://{name}0made0up.lambda-url.{REGION}.on.aws"}}}
+
+    def test_a_floor_is_moved_to_the_shared_key_with_leave_for_both_while_it_changes_and_the_old_key_is_left_and_named(self):
+        cloud = Cloud().function("shop").function("till", shared=True)
+        own, shared = key_meta(1)["Arn"], key_meta(2)["Arn"]
+        code, said = run(cloud, "update", "shop", "--shared-key")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), ["iam put-role-policy", "lambda update-function-configuration", "iam put-role-policy"])
+        first = json.loads(flag(cloud.did[0], "--policy-document"))["Statement"]
+        self.assertEqual(first, [self.held_to([own, shared])])                # both keys while it changes, each only for this floor's own address
+        self.assertEqual((self.leave(cloud), env_of(cloud)["FACTORY_SESSIONS_KEY"]), ([self.held_to(shared)], shared))      # and then the shared one alone
+        self.assertEqual({k: v for k, v in env_of(cloud).items() if k != "FACTORY_SESSIONS_KEY"}, {k: v for k, v in Cloud().function("shop").functions[FN]["Configuration"]["Environment"]["Variables"].items() if k != "FACTORY_SESSIONS_KEY"})
+        for words in (f"shop: it locks its sign-ins with the key floors here share ({SHARED}), which its role may use only for its own address.", "EVERYBODY ON THIS FLOOR SIGNS IN AGAIN, ONCE",
+                      f"The key it had (alias/factory-floor-shop-sign-ins, {own}) was left as it is. It costs about a dollar a month for as long as it is there.", "This tool never deletes a key.",
+                      f"aws kms schedule-key-deletion --key-id {own} --pending-window-in-days 30", "an always-on floor called shop would", "nothing it locked can be opened again"):
+            self.assertIn(words, said)
+        self.assertNotIn("Nobody was signed out", said)
+        self.assertEqual((len(cloud.made_keys), sorted(cloud.keys)), (2, ["alias/factory-floor-shop-sign-ins", SHARED]))      # nothing made, nothing removed
+
+    def test_the_first_floor_moved_makes_the_shared_key_once_for_all_the_floors_named(self):
+        cloud = Cloud().function("shop").function("till")
+        code, said = run(cloud, "update", "shop", "till", "--shared-key")
+        self.assertEqual(code, 0, said)
+        self.assertEqual([one for one in did(cloud) if one.startswith("kms")], ["kms create-key", "kms create-alias"])
+        shared = cloud.keys[SHARED]["Arn"]
+        self.assertEqual((env_of(cloud)["FACTORY_SESSIONS_KEY"], env_of(cloud, "factory-floor-till")["FACTORY_SESSIONS_KEY"]), (shared, shared))
+        self.assertEqual((self.leave(cloud), self.leave(cloud, "till")), ([self.held_to(shared)], [self.held_to(shared, "till")]))
+        self.assertEqual(cloud.key_tags[shared], tool.SHARED_TAGS)
+
+    def test_a_floor_is_moved_from_the_shared_key_to_one_of_its_own_and_the_shared_key_is_left_with_who_still_uses_it(self):
+        cloud = Cloud().function("shop", shared=True).function("till", shared=True)
+        shared = key_meta(1)["Arn"]
+        code, said = run(cloud, "update", "shop", "--own-key")
+        self.assertEqual(code, 0, said)
+        own = cloud.keys["alias/factory-floor-shop-sign-ins"]["Arn"]
+        self.assertEqual((self.leave(cloud), env_of(cloud)["FACTORY_SESSIONS_KEY"], cloud.key_tags[own]), ([self.held_to(own)], own, tool.floor.key_tags("shop")))
+        self.assertEqual(cloud.roles["factory-floor-till-lambda"]["inline"]["lock-sign-ins"], {})      # the other floor is not touched
+        for words in ("shop: it locks its sign-ins with a key of its own (alias/factory-floor-shop-sign-ins)", "EVERYBODY ON THIS FLOOR SIGNS IN AGAIN, ONCE",
+                      f"The shared key ({SHARED}, {shared}) was left as it is: 1 other floor still locks with it (till)."):
+            self.assertIn(words, said)
+        code, said = run(cloud, "update", "till", "--own-key")
+        self.assertIn("no floor on Lambda here locks with it now. It costs about a dollar a month for as long as it is there", said)
+        self.assertIn(f"aws kms schedule-key-deletion --key-id {shared} --pending-window-in-days 30", said)
+        self.assertEqual(list(cloud.keys)[0], SHARED)                          # still there
+
+    def test_a_floor_already_on_the_key_asked_for_is_left_alone_but_for_its_leave_written_again_for_its_address(self):
+        cloud = Cloud().function("shop", shared=True)
+        code, said = run(cloud, "update", "shop", "--shared-key")
+        self.assertEqual((code, did(cloud)), (0, ["iam put-role-policy"]))
+        self.assertEqual(self.leave(cloud), [self.held_to(key_meta(1)["Arn"])])      # a floor made before leaves were held to an address is brought up to date by this
+        self.assertIn("shop: already so, left alone. (Its leave to use the key was written again, for its own address.)", said)
+
+    def test_a_setting_lambda_refused_puts_the_leave_back_for_the_key_it_had(self):
+        cloud = Cloud().function("shop").function("till", shared=True)
+        own = key_meta(1)["Arn"]
+        cloud.refuses = {"lambda update-function-configuration"}
+        code, said = run(cloud, "update", "shop", "--shared-key")
+        self.assertEqual((code, self.leave(cloud), env_of(cloud)["FACTORY_SESSIONS_KEY"]), (2, [self.held_to(own)], own))
+
+    def test_everything_is_asked_before_anything_is_made_or_changed(self):
+        theirs = {"Sid": "theirs", "Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{ACCOUNT}:user/somebody"}, "Action": ["kms:Decrypt"], "Resource": "*"}
+
+        def opened_shared(cloud):
+            arn = cloud.key(shared=True)
+            cloud.key_policies = {arn: {**default_policy(arn), "Statement": [*default_policy(arn)["Statement"], theirs]}}
+
+        def more_on_the_role(cloud):
+            cloud.roles[ROLE]["inline"]["something-else"] = {}
+        for put, argv, why in ((opened_shared, ("update", "shop", "--shared-key"), "its policy has more than the one statement a new key has"),
+                               (more_on_the_role, ("update", "shop", "--shared-key"), "allows other things"),
+                               (lambda cloud: cloud.function("half", public=False), ("update", "shop", "half", "--shared-key"), "half has no address yet"),
+                               (lambda cloud: None, ("update", "--all", "--shared-key"), "The key is changed (which signs everybody on a floor out, once) for floors you name, never for --all."),
+                               (lambda cloud: None, ("update", "shop", "absent", "--own-key"), "No such floor: absent")):
+            cloud = Cloud().function("shop")
+            put(cloud)
+            before = cloud.state()
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did, cloud.state()), (2, [], before), why)
+            self.assertIn(why, said)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):      # one or the other, never both
+            run(Cloud().function(), "update", "shop", "--shared-key", "--own-key")
+
+    def test_a_floor_whose_key_is_neither_is_not_carried_on_with_by_create_and_can_be_moved_to_the_shared_one(self):
+        cloud = Cloud().function("shop")
+        env_of(cloud)["FACTORY_SESSIONS_KEY"] = f"arn:aws:kms:{REGION}:{ACCOUNT}:key/99999999-aaaa-bbbb-cccc-dddddddddddd"      # put there by hand
+        code, said = run(cloud, *CREATE)
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn(f"which is neither the key floors here share ({SHARED}) nor one of its own (alias/factory-floor-shop-sign-ins)", said)
+        code, said = run(cloud, "update", "shop", "--shared-key")
+        self.assertEqual((code, env_of(cloud)["FACTORY_SESSIONS_KEY"]), (0, cloud.keys[SHARED]["Arn"]))
+        self.assertIn("The key it had (not one this tool names, arn:aws:kms:", said)
+
+
 class Listing(unittest.TestCase):
     def test_each_floor_is_listed_with_its_version_address_projects_and_how_it_stands(self):
-        cloud = Cloud().function("shop", FACTORY_DECIDE="1", FACTORY_SIGN_IN_SECRET_FROM=SECRET).function("till", version="0.75.0", GITHUB_REPOSITORIES="example/till,example/more")
-        cloud.function("half", public=False).function("slow")
+        cloud = Cloud().function("shop", FACTORY_DECIDE="1", FACTORY_SIGN_IN_SECRET_FROM=SECRET).function("till", version="0.75.0", shared=True, GITHUB_REPOSITORIES="example/till,example/more")
+        cloud.function("half", public=False, shared=True).function("slow")
         cloud.functions["factory-floor-slow"]["Configuration"]["State"] = "Pending"
         cloud.functions["factory-floor-notours"] = {"Configuration": {"PackageType": "Image", "Environment": {"Variables": {}}}, "Code": {"ImageUri": "somewhere/else:1"}, "Tags": {}, "url": None, "policy": []}
         code, said = run(cloud, "list")
         lines = {line.split()[0]: " ".join(line.split()) for line in said.splitlines()}
-        self.assertEqual(lines["shop"], f"shop 0.74.0 running decides click https://shop0made0up.lambda-url.{REGION}.on.aws (example/shop)")
-        self.assertEqual(lines["till"], f"till 0.75.0 running looks code https://till0made0up.lambda-url.{REGION}.on.aws (example/till, example/more)")
-        self.assertEqual(lines["half"], "half 0.74.0 unfinished looks code (no address yet) (example/half)")
+        self.assertEqual(lines["shop"], f"shop 0.74.0 running decides click own key https://shop0made0up.lambda-url.{REGION}.on.aws (example/shop)")
+        self.assertEqual(lines["till"], f"till 0.75.0 running looks code shared key https://till0made0up.lambda-url.{REGION}.on.aws (example/till, example/more)")
+        self.assertEqual(lines["half"], "half 0.74.0 unfinished looks code shared key (no address yet) (example/half)")
+        self.assertIn(f"2 floors lock with the one shared KMS key ({SHARED}): half, till. About a dollar a month between them, each held to its own address.", said)
+        self.assertIn("2 with a key of their own, about a dollar a month each: shop, slow. `update NAME --shared-key` moves one to the shared key.", said)
         self.assertTrue(lines["slow"].startswith("slow 0.74.0 not ready"))
         self.assertNotIn("notours", said)
         self.assertNotIn("someone-elses", said)
@@ -749,8 +1001,6 @@ class TakingAway(unittest.TestCase):
     def kept(self, cloud):
         cloud.tables[TABLE] = {"tags": [{"Key": "project", "Value": "factory"}], "lapses": "until", "keys": [], "status": ["ACTIVE"]}
         cloud.logs[LOG], cloud.bucket, cloud.bucket_tagged = {"tags": OURS, "days": 14}, True, True
-        meta = key_meta(1)
-        cloud.made_keys[meta["KeyId"]], cloud.keys["alias/factory-floor-shop-sign-ins"] = meta, meta
         return cloud
 
     def test_a_floor_is_taken_away_address_first_and_what_was_kept_is_left_and_said(self):
@@ -760,11 +1010,27 @@ class TakingAway(unittest.TestCase):
         self.assertEqual(did(cloud), ["lambda delete-function-url-config", "lambda delete-function", *["iam delete-role-policy"] * 6, "iam delete-role"])
         self.assertEqual((FN in cloud.functions, ROLE in cloud.roles), (False, False))
         self.assertEqual((sorted(cloud.functions), sorted(cloud.roles)), (["factory-floor-till"], ["factory-floor-till-lambda"]))      # and no other floor is touched
-        self.assertEqual((list(cloud.tables), list(cloud.logs), cloud.bucket, list(cloud.keys)), ([TABLE], [LOG], True, ["alias/factory-floor-shop-sign-ins"]))
+        self.assertEqual((list(cloud.tables), list(cloud.logs), cloud.bucket, list(cloud.keys)), ([TABLE], [LOG], True, ["alias/factory-floor-shop-sign-ins", "alias/factory-floor-till-sign-ins"]))
         for left in (f"the table {TABLE}", f"the folder shop/ of the bucket {BUCKET}", "the KMS key alias/factory-floor-shop-sign-ins", f"the log group {LOG}", "once deleted nothing it locked can be opened again",
                      "the secret in Secrets Manager, if there was one, which this tool never touches"):
             self.assertIn(left, said)
         self.assertEqual(cloud.secrets_asked, [])
+
+    def test_the_shared_key_is_left_when_floors_still_use_it_and_when_the_last_one_goes_and_each_is_said(self):
+        cloud = Cloud().function("shop", shared=True).function("till", shared=True).function("bank", shared=True)
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"the shared KMS key {SHARED}: 2 other floors still lock with it (bank, till).", said)
+        code, said = run(cloud, "delete", "bank")
+        self.assertIn(f"the shared KMS key {SHARED}: 1 other floor still locks with it (till).", said)
+        code, said = run(cloud, "delete", "till")
+        self.assertEqual((code, list(cloud.keys), len(cloud.made_keys)), (0, [SHARED], 1))      # the last floor is gone, and the key is not
+        for words in (f"the shared KMS key {SHARED}: this was the last floor on Lambda here that locked with it. It is left all the same", "about a dollar a month until you schedule its deletion",
+                      "this tool never deletes a key", "the next floor made here takes this one up"):
+            self.assertIn(words, said)
+        self.assertNotIn("kms", " ".join(did(cloud)))    # nothing was asked of KMS but to look
+        code, said = run(cloud, *CREATE)                 # and the next floor made does take it up
+        self.assertEqual((code, len(cloud.made_keys), env_of(cloud)["FACTORY_SESSIONS_KEY"]), (0, 1, key_meta(1)["Arn"]))
 
     def test_a_taking_away_that_was_cut_short_is_finished_by_the_next(self):
         whole = Cloud().function()
@@ -810,6 +1076,19 @@ class WhatItCosts(unittest.TestCase):
         self.assertIn("A month like these 7 days: $1.76", said)              # with the key's dollar
         self.assertIn("One request took 50 ms on average. 3 were turned away because every copy was busy (the limit is 5).", said)
         self.assertIn("These are list prices and not a bill", said)
+        self.assertEqual(cloud.did, [])
+
+    def test_a_shared_keys_dollar_is_divided_among_the_floors_that_share_it_and_said_so(self):
+        cloud = Cloud().function("shop", shared=True).function("till", shared=True).function("bank", shared=True).function("alone").function("half", public=False, shared=True)
+        code, said = run(cloud, "cost", "shop", "--days", "30")
+        self.assertEqual(code, 0, said)
+        self.assertIn("(a month: $0.25: $1.00 for the one key, divided among the 4 floors that share it: bank, half, shop, till)", said)
+        self.assertIn("A month like these 30 days: $0.25", said)
+        code, said = run(cloud, "cost", "alone", "--days", "30")
+        self.assertIn("A month like these 30 days: $1.00", said)
+        self.assertNotIn("divided", said)
+        code, said = run(Cloud().function("shop", shared=True), "cost", "shop", "--days", "30")
+        self.assertIn("(a month: $1.00; the shared key, with no other floor sharing it yet)", said)
         self.assertEqual(cloud.did, [])
 
     def test_prices_are_this_tools_own_and_can_be_given(self):

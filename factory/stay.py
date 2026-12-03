@@ -37,9 +37,11 @@ everything. It stays small: at most `most` records of a few hundred bytes.
 A KEY THAT WILL NOT BE USED IS NOT A REASON TO FORGET ANYBODY. When KMS says the key is switched off, or that this
 server may not use it, or anything this code does not know, the record stays and is asked about again later: a key
 switched off for a few minutes costs nobody their sign-in. Only when KMS says the locked token itself will not do
-(not this key's, or not for these words) is the record dropped. And because a no about the key is a no for every
-record, KMS is then not asked to unlock anything at all for `AGAIN_SECONDS` (`shut`): however many records
-somebody put in the kept place, and however many cookies they send, a key that says no is asked once in that time.
+(not this key's, or not for these words) is the record dropped. A no about the key is a no for every record, so
+KMS is then not asked to unlock anything at all for `AGAIN_SECONDS`: however many records somebody put in the kept
+place, and however many cookies they send, a key that says no is asked once in that time. But one record's no is
+not taken for the key's: the server first locks and unlocks a test value of its own, and when that opens, only the
+record that was refused waits (kms.Refusals, and kms.py says why).
 
 WHAT GOES WRONG NEVER STOPS ANYBODY. A token that could not be locked or an object that could not be written is
 said once in the log, without anything of the token in it, and tried again later (`nudge`). Until it is kept, a
@@ -65,7 +67,7 @@ TOKEN = re.compile(r"[!-~]{1,1024}")                      # the shape of a refre
 HOWS = ("code", "click")
 LARGEST = 8 * 1024 * 1024                                # more text than this is not something this app kept
 MOST = 400                                               # records at most: everybody who can be signed in at once, and as many left from the run before
-AGAIN_SECONDS = 30                                       # what could not be kept is not tried again sooner than this
+AGAIN_SECONDS = kms.AGAIN_SECONDS                        # what could not be kept is not tried again sooner than this
 AHEAD = 300                                              # a record that says it began later than this from now was not written by this app
 
 
@@ -133,7 +135,7 @@ class Stay:
         self.start = start or (lambda work: threading.Thread(target=work, daemon=True).start())
         self.lock, self.records, self.todo, self.count = threading.Lock(), {}, {}, 0      # todo: {hash: (a refresh token waiting to be locked, its turn)}
         self.working, self.again, self.failed, self.told = False, False, None, set()
-        self.shut = None             # when KMS last said the key itself cannot be used: nothing is unlocked again for a while
+        self.refusals = kms.Refusals(key, server, clock, AGAIN_SECONDS)      # what KMS refused a moment ago: the key for everybody, or one record alone
         text = None
         try:
             text = keeper.load(NAME)
@@ -229,17 +231,17 @@ class Stay:
                 raise Gone
             if name in self.todo or not record["refresh"]:
                 raise NotNow
-            if self.shut is not None and 0 <= self.clock() - self.shut < AGAIN_SECONDS:
-                raise NotNow                             # the key said no a moment ago, and that was not about any one record
+            if self.refusals.waiting(name):
+                raise NotNow                             # the key said no a moment ago: of everything, or of this record
             locked, said = record["refresh"], words(self.server, record)
         try:
             token = self.key.unlock(locked, said).decode("ascii")
-            self.shut = None
+            self.refusals.opened()
         except kms.Refused:                              # the locked token itself will not do
             token = None
         except Exception as e:  # noqa: BLE001  KMS could not be asked, or the key cannot be used just now: that says nothing about the record
-            if getattr(e, "about_the_key", False):
-                self.shut = self.clock()
+            # "The key may not be used" is everybody's wait only when the server's own test value is refused too.
+            if getattr(e, "about_the_key", False) and self.refusals.refused(name):
                 self._tell("key", f"Kept sign-ins cannot be opened just now: {e} Nobody's is dropped for it; people see the sign-in card until the key can be used again.")
             raise NotNow from None
         self.told.discard("key")
@@ -291,8 +293,8 @@ class Stay:
                     except Exception as e:  # noqa: BLE001
                         failed = True
                         self._tell("lock", "A sign-in could not be kept yet: " + (str(e) if isinstance(e, kms.Unreachable) else f"({type(e).__name__}).") + " It will be tried again.")
-                        if getattr(e, "about_the_key", False):
-                            break                        # the key cannot be used: the rest would be told the same. All are tried again later
+                        if getattr(e, "about_the_key", False) and self.refusals.refused(name):
+                            break                        # the key cannot be used (its own test value is refused too): the rest would be told the same. All are tried again later
                         continue
                     with self.lock:
                         if self.todo.get(name) is one and name in self.records:      # not replaced, and not dropped, while KMS was asked

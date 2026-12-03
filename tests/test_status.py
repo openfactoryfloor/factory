@@ -45,6 +45,37 @@ def gather(gh, rules=RULES, days=7):
     return status.gather(gh, config.parse(rules), days, NOW)
 
 
+class ToldHowFar(unittest.TestCase):
+    """`gather` can be given something to tell how far the reading has got. Telling changes nothing."""
+
+    def floor(self):
+        return Hub([pull(number=n, title=f"Change {n}") for n in (12, 13, 14)], statuses={A: [gate_status("2026-01-15T12:20:00Z", "pending", WAIT)]})
+
+    def test_a_reading_says_how_many_changes_it_has_read_of_how_many_and_then_each_later_stage(self):
+        said = []
+        status.gather(self.floor(), config.parse(RULES), 7, NOW, progress=lambda stage, done, total: said.append((stage, done, total)))
+        self.assertEqual(said[0], ("changes", 0, 3))     # how many there are to read, before any is
+        self.assertEqual(sorted(said[1:4]), [("changes", 1, 3), ("changes", 2, 3), ("changes", 3, 3)])      # one as each is read, side by side
+        self.assertEqual(said[-1], ("hoppers", None, None))
+        self.assertLessEqual({stage for stage, _, _ in said}, {"changes", "lines", "hoppers"})
+
+    def test_a_reading_that_is_told_is_the_same_reading_and_asks_github_the_same_things(self):
+        plain, told = self.floor(), self.floor()
+        one = status.gather(plain, config.parse(RULES), 7, NOW, keep_events=True)
+        two = status.gather(told, config.parse(RULES), 7, NOW, keep_events=True, progress=lambda *said: None)
+        self.assertEqual((one, sorted(plain.asked)), (two, sorted(told.asked)))
+
+    def test_telling_that_fails_never_fails_the_reading(self):
+        def broken(stage, done, total):
+            raise OSError("the store is down")
+        self.assertEqual(status.gather(self.floor(), config.parse(RULES), 7, NOW, progress=broken), status.gather(self.floor(), config.parse(RULES), 7, NOW))
+
+    def test_nothing_is_counted_or_called_when_nobody_asked_to_be_told(self):
+        with mock.patch.object(status, "told", side_effect=AssertionError("told")) as told:
+            told.side_effect = lambda progress, *said: self.assertIsNone(progress)
+            status.gather(self.floor(), config.parse(RULES), 7, NOW)
+
+
 class InShort(unittest.TestCase):
     def test_the_block_as_the_standard_lays_it_out(self):
         self.assertEqual(status.in_short(SHORT % A), ["A customer could be charged twice.", "Refunds are left out of the nightly report."])

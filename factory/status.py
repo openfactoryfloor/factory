@@ -31,6 +31,7 @@ import re
 import statistics
 import sys
 import textwrap
+import threading
 import unicodedata
 import urllib.error
 
@@ -194,11 +195,29 @@ def review_skipped(pr: dict, own: list[dict]) -> bool:
     return (stand(pr, stations)[1] or {}).get("outcome") == "skipped"
 
 
-def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str) -> dict[int, list[dict]]:
+def told(progress, stage: str, done: int | None = None, total: int | None = None) -> None:
+    """Say how far a reading has got, to a caller that asked to be told (`gather`). Whatever the caller does with
+    it, and whatever goes wrong there, is nothing to the reading: it is never a reason for one to fail."""
+    if progress is not None:
+        try:
+            progress(stage, done, total)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str, progress=None) -> dict[int, list[dict]]:
     """The events of each change, by number. Each change takes several requests, one after another, so the changes
     are read a few at a time side by side: a report on fifteen changes otherwise takes most of a minute."""
+    read, counting = [0], threading.Lock()
+
     def one(number: int) -> list[dict]:
-        return events.export(gh, cfg, [number], context=context, recorded=stamp, settle=1)
+        found = events.export(gh, cfg, [number], context=context, recorded=stamp, settle=1)
+        if progress is not None:                         # counted as each is read, in whichever order they end
+            with counting:
+                read[0] += 1
+                so_far = read[0]
+            told(progress, "changes", so_far, len(numbers))
+        return found
     if not numbers:
         return {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(numbers))) as pool:
@@ -206,7 +225,7 @@ def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str) ->
 
 
 def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, context: str = review_gate.CONTEXT,
-           keep_events: bool = False, remembered: dict | None = None) -> dict:
+           keep_events: bool = False, remembered: dict | None = None, progress=None) -> dict:
     """Everything the report says, as plain data. With `keep_events`, each change also carries the events it was
     worked out from, for a caller that wants more from them without reading GitHub again.
 
@@ -223,7 +242,14 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     after it; anything else that happens to an ended change (a comment, a label) touches it, and it is read again.
 
     The release lines are read side by side with the changes: neither needs anything the other finds, and a
-    reading is then as long as the longer of the two, not their sum."""
+    reading is then as long as the longer of the two, not their sum.
+
+    `progress` is for a caller with somebody waiting on a long reading: it is called as the reading goes, with
+    the stage it is at and, where there is something to count, how many of how many: ("changes", 12, 31) as each
+    change that must be read (the open ones, and those that ended lately and are not settled) has been;
+    ("lines") when only the release lines are still being read; ("hoppers") when the hoppers and the bin are. It
+    is told, and nothing more: the reading asks GitHub exactly what it would have asked, in the same order, and
+    is the same reading. Left out, nothing is counted and nothing is called."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     since = (now - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -251,7 +277,9 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     beside = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     releases = beside.submit(release_lines, gh, cfg, since, stamp, now, kept)
     beside.shutdown(wait=False)      # no more is given to it; what it was given goes on to its end
-    by_number = {**read_changes(gh, cfg, numbers, context, stamp), **settled}
+    if numbers:
+        told(progress, "changes", 0, len(numbers))
+    by_number = {**read_changes(gh, cfg, numbers, context, stamp, **({"progress": progress} if progress is not None else {})), **settled}      # (called as it always was when nobody is told)
     if remembered is not None:
         fresh = {p["number"]: remembered[p["number"]] if p["number"] in settled else (p.get("updated_at"), by_number.get(p["number"], []), stamp) for p in closed}
         for number in [n for n in remembered if n != "rules"]:
@@ -326,7 +354,10 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
             if item["opened"] and item["ended"] else None
         item["minutes"] = minutes(item["opened"], item["ended"]) if item["opened"] and item["ended"] else None
         out["accepted" if pr.get("merged_at") else "closed"].append({k: v for k, v in item.items() if keep_events or k != "events"})
+    if progress is not None and not releases.done():
+        told(progress, "lines")                          # the changes are read: the release lines are what is still being waited for
     out["lines"] = releases.result()                    # begun above, beside the changes; what went wrong there is raised here
+    told(progress, "hoppers")
     out["hoppers"] = waiting(gh, cfg, now, since, out["open"], [p for p in closed if p.get("merged_at")], kept)
     took = [c["minutes"] for c in out["accepted"] if c["minutes"] is not None]
     out["summary"] = {"accepted": len(out["accepted"]), "accepted_first_time": sum(1 for c in out["accepted"] if not c["sent_back"]),

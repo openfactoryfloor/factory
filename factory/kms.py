@@ -30,10 +30,25 @@ WHAT GOES WRONG is one of two things, and the difference matters to what is kept
                   the words differ. Asking again will not help, and the bytes may be somebody's forgery.
     Unreachable   Everything else, which says nothing about the bytes and may mend itself: KMS could not be asked,
                   did not answer in time, said to ask again later, said the key is switched off or may not be used
-                  by this container (`about_the_key`: then it is so for everything the key locked), or said
-                  something this code does not know.
+                  by this container (`about_the_key`), or said something this code does not know.
 
 Neither ever carries what was sent, what came back, or the container's access in its words.
+
+"THE KEY MAY NOT BE USED" IS NOT TAKEN ON ONE RECORD'S WORD. A floor's role may be allowed the key only for words
+that name its own address (a condition on `kms:EncryptionContext:server`, hosting/aws_serverless.py), so that
+floors sharing one key cannot open each other's. KMS then has two different refusals, as AWS documents them:
+
+    AccessDeniedException        the words SENT do not meet the condition (another address, or no words). The
+                                 request is refused by IAM before the locked bytes are looked at
+    InvalidCiphertextException   the words sent meet the condition, and are not the words the bytes were locked
+                                 for: the bytes are another floor's, another record's, or nobody's
+
+This app sends its own configured address as `server` in every request, never one read from a record. So by AWS's
+account a record put in the store by somebody else, or left from before the floor's address changed, draws the
+second answer and is dropped, and the first can only mean the role's leave is wrong for everything. But nothing
+here rests on that account being the whole truth: a no about the key is believed, and everybody made to wait on
+it, only when the copy's own test value, locked and unlocked a moment later for its own address, is refused the
+same way (`Refusals`). When the test value opens, the no was about that one record, and only that record waits.
 """
 from __future__ import annotations
 
@@ -155,6 +170,66 @@ class Key:
 
 
 LOCKED = re.compile(r"[A-Za-z0-9+/]{16,8192}={0,2}")      # what KMS hands back for something this small, as text
+
+
+AGAIN_SECONDS = 30               # after a no about the key, how long before KMS is asked again
+TEST_VALUE = b"factory"          # what a copy locks and unlocks to learn whether its key works at all. Nothing secret
+
+
+class Refusals:
+    """What one copy remembers of its key saying no, so that KMS is not asked the same thing again at once: for
+    everything the key locked when the key itself cannot be used, and for one record when the no was about that
+    record alone.
+
+    KMS says "the key may not be used" (`Unreachable.about_the_key`) in the same words whatever was asked. Taken
+    at its word, one record that draws that answer from a key in good order would hold everybody out for as long
+    as it kept being presented. So the answer is put to the test before anybody else is made to wait (`refused`):
+    the copy locks a test value of its own for its own address and unlocks it again. Refused as well: the key
+    cannot be used by this copy, and nothing is asked of it for `seconds`. Opened: the key is in good order, and
+    only the record that was refused waits. Not known (KMS could not be asked just then): only that record waits.
+    The test costs two requests to KMS, and is made at most once in `seconds`."""
+
+    def __init__(self, key, server: str, clock, seconds: float = AGAIN_SECONDS, most: int = 1000):
+        self.key, self.server, self.clock, self.seconds, self.most = key, server, clock, seconds, most
+        self.shut, self.proved, self.ones = None, None, {}      # when the key itself last said no; when it last passed the test; {a record: when it alone was refused}
+
+    def _young(self, when) -> bool:
+        return when is not None and 0 <= self.clock() - when < self.seconds
+
+    def waiting(self, name: str) -> bool:
+        """Is KMS not to be asked about this record just now?"""
+        return self._young(self.shut) or self._young(self.ones.get(name))
+
+    def works(self) -> bool | None:
+        """Lock and unlock the test value for this copy's own address. True: it opened. False: KMS says of this
+        too that the key may not be used. None: it could not be told."""
+        words = {"factory": "test", "server": self.server}
+        try:
+            return True if self.key.unlock(self.key.lock(TEST_VALUE, words), words) == TEST_VALUE else None
+        except Exception as e:  # noqa: BLE001
+            return False if getattr(e, "about_the_key", False) else None
+
+    def refused(self, name: str) -> bool:
+        """KMS has just said, when asked about this record, that the key may not be used. True: that is so for
+        everything (the test value was refused too), and nothing is asked for a while. False: it is this record
+        alone that waits."""
+        if not self._young(self.proved):
+            works = self.works()
+            if works is False:
+                self.shut = self.clock()
+                return True
+            if works:
+                self.proved = self.clock()
+        if len(self.ones) >= self.most:                  # (never many: one for each record refused in the last half minute)
+            self.ones = {one: when for one, when in self.ones.items() if self._young(when)}
+            if len(self.ones) >= self.most:
+                self.ones = {}
+        self.ones[name] = self.clock()
+        return False
+
+    def opened(self) -> None:
+        """KMS has just unlocked something: the key can be used."""
+        self.shut = None
 
 
 def key(named: str, environ=os.environ) -> Key:

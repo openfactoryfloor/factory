@@ -402,6 +402,18 @@ class Readings(Rooms):
             self.assertFalse(said.get("reading"))
         self.assertEqual((len(self.world.read), self.b.signins.run_jobs()), (2, 0))
 
+    def test_a_long_lived_copy_is_told_nothing_of_how_far_a_reading_has_got_and_keeps_nothing_of_it(self):
+        self.a.ask(self.ann, "state")
+        self.world.later(app.KEPT_SECONDS + 1)
+        self.a.runs = self.b.runs = "nobody"
+        code, said = self.a.ask(self.ann, "state")
+        self.assertEqual((said["reading"], "progress" in said), (True, False))
+        before = len(self.world.table.asked)
+        self.assertEqual(self.b.signins.run_jobs(), 1)   # the reading is made as it always was: the made-up one here takes no `progress`, and would fail if it were handed one
+        self.assertEqual(self.world.room()["failed"].get("reading"), {})
+        self.assertFalse([name for _, name, *_ in self.world.table.asked[before:] if "progress/" in name])      # and nothing is asked of the store about it, or written
+        self.assertFalse([name for name in self.world.table.items if "progress/" in name])
+
     def test_two_copies_running_the_jobs_at_the_same_instant_read_github_once(self):
         self.a.ask(self.ann, "state")
         for round_ in range(8):

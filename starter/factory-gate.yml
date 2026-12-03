@@ -1,7 +1,7 @@
 # Starter workflow for stage 1. Copy it to `.github/workflows/factory-gate.yml` in your repository.
 #
 # Replace the placeholder after `@` and after `factory_ref:` (the same value, in BOTH places) with the full
-# 40-character commit id of the factory version you are adopting: one later than v0.75.0. To find the newest one:
+# 40-character commit id of the factory version you are adopting: one later than v0.76.0. To find the newest one:
 #
 #   git ls-remote --tags --sort=-v:refname https://github.com/theaiengineers/factory | head -2
 #
@@ -9,7 +9,7 @@
 #
 # It works with starter/factory-pull-request.yml, copied beside it unchanged: when a pull request is opened or
 # changed, that workflow runs, and this one starts when it has finished. That way no Actions policy is needed on a
-# public repository. A version up to v0.75.0 cannot be started this way.
+# public repository. A version up to v0.76.0 cannot be started this way.
 #
 # This workflow only starts running once it is on your default branch. It never checks out or runs the code in a
 # pull request: it reads the list of changed files and the comments, and sets one status on the head commit.

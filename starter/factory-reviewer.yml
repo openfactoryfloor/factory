@@ -3,7 +3,7 @@
 #   https://github.com/theaiengineers/factory/blob/main/docs/AUTOMATIC_REVIEWER.md
 #
 # Replace the placeholder after `@` and after `factory_ref:` (the same value, in BOTH places) with the full
-# 40-character commit id of the factory version you are adopting: one later than v0.75.0, to be started as below.
+# 40-character commit id of the factory version you are adopting: one later than v0.76.0, to be started as below.
 # Use the same one as your gate. It starts when starter/factory-pull-request.yml has finished, so copy that too.
 #
 # It also needs three things outside this file:

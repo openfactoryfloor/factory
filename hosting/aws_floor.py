@@ -57,7 +57,22 @@ SECRET_ARN = re.compile(r"arn:aws[a-z-]*:secretsmanager:([a-z0-9-]+):(\d{12}):se
 SECRET_VAR, SECRET_LEAVE, FOLDER_LEAVE = "FACTORY_SIGN_IN_SECRET", "read-sign-in-secret", "keep-own-folder"
 KEY_VAR, KEY_LEAVE = "FACTORY_SESSIONS_KEY", "lock-sign-ins"
 KEY_ARN = re.compile(r"arn:aws[a-z-]*:kms:([a-z0-9-]+):(\d{12}):key/[A-Za-z0-9-]{1,128}")
-KEY_ASKS = ("describe-key", "list-resource-tags", "create-key", "create-alias")      # all this tool ever asks of KMS
+KEY_ASKS = ("describe-key", "list-resource-tags", "list-keys", "create-key", "create-alias")      # all this tool ever asks of KMS
+# EVERYTHING this tool ever asks of AWS, service by service. A command that is not here is refused by the tool's own
+# hand before it is run (`Aws`), whatever is written further down: it cannot fetch an object, read a secret, lock
+# or unlock with a key, or touch a service it has no business with.
+ASKS = {
+    "sts": ("get-caller-identity",),
+    "apprunner": ("list-services", "describe-service", "list-auto-scaling-configurations", "create-auto-scaling-configuration", "create-service", "update-service",
+                  "describe-custom-domains", "associate-custom-domain"),
+    "ecr": ("describe-images", "describe-repositories", "create-repository", "get-login-password"),
+    "s3api": ("head-bucket", "get-bucket-tagging", "list-object-versions", "get-bucket-lifecycle-configuration", "create-bucket", "put-public-access-block", "put-bucket-versioning",
+              "put-bucket-lifecycle-configuration", "put-bucket-tagging"),
+    "iam": ("get-role", "list-role-policies", "list-attached-role-policies", "create-role", "attach-role-policy", "put-role-policy", "delete-role-policy"),
+    "route53": ("list-resource-record-sets", "change-resource-record-sets"),
+    "secretsmanager": ("describe-secret",),
+    "kms": KEY_ASKS,
+}
 TASKS = "tasks.apprunner.amazonaws.com"          # who may take a floor's role: App Runner's running containers, nobody else
 MOST_REPOS = 50
 KEEP = object()                                  # "as it is", where None already means "take it away"
@@ -74,6 +89,8 @@ class Aws:
     """The `aws` command. Every call is one command, its answer read as JSON; a failure is None when `missing` names
     the words AWS uses for "there is no such thing", and stops everything otherwise."""
 
+    asks = ASKS                                      # (hosting/aws_serverless.py's caller has a list of its own)
+
     def __init__(self, run=subprocess.run, say=print, sleep=time.sleep):
         self.run, self.say, self.sleep = run, say, sleep
 
@@ -82,6 +99,8 @@ class Aws:
             raise Stop("This tool asks Secrets Manager whether a secret is there and nothing else: it never reads one.")      # held here, whatever is written below
         if args[0] == "kms" and args[1:2] not in [(ask,) for ask in KEY_ASKS]:
             raise Stop("This tool asks KMS to find, make and name a key and nothing else: it never locks or unlocks anything, and never changes or deletes a key.")      # held here too
+        if args[1:2] not in [(ask,) for ask in self.asks.get(args[0], ())]:
+            raise Stop(f"This tool does not ask `aws {' '.join(args[:2])}` of AWS: it is not among the few things it was written to ask. Nothing was sent.")
         done = self.run(["aws", *args, "--output", "text" if text else "json"], capture_output=True, text=True)
         if done.returncode != 0:
             if any(word in (done.stderr or "") for word in missing):
@@ -214,16 +233,50 @@ def key_there(aws: Aws, name: str, account: str, region: str) -> str | None:
     return meta["Arn"]
 
 
-def make_key(aws: Aws, name: str) -> str:
-    """A key of the floor's own, and its alias, by which the next run finds it. AWS's usual key policy is left on it:
-    the account itself, and so only those the account's own IAM policies allow."""
+def key_tags(name: str) -> list[dict]:
+    """What a floor's key is tagged with as it is made: this tool's own tag, and whose key it is and what for. A key
+    is found again by its alias; these find one that was made and never given it (`key_unnamed`)."""
+    return [*({"TagKey": t["Key"], "TagValue": t["Value"]} for t in TAGS), {"TagKey": "floor", "TagValue": name}, {"TagKey": "purpose", "TagValue": "sign-ins"}]
+
+
+def key_unnamed(aws: Aws, name: str, account: str, region: str) -> str | None:
+    """A key this tool made for this floor and never named: a run that was stopped between making the key and
+    giving it its alias. Its whole name (ARN), or None. Asked only when no key answers to the alias, so that such a
+    run is finished with the key it made and a second is not left costing a dollar a month. It only asks.
+
+    The account's keys are listed and each one's tags read, until one carries all three of this floor's. That is one
+    question for each key in the account, and it is KMS's own, current answer: AWS's index of tags across services
+    would be one question, but can be minutes behind a key that was only just made, which is exactly the key
+    looked for here."""
+    wanted = {(t["TagKey"], t["TagValue"]) for t in key_tags(name)}
+    for one in aws("kms", "list-keys").get("Keys") or []:
+        whole = KEY_ARN.fullmatch(one.get("KeyArn") or "")
+        if not whole or (whole.group(2), whole.group(1)) != (account, region):
+            continue
+        tags = (aws("kms", "list-resource-tags", "--key-id", one["KeyArn"], missing=("AccessDeniedException", "NotFoundException")) or {}).get("Tags") or []
+        if not wanted <= {(t.get("TagKey"), t.get("TagValue")) for t in tags}:
+            continue
+        meta = (aws("kms", "describe-key", "--key-id", one["KeyArn"], missing=("NotFoundException",)) or {}).get("KeyMetadata") or {}
+        if (meta.get("KeyManager"), meta.get("KeyUsage"), meta.get("KeySpec"), meta.get("Origin", "AWS_KMS"), meta.get("KeyState")) == ("CUSTOMER", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT", "AWS_KMS", "Enabled"):
+            return one["KeyArn"]                         # (one switched off or marked to be deleted is passed over: it is nobody's to use)
+    return None
+
+
+def make_key(aws: Aws, name: str, unnamed: str | None = None) -> str:
+    """A key of the floor's own, and its alias, by which the next run finds it. `unnamed`: a key an earlier run made
+    for this floor and was stopped before naming (`key_unnamed`): it is given the alias, and no other is made.
+    AWS's usual key policy is left on it: the account itself, and so only those the account's own IAM policies allow."""
+    if unnamed:
+        aws("kms", "create-alias", "--alias-name", key_alias(name), "--target-key-id", unnamed.rsplit("/", 1)[-1])
+        aws.say(f"Found the KMS key an earlier run made for {name}'s sign-ins and was stopped before naming, and named it ({key_alias(name)}). No second key was made.")
+        return unnamed
     made = aws("kms", "create-key", "--description", f"The hosted factory floor {name}: locks the sign-ins it keeps", "--key-usage", "ENCRYPT_DECRYPT", "--key-spec", "SYMMETRIC_DEFAULT",
-               "--tags", json.dumps([{"TagKey": t["Key"], "TagValue": t["Value"]} for t in TAGS]))["KeyMetadata"]
+               "--tags", json.dumps(key_tags(name)))["KeyMetadata"]
     try:
         aws("kms", "create-alias", "--alias-name", key_alias(name), "--target-key-id", made["KeyId"])
     except Stop as e:
-        raise Stop(f"{e}\nA key was made ({made['Arn']}) and could not be given its name, {key_alias(name)}, so the next run will not find it and will make another. "
-                   "It costs about a dollar a month for as long as it is there: give it that alias, or schedule its deletion, in the KMS console.") from None
+        raise Stop(f"{e}\nA key was made ({made['Arn']}) and could not be given its name, {key_alias(name)}. Run this again: it finds that key by its tags, names it, and makes no other. "
+                   "(It costs about a dollar a month for as long as it is there, named or not.)") from None
     aws.say(f"Made a KMS key for {name}'s sign-ins ({key_alias(name)}). It costs about a dollar a month, and is never deleted by this tool.")
     return made["Arn"]
 
@@ -318,7 +371,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                 raise Stop(f"The role {PREFIX + floor['name']} is not there any more. Nothing was changed.")
             if secret is not None:
                 tasks_only(role, PREFIX + floor["name"])
-    keys = {}
+    keys, unnamed = {}, {}
     if stay is not None:                                 # and everything about the key and the roles: asked, and only asked
         account, region = aws.account(), aws.region()
         for floor in chosen:
@@ -332,12 +385,13 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                 if not floor["keep"]:
                     raise Stop(f"{floor['name']} keeps no history (it has no FACTORY_KEEP), so it has nowhere to keep sign-ins. Nothing was changed.")
                 keys[floor["name"]] = key_there(aws, floor["name"], account, region)
+                unnamed[floor["name"]] = None if keys[floor["name"]] else key_unnamed(aws, floor["name"], account, region)
     for floor in chosen:
         name, role, had, had_key, key = floor["name"], PREFIX + floor["name"], floor["secret"], floor["key"], KEEP
         if stay:
             # The key (made only now, when everything that could be refused has been asked), then the leave, then the
             # setting: a floor never runs asking for a key it may not use.
-            key = keys[name] or make_key(aws, name)
+            key = keys[name] or make_key(aws, name, unnamed[name])
             give_key_leave(aws, role, key)
         elif stay is False:
             key = None
@@ -593,11 +647,12 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
         if role and (secret or stay):
             tasks_only(role, PREFIX + name)
         key = key_there(aws, name, account, region) if stay else None      # a key of the floor's alias that is not the floor's stops it here
+        unnamed = key_unnamed(aws, name, account, region) if stay and not key else None
         state = bucket_state(aws, account)
         if zone and in_zone(aws, zone, host):            # a new floor's address is a new name: one already there says something else
             raise Stop(f"The zone already has {host}. saying something else. Nothing was made: remove it or choose another address.")
         if stay:
-            key = key or make_key(aws, name)             # the first thing made. Stopped after it, the next run finds it by its alias
+            key = key or make_key(aws, name, unnamed)    # the first thing made. Stopped after it, the next run finds it: by its alias, or unnamed, by its tags
         role = ensure_role(aws, name, account, secret, key)   # the role and all its leave, before the bucket and the service: stopped here, there is a role that can do nothing yet, and the next run carries on
         one, pull = ensure_shared(aws, account, region, state)
         env = {"FACTORY_HOSTED": f"https://{host}", "FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{bucket_name(account)}/{name}", "AWS_REGION": region,

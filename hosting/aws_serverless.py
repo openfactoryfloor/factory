@@ -68,18 +68,26 @@ TABLE_LEAVE, JOBS_LEAVE, LOG_LEAVE = "share-own-table", "run-own-jobs", "write-o
 LEAVES = (floor.FOLDER_LEAVE, TABLE_LEAVE, floor.KEY_LEAVE, floor.SECRET_LEAVE, JOBS_LEAVE, LOG_LEAVE)      # every policy a floor's role may carry, by name
 PUBLIC = (("FunctionURLAllowPublicAccess", ("--action", "lambda:InvokeFunctionUrl", "--principal", "*", "--function-url-auth-type", "NONE")),
           ("FunctionURLAllowInvokeAction", ("--action", "lambda:InvokeFunction", "--principal", "*", "--invoked-via-function-url")))
-# All this tool ever asks of each of these services. Anything else is refused here, by this tool's own hand,
-# whatever is written further down. (Secrets Manager and KMS are held the same way by aws_floor.Aws: whether a
-# secret is there and nothing else; find, make and name a key and nothing else.)
+# EVERYTHING this tool ever asks of AWS, service by service. A command that is not here is refused by the tool's own
+# hand before it is run (`Aws`), whatever is written further down. It cannot run a function, read or scan a table,
+# read a log, fetch an object, read a secret's value, lock or unlock with a key, attach a policy, or ask anything
+# of a service that is not named.
 ASKS = {
+    "sts": ("get-caller-identity",),
+    "ecr": ("describe-images", "describe-repositories", "create-repository", "get-login-password"),
+    "s3api": floor.ASKS["s3api"],                    # the kept bucket: is it there, whose is it, and its settings as it is made. Never an object
+    "secretsmanager": ("describe-secret",),          # whether a secret is there. Never its value
+    "kms": floor.KEY_ASKS,                           # find, make and name a key. Never lock, unlock, change or delete
     "lambda": ("list-functions", "get-function", "get-function-configuration", "get-function-url-config", "get-policy", "create-function", "update-function-code",
                "update-function-configuration", "put-function-concurrency", "put-function-event-invoke-config", "create-function-url-config", "add-permission",
                "delete-function-url-config", "delete-function"),
     "dynamodb": ("describe-table", "list-tags-of-resource", "describe-time-to-live", "create-table", "update-time-to-live"),
-    "iam": ("get-role", "list-role-policies", "list-attached-role-policies", "create-role", "put-role-policy", "delete-role-policy", "delete-role"),
+    "iam": ("get-role", "list-role-policies", "list-attached-role-policies", "create-role", "put-role-policy", "update-assume-role-policy", "delete-role-policy", "delete-role"),
     "logs": ("describe-log-groups", "list-tags-for-resource", "create-log-group", "put-retention-policy"),
     "cloudwatch": ("get-metric-statistics",),
 }
+# The function's settings this tool gives, reads and sends back. Of any other it keeps the name alone, never the value.
+SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM")
 
 # LIST PRICES, in US dollars, for `cost`. From AWS's public price lists for US East (N. Virginia) as remembered in
 # December 2026, and NOT checked against them since: check each at https://aws.amazon.com/lambda/pricing/,
@@ -100,12 +108,23 @@ class NotOurs(Stop):
 
 
 class Aws(floor.Aws):
-    """The `aws` command, as aws_floor.Aws has it, and held to the short lists above as well."""
+    """The `aws` command, as aws_floor.Aws has it, held to this tool's own list (ASKS) and to nothing else."""
+    asks = ASKS
 
-    def __call__(self, *args: str, missing: tuple = (), text: bool = False):
-        if args[0] in ASKS and args[1:2] not in [(ask,) for ask in ASKS[args[0]]]:
-            raise Stop(f"This tool does not ask `aws {' '.join(args[:2])}` of AWS: it is not among the few things it was written to ask of {args[0]}. Nothing was sent.")
-        return super().__call__(*args, missing=missing, text=text)
+
+def settings(config: dict) -> tuple[dict, list]:
+    """(the function's settings this tool has a use for, the names of any others). What somebody put in a function's
+    settings by hand is nothing this tool needs: its value is let go here, and never held, sent on or said."""
+    held = (config.get("Environment") or {}).get("Variables") or {}
+    return {name: held[name] for name in SETTINGS if name in held}, sorted(name for name in held if name not in SETTINGS)
+
+
+def not_ours(name: str, others: list) -> None:
+    """Before a function's settings are sent back (Lambda replaces them whole): there must be none this tool does
+    not hold, or sending back would drop them."""
+    if others:
+        raise Stop(f"{function_name(name)} has settings this tool did not give it ({', '.join(others)}). Lambda replaces a function's settings whole, and this tool does not hold "
+                   "the values of settings it has no use for, so it cannot send them back. Nothing was changed: take them off the function, or make the change by hand.")
 
 
 class Ran:
@@ -140,6 +159,8 @@ class Pretend:
             return Ran({"ARN": named if named.startswith("arn:") else f"arn:aws:secretsmanager:{self.region}:{self.ACCOUNT}:secret:{named}-AbCdEf"})
         if what == "logs describe-log-groups":
             return Ran({"logGroups": []})
+        if what == "kms list-keys":
+            return Ran({"Keys": []})
         if what == "kms create-key":
             return Ran({"KeyMetadata": {"KeyId": "KEY-ID", "Arn": f"arn:aws:kms:{self.region}:{self.ACCOUNT}:key/KEY-ID"}})
         if what == "iam create-role":
@@ -178,8 +199,12 @@ def image_uri(account: str, region: str, version: str) -> str:
     return f"{account}.dkr.ecr.{region}.amazonaws.com/{floor.IMAGES}:{version}{SUFFIX}"
 
 
-def trust(account: str) -> dict:
-    return {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": LAMBDA}, "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"aws:SourceAccount": account}}}]}
+def trust(account: str, plain: bool = False) -> dict:
+    """Who may take a floor's role: Lambda, and only for this account's functions (`aws:SourceAccount`). `plain`:
+    without that condition: Lambda, and nothing said of whose functions. The fallback (`create --plain-trust`) for
+    an account where Lambda does not say whose function it takes a role for, and so can never meet the condition."""
+    return {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": LAMBDA}, "Action": "sts:AssumeRole",
+                                                    **({} if plain else {"Condition": {"StringEquals": {"aws:SourceAccount": account}}})}]}
 
 
 def image(aws: Aws, version: str, run=subprocess.run) -> int:
@@ -205,11 +230,11 @@ def function_there(aws: Aws, name: str) -> dict | None:
     if (found.get("Tags") or {}).get("project") != "factory" or config.get("PackageType") != "Image" or not uri.endswith(SUFFIX) or ":" not in uri:
         raise NotOurs(f"There is already a function called {function_name(name)} that this tool did not make (it has no tag project=factory, or does not run the factory's image). "
                       "Nothing was changed: choose another name for the floor.")
-    env = dict((config.get("Environment") or {}).get("Variables") or {})
-    if "FACTORY_SIGN_IN_SECRET" in env:
+    env, others = settings(config)
+    if "FACTORY_SIGN_IN_SECRET" in others:
         raise Stop(f"{function_name(name)} holds the GitHub App's client secret itself, in its settings, where anybody who may look at the function can read it. "
                    f"This tool does not handle secrets, so nothing was changed. Put the secret in Secrets Manager, take that setting off the function by hand, and give `update {name} --secret NAME`.")
-    return {"name": name, "arn": config.get("FunctionArn"), "state": config.get("State") or "Active", "updating": config.get("LastUpdateStatus") or "Successful", "env": env,
+    return {"name": name, "arn": config.get("FunctionArn"), "state": config.get("State") or "Active", "updating": config.get("LastUpdateStatus") or "Successful", "env": env, "others": others,
             "version": uri.rsplit(":", 1)[-1][:-len(SUFFIX)], "image": uri, "address": env.get("FACTORY_HOSTED"), "repos": floor.repos_of(env), "decide": env.get("FACTORY_DECIDE") == "1",
             "secret": env.get(SECRET_FROM) or None, "key": env.get(floor.KEY_VAR) or None, "role": (config.get("Role") or "").rsplit("/", 1)[-1],
             "memory": config.get("MemorySize") or MEMORY, "arch": (config.get("Architectures") or ["x86_64"])[0], "timeout": config.get("Timeout"),
@@ -259,14 +284,14 @@ def role_there(aws: Aws, name: str, account: str) -> dict | None:
     def right(one) -> bool:
         return (isinstance(one, dict) and one.get("Effect") == "Allow" and one.get("Principal") in ({"Service": LAMBDA}, {"Service": [LAMBDA]})
                 and one.get("Action") in ("sts:AssumeRole", ["sts:AssumeRole"]) and "NotPrincipal" not in one and "NotAction" not in one
-                and one.get("Condition") == {"StringEquals": {"aws:SourceAccount": account}})
+                and one.get("Condition") in (None, {"StringEquals": {"aws:SourceAccount": account}}) and set(one) <= {"Sid", "Effect", "Principal", "Action", "Condition"})
     if not isinstance(statements, list) or not statements or not all(right(one) for one in statements):
         raise Stop(f"The role {role} can be taken by others than Lambda running this account's functions, or does not say who may take it. It is given nothing. "
                    "Nothing was changed: put its trust back as this tool makes it, or remove the role.")
-    return {**found, "inline": inline}
+    return {**found, "inline": inline, "plain": not any("Condition" in one for one in statements)}
 
 
-def ensure_role(aws: Aws, name: str, account: str, region: str, key: str, secret=KEEP) -> str:
+def ensure_role(aws: Aws, name: str, account: str, region: str, key: str, secret=KEEP, plain: bool = False, was_plain: bool | None = None) -> str:
     """The floor's own role, and all its leave: its folder of the bucket, its table, its key, its own log, running
     itself, and (when asked) one secret to read. Each is a policy of its own name, written whole each time.
     `role_there` has been asked already: a role that is there is the floor's."""
@@ -274,7 +299,10 @@ def ensure_role(aws: Aws, name: str, account: str, region: str, key: str, secret
     found = aws("iam", "get-role", "--role-name", role, missing=("NoSuchEntity",))
     if found is None:
         found = aws("iam", "create-role", "--role-name", role, "--description", f"The hosted factory floor {name}, on Lambda: its own folder, table, key and log", "--tags", json.dumps(TAGS),
-                    "--assume-role-policy-document", json.dumps(trust(account)))
+                    "--assume-role-policy-document", json.dumps(trust(account, plain)))
+    elif plain and was_plain is False:                   # asked for, on a role made with the condition: the one change this tool ever makes to who may take a role
+        aws("iam", "update-assume-role-policy", "--role-name", role, "--policy-document", json.dumps(trust(account, plain=True)))
+        aws.say(f"The role {role} may now be taken by Lambda without the condition on the account (--plain-trust). It is still Lambda alone that may take it.")
     put = lambda leave, statement: aws("iam", "put-role-policy", "--role-name", role, "--policy-name", leave, "--policy-document",      # noqa: E731
                                        json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", **statement}]}))
     # Its own folder, and nothing else of the bucket (not even listing: the app does not need it).
@@ -372,7 +400,8 @@ def environment(aws: Aws, name: str, env: dict) -> None:
     wait_ready(aws, name)
 
 
-def create(aws: Aws, name: str, repos: list[str], client: str, version: str, decide: bool, secret: str | None = None, copies: int = COPIES, memory: int = MEMORY, timeout: int = TIMEOUT) -> int:
+def create(aws: Aws, name: str, repos: list[str], client: str, version: str, decide: bool, secret: str | None = None, copies: int = COPIES, memory: int = MEMORY, timeout: int = TIMEOUT,
+           plain: bool = False) -> int:
     account, region = aws.account(), aws.region()
     fn = function_name(name)
     if not floor.has_image(aws, version + SUFFIX):
@@ -389,18 +418,19 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
         decide, secret = there["decide"], KEEP           # as it is: `update` is what changes a floor that exists
     elif secret:
         secret = floor.secret_there(aws, secret, account, region)
-    role_there(aws, name, account)
+    held = role_there(aws, name, account)
     key = floor.key_there(aws, name, account, region)
+    unnamed = None if key else floor.key_unnamed(aws, name, account, region)      # one an earlier run made and was stopped before naming
     bucket, table, log = floor.bucket_state(aws, account), table_there(aws, name), log_there(aws, name, account, region)
     address = aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) if there else None
     allowed = aws("lambda", "get-policy", "--function-name", fn, missing=("ResourceNotFoundException",)) if there else None
     # MADE FROM HERE ON, each only if it is not there. First what holds what is kept, then the role that may reach
     # it, then the function, and last what makes it public.
-    key = key or floor.make_key(aws, name)               # stopped after it, the next run finds it by its alias
+    key = key or floor.make_key(aws, name, unnamed)      # stopped after it, the next run finds it: by its alias, or unnamed, by its tags
     floor.ensure_bucket(aws, account, region, bucket)
     ensure_table(aws, name, table)
     ensure_log(aws, name, log)
-    role = ensure_role(aws, name, account, region, key, secret)
+    role = ensure_role(aws, name, account, region, key, secret, plain, held["plain"] if held else None)
     if not there:
         # Without its address (FACTORY_HOSTED): Lambda only says what the address is once the function is there.
         # A function without it answers every request 503 and does nothing else (factory/on_lambda.py).
@@ -410,9 +440,18 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
         asked = ["lambda", "create-function", "--function-name", fn, "--description", f"The hosted factory floor {name}", "--package-type", "Image", "--code", f"ImageUri={image_uri(account, region, version)}",
                  "--role", role, "--architectures", ARCH, "--memory-size", str(memory), "--timeout", str(timeout), "--environment", json.dumps({"Variables": env}), "--tags", "project=factory"]
         for attempt in range(6):                         # a role just made takes a moment before Lambda may take it
-            if aws(*asked, missing=("InvalidParameterValueException",) if attempt < 5 else ()) is not None:
+            if aws(*asked, missing=("InvalidParameterValueException",)) is not None:
                 break
             aws.sleep(10)
+        else:
+            conditioned = not (plain or (held or {}).get("plain"))
+            raise Stop(f"Lambda would not make the function {fn}: six times in a minute it answered that what it was given cannot be used (InvalidParameterValueException), which is what it says "
+                       f"when it cannot take the role {role_name(name)}. Nothing answers anywhere: there is no function and no address. "
+                       + ("The likely cause is the condition in the role's trust: only Lambda may take the role, and only for this account's functions (aws:SourceAccount), and Lambda may not "
+                          "say whose function it is taking a role for. Run `create` again with the same words and --plain-trust: the role is then Lambda's to take without that condition "
+                          "(still Lambda alone, and still only this floor's leave), and everything already made is carried on with. docs/SERVERLESS.md says what that gives up."
+                          if conditioned else
+                          "The role's trust has no condition, so that is not why. Look at the function's settings as `create --plan` prints them, and at the image, beside AWS's own account of create-function."))
         aws.say(f"Made the function {fn}. It has no address yet, and answers nobody. Waiting for Lambda to have it ready…")
     else:
         aws.say(f"{name} is already there: carrying on.")
@@ -431,8 +470,9 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
     if not found:
         raise Stop(f"Lambda did not say what {fn}'s address is. Nothing further was changed; run `create` again.")
     here = "https://" + found.group(1)
-    env = dict((wait_ready(aws, name).get("Environment") or {}).get("Variables") or {})
+    env, others = settings(wait_ready(aws, name))
     if env.get("FACTORY_HOSTED") != here:
+        not_ours(name, others)
         environment(aws, name, {**env, "FACTORY_HOSTED": here})      # now it knows which requests are its own page's
     # LAST: leave for anybody to call the address. Until here the address answered nobody at all.
     try:
@@ -490,6 +530,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         elif secret is not KEEP:
             env[SECRET_FROM] = secret
         newer = bool(version) and version != one["version"]
+        if env != one["env"]:
+            not_ours(name, one["others"])
         if env == one["env"] and not newer:
             if secret is None:
                 floor.take_leave(aws, role)              # a leave left behind without the setting
@@ -625,6 +667,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     new.add_argument("--copies", type=int, default=COPIES, help=f"how many copies may run at once (default {COPIES})")
     new.add_argument("--memory", type=int, default=MEMORY, help=f"MB of memory for each copy (default {MEMORY})")
     new.add_argument("--timeout", type=int, default=TIMEOUT, help=f"seconds one run may take, a reading of GitHub among them (default {TIMEOUT})")
+    new.add_argument("--plain-trust", action="store_true", help="make the role one Lambda may take without the condition on the account. Only if `create` has said Lambda would not take "
+                     "the role as this tool makes it (docs/SERVERLESS.md)")
     new.add_argument("--plan", action="store_true", help="ask AWS nothing and make nothing: print every aws command a first `create` would run, in order")
     up = sub.add_parser("update", help="change floors' version, whether one lets people decide, one's projects, or its secret")
     up.add_argument("names", nargs="*")
@@ -675,7 +719,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             say(f"What `create {args.name}` would run in an account where nothing of this floor is there yet. NOTHING IS ASKED OF AWS AND NOTHING IS MADE.")
             say(f"The account is written {Pretend.ACCOUNT}, the key KEY-ID and the address url-id: AWS says what those are as each is made. Where a real run finds a thing there already, it leaves it and goes on.")
             aws = Aws(run=Pretend(say, region), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
-        return create(aws, args.name, floor.checked_repos(args.repo), args.client_id, args.version, args.decide, None if args.secret in ("", "none") else args.secret, args.copies, args.memory, args.timeout)
+        return create(aws, args.name, floor.checked_repos(args.repo), args.client_id, args.version, args.decide, None if args.secret in ("", "none") else args.secret, args.copies, args.memory, args.timeout, args.plain_trust)
     except Stop as e:
         print(str(e), file=sys.stderr)
         return 2

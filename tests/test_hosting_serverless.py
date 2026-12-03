@@ -24,10 +24,7 @@ TRUST = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal":
                                                  "Condition": {"StringEquals": {"aws:SourceAccount": ACCOUNT}}}]}
 OURS = {"project": "factory"}
 CREATE = ("create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--version", "0.74.0")
-ALLOWED = {"sts get-caller-identity", "configure get", "ecr describe-images", "secretsmanager describe-secret", "kms describe-key", "kms list-resource-tags", "kms create-key", "kms create-alias",
-           "s3api head-bucket", "s3api get-bucket-tagging", "s3api list-object-versions", "s3api get-bucket-lifecycle-configuration", "s3api create-bucket", "s3api put-public-access-block",
-           "s3api put-bucket-versioning", "s3api put-bucket-lifecycle-configuration", "s3api put-bucket-tagging",
-           *(f"{service} {ask}" for service, asks in tool.ASKS.items() for ask in asks)}
+ALLOWED = {"configure get", *(f"{service} {ask}" for service, asks in tool.ASKS.items() for ask in asks)}
 ASKING = ("describe-", "get-", "list-", "head-")
 
 
@@ -51,6 +48,7 @@ class Cloud:
         self.bucket, self.bucket_tagged, self.bucket_holds = False, False, False
         self.secrets, self.secrets_asked = {"floor/sign-in": {"ARN": SECRET}, "floor/next": {"ARN": OTHER}}, []
         self.stops_at, self.refuses, self.role_not_yet, self.pending, self.metrics, self.measured, self.table_takes = None, set(), 0, 0, {}, [], 0
+        self.wants_plain = False                         # True: a Lambda that does not say whose function it takes a role for, and so never meets the trust's condition
 
     # What a test puts there beforehand.
     def function(self, name="shop", version="0.74.0", public=True, tags=OURS, **env):
@@ -104,6 +102,8 @@ class Cloud:
         if what == "kms describe-key":
             found = self.keys.get(arg("--key-id")) or next((k for k in self.made_keys.values() if arg("--key-id") in (k["Arn"], k["KeyId"])), None)
             return Done({"KeyMetadata": found}) if found else no("NotFoundException")
+        if what == "kms list-keys":
+            return Done({"Keys": [{"KeyId": k["KeyId"], "KeyArn": k["Arn"]} for k in self.made_keys.values()]})
         if what == "kms list-resource-tags":
             return Done({"Tags": self.key_tags.get(arg("--key-id"), [])})
         if what == "kms create-key":
@@ -187,6 +187,8 @@ class Cloud:
             return Done({"PolicyNames": list(role["inline"])})
         if what == "iam list-attached-role-policies":
             return Done({"AttachedPolicies": role["attached"]})
+        if what == "iam update-assume-role-policy":
+            role["trust"] = json.loads(arg("--policy-document"))
         if what == "iam put-role-policy":
             role["inline"][arg("--policy-name")] = json.loads(arg("--policy-document"))
         if what == "iam delete-role-policy":
@@ -207,7 +209,7 @@ class Cloud:
         name = arg("--function-name")
         if what == "lambda create-function":
             role = arg("--role").rsplit("/", 1)[1]
-            if self.role_not_yet or role not in self.roles:
+            if self.role_not_yet or role not in self.roles or (self.wants_plain and "Condition" in self.roles[role]["trust"]["Statement"][0]):
                 self.role_not_yet = max(0, self.role_not_yet - 1)
                 del self.did[-1]
                 return no("InvalidParameterValueException")
@@ -411,7 +413,8 @@ class Making(unittest.TestCase):
         for put, extra, why in ((foreign_function, (), "a function called factory-floor-shop that this tool did not make"), (zip_function, (), "that this tool did not make"),
                                 (other_projects, (), "already a floor called shop, for example/other, example/more"),
                                 (role(inline={"something-else": {}}), (), "allows other things"), (role(attached=[{"PolicyName": "AdministratorAccess"}]), (), "allows other things"),
-                                (role(trust=anybody), (), "can be taken by others than Lambda"), (role(trust=no_condition), (), "can be taken by others than Lambda"),
+                                (role(trust=anybody), (), "can be taken by others than Lambda"),
+                                (role(trust={**no_condition, "Statement": [{**no_condition["Statement"][0], "Condition": {"StringLike": {"aws:SourceAccount": "*"}}}]}), (), "can be taken by others than Lambda"),
                                 (role(trust=app_runner), (), "can be taken by others than Lambda"), (role(trust=another), (), "can be taken by others than Lambda"),
                                 (role(trust={**TRUST, "Statement": [*TRUST["Statement"], anybody["Statement"][0]]}), (), "can be taken by others than Lambda"),
                                 (key(), (), "that this tool did not make"), (key(tags=[{"TagKey": "project", "TagValue": "factory"}], meta={"KeyState": "PendingDeletion"}), (), "PendingDeletion"),
@@ -443,13 +446,8 @@ class Making(unittest.TestCase):
             cloud.stops_at = at
             code, said = run(cloud, *CREATE, "--secret", "floor/sign-in", "--decide")
             self.assertEqual(code, 2, at)
-            if did(whole)[at] == "kms create-alias":
-                # The one step that cannot be carried on from, as hosting/aws_floor.py has it: a key that was made
-                # and could not be given the name the next run looks for. It is said, with what the key costs, and
-                # the next run makes another. Everything after it is as for any other step.
-                self.assertIn("A key was made", said)
-                self.assertIn("It costs about a dollar a month", said)
-                continue
+            if did(whole)[at] == "kms create-alias":     # a key was made and not named: said, and the next run finds it by its tags and names it
+                self.assertIn("Run this again: it finds that key by its tags, names it, and makes no other", said)
             public = cloud.functions.get(FN, {}).get("policy")
             if public:                                   # anybody may call it only once everything before was done
                 self.assertEqual((cloud.functions[FN]["Concurrency"], "FACTORY_HOSTED" in env_of(cloud)), ({"ReservedConcurrentExecutions": 5}, True), at)
@@ -458,6 +456,58 @@ class Making(unittest.TestCase):
             self.assertEqual(cloud.state(), whole.state(), at)
             made = [one for one in did(cloud) if one.split()[1].startswith("create-") or one == "lambda add-permission"]
             self.assertEqual(sorted(made), sorted(one for one in did(whole) if one.split()[1].startswith("create-") or one == "lambda add-permission"), at)      # each made once, across both runs
+
+    def test_a_lambda_that_will_not_take_the_role_is_said_plainly_with_the_way_out_and_plain_trust_is_it(self):
+        cloud = Cloud()
+        cloud.wants_plain = True                         # this Lambda never meets the condition in the role's trust
+        code, said = run(cloud, *CREATE)
+        self.assertEqual((code, FN in cloud.functions, cloud.asked.count("lambda create-function")), (2, False, 6))
+        for words in ("Lambda would not make the function", f"cannot take the role {ROLE}", "aws:SourceAccount", "--plain-trust", "there is no function and no address"):
+            self.assertIn(words, said)
+        self.assertEqual(cloud.roles[ROLE]["trust"], TRUST)                   # the default is not changed by a failure: only by asking
+        code, said = run(cloud, *CREATE, "--plain-trust")
+        self.assertEqual(code, 0, said)
+        plain = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
+        self.assertEqual((cloud.roles[ROLE]["trust"], len(cloud.functions[FN]["policy"]), cloud.made_keys.__len__()), (plain, 2, 1))
+        self.assertEqual(did(cloud).count("iam update-assume-role-policy"), 1)
+        self.assertIn("It is still Lambda alone that may take it", said)
+        since = len(cloud.did)
+        for argv in (CREATE, (*CREATE, "--plain-trust"), ("update", "shop", "--secret", "floor/sign-in")):      # and a role made so is the floor's, and is left so
+            self.assertEqual(run(cloud, *argv)[0], 0, argv)
+        self.assertEqual((cloud.roles[ROLE]["trust"], did(cloud, since).count("iam update-assume-role-policy")), (plain, 0))
+
+    def test_a_floor_made_with_plain_trust_from_the_first_has_a_role_only_lambda_may_take(self):
+        cloud = Cloud()
+        cloud.wants_plain = True
+        code, said = run(cloud, *CREATE, "--plain-trust")
+        self.assertEqual((code, cloud.roles[ROLE]["trust"]["Statement"]), (0, [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}]))
+        self.assertNotIn("iam update-assume-role-policy", did(cloud))
+
+    def test_when_the_trust_is_plain_already_the_refusal_is_not_blamed_on_it(self):
+        cloud = Cloud()
+        cloud.role_not_yet = 99
+        code, said = run(cloud, *CREATE, "--plain-trust")
+        self.assertEqual(code, 2)
+        self.assertIn("The role's trust has no condition, so that is not why", said)
+
+    def test_settings_somebody_put_on_the_function_by_hand_are_not_held_and_are_never_dropped_or_said(self):
+        cloud = Cloud().function(SOMEBODYS_TOKEN="made-up-token-nobody-should-repeat", TZ="Europe/London")
+        said = []
+        there = tool.function_there(tool.Aws(run=cloud, say=said.append), "shop")
+        self.assertEqual(there["others"], ["SOMEBODYS_TOKEN", "TZ"])
+        self.assertNotIn("made-up-token", json.dumps(there))                 # the names, and no value
+        self.assertEqual(set(there["env"]) - set(tool.SETTINGS), set())
+        for argv in (("update", "shop", "--decide", "on"), ("update", "shop", "--secret", "floor/sign-in")):      # a change that would send the settings back, without those two
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did), (2, []), argv)
+            self.assertIn("has settings this tool did not give it (SOMEBODYS_TOKEN, TZ)", said)
+            self.assertNotIn("made-up-token", said)
+        code, said = run(cloud, "update", "shop", "--version", "0.75.0")     # a new version sends no settings: done, and theirs are untouched
+        self.assertEqual((code, env_of(cloud)["SOMEBODYS_TOKEN"]), (0, "made-up-token-nobody-should-repeat"))
+        for argv in (("list",), ("cost", "shop")):
+            code, said = run(cloud, *argv)
+            self.assertEqual(code, 0)
+            self.assertNotIn("made-up-token", said)
 
     def test_run_again_on_a_floor_that_is_finished_it_makes_nothing_and_changes_nothing(self):
         cloud = Cloud()
@@ -543,8 +593,12 @@ class ItsOwnHand(unittest.TestCase):
         aws = tool.Aws(run=lambda *a, **k: ran.append(a) or Done({}), say=lambda text: None)
         for asked in (("lambda", "invoke", "--function-name", FN), ("lambda", "delete-function-concurrency"), ("lambda", "update-function-url-config"), ("lambda", "remove-permission"),
                       ("lambda", "publish-version"), ("dynamodb", "scan", "--table-name", TABLE), ("dynamodb", "get-item"), ("dynamodb", "put-item"), ("dynamodb", "delete-table"),
-                      ("dynamodb", "update-table"), ("iam", "attach-role-policy"), ("iam", "create-user"), ("iam", "create-access-key"), ("iam", "update-assume-role-policy"),
-                      ("iam", "put-user-policy"), ("logs", "get-log-events"), ("logs", "filter-log-events"), ("logs", "delete-log-group"), ("cloudwatch", "put-metric-data"),
+                      ("dynamodb", "update-table"), ("iam", "attach-role-policy"), ("iam", "create-user"), ("iam", "create-access-key"),
+                      ("iam", "put-user-policy"), ("iam", "attach-role-policy"), ("s3api", "get-object", "--bucket", BUCKET, "--key", "shop/history.json", "out"), ("s3api", "put-object"),
+                      ("s3api", "delete-object"), ("s3api", "delete-bucket"), ("s3api", "list-objects-v2"), ("s3", "cp", "s3://x/y", "."), ("s3", "ls"), ("s3", "rm", "s3://x/y"),
+                      ("ec2", "describe-instances"), ("ec2", "run-instances"), ("ssm", "get-parameter", "--name", "x", "--with-decryption"), ("ssm", "send-command"),
+                      ("sts", "assume-role"), ("sts", "get-session-token"), ("ecr", "batch-delete-image"), ("ecr", "delete-repository"), ("apprunner", "list-services"),
+                      ("route53", "change-resource-record-sets"), ("organizations", "list-accounts"), ("configure", "export-credentials"), ("resourcegroupstaggingapi", "get-resources"), ("logs", "get-log-events"), ("logs", "filter-log-events"), ("logs", "delete-log-group"), ("cloudwatch", "put-metric-data"),
                       ("cloudwatch", "delete-alarms"), ("secretsmanager", "get-secret-value", "--secret-id", "floor/sign-in"), ("secretsmanager", "put-secret-value"),
                       ("secretsmanager", "delete-secret"), ("kms", "decrypt"), ("kms", "encrypt"), ("kms", "schedule-key-deletion"), ("kms", "put-key-policy"), ("kms", "disable-key")):
             with self.assertRaises(tool.Stop, msg=asked):
@@ -556,7 +610,9 @@ class ItsOwnHand(unittest.TestCase):
 
     def test_the_lists_hold_nothing_that_reads_what_is_kept_or_opens_what_is_locked(self):
         every = {f"{service} {ask}" for service, asks in tool.ASKS.items() for ask in asks}
-        self.assertEqual(len(every), 14 + 5 + 7 + 4 + 1)
+        self.assertEqual({service: len(asks) for service, asks in tool.ASKS.items()},
+                         {"sts": 1, "ecr": 4, "s3api": 9, "secretsmanager": 1, "kms": 5, "lambda": 14, "dynamodb": 5, "iam": 8, "logs": 4, "cloudwatch": 1})      # every one of them, and no service else
+        self.assertFalse([one for one in every if one.split()[1].endswith("-object") or one.startswith(("s3 ", "ec2 ", "ssm "))])      # (it asks whether the bucket holds anything; never for a thing in it)
         for never in ("invoke", "get-item", "scan", "query", "get-log-events", "delete-table", "delete-log-group", "attach-role-policy", "remove-permission"):
             self.assertFalse([one for one in every if one.split()[1] == never], never)
         self.assertEqual({one for one in every if one.split()[1].startswith("delete-")},

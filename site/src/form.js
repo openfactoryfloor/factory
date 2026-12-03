@@ -12,7 +12,7 @@
   if (note) note.hidden = true;
   if (!button || !said) return;
   button.disabled = false;
-  var failed = "Your message could not be sent. Nothing was kept. Please try again later.";
+  var failed = "Your message could not be sent, and it was not kept. Please try again later.";
 
   function say(words, ok) {
     said.textContent = words;
@@ -49,7 +49,7 @@
         say("Thank you. Your message was sent, and we will write when hosted floors are ready.", true);
       } else {
         var why = result.data && typeof result.data.error === "string" && result.data.error.length < 200 ? result.data.error : "";
-        say(why ? "Your message could not be sent: " + why + " Nothing was kept." : failed, false);
+        say(why ? "Your message could not be sent, and it was not kept: " + why : failed, false);
         button.disabled = false;
       }
     }).catch(function () {

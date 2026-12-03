@@ -341,7 +341,8 @@ class Cloud:
                 c["asked"] += 1
                 if c["asked"] > self.issue_after:
                     c["status"] = "ISSUED"
-            return Done({"Certificate": {"CertificateArn": arn, "DomainName": c["domain"], "Status": c["status"], "InUseBy": list(c["in_use"]),
+            return Done({"Certificate": {"CertificateArn": arn, "DomainName": c["domain"], "Status": c["status"], "InUseBy": list(c["in_use"]), "Type": c.get("type", "AMAZON_ISSUED"),
+                                         "SubjectAlternativeNames": c.get("names", [c["domain"]]),
                                          "DomainValidationOptions": [{"DomainName": c["domain"], "ValidationMethod": "DNS", "ResourceRecord": c["record"]}]}})
         if c["in_use"]:                                  # delete-certificate
             del self.did[-1]
@@ -1401,8 +1402,13 @@ class AnAddressOfItsOwn(unittest.TestCase):
         new = {"Name": NAME + ".", "Type": "A", "AliasTarget": {"HostedZoneId": APIGW_ZONE, "DNSName": domain_target(cloud), "EvaluateTargetHealth": False}}
         self.assertEqual([(c["Action"], c["ResourceRecordSet"]) for c in batch["Changes"]], [("DELETE", old[0]), ("CREATE", new)])      # never without a record
         self.assertEqual(cloud.records(), [new])
-        for words in ("Switched", "Everybody signs in again here, once", "The always-on floor is left running", "To put it back exactly as it was"):
+        for words in ("Switched", "Everybody signs in again here, once", "pages already open there keep asking it until it is paused", "To put it back later, in this order",
+                      f"1. AWS_REGION={REGION} python3 hosting/aws_floor.py pause shop", f"2. AWS_REGION={REGION} python3 hosting/aws_floor.py resume shop",
+                      f"python3 hosting/aws_floor.py delete shop --zone {ZONE}", "those steps of the history are lost (nothing on GitHub is)"):
             self.assertIn(words, said)
+        self.assertEqual(said.splitlines()[-2], f"NOW, AT ONCE: AWS_REGION={REGION} python3 hosting/aws_floor.py pause shop")      # its last words: what to run next, and why
+        self.assertLess(said.index("pause shop     (if it is not paused"), said.index("resume shop"))
+        self.assertLess(said.index("resume shop"), said.index("3. aws route53 change-resource-record-sets"))
         back = re.search(r"aws route53 change-resource-record-sets --hosted-zone-id (\S+) --change-batch '([^']+)'", said)
         self.assertEqual(back.group(1), ZONE)
         code, _ = run(cloud, "list")
@@ -1667,6 +1673,131 @@ class TakingAnAddressAway(unittest.TestCase):
             code, said = run(cloud, "delete", "shop")
             self.assertEqual(code, 0, f"{at}: {said}")
             self.assertEqual((cloud.functions, cloud.roles, cloud.apis, cloud.domains, cloud.certs, cloud.zones[ZONE]["records"]), ({}, {}, {}, {}, {}, []), at)
+
+
+class AfterTheReview(unittest.TestCase):
+    """The independent review's remarks on #104, each held by a test."""
+
+    def switched(self):
+        cloud = Cloud().always_on()
+        run(cloud, *AT)
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE)
+        assert code == 0, said
+        return cloud, said
+
+    def test_delete_of_a_floor_switched_to_is_refused_while_an_always_on_floor_still_claims_the_address_and_says_the_put_back_in_full(self):
+        cloud, _ = self.switched()
+        before, since = cloud.state(), len(cloud.did)
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, did(cloud, since), cloud.state()), (2, [], before), said)      # nothing changed: the name keeps its one record
+        for words in ("the always-on floor shop still claims that address", "Put the name back first, in this order", f"python3 hosting/aws_floor.py pause shop",
+                      f"python3 hosting/aws_floor.py resume shop", "Then run `delete shop` again"):
+            self.assertIn(words, said)
+        back = re.search(r"aws route53 change-resource-record-sets --hosted-zone-id (\S+) --change-batch '([^']+)'", said)
+        cloud(["aws", "route53", "change-resource-record-sets", "--hosted-zone-id", back.group(1), "--change-batch", back.group(2), "--output", "json"])      # the command, as printed
+        self.assertEqual(cloud.records(), [{"Name": NAME + ".", "Type": "CNAME", "TTL": 300, "ResourceRecords": [{"Value": RUNNER}]}])
+        code, said = run(cloud, "delete", "shop")        # and now it goes, leaving the always-on floor's record
+        self.assertEqual((code, cloud.records()[0]["Type"], cloud.functions), (0, "CNAME", {}), said)
+
+    def test_delete_of_a_floor_switched_to_goes_once_no_always_on_floor_claims_the_address(self):
+        cloud, _ = self.switched()
+        cloud.services.clear()                           # the always-on floor was taken away (hosting/aws_floor.py delete)
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, cloud.records()), (0, []), said)
+
+    def test_switch_holds_to_the_zone_the_floor_was_made_in(self):
+        cloud = Cloud().always_on()
+        run(cloud, *AT)
+        other = "Z9999999999OTHER"
+        cloud.zones[other] = json.loads(json.dumps(cloud.zones[ZONE]))      # another public zone of the same name, with the same CNAME
+        since = len(cloud.did)
+        code, said = run(cloud, "switch", "shop", "--zone", other)
+        self.assertEqual((code, did(cloud, since)), (2, []), said)
+        self.assertIn(f"was made with its name in the zone {ZONE}, not {other}", said)
+
+    def test_an_address_at_the_zones_own_name_is_refused_before_anything_is_made(self):
+        cloud = Cloud()
+        cloud.zones[ZONE]["records"] += [{"Name": "example.com.", "Type": "NS", "TTL": 172800, "ResourceRecords": [{"Value": "ns-1.example.net."}]}]
+        code, said = run(cloud, *CREATE, "--address", "https://example.com", "--zone", ZONE)
+        self.assertEqual((code, cloud.did), (2, []), said)
+        self.assertIn("is the zone's own name (its apex)", said)
+
+    def test_the_leave_and_the_trust_are_read_back_whatever_the_case_of_their_condition_keys(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        f = cloud.functions[FN]
+        for st in f["statements"].values():              # as AWS's own examples write them
+            st["Condition"] = {"StringEquals": {"aws:sourceaccount": ACCOUNT}, "ArnLike": {"aws:sourcearn": st["Condition"]["ArnLike"]["AWS:SourceArn"]}}
+        cloud.roles[ROLE]["trust"]["Statement"][0]["Condition"] = {"StringEquals": {"AWS:SOURCEACCOUNT": ACCOUNT}}
+        code, said = run(cloud, *AT)
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"The floor shop is at {ADDRESS}/", said)
+        cloud.always_on(record=False)
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE)
+        self.assertIn("leads to the floor shop already", said)
+
+    def test_a_tagged_api_certificate_or_domain_not_as_the_tool_makes_it_is_refused_by_name(self):
+        def run_made(cloud):
+            run(cloud, *AT)
+
+        def cors(cloud):
+            next(iter(cloud.apis.values()))["CorsConfiguration"] = {"AllowOrigins": ["https://evil.example"]}
+
+        def access_log(cloud):
+            next(iter(cloud.apis.values()))["stages"][0]["AccessLogSettings"] = {"DestinationArn": "arn:aws:logs:eu-west-2:999999999999:log-group:theirs", "Format": "$context.requestId"}
+
+        def no_throttle(cloud):
+            next(iter(cloud.apis.values()))["stages"][0]["DefaultRouteSettings"] = {"ThrottlingRateLimit": 10000.0, "ThrottlingBurstLimit": 5000}
+
+        def mapped(cloud):
+            next(iter(cloud.apis.values()))["integrations"][0]["RequestParameters"] = {"overwrite:header.x": "y"}
+
+        def imported(cloud):
+            next(iter(cloud.certs.values()))["type"] = "IMPORTED"
+
+        def wider(cloud):
+            next(iter(cloud.certs.values()))["names"] = [NAME, "*.example.com"]
+
+        def old_tls(cloud):
+            cloud.domains[NAME]["config"]["SecurityPolicy"] = "TLS_1_0"
+        for spoil, why in ((cors, "CORS settings"), (access_log, "an access log"), (no_throttle, "with its limit of 5 requests a second"), (mapped, "with mappings or credentials of its own"),
+                           (imported, "it was imported (IMPORTED), so somebody else may hold its private key"), (wider, "not exactly floor.example.com"), (old_tls, "TLS_1_0")):
+            cloud = Cloud()
+            run_made(cloud)
+            spoil(cloud)
+            before, since = cloud.state(), len(cloud.did)
+            code, said = run(cloud, *AT)
+            self.assertEqual((code, did(cloud, since)), (2, []), why)
+            self.assertIn(why, said)
+            self.assertEqual(cloud.state(), before, why)
+
+    def test_delete_of_a_floor_at_its_function_url_needs_no_leave_to_read_api_gateway_or_acm(self):
+        cloud = Cloud().function()
+        cloud.stops_at = 2                               # cut short with the function gone and the role left
+        run(cloud, "delete", "shop")
+        self.assertNotIn(FN, cloud.functions)
+        cloud.refuses = {"apigatewayv2 get-apis", "acm list-certificates", "apigatewayv2 get-domain-name"}
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, ROLE in cloud.roles), (0, False), said)
+        self.assertIn("API Gateway and ACM could not be asked", said)
+
+    def test_a_custom_domain_whose_api_was_deleted_by_hand_is_taken_away_with_its_stale_mapping(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        cloud.apis.clear()                               # its API deleted by hand; the mapping to it is left
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, cloud.domains, cloud.certs), (0, {}, {}), said)
+
+    def test_the_proof_is_said_to_be_checked_in_this_region_only_and_every_kind_of_key_is_asked_for(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        proof = next(iter(cloud.certs.values()))["record"]
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"no other certificate for that name is in this region ({REGION})", said)
+        self.assertIn(f"{proof['Name']} CNAME {proof['Value']}", said)
+        asked = [d for d in cloud.asked if d == "acm list-certificates"]
+        self.assertTrue(asked)
 
 
 class WhatAnAddressCosts(unittest.TestCase):

@@ -37,8 +37,9 @@ may run several copies at once. So:
   - No connection is trusted across a freeze (kept.thawed), and no clock but the wall's (`Steady`).
 
 AN EVENT THAT IS NEITHER a request (from either front) nor our own jobs event is refused and does nothing. A
-request is answered only when AWS says it came to this floor's own address (`requestContext.domainName`, which
-AWS sets and no caller can), by the one plain way in: the `$default` route of the `$default` stage, where the
+request is answered only when AWS says it came to this floor's own address (`requestContext.domainName`: for an
+HTTP API AWS says it should be the incoming Host header, and the gateway picks the API by that very name, so a
+request naming another reaches some other API or none; the app checks Host itself as well), by the one plain way in: the `$default` route of the `$default` stage, where the
 path arrives as the browser sent it. A request that names another address, or came by a named stage (whose name
 AWS puts in front of the path), is refused and never reaches the handler (`front`).
 
@@ -111,8 +112,11 @@ def front(event: dict, own: str | None) -> tuple[int, str] | None:
       requestContext.domainName  The address the request was sent to, as AWS states it: a function URL's own
                                  (ID.lambda-url.REGION.on.aws), or the HTTP API's custom domain (floor.example.com),
                                  or the API's own (ID.execute-api.REGION.amazonaws.com, which the tool switches off).
-                                 It must be this floor's own address (`own`), whatever the Host header says: the
-                                 Host header is the caller's to write, this is not.
+                                 It must be this floor's own address (`own`). For an HTTP API, AWS says it "should
+                                 be the same as the incoming Host header": it is not a second witness beside Host.
+                                 It fails closed all the same: the gateway chooses the custom domain, and so the
+                                 API, by that name, so a request that names another never reaches this function
+                                 through this API; and the app checks Host against its own address too.
       stage, routeKey            A function URL has one of each, both `$default`. An HTTP API's `$default` stage
                                  hands the path over as it was sent; any other stage puts its own name in front of
                                  it (`/prod/api/v1/me`), and this is not guessed at: such a request is refused. So is

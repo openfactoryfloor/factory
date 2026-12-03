@@ -211,7 +211,7 @@ def record(gh, result) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="The factory's hopper review.")
+    parser = argparse.ArgumentParser(description="Open Factory Floor's hopper review.")
     steps = parser.add_subparsers(dest="step", required=True)
     one = steps.add_parser("review", help="read the hoppers, ask the model, write the result")
     one.add_argument("--out", required=True)

@@ -194,7 +194,7 @@ class Main(unittest.TestCase):
             code, out, _ = self.run_main(sent_back(), "--out", str(target))
             self.assertEqual(code, 0)
             self.assertIn("1 changes, 1 reviews", out)
-            self.assertIn("Factory Record", target.read_text(encoding="utf-8"))
+            self.assertIn("Open Factory Floor record", target.read_text(encoding="utf-8"))
             code, _, err = self.run_main(sent_back(), "--out", str(pathlib.Path(folder) / "no" / "such" / "x.html"))
             self.assertEqual(code, 1)
             self.assertIn("could not be written", err)

@@ -133,7 +133,7 @@ hoppers:
     leftovers: true            # the remarks a passing review leaves become one issue here
 ```
 
-Copy `starter/factory-leftovers.yml` to `.github/workflows/factory-leftovers.yml` and replace `COMMIT` with the factory version's commit id, in both places: a version later than v0.76.0. It starts, like the gate, when `factory-pull-request.yml` has finished ([why there are two workflows](SETUP.md#step-6-add-the-workflows)), so that file must be there too. The label must already exist in the repository.
+Copy `starter/factory-leftovers.yml` to `.github/workflows/factory-leftovers.yml` and replace `COMMIT` with the Open Factory Floor version's commit id, in both places: a version later than v0.76.0. It starts, like the gate, when `factory-pull-request.yml` has finished ([why there are two workflows](SETUP.md#step-6-add-the-workflows)), so that file must be there too. The label must already exist in the repository.
 
 After each pull request merges, the factory reads the record that passed it, takes the bullets under its "Remarks" heading, and opens **one issue** titled "Left from the review of #N" with them quoted, labelled for that hopper. From there it waits like any other request.
 

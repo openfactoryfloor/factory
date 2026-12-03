@@ -37,7 +37,7 @@ name: review-gate
 # posts nothing and starts nothing. A caller that has neither trigger never sweeps.
 #
 # PINNING. Pin both refs to a full commit id, not a tag, if the status this sets is one you require. Everything this
-# workflow then fetches is fixed by that commit: the factory's code, the checkout action (pinned by commit below) and
+# workflow then fetches is fixed by that commit: Open Factory Floor's code, the checkout action (pinned by commit below) and
 # its one dependency (requirements.txt: pinned by version and file hash, and installed only as a prebuilt wheel, so
 # nothing is built and no build tools are fetched; with no wheel for the runner's Python the install fails and no
 # status is set). `factory_ref` defaults to `main`: a caller that pins only `uses:` still runs unpinned code. The
@@ -55,7 +55,7 @@ on:
         type: string
         default: independent-review
       factory_ref:
-        description: The version of the factory to run. Use the same ref as in `uses:`.
+        description: The version of Open Factory Floor to run. Use the same ref as in `uses:`.
         type: string
         default: main
       sweep_limit:

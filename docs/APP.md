@@ -1,4 +1,4 @@
-# The factory app
+# The Open Factory Floor app
 
 See your factory: what it is, and what it is doing now. One command, on your own machine.
 
@@ -6,7 +6,7 @@ See your factory: what it is, and what it is doing now. One command, on your own
 python3 -m factory.app --repo OWNER/REPO
 ```
 
-Run it from a clone of the factory at the version you use, with its one dependency installed (as in step 2 of the [setup guide](SETUP.md)), signed in with `gh` (the GitHub command line). It starts a small web server that only this machine can reach, and opens the page in your browser. `--port` gives another port than 8787, and `--no-open` leaves the browser alone.
+Run it from a clone of Open Factory Floor at the version you use, with its one dependency installed (as in step 2 of the [setup guide](SETUP.md)), signed in with `gh` (the GitHub command line). It starts a small web server that only this machine can reach, and opens the page in your browser. `--port` gives another port than 8787, and `--no-open` leaves the browser alone.
 
 Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout it is started in. The project needs a `factory.yml` on its default branch.
 

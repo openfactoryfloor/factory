@@ -324,7 +324,7 @@ def answer(message, environ, run=subprocess.run) -> dict | None:
     if method == "initialize":
         asked = params.get("protocolVersion")
         return result({"protocolVersion": asked if asked in REVISIONS else REVISIONS[0], "capabilities": {"tools": {}},
-                       "serverInfo": {"name": NAME, "title": "Factory", "version": VERSION}, "instructions": INSTRUCTIONS})
+                       "serverInfo": {"name": NAME, "title": "Open Factory Floor", "version": VERSION}, "instructions": INSTRUCTIONS})
     if method == "ping":
         return result({})
     if method == "tools/list":

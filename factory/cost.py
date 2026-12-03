@@ -431,7 +431,7 @@ def render(report: dict) -> str:
     if not report["exact"]:
         out.append("  A run that waited (for a machine, or for a person's approval) counts its wait here: --exact counts only the time its jobs ran.")
     out.append(f"Model calls: {money(report['model_usd'])} at list price, over {report['model_calls']} calls"
-               + (" (no call has left a note yet: notes begin with factory version 0.59.0)" if not report["model_calls"] and report["model_runs_read"] else "") + ".")
+               + (" (no call has left a note yet: notes begin with Open Factory Floor version 0.59.0)" if not report["model_calls"] and report["model_runs_read"] else "") + ".")
     out.append("  On a subscription no call is charged: this is what the same calls would cost on a key.")
     if report["cut_short"]:
         out.append(f"  NOT ALL OF IT: on at least one day there were more runs than GitHub will list ({A_SEARCH:,}), so the figures are short.")

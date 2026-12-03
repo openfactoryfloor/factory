@@ -4,7 +4,7 @@
 #   https://github.com/theaiengineers/factory/blob/main/docs/AUTOMATIC_REVIEWER.md#when-the-credential-stops-working
 #
 # Replace the placeholder after `@` and after `factory_ref:` (the same value, in BOTH places) with the full
-# 40-character commit id of the factory version you are adopting: v0.4.0 or later. Use the same one as your gate.
+# 40-character commit id of the Open Factory Floor version you are adopting: v0.4.0 or later. Use the same one as your gate.
 #
 # Pass the same model secret your reviewer workflow uses. Keep the line below that matches and delete the other.
 # If your reviewer workflow sets `model`, set the same `model` under `with:` here, so the check asks the same one.

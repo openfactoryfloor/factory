@@ -1,8 +1,8 @@
 name: release
 
-# Starter release workflow for the factory's release half (docs/SETUP_RELEASE.md).
+# Starter release workflow for Open Factory Floor's release half (docs/SETUP_RELEASE.md).
 # Copy to `.github/workflows/release.yml`. Replace every CHANGE, and COMMIT (the same full 40-character commit id
-# of the factory version you chose, everywhere it appears; never a tag or a branch name).
+# of the Open Factory Floor version you chose, everywhere it appears; never a tag or a branch name).
 #
 # The factory decides and records. It does not release anything: the `staging` and `production` jobs are YOURS.
 #
@@ -66,7 +66,7 @@ jobs:
       - run: |
           echo "CHANGE: release to production. Until you do, this job releases nothing."
           exit 1
-      # The factory, for the two steps below. Its own folder, so a folder of yours called `factory` cannot stand in.
+      # Open Factory Floor, for the two steps below. Its own folder, so a folder of yours called `factory` cannot stand in.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         if: always()
         with:

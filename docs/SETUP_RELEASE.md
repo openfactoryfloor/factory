@@ -60,11 +60,11 @@ people:
 - `not_in_release`: optional. Any workflow change holds a release. Name here the workflows that take no part in one, such as the one that runs the tests, to stop them holding. Leave it out and every workflow change holds, which is the cautious start.
 - `changed`: anything else that should always wait. What each key means: [the factory file](../spec/factory-file.md). What the rules do with them: [the release gate](RELEASE_GATE.md).
 
-Use factory version 0.21.0 or later for everything in this guide (the starter files for the release half arrived in 0.20.0, and were corrected in 0.21.0), and the same version in every workflow that reads `factory.yml`, stage 1's included: an older version refuses keys it does not know.
+Use Open Factory Floor version 0.21.0 or later for everything in this guide (the starter files for the release half arrived in 0.20.0, and were corrected in 0.21.0), and the same version in every workflow that reads `factory.yml`, stage 1's included: an older version refuses keys it does not know.
 
 ## Step 3. The release workflow
 
-Copy `starter/factory-release.yml` to `.github/workflows/release.yml`. Replace `COMMIT` everywhere with the full commit id of the factory version, and `CHANGE-line-id` with the line's `id`.
+Copy `starter/factory-release.yml` to `.github/workflows/release.yml`. Replace `COMMIT` everywhere with the full commit id of the Open Factory Floor version, and `CHANGE-line-id` with the line's `id`.
 
 Then write the two jobs that are yours:
 
@@ -117,7 +117,7 @@ Then ask the factory how it went:
 cd "$FACTORY" && GITHUB_REPOSITORY=OWNER/REPO GITHUB_TOKEN=$(gh auth token) .venv/bin/python -m factory.status
 ```
 
-`$FACTORY` is the copy of the factory from [stage 1's step 2](SETUP.md), at the version you are using now. Make it again if it has gone or is older; the command is run from inside it.
+`$FACTORY` is the copy of Open Factory Floor from [stage 1's step 2](SETUP.md), at the version you are using now. Make it again if it has gone or is older; the command is run from inside it.
 
 The report has a section for the line: what was released, held and undone, and, when an issue about a release that went wrong is open, that the line is stopped and by which issue.
 
@@ -136,7 +136,7 @@ Tell the owner, in plain words:
 - **Closing an alert is the owner's.** An agent doing the setup does not close an issue about a release that went wrong, even one it knows to be a false alarm: it says what it found and the owner closes it. That issue is what holds the line.
 - **An alert means a line is stopped.** An issue about a release that went wrong holds the line until a person closes it. An issue about a release waiting for a person closes by itself when that release, or a later one, goes out. Each says what to do.
 - **Moving up a rung** (adding a test copy) is adding the `staging` job back and `needs: staging` under `gate`. Nothing else changes.
-- **A new factory version**: change `COMMIT` in every workflow at once.
+- **A new Open Factory Floor version**: change `COMMIT` in every workflow at once.
 - **A new workflow** holds releases when it changes, until you name it under `not_in_release` (only if it takes no part in a release).
 
 ## What the release half does not do

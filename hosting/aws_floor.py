@@ -15,6 +15,8 @@ otherwise a dozen by hand, and it reads what is there before it changes anything
     python3 hosting/aws_floor.py update shop --secret NAME-OR-ARN | none
     python3 hosting/aws_floor.py update shop --keep-sign-ins on | off
     python3 hosting/aws_floor.py delete shop [--zone ZONE_ID] [--plan] [--role-only]
+    python3 hosting/aws_floor.py pause shop [--plan]
+    python3 hosting/aws_floor.py resume shop [--plan]
 
 It drives the `aws` command you are already signed in with (AWS_PROFILE and AWS_REGION choose the account and the
 region), and `docker` for `image`. It holds no secret and makes none: the floor's container is given a role that
@@ -41,6 +43,12 @@ this floor), its address, its service and its role. It leaves what was kept (the
 floors share (the bucket, the images, the one-copy setting) and anything it never deletes (a secret, a KMS key), and
 says so by name. `--plan` prints every command it would send, in order, and sends none. It works in one region
 (said first), and leaves the role alone unless that region's floor is shown to be its own (see `delete`).
+
+`pause` stops a floor's service without taking anything away (App Runner keeps it, its address and its settings,
+and charges nothing for running while it is paused), and waits until it is paused; `resume` starts it again, and
+waits until it runs. A resumed floor starts afresh: it reads the kept history again, and everybody signs in again
+unless it keeps sign-ins. Used when a floor's address moves to a floor on Lambda (docs/SERVERLESS.md), so that the
+always-on floor stops writing the history the moment it is no longer the one people are sent to.
 """
 from __future__ import annotations
 
@@ -74,7 +82,8 @@ ASKS = {
     "sts": ("get-caller-identity",),
     "apprunner": ("list-services", "describe-service", "list-auto-scaling-configurations", "create-auto-scaling-configuration", "create-service", "update-service",
                   "describe-custom-domains", "associate-custom-domain",
-                  "list-tags-for-resource", "list-operations", "disassociate-custom-domain", "delete-service"),      # the last four for `delete` only
+                  "pause-service", "resume-service",      # for `pause` and `resume` only
+                  "list-tags-for-resource", "list-operations", "disassociate-custom-domain", "delete-service"),      # the last four for `delete` only (the first of them for `pause` and `resume` too)
     "ecr": ("describe-images", "describe-repositories", "create-repository", "get-login-password"),
     "s3api": ("head-bucket", "get-bucket-tagging", "list-object-versions", "get-bucket-lifecycle-configuration", "create-bucket", "put-public-access-block", "put-bucket-versioning",
               "put-bucket-lifecycle-configuration", "put-bucket-tagging"),
@@ -958,6 +967,18 @@ def wait_gone(aws: Aws, arn: str, what: str, tries: int = 80) -> None:
     raise Stop(f"{what}: App Runner is still deleting the service after {tries * 15 // 60} minutes. Run this again later: it waits for that and finishes.")
 
 
+def wait_unlinked(aws: Aws, arn: str, host: str, what: str, tries: int = 80) -> None:
+    """Until App Runner no longer lists the address as the service's. It refuses to delete a service while one of
+    its custom domains is still being unlinked ("custom domains with a status of deleting"), so that is waited for."""
+    for _ in range(tries):
+        found = aws("apprunner", "describe-custom-domains", "--service-arn", arn, missing=("ResourceNotFoundException", "InvalidStateException")) or {}
+        if not any(str(d.get("DomainName") or "").lower() == host.lower() for d in found.get("CustomDomains") or []):
+            return
+        aws.sleep(15)
+    raise Stop(f"{what}: App Runner is still unlinking the address {host} from the service after {tries * 15 // 60} minutes, so the service was not deleted. "
+               "Run this again later: it waits for that and finishes.")
+
+
 def delete(aws: Aws, name: str, zone: str | None, role_only: bool = False, now: datetime.datetime | None = None) -> int:
     """Take one floor away: the DNS records it wrote that still say what App Runner said for it, its address, its
     service and its role. Everything is asked first, and nothing is changed if anything is not as this tool leaves
@@ -1053,6 +1074,12 @@ def delete(aws: Aws, name: str, zone: str | None, role_only: bool = False, now: 
     for record in wanted if zone else []:
         same = in_zone(aws, zone, record["Name"])
         (absent if not same else remove if says_the_same(same[0], record) else left).append(same[0] if same else record)
+    # With the address unlinked already (a run that was stopped), App Runner no longer says which records proved it:
+    # what the zone still holds under the address is looked at, so that a word is said only of records really left.
+    leftover = []
+    if zone and host and domain is None:
+        near = aws("route53", "list-resource-record-sets", "--hosted-zone-id", zone, "--start-record-name", host, "--max-items", "20").get("ResourceRecordSets") or []
+        leftover = [r for r in near if r["Name"].rstrip(".").lower().endswith("." + host.lower()) and not any(says_the_same(r, w) for w in wanted)]
     alias = key_alias(name)
     meta = (aws("kms", "describe-key", "--key-id", alias, missing=("NotFoundException",)) or {}).get("KeyMetadata") or {}
     keys = list(dict.fromkeys(k for k in (meta.get("Arn"), key_set) if k))
@@ -1076,6 +1103,9 @@ def delete(aws: Aws, name: str, zone: str | None, role_only: bool = False, now: 
                 if domain is not None and str(domain.get("Status") or "").lower() != "deleting":
                     aws("apprunner", "disassociate-custom-domain", "--service-arn", arn, "--domain-name", domain["DomainName"])
                     done.append(f"its address, {host}, unlinked from the service")
+                if domain is not None:                   # unlinked now, or by a run that was stopped: App Runner deletes no service while it is still unlinking one
+                    aws.say(f"{name}: App Runner is unlinking {host}. Waiting for it to finish…")
+                    wait_unlinked(aws, arn, host, name)
                 wait_settled(aws, arn, name)
                 aws("apprunner", "delete-service", "--service-arn", arn)
                 aws.say(f"{name}: App Runner is deleting the service {role}. Waiting for it to finish…")
@@ -1114,9 +1144,10 @@ def delete(aws: Aws, name: str, zone: str | None, role_only: bool = False, now: 
     if zone and service is None:
         aws.say(f"The service was gone already, so App Runner can no longer say which DNS records were this floor's, and none was removed from the zone {zone}. "
                 "Look there for the floor's address and the _… records beside it.")
-    elif zone and host and domain is None:
+    elif zone and host and domain is None and leftover:  # only when records that may be the floor's are really there: after a run that removed them, nothing is said
         aws.say(f"App Runner no longer said which records proved {host} for its certificate (the address was unlinked already)"
-                + ("" if wanted else ", nor where the address pointed") + f", so those were not looked for: if any are left in the zone {zone}, they end with {host}.")
+                + ("" if wanted else ", nor where the address pointed") + f", so these were not touched: {', '.join(r['Name'] + ' ' + r.get('Type', '') for r in leftover)}. "
+                f"Remove any that were this floor's from the zone {zone} yourself.")
     bucket = bucket_name(account)
     aws.say("Left, on purpose:")
     aws.say(f"  its folder {name}/ of the bucket {bucket}: the history it kept, which somebody may want. A floor made again by this name takes it up. "
@@ -1130,6 +1161,79 @@ def delete(aws: Aws, name: str, zone: str | None, role_only: bool = False, now: 
                 f"If you want it gone: aws kms schedule-key-deletion --key-id {key} --pending-window-in-days 30" + (f" (and aws kms delete-alias --alias-name {alias})" if key == meta.get("Arn") else "")))
     aws.say("  at GitHub, the GitHub App and its callback address: this tool never touches them.")
     return 0
+
+
+HOLD = {"pause": ("pause-service", "RUNNING", "PAUSED", "paused"), "resume": ("resume-service", "PAUSED", "RUNNING", "running")}      # what each asks, from what, to what
+
+
+def hold(aws: Aws, name: str, how: str, tries: int = 80) -> int:
+    """`pause` or `resume` one floor, and wait until App Runner says it is done. Only a service of the floor's name
+    in this region that this tool made (tagged project=factory) and that is as the command needs it (running, to be
+    paused; paused, to be resumed). One that is so already is left alone, and said. Nothing else is touched: not its
+    address, its records, its role or what it kept."""
+    ask, before, after, word = HOLD[how]
+    account, region = aws.account(), aws.region()
+    service = service_of(aws, name, services_here(aws))
+    if service is None:
+        raise Stop(f"There is no floor called {name} in {region} (account {account}). Nothing was changed.")
+    arn, status = service["ServiceArn"], service.get("Status")
+    if not is_ours(aws("apprunner", "list-tags-for-resource", "--resource-arn", arn).get("Tags")):
+        raise Stop(f"There is a service called {PREFIX + name}, but this tool did not make it: it has no tag project=factory. Nothing was changed.")
+    if status == after:
+        aws.say(f"{name} is {word} already. Nothing was changed.")
+        return 0
+    if status != before:
+        raise Stop(f"{name}: its service is {status}, not {before.lower()}, so it cannot be {'paused' if how == 'pause' else 'resumed'} now. Nothing was changed: run this again when it is "
+                   f"(`list` shows it).")
+    aws("apprunner", ask, "--service-arn", arn)
+    aws.say(f"{name}: App Runner is {'pausing' if how == 'pause' else 'resuming'} the service {PREFIX + name}. Waiting for it to finish…")
+    aws.sleep(15)                                        # App Runner says what it was for a moment before it begins
+    for _ in range(tries):
+        now = aws("apprunner", "describe-service", "--service-arn", arn, "--query", "Service.Status", text=True)
+        if now == after:
+            break
+        if now != "OPERATION_IN_PROGRESS":
+            raise Stop(f"{name}: App Runner did not {how} the service: it is {now}. Look at it in the App Runner console.")
+        aws.sleep(15)
+    else:
+        raise Stop(f"{name}: App Runner is still {'pausing' if how == 'pause' else 'resuming'} the service after {tries * 15 // 60} minutes. `list` shows when it is done.")
+    if how == "pause":
+        aws.say(f"{name} is paused: it answers nobody and writes nothing, and its service, address and settings are kept. `resume {name}` starts it again, afresh: "
+                "it reads the kept history again, and people sign in again unless it keeps sign-ins.")
+    else:
+        aws.say(f"{name} is running again, started afresh: it has read the kept history as it now is.")
+    return 0
+
+
+class Held:
+    """AWS, for `pause --plan` and `resume --plan`: nothing is asked of anybody. Every command is printed, in order,
+    and answered as for a floor of ours that is as the command needs it."""
+    ACCOUNT = "000000000000"
+
+    def __init__(self, say, region: str, name: str, how: str):
+        self.say, self.name, self.n, self.changed = say, name, 0, False
+        self.arn, (self.ask, self.before, self.after, _) = f"arn:aws:apprunner:{region}:{self.ACCOUNT}:service/{PREFIX}{name}/SERVICE-ID", HOLD[how]
+
+    def __call__(self, cmd, capture_output=True, text=True, input=None):
+        args = list(cmd[1:-2] if cmd[-2:-1] == ["--output"] else cmd[1:])
+        what = " ".join(args[:2])
+        if what == "configure get":
+            return Ran("")
+        self.n += 1
+        self.say(f"{self.n:>3}. aws {shlex.join(args)}")
+        if what == "sts get-caller-identity":
+            return Ran(self.ACCOUNT)
+        if what == "apprunner list-services":
+            return Ran({"ServiceSummaryList": [{"ServiceName": PREFIX + self.name, "ServiceArn": self.arn, "Status": self.before}]})
+        if what == "apprunner list-tags-for-resource":
+            return Ran({"Tags": TAGS})
+        if what == "apprunner describe-service" and self.changed:
+            self.say("     (a real run asks this again every 15 seconds, for up to 20 minutes, until App Runner has finished)")
+            return Ran(self.after)
+        if what == "apprunner describe-service":
+            return Ran({"Service": {"ServiceName": PREFIX + self.name, "ServiceArn": self.arn, "Status": self.before}})
+        self.changed = True
+        return Ran({})
 
 
 class Ran:
@@ -1171,6 +1275,9 @@ class Pretend:
                                                                             "SourceConfiguration": {"ImageRepository": {"ImageConfiguration": {"RuntimeEnvironmentVariables": {"FACTORY_HOSTED": "https://" + self.host}}}}}})
         if what == "apprunner list-tags-for-resource":
             return Ran({"Tags": TAGS})
+        if what == "apprunner describe-custom-domains" and "apprunner disassociate-custom-domain" in self.made:
+            self.say("     (a real run asks this again every 15 seconds, for up to 20 minutes, until App Runner has finished unlinking the address)")
+            return Ran({"DNSTarget": self.target, "CustomDomains": []})
         if what == "apprunner describe-custom-domains":
             return Ran({"DNSTarget": self.target, "CustomDomains": [{"DomainName": self.host, "Status": "active", "CertificateValidationRecords": [self.check]}]})
         if what == "route53 list-resource-record-sets":
@@ -1204,7 +1311,7 @@ def image(aws: Aws, version: str, run=subprocess.run, file: str = "hosting/Docke
     told = run(["git", "show", "HEAD:factory/__init__.py"], capture_output=True, text=True)
     said = re.search(r'__version__ = "([^"]+)"', told.stdout or "") if told.returncode == 0 else None
     if not said or said.group(1) != version:
-        raise Stop(f"This checkout is {'version ' + said.group(1) if said else 'not a checkout of the factory'}, not {version}. Run `image` at the top of a checkout of the version you name.")
+        raise Stop(f"This checkout is {'version ' + said.group(1) if said else 'not a checkout of Open Factory Floor'}, not {version}. Run `image` at the top of a checkout of the version you name.")
     tagged = run(["git", "tag", "--points-at", "HEAD"], capture_output=True, text=True)
     if tagged.returncode != 0 or "v" + version not in (tagged.stdout or "").split():
         raise Stop(f"The commit checked out is not the one tagged v{version}: the image would not be the version it is named for. Check out v{version} (or tag the release first).")
@@ -1250,7 +1357,7 @@ def shown(repos: list[str], room: int = 60) -> str:
 
 
 def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Hosted factory floors on AWS App Runner: list them, make one, update them, take one away.")
+    parser = argparse.ArgumentParser(description="Hosted factory floors on AWS App Runner: list them, make one, update them, pause and resume one, take one away.")
     sub = parser.add_subparsers(dest="what", required=True)
     sub.add_parser("list", help="the floors in this account and region")
     one = sub.add_parser("image", help="build and push the container for a version (run at a checkout of that version)")
@@ -1278,6 +1385,11 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     gone.add_argument("--zone", default="", help="the Route 53 hosted zone id its DNS records were written to: those that still say what App Runner said for this floor are removed")
     gone.add_argument("--plan", action="store_true", help="ask AWS nothing and change nothing: print every aws command `delete` would send, in order")
     gone.add_argument("--role-only", action="store_true", help="remove only the role factory-floor-NAME, when no floor here has it: refused if it was used in the last two days or from another region")
+    for how, words in (("pause", "stop a floor's service and keep everything of it (it answers nobody and writes nothing), and wait until it is paused"),
+                       ("resume", "start a paused floor again, afresh, and wait until it runs")):
+        held = sub.add_parser(how, help=words)
+        held.add_argument("name")
+        held.add_argument("--plan", action="store_true", help="ask AWS nothing and change nothing: print every aws command it would send, in order")
     args = parser.parse_args(argv)
     aws = aws or Aws()
     try:
@@ -1298,6 +1410,17 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                     "for real, and stops, changing nothing, if anything is not as this tool leaves it.")
                 aws = Aws(run=Pretend(say, region, args.name), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
             return delete(aws, args.name, args.zone or None, args.role_only)
+        if args.what in HOLD:
+            if not NAME.fullmatch(args.name):
+                raise Stop("A floor's name is lower-case letters, digits and dashes, starting with a letter.")
+            if args.plan:
+                region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or ""
+                if not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d", region):
+                    raise Stop("--plan asks AWS nothing, so it cannot ask your profile which region: set AWS_REGION.")
+                say = aws.say
+                say(f"REGION {region} (from AWS_REGION). What `{args.what} {args.name}` would send there, in order. NOTHING IS ASKED OF AWS AND NOTHING IS CHANGED.")
+                aws = Aws(run=Held(say, region, args.name, args.what), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
+            return hold(aws, args.name, args.what)
         if args.what == "list":
             return show(aws)
         if args.what == "image":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The factory's API and its app, run on your own machine: see what your factory is, and what it is doing.
+"""Open Factory Floor's API and its app, run on your own machine: see what your factory is, and what it is doing.
 
     python3 -m factory.app --repo OWNER/REPO [--port 8787] [--no-open]      (signed in with `gh`)
 
@@ -1871,11 +1871,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     address = f"http://127.0.0.1:{args.port}/"
     if site.hosted:
-        print(f"The factory app for {project if len(projects) == 1 else ', '.join(projects)} is hosted at https://{site.host}/ (listening on port {args.port}). It has no access of its "
+        print(f"The Open Factory Floor app for {project if len(projects) == 1 else ', '.join(projects)} is hosted at https://{site.host}/ (listening on port {args.port}). It has no access of its "
               f"own: each person signs in with GitHub ({'one click' if secret else 'a code to type'}) and it reads{' and decides' if args.decide else ''} as them. "
               f"Let in: those GitHub lets {args.let_in} to {'the project' if len(projects) == 1 else 'a project, to that project'}.", flush=True)
     else:
-        print(f"The factory app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
+        print(f"The Open Factory Floor app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
     if site.hosted:
         pass
     elif args.sign_in:

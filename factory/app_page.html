@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The factory floor</title>
+<title>Open Factory Floor</title>
 <style>
   :root {
     --floor: #efece3; --card: #fffdf8; --ink: #23211d; --soft: #6a655a; --rule: #d6d0c0;
@@ -140,14 +140,14 @@
 </head>
 <body>
 <header>
-  <h1>The factory floor</h1>
+  <h1>Open Factory Floor</h1>
   <span class="project" id="project"></span><select class="project" id="floors" hidden aria-label="Which factory floor" title="The factory floors open to you here. Choose one to go to it."></select>
   <span class="meta"><span id="who"></span><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button></span>
 </header>
 <div id="notices"></div>
 <section id="signin" hidden>
   <h2>Sign in to see this factory</h2>
-  <p>This copy of the app has no access of its own. Sign in with GitHub and it shows you the factory with your access, and anything you decide here is done on GitHub as you.</p>
+  <p>This copy of Open Factory Floor has no access of its own. Sign in with GitHub and it shows you the factory with your access, and anything you decide here is done on GitHub as you.</p>
   <p id="signin-who" hidden></p>
   <p id="signin-kept" hidden></p>
   <p id="signin-ended" hidden>Your sign-in here has ended. Sign in again to carry on.</p>
@@ -382,7 +382,7 @@ function fillCost(box, got, wrong) {
       add(el("div", "tile"), el("b", null, money(r.machine_usd + r.model_usd)), el("span", null, "in all, at list price"))));
     if (!r.exact) box.append(el("p", "quiet", "A run counts from its start to its end, so one that waited (for a machine, or for a person's approval) counts its wait."));
     if (r.cut_short) box.append(el("p", "warn", "Not all of it: on at least one day there were more runs than GitHub will list, so the figures are short."));
-    if (!r.model_calls && r.model_runs_read) box.append(el("p", "quiet", "No model call has left a note yet: notes begin with factory version 0.59.0."));
+    if (!r.model_calls && r.model_runs_read) box.append(el("p", "quiet", "No model call has left a note yet: notes begin with Open Factory Floor version 0.59.0."));
     box.append(el("div", "k", "By kind of work"));
     box.append(table(["workflow", "runs", "minutes", "machines", "calls", "model"], r.workflows.map(w => [w.what || w.workflow, w.runs, Object.values(w.minutes || {}).reduce((a, b) => a + b, 0), money(w.machine_usd), w.calls || "", w.calls ? money(w.model_usd) : ""])));
     if ((r.names_not_checked || []).length) box.append(el("p", "warn", "Not checked: GitHub would not let " + r.names_not_checked.join(", ") + " be read, so whether it is the factory's is not known. It is listed as the project's own, and no model calls were read for it."));

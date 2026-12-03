@@ -210,7 +210,7 @@ def send_back(gh, cfg: dict, report: dict, number: int, reason, who: str | None,
                       "it would stay ready to merge. Reject it to the bin instead, or say what you want on GitHub.")
     own = bool(who) and who == change.get("author")
     body = "\n".join([f"<!-- independent-review sha={change['head']} verdict=findings -->", "",
-                      f"Sent back by {'@' + who if who else 'a person'}, who looked at this change in the factory app and decided it needs altering before it is merged."
+                      f"Sent back by {'@' + who if who else 'a person'}, who looked at this change in the Open Factory Floor app and decided it needs altering before it is merged."
                       + (" They are also its author." if own else ""),
                       "This is that person's decision, recorded so that the factory holds the change. It is not an independent review of the code: nothing here says what was read or tested.",
                       "", "**In short**", *[f"- {line}" for line in lines]])
@@ -233,7 +233,7 @@ def to_the_bin(gh, cfg: dict, report: dict, number: int, reason, who: str | None
         raise Refused("That change is already in the bin.")
     send(gh, f"issues/{number}/labels", {"labels": [label]}, opener)
     try:
-        send(gh, f"issues/{number}/comments", {"body": "\n".join([f"Sent to the bin by {'@' + who if who else 'a person'} from the factory app: rejected as it stands.", "", *[f"- {line}" for line in lines]])}, opener)
+        send(gh, f"issues/{number}/comments", {"body": "\n".join([f"Sent to the bin by {'@' + who if who else 'a person'} from the Open Factory Floor app: rejected as it stands.", "", *[f"- {line}" for line in lines]])}, opener)
     except Refused as e:
         return {"did": "bin", "change": number, "label": label, "reason_posted": False, "note": f"It is in the bin, but your reason could not be posted ({e}) Add it on GitHub."}
     return {"did": "bin", "change": number, "label": label, "reason_posted": True}

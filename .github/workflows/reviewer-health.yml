@@ -37,7 +37,7 @@ on:
   workflow_call:
     inputs:
       factory_ref:
-        description: The version of the factory to run. Use the same commit id as in `uses:`.
+        description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
         type: string
         required: true
       model:

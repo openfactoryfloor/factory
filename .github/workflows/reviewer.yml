@@ -44,15 +44,15 @@ name: reviewer
 #            repository cannot post one that counts. Pass the same key to your gate workflow.
 # Nothing here may ever check out `github.event.pull_request.head` or run a file from it.
 #
-# PINNING. As for review-gate.yml: pin `uses:` and `factory_ref` to the same full commit id. That commit fixes the
-# factory's code, the checkout action, PyYAML (by hash) and the model's program (reviewer-runtime/package-lock.json,
+# PINNING. As for review-gate.yml: pin `uses:` and `factory_ref` to the same full commit id. That commit fixes
+# Open Factory Floor's code, the checkout action, PyYAML (by hash) and the model's program (reviewer-runtime/package-lock.json,
 # by hash; its install scripts are not run, and the one step it needs is run by name).
 
 on:
   workflow_call:
     inputs:
       factory_ref:
-        description: The version of the factory to run. Use the same commit id as in `uses:`.
+        description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
         type: string
         required: true
       context:

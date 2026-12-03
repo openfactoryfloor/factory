@@ -26,7 +26,7 @@ intake:
 
 When a judge is named, **it decides the level of the whole change**. The factory file's `risk` list and `skip_when_only` are not used for that.
 
-It needs factory v0.8.0 or later. An earlier gate ignores the key and uses the lists, so **keep the lists in the factory file until every workflow that reads it is on v0.8.0 or later**: with the lists gone, an earlier gate would call every change ordinary code and nothing high risk. A `judge` block that is malformed makes the gate report `error` on every pull request until it is mended.
+It needs Open Factory Floor v0.8.0 or later. An earlier gate ignores the key and uses the lists, so **keep the lists in the factory file until every workflow that reads it is on v0.8.0 or later**: with the lists gone, an earlier gate would call every change ordinary code and nothing high risk. A `judge` block that is malformed makes the gate report `error` on every pull request until it is mended.
 
 ## What the judge is given and must answer
 

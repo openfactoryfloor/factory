@@ -209,6 +209,17 @@ def key_alias(name: str) -> str:
     return f"alias/{PREFIX}{name}-sign-ins"
 
 
+def of_our_kind(meta: dict) -> bool:
+    """Is this a key of the one kind `make_key` makes: a symmetric key of the account's own, for locking and
+    unlocking, with AWS's own key material, living in this one region and in KMS itself. A multi-region key
+    (`MultiRegion`, or an id that begins `mrk-`) is refused whatever else it is: it has copies in other regions,
+    each with a policy and grants of its own that looking at this one does not show. So is a key kept in a
+    store outside KMS."""
+    return ((meta.get("KeyManager"), meta.get("KeyUsage"), meta.get("KeySpec"), meta.get("Origin", "AWS_KMS")) == ("CUSTOMER", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT", "AWS_KMS")
+            and not meta.get("MultiRegion") and not meta.get("MultiRegionConfiguration") and not str(meta.get("KeyId") or "").startswith("mrk-")
+            and not meta.get("CustomKeyStoreId") and not meta.get("XksKeyConfiguration"))
+
+
 def key_there(aws: Aws, name: str, account: str, region: str) -> str | None:
     """The floor's own key for locking the sign-ins it keeps, found by its alias: its whole name (ARN), or None when
     there is none yet. A key of that alias that cannot be the floor's stops everything: one this tool did not make
@@ -221,8 +232,8 @@ def key_there(aws: Aws, name: str, account: str, region: str) -> str | None:
     whole = KEY_ARN.fullmatch(meta.get("Arn") or "")
     if not whole or (whole.group(2), whole.group(1)) != (account, region):
         raise Stop(f"KMS did not say that {alias} is a key in this account and region ({account}, {region}). Nothing was changed.")
-    if (meta.get("KeyManager"), meta.get("KeyUsage"), meta.get("KeySpec"), meta.get("Origin", "AWS_KMS")) != ("CUSTOMER", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT", "AWS_KMS"):
-        raise Stop(f"The key called {alias} is not of the kind this tool makes (a symmetric key of your own, for locking and unlocking). Nothing was changed.")
+    if not of_our_kind(meta):
+        raise Stop(f"The key called {alias} is not of the kind this tool makes (a symmetric key of your own, for locking and unlocking, in this one region). Nothing was changed.")
     if meta.get("KeyState") != "Enabled":
         raise Stop(f"The key called {alias} is {meta.get('KeyState') or 'in no state KMS would say'}: switched off, or marked to be deleted. Nothing was changed: "
                    "enable it again in the KMS console, or delete the alias there and run this again to have a new key made.")
@@ -307,8 +318,8 @@ def key_unnamed(aws: Aws, name: str, account: str, region: str) -> str | None:
                    + left.replace("Look at it", "Look at each").replace("if it is not yours, schedule its deletion; if it is, and is as it should be, give it", "schedule the deletion of any that is not yours, and give the one that is"))
     key, meta = found[0]
     why = ""
-    if (meta.get("KeyManager"), meta.get("KeyUsage"), meta.get("KeySpec"), meta.get("Origin", "AWS_KMS")) != ("CUSTOMER", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT", "AWS_KMS"):
-        why = "it is not of the kind this tool makes (a symmetric key of your own, for locking and unlocking)"
+    if not of_our_kind(meta):
+        why = "it is not of the kind this tool makes (a symmetric key of your own, for locking and unlocking, in this one region)"
     elif meta.get("KeyState") != "Enabled":
         why = f"it is {meta.get('KeyState')}, not switched on"
     elif aws("kms", "list-aliases", "--key-id", key).get("Aliases"):

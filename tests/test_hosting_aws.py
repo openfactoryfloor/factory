@@ -933,7 +933,8 @@ class SignInsKept(unittest.TestCase):
         def no_keep(cloud):
             del env_of(cloud, "shop")["FACTORY_KEEP"]
         for spoil, words in ((untagged, "this tool did not make"), (tagged(KeyState="Disabled", Enabled=False), "is Disabled"), (tagged(KeyState="PendingDeletion", Enabled=False), "is PendingDeletion"),
-                             (tagged(KeySpec="RSA_2048"), "not of the kind this tool makes"), (tagged(KeyUsage="SIGN_VERIFY"), "not of the kind"), (tagged(KeyManager="AWS"), "not of the kind"),
+                             (tagged(KeySpec="RSA_2048"), "not of the kind this tool makes"), (tagged(KeyUsage="SIGN_VERIFY"), "not of the kind"), (tagged(KeyManager="AWS"), "not of the kind"), (tagged(MultiRegion=True), "not of the kind"), (tagged(KeyId="mrk-0123456789abcdef0123456789abcdef"), "not of the kind"),
+                             (tagged(MultiRegionConfiguration={"MultiRegionKeyType": "PRIMARY"}), "not of the kind"), (tagged(CustomKeyStoreId="cks-1234567890abcdef0"), "not of the kind"),
                              (tagged(Arn=f"arn:aws:kms:{REGION}:999999999999:key/x"), "in this account and region"), (tagged(Arn=f"arn:aws:kms:us-east-1:{ACCOUNT}:key/x"), "in this account and region"),
                              (open_role, "can be taken by others"), (other_things, "allows other things"), (no_keep, "nowhere to keep sign-ins")):
             cloud = Cloud(service("shop"))
@@ -1040,7 +1041,7 @@ class SignInsKept(unittest.TestCase):
 
     def test_a_key_tagged_for_this_floor_that_is_not_as_the_tool_makes_one_is_refused_by_name_and_no_key_is_made(self):
         for how, why in (*self.WIDENED, (dict(alias="alias/something-else"), "it has a name already, and not this floor's"), (dict(KeyState="Disabled"), "it is Disabled, not switched on"),
-                         (dict(KeyUsage="SIGN_VERIFY"), "not of the kind this tool makes")):
+                         (dict(KeyUsage="SIGN_VERIFY"), "not of the kind this tool makes"), (dict(MultiRegion=True), "not of the kind this tool makes"), (dict(CustomKeyStoreId="cks-1234567890abcdef0"), "not of the kind this tool makes")):
             for argv in ((*self.ARGS, "--keep-sign-ins", "on"), ("update", "shop", "--keep-sign-ins", "on")):
                 cloud = Cloud(*([service("shop")] if argv[0] == "update" else []))
                 arn = self.planted(cloud, **how)

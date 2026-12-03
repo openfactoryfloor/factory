@@ -56,6 +56,7 @@ python3 hosting/aws_floor.py update shop --decide on
 python3 hosting/aws_floor.py update shop --repo OWNER/REPO --repo OWNER/OTHER      # the floor's projects become exactly these
 python3 hosting/aws_floor.py update shop --secret factory/shop-sign-in             # one-click sign-in; `--secret none` takes it away
 python3 hosting/aws_floor.py update shop --keep-sign-ins on                        # people stay signed in across a restart; `off` ends that
+python3 hosting/aws_floor.py delete shop --zone ZONE_ID                            # take one floor away (`--plan` first shows what it would send)
 ```
 
 - **`create`** makes what a floor needs and nothing more: one small service running one copy, a role that can read and write the floor's own folder of one private bucket in your own account (so one floor cannot read another's history, and a bucket of the same name in somebody else's account is never used), and the address. With `--zone` it writes the DNS records to that Route 53 zone, never over a name that already says something else; without, it prints them for you to add. A floor only looks unless you give `--decide`. Everything that can be refused is asked before anything is made: a role of the floor's name that allows other things, a bucket of the shared name that is not the tool's, and, with `--zone`, the address already in the zone. Run again, it carries on from where it stopped and makes nothing twice. It knows the bucket is its own by the tag `project=factory`, which it puts on last: a bucket without it that is empty, untagged and has no rule of anybody else's is one whose setting up was stopped part-way, and is finished. Any other bucket of that name is never taken over: `create` stops and changes nothing. So leave that tag on; if it is taken off a bucket in use, put it back.
@@ -68,6 +69,23 @@ python3 hosting/aws_floor.py update shop --keep-sign-ins on                     
 It costs what one small always-on App Runner service costs, for each floor, and a few pence of storage. A floor that keeps sign-ins has a KMS key of its own as well: about a dollar a month.
 
 **What it has been run against.** Everything the tool does is tested against a made-up AWS (`tests/test_hosting_aws.py`). The parts for several projects, for the secret and for keeping sign-ins, below, were first run against that only. They have since been run against AWS itself, on the project's own floor: several projects on one floor and the secret by reference on 2 December 2026 (version 0.69.0), and keeping sign-ins on 2 and 3 December (versions 0.72.0 and 0.74.0), where a person signed in before an update was still signed in after the restart. What has not been run for real is said where it applies: a redeploy picking up a changed secret value, and `--keep-sign-ins off`. The commands it sends are few and are named below, so they can be checked against AWS's own documentation.
+
+### Taking a floor away
+
+```
+python3 hosting/aws_floor.py delete shop --zone ZONE_ID --plan      # prints every aws command it would send, in order; asks AWS nothing
+python3 hosting/aws_floor.py delete shop --zone ZONE_ID
+```
+
+`delete` takes away one floor, the one named, and nothing else: there is no `--all`. It asks everything first, and if anything is not as this tool leaves it, it stops and removes nothing, saying what it found: a service of the name without the tag `project=factory`, or that runs with another role, or that answers at an address this tool did not give it; a floor in the middle of anything but being deleted (it says what); a role of the floor's name without the tag, with a policy this tool does not write or any attached policy, or that others than App Runner's running containers may take.
+
+**What goes, in this order.** First the DNS records it wrote to the zone (with `--zone`): the address's own record and the ones that proved it for the certificate, as App Runner says them, each removed only if it still says exactly that; a record that says anything else is left, and named. They go first, so that no name of yours points at a service that is going. Then the address is unlinked from the service, the service is deleted, and the tool waits until App Runner has finished. Then the role's policies, and the role. Without `--zone` no record is touched, and the ones to remove where the domain is kept are printed.
+
+**What stays, and is said by name**: the floor's folder of the bucket (the history it kept, which somebody may want; a floor made again by the name takes it up); the bucket, the images, the one-copy setting and the role App Runner pulls images with, which every floor shares; the secret, if it had one; and its KMS key, if it kept sign-ins. A key is never deleted by this tool, because a deleted key cannot be brought back and nothing it locked can be opened again: it goes on costing about a dollar a month, and the tool prints the `aws kms schedule-key-deletion` command for you to run if you want it gone.
+
+**Stopped part-way, run it again.** Every step finds what is left and carries on. A floor whose service App Runner is already deleting is waited for, and the rest finished. Once the service is gone App Runner can no longer say which records were the floor's, which is why they are removed first.
+
+**What it asks of AWS for this**, besides what `create` asks: `apprunner list-tags-for-resource`, `list-operations`, `disassociate-custom-domain` and `delete-service`, and `iam delete-role`. It has been run only against the made-up AWS so far, not yet against AWS itself.
 
 ### Several projects on one floor
 

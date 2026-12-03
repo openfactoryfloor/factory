@@ -168,6 +168,11 @@ class CannotAnswer(Exception):
     """The question was a fair one and could not be answered now. The message is safe to show."""
 
 
+class NotYet(CannotAnswer):
+    """There is no reading to show yet, and one is being made: asking again shortly will have it (`reading` in the
+    answer says so to the page). Only a server that leaves its readings to be done later says this (shared.py)."""
+
+
 class SignedOut(Exception):
     """GitHub says no to this person on every project here, so their sign-in was ended. The message is safe to show."""
 
@@ -1020,7 +1025,7 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
     except SignedOut as e:
         return 401, {"error": str(e), "sign_in": True, "ended": "no_access"}
     except CannotAnswer as e:
-        return 503, {"error": str(e)}
+        return 503, {"error": str(e), **({"reading": True} if isinstance(e, NotYet) else {})}
     return 200, body
 
 
@@ -1602,7 +1607,10 @@ def said_page(title: str, words: list[str], ways=AGAIN, go: str = "") -> bytes:
                             script=f"<script>location.replace({json.dumps(go)});</script>" if go else "").encode("utf-8")
 
 
-def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None, site: Site | None = None, callers: Callers | None = None):
+def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None, site: Site | None = None, callers: Callers | None = None, proxied: bool = True):
+    """The request handler. `proxied`: there may be a proxy of ours in front, whose X-Forwarded-For says who is
+    calling when the connection comes from where such a proxy is (`caller`). False where whoever hands the request
+    over states the caller's address itself (AWS Lambda, on_lambda.py): then no header is ever believed about it."""
     site = site or Site()
     callers = callers or (Callers() if site.hosted else None)
     one_click = bool(signins is not None and signins.one_click and site.hosted)
@@ -1613,6 +1621,10 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version, sys_version = "factory", ""      # it does not say what it is built with
         timeout = 30 if site.hosted else None            # a hosted server does not wait for ever on a caller who says nothing
+
+        def _caller(self) -> str:
+            """Who this request is counted as coming from (`caller`)."""
+            return caller(self.headers.get("X-Forwarded-For") if proxied else None, self.client_address[0])
 
         def _held(self, name: str) -> str | None:
             try:
@@ -1682,7 +1694,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 # Begun from this server's own page, or typed in: not by a page on another website.
                 if (self.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":
                     return self._said(403, "Begin from the factory's own page", ["A sign-in is begun from this factory's own page, not from another website."], (("/", "Go to the factory"),))
-                if callers is not None and not callers.allow(caller(self.headers.get("X-Forwarded-For"), self.client_address[0])):
+                if callers is not None and not callers.allow(self._caller()):
                     return self._said(429, "Too many sign-ins", ["Too many sign-ins were begun from where you are.", "Try again in ten minutes."], (("/", "Back to the factory"),))
                 was = self._sid()
                 signins.out(was)                             # whoever was signed in from this browser is not any more,
@@ -1768,7 +1780,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             if signins is not None and where in ("/api/v1/sign-in", "/api/v1/sign-in/check", "/api/v1/sign-out"):
                 try:
                     if where == "/api/v1/sign-in":
-                        if callers is not None and not callers.allow(caller(self.headers.get("X-Forwarded-For"), self.client_address[0])):
+                        if callers is not None and not callers.allow(self._caller()):
                             return self._json(429, {"error": "Too many sign-ins were begun from where you are. Try again in ten minutes."})
                         signins.out(self._sid())
                         sid, show = signins.begin()
@@ -1847,6 +1859,63 @@ def find_projects(named: list[str], environ, run=subprocess.run) -> tuple[list[s
 
 
 def main(argv: list[str] | None = None) -> int:
+    made = build(argv)
+    if not isinstance(made, Built):
+        return made
+    args, site, projects, secret, project = made.args, made.site, made.projects, made.one_click, made.projects[0]
+    try:
+        server = http.server.ThreadingHTTPServer((args.bind or ("0.0.0.0" if site.hosted else "127.0.0.1"), args.port), made.handler())
+    except OSError:
+        print(f"Port {args.port} cannot be listened on here: give another with --port.", file=sys.stderr)
+        return 2
+    address = f"http://127.0.0.1:{args.port}/"
+    if site.hosted:
+        print(f"The factory app for {project if len(projects) == 1 else ', '.join(projects)} is hosted at https://{site.host}/ (listening on port {args.port}). It has no access of its "
+              f"own: each person signs in with GitHub ({'one click' if secret else 'a code to type'}) and it reads{' and decides' if args.decide else ''} as them. "
+              f"Let in: those GitHub lets {args.let_in} to {'the project' if len(projects) == 1 else 'a project, to that project'}.", flush=True)
+    else:
+        print(f"The factory app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
+    if site.hosted:
+        pass
+    elif args.sign_in:
+        print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It has no access of its own: each person signs in with GitHub on the page, and it reads"
+              + (" and decides" if args.decide else "") + " as them.")
+    else:
+        print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It reads GitHub with your access" + (", and with --decide it will release what is held or give a go-ahead "
+          "when you press and confirm it on the page: as you, on GitHub." if args.decide else " and changes nothing."))
+    if not args.no_open and not site.hosted:
+        threading.Timer(0.4, lambda: webbrowser.open(address)).start()
+    if site.hosted:                                      # a container is stopped with SIGTERM: stop cleanly, at once
+        signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        server.server_close()
+    return 0
+
+
+
+class Built:
+    """A server made ready and not yet answering anybody: everything `build` settled. `handler()` makes the
+    request handler (and, where people sign in, their sign-ins: `signins`). `main` listens with it; on AWS Lambda
+    nothing listens, and on_lambda.py hands it one request at a time."""
+
+    def __init__(self, args, site: Site, projects: list, one_click: bool, shared: bool, make, later=()):
+        self.args, self.site, self.projects, self.one_click, self.shared, self._make, self.signins = args, site, projects, one_click, shared, make, None
+        self.later = list(later)     # tidying that need not be done before anybody is answered: for whoever runs this to do once, when it has the time
+
+    def handler(self):
+        made, self.signins = self._make()
+        return made
+
+
+def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: bool = True):
+    """Read what the server was told (the command line, and the environment beside it), refuse in words whatever
+    cannot be, and make everything ready: a `Built`, or the code to stop with when nothing may be started (why
+    has then been said). `sharing`: more for the sign-ins of a server whose copies share a store (shared.SignIns),
+    from whoever runs this in another way than `main` does. `proxied`: as `handler`."""
     parser = argparse.ArgumentParser(description="See your factory: its lines, and what is on them now. Runs on this machine only.")
     parser.add_argument("--repo", action="append", default=[], help="OWNER/REPO (default: GITHUB_REPOSITORY, or this checkout's origin). With --hosted it may be given more "
                         "than once (or GITHUB_REPOSITORIES may hold several, with commas between): one server, several projects, one sign-in.")
@@ -1927,8 +1996,25 @@ def main(argv: list[str] | None = None) -> int:
     # The GitHub App's client secret, for the one-click sign-in. From the environment alone (what is typed after a
     # command shows in the machine's list of what is running), taken out of it at once, and never printed.
     secret = os.environ.pop("FACTORY_SIGN_IN_SECRET", "")
+    # Or, where the platform cannot hand a secret over that way (AWS Lambda): the name of the secret in AWS Secrets
+    # Manager, and the server reads it itself, once, now, with its own role (secret.py). It is then held exactly as
+    # the environment's is. If it cannot be read nothing is started: a server meant to sign people in with one
+    # click never comes up signing them in with a code instead, and never offers a click it cannot finish.
+    source = os.environ.get("FACTORY_SIGN_IN_SECRET_FROM", "")
+    if source and secret:
+        print("FACTORY_SIGN_IN_SECRET and FACTORY_SIGN_IN_SECRET_FROM were both given: give one. Nothing was started.", file=sys.stderr)
+        return 2
+    if source and not site.hosted:
+        print("FACTORY_SIGN_IN_SECRET_FROM is for --hosted only, where GitHub has an address to send people back to. Here people sign in with a code, and it is not read.", file=sys.stderr)
+    elif source:
+        from . import secret as kept_secret              # noqa: PLC0415  loaded only by a server told to read its secret itself
+        try:
+            secret = kept_secret.fetch(source, os.environ)
+        except kept_secret.SecretError as e:
+            print(f"FACTORY_SIGN_IN_SECRET_FROM: {e} Nothing was started: people sign in here with one click or not at all.", file=sys.stderr, flush=True)
+            return 2
     if secret and not signin.SECRET.fullmatch(secret):
-        print("FACTORY_SIGN_IN_SECRET does not look like a GitHub App's client secret: it is one unbroken run of letters and digits. It was not used.", file=sys.stderr)
+        print(f"{'What FACTORY_SIGN_IN_SECRET_FROM names' if source else 'FACTORY_SIGN_IN_SECRET'} does not look like a GitHub App's client secret: it is one unbroken run of letters and digits. It was not used.", file=sys.stderr)
         return 2
     if secret and not site.hosted:
         print("FACTORY_SIGN_IN_SECRET is for --hosted only, where GitHub has an address to send people back to. Here people sign in with a code, and it is not used.", file=sys.stderr)
@@ -1948,7 +2034,7 @@ def main(argv: list[str] | None = None) -> int:
     if not token and not args.sign_in:
         print("No GitHub access found: sign in with `gh auth login`, or set GITHUB_TOKEN to a token that can read the repository.", file=sys.stderr)
         return 2
-    history, staying, places = None, None, None
+    history, staying, places, later = None, None, None, []
     if args.keep:
         try:
             keeper = keep.keeper(args.keep, os.environ)
@@ -1973,7 +2059,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"The store: {e}", file=sys.stderr, flush=True)
             print(f"This copy shares {table} with any other copy of this server, and keeps each project's history and cost report in {keeper}. Sessions are kept in the "
                   "table, every token locked by AWS KMS. People stay signed in across a restart.", flush=True)
-            stay.forget(keeper, say=lambda text: print(text, file=sys.stderr, flush=True))
+            # (Sign-ins an earlier run without a store kept in the bucket are removed. It is two asks of the bucket:
+            # a server that must be quick to start does it later, with its other work: `Built.later`.)
+            tidy = lambda: stay.forget(keeper, say=lambda text: print(text, file=sys.stderr, flush=True))      # noqa: E731
+            later.append(tidy) if (sharing or {}).get("later") else tidy()
         elif len(projects) == 1:                         # one project: kept where it always was
             history = kept_history.History(keeper=keeper, name=keep.name_for(project), say=said)
             print(f"The history is kept in {keeper}: " + ("what was kept has been read back." if history.reading else "nothing was kept there yet, or it could not be read."), flush=True)
@@ -1993,44 +2082,20 @@ def main(argv: list[str] | None = None) -> int:
                   f"until the week their sign-in lasts is up. {staying.read_back} kept from before.", flush=True)
         else:                                            # not kept: and so nothing an earlier run kept is left behind
             stay.forget(keeper, say=lambda text: print(text, file=sys.stderr, flush=True))
-    try:
-        server = http.server.ThreadingHTTPServer((args.bind or ("0.0.0.0" if site.hosted else "127.0.0.1"), args.port),
-                                                 handler(None, PAGE.read_bytes(), shared.SignIns(args.sign_in, project if len(projects) == 1 else projects, table, locker, "https://" + site.host,
-                                                                                                deciding=args.decide, let_in=args.let_in, secret=secret, places=places,
-                                                                                                say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True)),
-                                                         site, shared.Callers(table)) if table is not None
-                                                 else handler(None, PAGE.read_bytes(), SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "",
-                                                                                         history=history, secret=secret, address="https://" + site.host if site.hosted else "", staying=staying), site) if args.sign_in
-                                                 else handler(Projects({project: token}, deciding=args.decide), PAGE.read_bytes()))
-    except OSError:
-        print(f"Port {args.port} cannot be listened on here: give another with --port.", file=sys.stderr)
-        return 2
-    address = f"http://127.0.0.1:{args.port}/"
-    if site.hosted:
-        print(f"The factory app for {project if len(projects) == 1 else ', '.join(projects)} is hosted at https://{site.host}/ (listening on port {args.port}). It has no access of its "
-              f"own: each person signs in with GitHub ({'one click' if secret else 'a code to type'}) and it reads{' and decides' if args.decide else ''} as them. "
-              f"Let in: those GitHub lets {args.let_in} to {'the project' if len(projects) == 1 else 'a project, to that project'}.", flush=True)
-    else:
-        print(f"The factory app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
-    if site.hosted:
-        pass
-    elif args.sign_in:
-        print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It has no access of its own: each person signs in with GitHub on the page, and it reads"
-              + (" and decides" if args.decide else "") + " as them.")
-    else:
-        print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It reads GitHub with your access" + (", and with --decide it will release what is held or give a go-ahead "
-          "when you press and confirm it on the page: as you, on GitHub." if args.decide else " and changes nothing."))
-    if not args.no_open and not site.hosted:
-        threading.Timer(0.4, lambda: webbrowser.open(address)).start()
-    if site.hosted:                                      # a container is stopped with SIGTERM: stop cleanly, at once
-        signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print()
-    finally:
-        server.server_close()
-    return 0
+
+    def make():
+        page = PAGE.read_bytes()
+        how = {} if proxied else {"proxied": False}
+        if table is not None:
+            signins = shared.SignIns(args.sign_in, project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide, let_in=args.let_in,
+                                     secret=secret, places=places, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True), **(sharing or {}))
+            return handler(None, page, signins, site, shared.Callers(table), **how), signins
+        if args.sign_in:
+            signins = SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "", history=history, secret=secret,
+                              address="https://" + site.host if site.hosted else "", staying=staying)
+            return handler(None, page, signins, site, **how), signins
+        return handler(Projects({project: token}, deciding=args.decide), page), None
+    return Built(args, site, projects, bool(secret), table is not None, make, later)
 
 
 if __name__ == "__main__":

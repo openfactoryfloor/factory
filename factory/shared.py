@@ -81,6 +81,13 @@ LEASE = 60                       # how long a piece of work's lease lasts withou
 BEAT = 15                        # how often a copy that is still working takes its lease again
 ACT_WAIT = 30                    # how long a decision waits for somebody else's turn to end before it is refused, with nothing sent
 JOB_GRACE = 10                   # a reading left to be done and not begun by anybody after this long is done by the next request that wants it
+WATCH_GAPS = (60, 120, 240)      # on a copy that leaves its readings for later (`Room.later`), where every reading is a run that is paid for: after a
+                                 # decision the first watch reads at once, the next no sooner than a minute after it, then two minutes, then four
+JOB_START = 15                   # on a copy that leaves its work for later: a job still waiting this long after it was left, with no copy at work on
+                                 # it, is asked for again (the run that was to do it never began). Sooner, or while a copy is at it, nobody is asked
+JOB_TRIES = 3                    # how many times one piece of work left to be done is begun. One that was begun this often and never ended (each
+                                 # copy that took it died, or was cut off for taking too long) is not begun again: it is said to have failed
+FIRST = "This project is being read from GitHub for the first time here. It takes up to a minute: ask again shortly."
 
 
 def name_of(text: str) -> str:
@@ -100,6 +107,21 @@ def change(store, key: str, how, until=None, tries: int = TRIES):
             return new
         time.sleep(random.uniform(0, 0.01 * (attempt + 1)))      # two copies that clashed do not clash again in step
     raise stores.Unreachable("The store was too busy to take a change. Try again in a moment.")
+
+
+def later_of(one, other):
+    """Of two readings, the one made later; `one` when it cannot be told. Each reading is numbered as it is begun
+    (`serial`: a counter in the store, the same for every copy, so no copy's clock comes into it). A reading
+    without a number (the store would not count just then, or it was kept before readings were numbered) is
+    ordered by the time written in it."""
+    if not isinstance(other, dict) or "as_of" not in other:
+        return one
+    if not isinstance(one, dict) or "as_of" not in one:
+        return other
+    a, b = one.get("serial"), other.get("serial")
+    if type(a) is int and type(b) is int and a != b:
+        return other if b > a else one
+    return other if str(other.get("as_of") or "") > str(one.get("as_of") or "") else one
 
 
 def quietly(work) -> None:
@@ -156,20 +178,24 @@ class SignIns(app.SignIns):
     shared = True                    # said in /me: a restart leaves people signed in
 
     def __init__(self, client_id: str, project, store, key, address: str, deciding: bool = False, opener=signin.straight, clock=time.time, make=None, let_in: str = "",
-                 standing=None, secret: str = "", say=None, places=None, start=None):
+                 standing=None, secret: str = "", say=None, places=None, start=None, own_clock=None, later: bool = False):
         super().__init__(client_id, project, deciding, opener, clock, make, let_in, standing, secret=secret, address=address)
         self.store, self.key, self.server, self.say = store, key, address, say or (lambda text: None)
+        # `own_clock`: the clock for what a copy only remembers for itself (how old a reading is, when the door last
+        # said yes), where the usual one cannot be relied on. `later`: this copy never reads GitHub inside a
+        # request; every reading and cost report is left as a job (`Room.later`). Both are for AWS Lambda (on_lambda.py).
+        self.own_clock, self.later = own_clock, bool(later)
         # What the people let in to a project share is in the store too (`Room`, below). `places`: for each
         # project, (where its large things are kept, what its history is called there, what its cost report is).
         if places is not None and let_in:
-            self.rooms = {name: Room(name, app.LET_IN[let_in], store, *places[name], clock=clock, say=self.say) for name in self.projects}
+            self.rooms = {name: Room(name, app.LET_IN[let_in], store, *places[name], clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {})) for name in self.projects}
             self.room = self.rooms.get(self.project)
             self.make = make or self._person
             # What is left to be done later is done by whichever copy next has the chance (`run_jobs`). Here that is
             # a thread of this copy's; a later stage puts its own way of running `run_jobs` in its place (`start`).
             start = start or (lambda work: threading.Thread(target=work, daemon=True).start())
             for name, room in self.rooms.items():
-                room.kick = lambda name=name: start(lambda: self.run_jobs(name))
+                room.kick, room.later = (lambda name=name: start(lambda: self.run_jobs(name))), self.later
         self.local, self.marks = {}, {}          # {a session's hash: what this copy remembers of it}; {hash: whose turn it is to bring it here}
         self.shut, self.told = None, set()       # when KMS last said the key itself cannot be used; what has been said in the log already
         self.usual_at = None
@@ -670,6 +696,8 @@ class SignIns(app.SignIns):
             if held.unsaved and not self._save(name, held):
                 return None
             now = self.clock()
+            if self._refused_at(held) is not None:       # GitHub has refused this very pair, and the record has not moved on since (`_here` has just looked)
+                return self._still_refused(name, held)
             if sent is not None:
                 if held.token != sent:
                     return held.token                    # renewed while this one waited
@@ -697,6 +725,12 @@ class SignIns(app.SignIns):
                 if found.version != held.version:
                     self._adopt(name, held, found)
                     return held.token
+                # GitHub is not offered a refresh token it has already refused: another copy's refusal of this very
+                # pair is written in the store, and is taken as this copy's own.
+                noted = self.store.get("refused/" + name)
+                if noted is not None and noted.value.get("version") == held.version and isinstance(noted.value.get("at"), (int, float)):
+                    held.refused = (held.version, min(now, noted.value["at"]))
+                    return self._still_refused(name, held)
                 try:
                     pair = signin.renew(self.client_id, held.refresh, self._secret() if held.web else None, self.opener)
                 except Exception:  # noqa: BLE001  GitHub could not be asked, which says nothing either way: the token held may still be good
@@ -705,7 +739,7 @@ class SignIns(app.SignIns):
                 if held.over:                            # signed out while GitHub was being asked: nothing is kept
                     return None
                 if pair is None:
-                    return self._said_no(name, held, fall_back)
+                    return self._said_no(name, held)
                 lasts = pair.get("lasts")
                 held.token, held.refresh, held.tried = pair["token"], pair.get("refresh") if lasts else None, None
                 held.token_until, held.early = (now + lasts if lasts else None), (min(app.RENEW_BEFORE, lasts / 2) if lasts else 0)
@@ -720,7 +754,7 @@ class SignIns(app.SignIns):
                 if not held.unsaved:                     # (a pair not yet saved keeps its lease until it lapses: nobody else spends the old token meanwhile)
                     quietly(lambda: self.store.release("renewing/" + name, owner))
 
-    def _said_no(self, name: str, held, fall_back):
+    def _said_no(self, name: str, held):
         """GitHub would not renew with the refresh token this copy holds. That ends the session only if that
         token is still the one kept. A lease is told by clocks, and a copy can stall: another copy may have
         renewed meanwhile, and then the token refused here was simply spent, by a renewal that worked.
@@ -728,9 +762,20 @@ class SignIns(app.SignIns):
         So the record is read again, for a little while. If it has moved on, the other copy's pair is taken up
         and nothing is removed. If it has not, the other copy may hold the new pair and not have saved it yet
         (it stalled, or the store would not take it): the record is left alone for RENEW_GRACE seconds from the
-        first such no, counted in the store so that it is one wait for all copies, and the token held goes on
-        being used while it is good. Only after that is the session ended, and then only the version this copy
-        read is removed: never a record somebody has renewed since."""
+        first such no (`_still_refused`). Only after that is the session ended, and then only the version this
+        copy read is removed: never a record somebody has renewed since.
+
+        WHILE IT WAITS, NOTHING IS SHOWN. GitHub has refused this pair, and whether that is a renewal that
+        worked elsewhere or the person's leave taken away cannot be told yet. So until the record moves on the
+        session opens nothing on this copy: not a reading it holds, not what the door said a minute ago. The
+        person sees the sign-in card, and is back where they were, without signing in, as soon as the other
+        copy's pair is kept.
+
+        WHEN THE WAIT BEGAN is held in two places: this copy's own memory, and a note in the store (so that
+        other copies wait from the same moment, and do not offer GitHub the refused token again). Whichever is
+        earlier counts. Somebody who can write the table and removes the note therefore restarts nothing here;
+        on a copy that had not yet met the refusal it buys one more ask of GitHub and one more wait, in which
+        that copy shows nothing either."""
         ends = time.monotonic() + RENEW_WAIT
         while True:
             found = self.store.get("session/" + name)
@@ -746,14 +791,26 @@ class SignIns(app.SignIns):
         now = self.clock()
         self.store.put_new("refused/" + name, {"at": now, "version": held.version}, until=now + 10 * RENEW_GRACE)
         first = self.store.get("refused/" + name)
-        if first is not None and first.value.get("version") != held.version:      # (a note left about an earlier pair says nothing of this one)
+        if first is not None and (first.value.get("version") != held.version or not isinstance(first.value.get("at"), (int, float))):      # (a note left about an earlier pair says nothing of this one)
             self.store.put("refused/" + name, {"at": now, "version": held.version}, until=now + 10 * RENEW_GRACE)
             first = None
-        if first is None or now - first.value["at"] < RENEW_GRACE:
-            held.tried = self.clock()
-            return fall_back
-        self._over(name, held, gone=True, version=held.version)
-        quietly(lambda: self.store.delete("refused/" + name))
+        held.refused = (held.version, min(now, first.value["at"]) if first is not None else now)
+        return self._still_refused(name, held)
+
+    @staticmethod
+    def _refused_at(held):
+        """When GitHub first refused the pair this copy holds, as far as this copy knows; None when it has not."""
+        refused = getattr(held, "refused", None)
+        return refused[1] if refused is not None and refused[0] == held.version else None
+
+    def _still_refused(self, name: str, held) -> None:
+        """GitHub has refused the pair held, and the kept record is still that pair's. Nothing is opened by it
+        (None), and nobody is asked anything: not GitHub, which has answered, and not the store, which the
+        caller has just read. When RENEW_GRACE seconds have gone by since the first refusal the session is
+        ended, for every copy: only the version this copy read."""
+        if self.clock() - self._refused_at(held) >= RENEW_GRACE:
+            self._over(name, held, gone=True, version=held.version)
+            quietly(lambda: self.store.delete("refused/" + name))
         return None
 
     def _wait_for(self, name: str, held, sent, fall_back):
@@ -809,9 +866,10 @@ class SignIns(app.SignIns):
 
     def _person(self, token: str):
         """A signed-in person's floors: as app.SignIns makes them, each project's behind its shared Room."""
-        mine = app.Floors(token)
+        own = {"clock": self.own_clock} if self.own_clock else {}
+        mine = app.Floors(token, **own)
         hub = lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=app.Renewing(kept.Keepalive(), mine))      # noqa: E731
-        mine.floors = {name: Projects({name: token}, deciding=self.deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(), room=self.rooms.get(name))
+        mine.floors = {name: Projects({name: token}, deciding=self.deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(), room=self.rooms.get(name), **own)
                        for name in self.projects}
         return mine
 
@@ -847,6 +905,13 @@ class SignIns(app.SignIns):
                 floor = None
             if floor is None or not hasattr(floor, "run"):
                 room.drop(kind)
+                return 0
+            # Begun, and counted before it is: work that was begun JOB_TRIES times and never ended is not begun again.
+            # (A copy cut off part-way leaves its lease to lapse and the job where it was; without this count a job
+            # that can never end in the time a copy has would be begun for ever, each time as the person who asked.)
+            begun = self.store.count(f"begun/{kind}/{room.project}/{name_of(json.dumps(job, sort_keys=True))}", 1, until=self.clock() + 3600)
+            if begun > JOB_TRIES:
+                room.finish(kind, "This was begun several times and could not be finished in the time this server may work for. Try again later.", by=job.get("by"))
                 return 0
             floor.run(kind)
             return 1
@@ -1131,16 +1196,46 @@ class History(kept_history.History):
     as well. The object is written in the request that changed it, never behind the scenes. A failure to keep it
     is said once and stops nothing: it is a cache of GitHub's account."""
 
-    def __init__(self, place, name: str, say=None):
+    def __init__(self, place, name: str, say=None, lazy: bool = False):
         super().__init__()
         self.place, self.thing, self.tag, self.undone, self.busy, self.say, self.on_saved = place, name, None, [], threading.RLock(), say or (lambda text: None), None
+        self.afresh = self.merged = None                 # which writing-afresh the kept history last went through, and whether this copy has added what it held to it
+        self.looked = False                              # has this copy looked for what is kept yet?
+        if lazy:                                         # not as the copy starts: when the project is first asked about (`catch_up`, which everything that uses it calls first)
+            return
         try:
+            self.looked = True
             self._load()
         except Exception as e:  # noqa: BLE001  begun empty: it is a cache
             self._tell("load", str(e) if isinstance(e, keep.KeepError) else f"What was kept could not be read back ({type(e).__name__}).")
 
     def _load(self, known: bool = True) -> None:
-        text, tag = self.place.fetch(self.thing, self.tag if known else None)
+        try:
+            text, tag = self.place.fetch(self.thing, self.tag if known else None)
+        except keep.Unseen:
+            # Refused, or not there: S3 says the same for both to a role that may not list the bucket. When this
+            # copy has had the object before, what it holds is offered on the condition that NOTHING is there. If
+            # the object was deleted, that writes it afresh, and every copy takes this one up as the history (the
+            # store is told which version it is). If it is there after all, S3 refuses the write, nothing is
+            # changed, and the read is tried once more: another copy may have written it afresh this moment; if
+            # it still cannot be read, that is a real refusal, and is said. Nothing kept can be lost by it.
+            if self.tag is None:
+                raise
+            was, self.afresh = self.afresh, secrets.token_hex(8)
+            try:
+                self.tag = self.place.store(self.thing, self._text(), None)
+            except keep.Clash:
+                self.afresh = was
+                text, tag = self.place.fetch(self.thing, None)
+            except Exception:
+                self.afresh = was
+                raise
+            else:
+                self.merged, self.undone = self.afresh, []
+                if self.on_saved is not None:
+                    quietly(lambda: self.on_saved(self.tag))
+                self.say("The kept history was gone from the bucket, and was written afresh from what this copy holds.")
+                return
         if text is keep.SAME:
             return
         if text is None and self.tag is not None:
@@ -1149,9 +1244,24 @@ class History(kept_history.History):
             self.tag, self.undone = None, self.undone or [lambda: None]
             return
         fresh = kept_history.History(keeper=_Text(text), name=self.thing)      # read as history.History reads what was kept: nothing ill made comes through
+        try:
+            mark = json.loads(text).get("afresh")
+            mark = mark if isinstance(mark, str) and 0 < len(mark) <= 64 else None
+        except (ValueError, AttributeError, TypeError):  # (nothing kept yet, or not what this app kept)
+            mark = None
         with self.lock:
+            if mark is not None and mark != self.merged:
+                # What is kept was written afresh by one copy, from what it held, after the object was deleted.
+                # Another copy may have kept things the writer had not yet caught up with: they were in the
+                # object that is gone, and are now only in that copy's memory. So each copy, the first time it
+                # meets a writing-afresh, adds what it held and the new object lacks, and keeps the result.
+                for mine, theirs in ((self.steps, fresh.steps), (self.changes, fresh.changes), (self.requests, fresh.requests)):
+                    for name, one in mine.items():
+                        theirs.setdefault(name, one)
+                self.undone = self.undone or [lambda: None]
             self.steps, self.changes, self.requests, self.waiting, self.reading, self.since, self.costs = \
                 fresh.steps, fresh.changes, fresh.requests, fresh.waiting, fresh.reading, fresh.since, fresh.costs
+            self.afresh = self.merged = mark if mark is not None else self.afresh
         self.tag = tag
         for again in self.undone:                        # what this copy added and has not yet kept is added to the other's version
             again()
@@ -1161,10 +1271,14 @@ class History(kept_history.History):
         with self.busy:
             if tag is not None and tag == self.tag:
                 return
+            was, self.looked = self.merged, True
             try:
                 self._load()
             except Exception as e:  # noqa: BLE001
                 self._tell("load", str(e) if isinstance(e, keep.KeepError) else f"What was kept could not be read back ({type(e).__name__}).")
+                return
+            if self.merged != was and self.undone:       # this copy has just added what it held to a history written afresh: kept now, for every copy
+                self.save()
 
     def _do(self, work) -> None:
         with self.busy:
@@ -1176,7 +1290,7 @@ class History(kept_history.History):
             was = self.reading
             kept_history.History.add(self, report, steps, changes, shown)
             # The newest reading stands: one another copy kept since is not put back by an older one.
-            if shown and isinstance(was, dict) and str(was.get("as_of") or "") > str(report.get("as_of") or ""):
+            if shown and later_of(report, was) is not report:
                 with self.lock:
                     self.reading = was
         self._do(work)
@@ -1190,15 +1304,19 @@ class History(kept_history.History):
     def answer(self, report: dict) -> dict:
         return {**super().answer(report), "kept": True}
 
+    def _text(self) -> str:
+        with self.lock:
+            return json.dumps({"format": kept_history.FORMAT, "since": self.since, "steps": self.steps, "changes": self.changes, "requests": self.requests,
+                               "waiting": self.waiting, "reading": self.reading, "costs": self.costs, **({"afresh": self.afresh} if self.afresh else {})})
+
     def save(self) -> str | None:
         """Keep what this copy added. -> the version now kept, or None when it could not be kept."""
         with self.busy:
             if not self.undone:
                 return self.tag
+            looked = False
             for _ in range(6):
-                with self.lock:
-                    text = json.dumps({"format": kept_history.FORMAT, "since": self.since, "steps": self.steps, "changes": self.changes, "requests": self.requests,
-                                       "waiting": self.waiting, "reading": self.reading, "costs": self.costs})
+                text = self._text()
                 try:
                     self.tag = self.place.store(self.thing, text, self.tag)
                     self.undone = []
@@ -1213,6 +1331,16 @@ class History(kept_history.History):
                         self._tell("save", str(e) if isinstance(e, keep.KeepError) else f"It could not be kept ({type(e).__name__}).")
                         return None
                 except Exception as e:  # noqa: BLE001  a failure to keep it is not a failure of the reading
+                    # S3 may refuse a write over an object that is no longer there in the same words as any other
+                    # refusal. So what is there is looked at once (`_load` writes a vanished object afresh), and
+                    # the write tried again; a refusal that is still one is said.
+                    if isinstance(e, keep.KeepError) and self.tag is not None and not looked:
+                        looked = True
+                        try:
+                            self._load(known=False)
+                            continue
+                        except Exception as again:  # noqa: BLE001
+                            e = again
                     self._tell("save", str(e) if isinstance(e, keep.KeepError) else f"It could not be kept ({type(e).__name__}).")
                     return None
             self._tell("save", "The history could not be kept: other copies kept writing it first. It will be tried again.")
@@ -1222,10 +1350,11 @@ class History(kept_history.History):
 class Room(app.Room):
     """What the people let in to one project share, kept in the store and the kept place (above)."""
 
-    def __init__(self, project: str, allowed: tuple, store, place, history_name: str, cost_name: str, clock=time.time, own_clock=time.monotonic, say=None):
-        super().__init__(allowed, History(place, history_name, say))
+    def __init__(self, project: str, allowed: tuple, store, place, history_name: str, cost_name: str, clock=time.time, own_clock=time.monotonic, say=None, lazy: bool = False):
+        super().__init__(allowed, History(place, history_name, say, lazy=lazy))
         self.project, self.store, self.place, self.cost_name, self.clock, self.own_clock = project, store, place, cost_name, clock, own_clock
         self.key, self.kick, self.woke = "room/" + project, (lambda: None), threading.Event()
+        self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
         self.asked, self.acting, self.turns = Asked(self), Turn(self), Turns(self)
         self.cost_kept, self.cost_lock = (None, None), threading.Lock()      # (which version, the report): this copy's own copy of the cost report
         self.history.on_saved = lambda tag: self.alter(lambda said: {**said, "history": tag} if said.get("history") != tag else None)
@@ -1380,7 +1509,16 @@ class Projects(app.Projects):
         room = self.room
 
         def work():
+            if not room.history.looked:                  # (a copy that has not looked for what is kept yet: what is remembered of ended changes comes from it)
+                room.history.catch_up()
+            serial = None
+            try:                                         # numbered as it is begun, by the store, for every copy alike (`later_of`)
+                serial = room.store.count("made/" + project, 1)
+            except stores.StoreError:
+                pass
             report = app.status.gather(self.hubs[project], self._config(project), 7, keep_events=True, remembered=self._settled(project))
+            if serial is not None:
+                report = {**report, "serial": serial}
             found = app.history(report)
             room.history.catch_up(room.glance().get("history"))
             room.history.add(report, found["steps"], found["changes"], shown=everybodys)
@@ -1396,7 +1534,10 @@ class Projects(app.Projects):
             def share(said):                             # not when somebody decided something after it began: the reading that decision started is coming
                 if said.get("decided") is not None and began < said["decided"]:
                     return None
-                return {**said, "history": tag, "newest": {"began": began, "at": at, "as_of": report.get("as_of"), "tag": tag}}
+                was = said.get("newest")
+                if isinstance(was, dict) and later_of(report, was) is not report:      # a later reading is everybody's already: an earlier one that ended after it does not take its place
+                    return {**said, "history": tag} if said.get("history") != tag else None
+                return {**said, "history": tag, "newest": {"began": began, "at": at, "as_of": report.get("as_of"), "tag": tag, **({"serial": report["serial"]} if "serial" in report else {})}}
             quietly(lambda: room.alter(share))
             self.shared_one = report
         return report
@@ -1404,8 +1545,8 @@ class Projects(app.Projects):
     def _newest(self, said: dict, held) -> dict | None:
         """Everybody's newest reading, when it is young and newer than this person's own."""
         newest = said.get("newest")
-        if not isinstance(newest, dict) or self.room.clock() - newest["at"] >= app.KEPT_SECONDS or (held and newest["at"] <= self._wall(held[0])):
-            return None
+        if not isinstance(newest, dict) or self.room.clock() - newest["at"] >= app.KEPT_SECONDS or (held and later_of(held[1], newest) is held[1]):
+            return None                                  # (their own, when it is that very reading or a later one: it says what it cost them)
         reading = self.room.history.reading
         return {k: v for k, v in reading.items() if k != "github"} if isinstance(reading, dict) and "as_of" in reading else None
 
@@ -1416,25 +1557,37 @@ class Projects(app.Projects):
         room = self.room
         if project in self.joining:                      # "Read again" while a reading is under way: that one is the fresh one, wait for it
             self.joining.discard(project)
-            room.wait_for("reading", 60)
+            if not room.later:                           # (a copy that leaves its readings for later does not wait either: the answer says one is being made)
+                room.wait_for("reading", 60)
         self._still_let_in(project)
         said = room.glance()                             # (when the store cannot be asked, this person reads for themselves: sharing is a saving)
         room.history.catch_up(said.get("history"))
         held, afresh = self.kept.get((project, "report")), project in self.afresh
         shared = None if afresh else self._newest(said, held)
         if shared is not None:
-            return shared                                # somebody else read it since, on whichever copy: GitHub is not asked again
+            return self._honestly(shared, said, said["newest"]["at"])      # somebody else read it since, on whichever copy: GitHub is not asked again
         # (Their own reading is current only if nobody has decided anything since it was made, through any copy.)
-        if held and self.clock() - held[0] < app.KEPT_SECONDS and not (said.get("decided") is not None and self._wall(held[0]) < said["decided"]):
-            return held[1]
+        # (...and only if no later reading is everybody's. A copy never hands out a reading made before one it could know of.)
+        if held and self.clock() - held[0] < app.KEPT_SECONDS and not (said.get("decided") is not None and self._wall(held[0]) < said["decided"]) \
+                and later_of(held[1], said.get("newest")) is held[1]:
+            return self._honestly(held[1], said, self._wall(held[0]))
+        # Nothing young: the latest reading this copy can know of is handed out while a newer one is made. That is
+        # the later of this person's own last reading here and the one in the kept history (which another copy
+        # may have made since: this copy's own is then from before it, perhaps from before a decision).
         old = held[1] if held else room.history.reading
+        if held and later_of(held[1], room.history.reading) is not held[1]:
+            old = {k: v for k, v in room.history.reading.items() if k != "github"}      # (what it cost is whoever made it's own)
         if afresh or not isinstance(old, dict) or "as_of" not in old:
             self.afresh.discard(project)
+            if room.later:
+                return self._later(said, old if isinstance(old, dict) and "as_of" in old else None, afresh)
             return self._read(project)
         wall = room.clock()
         job, failed = (said.get("jobs") or {}).get("reading"), self._failed(said)
         if job is None and failed is None:
             if not room.ask("reading", self.session):
+                if room.later:                           # (never within a request there: said, beside the reading there is)
+                    return {**old, "reading": False, "reading_failed": "A newer reading could not be asked for just now. Try again in a moment."}
                 return self._read(project)               # it cannot be left to be done: it is done now
             room.kick()
             held = self.kept.get((project, "report"))    # a kick that did it there and then has it already
@@ -1447,7 +1600,9 @@ class Projects(app.Projects):
                 return shared
             job, failed = (said.get("jobs") or {}).get("reading"), self._failed(said)
         elif job is not None:
-            if wall - job["asked"] >= JOB_GRACE:         # left to be done, and nobody has had the chance: this request does it, if nobody is
+            if room.later:                               # (never within a request here: whoever runs the jobs is asked again, if no run has begun)
+                self._nudge("reading", job)
+            elif wall - job["asked"] >= JOB_GRACE:       # left to be done, and nobody has had the chance: this request does it, if nobody is
                 done = self._do("reading", lambda: self.run("reading"))
                 if done is not NOT_MINE and done is not None:
                     return done
@@ -1456,6 +1611,56 @@ class Projects(app.Projects):
             else:
                 room.kick()
         return {**old, "reading": job is not None, "reading_failed": failed["why"] if failed else None}
+
+    def _later(self, said: dict, old, afresh: bool) -> dict:
+        """On a copy that never reads GitHub inside a request (`Room.later`), where app.Projects would read now
+        and have the person wait: the first reading of a project, and "Read again". The reading is left as a job,
+        and the answer says so: the last reading there is, marked `reading`; or, when there is none at all,
+        NotYet, which the page takes as "ask again shortly"."""
+        room = self.room
+        job, failed = (said.get("jobs") or {}).get("reading"), None if afresh else self._failed(said)
+        if job is None and failed is None and not room.ask("reading", self.session):
+            raise app.CannotAnswer("The reading could not be asked for just now. Try again in a moment.")
+        if failed is None:
+            room.kick() if job is None else self._nudge("reading", job)
+        if old is None:
+            if failed is not None:                       # their first reading failed a moment ago: said as it would have been, and not tried again at once
+                raise app.CannotAnswer(failed["why"])
+            raise app.NotYet(FIRST)
+        return {**old, "reading": failed is None, "reading_failed": failed["why"] if failed else None}
+
+    def _honestly(self, report: dict, said: dict, at: float) -> dict:
+        """A young reading, as it is handed out. On a copy that leaves its readings for later (`Room.later`) it
+        is said when a newer one is being made (somebody pressed "Read again", which app.Projects would have
+        read there and then, with them waiting), or could not be made for this person since this one was.
+
+        This is not what the `decided` condition in `_report` is for, and neither does the other's work. That one
+        says a copy's own reading from before a decision is no longer young, on every kind of copy. This one is
+        about a reading that IS young, while "Read again" has left a newer one to be made: only a copy that
+        leaves its readings for later can be in that state at all."""
+        if not self.room.later:
+            return report
+        job, failed = (said.get("jobs") or {}).get("reading"), self._failed(said)
+        failed = failed if failed is not None and failed["at"] > at else None
+        if job is None and failed is None:
+            return report
+        if job is not None:
+            self._nudge("reading", job)
+        return {**report, "reading": job is not None, "reading_failed": failed["why"] if failed else None}
+
+    def _nudge(self, kind: str, job) -> None:
+        """A job somebody else's request left is still there. Where a run is asked for and paid for (`Room.later`),
+        one more is asked for only when the first plainly never began: the job has waited JOB_START seconds and
+        no copy holds its lease. Otherwise every ask the page makes while a reading takes its minute would start
+        a run that finds it taken. (On a long-lived copy asking is free: its own thread is told, as before.)"""
+        room = self.room
+        if not room.later:
+            return room.kick()
+        try:
+            if room.clock() - job["asked"] >= JOB_START and not room.store.leased(f"job/{kind}/{room.project}"):
+                room.kick()
+        except (stores.StoreError, KeyError, TypeError):
+            pass
 
     def _failed(self, said: dict) -> dict | None:
         """Why this person's last reading failed, when it did so in the last five minutes: it is not tried again sooner."""
@@ -1468,6 +1673,10 @@ class Projects(app.Projects):
         project, room = self.room.project, self.room
         if kind == "reading":
             why = report = None
+            # A reading left to be done is always a reading of GitHub: one this copy made for this person a moment
+            # ago (before somebody decided something, or before they pressed "Read again" on another copy) is not
+            # handed out in its place.
+            self.kept.pop((project, "report"), None)
             try:
                 report = self._read(project)
             except app.CannotAnswer as e:
@@ -1512,6 +1721,21 @@ class Projects(app.Projects):
             mine[1] = bool(failed and wall - failed["at"] < 60 and not decided)
             if mine[1]:
                 return None                              # their last reading failed a moment ago: not again at once
+            if room.later:
+                # The page watches for what was decided by asking for a new reading every half minute, for up to
+                # twelve. Here each is a run of its own, so they are spaced out: the first at once, as a person
+                # who has just decided is owed, and each later one further from the last (WATCH_GAPS). An ask
+                # that comes sooner is answered with the reading there is, and nothing is marked out of date.
+                watched = {k: v for k, v in (said.get("watched") or {}).items() if wall - v["at"] < app.ASKED_SECONDS}
+                # (That they have just decided is in the store, for whichever copy the watch reaches, and is taken
+                # out by the first watch. The copy the decision was pressed on remembers it as well: that is not a
+                # second decision, and does not begin the spacing again.)
+                anew = str(self.session) in (said.get("prompt") or {}) or (mine[0] and str(self.session) not in watched)
+                before = None if anew else watched.get(str(self.session))
+                if before is not None and wall - before["at"] < WATCH_GAPS[min(before["n"], len(WATCH_GAPS)) - 1]:
+                    mine[1] = True
+                    return None
+                said["watched"] = {**watched, str(self.session): {"n": (before["n"] if before else 0) + 1, "at": wall}}
             theirs.pop(str(self.session), None)          # (somebody who has just decided is owed one reading now, whatever went wrong before)
             said["prompt"] = {k: v for k, v in (said.get("prompt") or {}).items() if k != self.session}
             said["failed"] = {**(said.get("failed") or {}), "reading": theirs}
@@ -1577,8 +1801,9 @@ class Projects(app.Projects):
             if not fresh and job is None and failed is None and not room.ask("cost", self.session):
                 raise stores.Unreachable("")
             if not fresh and failed is None:
-                room.kick()
-                room.wait_for("cost", app.COST_WAIT)
+                room.kick() if job is None else self._nudge("cost", job)
+                if not room.later:                       # (a copy that leaves its work for later answers `working` at once: the page asks again)
+                    room.wait_for("cost", app.COST_WAIT)
                 cost, fresh, job, failed = stands()
         except stores.StoreError:
             raise app.CannotAnswer("The cost could not be asked for just now. Try again in a moment.") from None

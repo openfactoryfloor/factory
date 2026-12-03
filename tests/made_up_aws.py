@@ -246,6 +246,12 @@ class Bucket:
     def __init__(self, name="factory-kept", region="eu-west-2"):
         self.name, self.region, self.held, self.asked, self.lock = name, region, {}, [], threading.Lock()
         self.how, self.only, self.before = None, None, None      # "down" or an HTTP status, for every request or only for these methods
+        # As S3 answers a role that may read and write objects and may not list the bucket (what the hosting tools
+        # give a floor): an object that is not there is "refused" (403), not "not found". `missing_write`: what a
+        # write on the condition "still this version" answers when the object is gone (404 as AWS documents it;
+        # nobody here has seen what such a role is told). `unreadable`: objects that are there and refuse every
+        # read (403), as one locked with a key the role may not use would.
+        self.no_list, self.missing_write, self.unreadable = False, 404, set()
 
     @staticmethod
     def tag(text):
@@ -272,7 +278,9 @@ class Bucket:
             there = self.held.get(url.path)
             if method == "GET":
                 if there is None:
-                    raise no(404)
+                    raise no(403 if self.no_list else 404)
+                if url.path in self.unreadable:
+                    raise no(403)
                 if headers.get("if-none-match") == self.tag(there):
                     raise no(304)
                 return Resp(there.encode(), {"ETag": self.tag(there)})
@@ -280,8 +288,66 @@ class Bucket:
             if headers.get("if-none-match") == "*" and there is not None:
                 raise no(412)
             if "if-match" in headers and there is None:
-                raise no(404)                            # as AWS documents it: nothing there to match
+                raise no(self.missing_write)             # as AWS documents it, 404: nothing there to match
             if "if-match" in headers and headers["if-match"] != self.tag(there):
                 raise no(412)
             self.held[url.path] = req.data.decode()
             return Resp(b"", {"ETag": self.tag(self.held[url.path])})
+
+
+class Secrets:
+    """AWS Secrets Manager, made up: GetSecretValue and nothing else. `held`: {a secret's name or ARN: its value}.
+    Every request is written down. It can be told to refuse (one of AWS's refusals by name) or to be out of reach
+    ("down"), for every request or for the next `times` of them."""
+
+    def __init__(self, held=None, region="eu-west-2"):
+        self.held, self.region, self.asked, self.how, self.times = dict(held or {}), region, [], None, None
+
+    def __call__(self, req, timeout):
+        headers = {k.lower(): v for k, v in req.header_items()}
+        assert req.full_url == f"https://secretsmanager.{self.region}.amazonaws.com/", req.full_url
+        assert req.get_method() == "POST" and headers["content-type"] == "application/x-amz-json-1.1" and headers["x-amz-target"] == "secretsmanager.GetSecretValue", headers
+        assert headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=") and f"/{self.region}/secretsmanager/aws4_request" in headers["authorization"]
+        body = json.loads(req.data)
+        assert sorted(body) == ["SecretId"], body
+        self.asked.append((body["SecretId"], timeout))
+        how = self.how if self.times is None or self.times > 0 else None
+        if self.times:
+            self.times -= 1
+        if how == "down":
+            raise urllib.error.URLError("no route, and " + ACCESS["secret"])
+        if how is None and body["SecretId"] not in self.held:
+            how = "ResourceNotFoundException"
+        if how is not None:
+            raise urllib.error.HTTPError(req.full_url, 500 if how == "InternalServiceError" else 400, "no", {}, io.BytesIO(json.dumps(
+                {"__type": how, "Message": f"{AWS_WORDS}: {' '.join(str(v) for v in self.held.values())}"}).encode()))
+        value = self.held[body["SecretId"]]
+        return Resp({"ARN": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:made-up-AbCdEf", "Name": "made-up", "VersionId": "made-up",
+                     **({"SecretString": value} if isinstance(value, str) else {"SecretBinary": "bWFkZS11cA=="})})
+
+
+class Functions:
+    """AWS Lambda's own API, made up: Invoke without waiting (invocation type Event), and nothing else. Every
+    event it was handed is written down, with the function it was for. `how`: an HTTP status to refuse with, or
+    "down", for every request or for the next `times` of them."""
+
+    def __init__(self, region="eu-west-2"):
+        self.region, self.invoked, self.asked, self.how, self.times = region, [], 0, None, None
+
+    def __call__(self, req, timeout):
+        headers = {k.lower(): v for k, v in req.header_items()}
+        found = re.fullmatch(rf"https://lambda\.{self.region}\.amazonaws\.com/2015-03-31/functions/([A-Za-z0-9_-]+)/invocations", req.full_url)
+        assert found, req.full_url
+        assert req.get_method() == "POST" and headers["x-amz-invocation-type"] == "Event", headers
+        assert headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=") and f"/{self.region}/lambda/aws4_request" in headers["authorization"]
+        assert "x-amz-invocation-type" in headers["authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")       # signed, so it cannot be changed on the way
+        self.asked += 1
+        how = self.how if self.times is None or self.times > 0 else None
+        if self.times:
+            self.times -= 1
+        if how == "down":
+            raise urllib.error.URLError("no route, and " + ACCESS["secret"])
+        if how is not None:
+            raise urllib.error.HTTPError(req.full_url, how, "no", {}, io.BytesIO(json.dumps({"Message": f"{AWS_WORDS}: {ACCESS['secret']}"}).encode()))
+        self.invoked.append((found.group(1), json.loads(req.data), timeout))
+        return Resp(b"", status=202)

@@ -1,0 +1,340 @@
+"""The hosted factory floor on AWS Lambda: it runs while somebody is asking, and costs nothing while nobody is.
+docs/SERVERLESS.md says what that takes; hosting/aws_serverless.py sets one up.
+
+    handler(event, context)          what Lambda calls. Name it as the function's handler: factory.on_lambda.handler
+
+A copy of the server on Lambda is the same server (app.py), built the same way from the same settings (the
+function's environment variables, as a container's are), with a shared store (`FACTORY_STORE`: store.py,
+shared.py). Three things differ, and they are all here:
+
+NOTHING LISTENS. Lambda hands the function one event for each request to its FUNCTION URL, and takes one answer
+back. The event is written out as the request it stands for and handed to app.py's own request handler, in this
+process: the very class the HTTP server runs, reading from a buffer where it would read from a connection, and
+writing to one. What it wrote is then read back and handed to Lambda. No server runs here, and there is no second
+copy of any route, check or header to keep in step with the first (`as_request`, `through`, `as_result`).
+
+WHO IS CALLING is what AWS says (`requestContext.http.sourceIp`), and nothing else. A container behind a proxy
+of ours believes the proxy's X-Forwarded-For; here anything in a header was, or could have been, written by the
+caller, so the handler is built never to look at one (app.handler, `proxied=False`).
+
+NOTHING HAPPENS BETWEEN REQUESTS. Lambda freezes the process when the answer has gone, for minutes or hours, and
+may run several copies at once. So:
+
+  - Everything is built once for each copy and kept (`Copy.ready`): at its first event, not as the module is
+    loaded. Lambda allows ten seconds for loading, and a copy that overran them would be started again and
+    again; an event has the function's whole timeout. Building asks AWS for as little as it can (the secret,
+    when one is named, and one read of the table). Each project's history is fetched from the bucket when that
+    project is first asked about, and tidying up after an earlier way of running is left for a run of the jobs.
+  - What is left to be done later (a reading of GitHub, a cost report: shared.py's JOBS) is never done inside a
+    request, not even the first reading of a project. When a request leaves a job, this copy asks Lambda, before
+    it answers, to run THIS function once more without waiting for it (`Copy._invoke`), with a small event of our
+    own, {"factory": "jobs"}. That run does the jobs (`SignIns.run_jobs`) and ends. It never asks for another
+    run, so nothing loops. A run that finds nothing to do, or finds another copy doing it (each job has a lease),
+    ends at once. If Lambda could not be asked, the request is answered all the same: the job stays in the store
+    and the page's next ask tries again.
+  - No connection is trusted across a freeze (kept.thawed), and no clock but the wall's (`Steady`).
+
+AN EVENT THAT IS NEITHER a function URL's request nor our own jobs event is refused and does nothing.
+
+A COPY THAT COULD NOT BE BUILT (a setting that cannot be, a secret that could not be read, a table that is not
+there) answers every request 503, in words, and nothing else: it never comes up half made. It says why in its log
+once, and tries to build itself again at a request a quarter of a minute later.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+from . import app, keep, kept, signin
+
+JOBS = {"factory": "jobs"}       # our own event: do what was left to be done, and end
+AGAIN_SECONDS = 15               # a copy that could not be built tries again no sooner than this
+INVOKE_TIMEOUT = 2               # seconds to ask Lambda to run the jobs. It answers in a few hundredths of one, and a request waits no longer on it:
+                                 # an ask that is lost only delays the job, which is still in the store
+LARGEST = 4_400_000              # bytes of one answer's body. Lambda takes 6 MB for a whole answer, and the body is sent as base64 (a third larger)
+METHOD = re.compile(r"[A-Z]{1,16}")
+TARGET = re.compile(r"/[!-~]{0,8000}")                   # a path and its question: plain characters, no space, nothing that could end a line
+NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,200}")  # a header's name, as HTTP has it
+FUNCTION = re.compile(r"[A-Za-z0-9_-]{1,64}")
+THEIRS = ("date", "content-length", "connection")       # of an answer, what belongs to whoever holds the connection: here that is AWS, which writes its own
+PLAIN = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Type": "application/json; charset=utf-8"}
+
+
+class Bad(Exception):
+    """The event is not a request that could have been sent over HTTP. The message is safe to show."""
+
+
+class Steady:
+    """The wall's clock, never going back. For what a copy remembers by itself (how old a reading is, when GitHub
+    last said yes to somebody): a clock that counts only while the process runs is not known to count the time a
+    frozen copy was frozen, and an answer five minutes old must not look young for hours."""
+
+    def __init__(self, clock=time.time):
+        self.clock, self.last = clock, float("-inf")
+
+    def __call__(self) -> float:
+        self.last = max(self.last, self.clock())
+        return self.last
+
+
+def is_request(event) -> bool:
+    """Is this a function URL's event (payload format 2.0)? Only Lambda's own front makes one of this shape: what a
+    caller sends is inside it, under `body`, and cannot change its shape."""
+    http = event.get("requestContext", {}).get("http") if isinstance(event, dict) and isinstance(event.get("requestContext"), dict) else None
+    return isinstance(http, dict) and event.get("version") == "2.0" and isinstance(event.get("rawPath"), str) and isinstance(http.get("method"), str)
+
+
+def as_request(event: dict) -> tuple[bytes, str]:
+    """(the request this event stands for, as it would have come over HTTP; the caller's address as AWS states it).
+
+    AWS has already taken the request apart: header names in small letters, a header sent twice joined by a
+    comma, the cookies in a list of their own, the body perhaps as base64. It is put back together plainly.
+    Nothing in it may hold what would end a line and begin another (Bad), so nothing a caller sent can become a
+    header they did not send. The length of the body is stated from the body itself, never from a header."""
+    http = event["requestContext"]["http"]
+    method, path, query = http["method"], event["rawPath"], event.get("rawQueryString") or ""
+    target = path + ("?" + query if query else "") if isinstance(query, str) else None
+    if not METHOD.fullmatch(method) or not isinstance(target, str) or not TARGET.fullmatch(target):
+        raise Bad("That is not a request this server can read.")
+    body = event.get("body")
+    try:
+        body = b"" if body is None else base64.b64decode(body, validate=True) if event.get("isBase64Encoded") else body.encode("utf-8")
+    except (binascii.Error, ValueError, AttributeError, TypeError):
+        raise Bad("That request's body could not be read.") from None
+    headers, cookies = event.get("headers") or {}, event.get("cookies")
+    if not isinstance(headers, dict) or not (cookies is None or isinstance(cookies, list)):
+        raise Bad("That is not a request this server can read.")
+    sent = []
+    for name, value in headers.items():
+        if not isinstance(name, str) or not isinstance(value, str) or not NAME.fullmatch(name) or re.search(r"[\x00\r\n]", value):
+            raise Bad("That is not a request this server can read.")
+        # Stated afresh below from what is really here: how long the body is, and that it is whole. The cookies
+        # are AWS's list when it gave one (a browser may send them as several headers, and AWS gathers them).
+        if name.lower() in ("content-length", "transfer-encoding") or (name.lower() == "cookie" and cookies is not None):
+            continue
+        sent.append((name, value))
+    if cookies:
+        if not all(isinstance(one, str) and not re.search(r"[\x00\r\n]", one) for one in cookies):
+            raise Bad("That is not a request this server can read.")
+        sent.append(("cookie", "; ".join(cookies)))
+    if body or method not in ("GET", "HEAD"):
+        sent.append(("content-length", str(len(body))))
+
+    def plain(text: str) -> bytes:
+        try:
+            return text.encode("latin-1")                # as HTTP has a header: one byte for each character
+        except UnicodeEncodeError:
+            return text.encode("utf-8")
+    lines = [f"{method} {target} HTTP/1.1".encode("ascii"), *(name.encode("ascii") + b": " + plain(value) for name, value in sent)]
+    address = http.get("sourceIp")
+    return b"\r\n".join(lines) + b"\r\n\r\n" + body, address if isinstance(address, str) else ""
+
+
+def in_process(handler):
+    """app.py's request handler, made to read a request from a buffer and write its answer to one. Everything else
+    about it is the class the HTTP server runs: every route, every check, every header."""
+    class InProcess(handler):
+        def setup(self):
+            self.connection, self.rfile, self.wfile = None, io.BytesIO(self.request), io.BytesIO()
+
+        def finish(self):                                # nothing to close: what was written is read by `through`
+            pass
+    return InProcess
+
+
+def through(handler, request: bytes, address: str) -> bytes:
+    """Hand one request to the handler, as from this address, and take what it wrote."""
+    return handler(request, (address, 0), None).wfile.getvalue()
+
+
+def said(code: int, words: str, **more) -> dict:
+    """An answer of this module's own, in the app's own shape for one: {"error": words}."""
+    return {"statusCode": code, "headers": {**PLAIN, **more}, "cookies": [], "body": base64.b64encode(json.dumps({"error": words}).encode()).decode("ascii"), "isBase64Encoded": True}
+
+
+def as_result(wrote: bytes) -> dict:
+    """What the handler wrote, as Lambda takes an answer for a function URL: the status, the headers, each
+    Set-Cookie as one of `cookies`, and the body as base64 (so that it arrives byte for byte, whatever it holds).
+    The three headers that belong to whoever holds the connection are left to AWS (THEIRS)."""
+    head, found, body = wrote.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    status = re.fullmatch(r"HTTP/1\.[01] (\d{3})(?: .*)?", lines[0])
+    if not found or not status:
+        raise ValueError("not an answer")
+    headers, cookies = {}, []
+    for line in lines[1:]:
+        name, colon, value = line.partition(":")
+        if not colon:
+            raise ValueError("not an answer")
+        value = value[1:] if value.startswith(" ") else value      # as it was written, to the last space
+        if name.lower() == "set-cookie":
+            cookies.append(value)
+        elif name.lower() not in THEIRS:
+            headers[name] = headers[name] + ", " + value if name in headers else value
+    if len(body) > LARGEST:
+        return said(503, f"The answer is too large to send from here ({len(body) // 1_000_000} MB). Whoever runs this floor will find that in its log.")
+    return {"statusCode": int(status.group(1)), "headers": headers, "cookies": cookies, "body": base64.b64encode(body).decode("ascii"), "isBase64Encoded": True}
+
+
+def answer(handler, event: dict) -> dict:
+    """One function URL event, answered by the handler (one made by `in_process`)."""
+    try:
+        request, address = as_request(event)
+    except Bad as e:
+        return said(400, str(e))
+    return as_result(through(handler, request, address))
+
+
+def invoke(function: str, region: str, access: dict, now, opener=signin.straight) -> None:
+    """THE REQUEST, whole: ask Lambda to run `function` once with our jobs event, without waiting for it (the
+    Lambda API Reference: Invoke, invocation type Event, which answers 202 when it has taken the event).
+
+        POST https://lambda.REGION.amazonaws.com/2015-03-31/functions/FUNCTION/invocations
+        X-Amz-Invocation-Type: Event
+        {"factory": "jobs"}
+
+    The role needs `lambda:InvokeFunction` on this one function, its own, and no other."""
+    host, path, sent = f"lambda.{region}.amazonaws.com", f"/2015-03-31/functions/{function}/invocations", json.dumps(JOBS).encode()
+    headers = keep.sign("POST", host, path, {"content-type": "application/json", "x-amz-invocation-type": "Event"}, hashlib.sha256(sent).hexdigest(), region, access, now, service="lambda")
+    with opener(urllib.request.Request(f"https://{host}{path}", data=sent, method="POST", headers=headers), timeout=INVOKE_TIMEOUT) as resp:
+        if (getattr(resp, "status", None) or 0) != 202:
+            raise OSError("not taken")
+        resp.read(4096)
+
+
+class Copy:
+    """One copy of the server on Lambda: built once, then handed one event at a time."""
+
+    def __init__(self, environ=os.environ, build=app.build, opener=signin.straight, access=keep.container_access, clock=time.time, say=None):
+        self.environ, self.build, self.opener, self.clock = environ, build, opener, clock
+        self.say = say or (lambda text: print(text, file=sys.stderr, flush=True))
+        self.access = keep.Access(access)
+        self.handler, self.signins, self.tried, self.wanted, self.in_jobs, self.told, self.chores = None, None, None, False, False, set(), []
+        # The app takes the client secret out of the environment as it reads it. Held here as well, in memory and
+        # nowhere else, so that a copy that has to build itself a second time is built with the same sign-in.
+        self._secret = environ.get("FACTORY_SIGN_IN_SECRET") or ""
+
+    def ready(self) -> bool:
+        """Is this copy built? Built now if it is not, and no more often than every AGAIN_SECONDS."""
+        if self.handler is not None:
+            return True
+        now = self.clock()
+        if self.tried is not None and 0 <= now - self.tried < AGAIN_SECONDS:
+            return False
+        self.tried = now
+        try:
+            if not self.environ.get("FACTORY_HOSTED") or not self.environ.get("FACTORY_STORE"):
+                # (Without its address a copy cannot know which requests are its own page's; without a store it
+                # would keep sign-ins in a memory that Lambda throws away. Neither is run on a guess.)
+                self._tell("unset", "This function has not been told its address (FACTORY_HOSTED) and its store (FACTORY_STORE) yet. Until it is, every request is answered 503.")
+                return False
+            if self._secret:
+                self.environ["FACTORY_SIGN_IN_SECRET"] = self._secret
+            made = self.build([], sharing={"start": self._left, "own_clock": Steady(), "later": True}, proxied=False)
+            if not isinstance(made, app.Built) or not (made.site.hosted and made.shared):
+                self._tell("build", "This copy could not be built from its settings (why is said above). Every request is answered 503 until it can be; it tries again in a quarter of a minute.")
+                return False
+            handler = in_process(made.handler())
+            self.handler, self.signins, self.chores = handler, made.signins, list(getattr(made, "later", ()))
+            self.told.clear()
+            self.say(f"The factory floor for {', '.join(made.projects)} answers at https://{made.site.host}/ on AWS Lambda. People sign in with GitHub "
+                     f"({'one click' if made.one_click else 'a code to type'}). Readings and cost reports are left to be done by a run of this function of their own.")
+            return True
+        except BaseException as e:  # noqa: BLE001  whatever went wrong (argparse leaves by SystemExit), this copy answers nothing
+            self._tell("build", f"This copy could not be built ({type(e).__name__}). Every request is answered 503 until it can be; it tries again in a quarter of a minute.")
+            return False
+
+    def _tell(self, about: str, words: str) -> None:
+        if about not in self.told:
+            self.told.add(about)
+            self.say(words)
+
+    def _left(self, work) -> None:
+        """Something was left in the store to be done later (shared.SignIns: where a long-lived copy would start
+        a thread). Noted, and Lambda is asked once, before this request's answer goes."""
+        self.wanted = True
+
+    def _invoke(self) -> None:
+        """Ask Lambda to run this function once more, for the jobs. It never fails a request: if Lambda cannot be
+        asked the job is still in the store, and a later request that finds it waiting asks again. Asked once
+        more when the first try failed at once without reaching Lambda; never after a try that was waited out,
+        so a silent Lambda holds a request up for INVOKE_TIMEOUT seconds and no longer."""
+        function, region = self.environ.get("AWS_LAMBDA_FUNCTION_NAME") or "", self.environ.get("AWS_REGION") or ""
+        if not FUNCTION.fullmatch(function) or not keep.REGION.fullmatch(region):
+            return self._tell("invoke", "The jobs could not be started: this function does not know its own name and region.")
+        why = ""
+        for _ in range(2):
+            try:
+                invoke(function, region, self.access(), self.access.clock(), self.opener)
+                self.told.discard("invoke")
+                return
+            except urllib.error.HTTPError as e:
+                why = f"HTTP {e.code}"                   # Lambda's own no (the role may not, or the function is at its limit): asking again at once will not help
+                try:
+                    e.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                break
+            except Exception as e:  # noqa: BLE001
+                why = type(e).__name__
+                if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
+                    break
+        self._tell("invoke", f"The jobs could not be started ({why}). What was left to be done is still in the store; the next request that finds it asks again.")
+
+    def __call__(self, event, context=None) -> dict:
+        kept.thawed()                                    # whatever was open before this copy was frozen is not used again
+        if event == JOBS:
+            if not self.ready():
+                return {"factory": "jobs", "done": 0, "ready": False}
+            self.in_jobs = True
+            try:
+                while self.chores:                       # what was put off as the copy was built: once, here, where nobody waits for an answer
+                    try:
+                        self.chores.pop()()
+                    except Exception:  # noqa: BLE001  tidying that failed is tidying another copy will do
+                        pass
+                return {"factory": "jobs", "done": self.signins.run_jobs()}
+            except Exception as e:  # noqa: BLE001  the jobs are still in the store
+                self.say(f"The jobs could not be run ({type(e).__name__}).")
+                return {"factory": "jobs", "done": 0}
+            finally:
+                self.in_jobs = self.wanted = False       # a run of the jobs never asks for another
+        if not is_request(event):
+            self.say("An event that is neither a request to this function's URL nor its own jobs event was refused.")
+            return {"factory": "refused"}
+        if not self.ready():
+            return said(503, "This factory floor cannot answer just now. Whoever runs it will find why in its log.", **{"Retry-After": str(AGAIN_SECONDS)})
+        self.wanted = False
+        try:
+            found = answer(self.handler, event)
+        except Exception as e:  # noqa: BLE001  the handler answers for everything it knows; this is what it does not
+            self.say(f"A request could not be answered ({type(e).__name__}).")
+            found = said(500, "Something went wrong here.")
+        if self.wanted:
+            self.wanted = False
+            self._invoke()
+        return found
+
+
+COPY = None
+
+
+def handler(event, context=None):
+    """What Lambda calls, once for each event. The copy is built before the first, and kept."""
+    global COPY
+    if COPY is None:
+        COPY = Copy()
+    return COPY(event, context)
+
+
+if os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):           # on Lambda: the copy is made as the module loads, and asks nobody anything until its first event
+    COPY = Copy()

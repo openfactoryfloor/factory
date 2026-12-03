@@ -1,4 +1,4 @@
-# Several copies, one store
+# Several copies, one store, and a floor that runs only when it is asked
 
 A [hosted floor](HOSTING.md) is one copy of the app that is always on. This page is about the first step away from that: a hosted copy that keeps what it must remember in **one store**, outside itself, so that any number of copies sharing that store behave as one server.
 
@@ -16,7 +16,7 @@ Lambda changes what a copy may assume:
 
 Until now the copy kept a great deal in its own memory: who is signed in, sign-ins part-way through, what was already asked of GitHub, whose turn it is to decide, the newest reading. That ties it to one process that never stops. So everything that must outlive one request, or be the same for every copy, now has a home outside the copy.
 
-**This stage does not put anything on Lambda.** It makes the copy able to share. The entry point for Lambda and the setting-up on AWS are the next stage ([below](#what-comes-next)).
+The first half of this page is the store, which any hosted copy can be given. The second half is the floor [on Lambda](#on-aws-lambda), which needs it: the entry, [setting one up](#setting-one-up), and [what it costs](#what-a-floor-costs-a-month). **None of it has been run against AWS yet** ([what has and has not been run](#what-it-has-been-run-against)).
 
 ## Turning it on
 
@@ -43,7 +43,7 @@ aws dynamodb create-table --table-name factory-floor --billing-mode PAY_PER_REQU
 aws dynamodb update-time-to-live --table-name factory-floor --time-to-live-specification Enabled=true,AttributeName=until
 ```
 
-Give the copy's role `dynamodb:GetItem`, `PutItem`, `UpdateItem` and `DeleteItem` on that one table, and nothing else of DynamoDB. It already has `s3:GetObject` and `s3:PutObject` on its folder of the bucket, and `kms:Encrypt` and `kms:Decrypt` on its key. `AWS_REGION` says where the table is. [`hosting/aws_floor.py`](../hosting/aws_floor.py) does not set any of this up yet.
+Give the copy's role `dynamodb:GetItem`, `PutItem`, `UpdateItem` and `DeleteItem` on that one table, and nothing else of DynamoDB. It already has `s3:GetObject` and `s3:PutObject` on its folder of the bucket, and `kms:Encrypt` and `kms:Decrypt` on its key. `AWS_REGION` says where the table is. For a floor on Lambda, [`hosting/aws_serverless.py`](../hosting/aws_serverless.py) makes the table and the role ([below](#setting-one-up)); [`hosting/aws_floor.py`](../hosting/aws_floor.py), for a floor that is always on, does not.
 
 Several floors may share one table: every name in it begins with the floor's own address. Turn on encryption at rest and point-in-time recovery as you would for any table; the app does not depend on either.
 
@@ -94,10 +94,12 @@ Every name begins with the floor's address and `|`. A HASH is a SHA-256.
 | `refused/HASH` | When GitHub first refused to renew a session whose record had not changed, and which version that was: the wait before such a session is ended is one wait for all copies |
 | `caller/HASH` | Under a hash of a caller's address: the times they began a sign-in in the last ten minutes |
 | `usual` | How long the last sign-in was to last, and whether its token can be renewed |
-| `room/PROJECT` | Which reading is newest and which version of the history holds it; when somebody last decided; what is left to be done, with a hash of the session that asked; why the last cost report failed, and why each person's last reading failed (under a hash of their session), in the app's own words; when the cost report was made and what it cost to ask; hashes of the sessions that have just decided |
+| `room/PROJECT` | Which reading is newest and which version of the history holds it; when somebody last decided; what is left to be done, with a hash of the session that asked; why the last cost report failed, and why each person's last reading failed (under a hash of their session), in the app's own words; when the cost report was made and what it cost to ask; hashes of the sessions that have just decided; and, on a copy that leaves its readings for later, when each such session's watch last had a reading made and how many it has had |
 | `asked/PROJECT/HASH` | Under a hash of what was asked (which line, change or request): when, whether sending it had begun, and whether it was sent |
 | `turns/PROJECT` | A count |
 | `asking/HASH`, `renewing/HASH`, `acting/PROJECT`, `job/KIND/PROJECT` | Leases: a random word for the owner, and when it lapses |
+| `made/PROJECT` | How many readings of the project have been begun: a count. Each reading carries its number, and is ordered by it |
+| `begun/KIND/PROJECT/HASH` | How many times one job (under a hash of what it is) has been begun: a count, kept an hour |
 
 **Locked** means locked by AWS KMS with the floor's key, for words that tie it to this floor's address, this session or attempt, and when it began and must end ([as for kept sign-ins](HOSTING.md#staying-signed-in-across-a-restart)). Locked bytes moved to another record, another floor or a later ending do not open, and a record that will not open is removed.
 
@@ -127,7 +129,7 @@ Somebody who can write the table can change any of it. So nothing a copy acts on
 
 - **Somebody who can read the table and nothing else** learns who is signed in (their GitHub names), how and since when, which projects are being read, and what was decided when. A caller's address is kept as a hash, but there are few enough addresses that a determined reader could try them all. They cannot sign in as anybody: no cookie is there, and every token is locked by a key they cannot use.
 - **Somebody who can also write the table** can sign people out; fill the house so nobody can sign in, or empty it; clear a caller's count; clear the note that something was already asked for (a person would still have to press the button again, the note in the kept history still refuses it, and GitHub still decides whether it happens); hold up decisions and readings by taking leases or writing marks; and leave a job that makes a copy read GitHub as a signed-in person, spending that person's hourly allowance, with the result shown only to people already let in. They cannot make a session that opens, move one to another cookie, or give one a later ending: a session is refused and removed once the clock passes the ending its tokens were locked for, whatever its record has been made to say ([below](#what-each-part-of-a-sessions-record-is-trusted-for)). So the table must be writable by the app alone.
-- **Somebody who can write the table and also holds a person's cookie** can do two things more, both only until that session's own week is up. They can put back the record of a session that was signed out (they must have copied it before), and the cookie is good again: signing out removes the record, and nothing else in the table remembers it. A note of the sign-out kept in the same table would stop nothing, since whoever can put the record back can remove the note; so none is kept, and every request is spared a second read. And they can put back an older record of a session that has since been renewed: its refresh token is spent, GitHub refuses it, and the session ends for everybody a minute and a half later. If a cookie and the table may both have been taken, [revoke the tokens at GitHub](HOSTING.md#staying-signed-in-across-a-restart): that is the one thing that ends a session for certain.
+- **Somebody who can write the table and also holds a person's cookie** can do two things more, both only until that session's own week is up. They can put back the record of a session that was signed out (they must have copied it before), and the cookie is good again: signing out removes the record, and nothing else in the table remembers it. A note of the sign-out kept in the same table would stop nothing, since whoever can put the record back can remove the note; so none is kept, and every request is spared a second read. And they can put back an older record of a session that has since been renewed: its refresh token is spent, GitHub refuses it, and the session ends for everybody a minute and a half later. Taking the note of that refusal (`refused/HASH`) out of the table does not make the wait begin again on a copy that has met the refusal, which remembers when it was; on a copy that has not, it buys one more ask of GitHub and one more wait, and that copy shows nothing while it waits. If a cookie and the table may both have been taken, [revoke the tokens at GitHub](HOSTING.md#staying-signed-in-across-a-restart): that is the one thing that ends a session for certain.
 - **Somebody who holds the copy's own role** (the table, the bucket and the key) can unlock every token in the table, and so can act on GitHub as each person who is signed in, within what the GitHub App may do for them. That was already so for refresh tokens on a floor that keeps sign-ins; with a store it is so for access tokens too, with no renewal needed. Keep the role to the copies alone. Every unlocking is in AWS's record (CloudTrail), with the floor's address and the session's hash.
 - **AWS** is trusted with the tokens: KMS is sent each one to lock it.
 
@@ -141,7 +143,7 @@ Somebody who can write the table can change any of it. So nothing a copy acts on
 
 **A sign-in begun on one copy is finished on another, once.** The attempt is in the table. The copy the browser comes back to marks it used by compare-and-set: of two copies handed the same way back at the same instant, one signs the person in and the other says the attempt was used. Wrong `state`s are counted in one step in the table, so the fifth spends the attempt wherever it arrives. For a code, one copy at a time asks GitHub (a lease), and no more often than GitHub said (the time of the last ask is in the table).
 
-**A refresh token is never spent twice, and a renewal that worked is never thrown away.** GitHub's refresh token works once. The copy that renews takes a lease on the session (`renewing/HASH`, 45 seconds), looks again in case another copy has just renewed, asks GitHub, locks the new pair for the session's own first beginning and ending (so a week never grows by being renewed) and puts it in the old one's place only if the record is still the version it read. A copy that finds the lease taken waits up to four seconds for the new pair and otherwise carries on with the token it holds, which is still good for ten minutes. The lease only saves asking twice; it is not what keeps the tokens safe. A lease is a time, and a copy can stall or have a clock that is off, so two copies may both ask GitHub. GitHub answers one of them. The one it refuses reads the record again: if it has moved on, it takes the other's pair up and removes nothing. If it has not, the other copy may be holding the new pair and not yet have saved it, so the record is left alone for a minute and a half from the first such refusal (one wait for all copies, kept in the table) while the token held goes on being used for as long as it is good. Only then is the session ended, and only the version that was read is removed. Then:
+**A refresh token is never spent twice, and a renewal that worked is never thrown away.** GitHub's refresh token works once. The copy that renews takes a lease on the session (`renewing/HASH`, 45 seconds), looks again in case another copy has just renewed, asks GitHub, locks the new pair for the session's own first beginning and ending (so a week never grows by being renewed) and puts it in the old one's place only if the record is still the version it read. A copy that finds the lease taken waits up to four seconds for the new pair and otherwise carries on with the token it holds, which is still good for ten minutes. The lease only saves asking twice; it is not what keeps the tokens safe. A lease is a time, and a copy can stall or have a clock that is off, so two copies may both ask GitHub. GitHub answers one of them. The one it refuses reads the record again: if it has moved on, it takes the other's pair up and removes nothing. If it has not, the other copy may be holding the new pair and not yet have saved it, so the record is left alone for a minute and a half from the first such refusal (when it began is kept in the table, so it is one wait for all copies and GitHub is offered the refused token once; and in the refusing copy's own memory, so taking the note out of the table restarts nothing there). **While it waits, the session opens nothing** on a copy that has met the refusal: not a reading it holds, not what the door said a minute ago. The person sees the sign-in card, and is back where they were, without signing in, at their next request once the other copy's pair is kept. Only when the wait is over is the session ended, and only the version that was read is removed. Then:
 
 | What happens | What comes of it |
 |---|---|
@@ -150,7 +152,7 @@ Somebody who can write the table can change any of it. So nothing a copy acts on
 | The copy dies after GitHub answered and before the new pair was saved | The lease lapses. The next copy offers the spent token and GitHub refuses. A minute and a half later, the record still unchanged, the session ends: the person signs in again, and nothing worse |
 | GitHub answered and the table or KMS would not take the new pair | The save is tried again for about three seconds within the request, the lease taken again each time. If it still will not, that copy keeps the pair and saves it at the person's next request there. If another copy is asked first it is refused by GitHub and waits as above, which is the first copy's time to save. If that runs out, or the copy dies, the session ends for every copy alike and the person signs in again: no copy goes on alone with a pair the others do not have |
 | The save was done and only its answer lost | The copy finds that what is kept opens to the pair it holds, and carries on |
-| GitHub truly refuses the renewal (the person took the app's authorization away) | The session ends a minute and a half later, not at once; meanwhile GitHub refuses the token itself, so nothing is shown that should not be |
+| GitHub truly refuses the renewal (the person took the app's authorization away) | The session ends a minute and a half after the first refusal, not at once. Meanwhile a copy that has met the refusal (its own, or the note of another's) shows that person nothing and does not offer GitHub the token again. A copy that has not met it, and whose token is not yet due, goes on as any copy does with a token GitHub has withdrawn: GitHub refuses the token when it is next used there, and what that copy already holds (a reading, the door's last yes) can still be shown until its door is next asked, five minutes at most |
 | Somebody signs out, on any copy, while a renewal is under way | The new pair has nowhere to go: nothing is brought back |
 
 **The limits are counted once.** The 200 places are one thing in the table, changed by compare-and-set, so two copies cannot each let in 200. The two safe minutes and "the oldest unfinished sign-in gives up its place" are worked out from it exactly as before. Before a session is put out as "not used since its token lapsed", its own record is read: one whose token was renewed after all keeps its place, and only the version that was read is removed. A caller's five sign-ins in ten minutes are one list in the table, however many copies they come through. The list is only ever written back over the very version that was read, and an entry is left out only for being older than ten minutes by the clock of the copy that writes, never for seeming to come from the future (another copy's clock may be ahead, and a request that began later may have written first). So the count cannot leak, whatever the order things happen in: sixty at once from one address over three copies begin five.
@@ -159,9 +161,13 @@ Somebody who can write the table can change any of it. So nothing a copy acts on
 
 **One reading, one cost report, one history.** The newest reading anybody let in made is everybody's, on every copy; a reading begun before somebody decided is not. The history is one object in the bucket, as before. A copy that adds to it writes it back on the condition that nobody else wrote meanwhile (`If-Match`); if somebody did, it reads theirs, adds its own steps to that, and writes again. Two copies adding steps at the same instant both end up in it. (Read-change-write on a condition, and not a log to append to, because the app may only read and write an object by name: a log would need listing, and tidying.) An older reading never takes the place of a newer one another copy kept.
 
+**A copy never hands out a reading made before one it could know of.** Requests reach any copy, and each copy holds the last reading it made for a person. So readings are put in order by the store, not by the copy that holds them: each is numbered as it is begun (`made/PROJECT`, a counter; the number is in the reading, as `serial`), and no copy's clock comes into which of two is the later. A copy takes its own reading for current only if it is young, nobody has decided anything since, and no later reading is everybody's. When nothing is young it hands out the later of its own and the one in the kept history, marked `reading`, while a newer one is made: never its own from before a decision when the kept one is from after. A later reading is never replaced, in the history or as everybody's newest, by an earlier one that happened to end after it. Whether a reading is still *young* is a matter of time, and is told by the clock of the copy asked: a copy whose clock is behind takes a reading for young that much longer, and no order is upset by it. A person's own reading, with what it cost them, is still theirs; and one made by somebody who may only look is still never everybody's.
+
 **Nothing happens behind the scenes that is not written down.** Without a store, the copy reads GitHub in a thread behind an older reading it has handed out, and works the cost out behind an answer that says `working`. With one, what would be done behind the scenes is written in the table as a **job** (what, which project, a hash of whose session asked, when), the answer says so honestly (`reading: true`, `working: true`), and the job is done by whichever copy next has the chance: [`SignIns.run_jobs()`](../factory/shared.py). It is done as the person who asked, with their own access, if they are still signed in and still let in; otherwise it is dropped and the next person to ask leaves it again as themselves. One copy does a job at a time (a lease it keeps taking again); one that dies leaves a lease that lapses in a minute, and the job is still there. A reading that nobody has begun after ten seconds is done by the next request that wants it, within that request.
 
-In this stage a copy is still a long-lived process, and it calls `run_jobs()` itself, in a thread, as soon as a job is left. That thread is the one thing a later stage replaces, with its own way of running `run_jobs()`. No answer depends on it having run: the tests freeze it and have another copy do the work.
+A copy that is a long-lived process (a container) calls `run_jobs()` itself, in a thread, as soon as a job is left. On Lambda there is no such thread: the function is run once more, for the jobs alone ([below](#what-is-left-to-be-done-later)). No answer depends on either having run: the tests freeze it and have another copy do the work.
+
+A job that was begun three times and never ended (each copy that took it died, or was cut off for taking too long) is not begun a fourth time: it is said to have failed, to the person who asked, and a person may ask again.
 
 **Fail closed where it matters, soft where it only saves.** When the table cannot be asked (refused, throttled, failing, or silent for three seconds): nobody is taken to be signed in, though the copy remembers them; no sign-in is begun or finished; a sign-out that could not be done says so; a decision is refused and says nothing was sent. What is only a saving fails soft: without the shared reading each person reads for themselves, and a history that could not be kept is said once in the log and stops no reading. One person's request waiting on the table holds up nobody else. The bucket is given eight seconds; while one request waits on it for a project's history, others on the same copy who want that history wait behind it, and no longer.
 
@@ -176,7 +182,7 @@ Counted against the made-up table, for one project. A read is one `GetItem`; a w
 | `state` or `history`, when somebody's reading is young | 2 | 0 | a read only when the history has changed since this copy last looked | |
 | **An ordinary page view**: `/me`, `/projects`, `describe`, `state`, `history` | 7 | 0 | | |
 | `state` when the reading has aged: hands out the old one and leaves a job | 4 | 1 | | |
-| `run_jobs()` doing that reading (and several hundred requests to GitHub) | 8 | 5 | 1 write | |
+| `run_jobs()` doing that reading (and several hundred requests to GitHub) | 8 | 6 | 1 write | |
 | `run_jobs()` with nothing to do | 2 for each project | 0 | | |
 | The first reading ever, or "Read again" | 5 | 2 | 2 reads, 1 write | |
 | Beginning a one-click sign-in (`/signin/start`), with the caller's count | 3 | 3 | | 1 |
@@ -202,18 +208,283 @@ Nothing here makes a copy more willing than one server would be. In these places
 - **A place can be held by nobody for a few minutes.** A place taken for a session counts as its own for two minutes, until the session's record is written and says when its token lapses. A copy that dies in between leaves a place that is nobody's two minutes later, and the first to go when the house is full. A sign-out while the house could not be told leaves a place too: before a full house turns a newcomer away it looks at ten of its places, picked at random, and gives up any whose session has no record. The one case that lasts longer: a session's record written by a copy that died before the browser was given its cookie holds a place until its token lapses (eight hours at most), and then goes like any other nobody has used.
 - **What the copies' clocks are trusted for.** Nothing that keeps a token or a decision safe rests on two copies' clocks agreeing: a renewal is saved over a version, GitHub answers one of two that ask, a refused copy takes up the other's pair, and a decision is confirmed against a count of turns before it is sent. Clocks that differ cost time, not safety. A session ends by the clock of the copy that is asked, so it may end sooner or later by the difference; a caller's ten minutes and an attempt's ten minutes likewise; a lease may be taken early or late, so GitHub may be asked to renew twice (one is refused, nobody is signed out), and a turn may be taken while its holder still works (the holder then sends nothing). Tested with copies a hundred seconds apart. Lambda's clocks are kept right by AWS to well within a second.
 
-## What it has been run against
+## What the store has been run against
 
-Everything here is tested against a made-up DynamoDB, S3, KMS and GitHub (`tests/test_store.py`, `test_shared_sign_ins.py`, `test_shared_rooms.py`, `test_shared_start.py`), with two and three real copies of the server sharing one store, requests going to copies at random, the same request sent to several copies at the same instant many times over, copies with clocks a hundred seconds apart, copies stalled past a lease and frozen in the middle of a decision, copies killed in the middle of a renewal, a decision, a reading, a cost report and a history write, and the store refusing, failing, throttling and hanging. **It has not been run against AWS.** The first real run is a trial. What only AWS can confirm:
+Everything above is tested against a made-up DynamoDB, S3, KMS and GitHub (`tests/test_store.py`, `test_shared_sign_ins.py`, `test_shared_rooms.py`, `test_shared_start.py`), with two and three real copies of the server sharing one store, requests going to copies at random, the same request sent to several copies at the same instant many times over, copies with clocks a hundred seconds apart, copies stalled past a lease and frozen in the middle of a decision, copies killed in the middle of a renewal, a decision, a reading, a cost report and a history write, and the store refusing, failing, throttling and hanging. **It has not been run against AWS.** The first real run is a trial. What only AWS can confirm:
 
 - **That DynamoDB takes the requests as written.** They are few and are in one place ([`factory/store.py`](../factory/store.py), under THE REQUESTS) so they can be read beside AWS's reference. Attribute names are never written into an expression, since `name`, `value`, `count`, `owner` and `until` are among the words DynamoDB reserves; each is given a stand-in. The counter's update is `ADD #count :by SET #until = if_not_exists(#until, :until)` with a condition, and makes the item when there is none.
 - **That S3 keeps its conditions as documented**: `If-None-Match: *` and `If-Match: TAG` on a write answer 412 when the condition does not hold (409 when another write of the same object is under way, treated the same), a write answers with the new `ETag`, and `If-None-Match: TAG` on a read answers 304. The app assumes an object's tag changes whenever its content does, and nothing else about it. `If-Match` on a write needs `s3:GetObject` as well as `s3:PutObject`; the floor's role has both.
 - **That DynamoDB's own removal of what has lapsed is only tidying.** The app never relies on it: every read and every condition checks `until` itself.
 - How it behaves under real delays, real throttling, and a real freeze.
 
+## On AWS Lambda
+
+A floor on Lambda is the same server, built from the same settings, with a store. One function, [`factory/on_lambda.py`](../factory/on_lambda.py), at a public address of its own (a Lambda *function URL*). It runs for the length of a request and is frozen, or gone, between. While nobody asks, nothing runs and nothing is paid for but the [key](#what-a-floor-costs-a-month).
+
+**Nothing listens, and there is one handler.** Lambda hands the function one event for each request and takes one answer back. The entry writes the event out as the request it stands for and hands it to `app.py`'s own request handler, in the same process: the very class the HTTP server runs, reading from a buffer where it would read from a connection. What it wrote is read back and handed to Lambda. No server runs inside the function, nothing is added to the app (there is no adapter and no new dependency), and there is no second copy of any route, check or header to keep in step with the first.
+
+That the two answer the same is tested, not taken on trust ([`tests/test_on_lambda_same.py`](../tests/test_on_lambda_same.py)): the same conversations are held over HTTP with the real server and through the entry, each with a world made afresh, and every answer is compared: the status, every header, every cookie, and the body byte for byte. They cover the page, every question of the API and every way each can fail, deciding and every way it is refused, signing in with a code and with one click and every way those go wrong, a hosted floor's own address, health check and limit on sign-ins, a floor with a shared store from sign-in to sign-out, `HEAD` and the other methods this server has no answer to, a 2.6 MB answer, a page that is not text, bodies that are not ASCII, and headers and cookies sent several at a time.
+
+**Where the two differ**, all of it written down:
+
+- `Date`, `Content-Length` and `Connection` are written by whoever holds the connection: the HTTP server there, AWS here. The entry leaves them to AWS.
+- A header sent more than once reaches the function as one, joined by commas: AWS does that before the function sees it. The HTTP server reads the first. For a header this app compares with one value (`Origin`, `X-Factory`) a joined one matches nothing, so the request is refused where the first alone might have passed. `Sec-Fetch-Site` is the one the other way about (a joined value is not `cross-site`); a browser sends it once and a page cannot set it.
+- Cookies sent as several `Cookie` headers are all read (AWS gathers them into a list); the HTTP server reads the first header.
+- An answer whose body is over 4.4 MB cannot be carried by Lambda (6 MB for a whole answer, and the body goes as base64). It is answered 503, in words.
+- Something the handler did not foresee is answered 500, in words, where the HTTP server would drop the connection. Only the kind of failure is logged.
+- An event that could not have been a request (a path with a space or a line end in it, a header value with a line end) is answered 400 and never reaches the handler: nothing a caller sends can become a header they did not send.
+
+**Who is calling** is what AWS states: `requestContext.http.sourceIp`. A container behind a proxy of ours believes the proxy's `X-Forwarded-For`; here anything in a header was, or could have been, written by the caller. So the handler built for Lambda never reads that header at all (`app.handler(…, proxied=False)`), not even when the address AWS states is a private one, where a proxy of ours would be. An address that cannot be read counts as one caller, as before. The limit on beginning sign-ins (five in ten minutes for each caller, counted in the table for all copies) rests on this.
+
+`Host` is checked against the function's own address exactly as before: `FACTORY_HOSTED` is `https://ID.lambda-url.REGION.on.aws`. **A custom domain later, through CloudFront, is not built, and would change four things:** the function URL must then be reachable by CloudFront alone (signed requests from CloudFront, not a public URL), since everything below rests on that; `Host` would arrive as the function URL's while the page's `Origin` is the custom domain, so the entry would take the host from what CloudFront states and nobody else can; `sourceIp` would be CloudFront's, so the caller would be `CloudFront-Viewer-Address`, believed only because nothing but CloudFront can reach the function; and CloudFront gives an origin 30 seconds to answer, which is then the real limit on a request.
+
+**Built once, and safe to freeze.** Everything is built once for each copy, from the function's environment variables, and kept for as long as the copy lives. Nothing relies on a thread running between requests, on a timer, or on a connection kept open:
+
+- **A cold start does as little as it can, and nothing as the module loads.** Lambda allows ten seconds for loading a function, and starts one that overruns them again at the next request, and again. So loading asks nobody anything, and the copy is built at its first event, which has the function's whole timeout. In order: (1) the code is loaded; (2) at the first event, the secret is read from Secrets Manager when one is named (5 seconds at most, tried twice if it could not be reached); (3) the table is asked once whether it is there (3 seconds at most); (4) the event is answered. That is all: at the very worst thirteen seconds, and then an answer or a 503 in words, and a copy that could not be built tries again a quarter of a minute later, not at every request. **Each project's history is fetched from the bucket when that project is first asked about** (8 seconds at most, inside that request; if it cannot be had the request is answered from what there is, and it is fetched at the next). Removing what an earlier floor without a store kept of sign-ins, which is two asks of the bucket, waits for the copy's first run of the jobs, where nobody is waiting for an answer.
+
+- No connection is used across a freeze. The app's calls to AWS each open their own. The one place that keeps a connection open (to GitHub, during a reading) is told at every event that the copy may have been frozen, and opens a new one.
+- What a copy remembers by itself (how old a reading is, when GitHub last said yes to somebody) is timed by the wall's clock, never by one that counts only while the process runs.
+- A copy that could not be built (a setting that cannot be, a secret that could not be read, a table that is not there) answers every request 503 and nothing else. It says why in its log once, and builds itself again at a request a quarter of a minute later.
+
+### The sign-in secret
+
+A container is handed the GitHub App's client secret by the platform, as an environment variable filled from Secrets Manager (`FACTORY_SIGN_IN_SECRET`). Lambda has no such thing: a function's environment variables are plain settings that anybody who may look at the function can read. So there is a second setting, for any hosted copy:
+
+| Setting | What it is |
+|---|---|
+| `FACTORY_SIGN_IN_SECRET_FROM` | The name or ARN of a secret in AWS Secrets Manager that holds the client secret, as plain text. The copy reads it itself, once, as it starts, with its own role (`secretsmanager:GetSecretValue` on that one secret), and holds it exactly as the environment's is held: in memory, never printed. ([`factory/secret.py`](../factory/secret.py): one signed https request, no AWS library.) |
+
+`FACTORY_SIGN_IN_SECRET` works as it always did. Both together are refused. With neither, people sign in with a code.
+
+**If the secret cannot be read, nothing is started.** A container exits and says why. A copy on Lambda answers every request 503, the page and the health check among them, and tries again a quarter of a minute later. It never comes up signing people in with a code instead (a code can be begun by one person and typed in by another: [why a server has one way or the other](HOSTING.md#signing-in-with-one-click)), and never offers a click it could not finish. Nothing of the secret or of AWS's answer is ever in a log line or an error: only the one word AWS uses for the kind of refusal.
+
+### What is left to be done later
+
+On Lambda **a request never reads GitHub for a reading or a cost report**: not when the reading has aged, not the first reading of a project, not "Read again". Each is left as a [job](#the-rule-and-how-each-part-keeps-it), the answer says so, and the page asks again:
+
+| Asked | Answered at once | And then |
+|---|---|---|
+| `state` or `history`, the reading has aged | The last reading, with `reading: true` | The page asks again every 8 seconds |
+| "Read again" | The last reading, with `reading: true` | The same |
+| `state` or `history`, there is no reading at all (a new floor) | 503 with `reading: true` and "This project is being read from GitHub for the first time here…" | The page keeps saying "Reading today's work from GitHub. A busy project takes up to a minute…" and asks again every 4 seconds, for up to two minutes |
+| `cost`, none kept | `working: true` | The page asks again every 2 seconds |
+| A reading that failed | Why, in `reading_failed`, beside the last reading; or 503 with why when there is none | Not tried again for five minutes, unless the person presses "Read again" |
+
+**How a job gets done.** When a request has left a job in the store, the function asks Lambda, before it answers, to run *this same function* once more without waiting for it (the Lambda API's `Invoke`, invocation type `Event`, one signed https request), with a small event of our own, `{"factory": "jobs"}`. That run calls `run_jobs()` and ends.
+
+- **A request is never failed by it.** If Lambda cannot be asked, the request is answered as it would have been. The job is still in the store, and an ask that finds it still waiting a quarter of a minute on, with no copy at work on it, asks Lambda again. Asking Lambda waits two seconds and no longer. A try that failed at once without reaching Lambda is made once more; one that was waited out, and Lambda's own no, are not.
+- **Jobs cannot multiply.** Each has a lease: of any number of runs started for one job, one does it and the others end at once. A run that finds nothing to do asks the store twice for each project and nobody else. **A run is asked for by the request that left the job, and by no other**, however often the page asks while a reading takes its minute: except that a job still waiting fifteen seconds after it was left, with no copy holding its lease (looked at, not taken), is asked for once more by the ask that finds it so, since the first run plainly never began.
+- **Jobs cannot loop.** A run of the jobs never asks for another run, whatever it leaves. Lambda itself is told not to try a failed run again, and to drop a jobs event it could not hand over within a minute.
+- **Jobs are bounded.** A run is cut off by the function's timeout. Its lease lapses within a minute and the job is still there, so the next ask has it begun again. That is safe: a reading adds to the history only what is not there already, and a cost report takes the last one's place. A job begun three times and never ended is not begun again: it is said to have failed, and nothing reads GitHub for it until a person asks.
+- **Only the function can send the jobs event.** A request to the function's URL is always wrapped by AWS in an event of its own shape, whatever the caller sent. Anything that is neither is refused and does nothing.
+
+### How long a request can take
+
+The function has **one** timeout, for requests and jobs alike: 300 seconds, sized for a job (a reading or a cost report of a busy project). Lambda has no shorter one for requests; what bounds a request is what it may wait for:
+
+| Request | What it waits for | As a rule | At the very worst |
+|---|---|---|---|
+| The page, `/healthz` | Nothing | Milliseconds | The same |
+| `/api/v1/me`, signed out | One read of the table, once a minute | Tens of milliseconds | 3 s (then answered without it) |
+| Any request from somebody signed in | One read of the table | Tens of milliseconds | 3 s, then they are taken not to be signed in |
+| …the first on a copy that has not seen them | KMS once, and GitHub once for each project (eight at a time): the door | Under a second | KMS 5 s; GitHub, when it is failing, three tries of up to 60 s for each project |
+| …when their token is due (every eight hours) | GitHub's token address, once | Under a second | 30 s, plus 4 s when another copy is renewing |
+| `projects`, `describe`, `access` | One or two small questions to GitHub for each project, kept five minutes | Under a second | As the door |
+| `state`, `history` | Two reads of the table; the history from the bucket when it has changed | Under a tenth of a second | 3 s a read, 8 s for the bucket. **Never a reading.** |
+| `cost` | Two to four reads; the report from the bucket the first time | The same | The same. **Never the working out.** |
+| A decision | The table (a lease: 30 s at most for somebody else's decision), the factory file, and what the decision itself asks of GitHub, sent once | One to three seconds | 30 s for the turn, then GitHub's 60 s for each of a handful of requests |
+| `/signin/start` | The table and KMS | A tenth of a second | 5 s |
+| `/signin/callback` | GitHub's token address, then the door | A second | 30 s, then as the door |
+| A run of the jobs | Several hundred questions to GitHub | Ten seconds to a minute | The timeout: cut off, and begun again (above) |
+
+Everything slow in that table is GitHub being slow, and is the same on a container. A later stage could give requests a short timeout of their own by running the jobs in a second function; that is two functions to keep in step, and is not done.
+
+**Five copies at most** run at once (reserved concurrency), so a flood cannot run up a bill or ask more of GitHub than five copies can. When all five are busy AWS answers 429 itself; the app is not reached. The page says that ask failed (in the browser's words, since the answer is AWS's and not the app's), and an ask the page makes by itself is made again at its next turn.
+
+## Setting one up
+
+[`hosting/aws_serverless.py`](../hosting/aws_serverless.py) sets a floor up on Lambda by one command, in the manner of [`hosting/aws_floor.py`](../hosting/aws_floor.py), whose bucket, keys, images and rules it uses. It drives the `aws` command you are signed in with (`AWS_PROFILE` and `AWS_REGION` choose the account and region), and `docker` for `image`. It holds no secret.
+
+```
+python3 hosting/aws_serverless.py image 0.74.0          # at a checkout of the commit tagged v0.74.0
+python3 hosting/aws_serverless.py create shop --repo OWNER/REPO --client-id Iv23... --version 0.74.0 --plan      # a dry look: asks AWS nothing
+python3 hosting/aws_serverless.py create shop --repo OWNER/REPO --client-id Iv23... --version 0.74.0 [--decide] [--secret factory/shop-sign-in]
+python3 hosting/aws_serverless.py list
+python3 hosting/aws_serverless.py update shop --version 0.75.0        # or --all; --decide on|off; --repo …; --secret NAME|none
+python3 hosting/aws_serverless.py cost shop --days 7
+python3 hosting/aws_serverless.py delete shop
+```
+
+**The package is a container image**, [`hosting/lambda.Dockerfile`](../hosting/lambda.Dockerfile): AWS's own Python base image for Lambda, the one dependency installed by version and hash as the other image does, the app, and the handler as its command. It is built for arm64 (a fifth cheaper a second than x86; the base image and the dependency both come for it) and pushed to the same registry as the always-on image, under the version with `-lambda` after it. `image` is `aws_floor.py`'s own code with another file and another name: only from the commit tagged for the version, only from what git has, never over an image that is there.
+
+Why an image and not a zip file: it is the same road the other image takes, so there is one way a version becomes something that runs, one registry whose names cannot be reused, and one place a dependency is pinned. A zip would start a cold copy some tenths of a second sooner and AWS would patch its Python by itself; against that, the dependency would have to be fetched for Lambda's kind of machine on whichever machine built the zip, and the version would be a label on the function and not the name of the thing it runs. The image costs a cent or two a month to keep, for all floors together. **The base image is named by its digest, and the digest in the file is not a real one yet (a row of noughts): `image` refuses to build until somebody has put the real one there**, in a reviewed pull request. An image is not patched by AWS: move the digest now and then.
+
+**What `create NAME` makes.** First it asks, and only asks, everything that can be refused: is the image there; is there already a function, a role, a key, a bucket, a table or a log group of the floor's name that this tool did not make (each stops it, with nothing made); is the secret there. Then it makes, in this order, each only if it is not there already:
+
+| | What | The `aws` commands |
+|---|---|---|
+| 1 | The floor's KMS key, found again by its alias `alias/factory-floor-NAME-sign-ins` (or, never named, by its tags: `kms list-keys`, `kms list-resource-tags`), and looked at before it is used (`kms get-key-policy`, `kms list-grants`, `kms list-aliases`) | `kms create-key`, `kms create-alias` |
+| 2 | The private bucket all floors keep their folders in | `s3api create-bucket`, `put-public-access-block`, `put-bucket-versioning`, `put-bucket-lifecycle-configuration`, `put-bucket-tagging` |
+| 3 | The floor's own table, `factory-floor-NAME`: paid for by the request, key `name`, what has lapsed removed by `until` | `dynamodb create-table`, `dynamodb update-time-to-live` |
+| 4 | The function's log group, kept 14 days | `logs create-log-group`, `logs put-retention-policy` |
+| 5 | The role `factory-floor-NAME-lambda`, which only Lambda may take and only for this account, with six small policies of its own | `iam create-role`, `iam put-role-policy` × 5 or 6 |
+| 6 | The function, **without its address**: 256 MB, 300 seconds, arm64 | `lambda create-function` |
+| 7 | Its limits: five copies at once; a jobs event is not tried again and not kept beyond a minute | `lambda put-function-concurrency`, `lambda put-function-event-invoke-config` |
+| 8 | Its address, with sign-in left to the app (`NONE`). Nobody can call it yet | `lambda create-function-url-config` |
+| 9 | The address, told to the function (`FACTORY_HOSTED`) | `lambda update-function-configuration` |
+| 10 | Last: leave for anybody to call the address | `lambda add-permission` × 2 |
+
+A function only has an address once it is there, and the app must be told its address to know which requests are its own page's. So the function is made without one, and a function without one answers every request 503. It is public only after it has been told, and never without its limit on copies. **Stopped anywhere, `create` with the same words carries on and makes nothing twice**, the key among them: a key is tagged as it is made with the floor it is for and what it is for, and when no key answers to the floor's alias the account's keys are looked through for one so tagged, so a run stopped between making the key and naming it is finished, by the next, with the key it made. (That look is one question for each key in the account. AWS's index of tags across services would be one question, but can be minutes behind a key only just made.) Everything is tagged `project=factory`.
+
+**Before the tool uses a key it did not make in that same run, it looks at the key itself.** A name and a tag are not proof of who made a key: anybody in the account who may make keys could give one this floor's alias or tags, with a policy that lets them unlock what it locks. So a key found by the floor's alias, or found unnamed by its tags, is used only if it is in this account and region, switched on, a symmetric key of your own for locking and unlocking, tagged by this tool, **with the policy a new key has and nothing more** (one statement, handing the key to the account itself, so that only your account's own IAM decides who may use it), and **with no grant to anybody** (`kms get-key-policy`, `kms list-grants`; an unnamed one must also have no alias at all, `kms list-aliases`, and carry the tags for exactly this floor and this purpose). A key that fails any of these is refused by name, with the reason, and nothing is changed: it is not used, and no other key is made beside it. Two unnamed keys that both pass are refused too: the tool does not choose. **So leave the key's policy as it was made.** Give people the use of the key, if you must, in IAM and not in the key's own policy or by a grant, or the tool will stop using it. ([The same for an always-on floor](HOSTING.md#keeping-sign-ins-on-a-floor).)
+
+**If Lambda will not take the role.** The role's trust lets Lambda take it only for this account's functions (`aws:SourceAccount`). Whether Lambda says whose function it is taking a role for has not been confirmed, and cannot be without AWS. If it does not, `create` fails at making the function, with nothing public and nothing answering, and says so: that the condition is the likely cause, and that `create` with the same words and `--plain-trust` makes the role one Lambda may take without it, carrying on with everything already made. What that gives up: with the condition, a function in somebody else's account could not be handed this role even by a mistake of AWS's own; without it, the role is still Lambda's alone to take, and only somebody who may already create functions and pass roles in *this* account can put it to use. It is off unless asked for, and a role is never changed from one to the other except by that flag.
+
+**The role may do exactly this**, and nothing else:
+
+| Policy | Leave |
+|---|---|
+| `keep-own-folder` | `s3:GetObject`, `s3:PutObject` on `NAME/*` of the bucket, in this account |
+| `share-own-table` | `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem` on its own table. It cannot scan it, change it or delete it |
+| `lock-sign-ins` | `kms:Encrypt`, `kms:Decrypt` with its own key |
+| `run-own-jobs` | `lambda:InvokeFunction` on itself, and no other function |
+| `write-own-log` | `logs:CreateLogStream`, `logs:PutLogEvents` in its own log group. Not AWS's broad policy for functions, and it cannot make a log group |
+| `read-sign-in-secret` | With `--secret`: `secretsmanager:GetSecretValue` on that one secret |
+
+**The table is a cache and a session store**, so it has no point-in-time recovery: everything in it lapses within a week, and none of it is anything that signing in again or reading GitHub again would not bring back. It is encrypted at rest as every table is.
+
+**Memory** is 256 MB unless `create --memory` says otherwise. Lambda gives a function processor in step with its memory and charges for memory times time. A page view is mostly waiting for the table and a reading is mostly waiting for GitHub, and waiting costs the same however much processor there is; so the least memory that runs it well is the cheapest. Nothing in the app is known to need more: it holds the page, a project's history and one reading, some tens of MB in all. Whether 256 is enough on a real floor is in the function's own log, in the `REPORT` line Lambda writes for every run:
+
+- `Max Memory Used` well under `Memory Size: 256 MB`: enough. Within some tens of MB of it, or a run that ends with `Runtime.OutOfMemory` or `signal: killed`: give it more.
+- `Duration` of an ordinary request (not a run of the jobs) in the hundreds of milliseconds, where `cost NAME` shows an average of tens: the processor is what is short. Try 512 and see whether `cost` comes out lower or higher: twice the memory is the same money only if the time halves.
+
+- **`--secret NAME`** is as for an always-on floor ([how the secret is put into Secrets Manager](HOSTING.md#one-click-sign-in-on-a-floor)), with one difference: the function is told the secret's *name* and reads it itself. The tool asks only whether the secret is there. The GitHub App's callback URL is the floor's address and `/signin/callback`, which `create` prints.
+- **`update`** changes the version, whether a named floor decides, its projects, or its secret, and nothing else: every other setting is read from the function and sent back as it was. A secret's leave is given before the setting and taken away after it. Updating signs nobody out: sessions are in the table.
+- **`list`** shows each floor's version, whether it is running (`unfinished`: made, and not yet public; `asleep`: unused for weeks, and woken by the next request), whether it decides, how people sign in, its address and its projects.
+- **`delete NAME`** removes the address, the function and the role. It **leaves, and says so**: the table, the floor's folder of the bucket, the key and the log group. They hold what was kept, and a key cannot be brought back. Nothing is ever removed that this tool did not make.
+- **`cost NAME`** reads the function's own figures from CloudWatch (requests, time, how many were turned away, the table's read and write units, bytes of log) and prints what they come to at list prices, for the days asked and as a month of the same.
+
+**On a public repository GitHub may not start the project's own factory workflows.** Since about 2 December 2026 GitHub restricts the `pull_request_target` trigger on public repositories by default. In its words: "GitHub restricts `pull_request_target` on public repositories by default. To allow the event trigger, configure an Actions policy." ([GitHub's note](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target).) The factory's workflows that start from that trigger are the gate's run when a pull request is opened or updated (its first status), the automatic reviewer's on the same, and the leftovers workflow's when one is closed. On a public project they do not start until the project's owner allows the trigger in the repository's Actions settings. The gate's run that follows a review record being posted (an issue comment) is not affected, and a private repository is not affected. These workflows never check out or run the pull request's own code. This says what is so: nothing in the factory changes it. (A floor only shows a project's factory; [setting the factory up](SETUP.md) on the project is where this bites.)
+
+**What the tool will not do.** It never reads a secret's value and never prints one. Every `aws` command it can run is one of some fifty pairs of service and command written out at the top of the file (`ASKS`), for ten services; anything else, of those services or of any other, is refused by the tool's own hand before it is run. So it cannot run a function, read or scan a table, read a log, fetch or write an object in a bucket, read a secret's value, lock or unlock with a key, or attach a policy. (`hosting/aws_floor.py` is held to a list of its own in the same way.) Of a function's settings it keeps the ones it gives and reads; of any other, which somebody put there by hand, it keeps the name and lets the value go, and since Lambda replaces a function's settings whole it refuses a change that would have to send them back. A function that somebody has given the secret itself, in its settings, is not touched.
+
+**A floor of the same name as an always-on one** keeps its history in the same folder and locks with the same key. That is what moving a floor from App Runner to Lambda wants. Do not run both at once: the always-on one writes the history whole, over whatever is there.
+
+## What a floor costs a month
+
+**How often the page asks.** Nothing ticks: a page left open all day asks nothing. It asks when it is opened (seven requests: the page, `me`, `projects`, `describe`, `access`, `state`, `history`), when somebody presses a button, and in three bounded waits: every 8 seconds while a reading is being made (36 times at most), every 2 seconds while a cost report is (60 at most), and for up to twelve minutes after a decision. An ask costs so little (a request, a twentieth of a second of the function, two reads) that none of these is worth changing: a whole wait is a few thousandths of a cent. **What costs is the readings**, each some tens of seconds of the function waiting on GitHub.
+
+**The watch after a decision is gentler on Lambda.** The page watches for what was decided by asking for a *new* reading every half minute until it shows, for up to twelve minutes: twenty-four readings when it never shows. Where every reading is a run that is paid for, the server spaces them out: the first at once, the next no sooner than a minute after it, then two minutes, then four, and four again. With the page asking every half minute that is five readings in twelve minutes where there were twenty-four; an ask that comes sooner is given the reading there is. The price is that a decision which takes two minutes to show on GitHub is seen on the floor at about four minutes and not two and a half. A long-lived copy is as it was. (`shared.WATCH_GAPS`; the page is not changed.)
+
+**How the handler was measured.** On this machine (an Apple arm64 laptop, Python 3.13), with AWS and GitHub made up and in the same process, 200 times each: the page 0.2 ms; a signed-in question 0.1 ms; a run of the jobs with nothing to do 0.05 ms; building a copy 2 ms. So the app's own work is next to nothing, and **the time a request takes on Lambda will be the time it waits for AWS**, which this cannot measure: each ask of the table, the bucket or KMS opens a connection of its own. The figures below take, at 256 MB, 35 ms for each such ask, 10 ms for the app's own work, and 2 s for a cold start (at 512 MB: 25 ms, 5 ms, 1.5 s). Lambda will differ; `cost NAME` says by how much.
+
+**What is counted for each thing that happens** (the table and bucket counts are [measured](#what-it-costs-to-ask), and measured again with the jobs done by runs of their own; `a` is the seconds one ask of AWS takes, `w` the app's own work in a request):
+
+| | Requests to the function | Seconds of it | Table reads | Table writes | Bucket | KMS |
+|---|---|---|---|---|---|---|
+| A view of the page | 7 | 7w + 8a | 8 | 0 | | |
+| A reading (the ask that leaves it, the run that makes it, `p` asks while it is made, the history after) | 2 + p | the reading itself + 18a + w + p(3a + w) | 12 + 3p | 8 | 1 write, 2 reads | |
+| A cold start (and one ask of Secrets Manager, when a secret is named) | | 2 (1.5 at 512 MB) | 1 | | 1 read | 1 |
+| A decision | 1 | 1.5 + 20a | 10 | 9 | 1 write | |
+| A sign-in (off to GitHub, and back) | 2 | 1 + 19a | 6 | 10 | | 3 |
+| A token renewed (every eight hours for each person who is about) | | 0.5 + 9a | 3 | 5 | | 1 |
+
+**The formula**, with prices `P`, for a floor with `MB` of memory:
+
+```
+a month = requests × P.request
+        + seconds × MB/1024 × P.gb_second
+        + reads × P.read + 2 × writes × P.write        (a write is taken as two units: most of what is written is over 1 kB)
+        + bucket writes × P.s3_write + bucket reads × P.s3_read
+        + KMS requests × P.kms
+        + requests × 450 bytes × P.log_gb              (the three lines Lambda writes for each run)
+        + views × 171 kB × P.out_gb                    (the page is sent whole, uncompressed, at every view)
+        + other answers × their size × P.out_gb        (six with each view, and p + 2 with each reading: taken here as 20 kB each.
+                                                        A busy project's `state` and `history` may be several times that)
+        + cold starts × P.secret_request               (the secret is read once as a copy is built)
+        + GB kept × the price of keeping a GB a month  (the table at P.table_gb, the bucket at P.s3_gb with a fortnight of
+                                                        old copies, half a month's log at P.log_kept_gb: all of it a
+                                                        fraction of a cent)
+        + P.key_month                                  (the floor's own key)
+```
+
+**Two floors**, at 256 MB:
+
+| | Quiet: three people, four looks a day each | Busy: twenty people, twenty looks a day each, twenty decisions a day |
+|---|---|---|
+| Taken as | 264 views a month; every view finds the reading aged (264 readings of 15 s) and the function cold; 10 decisions; 12 sign-ins; 66 renewals | 8,800 views; 3,432 readings of 40 s (one every five minutes through the working day, and three after each decision); 400 cold starts; 440 decisions; 80 sign-ins; 440 renewals |
+| Lambda requests | 2,938 = $0.0006 | 86,224 = $0.02 |
+| Lambda time | 5,434 s = 1,358 GB-seconds = $0.02 | 146,790 s = 36,697 GB-seconds = **$0.49** |
+| DynamoDB reads | 7,762 = $0.001 | 169,664 = $0.02 |
+| DynamoDB writes | 5,304 units = $0.003 | 68,832 units = $0.04 |
+| S3 requests | 274 writes, 1,056 reads = $0.002 | 3,872 writes, 7,264 reads = $0.02 |
+| KMS requests | 630 = $0.002 | 1,080 = $0.003 |
+| Secrets Manager requests (one at each cold start, when a secret is named) | 528 = $0.003 | 400 = $0.002 |
+| CloudWatch Logs, taken in | 1 MB = $0.001 | 39 MB = $0.02 |
+| Sent to browsers: the page | 45 MB = $0.004 | 1,505 MB = $0.14 |
+| Sent to browsers: every other answer, taken as 20 kB each | 53 MB = $0.005 | 1,536 MB = $0.14 |
+| Kept: the table (half a MB), the history and its old copies in the bucket (some MB), a fortnight of log | $0.0003 | $0.001 |
+| **By use** | **$0.04** | **$0.89** |
+| The floor's own KMS key | $1.00 | $1.00 |
+| **A month** | **$1.04** | **$1.89** |
+| …with one key between a hundred floors | $0.05 | $0.90 |
+| …at 512 MB instead | $1.05 | $2.36 |
+
+Shared by every floor in the account, and so not in a floor's column: the images' place in the registry (a quarter of a GB for each version kept, at $0.10 a GB a month: two or three cents a version), and a secret in Secrets Manager (40 cents a month for each GitHub App).
+
+So a quiet floor costs what its key costs and almost nothing else, and a busy one is just under two dollars, and under one once the key is shared. What moves it, largest first:
+
+- **One KMS key for every floor, not one each.** At a dollar a key a month this is nearly the whole cost of a quiet floor and more than half of a busy one's. Nothing in the app needs a key of its own: everything it locks is locked for words that include the floor's own address, so one floor cannot open another's with the same key, and each role's leave can be held to its own address (`kms:EncryptionContext:server`). The tool makes a key for each floor today, as `aws_floor.py` does. **This is the first thing to change for a hosted product.**
+- **Memory.** Lambda's time is most of a busy floor's use, and nearly all of that time is a reading waiting for GitHub. That is why the tool gives a floor 256 MB: at 512 the busy floor is 48 cents a month dearer. It rests on a reading taking no longer for it, which the first real floor will show ([how to tell](#setting-one-up)).
+- **The readings after a decision**, now spaced out (above): three for a decision that shows in two minutes where there were four, which is 440 readings and about 6 cents a month on the busy floor (12 at 512 MB); and five where there were twenty-four for one that never shows.
+- **The page is 171 kB and is sent whole each time**, with `Cache-Control: no-store`. Compressed it would be about a quarter of that. A tenth of a dollar a month on a busy floor. The other answers come to as much again if they are 20 kB each, and would shrink the same way.
+- **One table for every floor saves nothing**: a table paid for by the request costs nothing by being there. (The app can share one: every name in it begins with the floor's address.)
+- **A secret in Secrets Manager is 40 cents a month** and is not in the table above: one GitHub App, and so one secret, serves every floor that signs in with it.
+- **AWS's free allowance is not counted.** Lambda's alone (a million requests and 400,000 GB-seconds a month, for a whole account) covers several busy floors or very many quiet ones. A product with many floors in one account outgrows it.
+
+**The prices used**, in US dollars, for US East (N. Virginia). They are from memory, as of December 2026. **Every one needs checking against AWS's own price list for your region before it is relied on**, and `cost` takes each as a flag:
+
+| | Price | Check at |
+|---|---|---|
+| Lambda, a request | $0.20 a million | aws.amazon.com/lambda/pricing |
+| Lambda, a GB-second on arm64 | $0.0000133334 (x86: $0.0000166667) | the same |
+| DynamoDB on demand, a read unit (a consistent read of up to 4 kB) | $0.125 a million | aws.amazon.com/dynamodb/pricing/on-demand |
+| DynamoDB on demand, a write unit (up to 1 kB) | $0.625 a million | the same |
+| S3, a write; a read | $0.005 a thousand; $0.0004 a thousand | aws.amazon.com/s3/pricing |
+| KMS, a request; a key | $0.03 for ten thousand; $1 a month | aws.amazon.com/kms/pricing |
+| CloudWatch Logs, taken in | $0.50 a GB | aws.amazon.com/cloudwatch/pricing |
+| Sent out to the internet | $0.09 a GB | aws.amazon.com/ec2/pricing/on-demand (data transfer) |
+| Secrets Manager, a secret; a request | $0.40 a month; $0.05 for ten thousand | aws.amazon.com/secrets-manager/pricing |
+| Kept in DynamoDB; in S3; in CloudWatch Logs | $0.25; $0.023; $0.03 a GB a month | the three pages above |
+| An image kept in the registry (ECR) | $0.10 a GB a month | aws.amazon.com/ecr/pricing |
+
+They are list prices and not a bill. The way to know what a floor really costs is to run one and ask: `python3 hosting/aws_serverless.py cost NAME`.
+
+## What it has been run against
+
+**Nothing on this page has been run against AWS.** Not the store, not the function, not the tool: no `aws` or `docker` command was run in writing any of it. It is tested against a made-up AWS, which is this project's account of how AWS behaves, written from AWS's documentation: [`tests/test_on_lambda_same.py`](../tests/test_on_lambda_same.py) (it answers as the HTTP server does), [`tests/test_on_lambda.py`](../tests/test_on_lambda.py) (who is calling, the jobs, the secret, a copy that cannot be built, a freeze), [`tests/test_secret.py`](../tests/test_secret.py), and [`tests/test_hosting_serverless.py`](../tests/test_hosting_serverless.py) (the tool, command by command). The first real floor is a trial. Begin with `create … --plan`, which prints every command and runs none, and read it beside AWS's own reference.
+
+What only AWS can confirm, beyond [the store's own list](#what-the-store-has-been-run-against):
+
+- **The shape of a function URL's event.** `as_event`, in the tests, is this project's account of it: header names in small letters, a repeated header joined by a comma, cookies in a list of their own, a body as text or as base64, `rawPath` as the caller sent it. Whether `rawPath` arrives with its `%` escapes or without is the one thing the documentation left unsure; either way the path is checked before anything is done with it.
+- **What AWS does with the answer**: that a body sent as base64 always arrives byte for byte; that each of `cookies` becomes a `Set-Cookie`; what it does with a `Server` header (it may rename it); that it writes its own `Content-Length` and `Date`.
+- **That `sourceIp` is always the caller's own address**, and what it is for a caller on IPv6.
+- **That Lambda will take a role whose trust is held to this account** (`aws:SourceAccount`). AWS's own page on a function's role shows the trust without a condition, and nothing here confirms Lambda supplies that key. It is the first thing a real run shows. If it will not, `create` stops at making the function, says so, and `--plain-trust` is the way on ([above](#setting-one-up)).
+- **The two leaves that make a function URL public.** AWS has asked for both `lambda:InvokeFunctionUrl` and, since late 2025, `lambda:InvokeFunction` held to calls that come through the URL (`--invoked-via-function-url`). An `aws` command too old to know that flag fails there, with the function made and still closed to everybody.
+- **That an account will set five copies aside.** A new account may run too few functions at once to set any aside; `create` then stops before the function has an address, and says so.
+- **That Lambda can fetch the image**: it gives itself leave on the registry when the function is made, if whoever runs the tool may change the registry's policy.
+- **The image itself**: that it builds for arm64 on the machine used, and the base image's real digest.
+- **The function's own access.** The app reads it from the environment once (Lambda puts it there for the life of a copy) and never asks for it again.
+- **That the function may run itself** with the leave it is given (its own name, with no version after it), and is answered 202.
+- **Clocks**: that the wall's clock in a copy is right after a freeze.
+- **That the function can write to a log group it did not make**, with leave for streams and lines only.
+- **What it costs**, and how long a cold start and a request really take.
+- **The figures `cost` reads**: the names of CloudWatch's measures and what they are filed under.
+
 ## What comes next
 
-1. **The Lambda entry point**: one request in, one answer out, through the same handler, and `run_jobs()` called by Lambda itself (the function invoking itself without waiting, or a schedule) in place of this stage's thread.
-2. **Setting it up**: the table, the function, its role and its address, by `hosting/aws_floor.py`, as App Runner is set up today.
-3. **Sharing what is still each copy's own**, where it is worth it: the door's last yes (so that the grace is the same on every copy, and a new copy asks GitHub less), and GitHub's "has this changed?" answers for the shared reading.
-4. **A first real run against AWS**, with the list above in hand.
+1. **A first real run against AWS**, with the lists above in hand: `--plan`, then a floor that does not matter.
+2. **One key for many floors**, and each role's leave held to its own address: it is most of what a quiet floor costs.
+3. **Memory, measured** on a real floor; and the page sent compressed.
+4. **A custom domain through CloudFront**, and what that changes ([above](#on-aws-lambda)).
+5. **Sharing what is still each copy's own**, where it is worth it: the door's last yes (so that the grace is the same on every copy, and a new copy asks GitHub less), and GitHub's "has this changed?" answers for the shared reading.

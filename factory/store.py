@@ -14,6 +14,7 @@ operations chosen so that a key-value database with conditional writes and expir
     delete(key, version)                  remove it (only that version, when one is given)     -> was it done?
     count(key, by, until)                 add to a counter, in one step, and say what it is now (by 0: only say)
     lease(key, owner, seconds)            a lock with an owner that lapses by itself           -> is it mine?
+    leased(key)                           is that lock anybody's now? It only looks            -> yes or no
     release(key, owner)                   give a lease back, if it is still mine
 
 A VALUE is a small JSON object. A VERSION is a random word written with every change: `put_if` is compare-and-set.
@@ -199,6 +200,12 @@ class Memory:
                 return False
             self.held[key] = {"owner": owner, "until": _ends(self.clock() + seconds)}
             return True
+
+    def leased(self, key: str) -> bool:
+        _fair(key)
+        with self.lock:
+            one = self._there(key)
+            return one is not None and "owner" in one
 
     def release(self, key: str, owner: str) -> bool:
         _fair(key)
@@ -408,6 +415,14 @@ class Dynamo:
         except _Clash:
             return False
         return True
+
+    def leased(self, key: str) -> bool:
+        _fair(key)
+        one = self._ask("GetItem", get_item(self.table, self._name(key))).get("Item")
+        try:
+            return isinstance(one, dict) and "owner" in one and int(one["until"]["N"]) > self.clock()      # (a lease always has an ending)
+        except (KeyError, TypeError, ValueError):
+            raise Unreachable("The store's answer could not be read.") from None
 
     def release(self, key: str, owner: str) -> bool:
         _fair(key)

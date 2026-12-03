@@ -1,0 +1,94 @@
+# Build openfactoryfloor.org and openfactoryfloor.com from site/ and docs/, check them, and publish each one.
+# docs/SITES.md says how the two sites are made and how each publishing role is made (hosting/aws_site.py publisher).
+#
+# It runs on a push to main that changes the guides, the sites or the README, and by hand. Never on a pull
+# request: nothing from a pull request can reach the publishing roles, which AWS lets this repository's main
+# branch take and nothing else.
+#
+# What it needs are repository VARIABLES, none of them secret (Settings, Secrets and variables, Actions, Variables):
+#   SITE_REGION                                              the region of the sites' buckets
+#   SITE_ORG_ROLE, SITE_ORG_BUCKET, SITE_ORG_DISTRIBUTION    for openfactoryfloor.org
+#   SITE_COM_ROLE, SITE_COM_BUCKET, SITE_COM_DISTRIBUTION    for openfactoryfloor.com
+#   SITE_CONTACT_ENDPOINT                                    the interest form's address (hosting/aws_site.py contact)
+# A site whose three are not all set is built and checked, and not published: its step is skipped. Without the
+# form's address the .com's form says it is not open yet.
+#
+# No action from anybody else is trusted with credentials: the role is taken with a few lines of shell, from the
+# token GitHub gives this job (id-token: write) and `aws sts assume-role-with-web-identity`. The credentials live
+# only in the environment of the one step that publishes, for at most fifteen minutes.
+name: sites
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", "site/**", "README.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sites
+  cancel-in-progress: false
+
+jobs:
+  sites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.SITE_REGION }}
+      AWS_DEFAULT_REGION: ${{ vars.SITE_REGION }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          persist-credentials: false
+
+      - name: Build both sites
+        env:
+          ENDPOINT: ${{ vars.SITE_CONTACT_ENDPOINT }}
+        run: |
+          if [ -n "$ENDPOINT" ]; then python3 site/build.py --contact-endpoint "$ENDPOINT"; else python3 site/build.py; fi
+
+      - name: Check them
+        run: python3 -m unittest tests.test_site -v
+
+      - name: Publish openfactoryfloor.org
+        if: ${{ github.ref == 'refs/heads/main' && vars.SITE_ORG_ROLE != '' && vars.SITE_ORG_BUCKET != '' && vars.SITE_ORG_DISTRIBUTION != '' && vars.SITE_REGION != '' }}
+        env:
+          ROLE: ${{ vars.SITE_ORG_ROLE }}
+          BUCKET: ${{ vars.SITE_ORG_BUCKET }}
+          DISTRIBUTION: ${{ vars.SITE_ORG_DISTRIBUTION }}
+        run: |
+          set -euo pipefail
+          TOKEN=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
+                  | python3 -c 'import json, sys; print(json.load(sys.stdin)["value"])')
+          echo "::add-mask::$TOKEN"
+          read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN < <(aws sts assume-role-with-web-identity --role-arn "$ROLE" \
+                  --role-session-name "site-org-$GITHUB_RUN_ID" --web-identity-token "$TOKEN" --duration-seconds 900 \
+                  --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+          echo "::add-mask::$AWS_SECRET_ACCESS_KEY"
+          echo "::add-mask::$AWS_SESSION_TOKEN"
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          python3 hosting/aws_site.py publish org --from site/out/org --bucket "$BUCKET" --distribution "$DISTRIBUTION"
+
+      - name: Publish openfactoryfloor.com
+        if: ${{ github.ref == 'refs/heads/main' && vars.SITE_COM_ROLE != '' && vars.SITE_COM_BUCKET != '' && vars.SITE_COM_DISTRIBUTION != '' && vars.SITE_REGION != '' }}
+        env:
+          ROLE: ${{ vars.SITE_COM_ROLE }}
+          BUCKET: ${{ vars.SITE_COM_BUCKET }}
+          DISTRIBUTION: ${{ vars.SITE_COM_DISTRIBUTION }}
+        run: |
+          set -euo pipefail
+          TOKEN=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
+                  | python3 -c 'import json, sys; print(json.load(sys.stdin)["value"])')
+          echo "::add-mask::$TOKEN"
+          read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN < <(aws sts assume-role-with-web-identity --role-arn "$ROLE" \
+                  --role-session-name "site-com-$GITHUB_RUN_ID" --web-identity-token "$TOKEN" --duration-seconds 900 \
+                  --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+          echo "::add-mask::$AWS_SECRET_ACCESS_KEY"
+          echo "::add-mask::$AWS_SESSION_TOKEN"
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+          python3 hosting/aws_site.py publish com --from site/out/com --bucket "$BUCKET" --distribution "$DISTRIBUTION"

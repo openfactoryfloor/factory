@@ -719,8 +719,9 @@ class ThePage(unittest.TestCase):
         self.assertIn("no.reading = body.reading === true;", page)
         loop = page[page.index("let fresh = null;"):page.index("state = fresh; at = null; build();")]
         self.assertIn('(again && !i ? "?fresh=1" : "")', loop)                # "Read again" is asked for once, not at every try
-        self.assertIn("if (!e.reading || Date.now() - began > WAIT_LIMIT) throw e;", loop)      # anything else that goes wrong is said at once; this, after four minutes
-        self.assertIn("sayFar(e.progress); await sleep(waitFor(i));", loop)   # how far the reading has got, and then a wait that grows
+        self.assertIn("if (!e.reading) throw e;", loop)                      # anything else that goes wrong is said at once;
+        self.assertIn('if (Date.now() - began > WAIT_LIMIT) throw new Error("No reading has come from GitHub in four minutes of asking. Press “Read again” to ask once more.");', loop)      # this, after four minutes, in words true then (not the server's "ask again shortly")
+        self.assertIn("sayFar(e.progress); await sleep(waitFor(i)); began += await front();", loop)   # how far the reading has got, a wait that grows, and none while the tab is not in front
         self.assertIn("const WAIT_LIMIT = 4 * 60 * 1000;", page)
 
 
@@ -750,8 +751,8 @@ class ThePage(unittest.TestCase):
         page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
         stamp = page[page.index("function stamp() {"):page.index("async function read(again) {")]
         self.assertIn('"as of " +', stamp)
-        self.assertIn('(state.reading ? " · reading again…" : state.gaveUp ? " · no newer reading has come: press “Read again”"', stamp)
-        self.assertIn('if (state.reading) asof.append(el("span", "far"));', stamp)
+        self.assertIn('const again = " · reading again…", gaveUp = " · no newer reading has come: press “Read again”"', stamp)
+        self.assertIn('when + (state.reading ? again : state.gaveUp ? gaveUp : used)), state.reading ? el("span", "far") : null);', stamp)
         look = page[page.index("async function lookForNewer() {"):page.index("// The line is laid out to the width there is")]
         self.assertIn("if (Date.now() - lookBegan > WAIT_LIMIT) {", look)     # it stops asking, and says so
         self.assertIn("if (fresh.reading) { sayFar(fresh.progress); newer = setTimeout(lookForNewer, waitFor(++tries)); return; }", look)
@@ -762,7 +763,42 @@ class ThePage(unittest.TestCase):
         self.assertIn("setAt(crateFor(c), was.x, was.y); where.set(c.id, was);", take)      # each crate is set down where it stood,
         self.assertIn("snap(same);", take)                                    # and rides from there to where the new reading has it
         self.assertNotIn("innerHTML", page[page.index("const WAIT_LIMIT ="):page.index("function stamp() {")])      # as text, never as markup
-        self.assertIn(".far { display: inline-block; min-width: 29ch;", page)  # room kept for it from the first: nothing moves when it is said
+        self.assertNotIn("min-width: 29ch", page)                              # no room kept on one line: at phone width it ran past the window
+
+    def test_words_that_change_while_a_reading_is_made_keep_their_room_and_wrap_within_the_window(self):
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        self.assertIn(".room { display: grid; } .room > * { grid-area: 1 / 1; min-width: 0; } .room > .ghost { visibility: hidden;", page)      # laid over hidden copies, in one cell
+        far = page[page.index(".far, .far-g {"):page.index("/* The drawing. */")]
+        self.assertNotIn("nowrap", far)                                       # it wraps like any words: nothing reaches past the window
+        self.assertIn('copy.setAttribute("aria-hidden", "true");', page)     # the copies are not read out
+        self.assertEqual(self.run_in_node('[{stage: "changes", done: 8888, total: 8888}, {stage: "changes"}, {stage: "lines"}, {stage: "hoppers"}].map(p => " · " + howFar(p))'),
+                         [" · read 8888 of 8888 changes", " · reading the changes", " · reading the release lines", " · reading the hoppers"])      # every wording sayFar may say
+        self.assertIn('function farWords() { return [{stage: "changes", done: 8888, total: 8888}, {stage: "changes"}, {stage: "lines"}, {stage: "hoppers"}].map(p => " · " + howFar(p)); }', page)
+        stamp = page[page.index("function stamp() {"):page.index("async function read(again) {")]
+        self.assertIn("if (state.reading) roomKept = roomKept || new Set();", stamp)      # from the first reading made behind the floor, the line keeps its room
+        self.assertIn("[[when + gaveUp, \"\"]], farWords().map(f => [when + again, f])", stamp)      # for every wording, the landed one and giving up among them
+        self.assertIn('else { asof.classList.remove("room"); asof.replaceChildren(shown); }', stamp)      # a floor never read behind: nothing is added
+        note = page[page.index("function notice(text, stopTone, far) {"):page.index("function inRoom(")]
+        self.assertIn("farWords().map(f => [text, f])", note)                # the notice of a first reading keeps its room too
+
+    def test_what_says_a_newer_reading_has_come_moves_no_floor_and_goes_when_it_is_shown(self):
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        look = page[page.index("async function lookForNewer() {"):page.index("// The line is laid out to the width there is")]
+        self.assertIn('keeping(() => svg ? partY("main") : 0, () => { stamp(); const said = notice(failed || "A newer reading has come. “Back to now” shows it.", !!failed); saidNewer = failed ? null : said; });', look)
+        live = page[page.index('document.getElementById("live").addEventListener("click"'):page.index("function writeLog() {")]
+        self.assertIn("if (saidNewer && saidNewer.isConnected) notice(\"\"); saidNewer = null;", live)      # "Back to now" has shown it: the words go
+        self.assertIn('keeping(() => svg ? partY("main") : 0,', live)
+
+    def test_a_tab_that_is_not_in_front_asks_nothing_and_asks_once_when_it_comes_back(self):
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        front = page[page.index("const front = () =>"):page.index("async function lookForNewer() {")]
+        self.assertIn('document.addEventListener("visibilitychange", back);', front)
+        self.assertIn('if (document.hidden) return; document.removeEventListener("visibilitychange", back); done(Date.now() - left);', front)
+        look = page[page.index("async function lookForNewer() {"):page.index("// The line is laid out to the width there is")]
+        self.assertLess(look.index("lookBegan += await front();"), look.index('await api("projects/" + project + "/state")'))      # waited for before any ask; the time away not counted against four minutes
+        watch = page[page.index("async function watchOn() {"):page.index("async function lookForNewer() {")]
+        self.assertIn("watching.until += away;", watch)
+        self.assertIn("await sleep(6000); const away = await front();", watch)
 
 
 class TheSecret(unittest.TestCase):

@@ -3,7 +3,11 @@ name: hopper-leftovers
 # After a pull request merges: the remarks its passing review left become ONE issue in the hopper the factory
 # file marks `leftovers: true` (factory/leftovers.py, docs/HOPPERS.md).
 #
-# Call it from a workflow of your own that starts when a pull request closes (starter/factory-leftovers.yml).
+# Call it from a workflow of your own that starts when a pull request closes (starter/factory-leftovers.yml). The
+# starter starts it after the project's pull request workflow has finished (`workflow_run`) and passes no number:
+# the merged pull request is then looked up through the API from the commit and repository GitHub says that run was
+# for (factory/from_run.py), and nothing the run made is read. A caller that starts it from `pull_request_target`
+# and passes `pr`, as before, still can.
 #
 # SAFETY. Nothing from the repository is checked out or run: the factory file is read from the default branch
 # through the API, and the pull request's code is never fetched. The one thing written is one issue. The remarks in
@@ -14,9 +18,12 @@ on:
   workflow_call:
     inputs:
       pr:
-        description: The number of the pull request that has just merged.
+        description: >-
+          The number of the pull request that has just merged. Leave it out when started by workflow_run: the pull
+          request is then found from the event.
         type: number
-        required: true
+        required: false
+        default: 0
       factory_ref:
         description: The version of the factory to run. Use the same ref as in `uses:`.
         type: string
@@ -34,7 +41,7 @@ permissions:
 
 # One at a time for a pull request: two at once could each open the issue.
 concurrency:
-  group: factory-hopper-leftovers-${{ inputs.pr }}
+  group: factory-hopper-leftovers-${{ inputs.pr || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -52,8 +59,15 @@ jobs:
         run: |
           python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
       - name: Put the review's leftover points into the hopper
+        if: inputs.pr != 0
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr }}
           FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
         run: python3 -m factory.leftovers --pr "$PR"
+      - name: Put the leftover points of the pull request the finished run was for into the hopper
+        if: inputs.pr == 0 && github.event_name == 'workflow_run'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
+        run: python3 -m factory.leftovers --from-event

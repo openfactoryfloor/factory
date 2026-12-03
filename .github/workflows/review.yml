@@ -1,11 +1,13 @@
 name: review
 
 # This repository's own pull requests are reviewed by the automatic reviewer it publishes.
-# It does nothing until a model credential is added as a repository secret.
+# It does nothing until a model credential is added as a repository secret. It starts when factory-pull-request.yml
+# has finished, as the starter does.
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [factory-pull-request]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pr:

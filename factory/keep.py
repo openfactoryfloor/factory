@@ -48,6 +48,12 @@ class Clash(KeepError):
     """Somebody else wrote it first: what is there is not what this writer read (`Bucket.store`)."""
 
 
+class Unseen(KeepError):
+    """S3 refused a read (403). To a role that may read and write objects and may not list the bucket, which is
+    what the hosting tools give a floor, that is also S3's answer for an object that is not there: so it says
+    "refused, or not there", and only a write on the condition that nothing is there can tell which."""
+
+
 SAME = object()                                          # `Bucket.fetch`: what is there is what the asker already has
 
 
@@ -228,7 +234,7 @@ class Bucket:
             with self.opener(urllib.request.Request(f"https://{host}{path}", data=body, method=method, headers=signed), timeout=timeout) as resp:
                 found, tag = resp.read(LARGEST + 1), resp.headers.get("ETag") if getattr(resp, "headers", None) is not None else None
         except urllib.error.HTTPError as e:
-            if e.code in (304, 404, 409, 412):
+            if e.code in (304, 404, 409, 412) or (e.code == 403 and method == "GET"):
                 return e.code, b"", None
             raise KeepError(f"S3 refused to {'keep' if body is not None else 'give back'} {name} (HTTP {e.code}).") from None
         except Exception as e:  # noqa: BLE001
@@ -244,6 +250,8 @@ class Bucket:
             return SAME, tag
         if status == 404:
             return None, None
+        if status == 403:
+            raise Unseen(f"S3 refused to give back {name} (HTTP 403).")
         if status != 200 or new is None:
             raise KeepError(f"S3 gave back {name} without saying which version it is.")
         try:

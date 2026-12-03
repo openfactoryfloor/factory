@@ -246,6 +246,12 @@ class Bucket:
     def __init__(self, name="factory-kept", region="eu-west-2"):
         self.name, self.region, self.held, self.asked, self.lock = name, region, {}, [], threading.Lock()
         self.how, self.only, self.before = None, None, None      # "down" or an HTTP status, for every request or only for these methods
+        # As S3 answers a role that may read and write objects and may not list the bucket (what the hosting tools
+        # give a floor): an object that is not there is "refused" (403), not "not found". `missing_write`: what a
+        # write on the condition "still this version" answers when the object is gone (404 as AWS documents it;
+        # nobody here has seen what such a role is told). `unreadable`: objects that are there and refuse every
+        # read (403), as one locked with a key the role may not use would.
+        self.no_list, self.missing_write, self.unreadable = False, 404, set()
 
     @staticmethod
     def tag(text):
@@ -272,7 +278,9 @@ class Bucket:
             there = self.held.get(url.path)
             if method == "GET":
                 if there is None:
-                    raise no(404)
+                    raise no(403 if self.no_list else 404)
+                if url.path in self.unreadable:
+                    raise no(403)
                 if headers.get("if-none-match") == self.tag(there):
                     raise no(304)
                 return Resp(there.encode(), {"ETag": self.tag(there)})
@@ -280,7 +288,7 @@ class Bucket:
             if headers.get("if-none-match") == "*" and there is not None:
                 raise no(412)
             if "if-match" in headers and there is None:
-                raise no(404)                            # as AWS documents it: nothing there to match
+                raise no(self.missing_write)             # as AWS documents it, 404: nothing there to match
             if "if-match" in headers and headers["if-match"] != self.tag(there):
                 raise no(412)
             self.held[url.path] = req.data.decode()

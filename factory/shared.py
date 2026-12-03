@@ -1151,13 +1151,39 @@ class History(kept_history.History):
     def __init__(self, place, name: str, say=None):
         super().__init__()
         self.place, self.thing, self.tag, self.undone, self.busy, self.say, self.on_saved = place, name, None, [], threading.RLock(), say or (lambda text: None), None
+        self.afresh = self.merged = None                 # which writing-afresh the kept history last went through, and whether this copy has added what it held to it
         try:
             self._load()
         except Exception as e:  # noqa: BLE001  begun empty: it is a cache
             self._tell("load", str(e) if isinstance(e, keep.KeepError) else f"What was kept could not be read back ({type(e).__name__}).")
 
     def _load(self, known: bool = True) -> None:
-        text, tag = self.place.fetch(self.thing, self.tag if known else None)
+        try:
+            text, tag = self.place.fetch(self.thing, self.tag if known else None)
+        except keep.Unseen:
+            # Refused, or not there: S3 says the same for both to a role that may not list the bucket. When this
+            # copy has had the object before, what it holds is offered on the condition that NOTHING is there. If
+            # the object was deleted, that writes it afresh, and every copy takes this one up as the history (the
+            # store is told which version it is). If it is there after all, S3 refuses the write, nothing is
+            # changed, and the read is tried once more: another copy may have written it afresh this moment; if
+            # it still cannot be read, that is a real refusal, and is said. Nothing kept can be lost by it.
+            if self.tag is None:
+                raise
+            was, self.afresh = self.afresh, secrets.token_hex(8)
+            try:
+                self.tag = self.place.store(self.thing, self._text(), None)
+            except keep.Clash:
+                self.afresh = was
+                text, tag = self.place.fetch(self.thing, None)
+            except Exception:
+                self.afresh = was
+                raise
+            else:
+                self.merged, self.undone = self.afresh, []
+                if self.on_saved is not None:
+                    quietly(lambda: self.on_saved(self.tag))
+                self.say("The kept history was gone from the bucket, and was written afresh from what this copy holds.")
+                return
         if text is keep.SAME:
             return
         if text is None and self.tag is not None:
@@ -1166,9 +1192,24 @@ class History(kept_history.History):
             self.tag, self.undone = None, self.undone or [lambda: None]
             return
         fresh = kept_history.History(keeper=_Text(text), name=self.thing)      # read as history.History reads what was kept: nothing ill made comes through
+        try:
+            mark = json.loads(text).get("afresh")
+            mark = mark if isinstance(mark, str) and 0 < len(mark) <= 64 else None
+        except (ValueError, AttributeError, TypeError):  # (nothing kept yet, or not what this app kept)
+            mark = None
         with self.lock:
+            if mark is not None and mark != self.merged:
+                # What is kept was written afresh by one copy, from what it held, after the object was deleted.
+                # Another copy may have kept things the writer had not yet caught up with: they were in the
+                # object that is gone, and are now only in that copy's memory. So each copy, the first time it
+                # meets a writing-afresh, adds what it held and the new object lacks, and keeps the result.
+                for mine, theirs in ((self.steps, fresh.steps), (self.changes, fresh.changes), (self.requests, fresh.requests)):
+                    for name, one in mine.items():
+                        theirs.setdefault(name, one)
+                self.undone = self.undone or [lambda: None]
             self.steps, self.changes, self.requests, self.waiting, self.reading, self.since, self.costs = \
                 fresh.steps, fresh.changes, fresh.requests, fresh.waiting, fresh.reading, fresh.since, fresh.costs
+            self.afresh = self.merged = mark if mark is not None else self.afresh
         self.tag = tag
         for again in self.undone:                        # what this copy added and has not yet kept is added to the other's version
             again()
@@ -1178,10 +1219,14 @@ class History(kept_history.History):
         with self.busy:
             if tag is not None and tag == self.tag:
                 return
+            was = self.merged
             try:
                 self._load()
             except Exception as e:  # noqa: BLE001
                 self._tell("load", str(e) if isinstance(e, keep.KeepError) else f"What was kept could not be read back ({type(e).__name__}).")
+                return
+            if self.merged != was and self.undone:       # this copy has just added what it held to a history written afresh: kept now, for every copy
+                self.save()
 
     def _do(self, work) -> None:
         with self.busy:
@@ -1207,15 +1252,19 @@ class History(kept_history.History):
     def answer(self, report: dict) -> dict:
         return {**super().answer(report), "kept": True}
 
+    def _text(self) -> str:
+        with self.lock:
+            return json.dumps({"format": kept_history.FORMAT, "since": self.since, "steps": self.steps, "changes": self.changes, "requests": self.requests,
+                               "waiting": self.waiting, "reading": self.reading, "costs": self.costs, **({"afresh": self.afresh} if self.afresh else {})})
+
     def save(self) -> str | None:
         """Keep what this copy added. -> the version now kept, or None when it could not be kept."""
         with self.busy:
             if not self.undone:
                 return self.tag
+            looked = False
             for _ in range(6):
-                with self.lock:
-                    text = json.dumps({"format": kept_history.FORMAT, "since": self.since, "steps": self.steps, "changes": self.changes, "requests": self.requests,
-                                       "waiting": self.waiting, "reading": self.reading, "costs": self.costs})
+                text = self._text()
                 try:
                     self.tag = self.place.store(self.thing, text, self.tag)
                     self.undone = []
@@ -1230,6 +1279,16 @@ class History(kept_history.History):
                         self._tell("save", str(e) if isinstance(e, keep.KeepError) else f"It could not be kept ({type(e).__name__}).")
                         return None
                 except Exception as e:  # noqa: BLE001  a failure to keep it is not a failure of the reading
+                    # S3 may refuse a write over an object that is no longer there in the same words as any other
+                    # refusal. So what is there is looked at once (`_load` writes a vanished object afresh), and
+                    # the write tried again; a refusal that is still one is said.
+                    if isinstance(e, keep.KeepError) and self.tag is not None and not looked:
+                        looked = True
+                        try:
+                            self._load(known=False)
+                            continue
+                        except Exception as again:  # noqa: BLE001
+                            e = again
                     self._tell("save", str(e) if isinstance(e, keep.KeepError) else f"It could not be kept ({type(e).__name__}).")
                     return None
             self._tell("save", "The history could not be kept: other copies kept writing it first. It will be tried again.")

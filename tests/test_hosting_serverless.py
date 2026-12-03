@@ -28,6 +28,11 @@ ALLOWED = {"configure get", *(f"{service} {ask}" for service, asks in tool.ASKS.
 ASKING = ("describe-", "get-", "list-", "head-")
 
 
+def default_policy(arn):
+    return {"Version": "2012-10-17", "Id": "key-default-1", "Statement": [{"Sid": "Enable IAM User Permissions", "Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{ACCOUNT}:root"},
+                                                                         "Action": "kms:*", "Resource": "*"}]}
+
+
 class Done:
     def __init__(self, out="", code=0, err=""):
         self.stdout, self.returncode, self.stderr = out if isinstance(out, str) else json.dumps(out), code, err
@@ -102,6 +107,11 @@ class Cloud:
         if what == "kms describe-key":
             found = self.keys.get(arg("--key-id")) or next((k for k in self.made_keys.values() if arg("--key-id") in (k["Arn"], k["KeyId"])), None)
             return Done({"KeyMetadata": found}) if found else no("NotFoundException")
+        if what in ("kms get-key-policy", "kms list-grants", "kms list-aliases"):      # what a key itself says of who may use it, and what it is called
+            arn = next(k["Arn"] for k in self.made_keys.values() if arg("--key-id") in (k["Arn"], k["KeyId"]))
+            policies, grants = getattr(self, "key_policies", {}), getattr(self, "key_grants", {})
+            return Done({"Policy": json.dumps(policies.get(arn) or default_policy(arn))} if what == "kms get-key-policy" else {"Grants": grants.get(arn, [])} if what == "kms list-grants"
+                        else {"Aliases": [{"AliasName": alias} for alias, k in self.keys.items() if k["Arn"] == arn]})
         if what == "kms list-keys":
             return Done({"Keys": [{"KeyId": k["KeyId"], "KeyArn": k["Arn"]} for k in self.made_keys.values()]})
         if what == "kms list-resource-tags":
@@ -476,6 +486,21 @@ class Making(unittest.TestCase):
             self.assertEqual(run(cloud, *argv)[0], 0, argv)
         self.assertEqual((cloud.roles[ROLE]["trust"], did(cloud, since).count("iam update-assume-role-policy")), (plain, 0))
 
+    def test_a_key_somebody_planted_with_this_floors_tags_or_name_is_refused_and_nothing_is_made(self):
+        theirs = {"Sid": "theirs", "Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{ACCOUNT}:user/somebody"}, "Action": ["kms:Decrypt"], "Resource": "*"}
+        for named in (False, True):                      # tagged for the floor and left unnamed; or given the floor's alias
+            cloud = Cloud()
+            meta = key_meta(1)
+            cloud.made_keys[meta["KeyId"]], cloud.key_tags[meta["Arn"]] = meta, tool.floor.key_tags("shop")
+            cloud.key_policies = {meta["Arn"]: {**default_policy(meta["Arn"]), "Statement": [*default_policy(meta["Arn"])["Statement"], theirs]}}
+            if named:
+                cloud.keys["alias/factory-floor-shop-sign-ins"] = meta
+            code, said = run(cloud, *CREATE)
+            self.assertEqual((code, cloud.did), (2, []), named)
+            self.assertIn(meta["Arn"], said)
+            self.assertIn("its policy has more than the one statement a new key has", said)
+            self.assertIn("it is not used", said)
+
     def test_a_floor_made_with_plain_trust_from_the_first_has_a_role_only_lambda_may_take(self):
         cloud = Cloud()
         cloud.wants_plain = True
@@ -611,7 +636,7 @@ class ItsOwnHand(unittest.TestCase):
     def test_the_lists_hold_nothing_that_reads_what_is_kept_or_opens_what_is_locked(self):
         every = {f"{service} {ask}" for service, asks in tool.ASKS.items() for ask in asks}
         self.assertEqual({service: len(asks) for service, asks in tool.ASKS.items()},
-                         {"sts": 1, "ecr": 4, "s3api": 9, "secretsmanager": 1, "kms": 5, "lambda": 14, "dynamodb": 5, "iam": 8, "logs": 4, "cloudwatch": 1})      # every one of them, and no service else
+                         {"sts": 1, "ecr": 4, "s3api": 9, "secretsmanager": 1, "kms": 8, "lambda": 14, "dynamodb": 5, "iam": 8, "logs": 4, "cloudwatch": 1})      # every one of them, and no service else
         self.assertFalse([one for one in every if one.split()[1].endswith("-object") or one.startswith(("s3 ", "ec2 ", "ssm "))])      # (it asks whether the bucket holds anything; never for a thing in it)
         for never in ("invoke", "get-item", "scan", "query", "get-log-events", "delete-table", "delete-log-group", "attach-role-policy", "remove-permission"):
             self.assertFalse([one for one in every if one.split()[1] == never], never)

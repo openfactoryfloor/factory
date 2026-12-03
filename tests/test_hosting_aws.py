@@ -29,6 +29,11 @@ KEY = key_meta(1)["Arn"]
 OURS = [{"TagKey": "project", "TagValue": "factory"}]
 
 
+def default_policy(arn):
+    return {"Version": "2012-10-17", "Id": "key-default-1", "Statement": [{"Sid": "Enable IAM User Permissions", "Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{ACCOUNT}:root"},
+                                                                         "Action": "kms:*", "Resource": "*"}]}
+
+
 class Done:
     def __init__(self, out="", code=0, err=""):
         self.stdout, self.returncode, self.stderr = out if isinstance(out, str) else json.dumps(out), code, err
@@ -118,6 +123,11 @@ class Cloud:
             return Done({"KeyMetadata": found}) if found else Done(code=254, err="An error occurred (NotFoundException) when calling the DescribeKey operation: Alias is not found.")
         if what == "kms list-resource-tags":
             return Done({"Tags": self.key_tags.get(arg("--key-id"), []), "Truncated": False})
+        if what in ("kms get-key-policy", "kms list-grants", "kms list-aliases"):      # what a key itself says of who may use it, and what it is called
+            arn = next(k["Arn"] for k in self.made_keys.values() if arg("--key-id") in (k["Arn"], k["KeyId"]))
+            policies, grants = getattr(self, "key_policies", {}), getattr(self, "key_grants", {})
+            return Done({"Policy": json.dumps(policies.get(arn) or default_policy(arn))} if what == "kms get-key-policy" else {"Grants": grants.get(arn, [])} if what == "kms list-grants"
+                        else {"Aliases": [{"AliasName": alias} for alias, k in self.keys.items() if k["Arn"] == arn]})
         if what == "kms list-keys":                      # (looked at only when no key answers to the floor's alias: one made and never named is found by its tags)
             return Done({"Keys": [{"KeyId": k["KeyId"], "KeyArn": k["Arn"]} for k in self.made_keys.values()]})
         if a[0] == "kms" and a[1] not in ("create-key", "create-alias"):      # nothing is ever locked or unlocked by the tool, and no key changed or deleted
@@ -996,17 +1006,73 @@ class SignInsKept(unittest.TestCase):
             self.assertEqual([one for one in did(cloud) if one.startswith("kms")], ["kms create-key", "kms create-alias"])
             self.assertIn("was stopped before naming, and named it", said)
 
-    def test_only_a_key_tagged_for_this_floor_and_this_purpose_and_fit_to_use_is_taken_for_the_one_left_unnamed(self):
+    def test_a_key_that_is_not_this_floors_or_is_nobodys_to_use_is_passed_over_and_a_key_of_the_floors_own_is_made(self):
         for tags, more in (([{"TagKey": "project", "TagValue": "factory"}], {}),                                                  # this tool's, and nobody's in particular (made before keys said whose they are)
                            ([{"TagKey": "project", "TagValue": "factory"}, {"TagKey": "floor", "TagValue": "till"}, {"TagKey": "purpose", "TagValue": "sign-ins"}], {}),      # another floor's
                            ([{"TagKey": "floor", "TagValue": "shop"}, {"TagKey": "purpose", "TagValue": "sign-ins"}], {}),              # not this tool's
-                           (floor.key_tags("shop"), {"KeyState": "PendingDeletion"}), (floor.key_tags("shop"), {"KeyUsage": "SIGN_VERIFY"})):
+                           (floor.key_tags("shop"), {"KeyState": "PendingDeletion"})):                                               # marked to be deleted: nobody's to use
             cloud = Cloud()
             meta = key_meta(1, **more)
             cloud.made_keys[meta["KeyId"]], cloud.key_tags[meta["Arn"]] = meta, tags
             code, said = run(cloud, *self.ARGS, "--keep-sign-ins", "on")
-            self.assertEqual((code, len(cloud.made_keys)), (0, 2), tags)     # passed over: a key of the floor's own is made
+            self.assertEqual((code, len(cloud.made_keys)), (0, 2), tags)
             self.assertEqual(cloud.keys[self.ALIAS]["Arn"], key_meta(2)["Arn"])
+
+    def planted(self, cloud, n=1, policy=None, grants=None, alias=None, **more):
+        """A key with this floor's tags that this tool may not have made."""
+        meta = key_meta(n, **more)
+        cloud.made_keys[meta["KeyId"]], cloud.key_tags[meta["Arn"]] = meta, floor.key_tags("shop")
+        cloud.key_policies = {**getattr(cloud, "key_policies", {}), **({meta["Arn"]: policy(default_policy(meta["Arn"]))} if policy else {})}
+        cloud.key_grants = {**getattr(cloud, "key_grants", {}), **({meta["Arn"]: grants} if grants else {})}
+        if alias:
+            cloud.keys[alias] = meta
+        return meta["Arn"]
+
+    THEIRS = {"Sid": "theirs", "Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{ACCOUNT}:user/somebody"}, "Action": ["kms:Decrypt"], "Resource": "*"}
+    WIDENED = (
+        (dict(policy=lambda p: {**p, "Statement": [{**p["Statement"][0], "Principal": {"AWS": [f"arn:aws:iam::{ACCOUNT}:root", f"arn:aws:iam::{ACCOUNT}:user/somebody"]}}]}), "lets somebody other than this account itself use it"),
+        (dict(policy=lambda p: {**p, "Statement": [{**p["Statement"][0], "Principal": {"AWS": "arn:aws:iam::999999999999:root"}}]}), "lets somebody other than this account itself use it"),
+        (dict(policy=lambda p: {**p, "Statement": [{**p["Statement"][0], "Principal": "*"}]}), "lets somebody other than this account itself use it"),
+        (dict(policy=lambda p: {**p, "Statement": [*p["Statement"], SignInsKept.THEIRS]}), "more than the one statement a new key has"),
+        (dict(policy=lambda p: {**p, "Statement": [{**p["Statement"][0], "Condition": {"Bool": {"aws:SecureTransport": "true"}}}]}), "is not the one a new key has"),
+        (dict(policy=lambda p: {**p, "Statement": [{**p["Statement"][0], "NotAction": "kms:Delete*"}]}), "is not the one a new key has"),
+        (dict(grants=[{"GrantId": "g", "GranteePrincipal": f"arn:aws:iam::{ACCOUNT}:user/somebody", "Operations": ["Decrypt"]}]), "somebody has been granted the use of it"))
+
+    def test_a_key_tagged_for_this_floor_that_is_not_as_the_tool_makes_one_is_refused_by_name_and_no_key_is_made(self):
+        for how, why in (*self.WIDENED, (dict(alias="alias/something-else"), "it has a name already, and not this floor's"), (dict(KeyState="Disabled"), "it is Disabled, not switched on"),
+                         (dict(KeyUsage="SIGN_VERIFY"), "not of the kind this tool makes")):
+            for argv in ((*self.ARGS, "--keep-sign-ins", "on"), ("update", "shop", "--keep-sign-ins", "on")):
+                cloud = Cloud(*([service("shop")] if argv[0] == "update" else []))
+                arn = self.planted(cloud, **how)
+                code, said = run(cloud, *argv)
+                self.assertEqual((code, cloud.did, len(cloud.made_keys), self.ALIAS in cloud.keys), (2, [], 1, False), why)      # not taken, not named, and no other made beside it
+                for words in (arn, why, "Tags are not proof of who made a key", "Nothing was changed"):
+                    self.assertIn(words, said)
+
+    def test_two_keys_tagged_for_this_floor_are_both_refused_and_listed_and_neither_is_chosen(self):
+        cloud = Cloud()
+        first, second = self.planted(cloud, 1), self.planted(cloud, 2)       # each as the tool would have made it
+        code, said = run(cloud, *self.ARGS, "--keep-sign-ins", "on")
+        self.assertEqual((code, cloud.did, self.ALIAS in cloud.keys), (2, [], False))
+        for words in (first, second, "does not choose between them"):
+            self.assertIn(words, said)
+
+    def test_a_key_at_the_floors_alias_whose_policy_was_widened_or_that_has_a_grant_is_refused(self):
+        for how, why in self.WIDENED:
+            for argv in ((*self.ARGS, "--keep-sign-ins", "on"), ("update", "shop", "--keep-sign-ins", "on")):
+                cloud = Cloud(*([service("shop")] if argv[0] == "update" else []))
+                arn = self.planted(cloud, alias=self.ALIAS, **how)
+                code, said = run(cloud, *argv)
+                self.assertEqual((code, cloud.did), (2, []), why)
+                for words in (arn, why, "is not as this tool makes a key", "Nothing was changed"):
+                    self.assertIn(words, said)
+
+    def test_the_key_the_tool_made_passes_every_one_of_those_checks(self):
+        cloud = Cloud()
+        self.assertEqual(run(cloud, *self.ARGS, "--keep-sign-ins", "on")[0], 0)
+        asked = len(cloud.asked)
+        self.assertEqual(run(cloud, "update", "shop", "--keep-sign-ins", "on")[0], 0)      # found by its alias, and looked at: its policy and its grants
+        self.assertEqual([one for one in cloud.asked[asked:] if one.startswith("kms")], ["kms describe-key", "kms list-resource-tags", "kms get-key-policy", "kms list-grants"])
 
     def test_the_tool_asks_aws_nothing_that_is_not_on_its_written_list_whatever_the_service(self):
         ran = []

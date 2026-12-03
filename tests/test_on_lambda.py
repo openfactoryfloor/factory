@@ -817,9 +817,13 @@ class TheSecret(unittest.TestCase):
             world = Function(self)
             world.secrets.how, world.wall[0] = how, 1000.0
             copy = world.copy()
-            for one in (event("GET", "/"), event("GET", "/api/v1/me"), event("GET", "/signin/start"), event("POST", "/api/v1/sign-in", OWN), event("GET", "/healthz")):
+            for one in (event("GET", "/api/v1/me"), event("POST", "/api/v1/sign-in", OWN), event("GET", "/healthz")):      # asked for by a page's script, or by a health check
                 status, said, cookies, headers = read(copy(one))
                 self.assertEqual((status, said, cookies, headers["Retry-After"]), (503, {"error": "This factory floor cannot answer just now. Whoever runs it will find why in its log."}, [], "15"), how)
+            for one in (event("GET", "/"), event("GET", "/signin/start")):      # gone to by a browser itself: shown a page in words
+                status, said, cookies, headers = read(copy(one))
+                self.assertEqual((status, cookies, headers["Retry-After"], headers["Content-Type"]), (503, [], "15", "text/html; charset=utf-8"), how)
+                self.assertIn(b"This factory floor cannot answer just now", said)
             self.assertEqual(copy(on_lambda.JOBS), {"factory": "jobs", "done": 0, "ready": False})
             self.assertEqual(world.gh.asked, [])         # no code was begun in the click's place, and nothing else was asked of GitHub
             self.assertEqual(len(world.secrets.asked), 2 if how in ("down", "InternalServiceError") else 1, how)      # built once, not at every request
@@ -871,6 +875,126 @@ class TheSecret(unittest.TestCase):
         status, me, _, _ = read(copy(event("GET", "/api/v1/me")))
         self.assertEqual((status, me["one_click"]), (200, True))             # not a copy that signs people in with a code instead
         self.assertNotIn(SECRET_MARK, world.everything_said())
+
+
+NAME = "floor.example.com"
+OWN_ADDRESS = "https://" + NAME
+AT_OWN = (("Content-Type", "application/json"), ("X-Factory", "decide"), ("Origin", OWN_ADDRESS))
+
+
+def through_gateway(method, target, headers=(), body=None, source="203.0.113.9", cookies=(), host=NAME, domain=NAME, stage="$default", route="$default", packed=False):
+    """A request to a floor at an address of its own, as an API Gateway HTTP API hands it over (payload format 2.0):
+    sent to `domain` (what AWS routed it by), with `host` as the Host header the caller wrote."""
+    headers = [("Host", host), *headers, *([("Cookie", "; ".join(cookies))] if cookies else [])]
+    found = same.as_event(method, target, headers, (b"" if method == "POST" else None) if body is None else body, source, packed, gateway=True, domain=domain)
+    if stage != "$default":                              # a named stage puts its own name in front of the path
+        found["rawPath"] = found["requestContext"]["http"]["path"] = f"/{stage}{found['rawPath']}"
+    found["requestContext"]["stage"], found["routeKey"], found["requestContext"]["routeKey"] = stage, route, route
+    return found
+
+
+class AnAddressOfItsOwn(unittest.TestCase):
+    """A floor reached through an API Gateway HTTP API at an address of its own, with no function URL at all. Its
+    role may use the key only for words that name that address, as hosting/aws_serverless.py writes it."""
+
+    def setUp(self):
+        self.world = Function(self, FACTORY_HOSTED=OWN_ADDRESS)
+        self.role = before.HeldTo(self.world.kms, OWN_ADDRESS)
+        self.world.kms = self.role                       # every request to KMS goes through the role's leave
+        self.copy = self.world.copy()
+
+    def sign_in(self, start=None, back=None, source="203.0.113.9"):
+        """One click, through the gateway: off to GitHub on one copy, and back on another (or the same). -> (what
+        the start answered, what the way back answered)."""
+        start, back = start or self.copy, back or start or self.copy
+        begun = read(start(through_gateway("GET", "/signin/start", source=source)))
+        attempt = begun[2][-1].split(";")[0]
+        state = dict(urllib.parse.parse_qsl(begun[3]["Location"].partition("?")[2]))["state"]
+        return begun, read(back(through_gateway("GET", "/signin/callback?" + urllib.parse.urlencode({"code": "the-code", "state": state}), cookies=(attempt,), source=source)))
+
+    def test_the_floor_answers_at_its_own_address_through_the_gateway_as_it_does_anywhere(self):
+        status, page, _, headers = read(self.copy(through_gateway("GET", "/")))
+        self.assertEqual((status, page, headers["Content-Type"], headers["Strict-Transport-Security"]), (200, pathlib.Path(app.PAGE).read_bytes(), "text/html; charset=utf-8", "max-age=31536000"))
+        status, me, _, _ = read(self.copy(through_gateway("GET", "/api/v1/me", packed=True)))
+        self.assertEqual((status, me["signed_in"], me["one_click"]), (200, False, True))
+        self.assertEqual(read(self.copy(through_gateway("GET", "/healthz")))[0], 200)
+        self.assertIn(f"The factory floor for {SHOP} answers at {OWN_ADDRESS}/ on AWS Lambda. People sign in with GitHub (one click)", self.world.log())
+        self.sign_in()
+        asked = {name for _, name, *_ in self.world.table.asked}
+        self.assertTrue(asked and all(name.startswith(NAME + "|") for name in asked), asked)      # everything it keeps is under its own address
+
+    def test_a_request_sent_to_any_other_address_is_refused_before_the_app_sees_it_whatever_its_host_header_says(self):
+        read(self.copy(through_gateway("GET", "/")))
+        asked = len(self.world.table.asked)
+        for domain in (HOST, "a1b2c3d4e5.execute-api.eu-west-2.amazonaws.com", "other.example.com", "floor.example.com.evil.example", ""):
+            for host in (NAME, domain):
+                found = read(self.copy(through_gateway("GET", "/api/v1/me", host=host, domain=domain)))
+                self.assertEqual(found[0], 400 if not domain else 403, (domain, host))
+        self.assertEqual(read(self.copy(event("GET", "/api/v1/me")))[0], 403)            # an event from a function URL: this floor has none, and it is not its address
+        self.assertEqual(len(self.world.table.asked), asked)                             # none of them reached the app
+        self.assertIn("A request was refused before the app saw it", self.world.log())
+        self.assertEqual(read(self.copy(through_gateway("GET", "/api/v1/me", domain=NAME.upper())))[0], 200)       # (names are the same in either case)
+
+    def test_the_host_the_caller_writes_is_still_checked_against_the_floors_own(self):
+        for host in ("evil.example", HOST, "floor.example.com:8443"):
+            self.assertEqual(read(self.copy(through_gateway("GET", "/", host=host)))[0], 403, host)
+
+    def test_a_request_by_a_named_stage_or_another_route_is_refused_and_never_guessed_at(self):
+        for stage, route in (("prod", "$default"), ("$default", "ANY /{proxy+}"), ("prod", "GET /api/v1/me"), ("$default", None)):
+            found = read(self.copy(through_gateway("GET", "/api/v1/me", stage=stage, route=route)))
+            self.assertEqual(found[:2], (404, {"error": "There is nothing at that address."}), (stage, route))
+        self.assertEqual(read(self.copy(through_gateway("GET", "/api/v1/me")))[0], 200)
+
+    def test_one_click_goes_off_to_github_and_back_through_the_gateway_with_the_floors_own_address_throughout(self):
+        begun, back = self.sign_in()
+        status, _, cookies, headers = begun
+        sent = dict(urllib.parse.parse_qsl(headers["Location"].partition("?")[2]))
+        self.assertEqual((status, sent["redirect_uri"]), (302, OWN_ADDRESS + "/signin/callback"))       # GitHub sends the browser back to the address of its own
+        self.assertEqual(len(cookies), 1)
+        self.assertRegex(cookies[0], r"^__Host-factory_signin=[^;]+; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600$")      # out through the list of cookies, whole
+        self.assertNotIn("Set-Cookie", headers)
+        status, page, cookies, headers = back
+        self.assertEqual((status, headers["Content-Type"], headers["Referrer-Policy"]), (200, "text/html; charset=utf-8", "no-referrer"))
+        self.assertIn(b"Opening the factory floor", page)
+        self.assertEqual(len(cookies), 2)
+        self.assertRegex(cookies[0], r"^__Host-factory_session=[^;]+; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=\d+$")
+        self.assertRegex(cookies[1], r"^__Host-factory_signin=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0$")
+        self.assertEqual([fields["redirect_uri"] for url, fields in self.world.gh.asked if url == signin.TOKEN], [OWN_ADDRESS + "/signin/callback"])      # and the same address when the code is swapped
+        mine = cookies[0].split(";")[0]
+        status, me, _, _ = read(self.copy(through_gateway("GET", "/api/v1/me", cookies=("theme=dark", mine))))
+        self.assertEqual((status, me["signed_in"]), (200, True))
+        # Every word KMS was sent named the address of its own, and the role's leave held to it refused nothing.
+        self.assertEqual((self.role.refused, {body["EncryptionContext"]["server"] for body in self.role.sent}), ([], {OWN_ADDRESS}))
+        status, _, cookies, _ = read(self.copy(through_gateway("POST", "/api/v1/sign-out", AT_OWN, cookies=(mine,))))
+        self.assertEqual((status, read(self.copy(through_gateway("GET", "/api/v1/me", cookies=(mine,))))[1]["signed_in"]), (200, False))
+        for secret in (*self.world.gh.issued, SECRET_MARK, mine.split("=", 1)[1]):
+            self.assertNotIn(secret, self.world.everything_said())
+
+    def test_the_way_back_may_land_on_a_copy_that_was_cold_and_has_never_seen_the_sign_in(self):
+        later = self.world.copy()                        # built at its first event, which is GitHub's way back
+        _, back = self.sign_in(start=self.copy, back=later)
+        self.assertEqual(back[0], 200)
+        self.assertEqual(len(self.world.secrets.asked), 2)                    # each copy read the secret once, as it was built
+        mine = back[2][0].split(";")[0]
+        self.assertTrue(read(self.copy(through_gateway("GET", "/api/v1/me", cookies=(mine,))))[1]["signed_in"])       # and the first copy knows the session too
+
+    def test_a_secret_that_cannot_be_read_as_the_way_back_lands_is_said_in_a_page_and_loading_it_again_later_finishes(self):
+        later = self.world.copy()
+        begun = read(self.copy(through_gateway("GET", "/signin/start")))
+        attempt = begun[2][-1].split(";")[0]
+        state = dict(urllib.parse.parse_qsl(begun[3]["Location"].partition("?")[2]))["state"]
+        back = through_gateway("GET", "/signin/callback?" + urllib.parse.urlencode({"code": "the-code", "state": state}), cookies=(attempt,))
+        self.world.secrets.how, self.world.wall[0] = "AccessDeniedException", 1000.0
+        status, page, cookies, headers = read(later(back))
+        self.assertEqual((status, cookies, headers["Content-Type"], headers["Retry-After"], headers["Referrer-Policy"]), (503, [], "text/html; charset=utf-8", "15", "no-referrer"))
+        self.assertIn(b"wait a quarter of a minute and load this page again", page)
+        self.assertNotIn(b"the-code", page)
+        self.assertNotIn(state.encode(), page)
+        self.assertEqual([url for url, _ in self.world.gh.asked if url == signin.TOKEN], [])      # GitHub's code was not spent
+        self.world.secrets.how, self.world.wall[0] = None, 1016.0
+        status, _, cookies, _ = read(later(back))        # loaded again, a quarter of a minute on
+        self.assertEqual((status, cookies[0].startswith("__Host-factory_session=")), (200, True))
+        self.assertNotIn(SECRET_MARK, self.world.everything_said())
 
 
 class Stub:
@@ -927,7 +1051,7 @@ class TheEntry(unittest.TestCase):
                     {**url, "requestContext": {"elb": {}}}, {**url, "requestContext": "http"}, {**url, "requestContext": {"http": {"sourceIp": "203.0.113.9"}}}):
             self.assertEqual(stub.copy(one), {"factory": "refused"}, one)
         self.assertEqual((stub.handled, stub.ran, stub.api.asked, stub.builds), ([], [], 0, []))
-        self.assertEqual(set(stub.said), {"An event that is neither a request to this function's URL nor its own jobs event was refused."})
+        self.assertEqual(set(stub.said), {"An event that is neither a request nor this function's own jobs event was refused."})
 
     def test_nothing_a_caller_sends_can_become_a_line_they_did_not_send(self):
         stub = Stub(self)

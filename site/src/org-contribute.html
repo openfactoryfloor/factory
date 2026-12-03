@@ -2,32 +2,42 @@ path: /contribute/
 title: Contribute
 description: How to help with Open Factory Floor: report a problem, suggest a change, improve a guide or send code. Every change goes through the project's own factory line.
 ---
+<div class="page-head">
 <div class="wrap">
 <p class="eyebrow">Open source</p>
 <h1>Contribute</h1>
 <p class="lead">Open Factory Floor is open source under the Apache 2.0 licence, and its code, guides and these sites live in one repository on GitHub. Help of every size is welcome.</p>
+<div class="buttons"><a class="button primary" href="{{repo}}" rel="noopener">The repository on GitHub</a><a class="button" href="https://github.com/theaiengineers/factory/issues" rel="noopener">Open an issue</a></div>
+</div>
+</div>
 
-<div class="buttons"><a class="button main" href="{{repo}}" rel="noopener">The repository on GitHub</a><a class="button" href="https://github.com/theaiengineers/factory/issues" rel="noopener">Open an issue</a></div>
-
-<h2 id="ways">Ways to help</h2>
-<ul class="plates">
-<li><b>Tell us what broke</b><p>Open an issue saying what you ran, what you expected and what happened instead. Leave out anything secret.</p></li>
-<li><b>Make a guide clearer</b><p>Every guide on this site is a file in <a href="{{repo:docs}}" rel="noopener">docs/</a>. Change the file and the site follows when the change is merged.</p></li>
-<li><b>Change the specs</b><p>The event format and the factory file are drafts and will change. Open an issue to discuss a change before sending a pull request.</p></li>
-<li><b>Send code</b><p>Fork, branch, change, and open a pull request. Say what it does and how you checked it.</p></li>
+<div class="wrap page-body">
+<section aria-labelledby="ways">
+<h2 id="ways" class="section-title small">Ways to help</h2>
+<ul class="entries cols">
+<li class="entry"><p class="label">Problems</p><h3>Tell us what broke</h3><p class="soft">Open an issue saying what you ran, what you expected and what happened instead. Leave out anything secret.</p></li>
+<li class="entry"><p class="label">Guides</p><h3>Make a guide clearer</h3><p class="soft">Every guide on this site is a file in <a href="{{repo:docs}}" rel="noopener">docs/</a>. Change the file and the site follows when the change is merged.</p></li>
+<li class="entry"><p class="label">Specs</p><h3>Change the specs</h3><p class="soft">The event format and the factory file are drafts and will change. Open an issue to discuss a change before sending a pull request.</p></li>
+<li class="entry"><p class="label">Code</p><h3>Send code</h3><p class="soft">Fork, branch, change, and open a pull request. Say what it does and how you checked it.</p></li>
 </ul>
+</section>
 
+<div class="prose">
 <h2 id="the-line">Your change goes down the line</h2>
 <p>This repository runs on itself. Its own <a href="{{repo:factory.yml}}" rel="noopener">factory.yml</a> and gate judge every pull request: the tests must pass, and a change that needs one gets an independent review against <a href="{{guide:review-standard}}">the review standard</a> before it can merge. If it is sent back, the review says why, and you can push a fix to the same pull request.</p>
 
 <h2 id="tests">Running the tests</h2>
 <p>The tests use Python's own <code>unittest</code> and one dependency, pinned by hash:</p>
-<pre tabindex="0"><code>python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
-python3 -m unittest discover -s tests</code></pre>
+<div class="terminal">
+<p class="terminal-head">Terminal</p>
+<pre tabindex="0"><span class="t-work">$</span> python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+<span class="t-work">$</span> python3 -m unittest discover -s tests</pre>
+</div>
 
 <h2 id="these-sites">These sites</h2>
-<p>Both sites are built from the repository by <a href="{{repo:site/build.py}}" rel="noopener">site/build.py</a>: the words of these pages are in <a href="{{repo:site/src}}" rel="noopener">site/src</a>, and the guides come from <code>docs/</code>. <a href="{{guide:sites}}">How the sites are built and published</a>.</p>
+<p>Both sites are built from the repository by <a href="{{repo:site/build.py}}" rel="noopener">site/build.py</a>: the words of these pages are in <a href="{{repo:site/src}}" rel="noopener">site/src</a>, and the guides come from <code>docs/</code>. <a href="{{guide:sites}}">How the sites are built and published</a>, and <a href="{{guide:design}}">how they look, and why</a>.</p>
 
 <h2 id="who">Who looks after it</h2>
 <p>Open Factory Floor was created by <a href="https://theaiengineers.co.uk" rel="noopener">The AI Engineers</a> for the community, and is open to everyone's contributions.</p>
+</div>
 </div>

@@ -22,7 +22,8 @@ on:
     types: [completed]
   issue_comment:
     types: [created, edited, deleted]
-  # The sweep: every half hour, the open pull requests are judged again and any status that is wrong is corrected.
+  # The sweep: every half hour, the open pull requests are judged again (20 commits at a time, every one in turn)
+  # and any status that is wrong is corrected.
   # It puts right a status left standing when a pull request's base branch is changed while its runs are skipped
   # (a skip instruction such as `[skip ci]` in the head commit's message stops factory-pull-request.yml, and so the
   # gate), and gives a status to a pull request that never got one. It posts nothing and starts nothing else.

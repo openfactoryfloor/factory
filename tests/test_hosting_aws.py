@@ -69,6 +69,8 @@ class Cloud:
         self.inline, self.rolls_back, self.owner_asked, self.tagged = {}, False, [], False
         self.other_tags, self.holds, self.rules, self.stops_at = [], False, [], None      # of the bucket; and a command at which the run is cut short
         self.changes_left, self.deletes_in = None, 2     # or how many more changes go through before the run is cut short
+        self.unlinks_in, self.unlinking = 1, {}          # how many times App Runner still lists an address as "deleting" after it is unlinked; and those it still lists
+        self.holds_in = 1                                # how many times App Runner says it is busy pausing or resuming a service
         # What `delete` asks of: each service's and each role's tags (this tool's own, unless a test says otherwise),
         # managed policies attached to a role, App Runner's operations, and services being deleted (polls left).
         self.service_tags, self.role_tags, self.attached, self.operations, self.deleting = {}, {}, {}, {}, {}
@@ -123,7 +125,13 @@ class Cloud:
                     self.deleting[found["ServiceArn"]] -= 1
             if found is None:
                 return Done(code=254, err="An error occurred (ResourceNotFoundException) when calling the DescribeService operation: no such service")
-            return Done(found["Status"]) if "--query" in a else Done({"Service": found})
+            if found.get("becomes"):                     # pausing or resuming: a while, then done
+                if found["busy"] <= 0:
+                    found["Status"] = found.pop("becomes")
+                    found.pop("busy")
+                else:
+                    found["busy"] -= 1
+            return Done(found["Status"]) if "--query" in a else Done({"Service": {k: v for k, v in found.items() if k not in ("becomes", "busy")}})
         if what == "apprunner list-tags-for-resource":
             return Done({"Tags": self.service_tags.get(arg("--resource-arn"), [{"Key": "project", "Value": "factory"}])})
         if what == "apprunner list-operations":
@@ -179,10 +187,16 @@ class Cloud:
             return Done({"AutoScalingConfigurationSummaryList": []})
         if what == "apprunner describe-custom-domains":
             arn = arg("--service-arn")
-            return Done({"DNSTarget": "abc.awsapprunner.com", "CustomDomains": [{"DomainName": d, "Status": "active", "CertificateValidationRecords": [{"Name": "_x." + d + ".", "Type": "CNAME", "Value": "_y.acm-validations.aws."}]}
-                                                                                 for d in self.domains.get(arn, [])]})
+            for key in [k for k in self.unlinking if k[0] == arn]:      # App Runner lets go of an unlinked address a while later
+                self.unlinking[key] -= 1
+                if self.unlinking[key] < 0:
+                    del self.unlinking[key]
+            listed = [(d, "active") for d in self.domains.get(arn, [])] + [(d, "deleting") for (a, d) in self.unlinking if a == arn]
+            return Done({"DNSTarget": "abc.awsapprunner.com", "CustomDomains": [{"DomainName": d, "Status": st, "CertificateValidationRecords": [{"Name": "_x." + d + ".", "Type": "CNAME", "Value": "_y.acm-validations.aws."}]}
+                                                                                 for d, st in listed]})
         if what == "route53 list-resource-record-sets":
-            return Done({"ResourceRecordSets": [r for r in sorted(self.zone, key=lambda r: r["Name"]) if r["Name"] >= arg("--start-record-name")][:1]})
+            order = lambda name: name.rstrip(".").split(".")[::-1]      # noqa: E731  as Route 53 lists a zone: by name, its labels read from the right
+            return Done({"ResourceRecordSets": [r for r in sorted(self.zone, key=lambda r: order(r["Name"])) if order(r["Name"]) >= order(arg("--start-record-name"))][:int(arg("--max-items"))]})
         if what == "route53 change-resource-record-sets":      # all of a batch or none of it, and a DELETE only of a record exactly as it is
             changes = json.loads(arg("--change-batch"))["Changes"]
             if any(c["Action"] == "DELETE" and c["ResourceRecordSet"] not in self.zone for c in changes):
@@ -200,6 +214,14 @@ class Cloud:
                 self.zone = [r for r in self.zone if (r["Name"], r["Type"]) != (record["Name"], record["Type"])] + ([record] if c["Action"] == "UPSERT" else [])
         if what == "apprunner disassociate-custom-domain":
             self.domains[arg("--service-arn")].remove(arg("--domain-name"))
+            if self.unlinks_in:
+                self.unlinking[(arg("--service-arn"), arg("--domain-name"))] = self.unlinks_in
+        if what == "apprunner delete-service" and any(a2 == arg("--service-arn") for a2, _ in self.unlinking):
+            del self.did[-1]                             # as App Runner answers
+            return Done(code=254, err="An error occurred (InvalidStateException) when calling the DeleteService operation: You cannot delete the service while it has custom domains with a status of deleting.")
+        if what in ("apprunner pause-service", "apprunner resume-service"):
+            found = next(s for s in self.services.values() if s["ServiceArn"] == arg("--service-arn"))
+            found["Status"], found["becomes"], found["busy"] = "OPERATION_IN_PROGRESS", "PAUSED" if a[1] == "pause-service" else "RUNNING", self.holds_in
         if what == "apprunner delete-service":
             found = next(s for s in self.services.values() if s["ServiceArn"] == arg("--service-arn"))
             found["Status"], self.deleting[found["ServiceArn"]] = "OPERATION_IN_PROGRESS", self.deletes_in
@@ -1412,7 +1434,7 @@ class Deletes(unittest.TestCase):
         sent = [" ".join(line.split()[2:4]) for line in said.splitlines() if re.match(r"\s*\d+\. aws ", line)]
         self.assertEqual(sent, ["sts get-caller-identity", "apprunner list-services", "apprunner describe-service", "apprunner list-tags-for-resource", "apprunner describe-custom-domains",
                                 "iam get-role", "iam list-role-policies", "iam list-attached-role-policies", "route53 list-resource-record-sets", "route53 list-resource-record-sets", "kms describe-key",
-                                "iam tag-role", "route53 change-resource-record-sets", "apprunner disassociate-custom-domain", "apprunner describe-service", "apprunner delete-service",
+                                "iam tag-role", "route53 change-resource-record-sets", "apprunner disassociate-custom-domain", "apprunner describe-custom-domains", "apprunner describe-service", "apprunner delete-service",
                                 "apprunner describe-service", "iam delete-role-policy", "iam delete-role"])
         real = addressed(Cloud(service("shop")), "shop")                                     # the changes it prints are the ones a real run makes
         run(real, "delete", "shop", "--zone", ZONE_ID)
@@ -1640,6 +1662,38 @@ class Deletes(unittest.TestCase):
         self.assertIn("aws iam untag-role --role-name factory-floor-trial --tag-keys factory-floor-deleting", said)
         self.assertIn("may finish by removing the role once the service is gone", said)
 
+    def test_the_service_is_deleted_only_once_app_runner_has_let_go_of_its_address(self):
+        cloud = addressed(Cloud(service("shop")), "shop")
+        cloud.unlinks_in = 4                             # App Runner lists the address as "deleting" for a while after it is unlinked
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)                  # (without the wait, App Runner refuses delete-service: "custom domains with a status of deleting")
+        self.assertEqual(did(cloud), self.STEPS)
+        between = cloud.asked[cloud.asked.index("apprunner disassociate-custom-domain"):cloud.asked.index("apprunner delete-service")]
+        self.assertGreaterEqual(between.count("apprunner describe-custom-domains"), 4)
+        self.assertIn("App Runner is unlinking shop.floor.example.com. Waiting for it to finish", said)
+
+    def test_a_run_stopped_while_app_runner_unlinks_the_address_is_finished_by_the_next_without_unlinking_again(self):
+        cloud = addressed(Cloud(service("shop")), "shop")
+        cloud.unlinks_in = 10_000
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual((code, did(cloud)), (2, self.STEPS[:3]))
+        self.assertIn("still unlinking the address shop.floor.example.com", said)
+        self.assertIn("Run this again later: it waits for that and finishes", said)
+        cloud.unlinking = {key: 1 for key in cloud.unlinking}
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), self.STEPS)         # unlinked once, across both runs
+        self.assertNotIn("App Runner no longer said", said)      # the first run removed those records: nothing to say of them
+
+    def test_records_left_under_an_address_app_runner_no_longer_speaks_of_are_named_and_nothing_else_is_said(self):
+        cloud = addressed(Cloud(service("shop")), "shop")
+        cloud.domains["arn:svc/shop"] = []               # unlinked by hand, its records left behind
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)
+        self.assertIn("App Runner no longer said which records proved shop.floor.example.com", said)
+        self.assertIn("_x.shop.floor.example.com. CNAME", said)
+        self.assertEqual([r["Name"] for r in cloud.zone], ["_x.shop.floor.example.com."])      # said, not touched
+
     def test_delete_asks_only_what_is_on_the_written_list_and_adds_no_service_to_it(self):
         self.assertEqual(floor.ASKS["apprunner"][-4:], ("list-tags-for-resource", "list-operations", "disassociate-custom-domain", "delete-service"))
         self.assertEqual(floor.ASKS["iam"][-2:], ("delete-role", "tag-role"))
@@ -1647,6 +1701,58 @@ class Deletes(unittest.TestCase):
         cloud = addressed(Cloud(service("shop", secret=SECRET, FACTORY_SESSIONS_KEY=KEY), service("trial")), "shop", "trial")
         run(cloud, "delete", "shop", "--zone", ZONE_ID)
         self.assertEqual(set(cloud.asked) - listed, set())
+
+
+class PausesAndResumes(unittest.TestCase):
+    def setUp(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+
+    def test_a_running_floor_is_paused_and_waited_for_and_resumed_and_waited_for_and_nothing_else_is_touched(self):
+        cloud = addressed(Cloud(service("shop"), service("trial")), "shop", "trial")
+        before = {n: state(cloud, n) for n in ("shop", "trial")}
+        code, said = run(cloud, "pause", "shop")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), ["apprunner pause-service"])
+        self.assertEqual(cloud.services["factory-floor-shop"]["Status"], "PAUSED")
+        self.assertGreaterEqual(cloud.asked.count("apprunner describe-service"), 2)          # waited for
+        self.assertIn("shop is paused: it answers nobody and writes nothing", said)
+        code, said = run(cloud, "pause", "shop")
+        self.assertEqual((code, did(cloud)), (0, ["apprunner pause-service"]))
+        self.assertIn("shop is paused already. Nothing was changed.", said)
+        code, said = run(cloud, "resume", "shop")
+        self.assertEqual((code, did(cloud)), (0, ["apprunner pause-service", "apprunner resume-service"]), said)
+        self.assertEqual(cloud.services["factory-floor-shop"]["Status"], "RUNNING")
+        self.assertIn("started afresh: it has read the kept history", said)
+        after = {n: state(cloud, n) for n in ("shop", "trial")}
+        self.assertEqual(after, before)                  # its address, records, role: as they were; the other floor untouched
+
+    def test_a_service_that_is_not_ours_or_not_in_a_state_that_allows_it_is_refused_with_nothing_changed(self):
+        for put, argv, why in ((lambda c: c.service_tags.update({"arn:svc/shop": []}), ("pause", "shop"), "this tool did not make it"),
+                               (lambda c: None, ("pause", "absent"), "There is no floor called absent"),
+                               (lambda c: c.services["factory-floor-shop"].update(Status="OPERATION_IN_PROGRESS"), ("pause", "shop"), "its service is OPERATION_IN_PROGRESS, not running"),
+                               (lambda c: None, ("resume", "shop"), "running already"),
+                               (lambda c: c.services["factory-floor-shop"].update(Status="CREATE_FAILED"), ("resume", "shop"), "its service is CREATE_FAILED, not paused")):
+            cloud = Cloud(service("shop"))
+            put(cloud)
+            code, said = run(cloud, *argv)
+            self.assertEqual(cloud.did, [], argv)
+            self.assertIn(why, said)
+            self.assertEqual(code, 0 if "already" in why else 2, argv)
+
+    def test_plan_asks_aws_nothing_and_prints_what_pause_and_resume_send(self):
+        for how in ("pause", "resume"):
+            cloud = Cloud()
+            code, said = run(cloud, how, "shop", "--plan")
+            self.assertEqual((code, cloud.asked), (0, []), said)
+            sent = [" ".join(line.split()[2:4]) for line in said.splitlines() if re.match(r"\s*\d+\. aws ", line)]
+            self.assertEqual(sent, ["sts get-caller-identity", "apprunner list-services", "apprunner describe-service", "apprunner list-tags-for-resource", f"apprunner {how}-service",
+                                    "apprunner describe-service"])
+            self.assertIn("NOTHING IS ASKED OF AWS AND NOTHING IS CHANGED", said)
+
+    def test_pause_and_resume_are_on_the_written_list(self):
+        self.assertIn("pause-service", floor.ASKS["apprunner"])
+        self.assertIn("resume-service", floor.ASKS["apprunner"])
 
 
 class Images(unittest.TestCase):

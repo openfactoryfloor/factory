@@ -6,13 +6,17 @@ Each case here is a conversation: a list of requests, some made from what earlie
     over HTTP        a real client, a real socket, the real server (http.server) running app.handler
     on Lambda        each request written as AWS writes a function URL's event, handed to on_lambda.answer
     on Lambda again  the same, with every body sent as base64 (AWS does that for some kinds of body)
+    by a gateway     each request written as an API Gateway HTTP API writes its event (payload format 2.0) for
+                     a floor at an address of its own, through the `$default` route of the `$default` stage
+    by a gateway again  the same, every body as base64
 
-and the three are compared answer by answer: the status, every header but the three that belong to whoever holds
+and the five are compared answer by answer: the status, every header but the three that belong to whoever holds
 the connection (Date, Content-Length, Connection), every cookie, and the body byte for byte. What is random in
 the server (session ids, states) is made the same each time, so that even those are compared.
 
-`as_event` is this file's account of what AWS does to a request before the function sees it. It is written from
-AWS's documentation and has not been checked against AWS."""
+`as_event` is this file's account of what AWS does to a request before the function sees it, at either front. It
+is written from AWS's documentation; a function URL's has been run against AWS once (3 December 2026), an HTTP
+API's not at all."""
 import base64
 import contextlib
 import datetime
@@ -40,13 +44,19 @@ from factory import app, decide, on_lambda  # noqa: E402
 HERE, OWN = "localhost:8787", "http://localhost:8787"
 NAME, SERVER = "floor.example.com", "https://floor.example.com"
 CALLER = "203.0.113.9"
+WAYS = ("http", "lambda", "lambda, packed", "gateway", "gateway, packed")
 THEIRS = ("date", "content-length", "connection")
 JSON = (("Content-Type", "application/json"), ("X-Factory", "decide"))
 PAGE = pathlib.Path(app.PAGE).read_bytes()
 
 
-def as_event(method, target, headers, body, source, packed):
-    """A request, as a function URL hands it to the function (payload format 2.0)."""
+GATEWAY_ACCOUNT, GATEWAY_API = "123456789012", "a1b2c3d4e5"
+
+
+def as_event(method, target, headers, body, source, packed, gateway=False, domain=None):
+    """A request, as a function URL hands it to the function (payload format 2.0), or (`gateway`) as an API Gateway
+    HTTP API does through its `$default` route and stage. `domain`: the address AWS says it was sent to (what the
+    request was routed by, not what the caller wrote as Host); by default, the Host header's."""
     path, _, query = target.partition("?")
     joined, cookies = {}, []
     for name, value in headers:
@@ -60,9 +70,20 @@ def as_event(method, target, headers, body, source, packed):
     # What AWS adds of its own. Whatever the caller wrote as X-Forwarded-For comes first, and AWS's word after it.
     joined["x-forwarded-for"] = (joined["x-forwarded-for"] + ", " if "x-forwarded-for" in joined else "") + source
     joined.update({"x-forwarded-proto": "https", "x-forwarded-port": "443", "x-amzn-trace-id": "Root=1-00000000-made-up"})
+    domain = domain if domain is not None else joined.get("host")
     event = {"version": "2.0", "routeKey": "$default", "rawPath": path, "rawQueryString": query, "headers": joined, "isBase64Encoded": False,
-             "requestContext": {"accountId": "anonymous", "domainName": joined.get("host"), "http": {"method": method, "path": path, "protocol": "HTTP/1.1", "sourceIp": source, "userAgent": ""},
+             "requestContext": {"accountId": "anonymous", "domainName": domain, "http": {"method": method, "path": path, "protocol": "HTTP/1.1", "sourceIp": source, "userAgent": joined.get("user-agent", "")},
                                 "requestId": "made-up", "routeKey": "$default", "stage": "$default"}}
+    if gateway:
+        # What an HTTP API adds or names otherwise: the account that owns the API, its id, the first part of the
+        # address, the time, and the question taken apart (a name asked twice: its values joined by a comma). None
+        # of it is read by the function.
+        event["requestContext"].update({"accountId": GATEWAY_ACCOUNT, "apiId": GATEWAY_API, "domainPrefix": (domain or "").split(".")[0], "time": "16/Jan/2026:12:00:00 +0000", "timeEpoch": 1768564800000})
+        if query:
+            asked = {}
+            for name, value in urllib.parse.parse_qsl(query, keep_blank_values=True):
+                asked[name] = asked[name] + "," + value if name in asked else value
+            event["queryStringParameters"] = asked
     if cookies:
         event["cookies"] = cookies
     if body is not None:
@@ -92,8 +113,8 @@ def over_http(port, method, target, headers, body):
             [value for name, value in got if name.lower() == "set-cookie"], raw)
 
 
-def on_the_lambda(handler, method, target, headers, body, source, packed):
-    found = on_lambda.answer(handler, as_event(method, target, headers, body, source, packed))
+def on_the_lambda(handler, method, target, headers, body, source, packed, gateway=False, own=None):
+    found = on_lambda.answer(handler, as_event(method, target, headers, body, source, packed, gateway, own), own)
     json.dumps(found)                                    # an answer is JSON, and nothing else
     assert sorted(found) == ["body", "cookies", "headers", "isBase64Encoded", "statusCode"] and found["isBase64Encoded"] is True, sorted(found)
     assert not [name for name in found["headers"] if name.lower() in (*THEIRS, "set-cookie")], found["headers"]
@@ -127,10 +148,11 @@ class Same(unittest.TestCase):
     maxDiff = None
 
     def held(self, make, talk, hosted=False):
-        """Hold the conversation `talk(ask, world)` three ways, each with `make(proxied)` -> (handler, world)
-        made afresh, and compare. -> the answers, to look at."""
+        """Hold the conversation `talk(ask, world)` five ways, each with `make(proxied)` -> (handler, world)
+        made afresh, and compare. -> the answers, to look at. A hosted floor is reached at its own address
+        (NAME), whatever Host the caller writes: that is the address AWS says each event was sent to."""
         heard = []
-        for way in ("http", "lambda", "lambda, packed"):
+        for way in WAYS:
             with contextlib.ExitStack() as stack:
                 tokens = Tokens()
                 stack.enter_context(mock.patch.object(secrets, "token_urlsafe", tokens.urlsafe))
@@ -154,14 +176,14 @@ class Same(unittest.TestCase):
                     if way == "http":                    # behind our own proxy, which says who is calling; on Lambda, AWS says
                         found = over_http(server.server_address[1], method, target, [*headers, *([("X-Forwarded-For", caller)] if hosted else [])], body)
                     else:
-                        found = on_the_lambda(handler, method, target, headers, body, caller, way.endswith("packed"))
+                        found = on_the_lambda(handler, method, target, headers, body, caller, way.endswith("packed"), way.startswith("gateway"), NAME if hosted else None)
                     answers.append(found)
                     return found
                 talk(ask, world)
             heard.append((answers, asked))
         (first, asked), others = heard[0], heard[1:]
         self.assertTrue(first)
-        for way, (answers, again) in zip(("on Lambda", "on Lambda, packed"), others):
+        for way, (answers, again) in zip(WAYS[1:], others):
             self.assertEqual(asked, again)
             for n, (one, other) in enumerate(zip(first, answers)):
                 self.assertEqual(one[0], other[0], f"{asked[n]}: the status, {way}")

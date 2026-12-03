@@ -7,8 +7,10 @@ A copy of the server on Lambda is the same server (app.py), built the same way f
 function's environment variables, as a container's are), with a shared store (`FACTORY_STORE`: store.py,
 shared.py). Three things differ, and they are all here:
 
-NOTHING LISTENS. Lambda hands the function one event for each request to its FUNCTION URL, and takes one answer
-back. The event is written out as the request it stands for and handed to app.py's own request handler, in this
+NOTHING LISTENS. Lambda hands the function one event for each request, and takes one answer back. A request
+reaches it by one of two fronts, which hand over the same kind of event (payload format 2.0) and take the same
+kind of answer: the function's own FUNCTION URL (`https://ID.lambda-url.REGION.on.aws`), or an API Gateway HTTP
+API with an address of its own (`https://floor.example.com`), when the function has no URL at all (`front`). The event is written out as the request it stands for and handed to app.py's own request handler, in this
 process: the very class the HTTP server runs, reading from a buffer where it would read from a connection, and
 writing to one. What it wrote is then read back and handed to Lambda. No server runs here, and there is no second
 copy of any route, check or header to keep in step with the first (`as_request`, `through`, `as_result`).
@@ -34,7 +36,12 @@ may run several copies at once. So:
     and the page's next ask tries again.
   - No connection is trusted across a freeze (kept.thawed), and no clock but the wall's (`Steady`).
 
-AN EVENT THAT IS NEITHER a function URL's request nor our own jobs event is refused and does nothing.
+AN EVENT THAT IS NEITHER a request (from either front) nor our own jobs event is refused and does nothing. A
+request is answered only when AWS says it came to this floor's own address (`requestContext.domainName`: for an
+HTTP API AWS says it should be the incoming Host header, and the gateway picks the API by that very name, so a
+request naming another reaches some other API or none; the app checks Host itself as well), by the one plain way in: the `$default` route of the `$default` stage, where the
+path arrives as the browser sent it. A request that names another address, or came by a named stage (whose name
+AWS puts in front of the path), is refused and never reaches the handler (`front`).
 
 A COPY THAT COULD NOT BE BUILT (a setting that cannot be, a secret that could not be read, a table that is not
 there) answers every request 503, in words, and nothing else: it never comes up half made. It says why in its log
@@ -60,11 +67,14 @@ JOBS = {"factory": "jobs"}       # our own event: do what was left to be done, a
 AGAIN_SECONDS = 15               # a copy that could not be built tries again no sooner than this
 INVOKE_TIMEOUT = 2               # seconds to ask Lambda to run the jobs. It answers in a few hundredths of one, and a request waits no longer on it:
                                  # an ask that is lost only delays the job, which is still in the store
-LARGEST = 4_400_000              # bytes of one answer's body. Lambda takes 6 MB for a whole answer, and the body is sent as base64 (a third larger)
+LARGEST = 4_400_000              # bytes of one answer's body. Lambda takes 6 MB for a whole answer, and the body is sent as base64 (a third larger).
+                                 # (An HTTP API would carry 10 MB, but what it carries is Lambda's answer, so Lambda's 6 MB is the limit on both fronts)
 METHOD = re.compile(r"[A-Z]{1,16}")
 TARGET = re.compile(r"/[!-~]{0,8000}")                   # a path and its question: plain characters, no space, nothing that could end a line
 NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,200}")  # a header's name, as HTTP has it
 FUNCTION = re.compile(r"[A-Za-z0-9_-]{1,64}")
+URL_FRONT = re.compile(r"[a-z0-9]{1,64}\.lambda-url\.[a-z]{2}(?:-[a-z]+)+-\d\.on\.aws")     # a function URL's own address, as AWS names it
+DEFAULT = "$default"             # the one route and the one stage a floor is reached by: the path then arrives as it was sent
 THEIRS = ("date", "content-length", "connection")       # of an answer, what belongs to whoever holds the connection: here that is AWS, which writes its own
 PLAIN = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Type": "application/json; charset=utf-8"}
 
@@ -87,10 +97,44 @@ class Steady:
 
 
 def is_request(event) -> bool:
-    """Is this a function URL's event (payload format 2.0)? Only Lambda's own front makes one of this shape: what a
-    caller sends is inside it, under `body`, and cannot change its shape."""
+    """Is this a request's event (payload format 2.0), from a function URL or an API Gateway HTTP API? Only AWS's
+    own fronts make one of this shape: what a caller sends is inside it, under `body`, and cannot change its shape."""
     http = event.get("requestContext", {}).get("http") if isinstance(event, dict) and isinstance(event.get("requestContext"), dict) else None
     return isinstance(http, dict) and event.get("version") == "2.0" and isinstance(event.get("rawPath"), str) and isinstance(http.get("method"), str)
+
+
+def front(event: dict, own: str | None) -> tuple[int, str] | None:
+    """Did this request come to this floor's own address, by the one plain way in? None when it did; otherwise
+    (the status to answer, why, in words safe to show).
+
+    The two fronts hand over events of the same shape, and differ in what is checked here:
+
+      requestContext.domainName  The address the request was sent to, as AWS states it: a function URL's own
+                                 (ID.lambda-url.REGION.on.aws), or the HTTP API's custom domain (floor.example.com),
+                                 or the API's own (ID.execute-api.REGION.amazonaws.com, which the tool switches off).
+                                 It must be this floor's own address (`own`). For an HTTP API, AWS says it "should
+                                 be the same as the incoming Host header": it is not a second witness beside Host.
+                                 It fails closed all the same: the gateway chooses the custom domain, and so the
+                                 API, by that name, so a request that names another never reaches this function
+                                 through this API; and the app checks Host against its own address too.
+      stage, routeKey            A function URL has one of each, both `$default`. An HTTP API's `$default` stage
+                                 hands the path over as it was sent; any other stage puts its own name in front of
+                                 it (`/prod/api/v1/me`), and this is not guessed at: such a request is refused. So is
+                                 one that came by a route other than `$default`, which a floor's API does not have.
+    Everything else of the two (the path, the question, the headers, the cookies, the body, who is calling) is
+    read the same way, by `as_request`."""
+    context = event["requestContext"]
+    domain = context.get("domainName")
+    if not isinstance(domain, str) or not domain:
+        return 400, "That is not a request this server can read."
+    gateway = not URL_FRONT.fullmatch(domain.lower())
+    stage, route = context.get("stage"), event.get("routeKey", context.get("routeKey"))
+    plain = (stage, route) == (DEFAULT, DEFAULT) if gateway else stage in (None, DEFAULT) and route in (None, DEFAULT)
+    if not plain:
+        return 404, "There is nothing at that address."
+    if own is not None and domain.lower() != own.lower():
+        return 403, "This server answers at its own address only."
+    return None
 
 
 def as_request(event: dict) -> tuple[bytes, str]:
@@ -161,8 +205,31 @@ def said(code: int, words: str, **more) -> dict:
     return {"statusCode": code, "headers": {**PLAIN, **more}, "cookies": [], "body": base64.b64encode(json.dumps({"error": words}).encode()).decode("ascii"), "isBase64Encoded": True}
 
 
+PAGES = ("/", "/index.html", "/signin/start", "/signin/callback")      # what a browser goes to as a page, and is shown, rather than asking for from a page's script
+
+
+def not_now(event: dict) -> dict:
+    """The answer of a copy that could not be built (`Copy.ready`): 503, and when to try again. To a page's own
+    script, in its shape for an error; to a browser that went to a page itself, a small page in words, since a
+    browser shows the answer as it is. The way back from GitHub (`/signin/callback`) is such a page: the attempt
+    is in the store and GitHub's code is still unused, so loading that very address again a quarter of a minute on
+    finishes the sign-in, and the page says so. Nothing of the request is repeated in it."""
+    again = {"Retry-After": str(AGAIN_SECONDS)}
+    if event["requestContext"]["http"].get("method") != "GET" or event.get("rawPath") not in PAGES:
+        return said(503, "This factory floor cannot answer just now. Whoever runs it will find why in its log.", **again)
+    back = event.get("rawPath") == "/signin/callback"
+    page = app.said_page("This factory floor cannot answer just now", [
+        "It is starting, or could not start. Whoever runs it will find why in its log.",
+        "If you were signing in: wait a quarter of a minute and load this page again (it carries on from where it was), or begin again." if back else "Try again in a quarter of a minute."],
+        ways=((("/signin/start", "Begin again"),) if back else ()) + (("/", "Back to the factory"),))
+    return {"statusCode": 503, "headers": {**PLAIN, "Content-Type": "text/html; charset=utf-8", "Referrer-Policy": "no-referrer", **again,
+                                           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"},
+            "cookies": [], "body": base64.b64encode(page).decode("ascii"), "isBase64Encoded": True}
+
+
 def as_result(wrote: bytes) -> dict:
-    """What the handler wrote, as Lambda takes an answer for a function URL: the status, the headers, each
+    """What the handler wrote, as Lambda takes an answer for either front (a function URL and an HTTP API's payload
+    format 2.0 take the same): the status, the headers, each
     Set-Cookie as one of `cookies`, and the body as base64 (so that it arrives byte for byte, whatever it holds).
     The three headers that belong to whoever holds the connection are left to AWS (THEIRS)."""
     head, found, body = wrote.partition(b"\r\n\r\n")
@@ -185,8 +252,12 @@ def as_result(wrote: bytes) -> dict:
     return {"statusCode": int(status.group(1)), "headers": headers, "cookies": cookies, "body": base64.b64encode(body).decode("ascii"), "isBase64Encoded": True}
 
 
-def answer(handler, event: dict) -> dict:
-    """One function URL event, answered by the handler (one made by `in_process`)."""
+def answer(handler, event: dict, own: str | None = None) -> dict:
+    """One request's event, from either front, answered by the handler (one made by `in_process`). `own`: this
+    floor's own address (its name), which the event must say it was sent to (`front`)."""
+    wrong = front(event, own)
+    if wrong:
+        return said(*wrong)
     try:
         request, address = as_request(event)
     except Bad as e:
@@ -218,7 +289,7 @@ class Copy:
         self.environ, self.build, self.opener, self.clock = environ, build, opener, clock
         self.say = say or (lambda text: print(text, file=sys.stderr, flush=True))
         self.access = keep.Access(access)
-        self.handler, self.signins, self.tried, self.wanted, self.in_jobs, self.told, self.chores = None, None, None, False, False, set(), []
+        self.handler, self.signins, self.tried, self.wanted, self.in_jobs, self.told, self.chores, self.host = None, None, None, False, False, set(), [], None
         # The app takes the client secret out of the environment as it reads it. Held here as well, in memory and
         # nowhere else, so that a copy that has to build itself a second time is built with the same sign-in.
         self._secret = environ.get("FACTORY_SIGN_IN_SECRET") or ""
@@ -244,7 +315,7 @@ class Copy:
                 self._tell("build", "This copy could not be built from its settings (why is said above). Every request is answered 503 until it can be; it tries again in a quarter of a minute.")
                 return False
             handler = in_process(made.handler())
-            self.handler, self.signins, self.chores = handler, made.signins, list(getattr(made, "later", ()))
+            self.handler, self.signins, self.chores, self.host = handler, made.signins, list(getattr(made, "later", ())), made.site.host
             self.told.clear()
             self.say(f"The factory floor for {', '.join(made.projects)} answers at https://{made.site.host}/ on AWS Lambda. People sign in with GitHub "
                      f"({'one click' if made.one_click else 'a code to type'}). Readings and cost reports are left to be done by a run of this function of their own.")
@@ -309,13 +380,18 @@ class Copy:
             finally:
                 self.in_jobs = self.wanted = False       # a run of the jobs never asks for another
         if not is_request(event):
-            self.say("An event that is neither a request to this function's URL nor its own jobs event was refused.")
+            self.say("An event that is neither a request nor this function's own jobs event was refused.")
             return {"factory": "refused"}
         if not self.ready():
-            return said(503, "This factory floor cannot answer just now. Whoever runs it will find why in its log.", **{"Retry-After": str(AGAIN_SECONDS)})
+            return not_now(event)
+        wrong = front(event, self.host)
+        if wrong:                                        # never handed to the app: said once in the log, as it is a front set up wrongly or a way in that should be shut
+            self._tell(f"front {wrong[0]}", "A request was refused before the app saw it: AWS says it was sent to another address than this floor's own, or came by a stage "
+                                            "or a route other than $default. If this floor has an address of its own, its API's own address should be switched off (docs/SERVERLESS.md).")
+            return said(*wrong)
         self.wanted = False
         try:
-            found = answer(self.handler, event)
+            found = answer(self.handler, event, self.host)
         except Exception as e:  # noqa: BLE001  the handler answers for everything it knows; this is what it does not
             self.say(f"A request could not be answered ({type(e).__name__}).")
             found = said(500, "Something went wrong here.")

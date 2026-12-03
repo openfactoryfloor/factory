@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Hosted factory floors on AWS Lambda: set up, updated and taken away the same way every time. docs/SERVERLESS.md.
 
-One floor is one function running the Open Factory Floor app (factory/on_lambda.py) at a public address of its own (a Lambda
-FUNCTION URL). It runs while somebody is asking and costs nothing while nobody is. Everything it must remember is
-outside it: a DynamoDB table of its own, its own folder of the kept bucket, and a KMS key that locks every token
+One floor is one function running the Open Factory Floor app (factory/on_lambda.py) at a public address: its Lambda FUNCTION
+URL, or (`--address`) an address of its own, such as https://floor.example.com, through an API Gateway HTTP API, and
+then no function URL at all. It runs while somebody is asking and costs nothing while nobody is. Everything it must
+remember is outside it: a DynamoDB table of its own, its own folder of the kept bucket, and a KMS key that locks every token
 in the table. hosting/aws_floor.py is the same thing for a floor that is always on (App Runner); this reuses its
 bucket, its keys, its images and its rules.
 
     python3 hosting/aws_serverless.py image 0.74.0
     python3 hosting/aws_serverless.py create shop --repo OWNER/REPO [--repo …] --client-id Iv23... --version 0.74.0 \\
-                                                  [--decide] [--secret NAME] [--own-key] [--plan]
+                                                  [--decide] [--secret NAME] [--own-key] [--address https://NAME --zone ZONE] [--plan]
+    python3 hosting/aws_serverless.py switch shop --zone ZONE [--was VALUE] [--plan]
     python3 hosting/aws_serverless.py update [shop …|--all] [--version 0.75.0] [--decide on|off] [--repo …] [--secret NAME|none]
     python3 hosting/aws_serverless.py update shop --shared-key | --own-key
     python3 hosting/aws_serverless.py list
@@ -18,7 +20,9 @@ bucket, its keys, its images and its rules.
 
 It drives the `aws` command you are already signed in with (AWS_PROFILE and AWS_REGION choose the account and the
 region), and `docker` for `image`. It holds no secret and makes none. Everything it makes is named
-`factory-floor-…` and tagged project=factory, and it changes or removes nothing that is not.
+`factory-floor-…` (a certificate, a custom domain and a record: by the address) and tagged project=factory where
+AWS takes a tag, and it changes or removes nothing that is not, but for the one record `switch` replaces, which
+hosting/aws_floor.py wrote.
 
 ONE KEY FOR EVERY FLOOR. A KMS key costs about a dollar a month, which is nearly all a quiet floor costs. So the
 floors in an account and region share one (`alias/factory-floors-sign-ins`), made by the first floor that needs
@@ -36,12 +40,33 @@ all the leave for anybody to call that address. Stopped anywhere, it carries on 
 `create … --plan` asks AWS nothing and makes nothing: it prints every `aws` command a first `create` would run,
 in order.
 
+`create … --address https://NAME --zone ZONE` gives the floor an address of its own, a name in a Route 53 zone of
+this account, and no function URL. Asked first, beside the rest: the zone (public, and the name's), and anything of
+the floor's certificate, API or custom domain that is there and is not this tool's or not as it makes it, or
+anything else that may call the function. Then made, in this order: the certificate for the name (ACM, in the
+floor's own region, proved by a record written to the zone, and waited for ten minutes at most: run again, it
+carries on); the key, the bucket, the table, the log group, the role and its leave (the key's held to NAME); the
+function, told its address as it is made, and its limits; the HTTP API (its own execute-api address switched off),
+its Lambda integration (payload format 2.0), its `$default` route and its `$default` stage (RATE requests a
+second, BURST at once); the leave for that API, and nothing else, to call the function; the API's custom domain
+and its mapping; and LAST the name, an alias to the API. A name that already has a record is never written over:
+`create` stops before it, says what it says and how to look at the new floor first, and `switch` is what changes it.
+
+`switch NAME --zone ZONE` takes the address over from an always-on floor of ours (hosting/aws_floor.py): it
+replaces the one record the name has, a CNAME to that floor's App Runner service and nothing else, with the alias,
+in one Route 53 change, only in the zone the floor was made in. It prints, last, the `hosting/aws_floor.py pause`
+command to run at once (until the always-on floor is paused, a reading on it writes the history over what this
+floor adds), and how to put the address back, in order: pause, resume, then the one Route 53 command.
+
 `--secret` names a secret that is already in AWS Secrets Manager (the GitHub App's client secret, for signing in
 by one click). This tool never reads it: it asks only whether it is there, tells the function its name
 (FACTORY_SIGN_IN_SECRET_FROM), and gives the function's role leave to read that one secret. The function reads it
 itself as it starts (factory/secret.py).
 
-`delete NAME` removes the function, its address and its role. It leaves the table, the folder of the bucket, the
+`delete NAME` removes the function, its address and its role (and for an address of its own: the name, while it
+still leads to this floor's API, and never while an always-on floor of ours still claims the address: then it
+refuses, changes nothing, and prints how to put the address back first; the mapping, the custom domain, the API; the certificate, when ACM says nothing
+else uses it, and the record that proved the name for it, when no other certificate here is for that name). It leaves the table, the folder of the bucket, the
 key (its own, or the shared one, even when no floor is left that uses it) and the log group, and says so: they
 hold what was kept, and a key cannot be brought back.
 
@@ -51,6 +76,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -108,6 +134,13 @@ ASKS = {
     "iam": ("get-role", "list-role-policies", "list-attached-role-policies", "create-role", "put-role-policy", "update-assume-role-policy", "delete-role-policy", "delete-role"),
     "logs": ("describe-log-groups", "list-tags-for-resource", "create-log-group", "put-retention-policy"),
     "cloudwatch": ("get-metric-statistics",),
+    # For a floor at an address of its own (`create --address`): its certificate, its API and the name in the zone.
+    "acm": ("list-certificates", "list-tags-for-certificate", "describe-certificate", "request-certificate", "delete-certificate"),
+    "apigatewayv2": ("get-apis", "get-integrations", "get-routes", "get-stages", "get-domain-name", "get-api-mappings", "create-api", "create-integration", "create-route",
+                     "create-stage", "create-domain-name", "create-api-mapping", "delete-api-mapping", "delete-domain-name", "delete-api"),
+    "route53": ("get-hosted-zone", "list-resource-record-sets", "change-resource-record-sets"),
+    # Only looked at, by `switch`: is the record it replaces the one an always-on floor of ours stands behind?
+    "apprunner": ("list-services", "describe-service", "describe-custom-domains"),
 }
 # The function's settings this tool gives, reads and sends back. Of any other it keeps the name alone, never the value.
 SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM")
@@ -123,7 +156,32 @@ PRICES = {
     "write": 0.625 / 1_000_000,                  # DynamoDB on demand: one write unit (a write of up to 1 kB)
     "log_gb": 0.50,                              # CloudWatch Logs: one GB taken in
     "key_month": 1.00,                           # KMS: one key of your own, a month
+    "gateway_request": 1.00 / 1_000_000,         # API Gateway, an HTTP API: one request (the first 300 million a month; one of up to 512 kB counts once).
+                                                 # As remembered in December 2026, not checked since: https://aws.amazon.com/api-gateway/pricing/
 }
+
+
+# AN ADDRESS OF ITS OWN (`create --address https://NAME --zone ZONE`). The function then has no URL at all: it is
+# reached through an API Gateway HTTP API whose custom domain is NAME, and the API is the only thing that may call it.
+GATEWAY = "apigateway.amazonaws.com"             # who may call such a floor's function: API Gateway, for this one API (`gateway_leave`)
+GATEWAY_SID = "FactoryFloorGateway-"             # the leave's name, with the API's id after it
+DEFAULT = "$default"                             # the one route and the one stage: the path then reaches the function as the browser sent it
+RATE, BURST = 5, 25                              # requests a second the API takes, and how many at once above that: a page opened is seven at once, a
+                                                 # person waiting asks every few seconds. Past it the API answers 429 itself, and nothing is run or paid for but the ask
+GATEWAY_WAIT = 30_000                            # ms: the longest an HTTP API waits for the function (and AWS's limit for one)
+CERT_TRIES, CERT_EVERY = 60, 10                  # the certificate is waited for ten minutes, asked every ten seconds; then `create` stops and carries on when run again
+KEY_TYPES = ("RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096", "EC_prime256v1", "EC_secp384r1", "EC_secp521r1")      # every kind ACM lists when asked (by default it lists some only)
+URL_ADDRESS = re.compile(r"https://[a-z0-9]+\.lambda-url\.[a-z]{2}(?:-[a-z]+)+-\d\.on\.aws")      # a function URL's own address
+NOT_A_NAME = re.compile(r".*\.(?:on\.aws|amazonaws\.com|awsapprunner\.com)")      # AWS's own names: never an address of a floor's own
+
+
+def condition_of(one: dict) -> dict:
+    """A statement's condition with each key's name in small letters. IAM takes a condition key's name in any case
+    (`AWS:SourceArn` and `aws:sourcearn` are one key), so what is read back is compared without it."""
+    held = one.get("Condition") if isinstance(one, dict) else None
+    if not isinstance(held, dict):
+        return held
+    return {op: ({str(k).lower(): v for k, v in keys.items()} if isinstance(keys, dict) else keys) for op, keys in held.items()}
 
 
 class NotOurs(Stop):
@@ -185,8 +243,8 @@ class Pretend:
     address as words in capitals."""
     ACCOUNT = "000000000000"
 
-    def __init__(self, say, region: str):
-        self.say, self.region, self.n, self.made = say, region, 0, set()
+    def __init__(self, say, region: str, host: str | None = None):
+        self.say, self.region, self.host, self.n, self.made = say, region, host, 0, set()
 
     def __call__(self, cmd, capture_output=True, text=True, input=None):
         args = list(cmd[1:-2] if cmd[-2:-1] == ["--output"] else cmd[1:])      # without `aws` and the trailing --output
@@ -221,6 +279,30 @@ class Pretend:
             self.env = arg("--environment")
         if what == "lambda create-function-url-config":
             return Ran({"FunctionUrl": f"https://url-id.lambda-url.{self.region}.on.aws/"})
+        # An address of its own: the zone is the name's, nothing of the floor's is there yet, and ACM issues at once.
+        if what == "route53 get-hosted-zone":
+            return Ran({"HostedZone": {"Id": arg("--id"), "Name": (self.host or "example.com").split(".", 1)[1] + ".", "Config": {"PrivateZone": False}}})
+        if what in ("route53 list-resource-record-sets", "acm list-certificates", "apigatewayv2 get-apis"):
+            return Ran({})
+        if what == "acm request-certificate":
+            self.made.add(what)
+            return Ran({"CertificateArn": f"arn:aws:acm:{self.region}:{self.ACCOUNT}:certificate/CERT-ID"})
+        if what == "acm describe-certificate":
+            return Ran({"Certificate": {"CertificateArn": arg("--certificate-arn"), "Status": "ISSUED", "DomainValidationOptions": [
+                {"DomainName": self.host, "ResourceRecord": {"Name": f"_PROOF.{self.host}.", "Type": "CNAME", "Value": "_PROOF-VALUE.acm-validations.aws."}}]}})
+        if what == "apigatewayv2 create-api":
+            return Ran({"ApiId": "API-ID"})
+        if what == "apigatewayv2 create-integration":
+            return Ran({"IntegrationId": "INTEGRATION-ID"})
+        if what == "apigatewayv2 create-domain-name":
+            self.made.add(what)
+            self.tags = json.loads(arg("--tags"))
+            return Ran({})
+        if what == "apigatewayv2 get-domain-name" and "apigatewayv2 create-domain-name" in self.made:
+            return Ran({"DomainName": arg("--domain-name"), "Tags": self.tags, "DomainNameConfigurations": [
+                {"ApiGatewayDomainName": f"d-DOMAIN-ID.execute-api.{self.region}.amazonaws.com", "HostedZoneId": "ZONE-OF-THE-API", "CertificateArn": "CERT", "EndpointType": "REGIONAL"}]})
+        if what == "apigatewayv2 get-api-mappings":
+            return Ran({"Items": []})
         if args[1].startswith(("describe-", "get-", "list-", "head-")):      # asked, and not there yet: in every word AWS says that with
             return Ran(code=254, err="(--plan) ResourceNotFoundException NoSuchEntity NotFoundException 404 Not Found NoSuchBucket NoSuchTagSet NoSuchLifecycleConfiguration")
         self.made.add(what)
@@ -332,7 +414,7 @@ def role_there(aws: Aws, name: str, account: str) -> dict | None:
     def right(one) -> bool:
         return (isinstance(one, dict) and one.get("Effect") == "Allow" and one.get("Principal") in ({"Service": LAMBDA}, {"Service": [LAMBDA]})
                 and one.get("Action") in ("sts:AssumeRole", ["sts:AssumeRole"]) and "NotPrincipal" not in one and "NotAction" not in one
-                and one.get("Condition") in (None, {"StringEquals": {"aws:SourceAccount": account}}) and set(one) <= {"Sid", "Effect", "Principal", "Action", "Condition"})
+                and condition_of(one) in (None, {"StringEquals": {"aws:sourceaccount": account}}) and set(one) <= {"Sid", "Effect", "Principal", "Action", "Condition"})
     if not isinstance(statements, list) or not statements or not all(right(one) for one in statements):
         raise Stop(f"The role {role} can be taken by others than Lambda running this account's functions, or does not say who may take it. It is given nothing. "
                    "Nothing was changed: put its trust back as this tool makes it, or remove the role.")
@@ -514,19 +596,350 @@ def environment(aws: Aws, name: str, env: dict) -> None:
     wait_ready(aws, name)
 
 
+def at_own_address(env: dict) -> bool:
+    """Is this a floor at an address of its own (reached through its API), and not at its function URL? Told by the
+    address it was given: a floor of that kind is given it as it is made, before anything can call it."""
+    hosted = env.get("FACTORY_HOSTED") or ""
+    return bool(hosted) and not URL_ADDRESS.fullmatch(hosted)
+
+
+def api_name(name: str) -> str:
+    return PREFIX + name
+
+
+def front_tags(name: str, host: str, zone: str) -> dict:
+    """What a floor's certificate, API, stage and custom domain are tagged with: this tool's tag, the floor, its
+    address and its zone. They are found again by these, and `delete` finds the rest from them."""
+    return {**{t["Key"]: t["Value"] for t in TAGS}, "floor": name, "address": host, "zone": zone}
+
+
+def ours(tags: dict, name: str) -> bool:
+    return (tags or {}).get("project") == "factory" and (tags or {}).get("floor") == name
+
+
+def pages(aws: Aws, service: str, ask: str, field: str, token_flag: str, *more: str) -> list:
+    """Every item a listing gives, page after page. (The `aws` command gathers the pages itself, and says NextToken
+    only when told to stop early; this goes on from there if it ever does.)"""
+    found, token = [], None
+    while True:
+        page = aws(service, ask, *more, *([token_flag, token] if token else []))
+        found += page.get(field) or []
+        token = page.get("NextToken")
+        if not token:
+            return found
+
+
+def zone_for(aws: Aws, zone: str, host: str) -> str:
+    """The zone's own name, once it is known to be one the address can be written in: a public zone whose name the
+    address ends with. It only asks."""
+    found = (aws("route53", "get-hosted-zone", "--id", zone, missing=("NoSuchHostedZone",)) or {}).get("HostedZone")
+    if not found:
+        raise Stop(f"There is no Route 53 zone {zone} in this account. Nothing was made.")
+    named = (found.get("Name") or "").rstrip(".").lower()
+    if (found.get("Config") or {}).get("PrivateZone"):
+        raise Stop(f"The zone {zone} ({named}) is a private one: nobody outside a VPC would find the floor. Nothing was made.")
+    if host == named:
+        raise Stop(f"{host} is the zone's own name (its apex), where the zone's NS and SOA records are and no CNAME can be: an always-on floor never answers there, and "
+                   "this tool does not put a floor there. Nothing was made: give the floor a name in the zone, such as floor." + named + ".")
+    if not named or not host.endswith("." + named):
+        raise Stop(f"{host} is not a name in the zone {zone} ({named or 'which has no name'}). Nothing was made: give the zone the address belongs in.")
+    return named
+
+
+def named_records(aws: Aws, zone: str, host: str) -> list[dict]:
+    """Every record of exactly this name in the zone, of whatever kind (aws_floor.in_zone gives the first alone)."""
+    there = aws("route53", "list-resource-record-sets", "--hosted-zone-id", zone, "--start-record-name", host, "--max-items", "10").get("ResourceRecordSets") or []
+    return [r for r in there if r.get("Name", "").rstrip(".").lower() == host.rstrip(".").lower()]
+
+
+def alias(host: str, domain: dict) -> dict:
+    """The record that takes the name to the API: an alias (no TTL of its own: it follows the API's address)."""
+    return {"Name": host + ".", "Type": "A", "AliasTarget": {"HostedZoneId": domain["zone"], "DNSName": domain["target"], "EvaluateTargetHealth": False}}
+
+
+def is_alias_to(record: dict, domain: dict | None) -> bool:
+    """Does this record take the name to this API's custom domain, and nowhere else?"""
+    target = record.get("AliasTarget") or {}
+    return bool(domain) and record.get("Type") == "A" and not record.get("ResourceRecords") and not record.get("SetIdentifier") \
+        and (target.get("DNSName") or "").rstrip(".").lower() == domain["target"].rstrip(".").lower() and target.get("HostedZoneId") == domain["zone"]
+
+
+def said_of(record: dict) -> str:
+    """What a record says, in one line."""
+    target = record.get("AliasTarget")
+    told = f"an alias to {target.get('DNSName')} (zone {target.get('HostedZoneId')})" if target else ", ".join(v.get("Value", "") for v in record.get("ResourceRecords") or [])
+    return f"{record.get('Type')} {record.get('Name')} {told}" + (f" (TTL {record['TTL']})" if record.get("TTL") is not None else "") \
+        + (f" (one of several: {record['SetIdentifier']})" if record.get("SetIdentifier") else "")
+
+
+def value_of(record: dict) -> str:
+    """The one value a plain record holds ("" for an alias or several)."""
+    held = record.get("ResourceRecords") or []
+    return held[0].get("Value", "").rstrip(".") if len(held) == 1 and not record.get("AliasTarget") else ""
+
+
+def certificate_there(aws: Aws, name: str, host: str) -> dict | None:
+    """The floor's certificate for its address, being checked or issued: as ACM describes it, or None. Found by
+    the address and by this tool's tags, so a certificate somebody else made for the name is never used (nor
+    touched). Two of ours stop everything: this tool does not choose. It only asks."""
+    listed = pages(aws, "acm", "list-certificates", "CertificateSummaryList", "--starting-token", "--certificate-statuses", "PENDING_VALIDATION", "ISSUED")
+    mine = []
+    for one in listed:
+        if (one.get("DomainName") or "").lower() != host:
+            continue
+        tags = {t.get("Key"): t.get("Value") for t in aws("acm", "list-tags-for-certificate", "--certificate-arn", one["CertificateArn"]).get("Tags") or []}
+        if ours(tags, name):
+            mine.append(one["CertificateArn"])
+    if len(mine) > 1:
+        raise Stop(f"{len(mine)} certificates for {host} carry this floor's tags ({', '.join(mine)}). This tool makes one, and does not choose between them. Nothing was made: "
+                   "delete the one that is not used (aws acm delete-certificate --certificate-arn …) and run this again.")
+    if not mine:
+        return None
+    cert = aws("acm", "describe-certificate", "--certificate-arn", mine[0])["Certificate"]
+    wrong = [*([f"it was {'imported' if cert.get('Type') == 'IMPORTED' else 'not issued by ACM'} ({cert.get('Type')}), so somebody else may hold its private key"] if cert.get("Type") != "AMAZON_ISSUED" else []),
+             *([f"it is for {', '.join(cert.get('SubjectAlternativeNames') or [cert.get('DomainName') or '?'])}, not exactly {host}"]
+               if (cert.get("DomainName") or "").lower() != host or [n.lower() for n in cert.get("SubjectAlternativeNames") or [host]] != [host] else [])]
+    if wrong:
+        raise Stop(f"The certificate {mine[0]} carries this floor's tags, and is not as this tool asks for one: {'; and '.join(wrong)}. It is not used. Nothing was made: "
+                   f"delete it (aws acm delete-certificate --certificate-arn {mine[0]}), or take its tags off, and run this again.")
+    return cert
+
+
+def validation_record(aws: Aws, arn: str, tries: int = 12) -> dict:
+    """The record that proves the name for the certificate, as ACM says it once it has worked it out (a few seconds
+    after the certificate is asked for)."""
+    for _ in range(tries):
+        cert = aws("acm", "describe-certificate", "--certificate-arn", arn)["Certificate"]
+        record = next((o.get("ResourceRecord") for o in cert.get("DomainValidationOptions") or [] if o.get("ResourceRecord")), None)
+        if record:
+            return {"Name": record["Name"], "Type": record["Type"], "Value": record["Value"]}
+        aws.sleep(5)
+    raise Stop(f"ACM has not yet said which record proves the name for the certificate {arn}. Run `create` again in a minute: it carries on from here.")
+
+
+def ensure_certificate(aws: Aws, name: str, host: str, zone: str, cert: dict | None) -> str:
+    """The certificate for the address, in the floor's own region, proved by a record in the zone, and issued. Asked
+    for only if there is none of ours; its record written only where the zone has nothing of that name saying
+    something else (aws_floor.write_dns); waited for CERT_TRIES × CERT_EVERY seconds, and then `create` stops and
+    carries on from here when it is run again."""
+    if cert is None:
+        token = "ff" + hashlib.sha256(f"{name}|{host}".encode()).hexdigest()[:30]      # the same request made twice within the hour is one certificate
+        arn = aws("acm", "request-certificate", "--domain-name", host, "--validation-method", "DNS", "--idempotency-token", token,
+                  "--tags", json.dumps([{"Key": k, "Value": v} for k, v in front_tags(name, host, zone).items()]))["CertificateArn"]
+        aws.say(f"Asked ACM for a certificate for {host} ({arn}).")
+        status = "PENDING_VALIDATION"
+    else:
+        arn, status = cert["CertificateArn"], cert.get("Status")
+    if status == "ISSUED":
+        return arn
+    floor.write_dns(aws, zone, [validation_record(aws, arn)])
+    aws.say(f"Wrote the record that proves {host} for its certificate. Waiting for ACM to issue it (usually a few minutes; up to {CERT_TRIES * CERT_EVERY // 60} here)…")
+    for _ in range(CERT_TRIES):
+        status = aws("acm", "describe-certificate", "--certificate-arn", arn)["Certificate"].get("Status")
+        if status == "ISSUED":
+            aws.say(f"The certificate for {host} is issued.")
+            return arn
+        if status != "PENDING_VALIDATION":
+            raise Stop(f"ACM says the certificate for {host} is {status}, not issued. Nothing further was made. Delete it (aws acm delete-certificate --certificate-arn {arn}) and run `create` again.")
+        aws.sleep(CERT_EVERY)
+    raise Stop(f"The certificate for {host} is still being checked after {CERT_TRIES * CERT_EVERY // 60} minutes. ACM usually takes a few, now and then half an hour. "
+               f"Nothing public was made. Run `create` again with the same words: it carries on from here. If it is still waiting after an hour, the zone {zone} is "
+               f"probably not the one the world asks about {host} (compare `dig NS` for the name's domain with the zone's own name servers).")
+
+
+def api_there(aws: Aws, name: str) -> dict | None:
+    """The floor's HTTP API, found by its name and this tool's tags, with its parts: {"id", "tags", "integrations",
+    "routes", "stages"}; or None. An API of its name that this tool did not make, or whose own address
+    (ID.execute-api…) has been switched on, stops everything. It only asks."""
+    named = [a for a in pages(aws, "apigatewayv2", "get-apis", "Items", "--starting-token") if a.get("Name") == api_name(name)]
+    if len(named) > 1:
+        raise Stop(f"There are {len(named)} APIs called {api_name(name)}. This tool makes one, and does not choose. Nothing was changed.")
+    if not named:
+        return None
+    api = named[0]
+    if not ours(api.get("Tags"), name) or api.get("ProtocolType") != "HTTP":
+        raise NotOurs(f"There is already an API called {api_name(name)} that this tool did not make (it has no tags project=factory and floor={name}). Nothing was changed: choose another name for the floor.")
+    if not api.get("DisableExecuteApiEndpoint"):
+        raise Stop(f"The API {api_name(name)} ({api['ApiId']}) answers at its own address too (https://{api['ApiId']}.execute-api…), not only at the floor's. "
+                   f"This tool makes it with that switched off. Nothing was changed: switch it off again (aws apigatewayv2 update-api --api-id {api['ApiId']} --disable-execute-api-endpoint).")
+    asked = lambda what: aws("apigatewayv2", what, "--api-id", api["ApiId"]).get("Items") or []      # noqa: E731
+    return {"id": api["ApiId"], "tags": api.get("Tags") or {}, "cors": api.get("CorsConfiguration"), "integrations": asked("get-integrations"), "routes": asked("get-routes"), "stages": asked("get-stages")}
+
+
+def api_as_made(api: dict, fn_arn: str) -> None:
+    """Is the API's every part as this tool makes it, and nothing more: one Lambda proxy integration with this
+    floor's function and payload format 2.0, one route ($default) to it, one stage ($default) deploying itself? It
+    may be part-made (a run stopped); anything else of it stops everything."""
+    wrong = [f"integration {i.get('IntegrationId')}" + (" (with mappings or credentials of its own)" if (i.get("IntegrationType"), i.get("IntegrationUri"), i.get("PayloadFormatVersion")) == ("AWS_PROXY", fn_arn, "2.0") else "")
+             for i in api["integrations"]
+             if (i.get("IntegrationType"), i.get("IntegrationUri"), i.get("PayloadFormatVersion")) != ("AWS_PROXY", fn_arn, "2.0")
+             or any(i.get(k) for k in ("RequestParameters", "ResponseParameters", "RequestTemplates", "CredentialsArn", "TlsConfig")) or i.get("TimeoutInMillis") not in (None, GATEWAY_WAIT)]
+    if api.get("cors"):
+        wrong.append("CORS settings (it lets pages of other sites ask it)")
+    made = {i.get("IntegrationId") for i in api["integrations"]}
+    wrong += [f"route {r.get('RouteKey')}" for r in api["routes"] if r.get("RouteKey") != DEFAULT or (r.get("Target") or "").removeprefix("integrations/") not in made
+              or (r.get("AuthorizationType") or "NONE") != "NONE"]
+    def stage_as_made(st: dict) -> bool:
+        limits = st.get("DefaultRouteSettings") or {}
+        return (st.get("StageName") == DEFAULT and bool(st.get("AutoDeploy")) and not (st.get("AccessLogSettings") or {}).get("DestinationArn") and not st.get("RouteSettings")
+                and not st.get("StageVariables") and not st.get("ClientCertificateId")
+                and (limits.get("ThrottlingRateLimit"), limits.get("ThrottlingBurstLimit")) in ((RATE, BURST), (float(RATE), BURST), (float(RATE), float(BURST))))
+    wrong += [f"stage {s.get('StageName')} (" + ("an access log" if (s.get("AccessLogSettings") or {}).get("DestinationArn") else "not the stage this tool makes, with its limit of "
+                                                 f"{RATE} requests a second, {BURST} at once") + ")" for s in api["stages"] if not stage_as_made(s)]
+    if wrong or len(api["integrations"]) > 1:
+        raise Stop(f"The API {api_name(api['tags'].get('floor', ''))} ({api['id']}) has parts this tool did not give it, or not as it gives them: {', '.join(wrong) or 'more than one integration'}. "
+                   "Nothing was changed. A floor's API has one Lambda integration with the floor's function, one route ($default) and one stage ($default): put it back so, or delete the API and run this again.")
+
+
+def domain_there(aws: Aws, name: str, host: str) -> dict | None:
+    """The API Gateway custom domain for the address: {"target", "zone", "cert", "tags", "mappings"}, or None. One
+    that this tool did not make stops everything. It only asks."""
+    found = aws("apigatewayv2", "get-domain-name", "--domain-name", host, missing=("NotFoundException",))
+    if found is None:
+        return None
+    if not ours(found.get("Tags"), name):
+        raise NotOurs(f"API Gateway already has the custom domain {host}, and this tool did not make it for {name} (it has no tags project=factory and floor={name}). Nothing was changed.")
+    config = (found.get("DomainNameConfigurations") or [{}])[0]
+    mappings = aws("apigatewayv2", "get-api-mappings", "--domain-name", host).get("Items") or []
+    return {"target": config.get("ApiGatewayDomainName") or "", "zone": config.get("HostedZoneId") or "", "cert": config.get("CertificateArn"), "tags": found.get("Tags") or {},
+            "mappings": mappings, "type": config.get("EndpointType"), "policy": config.get("SecurityPolicy"), "mtls": (found.get("MutualTlsAuthentication") or {}).get("TruststoreUri"),
+            "more": len(found.get("DomainNameConfigurations") or [])}
+
+
+def leave_to_call(aws: Aws, fn: str) -> list[dict]:
+    """The function's resource policy: who may call it, statement by statement."""
+    held = aws("lambda", "get-policy", "--function-name", fn, missing=("ResourceNotFoundException",))
+    try:
+        said = json.loads((held or {}).get("Policy") or "{}").get("Statement") or []
+    except ValueError:
+        raise Stop(f"Lambda's account of who may call {fn} could not be read. Nothing was changed.") from None
+    return [said] if isinstance(said, dict) else said
+
+
+def source_arn(region: str, account: str, api: str) -> str:
+    """Every request to this one API, by any stage and route: the API itself and nothing else may call the function."""
+    return f"arn:aws:execute-api:{region}:{account}:{api}/*"
+
+
+def gateway_leave_right(one: dict, fn_arn: str, region: str, account: str, api: str | None) -> bool:
+    """Is this statement exactly the leave this tool gives: API Gateway may invoke the function, for this API only?"""
+    condition = condition_of(one) or {}
+    return (api is not None and one.get("Sid") == GATEWAY_SID + api and one.get("Effect") == "Allow" and one.get("Principal") in ({"Service": GATEWAY}, {"Service": [GATEWAY]})
+            and one.get("Action") in ("lambda:InvokeFunction", ["lambda:InvokeFunction"]) and one.get("Resource") in (fn_arn, None)
+            and (condition.get("ArnLike") or {}).get("aws:sourcearn") == source_arn(region, account, api)
+            and set(condition) <= {"ArnLike", "StringEquals"} and (condition.get("StringEquals") or {}) in ({}, {"aws:sourceaccount": account}))
+
+
+def front_found(aws: Aws, name: str, host: str, zone: str, there: dict | None, account: str, region: str) -> dict:
+    """Everything of a floor's own front that is there already, looked over before anything is made: its certificate,
+    its API, its custom domain, who may call the function, and what the name says in the zone. Anything that is not
+    this tool's, or not as it makes it, stops everything here. It only asks."""
+    fn_arn = f"arn:aws:lambda:{region}:{account}:function:{function_name(name)}"
+    cert, api, domain = certificate_there(aws, name, host), api_there(aws, name), domain_there(aws, name, host)
+    if api:
+        api_as_made(api, fn_arn)
+        if (api["tags"].get("address"), api["tags"].get("zone")) != (host, zone):
+            raise Stop(f"The API {api_name(name)} was made for {api['tags'].get('address')} in the zone {api['tags'].get('zone')}, not {host} in {zone}. Nothing was changed: "
+                       f"`delete {name}` first, to make it again at another address.")
+    if domain:
+        if cert is None or domain["cert"] != cert["CertificateArn"] or domain["type"] != "REGIONAL" or domain["policy"] != "TLS_1_2" or domain["mtls"] or domain["more"] != 1:
+            raise Stop(f"The custom domain {host} carries this floor's tags, and is not as this tool makes it (one regional configuration, with the floor's own certificate, "
+                       f"security policy TLS_1_2 and no client certificates): it has {domain['type']}, {domain['policy']}, "
+                       + (f"client certificates from {domain['mtls']}, " if domain["mtls"] else "") + f"the certificate {domain['cert']}. It is not used. Nothing was changed: "
+                       f"delete it (aws apigatewayv2 delete-domain-name --domain-name {host}) and run this again.")
+        strays = [m for m in domain["mappings"] if not api or (m.get("ApiId"), m.get("Stage"), m.get("ApiMappingKey") or "") != (api["id"], DEFAULT, "")]
+        if strays:
+            raise Stop(f"The custom domain {host} leads to something else as well as this floor ({', '.join(str(m.get('ApiId')) + '/' + str(m.get('Stage')) for m in strays)}). Nothing was changed.")
+    if there:
+        stray = [one.get("Sid") or "(no name)" for one in leave_to_call(aws, function_name(name)) if not gateway_leave_right(one, fn_arn, region, account, api and api["id"])]
+        if stray:
+            raise Stop(f"{function_name(name)} may be called by others than this floor's own API ({', '.join(stray)}). A floor with an address of its own is called by its API alone. "
+                       f"Nothing was changed: take that leave away (aws lambda remove-permission --function-name {function_name(name)} --statement-id NAME) and run this again.")
+        if aws("lambda", "get-function-url-config", "--function-name", function_name(name), missing=("ResourceNotFoundException",)) is not None:
+            raise Stop(f"{function_name(name)} has a function URL. A floor with an address of its own has none: it is reached through its API alone. Nothing was changed: "
+                       f"delete it (aws lambda delete-function-url-config --function-name {function_name(name)}) and run this again.")
+    return {"cert": cert, "api": api, "domain": domain, "records": named_records(aws, zone, host), "fn_arn": fn_arn}
+
+
+def ensure_api(aws: Aws, name: str, host: str, zone: str, fn_arn: str, api: dict | None) -> str:
+    """The HTTP API, made only where it is not there: the API (its own address switched off, so that the floor's
+    is the only way in), a Lambda proxy integration with payload format 2.0, the `$default` route to it, and the
+    `$default` stage, which deploys itself and holds every route to RATE requests a second (BURST at once). Access
+    logging is left off: the function's own log says what it did. -> the API's id."""
+    tags = json.dumps(front_tags(name, host, zone))
+    if api is None:
+        made = aws("apigatewayv2", "create-api", "--name", api_name(name), "--protocol-type", "HTTP", "--disable-execute-api-endpoint",
+                   "--description", f"The hosted factory floor {name}, at {host}", "--tags", tags)
+        api = {"id": made["ApiId"], "integrations": [], "routes": [], "stages": []}
+    if not api["integrations"]:
+        api["integrations"] = [aws("apigatewayv2", "create-integration", "--api-id", api["id"], "--integration-type", "AWS_PROXY", "--integration-uri", fn_arn,
+                                   "--payload-format-version", "2.0", "--timeout-in-millis", str(GATEWAY_WAIT))]
+    if not api["routes"]:
+        aws("apigatewayv2", "create-route", "--api-id", api["id"], "--route-key", DEFAULT, "--target", "integrations/" + api["integrations"][0]["IntegrationId"])
+    if not api["stages"]:
+        aws("apigatewayv2", "create-stage", "--api-id", api["id"], "--stage-name", DEFAULT, "--auto-deploy",
+            "--default-route-settings", json.dumps({"ThrottlingRateLimit": RATE, "ThrottlingBurstLimit": BURST}), "--tags", tags)
+    return api["id"]
+
+
+def gateway_leave(aws: Aws, name: str, fn_arn: str, api: str, account: str, region: str) -> None:
+    """Leave for this API, and nothing else, to call the function: `lambda:InvokeFunction` for API Gateway, held to
+    the API's own ARN (aws:SourceArn, any stage and route of it) and to this account (aws:SourceAccount)."""
+    if any(gateway_leave_right(one, fn_arn, region, account, api) for one in leave_to_call(aws, function_name(name))):
+        return
+    aws("lambda", "add-permission", "--function-name", function_name(name), "--statement-id", GATEWAY_SID + api, "--action", "lambda:InvokeFunction",
+        "--principal", GATEWAY, "--source-arn", source_arn(region, account, api), "--source-account", account)
+
+
+def ensure_domain(aws: Aws, name: str, host: str, zone: str, cert: str, api: str, domain: dict | None) -> dict:
+    """The API's custom domain for the address (regional, TLS 1.2, with the floor's certificate), and the mapping that
+    takes the whole of it to the API's `$default` stage. -> the domain as `domain_there` gives it."""
+    if domain is None:
+        aws("apigatewayv2", "create-domain-name", "--domain-name", host, "--domain-name-configurations",
+            json.dumps([{"CertificateArn": cert, "EndpointType": "REGIONAL", "SecurityPolicy": "TLS_1_2"}]), "--tags", json.dumps(front_tags(name, host, zone)))
+        domain = domain_there(aws, name, host)
+    if not domain["mappings"]:
+        aws("apigatewayv2", "create-api-mapping", "--domain-name", host, "--api-id", api, "--stage", DEFAULT)
+    if not domain["target"] or not domain["zone"]:
+        raise Stop(f"API Gateway did not say where the custom domain {host} is. Nothing further was changed; run `create` again.")
+    return domain
+
+
+def how_to_look(host: str, domain: dict) -> list[str]:
+    """How to ask the floor behind a custom domain directly, before the name leads to it."""
+    target = domain["target"].rstrip(".")
+    return [f"  curl --connect-to {host}:443:{target}:443 https://{host}/healthz          (it answers: ok)",
+            f"  curl --connect-to {host}:443:{target}:443 https://{host}/api/v1/me        (it answers: {{\"login\": null, … \"one_click\": …}})",
+            "  curl sends the request to the API's own address and says the floor's name in it, as a browser would once the name leads there: the certificate and the floor are the ones people will meet.",
+            f"  To sign in on it from a browser first, take the name to it on that one machine for a while: put an address of {target} (`dig +short {target}`) in /etc/hosts as {host}, "
+            "sign in and look round, and take the line out again. (GitHub sends the browser back to the name itself, which elsewhere still leads to what it leads to now.)"]
+
+
 def create(aws: Aws, name: str, repos: list[str], client: str, version: str, decide: bool, secret: str | None = None, copies: int = COPIES, memory: int = MEMORY, timeout: int = TIMEOUT,
-           plain: bool = False, own_key: bool = False) -> int:
-    new_enough(aws)                                      # first of all, and of the `aws` command alone: can it finish what it begins?
+           plain: bool = False, own_key: bool = False, host: str | None = None, zone: str | None = None) -> int:
+    """`host`, `zone`: an address of its own (`--address https://HOST --zone ZONE`), reached through an HTTP API, and
+    no function URL. Without them, the floor is at its function URL."""
+    gateway = host is not None
+    if not gateway:
+        new_enough(aws)                                  # first of all, and of the `aws` command alone: can it finish what it begins? (Only a function URL needs the newer one)
     account, region = aws.account(), aws.region()
     fn = function_name(name)
     if not floor.has_image(aws, version + SUFFIX):
         raise Stop(f"There is no Lambda image for version {version} yet: make it with `image {version}`.")
+    if gateway:
+        zone_for(aws, zone, host)
     # EVERYTHING THAT CAN BE REFUSED IS ASKED FIRST, and only asked: a function, a role, a key, a bucket, a table or
-    # a log group of the floor's name that is not this tool's, a secret that is not there. A refusal then leaves
-    # nothing half made.
+    # a log group of the floor's name that is not this tool's, a secret that is not there; and for an address of its
+    # own, a certificate, an API or a custom domain that is not this tool's or not as it makes them, and anything
+    # else that may call the function. A refusal then leaves nothing half made.
     there = function_there(aws, name)
     if there and (there["repos"], there["env"].get("FACTORY_SIGN_IN")) != (repos, client):
         raise Stop(f"There is already a floor called {name}, for {', '.join(there['repos'])}. Choose another name, or change its projects with `update {name} --repo …`.")
+    if there and at_own_address(there["env"]) != gateway:
+        raise Stop(f"There is already a floor called {name}, at {there['address']}: " + ("an address of its own, so give its --address and --zone again to carry on with it."
+                   if not gateway else "its function URL. Nothing was changed: this tool does not move a floor from its function URL to an address of its own. Make a new floor at the address."))
+    if there and gateway and there["address"] != "https://" + host:
+        raise Stop(f"There is already a floor called {name}, at {there['address']}, not https://{host}. Nothing was changed: choose another name, or `delete {name}` first.")
     if there:
         if secret:
             aws.say(f"{name} is already there, so --secret was not used: `update {name} --secret NAME` is what changes a floor that exists.")
@@ -543,20 +956,28 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
         shared = not own_key
         key, unnamed = key_wanted(aws, name, account, region, shared)      # (unnamed: one an earlier run made and was stopped before naming)
     bucket, table, log = floor.bucket_state(aws, account), table_there(aws, name), log_there(aws, name, account, region)
-    address = aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) if there else None
-    allowed = aws("lambda", "get-policy", "--function-name", fn, missing=("ResourceNotFoundException",)) if there else None
-    # MADE FROM HERE ON, each only if it is not there. First what holds what is kept, then the role that may reach
-    # it, then the function, and last what makes it public.
+    found = front_found(aws, name, host, zone, there, account, region) if gateway else None
+    address = aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) if there and not gateway else None
+    allowed = aws("lambda", "get-policy", "--function-name", fn, missing=("ResourceNotFoundException",)) if there and not gateway else None
+    # MADE FROM HERE ON, each only if it is not there. For an address of its own, first its certificate: it is the
+    # slow part, and stopped while it waits, nothing else has been made. Then what holds what is kept, then the role
+    # that may reach it, then the function, and last what makes it public.
+    cert = ensure_certificate(aws, name, host, zone, found["cert"]) if gateway else None
     key = ensure_key(aws, name, shared, key, unnamed)    # stopped after it, the next run finds it: by its alias, or unnamed, by its tags
     floor.ensure_bucket(aws, account, region, bucket)
     ensure_table(aws, name, table)
     ensure_log(aws, name, log)
     role = ensure_role(aws, name, account, region, secret, plain, held["plain"] if held else None)
+    if gateway:
+        # An address of its own is known before the function is made, so the function is told it as it is made, and
+        # the role's leave to use the key, held to that address, is written first. (Nothing can call the function
+        # until its API is given leave to, further on.)
+        floor.give_key_leave(aws, role_name(name), key, "https://" + host)
     if not there:
         # Without its address (FACTORY_HOSTED): Lambda only says what the address is once the function is there.
         # A function without it answers every request 503 and does nothing else (factory/on_lambda.py).
         env = {"FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{floor.bucket_name(account)}/{name}", floor.KEY_VAR: key, "FACTORY_STORE": f"dynamodb://{table_name(name)}",
-               **({"FACTORY_DECIDE": "1"} if decide else {}), **({SECRET_FROM: secret} if secret else {})}
+               **({"FACTORY_DECIDE": "1"} if decide else {}), **({SECRET_FROM: secret} if secret else {}), **({"FACTORY_HOSTED": "https://" + host} if gateway else {})}
         floor.set_repos(env, repos)
         asked = ["lambda", "create-function", "--function-name", fn, "--description", f"The hosted factory floor {name}", "--package-type", "Image", "--code", f"ImageUri={image_uri(account, region, version)}",
                  "--role", role, "--architectures", ARCH, "--memory-size", str(memory), "--timeout", str(timeout), "--environment", json.dumps({"Variables": env}), "--tags", "project=factory"]
@@ -573,7 +994,7 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
                           "(still Lambda alone, and still only this floor's leave), and everything already made is carried on with. docs/SERVERLESS.md says what that gives up."
                           if conditioned else
                           "The role's trust has no condition, so that is not why. Look at the function's settings as `create --plan` prints them, and at the image, beside AWS's own account of create-function."))
-        aws.say(f"Made the function {fn}. It has no address yet, and answers nobody. Waiting for Lambda to have it ready…")
+        aws.say(f"Made the function {fn}. " + ("Nothing may call it yet." if gateway else "It has no address yet, and answers nobody.") + " Waiting for Lambda to have it ready…")
     else:
         aws.say(f"{name} is already there: carrying on.")
     wait_ready(aws, name)
@@ -585,6 +1006,8 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
                    "at once (a new one may run ten) can set none aside: ask AWS to raise the account's concurrent executions, then run `create` again, which carries on from here.") from None
     # A jobs event Lambda could not hand over is not kept for hours and not tried again and again: the page asks again.
     aws("lambda", "put-function-event-invoke-config", "--function-name", fn, "--maximum-retry-attempts", "0", "--maximum-event-age-in-seconds", str(EVENT_AGE))
+    if gateway:
+        return at_own_address_last(aws, name, host, zone, cert, found, account, region, there, version, copies, memory, repos, decide, secret, shared)
     if address is None:
         address = aws("lambda", "create-function-url-config", "--function-name", fn, "--auth-type", "NONE")      # NONE: the app does its own sign-in. Nobody can call it yet (below)
     found = floor.ADDRESS.fullmatch(str(address.get("FunctionUrl") or ""))
@@ -623,6 +1046,45 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
             else f"People sign in by typing a code. `update {name} --secret NAME` turns on signing in by one click (docs/HOSTING.md says how the secret is put into Secrets Manager).")
     aws.say("People stay signed in for up to the week a sign-in lasts, whatever happens to the function: sessions are in its table, every token locked by "
             + (f"the key floors here share ({SHARED_ALIAS}), which this floor's role may use only for its own address." if shared else f"its own key ({floor.key_alias(name)})."))
+    return 0
+
+
+def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, found: dict, account: str, region: str, there, version: str, copies: int, memory: int,
+                        repos: list[str], decide: bool, secret, shared: bool) -> int:
+    """The public parts of a floor at an address of its own, in this order, each only if it is not there: the API,
+    the leave for it (and nothing else) to call the function, the custom domain and its mapping, and LAST the name
+    in the zone. A name that already has a record is never written over here: the floor is left ready behind it,
+    and `switch` is what changes it."""
+    here = "https://" + host
+    api = ensure_api(aws, name, host, zone, found["fn_arn"], found["api"])
+    gateway_leave(aws, name, found["fn_arn"], api, account, region)
+    domain = ensure_domain(aws, name, host, zone, cert, api, found["domain"])
+    records = named_records(aws, zone, host)             # asked again now: it may have changed while the certificate was waited for
+    if not records:
+        aws("route53", "change-resource-record-sets", "--hosted-zone-id", zone, "--change-batch", json.dumps({
+            "Comment": f"The hosted factory floor {name}", "Changes": [{"Action": "CREATE", "ResourceRecordSet": alias(host, domain)}]}))      # CREATE: refused if a record came meanwhile
+        aws.say(f"The floor {name} is at {here}/ (the name may take a minute or two to reach everybody).")
+    elif len(records) == 1 and is_alias_to(records[0], domain):
+        aws.say(f"The floor {name} is at {here}/")
+    else:
+        was = value_of(records[0]) if len(records) == 1 else ""
+        aws.say(f"NOT SWITCHED. The name {host} already has {'a record' if len(records) == 1 else f'{len(records)} records'} in the zone {zone}, and it was left as it is:")
+        for one in records:
+            aws.say("  " + said_of(one))
+        aws.say(f"The floor {name} is ready behind it: everything is made but that record. To look at the new floor before anybody is sent to it:")
+        for line in how_to_look(host, domain):
+            aws.say(line)
+        aws.say(f"When it is as it should be, `switch {name} --zone {zone}" + (f" --was {shlex.quote(was)}" if was else "") + "` takes the name to it, in one change, and says how to put it back. "
+                "`switch … --plan` shows that change and makes none.")
+    signs = there["secret"] if there else secret
+    aws.say(f"It runs version {there['version'] if there else version}, at most {copies} copies at once, {memory if not there else there['memory']} MB each, behind an API that takes "
+            f"{RATE} requests a second ({BURST} at once), and costs nothing while nobody asks. `cost {name}` says what it has cost.")
+    aws.say(f"Install the GitHub App on {', '.join(repos)} (its page on GitHub, Install), if it is not there yet."
+            + (" Deciding is on." if (there["decide"] if there else decide) else f" It only looks: `update {name} --decide on` lets people decide from it."))
+    aws.say(f"People sign in by one click: the GitHub App needs the callback URL {here}/signin/callback (an always-on floor at this address has it already). The function may read {signs} and no other secret." if signs
+            else f"People sign in by typing a code. `update {name} --secret NAME` turns on signing in by one click (docs/HOSTING.md says how the secret is put into Secrets Manager).")
+    aws.say("People stay signed in for up to the week a sign-in lasts, whatever happens to the function: sessions are in its table, every token locked by "
+            + (f"the key floors here share ({SHARED_ALIAS}), which this floor's role may use only for {here}." if shared else f"its own key ({floor.key_alias(name)}), for {here} only."))
     return 0
 
 
@@ -738,15 +1200,31 @@ def show(aws: Aws) -> int:
     if not there:
         aws.say("No floors on Lambda here yet.")
     shared = alias_arn(aws, SHARED_ALIAS) if there else None
+    behind = []
     for f in there:
-        fn = function_name(f["name"])
-        public = f["address"] and aws("lambda", "get-policy", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None \
-            and aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None
-        running = "not ready" if f["state"] not in ("Active", "Inactive") or f["updating"] != "Successful" else "unfinished" if not public else "running" if f["state"] == "Active" else "asleep"
+        fn, led = function_name(f["name"]), True
+        if at_own_address(f["env"]):                     # reached through its API: public once the API may call it and the domain leads to the API; and led to once the name says so
+            host = f["address"][len("https://"):]
+            try:
+                domain = domain_there(aws, f["name"], host)
+            except Stop:
+                domain = None
+            public = bool(domain and domain["mappings"] and leave_to_call(aws, fn))
+            zone = (domain or {}).get("tags", {}).get("zone")
+            led = bool(public and zone and floor.ZONE.fullmatch(zone) and any(is_alias_to(r, domain) for r in named_records(aws, zone, host)))
+            if public and not led:
+                behind.append((f["name"], zone))
+        else:
+            public = f["address"] and aws("lambda", "get-policy", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None \
+                and aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None
+        running = "not ready" if f["state"] not in ("Active", "Inactive") or f["updating"] != "Successful" else "unfinished" if not public else "behind" if not led \
+            else "running" if f["state"] == "Active" else "asleep"
         key = "shared key" if shared and f["key"] == shared else "own key   "
         aws.say(f"{f['name']:<16} {f['version']:<9} {running:<10} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {key}  {f['address'] or '(no address yet)'}  ({floor.shown(f['repos'])})")
     if any(not f["address"] for f in there):
         aws.say("A floor with no address yet was stopped part-way through being made: `create` with the same words carries on.")
+    for name, zone in behind:
+        aws.say(f"{name} is ready behind its address, which still leads elsewhere: `switch {name} --zone {zone or 'ZONE'}` takes the name to it (`--plan` first shows how).")
     sharers, alone = [f["name"] for f in there if shared and f["key"] == shared], [f["name"] for f in there if not (shared and f["key"] == shared)]
     if sharers:
         aws.say(f"{len(sharers)} floor{'' if len(sharers) == 1 else 's'} lock{'s' if len(sharers) == 1 else ''} with the one shared KMS key ({SHARED_ALIAS}): {', '.join(sharers)}. "
@@ -756,8 +1234,50 @@ def show(aws: Aws) -> int:
     return 0
 
 
+def front_left(aws: Aws, name: str, there: dict | None) -> dict:
+    """What there is of a floor's own front, to be taken away: found from the function's address, or, once the
+    function is gone, from the tags of its API, its custom domain or its certificate. Anything of its names that
+    this tool did not make is left, and said (`left`)."""
+    found, left = {"api": None, "domain": None, "cert": None, "host": None, "zone": None, "apis": None}, []
+    try:
+        found["apis"] = {a.get("ApiId") for a in pages(aws, "apigatewayv2", "get-apis", "Items", "--starting-token")}      # every API here: a mapping to one that is gone is nobody's
+        found["api"] = api_there(aws, name)
+    except NotOurs as e:
+        left.append(str(e).replace(" Nothing was changed: choose another name for the floor.", " It was left as it is."))
+    except Stop:
+        found["api"] = next((dict(a, id=a["ApiId"], tags=a.get("Tags") or {}) for a in pages(aws, "apigatewayv2", "get-apis", "Items", "--starting-token")
+                             if a.get("Name") == api_name(name) and ours(a.get("Tags"), name)), None)      # changed by hand since, and still the floor's own: it goes
+    host = (there["address"][len("https://"):] if there and at_own_address(there["env"]) else None) or ((found["api"] or {}).get("tags") or {}).get("address")
+    certs = []
+    if host is None:                                     # neither the function nor its API is left to say the address: a certificate of the floor's may
+        for one in pages(aws, "acm", "list-certificates", "CertificateSummaryList", "--starting-token", "--certificate-statuses", "PENDING_VALIDATION", "ISSUED"):
+            tags = {t.get("Key"): t.get("Value") for t in aws("acm", "list-tags-for-certificate", "--certificate-arn", one["CertificateArn"]).get("Tags") or []}
+            if ours(tags, name) and tags.get("address"):
+                host = tags["address"]
+    if host:
+        try:
+            found["domain"] = domain_there(aws, name, host)
+        except NotOurs as e:
+            left.append(str(e).replace(" Nothing was changed.", " It was left as it is."))
+        try:
+            found["cert"] = certificate_there(aws, name, host)
+        except Stop as e:                                # tagged as the floor's, and not one this tool asked for: never deleted
+            left.append(str(e).split(" Nothing was made")[0] + " It was left as it is.")
+    found["host"] = host
+    tagged = [((found["api"] or {}).get("tags") or {}).get("zone"), ((found["domain"] or {}).get("tags") or {}).get("zone")]
+    if found["cert"] and not any(tagged):                # the certificate, the last to go, says it too
+        tagged.append({t.get("Key"): t.get("Value") for t in aws("acm", "list-tags-for-certificate", "--certificate-arn", found["cert"]["CertificateArn"]).get("Tags") or []}.get("zone"))
+    found["zone"] = next((z for z in tagged if z and floor.ZONE.fullmatch(z)), None)
+    found["left"] = left
+    return found
+
+
 def delete(aws: Aws, name: str) -> int:
-    """Take a floor away: its address, its function, its role. What holds what was kept is left, and said."""
+    """Take a floor away: its address, its function, its role. What holds what was kept is left, and said. A floor at
+    an address of its own loses, in this order, the name in the zone (only while it still leads to this floor's
+    API), the custom domain's mapping, the custom domain, the API; then the function and its role; then the
+    certificate (only when ACM says nothing uses it) and the record that proved the name for it (only when no other
+    certificate here is for that name, and it still says what ACM said)."""
     account, region = aws.account(), aws.region()
     fn, role = function_name(name), role_name(name)
     there, why_not = function_there(aws, name), ""       # (a function of the name that is not this tool's stops it here)
@@ -767,8 +1287,58 @@ def delete(aws: Aws, name: str) -> int:
         held = role_there(aws, name, account)
     except Stop:                                         # a role of the name that carries more than this tool gives, or that others may take: it is not removed
         held, why_not = None, f"The role {role} was left as it is: it carries things this tool did not give it, or others than Lambda may take it. Look at it in the IAM console."
-    if there is None and held is None and not why_not:
-        raise Stop(f"No such floor: {name}. Nothing was removed.")
+    # Its own front, if it may have one: a floor at its function URL has none, and nothing is looked for. Once the
+    # function is gone it is looked for; but whoever may not read API Gateway and ACM (enough to take away a floor at
+    # its function URL) is not stopped by that: such a floor had nothing there, and it is said.
+    nothing = {"api": None, "domain": None, "cert": None, "host": None, "zone": None, "apis": None, "left": []}
+    try:
+        front = front_left(aws, name, there) if there is None or at_own_address(there["env"]) else nothing
+    except Stop as e:
+        if there is not None or not any(word in str(e) for word in ("AccessDenied", "UnauthorizedOperation", "not authorized")):
+            raise
+        front = {**nothing, "left": ["API Gateway and ACM could not be asked (this access may not read them), so nothing of an address of its own was looked for: "
+                                     "a floor at its function URL has none."]}
+    api, domain, cert, host, zone = front["api"], front["domain"], front["cert"], front["host"], front["zone"]
+    if there is None and held is None and not why_not and not (api or domain or cert):
+        raise Stop(f"No such floor: {name}. Nothing was removed." + (" " + " ".join(front["left"]) if front["left"] else ""))
+    named = named_records(aws, zone, host) if domain and zone else []
+    led = [r for r in named if is_alias_to(r, domain)]
+    claim = always_on(aws, host) if led else None
+    if claim:
+        # Undoing in the wrong order: the name leads here, and an always-on floor of ours still claims the address.
+        # Removing the alias would leave the name with no record at all, and the command `switch` printed to put the
+        # always-on floor's record back (a DELETE of this very alias) would then fail whole.
+        back = {"Name": host + ".", "Type": "CNAME", "TTL": 300, "ResourceRecords": [{"Value": claim[1]}]}
+        raise Stop("\n".join([f"{host} leads to this floor, and the always-on floor {claim[0]} still claims that address. Taking this floor away now would leave the name with no record, "
+                               "and the command `switch` printed to put it back would then fail. Nothing was removed. Put the name back first, in this order (the same AWS_REGION):",
+                               *back_steps(claim[0], region, putting_back(zone, host, led[0], back)),
+                               f"  (The record put back is the CNAME hosting/aws_floor.py writes, with its TTL of 300 seconds.) Then run `delete {name}` again."]))
+    said = []
+    # The name first: from here on nobody is sent to the floor. Only a record that leads to this floor's API.
+    if domain and zone:
+        for record in named:
+            if is_alias_to(record, domain):
+                aws("route53", "change-resource-record-sets", "--hosted-zone-id", zone, "--change-batch", json.dumps({"Changes": [{"Action": "DELETE", "ResourceRecordSet": record}]}))
+                said.append(f"the name {host} (it led to this floor; now it has no record, and leads nowhere)")
+        others = [said_of(r) for r in named_records(aws, zone, host)]
+        if others:
+            front["left"].append(f"The name {host} was left as it is ({'; '.join(others)}): it does not lead to this floor.")
+    elif domain:
+        front["left"].append(f"Which zone {host} is in is not known (its custom domain carries no zone), so no record of it was touched: remove its alias by hand if it has one.")
+    if domain:
+        # Its mappings: to this floor's API, or to an API that is gone (deleted by hand), which leads nowhere.
+        gone = lambda m: (api and m.get("ApiId") == api["id"]) or (front["apis"] is not None and m.get("ApiId") not in front["apis"])      # noqa: E731
+        for mapping in domain["mappings"]:
+            if gone(mapping):
+                aws("apigatewayv2", "delete-api-mapping", "--api-mapping-id", mapping["ApiMappingId"], "--domain-name", host, missing=("NotFoundException",))
+        if all(gone(m) for m in domain["mappings"]):
+            aws("apigatewayv2", "delete-domain-name", "--domain-name", host, missing=("NotFoundException",))
+            said.append(f"its custom domain in API Gateway ({host})")
+        else:
+            front["left"].append(f"The custom domain {host} was left: it leads to something else as well.")
+    if api:
+        aws("apigatewayv2", "delete-api", "--api-id", api["id"], missing=("NotFoundException",))      # with it go its integration, its route and its stage
+        said.append(f"its API ({api['id']})")
     if there is not None:
         if aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None:
             aws("lambda", "delete-function-url-config", "--function-name", fn)      # first: from here on nobody can reach it
@@ -777,9 +1347,40 @@ def delete(aws: Aws, name: str) -> int:
         for leave in held["inline"]:
             aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", leave, missing=("NoSuchEntity",))
         aws("iam", "delete-role", "--role-name", role, missing=("NoSuchEntity",))
-    aws.say(f"Removed the floor {name}: its address, its function ({fn})" + (f" and its role ({role})" if not why_not else "") + ". Nothing answers there any more.")
-    if why_not:
-        aws.say(why_not)
+    if cert:
+        arn = cert["CertificateArn"]
+        record = next((o.get("ResourceRecord") for o in cert.get("DomainValidationOptions") or [] if o.get("ResourceRecord")), None)
+        using = [u for u in cert.get("InUseBy") or [] if not (host and u.endswith(f"/domainnames/{host}"))]      # (its own custom domain, gone just now, ACM may not have let go of yet)
+        if using:
+            front["left"].append(f"The certificate {arn} was left, with the record that proves the name for it: ACM says something else uses it ({', '.join(using)}).")
+        else:
+            # The proof first, then the certificate: stopped between the two, the next run finds the certificate by its
+            # tags and finishes; and a certificate nothing uses needs no proof. The proof goes only when no other
+            # certificate here is for the same name (ACM proves them all with the one record), and only as ACM said it.
+            others = [c["CertificateArn"] for c in pages(aws, "acm", "list-certificates", "CertificateSummaryList", "--starting-token", "--certificate-statuses", "PENDING_VALIDATION", "ISSUED",
+                                                         "--includes", "keyTypes=" + ",".join(KEY_TYPES))
+                      if (c.get("DomainName") or "").lower() == host and c["CertificateArn"] != arn]
+            proof = record and zone and next((r for r in named_records(aws, zone, record["Name"]) if r.get("Type") == record["Type"] and value_of(r) == record["Value"].rstrip(".")), None)
+            if proof and not others:
+                aws("route53", "change-resource-record-sets", "--hosted-zone-id", zone, "--change-batch", json.dumps({"Changes": [{"Action": "DELETE", "ResourceRecordSet": proof}]}))
+                said.append(f"the record that proved the name for its certificate ({record['Name']})")
+                front["left"].append(f"The record that proved {host} was removed because no other certificate for that name is in this region ({region}), with keys of any kind. ACM proves a "
+                                     f"name with that one record in every region, and other regions were not looked in: if a certificate for {host} lives in another, put it back: "
+                                     f"{record['Name']} CNAME {record['Value']}")
+            elif proof:
+                front["left"].append(f"The record that proves {host} ({record['Name']}) was left: another certificate here is for the same name ({', '.join(others)}), and ACM proves both with it.")
+            if aws("acm", "delete-certificate", "--certificate-arn", arn, missing=("ResourceInUseException", "ResourceNotFoundException")) is not None:
+                said.append(f"its certificate ({arn})")
+            else:
+                front["left"].append(f"The certificate {arn} was left: ACM has not yet let go of it. It costs nothing, and nothing can use it. Run `delete {name}` again in a few minutes and it goes; "
+                                     f"or remove it yourself: aws acm delete-certificate --certificate-arn {arn}")
+    if not (api or domain or cert or said):              # a floor at its function URL, as it always was
+        aws.say(f"Removed the floor {name}: its address, its function ({fn})" + (f" and its role ({role})" if not why_not else "") + ". Nothing answers there any more.")
+    else:
+        parts = [*said, *([f"its function ({fn})"] if there is not None else []), *([f"its role ({role})"] if held is not None else [])]
+        aws.say(f"Removed the floor {name}: {', '.join(parts)}. Nothing answers there any more.")
+    for words in ([why_not] if why_not else []) + front["left"]:
+        aws.say(words)
     aws.say("Left, because they hold what was kept, and this tool removes nothing it could not make again:")
     aws.say(f"  the table {table_name(name)}: who was signed in (every token locked), and what was being worked on. All of it lapses within a week. A floor made again by this name takes it up. "
             f"It costs nothing while nobody asks. To remove it: aws dynamodb delete-table --table-name {table_name(name)}")
@@ -797,8 +1398,113 @@ def delete(aws: Aws, name: str) -> int:
     return 0
 
 
-def figure(aws: Aws, namespace: str, metric: str, dimension: str, start: str, end: str) -> float:
-    found = aws("cloudwatch", "get-metric-statistics", "--namespace", namespace, "--metric-name", metric, "--dimensions", dimension, "--start-time", start, "--end-time", end,
+def always_on(aws: Aws, host: str) -> tuple[str, str] | None:
+    """(the name, App Runner's own name for its address) of an always-on floor of ours in this region that claims
+    this address, or None. hosting/aws_floor.py writes the address's record as one CNAME to exactly that name. It
+    only asks."""
+    for one in floor.floors(aws):
+        if one.get("address") == "https://" + host:
+            found = aws("apprunner", "describe-custom-domains", "--service-arn", one["arn"])
+            if any(d.get("DomainName") == host for d in found.get("CustomDomains") or []):
+                target = (found.get("DNSTarget") or "").rstrip(".").lower()
+                return (one["name"], target) if target else None
+    return None
+
+
+def always_on_target(aws: Aws, host: str) -> str | None:
+    found = always_on(aws, host)
+    return found[1] if found else None
+
+
+def putting_back(zone: str, host: str, now: dict, back: dict) -> str:
+    """The one command that puts the always-on floor's record back in place of this floor's alias, in one change."""
+    batch = {"Comment": f"The address {host} goes back to the always-on floor", "Changes": [{"Action": "DELETE", "ResourceRecordSet": now}, {"Action": "CREATE", "ResourceRecordSet": back}]}
+    return f"aws route53 change-resource-record-sets --hosted-zone-id {zone} --change-batch {shlex.quote(json.dumps(batch))}"
+
+
+def back_steps(always: str, region: str, command: str) -> list[str]:
+    """How to give the address back to the always-on floor, in the order that keeps its history and its address."""
+    return [f"  1. AWS_REGION={region} python3 hosting/aws_floor.py pause {always}     (if it is not paused already: it says so, and does nothing)",
+            f"  2. AWS_REGION={region} python3 hosting/aws_floor.py resume {always}    (it starts afresh and reads the history as this floor left it; it waits until it runs)",
+            f"  3. {command}",
+            "  Only in this order: a floor that ran on unpaused holds the history from when it started, and its first reading would write that over what was added here."]
+
+
+def switch(aws: Aws, name: str, zone: str, was: str | None = None, plan: bool = False) -> int:
+    """Take the address over: replace the one record the name has, which leads to an always-on floor of ours, with the
+    alias to this floor's API, in one Route 53 change (the old record deleted and the new made, together, so the
+    name is never without one). Route 53 deletes a record only when it is given exactly what the record says, so
+    if it changed after it was looked at here the whole change is refused and nothing moves. `was`: the value the
+    record must still hold (as `create` printed it). `plan`: look, say what would be sent, and send nothing."""
+    account, region = aws.account(), aws.region()
+    there = function_there(aws, name)
+    if there is None or not at_own_address(there["env"]):
+        raise Stop(f"There is no floor called {name} at an address of its own here" + (f" ({name} is at its function URL, {there['address']})" if there else "") + ". Nothing was changed.")
+    host = there["address"][len("https://"):]
+    named = zone_for(aws, zone, host)
+    domain, api = domain_there(aws, name, host), api_there(aws, name)
+    made_in = ((domain or {}).get("tags") or {}).get("zone") or ((api or {}).get("tags") or {}).get("zone")
+    if made_in != zone:
+        raise Stop(f"The floor {name} was made with its name in the zone {made_in or '(not said)'}, not {zone}. Nothing was changed: `switch` changes the zone the floor was made in, "
+                   f"and no other (another zone of the same name is not the one the world asks).")
+    fn_arn = f"arn:aws:lambda:{region}:{account}:function:{function_name(name)}"
+    if api:
+        api_as_made(api, fn_arn)
+    ready = domain and api and api["integrations"] and api["routes"] and api["stages"] and [m.get("ApiId") for m in domain["mappings"]] == [api["id"]] \
+        and any(gateway_leave_right(one, fn_arn, region, account, api["id"]) for one in leave_to_call(aws, function_name(name)))
+    if not ready:
+        raise Stop(f"The floor {name} is not finished behind its address yet (its API, its custom domain or the leave to call it is missing). Nothing was changed: "
+                   f"run `create` with the same words first.")
+    records = named_records(aws, zone, host)
+    if len(records) == 1 and is_alias_to(records[0], domain):
+        aws.say(f"{host} leads to the floor {name} already. Nothing was changed.")
+        return 0
+    if not records:
+        raise Stop(f"{host} has no record in the zone {zone} ({named}): there is nothing to switch. `create` with the same words writes the name for the floor. Nothing was changed.")
+    if len(records) > 1:
+        raise Stop(f"{host} has {len(records)} records ({'; '.join(said_of(r) for r in records)}). This tool replaces one record that it made, and nothing else. Nothing was changed.")
+    old = records[0]
+    if was is not None and value_of(old) != was.rstrip("."):
+        raise Stop(f"{host} says {said_of(old)} now, not {was} as given. Nothing was changed: look again before switching.")
+    claim = always_on(aws, host)
+    always, target = claim if claim else (None, None)
+    plain = old.get("Type") == "CNAME" and value_of(old) and set(old) <= {"Name", "Type", "TTL", "ResourceRecords"}
+    if not (plain and target and value_of(old).lower() == target):
+        raise Stop(f"{host} says {said_of(old)}. That is not the record hosting/aws_floor.py writes for an always-on floor of ours here (one CNAME to the App Runner service that "
+                   f"answers at https://{host}/" + (f", which is {target}" if target else ", and there is no such service in this account and region") + "). "
+                   "This tool replaces only that, so that it never writes over a record by mistake. Nothing was changed: change it by hand if it is right to.")
+    new = alias(host, domain)
+    forward = {"Comment": f"The address {host} moves to the hosted factory floor {name} on Lambda", "Changes": [{"Action": "DELETE", "ResourceRecordSet": old}, {"Action": "CREATE", "ResourceRecordSet": new}]}
+    command = putting_back(zone, host, new, old)
+    pause = f"AWS_REGION={region} python3 hosting/aws_floor.py pause {always}"
+    if plan:
+        aws.say(f"`switch {name}` would send Route 53 this one change, in the zone {zone}, AND NOTHING WAS SENT:")
+        aws.say("  " + json.dumps(forward))
+        aws.say(f"It replaces {said_of(old)}, the always-on floor's ({always}), with {said_of(new)}, this floor's API.")
+        aws.say(f"Then the always-on floor is to be paused at once: {pause}")
+        aws.say("To put it back afterwards, in this order:")
+        for line in back_steps(always, region, command):
+            aws.say(line)
+        return 0
+    aws("route53", "change-resource-record-sets", "--hosted-zone-id", zone, "--change-batch", json.dumps(forward))
+    aws.say(f"Switched: {host} now leads to the floor {name} on Lambda. It was {said_of(old)}, the always-on floor {always}'s.")
+    aws.say(f"Resolvers that asked in the last {old.get('TTL', 300)} seconds keep sending people to the always-on floor until their answer lapses, and pages already open there keep "
+            "asking it until it is paused. Everybody signs in again here, once: the sessions the always-on floor holds are its own.")
+    aws.say("To put it back later, in this order (the same AWS_REGION):")
+    for line in back_steps(always, region, command):
+        aws.say(line)
+    aws.say(f"To take the always-on floor away for good, once you are sure: AWS_REGION={region} python3 hosting/aws_floor.py delete {always} --zone {zone} "
+            "(it leaves the name, which no longer says what App Runner said for it, and removes App Runner's own proof records).")
+    aws.say(f"NOW, AT ONCE: {pause}")
+    aws.say(f"  Why: until it is paused, the always-on floor still answers whoever reaches it, and a reading made there writes the kept history whole, from what it held when it "
+            f"started, over what this floor adds from now on: those steps of the history are lost (nothing on GitHub is). Paused, it answers nobody and writes nothing, "
+            f"and it is kept as it is, ready to be resumed.")
+    return 0
+
+
+def figure(aws: Aws, namespace: str, metric: str, dimension, start: str, end: str) -> float:
+    dimensions = [dimension] if isinstance(dimension, str) else list(dimension)
+    found = aws("cloudwatch", "get-metric-statistics", "--namespace", namespace, "--metric-name", metric, "--dimensions", *dimensions, "--start-time", start, "--end-time", end,
                 "--period", "86400", "--statistics", "Sum")
     return float(sum(point.get("Sum") or 0 for point in found.get("Datapoints") or []))
 
@@ -816,7 +1522,15 @@ def cost(aws: Aws, name: str, days: int, prices: dict, now=None) -> int:
     reads, writes = (figure(aws, "AWS/DynamoDB", metric, table, start, end) for metric in ("ConsumedReadCapacityUnits", "ConsumedWriteCapacityUnits"))
     logged = figure(aws, "AWS/Logs", "IncomingBytes", f"Name=LogGroupName,Value={log_name(name)}", start, end)
     gb_seconds = millis / 1000 * there["memory"] / 1024
-    lines = [("Lambda requests", f"{requests:,.0f}", requests * prices["request"]),
+    asked = None
+    if at_own_address(there["env"]):                     # and the requests its API took, the ones it turned away among them
+        try:
+            api = api_there(aws, name)
+        except Stop:
+            api = None
+        asked = figure(aws, "AWS/ApiGateway", "Count", (f"Name=ApiId,Value={api['id']}", f"Name=Stage,Value={DEFAULT}"), start, end) if api else 0.0
+    lines = [*([("API Gateway requests (HTTP API)", f"{asked:,.0f}", asked * prices["gateway_request"])] if asked is not None else []),
+             ("Lambda requests", f"{requests:,.0f}", requests * prices["request"]),
              (f"Lambda time ({there['memory']} MB, {there['arch']})", f"{millis / 1000:,.0f} s = {gb_seconds:,.1f} GB-seconds", gb_seconds * prices["gb_second"]),
              ("DynamoDB reads", f"{reads:,.0f} units", reads * prices["read"]), ("DynamoDB writes", f"{writes:,.0f} units", writes * prices["write"]),
              ("CloudWatch Logs taken in", f"{logged / 1e6:,.2f} MB", logged / 1e9 * prices["log_gb"])]
@@ -865,6 +1579,13 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     new.add_argument("--plain-trust", action="store_true", help="make the role one Lambda may take without the condition on the account. Only if `create` has said Lambda would not take "
                      "the role as this tool makes it (docs/SERVERLESS.md)")
     new.add_argument("--plan", action="store_true", help="ask AWS nothing and make nothing: print every aws command a first `create` would run, in order")
+    new.add_argument("--address", default="", help="https://NAME: an address of its own, through an API Gateway HTTP API, and no function URL. Needs --zone")
+    new.add_argument("--zone", default="", help="with --address: the Route 53 hosted zone id the name is in (in this account)")
+    move = sub.add_parser("switch", help="take a floor's address over from the always-on floor that answers there: one change of one record, said how to put back")
+    move.add_argument("name")
+    move.add_argument("--zone", required=True, help="the Route 53 hosted zone id the floor's address is in")
+    move.add_argument("--was", help="the value the name's record must still hold (as `create` printed it)")
+    move.add_argument("--plan", action="store_true", help="look, and say what would be sent, and send nothing")
     up = sub.add_parser("update", help="change floors' version, whether one lets people decide, one's projects, its secret, or which key it locks with")
     up.add_argument("names", nargs="*")
     up.add_argument("--all", action="store_true")
@@ -881,7 +1602,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     bill.add_argument("name")
     bill.add_argument("--days", type=int, default=7)
     for flag, key, words in (("--per-request", "request", "one Lambda request"), ("--per-gb-second", "gb_second", "one GB-second of Lambda"), ("--per-read", "read", "one DynamoDB read unit"),
-                             ("--per-write", "write", "one DynamoDB write unit"), ("--per-log-gb", "log_gb", "one GB of logs taken in"), ("--key-month", "key_month", "a KMS key for a month")):
+                             ("--per-write", "write", "one DynamoDB write unit"), ("--per-log-gb", "log_gb", "one GB of logs taken in"), ("--key-month", "key_month", "a KMS key for a month"),
+                             ("--per-gateway-request", "gateway_request", "one request to a floor's HTTP API (a floor at an address of its own)")):
         bill.add_argument(flag, dest=key, type=float, default=PRICES[key], help=f"dollars for {words} (default {PRICES[key]:.10g})")
     args = parser.parse_args(argv)
     aws = aws or Aws()
@@ -896,6 +1618,10 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             return image(aws, args.version)
         if args.what == "delete":
             return delete(aws, args.name)
+        if args.what == "switch":
+            if not floor.ZONE.fullmatch(args.zone):
+                raise Stop("--zone is a Route 53 hosted zone id, such as Z0123456789ABCDEFGHIJ.")
+            return switch(aws, args.name, args.zone, args.was, args.plan)
         if args.what == "cost":
             if not 1 <= args.days <= 60:
                 raise Stop("--days is from 1 to 60.")
@@ -909,6 +1635,14 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             raise Stop("--client-id is the GitHub App's public client id (it starts with Iv), not a secret.")
         if not (1 <= args.copies <= 100 and 128 <= args.memory <= 3008 and 30 <= args.timeout <= 900):
             raise Stop("--copies is from 1 to 100, --memory from 128 to 3008 (MB), --timeout from 30 to 900 (seconds).")
+        host = None
+        if args.address or args.zone:
+            given = floor.ADDRESS.fullmatch(args.address)
+            if not given or NOT_A_NAME.fullmatch(given.group(1)):
+                raise Stop("--address is the https address people will use, such as https://floor.example.com, with nothing after the name (and a name of your own, not one of AWS's).")
+            if not floor.ZONE.fullmatch(args.zone):
+                raise Stop("--address goes with --zone: the Route 53 hosted zone id the name is in, such as Z0123456789ABCDEFGHIJ.")
+            host = given.group(1)
         if args.plan:
             region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or ""
             if not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d", region):
@@ -916,8 +1650,12 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             say = aws.say
             say(f"What `create {args.name}` would run in an account where nothing of this floor is there yet. NOTHING IS ASKED OF AWS AND NOTHING IS MADE.")
             say(f"The account is written {Pretend.ACCOUNT}, the key KEY-ID and the address url-id: AWS says what those are as each is made. Where a real run finds a thing there already, it leaves it and goes on.")
-            aws = Aws(run=Pretend(say, region), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
-        return create(aws, args.name, floor.checked_repos(args.repo), args.client_id, args.version, args.decide, None if args.secret in ("", "none") else args.secret, args.copies, args.memory, args.timeout, args.plain_trust, args.own_key)
+            if host:
+                say(f"For an address of its own: the certificate is written CERT-ID, the API API-ID, and the API's own name for the address d-DOMAIN-ID. The zone {args.zone} is taken to be "
+                    f"the one {host} is in, and to have no record of that name yet: where a real run finds one, it stops before the last step and `switch` is what changes it.")
+            aws = Aws(run=Pretend(say, region, host), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
+        return create(aws, args.name, floor.checked_repos(args.repo), args.client_id, args.version, args.decide, None if args.secret in ("", "none") else args.secret, args.copies, args.memory, args.timeout,
+                      args.plain_trust, args.own_key, host, args.zone or None)
     except Stop as e:
         print(str(e), file=sys.stderr)
         return 2

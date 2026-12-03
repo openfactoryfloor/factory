@@ -1,0 +1,32 @@
+# The factory app on AWS Lambda: one function, one or several projects. See docs/SERVERLESS.md.
+# Built and pushed by hosting/aws_serverless.py (`image VERSION`), from the top of the repository:
+#   docker buildx build --platform linux/arm64 -f hosting/lambda.Dockerfile -t factory-app:VERSION-lambda .
+#
+# The base is AWS's own image for Python on Lambda: it holds the piece that takes each event from Lambda and
+# hands it to the handler named at the bottom. It is named by its digest, so the same build gives the same
+# thing. Move it in a reviewed pull request, and move it now and then: unlike a function sent to Lambda as a
+# zip file, an image is not patched by AWS.
+#
+# THE DIGEST BELOW IS NOT A REAL ONE YET (a row of noughts): `image` refuses to build until it is. Find the real
+# one with   docker buildx imagetools inspect public.ecr.aws/lambda/python:3.13   (the digest of the whole list,
+# which covers arm64), and put it here in a reviewed pull request.
+FROM public.ecr.aws/lambda/python:3.13@sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# The one dependency, by version and by the hash of its file (requirements.txt), beside the app.
+COPY requirements.txt /tmp/requirements.txt
+RUN python3 -m pip install --no-cache-dir --require-hashes --only-binary :all: -r /tmp/requirements.txt --target "${LAMBDA_TASK_ROOT}"
+
+COPY factory ${LAMBDA_TASK_ROOT}/factory
+
+# What it is told when it is run: the function's environment variables, set by hosting/aws_serverless.py. They are
+# hosting/Dockerfile's, and none of them is secret:
+#   FACTORY_HOSTED     the function's own address, https://ID.lambda-url.REGION.on.aws. Without it every request is answered 503
+#   FACTORY_STORE      dynamodb://TABLE. On Lambda a copy remembers nothing itself, so this is needed
+#   FACTORY_KEEP       s3://BUCKET/PREFIX, and FACTORY_SESSIONS_KEY, a KMS key: both needed by the store
+#   FACTORY_SIGN_IN, GITHUB_REPOSITORY or GITHUB_REPOSITORIES, FACTORY_DECIDE, FACTORY_LET_IN   as hosting/Dockerfile says
+#   FACTORY_SIGN_IN_SECRET_FROM   the NAME of the Secrets Manager secret that holds the GitHub App's client secret
+#                      (optional: people then sign in with one click). The function reads it itself as it starts.
+#                      Never put the secret itself in a function's settings: anybody who may look at the function can read them.
+CMD ["factory.on_lambda.handler"]

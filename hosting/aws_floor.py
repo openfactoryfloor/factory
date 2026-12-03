@@ -432,9 +432,9 @@ def bucket_state(aws: Aws, account: str) -> str:
     return "unfinished"
 
 
-def ensure_shared(aws: Aws, account: str, region: str, state: str) -> tuple[str, str]:
-    """What every floor in the account shares: the bucket, the one-copy setting, the role that pulls the image.
-    Made only if absent. `state` is bucket_state's answer. -> (the one-copy setting's arn, the pulling role's arn)"""
+def ensure_bucket(aws: Aws, account: str, region: str, state: str) -> None:
+    """The bucket every floor in the account keeps its folder in. Made only if absent, and finished if an earlier
+    run was stopped part-way. `state` is bucket_state's answer."""
     bucket, ours = bucket_name(account), ("--expected-bucket-owner", account)
     if state == "absent":
         aws("s3api", "create-bucket", "--bucket", bucket, *(["--create-bucket-configuration", f"LocationConstraint={region}"] if region != "us-east-1" else []))
@@ -447,6 +447,12 @@ def ensure_shared(aws: Aws, account: str, region: str, state: str) -> tuple[str,
         aws("s3api", "put-bucket-lifecycle-configuration", "--bucket", bucket, *ours, "--lifecycle-configuration", json.dumps({"Rules": [LIFECYCLE]}))
         aws("s3api", "put-bucket-tagging", "--bucket", bucket, *ours, "--tagging", json.dumps({"TagSet": TAGS}))
         aws.say(f"Made the bucket {bucket}." if state == "absent" else f"Finished setting up the bucket {bucket}, which an earlier run made and was stopped at.")
+
+
+def ensure_shared(aws: Aws, account: str, region: str, state: str) -> tuple[str, str]:
+    """What every floor in the account shares: the bucket, the one-copy setting, the role that pulls the image.
+    Made only if absent. `state` is bucket_state's answer. -> (the one-copy setting's arn, the pulling role's arn)"""
+    ensure_bucket(aws, account, region, state)
     scaling = [c for c in aws("apprunner", "list-auto-scaling-configurations", "--auto-scaling-configuration-name", ONE_COPY).get("AutoScalingConfigurationSummaryList") or []]
     if scaling:
         one = scaling[0]["AutoScalingConfigurationArn"]
@@ -632,11 +638,13 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
     return 0
 
 
-def image(aws: Aws, version: str, run=subprocess.run) -> int:
-    """Build hosting/Dockerfile at this checkout and push it, named by the version. Never over an image already there."""
+def image(aws: Aws, version: str, run=subprocess.run, file: str = "hosting/Dockerfile", suffix: str = "", platform: str = "linux/amd64") -> int:
+    """Build hosting/Dockerfile at this checkout and push it, named by the version. Never over an image already there.
+    (`file`, `suffix`, `platform`: another Dockerfile of the same commit, pushed to the same repository under the
+    version with `suffix` after it, built for another kind of machine: hosting/aws_serverless.py's, for AWS Lambda.)"""
     account, region = aws.account(), aws.region()
-    if has_image(aws, version):
-        aws.say(f"There is already an image for {version}: left alone.")
+    if has_image(aws, version + suffix):
+        aws.say(f"There is already an image for {version + suffix}: left alone.")
         return 0
     # The image is named by the version for good (the registry does not let a name be reused), so it must be that
     # version: the commit checked out says it is, and is the very commit tagged v<version> (a later commit can keep
@@ -663,15 +671,15 @@ def image(aws: Aws, version: str, run=subprocess.run) -> int:
     password = aws("ecr", "get-login-password", text=True)       # handed straight to docker, never shown
     if run(["docker", "login", "--username", "AWS", "--password-stdin", registry], input=password, capture_output=True, text=True).returncode != 0:
         raise Stop("docker could not sign in to the registry. Is docker running?")
-    tag = f"{registry}/{IMAGES}:{version}"
-    built = run(["docker", "buildx", "build", "--platform", "linux/amd64", "--provenance=false", "--sbom=false", "-f", "hosting/Dockerfile", "-t", tag, "--load", "-"], input=packed.stdout, capture_output=True)
+    tag = f"{registry}/{IMAGES}:{version + suffix}"
+    built = run(["docker", "buildx", "build", "--platform", platform, "--provenance=false", "--sbom=false", "-f", file, "-t", tag, "--load", "-"], input=packed.stdout, capture_output=True)
     if built.returncode != 0:
         why = built.stderr.decode("utf-8", "replace") if isinstance(built.stderr, bytes) else str(built.stderr or "")
         raise Stop("The image could not be built: " + (why.strip().splitlines() or ["no reason given"])[-1])
     run(["docker", "push", tag], capture_output=True, text=True)      # docker can report a failure on a wrapper it adds though the image landed: ask the registry
-    if not has_image(aws, version):
-        raise Stop(f"The image for {version} did not reach the registry.")
-    aws.say(f"Pushed the image for {version}.")
+    if not has_image(aws, version + suffix):
+        raise Stop(f"The image for {version + suffix} did not reach the registry.")
+    aws.say(f"Pushed the image for {version + suffix}.")
     return 0
 
 

@@ -93,7 +93,14 @@ TAGS = [{"Key": "project", "Value": "factory"}]
 # marks the role with this tag, saying in which region the floor's service is being deleted, before it deletes the
 # service: a later run that finds no service there may then finish by deleting the role, and a run anywhere else may not.
 MARK = "factory-floor-deleting"
-RECENT = datetime.timedelta(hours=48)            # `delete --role-only` refuses a role used more lately than this (why: at `delete`)
+# And `create` tags a role it makes with the region of the floor it is made for: a role found from another region then
+# says whose it is, even before IAM has recorded any use of it. (Roles made by earlier versions have no such tag.)
+ORIGIN = "factory-floor-region"
+# IAM records when and where a role was last used, but hours late (AWS says within four hours, usually). So a role IAM
+# calls never used, made within RECENT, may be the role of a floor that is running now: nothing is concluded from it.
+# And a role used within RECENT is taken to be in use: a floor's running copy takes its role again about every hour.
+# Two days is twelve times IAM's usual delay, and short enough that a person is not kept waiting long.
+RECENT = datetime.timedelta(hours=48)
 LIFECYCLE = {"ID": "old-versions", "Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 14}}      # old copies kept a fortnight
 
 
@@ -669,14 +676,15 @@ def take_leave(aws: Aws, role: str) -> None:
     aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", SECRET_LEAVE, missing=("NoSuchEntity",))
 
 
-def ensure_role(aws: Aws, name: str, account: str, secret=KEEP, key=KEEP) -> str:
+def ensure_role(aws: Aws, name: str, account: str, secret=KEEP, key=KEEP, region: str | None = None) -> str:
     """The floor's own role: its own folder of the bucket, and nothing else but, when asked, one secret to read
     (`secret`: its ARN; None for no secret; KEEP to leave that leave as it is) and one key to lock and unlock
     sign-ins with (`key`, the same way)."""
     role, bucket = PREFIX + name, bucket_name(account)
     found = role_there(aws, name)
     if found is None:
-        found = aws("iam", "create-role", "--role-name", role, "--description", f"The hosted factory floor {name}: its own folder of one bucket", "--tags", json.dumps(TAGS),
+        found = aws("iam", "create-role", "--role-name", role, "--description", f"The hosted factory floor {name}: its own folder of one bucket",
+                    "--tags", json.dumps([*TAGS, *([{"Key": ORIGIN, "Value": region}] if region else [])]),
                     "--assume-role-policy-document", json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": TASKS}, "Action": "sts:AssumeRole",
                                                                                                            "Condition": {"StringEquals": {"aws:SourceAccount": account}}}]}))
     elif (secret is not KEEP and secret is not None) or (key is not KEEP and key is not None):
@@ -748,11 +756,10 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
         if secret:
             secret = secret_there(aws, secret, account, region)
         role = role_there(aws, name)
-        used = ((role or {}).get("Role") or {}).get("RoleLastUsed") or {}
-        if used.get("Region") and used["Region"] != region:      # one role name for every region: a floor of this name elsewhere would share it
-            raise Stop(f"A role called {PREFIX + name} is there already, last used in {used['Region']}: most likely by a floor called {name} in that region. IAM roles are the same in "
-                       f"every region, so a floor of the same name here would share that role, and taking either away would break the other. Nothing was made: "
-                       f"choose another name, or make the floor in {used['Region']}.")
+        whose = role_elsewhere((role or {}).get("Role") or {}, region, datetime.datetime.now(datetime.timezone.utc))
+        if role and whose:                               # one role name for every region: a floor of this name elsewhere would share it
+            raise Stop(f"A role called {PREFIX + name} is there already: {whose}. IAM roles are the same in every region, so a floor of the same name here would share "
+                       "that role, and taking either away would break the other. Nothing was made: choose another name, or make the floor in the region it belongs to.")
         if role and (secret or stay):
             tasks_only(role, PREFIX + name)
         key = key_there(aws, name, account, region) if stay else None      # a key of the floor's alias that is not the floor's stops it here
@@ -762,7 +769,7 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
             raise Stop(f"The zone already has {host}. saying something else. Nothing was made: remove it or choose another address.")
         if stay:
             key = key or make_key(aws, name, unnamed)    # the first thing made. Stopped after it, the next run finds it: by its alias, or unnamed, by its tags
-        role = ensure_role(aws, name, account, secret, key)   # the role and all its leave, before the bucket and the service: stopped here, there is a role that can do nothing yet, and the next run carries on
+        role = ensure_role(aws, name, account, secret, key, region)   # the role and all its leave, before the bucket and the service: stopped here, there is a role that can do nothing yet, and the next run carries on
         one, pull = ensure_shared(aws, account, region, state)
         env = {"FACTORY_HOSTED": f"https://{host}", "FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{bucket_name(account)}/{name}", "AWS_REGION": region,
                **({"FACTORY_DECIDE": "1"} if decide else {}), **({KEY_VAR: key} if key else {})}
@@ -868,7 +875,49 @@ def role_to_remove(aws: Aws, name: str) -> dict | None:
     if wrong:
         raise Stop(f"The role {role} is not as this tool makes a floor's role: " + "; ".join(wrong) + ". It is not this tool's to delete, so nothing was removed. "
                    "Look at it in the IAM console: take off what was added, or delete the role yourself, and run this again.")
-    return {"inline": inline, "mark": next((t.get("Value") for t in told.get("Tags") or [] if t.get("Key") == MARK), None), "last": told.get("RoleLastUsed") or {}}
+    return {"inline": inline, "mark": tag_of(told, MARK), "last": told.get("RoleLastUsed") or {}, "told": told}
+
+
+def tag_of(told: dict, key: str) -> str | None:
+    return next((t.get("Value") for t in told.get("Tags") or [] if isinstance(t, dict) and t.get("Key") == key), None)
+
+
+def within_recent(stamp, now: datetime.datetime) -> bool:
+    """Is this date (as IAM writes one) within RECENT of now? A date that is missing or cannot be read counts as
+    within: the safe answer."""
+    try:
+        when = datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        when = when if when.tzinfo else when.replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return True
+    return now - when < RECENT
+
+
+def use_unknown(told: dict) -> bool:
+    """IAM has recorded no use of the role. With a role made within RECENT that says nothing: its use may not be
+    recorded yet (`young`)."""
+    return not (told.get("RoleLastUsed") or {}).get("LastUsedDate")
+
+
+def young(told: dict, now: datetime.datetime) -> bool:
+    """A role IAM has recorded no use of, made within RECENT (or whose making IAM does not date): it may be in use."""
+    return use_unknown(told) and within_recent(told.get("CreateDate"), now)
+
+
+def role_elsewhere(told: dict, region: str, now: datetime.datetime) -> str:
+    """Why this role may be a floor's in another region than this one, in words; "" when nothing says so. A role
+    made for a floor in another region (its ORIGIN tag), or last used in another: so. A role IAM has not yet
+    recorded a use of, made lately, and not tagged as made for a floor here: it cannot be told apart from the role
+    of a floor just made elsewhere, so that is said too."""
+    origin, last = tag_of(told, ORIGIN), told.get("RoleLastUsed") or {}
+    if origin and origin != region:
+        return f"it was made for a floor in {origin}"
+    if last.get("Region") and last["Region"] != region:
+        return f"it was {when_used(last)}: most likely by a floor in that region"
+    if origin != region and young(told, now):
+        return (f"IAM has recorded no use of it yet, and it was made at {told.get('CreateDate') or 'a time IAM does not say'}, within the last {RECENT.days} days; IAM records a use "
+                "hours late, and the role does not say which region it was made for, so it may be the role of a floor just made in another region")
+    return ""
 
 
 def when_used(last: dict) -> str:
@@ -877,14 +926,7 @@ def when_used(last: dict) -> str:
 
 def used_lately(last: dict, now: datetime.datetime) -> bool:
     """Was the role used within RECENT? A date that cannot be read counts as lately: the safe answer."""
-    if not last.get("LastUsedDate"):
-        return False
-    try:
-        when = datetime.datetime.fromisoformat(str(last["LastUsedDate"]).replace("Z", "+00:00"))
-        when = when if when.tzinfo else when.replace(tzinfo=datetime.timezone.utc)
-    except ValueError:
-        return True
-    return now - when < RECENT
+    return bool(last.get("LastUsedDate")) and within_recent(last["LastUsedDate"], now)
 
 
 def says_the_same(there: dict, record: dict) -> bool:
@@ -928,8 +970,10 @@ def delete(aws: Aws, name: str, zone: str | None, role_only: bool = False, now: 
     last used in another region), or an earlier run marked the role (MARK) before deleting its service in this very
     region. The mark is the tool's own record, written before the service is touched; App Runner's own list of
     deleted services is not relied on, since how long it shows one is not written down.
-    `role_only`: a role with no floor here, deleted only if IAM says it was never used, or last used in this region
-    and not within RECENT. A floor's running copy takes its role again about every hour, and IAM may report that some
+    And it is refused whenever the role may be another region's floor's as well (`role_elsewhere`): tagged for
+    another region, last used in one, or not yet known to IAM to be used and made lately without this region's tag.
+    `role_only`: a role with no floor here, deleted only if IAM says it was last used in this region and not within
+    RECENT, or never used and made more than RECENT ago. A floor's running copy takes its role again about every hour, and IAM may report that some
     hours late; two days leaves room for both, so a role used in the last two days is taken to belong to a running
     floor."""
     account, region, role = aws.account(), aws.region(), PREFIX + name
@@ -979,20 +1023,32 @@ def delete(aws: Aws, name: str, zone: str | None, role_only: bool = False, now: 
         users = users_of(aws, role, listed, but=service and service["ServiceArn"])
         if users:
             raise Stop(f"The role {role} is also what {', '.join(users)} runs with, here in {region}. Deleting it would break {'that' if len(users) == 1 else 'those'}. Nothing was removed.")
-        last = held["last"]
-        if last.get("Region") and last["Region"] != region:
-            raise Stop(f"The role {role} was {when_used(last)}, not in {region}: a floor called {name} may be running there with it (IAM roles are the same in every region). "
-                       f"Nothing was removed. If that is the floor you mean, run this again with AWS_REGION={last['Region']}.")
-        if service is None and held["mark"] == region:
-            aws.say(f"{name}: an earlier run deleted its service here, in {region}, and marked its role so. Finishing with the role.")
-        elif service is None and role_only and used_lately(last, now):
-            raise Stop(f"The role {role} was {when_used(last)}, within the last {RECENT.days} days: a floor may still be running with it. Nothing was removed.")
-        elif service is None and not role_only:
-            raise Stop(f"There is no App Runner service called {role} in {region} (account {account}). A role of that name is there (IAM is the same in every region), "
-                       f"{when_used(last)}" + (f", marked by a run that was deleting its service in {held['mark']}" if held["mark"] else "") + ". "
-                       f"It is left alone: it may be the role of a floor called {name} in another region. Nothing was removed. If AWS_REGION is not the floor's region, "
-                       f"run this again with the right one. If you are sure no floor anywhere runs with it, `delete {name} --role-only` removes the role alone "
-                       f"(it refuses a role used in the last {RECENT.days} days, or last used in another region).")
+        last, told = held["last"], held["told"]
+        elsewhere = role_elsewhere(told, region, now)
+        hint = (last.get("Region") if last.get("Region") and last["Region"] != region else None) or (tag_of(told, ORIGIN) if tag_of(told, ORIGIN) not in (None, region) else None)
+        find = (f"First find which region the floor called {name} runs in: `list`, with AWS_REGION set to each region you use"
+                + (f" (start with AWS_REGION={hint})" if hint else "") + "; if it is in another, run `delete` there. "
+                f"(Only if you know its floor is gone from every region: `delete {name} --role-only` removes the role alone, and refuses a role IAM says was used in the last "
+                f"{RECENT.days} days or in another region, or has not yet recorded a use of.)")
+        if service is None and held["mark"] == region and not elsewhere:
+            aws.say(f"{name}: an earlier run here, in {region}, marked its role before deleting its service, and the service is gone. Finishing with the role.")
+        elif service is None and role_only and not elsewhere:
+            if young(told, now) or used_lately(last, now) or (last.get("LastUsedDate") and not last.get("Region")):
+                raise Stop(f"The role {role} was {when_used(last)}" + (f", and made at {told.get('CreateDate') or 'a time IAM does not say'}" if use_unknown(told) else "") + ". "
+                           + (f"That is within the last {RECENT.days} days, and IAM records a use hours late: a floor made lately may be running with it. " if young(told, now)
+                              else "IAM does not say in which region, so it may be in use elsewhere. " if not last.get("Region")
+                              else f"That is within the last {RECENT.days} days: a floor may still be running with it. ")
+                           + f"--role-only removes only a role IAM says was last used in this region more than {RECENT.days} days ago, or never used and made more than "
+                           f"{RECENT.days} days ago. Nothing was removed.")
+        elif service is None:
+            raise Stop(f"There is no App Runner service called {role} in {region} (account {account}). A role of that name is there (IAM is the same in every region): "
+                       + (elsewhere or when_used(last)) + (f"; it is marked by a run that was deleting its service in {held['mark']}" if held["mark"] else "") + ". "
+                       f"It is left alone, as it may be the role of a floor called {name} in another region. Nothing was removed. " + find)
+        elif elsewhere:                                  # the service is here, and the role may be another region's floor's as well
+            raise Stop(f"The role {role} is what the service here runs with, but {elsewhere}. IAM roles are the same in every region, so a floor called {name} there may be running "
+                       f"with it too. Nothing was removed. " + (f"If that is the floor you mean, run this again with AWS_REGION={last['Region']}. " if last.get("Region") and last["Region"] != region else "")
+                       + (f"If the role is new and only this floor's, run this again once IAM has recorded the floor's use of it (within hours of its starting), or after {RECENT.days} days."
+                          if young(told, now) else ""))
     remove, left, absent = [], [], []
     for record in wanted if zone else []:
         same = in_zone(aws, zone, record["Name"])
@@ -1036,7 +1092,10 @@ def delete(aws: Aws, name: str, zone: str | None, role_only: bool = False, now: 
         if policies and not any(d.startswith(f"the role {role}") for d in done):
             done.append(f"the polic{'y' if len(policies) == 1 else 'ies'} {', '.join(policies)} of the role {role} (the role itself is still there)")
         if done or marked:                               # said exactly, before "run it again"
-            raise Stop(f"{e}\nThis run had already {'; '.join(marked + ['removed ' + d for d in done])}. Nothing else was changed. Run this again, in {region}, to finish.") from None
+            raise Stop(f"{e}\nThis run had already {'; '.join(marked + ['removed ' + d for d in done])}. Nothing else was changed. Run this again, in {region}, to finish."
+                       + (f"\nThe role {role} now carries the tag {MARK}={region}: it says that a delete of this floor's service here was begun, so that a later `delete {name}` here "
+                          f"may finish by removing the role once the service is gone. If you keep the floor instead, take the mark off: "
+                          f"aws iam untag-role --role-name {role} --tag-keys {MARK}" if held is not None and held["mark"] != region else "")) from None
         raise
 
     aws.say(f"Took the floor {name} away. Removed:")
@@ -1118,7 +1177,7 @@ class Pretend:
             said = next((r for r in ({"Name": self.host + ".", "Type": "CNAME", "Value": self.target}, self.check) if r["Name"] == arg("--start-record-name")), None)
             return Ran({"ResourceRecordSets": [{"Name": said["Name"], "Type": said["Type"], "TTL": 300, "ResourceRecords": [{"Value": said["Value"]}]}] if said else []})
         if what == "iam get-role":
-            return Ran({"Role": {"Arn": f"arn:aws:iam::{self.ACCOUNT}:role/{role}", "Tags": TAGS, "RoleLastUsed": {"Region": self.region},
+            return Ran({"Role": {"Arn": f"arn:aws:iam::{self.ACCOUNT}:role/{role}", "Tags": [*TAGS, {"Key": ORIGIN, "Value": self.region}], "RoleLastUsed": {"Region": self.region, "LastUsedDate": "LAST-USED"},
                                  "AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": TASKS}, "Action": "sts:AssumeRole"}]}}})
         if what == "iam list-role-policies":
             return Ran({"PolicyNames": [FOLDER_LEAVE]})

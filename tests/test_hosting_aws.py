@@ -74,6 +74,7 @@ class Cloud:
         self.service_tags, self.role_tags, self.attached, self.operations, self.deleting = {}, {}, {}, {}, {}
         # Where and when IAM says each role was last used (a floor that is there used its own here, an hour ago), and
         # a permissions boundary put on a role by somebody.
+        self.created = {}                                # when roles made by the tool here were made
         self.last_used, self.boundary = {made["ServiceName"]: {"Region": REGION, "LastUsedDate": hours_ago(1)} for made in services}, {}
         # Secrets are known by name and by whole name, and have no value at all: there is nothing here to hand over.
         self.asked = []                                  # every command, asking or changing
@@ -166,6 +167,7 @@ class Cloud:
         if what == "iam get-role":
             role = arg("--role-name")
             return Done({"Role": {"Arn": f"arn:aws:iam::{ACCOUNT}:role/{role}", "AssumeRolePolicyDocument": self.trust.get(role, TRUST), "Tags": self.role_tags.get(role, [{"Key": "project", "Value": "factory"}]),
+                                  "CreateDate": self.created.get(role, hours_ago(24 * 30)),      # a role that is there was made a month ago, unless made here
                                   **({"RoleLastUsed": self.last_used[role]} if role in self.last_used else {}),
                                   **({"PermissionsBoundary": {"PermissionsBoundaryType": "Policy", "PermissionsBoundaryArn": self.boundary[role]}} if role in self.boundary else {})}}) \
                 if role in self.roles else Done(code=254, err="An error occurred (NoSuchEntity)")
@@ -240,6 +242,7 @@ class Cloud:
         if what == "iam create-role":
             self.roles.add(arg("--role-name"))
             self.role_tags[arg("--role-name")] = json.loads(arg("--tags"))
+            self.created[arg("--role-name")] = hours_ago(0)
             return Done({"Role": {"Arn": f"arn:aws:iam::{ACCOUNT}:role/" + arg("--role-name")}})
         if what == "apprunner create-auto-scaling-configuration":
             return Done({"AutoScalingConfiguration": {"AutoScalingConfigurationArn": "arn:one"}})
@@ -1543,9 +1546,99 @@ class Deletes(unittest.TestCase):
         cloud.last_used["factory-floor-shop"] = {"Region": "us-east-1", "LastUsedDate": hours_ago(1)}
         code, said = run(cloud, *Creates.ARGS)
         self.assertEqual((code, cloud.did), (2, []))
-        self.assertIn("last used in us-east-1: most likely by a floor called shop in that region", said)
+        self.assertIn("last used in us-east-1 at", said)
+        self.assertIn("most likely by a floor in that region", said)
         cloud.last_used["factory-floor-shop"]["Region"] = REGION                               # one left from a floor here: taken up as before
         self.assertEqual(run(cloud, *Creates.ARGS)[0], 0)
+
+    def lately_made(self, made, used=None, mark=None, origin=None):
+        """The floor shop's role as `elsewhere`, made at `made`, and tagged for a region (`origin`) as `create` now tags one."""
+        cloud = self.elsewhere(used, mark)
+        cloud.created["factory-floor-shop"] = made
+        if origin:
+            cloud.role_tags["factory-floor-shop"] = [*cloud.role_tags.get("factory-floor-shop", [{"Key": "project", "Value": "factory"}]), {"Key": "factory-floor-region", "Value": origin}]
+        return cloud
+
+    def test_role_only_refuses_a_role_iam_has_not_recorded_a_use_of_yet_when_it_was_made_lately(self):
+        minute_ago, week_ago = hours_ago(1 / 60), hours_ago(24 * 7)
+        for made, origin, removed in ((minute_ago, None, False), (minute_ago, REGION, False), (week_ago, None, True), (None, None, False), ("not a date", None, False)):
+            cloud = self.lately_made(made, origin=origin)
+            if made is None:
+                cloud.created["factory-floor-shop"] = None
+            code, said = run(cloud, "delete", "shop", "--role-only")
+            if removed:
+                self.assertEqual((code, did(cloud)), (0, ["iam delete-role-policy", "iam delete-role-policy", "iam delete-role"]), made)
+            else:
+                self.assertEqual((code, cloud.did), (2, []), made)
+                self.assertIn("IAM records a use hours late" + (": a floor made lately may be running with it" if origin else ", and the role does not say which region"), said)
+                self.assertIn("Nothing was removed", said)
+        cloud = self.elsewhere({"LastUsedDate": hours_ago(24 * 90)})                       # a date, and no region
+        code, said = run(cloud, "delete", "shop", "--role-only")
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("IAM does not say in which region", said)
+
+    def test_a_mark_for_this_region_on_a_role_iam_has_not_recorded_a_use_of_finishes_only_when_the_role_says_it_was_made_here(self):
+        minute_ago, week_ago = hours_ago(1 / 60), hours_ago(24 * 7)
+        for made, origin, finished in ((minute_ago, None, False), (minute_ago, "us-east-1", False), (minute_ago, REGION, True), (week_ago, None, True)):
+            cloud = self.lately_made(made, mark=REGION, origin=origin)
+            code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+            if finished:
+                self.assertEqual((code, did(cloud)), (0, ["iam delete-role-policy", "iam delete-role-policy", "iam delete-role"]), (made, origin))
+                self.assertIn("marked its role before deleting its service", said)
+            else:
+                self.assertEqual((code, cloud.did), (2, []), (made, origin))
+                self.assertIn("It is left alone", said)
+                self.assertIn("made for a floor in us-east-1" if origin else "IAM has recorded no use of it yet", said)
+
+    def test_a_floor_here_whose_role_may_also_be_a_new_floor_elsewhere_is_refused_whole(self):
+        for origin, refused in ((None, True), ("us-east-1", True), (REGION, False)):
+            cloud = addressed(Cloud(service("shop")), "shop")
+            del cloud.last_used["factory-floor-shop"]
+            cloud.created["factory-floor-shop"] = hours_ago(1 / 60)
+            if origin:
+                cloud.role_tags["factory-floor-shop"] = [{"Key": "project", "Value": "factory"}, {"Key": "factory-floor-region", "Value": origin}]
+            before = state(cloud, "shop")
+            code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+            if refused:
+                self.assertEqual((code, cloud.did), (2, []), origin)
+                self.assertEqual(state(cloud, "shop"), before)
+                self.assertIn("is what the service here runs with, but", said)
+            else:
+                self.assertEqual((code, did(cloud)), (0, self.STEPS), said)
+
+    def test_create_tags_the_role_with_its_region_and_refuses_one_that_may_be_a_floors_elsewhere(self):
+        cloud = Cloud()
+        self.assertEqual(run(cloud, *Creates.ARGS)[0], 0)
+        self.assertIn({"Key": "factory-floor-region", "Value": REGION}, cloud.role_tags["factory-floor-shop"])
+        for origin, made, refused in (("us-east-1", hours_ago(24 * 30), "made for a floor in us-east-1"), (None, hours_ago(1 / 60), "IAM has recorded no use of it yet"),
+                                      (REGION, hours_ago(1 / 60), None), (None, hours_ago(24 * 30), None)):
+            cloud = Cloud()
+            cloud.roles.add("factory-floor-shop")
+            cloud.inline["factory-floor-shop"] = ["keep-own-folder"]
+            cloud.created["factory-floor-shop"] = made
+            if origin:
+                cloud.role_tags["factory-floor-shop"] = [{"Key": "project", "Value": "factory"}, {"Key": "factory-floor-region", "Value": origin}]
+            code, said = run(cloud, *Creates.ARGS)
+            if refused:
+                self.assertEqual((code, cloud.did), (2, []), origin)
+                self.assertIn(refused, said)
+            else:
+                self.assertEqual(code, 0, said)
+
+    def test_the_wrong_region_message_says_to_find_the_floors_region_before_it_names_role_only(self):
+        code, said = run(self.elsewhere({"Region": "us-east-1", "LastUsedDate": hours_ago(24 * 90)}), "delete", "shop")
+        self.assertLess(said.index("First find which region the floor called shop runs in"), said.index("--role-only"))
+        self.assertIn("(start with AWS_REGION=us-east-1)", said)
+        self.assertIn("Only if you know its floor is gone from every region", said)
+
+    def test_a_run_stopped_after_marking_the_role_says_what_the_mark_means_and_how_to_take_it_off(self):
+        cloud = self.three()
+        cloud.changes_left = 1
+        code, said = run(cloud, "delete", "trial", "--zone", ZONE_ID)
+        self.assertEqual(code, 2)
+        self.assertIn(f"The role factory-floor-trial now carries the tag factory-floor-deleting={REGION}", said)
+        self.assertIn("aws iam untag-role --role-name factory-floor-trial --tag-keys factory-floor-deleting", said)
+        self.assertIn("may finish by removing the role once the service is gone", said)
 
     def test_delete_asks_only_what_is_on_the_written_list_and_adds_no_service_to_it(self):
         self.assertEqual(floor.ASKS["apprunner"][-4:], ("list-tags-for-resource", "list-operations", "disassociate-custom-domain", "delete-service"))

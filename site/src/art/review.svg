@@ -1,17 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160" width="240" height="160">
-<!-- A stand-in drawing of the review station, to be replaced by commissioned artwork. See docs/DESIGN.md. -->
-<g fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
-<path d="M0 132H240M0 144H240" stroke="#5A6673"/><path d="M12 132v12M36 132v12M60 132v12M84 132v12M108 132v12M132 132v12M156 132v12M180 132v12M204 132v12M228 132v12" stroke="#2F3741"/>
-<rect x="44" y="34" width="14" height="98" fill="#11161B" stroke="#5A6673"/><rect x="36" y="124" width="30" height="8" fill="#0E1216" stroke="#5A6673"/>
-<rect x="58" y="40" width="66" height="9" fill="#11161B" stroke="#5A6673"/><circle cx="51" cy="44" r="4" stroke="#C8A15A"/>
-<path d="M131 96L126 113M157 96L162 113" stroke="#FFB224" stroke-dasharray="3 4" opacity="0.7"/>
-<rect x="134" y="114" width="20" height="18" stroke="#FFB224"/>
-<circle cx="144" cy="66" r="32" fill="#11161B" stroke="#C8A15A"/>
-<circle cx="144" cy="66" r="24" stroke="#5A6673"/>
-<path d="M144 42L154 56M165 54L160 70M165 78L150 80M144 90L134 76M123 78L128 62M123 54L138 52" stroke="#5A6673"/>
-<circle cx="144" cy="66" r="12" fill="#0A0C0F" stroke="#C8A15A"/>
-<path d="M176 66H188M182 60V72" stroke="#C8A15A"/>
-</g>
-<g fill="#C8A15A"><circle cx="144" cy="37" r="1.3"/><circle cx="173" cy="66" r="1.3"/><circle cx="144" cy="95" r="1.3"/><circle cx="115" cy="66" r="1.3"/></g>
-<circle cx="144" cy="66" r="9" fill="#FFB224" opacity="0.18"/><circle cx="144" cy="66" r="3.5" fill="#FFB224"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="#C8A15A"><path d="M226.83,221.17l-52.7-52.7a84.1,84.1,0,1,0-5.66,5.66l52.7,52.7a4,4,0,0,0,5.66-5.66ZM36,112a76,76,0,1,1,76,76A76.08,76.08,0,0,1,36,112Z"/></svg>

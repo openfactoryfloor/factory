@@ -1,16 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160" width="240" height="160">
-<!-- A stand-in drawing of the gate station, to be replaced by commissioned artwork. See docs/DESIGN.md. -->
-<g fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
-<path d="M0 132H240M0 144H240" stroke="#5A6673"/><path d="M12 132v12M36 132v12M60 132v12M84 132v12M108 132v12M132 132v12M156 132v12M180 132v12M204 132v12M228 132v12" stroke="#2F3741"/>
-<rect x="52" y="34" width="16" height="98" fill="#11161B" stroke="#5A6673"/><rect x="172" y="34" width="16" height="98" fill="#11161B" stroke="#5A6673"/>
-<rect x="46" y="26" width="28" height="8" fill="#0E1216" stroke="#C8A15A"/><rect x="166" y="26" width="28" height="8" fill="#0E1216" stroke="#C8A15A"/>
-<rect x="68" y="34" width="104" height="12" fill="#11161B" stroke="#5A6673"/>
-<rect x="74" y="46" width="92" height="34" fill="#0E1216" stroke="#C8A15A"/><path d="M74 54.5H166M74 63H166M74 71.5H166" stroke="#C8A15A" opacity="0.55"/>
-<path d="M74 80V132M166 80V132" stroke="#2F3741" stroke-dasharray="2 5"/>
-<rect x="111" y="114" width="18" height="18" stroke="#3DD68C"/>
-<circle cx="180" cy="62" r="7" fill="#0E1216" stroke="#C8A15A"/><path d="M180 55v14M173 62h14" stroke="#C8A15A"/>
-<path d="M120 26V20" stroke="#5A6673"/>
-</g>
-<g fill="#C8A15A"><circle cx="80" cy="40" r="1.3"/><circle cx="100" cy="40" r="1.3"/><circle cx="120" cy="40" r="1.3"/><circle cx="140" cy="40" r="1.3"/><circle cx="160" cy="40" r="1.3"/></g>
-<circle cx="120" cy="15" r="9" fill="#3DD68C" opacity="0.16"/><circle cx="120" cy="15" r="3.5" fill="#3DD68C"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="#C8A15A"><path d="M128,60a28,28,0,1,0,28,28A28,28,0,0,0,128,60Zm0,48a20,20,0,1,1,20-20A20,20,0,0,1,128,108Zm0,32a28,28,0,1,0,28,28A28,28,0,0,0,128,140Zm0,48a20,20,0,1,1,20-20A20,20,0,0,1,128,188Zm88-40H196V76h20a4,4,0,0,0,0-8H196V40a12,12,0,0,0-12-12H72A12,12,0,0,0,60,40V68H40a4,4,0,0,0,0,8H60v72H40a4,4,0,0,0,0,8H60v60a12,12,0,0,0,12,12H184a12,12,0,0,0,12-12V156h20a4,4,0,0,0,0-8Zm-28,68a4,4,0,0,1-4,4H72a4,4,0,0,1-4-4V40a4,4,0,0,1,4-4H184a4,4,0,0,1,4,4Z"/></svg>

@@ -53,18 +53,20 @@ GROUPS = [
     ("Hosting", ["hosting", "serverless", "sites", "design"]),
 ]
 
-# The station drawings: each is one file in site/src/art/, named here, with the words that say what it shows for
-# whoever cannot see it. They are stand-ins for commissioned artwork (docs/DESIGN.md): to replace one, replace its
-# file. An SVG or a PNG may stand in a name's place (`hopper.svg` or `hopper.png`), so a raster image is a file
-# swapped and nothing more. Change the words here if the new picture shows something else.
+# The station pictures: each is one file in site/src/art/, named here, with the words that say what it shows for
+# whoever cannot see it. They are icons from the Phosphor set (thin weight, MIT licence: its notice is kept beside
+# them as LICENSE-phosphor.txt), coloured brass. To replace one, replace its file (docs/DESIGN.md). An SVG or a PNG
+# may stand in a name's place (`hopper.svg` or `hopper.png`), so a raster image is a file swapped and nothing more.
+# Change the words here if the new picture shows something else.
 ART = {
-    "hopper": "A hopper: a riveted funnel holding waiting requests, with a valve and a gauge, feeding the belt.",
-    "tests": "The test chamber: a change under a probe behind a window, with three check lamps.",
-    "review": "The review station: an optical instrument on an arm, its lens trained on one change on the belt.",
-    "gate": "The release gate: two pillars and a raised shutter over the belt, a green lamp above, a change passing through.",
-    "watch": "The watch: a round scope on a mast with a sweeping green needle, and a small gauge beside it.",
-    "record": "The record: a two-reel tape machine, a punched strip running from its head down to the belt.",
+    "hopper": "A funnel.",
+    "tests": "A test tube.",
+    "review": "A magnifying glass.",
+    "gate": "A traffic signal.",
+    "watch": "A pulse line, as on a heart monitor.",
+    "record": "A scroll.",
 }
+ART_NOTICES = {"LICENSE-phosphor.txt"}                  # kept beside the pictures, never published
 ART_KINDS = (".svg", ".png")                             # what hosting/aws_site.py knows how to serve
 
 # The small mark beside the name: a station's housing over the belt, with one change in it.
@@ -278,17 +280,41 @@ def source_page(name: str) -> tuple[dict, str]:
     return meta, body
 
 
+# What a picture on the sites never needs, each with the words that say so. A picture is shown through <img>, where
+# a browser runs none of these anyway; refusing them keeps every picture plain enough to be read and trusted at a glance.
+NEVER_IN_A_PICTURE = (
+    (r"<script\b", "a script"),
+    (r"<style\b|[\s:]style\s*=", "a style"),
+    (r"href\s*=", "a link (an href, however it is prefixed)"),
+    (r"[\s:]on[a-z]+\s*=", "an event handler"),
+    (r"<(set|animate|animateMotion|animateTransform|animateColor|mpath|discard)\b", "an animation"),
+    (r"<use\b", "a <use> of another part"),
+    (r"<foreignObject\b", "a <foreignObject>"),
+    (r"<(image|feImage|iframe|embed|object|audio|video|canvas)\b", "an embedded image or other content"),
+    (r"<a\b", "a link"),
+    (r"<!(DOCTYPE|ENTITY)", "a document type or entity"),
+    (r"<\?xml-stylesheet", "a stylesheet"),
+    (r"@import|url\(\s*(?!['\"]?#)", "something fetched from a web address"),
+    (r"javascript:|data:", "a script or data address"),
+)
+
+
+def check_plain_svg(where: str, text: str) -> None:
+    """Stop the build if an SVG carries anything a plain picture never needs."""
+    for pattern, words in NEVER_IN_A_PICTURE:
+        if re.search(pattern, text, flags=re.I):
+            raise Broken(f"{where} has {words}, which a picture on the sites may not have.")
+
+
 def picture_size(name: str, data: bytes) -> tuple[int, int]:
-    """A drawing's own width and height, so the page keeps its place before it loads; and a check that it is a plain
-    picture: an SVG with no script, no style, no link and no handler; a PNG that is a PNG."""
+    """A picture's own width and height, so the page keeps its place before it loads; and a check that it is a plain
+    picture: an SVG with nothing in NEVER_IN_A_PICTURE; a PNG that is a PNG."""
     if name.endswith(".png"):
         if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
             raise Broken(f"site/src/art/{name} is not a PNG.")
         return struct.unpack(">II", data[16:24])
     text = data.decode("utf-8")
-    for never in (r"<script", r"<style", r"\sstyle=", r"\shref=", r"\son[a-z]+=", r"<foreignObject", r"<image", r"@import", r"url\(\s*['\"]?(https?:)?//"):
-        if re.search(never, text, flags=re.I):
-            raise Broken(f"site/src/art/{name} has something a drawing may not: {never.replace(chr(92), '')}.")
+    check_plain_svg(f"site/src/art/{name}", text)
     root = re.search(r"<svg\b[^>]*>", text)
     if not root:
         raise Broken(f"site/src/art/{name} is not an SVG.")
@@ -302,26 +328,26 @@ def picture_size(name: str, data: bytes) -> tuple[int, int]:
 
 
 def art_files() -> dict[str, tuple[str, bytes, int, int]]:
-    """{name: (its file on the site, its bytes, width, height)} for each station drawing in site/src/art/."""
+    """{name: (its file on the site, its bytes, width, height)} for each station picture in site/src/art/."""
     folder, found = SRC / "art", {}
     for file in sorted(folder.iterdir()) if folder.is_dir() else []:
-        if file.name.startswith("."):
+        if file.name.startswith(".") or file.name in ART_NOTICES:
             continue
         if file.stem not in ART or file.suffix not in ART_KINDS:
-            raise Broken(f"site/src/art/{file.name} is not a drawing the builder knows: each is named in ART in site/build.py, as .svg or .png.")
+            raise Broken(f"site/src/art/{file.name} is not a station picture the builder knows: each is named in ART in site/build.py, as .svg or .png, and a licence notice beside them in ART_NOTICES.")
         if file.stem in found:
-            raise Broken(f"site/src/art/ has two drawings called {file.stem}: keep one.")
+            raise Broken(f"site/src/art/ has two pictures called {file.stem}: keep one.")
         data = file.read_bytes()
         width, height = picture_size(file.name, data)
         found[file.stem] = (f"art/{file.stem}.{fingerprint(data)}{file.suffix}", data, width, height)
     missing = sorted(set(ART) - set(found))
     if missing:
-        raise Broken(f"site/src/art/ has no drawing for {', '.join(missing)}.")
+        raise Broken(f"site/src/art/ has no picture for {', '.join(missing)}.")
     return found
 
 
 class Filler:
-    """Fills the {{…}} places in a page's words: the station drawings, links to guides and files (checked as they
+    """Fills the {{…}} places in a page's words: the station pictures, links to guides and files (checked as they
     are written), the guides' list and the form."""
 
     def __init__(self, guides: Guides, art: dict | None = None):
@@ -333,7 +359,7 @@ class Filler:
             what, arg = m.group(1), m.group(2)
             if what == "art":
                 if arg not in self.art:
-                    raise Broken(f"site/src/{name}: there is no drawing called {arg}.")
+                    raise Broken(f"site/src/{name}: there is no station picture called {arg}.")
                 file, _, width, height = self.art[arg]
                 return (f'<img class="art" src="/{file}" alt="{html.escape(ART[arg], quote=True)}" width="{width}" height="{height}" '
                         'loading="lazy" decoding="async">')
@@ -457,7 +483,9 @@ def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
     for site in ("org", "com"):
         files = sites[site]
         files[css] = css_bytes
-        files["favicon.svg"] = (SRC / "favicon.svg").read_bytes()
+        icon = (SRC / "favicon.svg").read_bytes()
+        check_plain_svg("site/src/favicon.svg", icon.decode("utf-8"))
+        files["favicon.svg"] = icon
         for name in sorted(p.name for p in SRC.glob(f"{site}-*.html")):
             meta, body = source_page(name)
             filled = filler(name, body)

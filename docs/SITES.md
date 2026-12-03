@@ -5,7 +5,7 @@ Open Factory Floor has two small websites, both built from this repository and s
 - **openfactoryfloor.org** is the open-source home: what the factory is, how it works, how to set it up yourself for free, every guide in this `docs/` folder (each made into a page, so there is one copy to keep right), and how to contribute.
 - **openfactoryfloor.com** is the commercial side. For now it is one page saying hosted floors are coming, with a form to register interest, and a page saying exactly what happens to what is typed in it.
 
-Both are plain HTML, one small stylesheet, six station drawings and, on the .com only, one small script for the form. Nothing is loaded from anybody else's servers, and there are no cookies and no trackers. How they look, and the rules for changing that, are in [the look of the sites](DESIGN.md).
+Both are plain HTML, one small stylesheet, six station icons and, on the .com only, one small script for the form. Nothing is loaded from anybody else's servers, and there are no cookies and no trackers. How they look, and the rules for changing that, are in [the look of the sites](DESIGN.md).
 
 ## What is where
 
@@ -13,7 +13,7 @@ Both are plain HTML, one small stylesheet, six station drawings and, on the .com
 |---|---|
 | [`site/build.py`](../site/build.py) | Builds both sites into `site/out/org/` and `site/out/com/` (not kept in git) |
 | [`site/src/`](../site/src) | The words of each page (`org-*.html`, `com-*.html`), the stylesheet, the icon and the form's script |
-| [`site/src/art/`](../site/src/art) | The six station drawings, one file each. They are stand-ins for commissioned artwork: [replacing one](DESIGN.md#replacing-a-station-drawing) is replacing its file |
+| [`site/src/art/`](../site/src/art) | The six station icons, one file each, from the Phosphor set (its MIT licence notice is beside them): [replacing one](DESIGN.md#replacing-a-station-icon) is replacing its file |
 | [`site/markup.py`](../site/markup.py) | Turns the guides' Markdown into HTML |
 | [`hosting/contact/handler.py`](../hosting/contact/handler.py) | The form's backend: a small AWS Lambda function that sends one email through Amazon SES |
 | [`hosting/aws_site.py`](../hosting/aws_site.py) | Makes, publishes and removes the sites and the form's backend on AWS |

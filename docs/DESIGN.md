@@ -2,13 +2,13 @@
 
 How openfactoryfloor.org and openfactoryfloor.com look, and the rules for changing them. The look is called Control Room: the sites should feel like the control room of a modern plant, calm, exact and dark, with colour used only to say what state something is in.
 
-Everything here is in one stylesheet, [`site/src/style.css`](../site/src/style.css), and the six station drawings in [`site/src/art/`](../site/src/art). [The two sites](SITES.md) says how they are built and published.
+Everything here is in one stylesheet, [`site/src/style.css`](../site/src/style.css), and the six station icons in [`site/src/art/`](../site/src/art). [The two sites](SITES.md) says how they are built and published.
 
 ## Four principles
 
 1. **Show the real thing.** Pictures are the product: the line, a change, a record. Nothing is drawn only to decorate.
 2. **Colour is a signal.** Amber, green and red each mean one state, everywhere. If nothing needs saying, there is no colour.
-3. **Lines, not boxes.** Structure comes from hairlines and space. Panels are kept for things that are instruments: the line, a terminal, a form, a drawing.
+3. **Lines, not boxes.** Structure comes from hairlines and space. Panels are kept for things that are instruments: the line, a terminal, a form.
 4. **Plain words.** Short sentences, honest about what is early. The mono face is for labels and facts, never for effect.
 
 ## Colours
@@ -18,7 +18,7 @@ Dark only. There is one look, and the pages say `color-scheme: dark`. Each colou
 | Token | Value | What it is for |
 |---|---|---|
 | `--floor` | `#0A0C0F` | The page |
-| `--panel` | `#0E1216` | Instruments: the line, terminals, the form, behind a drawing |
+| `--panel` | `#0E1216` | Instruments: the line, terminals, the form |
 | `--rule-faint` | `#1E242C` | Between rows; under the header; between sections |
 | `--rule` | `#2A323C` | Round a panel |
 | `--rule-strong` | `#343D49` | Over a ruled entry; round a quiet button |
@@ -29,12 +29,12 @@ Dark only. There is one look, and the pages say `color-scheme: dark`. Each colou
 | `--work` | `#FFB224` | Amber: in work, waiting, needs attention. Also the one primary button |
 | `--pass` | `#3DD68C` | Green: passed, open, well |
 | `--back` | `#FF8A90` | Red: sent back, refused, failed |
-| `--brass` | `#C8A15A` | Drawings only: fittings, rims, rivets |
-| `--steel` | `#5A6673` | Drawings only, and the belt: the machines' line. Also the edge of a form field |
+| `--brass` | `#C8A15A` | Pictures only: the station icons, baked into their files |
+| `--steel` | `#5A6673` | The belt in the line panel, the edge of a form field, and the underline of a link |
 
 A few more tones are named in the stylesheet for one job each (the ground behind code in a sentence, the ground and edge of a note, the dot grid). Every text colour is at least 4.5 to 1 against the ground it sits on; the dim label colour passes on the floor and on a panel, and nowhere lighter.
 
-Colour is only ever a state or the primary button. A heading, a link or a border that wants to stand out does so by weight, size or space, never by colour. There are no gradients, with one exception: the faint dot grid behind a page's opening.
+Colour is only ever a state, the primary button, or what you are acting on: a link turns amber while the pointer is on it, and whatever has the keyboard's focus shows an amber outline. The station icons are brass, the one colour kept for pictures. A heading, a link or a border that wants to stand out at rest does so by weight, size or space, never by colour. There are no gradients, with one exception: the faint dot grid behind a page's opening.
 
 ## Type
 
@@ -51,13 +51,13 @@ The sites use the reader's own system fonts, set once as two custom properties: 
 - Sections are separated by a hairline and generous space (64 to 112 px), not by boxes or backgrounds. A section that is itself an instrument (the floor, the form) may sit on the panel colour.
 - A guide is three columns on a wide screen: the menu of guides, the article (at most 720 px), and "on this page". Narrower, "on this page" folds into the top of the article; narrower still, the menu folds too, above the article.
 - Nothing makes the page scroll sideways, down to 360 px. A wide table, a long line of code or the line panel scrolls inside its own box.
-- Every link, button and field can be reached by keyboard and shows an amber outline when it is. Every target is at least 44 px tall. Nothing moves, so there is nothing for "reduce motion" to stop; the stylesheet still switches any animation off when it is asked.
+- Every link, button and field can be reached by keyboard and shows an amber outline when it is. Every button, form field, link in the header and footer, and link in a guide's menu or contents is at least 44 px tall; a link inside a sentence is as tall as its line. Nothing moves, so there is nothing for "reduce motion" to stop; the stylesheet still switches any animation off when it is asked.
 
 ## Components
 
-- **Buttons.** One primary button per view, amber with dark words. Every other button is quiet: an outline and the text colour.
+- **Buttons.** The primary action is amber with dark words. A page has one primary action, though it may be offered twice when both lead to the same place (the .com has it in the header and in the opening). Every other button is quiet: an outline and the text colour.
 - **A ruled entry.** A hairline above, then a label, a title and a few words. Used for lists of things: what you need, ways to help, what you would get, the guides.
-- **A panel.** The panel ground, a thin edge and small rounded corners. Kept for instruments: the line, the hosted floor example, terminals, the form, the station drawings.
+- **A panel.** The panel ground, a thin edge and small rounded corners. Kept for instruments: the line, the hosted floor example, terminals, the form.
 - **A terminal.** A panel with the name "Terminal" in a label and commands in the mono face, each prompt in amber. Code from a guide is a plain panel, since it is not always a command.
 - **A note.** A dark amber ground and edge with a small amber square: something to notice before going on. In a guide, a quoted block (`>`) is drawn as a note.
 - **A table.** No outer box: labels in mono capitals over a strong rule, rows divided by faint ones, the first column in the text colour. It scrolls in its own box when it is too wide.
@@ -70,33 +70,50 @@ The sites use the reader's own system fonts, set once as two custom properties: 
 
   A round lamp is used for something live (the watch, a running line), and a short green bar for a gate that is open.
 
-## Drawing the factory
+## Pictures
 
-The station drawings show the six stations every change passes or can pass: hoppers, your tests, the independent review, the release gate, the watch and the record. Each is one machine on the shared belt.
+### The stations
 
-- **Draw** each station as one machine on the shared belt, in steel and brass line, flat and front-on, like a schematic. A change is a small square, with its number where there is room.
-- **Use** one line weight, square corners on work, and round shapes only for lamps, lenses and dials. Colour comes in only as a state: an amber lamp is in work, a green lamp has passed.
+Each of the six stations a change passes or can pass (hoppers, your tests, the independent review, the release gate, the watch and the record) is shown by one icon, all from one set: [Phosphor](https://phosphoricons.com), thin weight, used under the MIT licence. Its notice is kept beside them as [`site/src/art/LICENSE-phosphor.txt`](../site/src/art/LICENSE-phosphor.txt), as that licence asks; it is not published on the sites.
+
+| Station | Icon |
+|---|---|
+| Hoppers | Funnel |
+| Your tests | Test tube |
+| Independent review | Magnifying glass |
+| Release gate | Traffic signal |
+| The watch | Pulse |
+| The record | Scroll |
+
+On the .org home each icon is about 88 px square, in brass, left-aligned above its label, title and words, with a hairline above the entry and nothing behind it. Three sit side by side on a wide screen, and they stack on a narrow one.
+
+### Replacing a station icon
+
+Each icon is one file in [`site/src/art/`](../site/src/art): `hopper`, `tests`, `review`, `gate`, `watch` and `record`. To replace one, replace its file and build.
+
+- Take the replacement from the same set and weight, so the six still look like one family. Phosphor's files say `fill="currentColor"`; the pages show each file through `<img>`, where that colour cannot reach it, so write the brass in: `fill="#C8A15A"`. Leave the drawing itself as it is.
+- The file may be an SVG or a PNG (`gate.svg` or `gate.png`, never both). Changing the kind is changing the file and nothing else; another kind would need its type added to `hosting/aws_site.py` first. A square picture fits best.
+- An SVG must be a plain picture. The builder refuses one with a script, a style, any `href` (however it is prefixed), an event handler, an animation (`<set>`, `<animate>` and the rest), `<use>`, `<foreignObject>`, an embedded image or other content, a document type or entity, or anything fetched from a web address. It checks the site's icon, `site/src/favicon.svg`, the same way. It should say its `width` and `height`, or at least its `viewBox`.
+- The words that say what each icon shows, for whoever cannot see it, are in `ART` in [`site/build.py`](../site/build.py). Keep them short and honest ("A funnel."), and change them if the new picture shows something else.
+- If an icon comes from another set, keep that set's licence notice beside it too, name it in `ART_NOTICES` in `site/build.py` so the builder lets it stay without publishing it, and credit the set here.
+
+Each icon is published with a fingerprint in its name, so a new one is seen at once and an old one can be cached for a year.
+
+### Drawing the line
+
+The example line on the .org home is the one drawing left on the sites: stations as housings over one shared belt, as the factory app draws a project. Its rules:
+
+- **Draw** each station as a housing over the shared belt, flat and front-on, like a schematic. A change is a small square, with its number where there is room.
+- **Use** one line weight, square corners on work, and round shapes only for lamps. Colour comes in only as a state: amber in work, green passed, red sent back.
 - **Never** draw crates with planks, chimneys, robots, hard hats, hazard stripes or faces. A glow is allowed only on a lit lamp or beam.
-- **Never** use colour without a state, gradients, or a picture that shows nothing true about the product.
-
-The drawings now on the sites are stand-ins, to be replaced by commissioned artwork that follows these rules.
-
-### Replacing a station drawing
-
-Each drawing is one file in [`site/src/art/`](../site/src/art): `hopper`, `tests`, `review`, `gate`, `watch` and `record`. To replace one, replace its file and build. The page shows it 3 wide by 2 high, on the panel colour, so a picture of that shape fits best.
-
-- The file may be an SVG or a PNG (`gate.svg` or `gate.png`, never both). Changing the kind is changing the file and nothing else; another kind would need its type added to `hosting/aws_site.py` first.
-- An SVG must be a plain picture: no script, no `style`, no links, no embedded images and no handlers. The builder refuses one that has any, since the sites' Content-Security-Policy would refuse it anyway. It should say its `width` and `height`, or at least its `viewBox`.
-- The words that say what each drawing shows, for whoever cannot see it, are in `ART` in [`site/build.py`](../site/build.py). If the new picture shows something different, change its words there too.
-
-Each drawing is published with a fingerprint in its name, so a new one is seen at once and an old one can be cached for a year.
+- **Never** use colour without a state, gradients, or a picture that shows nothing true about the product. The line is an example, and its caption says so.
 
 ## Nothing from elsewhere
 
 The sites load nothing from any other site: no fonts, scripts, images or stylesheets. Their Content-Security-Policy (`hosting/aws_site.py`) lets a page load only its own stylesheet, its own script and its own images, and refuses any style or script written into the page. So:
 
 - every style lives in `site/src/style.css`, as a class; a page never carries a `style` attribute or a `<style>` block;
-- a drawing written into a page (the brand mark, the belt) uses only SVG attributes such as `fill` and `stroke`, never `style`;
+- a picture written into a page (the brand mark, the belt) uses only SVG attributes such as `fill` and `stroke`, never `style`;
 - fonts are the reader's own until a face is added to the site's own files.
 
 This keeps the pages fast, keeps them working when another site is down, and means nobody else learns who reads them.

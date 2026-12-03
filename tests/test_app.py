@@ -271,7 +271,7 @@ class Page(unittest.TestCase):
         page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
         self.assertNotIn("innerHTML", page)
         self.assertNotIn("http://", page.replace("http://www.w3.org/2000/svg", ""))       # the drawing's namespace is a name, not a fetch
-        self.assertEqual(page.count("<script"), 1)
+        self.assertEqual(page.count("<script"), 2)                   # the page's own, and the few lines in its head that put on a person's own theme (factory/themes.py)
         self.assertNotIn(' src="', page)
         self.assertIn('fetch("/api/v1/" + path)', page)
         self.assertNotIn("setInterval", page)                        # it never reads GitHub by itself, and nothing ticks

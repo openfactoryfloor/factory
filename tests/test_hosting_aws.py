@@ -1885,5 +1885,66 @@ class TheSecretGivenByMistake(unittest.TestCase):
         self.assertNotIn("factory/no-such-one", said)                # a name that is not there is not said back either
 
 
+class Themes(unittest.TestCase):
+    """The floor's own theme: one plain setting, set and taken away like the others, and every other setting kept."""
+    def setUp(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+
+    def test_a_theme_is_set_and_taken_away_and_nothing_else_changes(self):
+        cloud = Cloud(service("shop", version="0.83.0", secret=SECRET, FACTORY_DECIDE="1", FACTORY_SESSIONS_KEY=KEY, GITHUB_REPOSITORIES="example/shop,example/till"), service("trial", version="0.83.0"),
+                      images=("0.83.0",))
+        before = json.loads(json.dumps(config_of(cloud, "shop")))
+        code, said = run(cloud, "update", "shop", "--theme", "control-room")
+        self.assertEqual(code, 0, said)
+        self.assertIn("shop: updating, its theme control-room…", said)
+        after = json.loads(json.dumps(config_of(cloud, "shop")))
+        self.assertEqual(after["RuntimeEnvironmentVariables"].pop("FACTORY_THEME"), "control-room")
+        self.assertEqual(after, before)                                      # deciding, the projects, the key, the secret's reference, the port: all as they were
+        self.assertNotIn("FACTORY_THEME", env_of(cloud, "trial"))
+        for argv in (("--version", "0.83.0"), ("--decide", "off"), ("--repo", "example/shop"), ("--secret", "none"), ("--keep-sign-ins", "on")):
+            self.assertEqual(run(cloud, "update", "shop", *argv)[0], 0, argv)
+            self.assertEqual(env_of(cloud, "shop")["FACTORY_THEME"], "control-room", argv)      # every other change keeps it
+        self.assertEqual(run(cloud, "update", "shop", "--theme", "classic")[0], 0)
+        self.assertNotIn("FACTORY_THEME", env_of(cloud, "shop"))             # classic is the floor without the setting
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--theme", "classic")
+        self.assertEqual((code, cloud.did[since:]), (0, []))
+        self.assertIn("already so, left alone", said)
+
+    def test_a_theme_is_refused_before_anything_is_touched_when_it_is_unknown_or_the_floor_too_old(self):
+        for argv, words in ((("update", "shop", "--theme", "nosuch"), "There is no theme called 'nosuch'. The themes are: classic, control-room."),
+                            (("update", "shop", "--theme", "control-room"), "shop would run version 0.57.0, which does not have the theme control-room: it first came with 0.83.0."),
+                            (("update", "--all", "--theme", "control-room"), "would run version 0.57.0"),
+                            (("update", "shop", "--theme", "control-room", "--version", "0.56.0"), "would run version 0.56.0")):
+            cloud = Cloud(service("shop", version="0.57.0"), service("new", version="0.83.0"), images=("0.56.0", "0.57.0", "0.83.0"))
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did), (2, []), argv)
+            self.assertIn(words, said)
+        cloud = Cloud(service("shop", version="0.57.0"), images=("0.57.0", "0.83.0"))
+        self.assertEqual(run(cloud, "update", "shop", "--theme", "control-room", "--version", "0.83.0")[0], 0)      # with a version that has it
+        self.assertEqual(env_of(cloud, "shop")["FACTORY_THEME"], "control-room")
+        self.assertEqual(run(Cloud(service("shop", version="0.57.0")), "update", "shop", "--theme", "classic")[0], 0)   # classic needs no setting: any version
+
+    def test_a_floor_is_made_with_its_theme_and_one_already_there_keeps_its_own(self):
+        args = ("create", "shop", "--repo", "example/shop", "--address", "https://shop.floor.example.com", "--client-id", "Iv23abcdefgh", "--version", "0.83.0")
+        cloud = Cloud(images=("0.83.0",))
+        code, said = run(cloud, *args, "--theme", "control-room")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(env_of(cloud, "shop")["FACTORY_THEME"], "control-room")
+        code, said = run(cloud, *args, "--theme", "classic")
+        self.assertEqual(code, 0, said)
+        self.assertIn("so --theme was not used: `update shop --theme classic`", said)
+        self.assertEqual(env_of(cloud, "shop")["FACTORY_THEME"], "control-room")
+        cloud = Cloud(images=("0.83.0",))
+        self.assertEqual(run(cloud, *args)[0], 0)
+        self.assertNotIn("FACTORY_THEME", env_of(cloud, "shop"))
+        for theme, version, words in (("nosuch", "0.83.0", "no theme called"), ("control-room", "0.57.0", "does not have the theme")):
+            cloud = Cloud(images=("0.57.0", "0.83.0"))
+            code, said = run(cloud, *args[:-1], version, "--theme", theme)
+            self.assertEqual((code, cloud.did), (2, []))
+            self.assertIn(words, said)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,24 +1,44 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="classic" data-floor-theme="classic">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Open Factory Floor</title>
+<!-- THEMES BEGIN: written from factory/themes.json by `python3 -m factory.themes`. Change that file and run it; do not change this by hand. -->
 <style>
+  /* The themes: named colours and fonts. A theme changes how the floor looks, never what it means. */
   :root {
-    --floor: #efece3; --card: #fffdf8; --ink: #23211d; --soft: #6a655a; --rule: #d6d0c0;
-    --steel: #8f96a3; --steel-dark: #5d6470; --steel-light: #c9ced6; --belt: #3b3f47; --belt-mark: #7a808c; --on-steel: #3a3d44;
-    --crate: #ead9b8; --crate-edge: #9a7b45; --crate-ink: #2c2110;
-    --go: #2e9e63; --wait: #e0a12b; --stop: #d2493b; --idle: #a9a59a;
-    --plate: #23211d; --plate-ink: #f4f1e8; --accent: #1f4e79;
+    --floor: #efece3; --card: #fffdf8; --ink: #23211d; --soft: #6a655a; --rule: #d6d0c0; --steel: #8f96a3; --steel-dark: #5d6470; --steel-light: #c9ced6;
+    --belt: #3b3f47; --belt-mark: #7a808c; --on-steel: #3a3d44; --crate: #ead9b8; --crate-edge: #9a7b45; --crate-ink: #2c2110; --crate-state-ink: #2c2110;
+    --go: #2e9e63; --wait: #e0a12b; --stop: #d2493b; --idle: #a9a59a; --mark-ink: #ffffff; --plate: #23211d; --plate-ink: #f4f1e8; --accent: #1f4e79;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace; --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --floor: #17181c; --card: #1f2127; --ink: #ecebe6; --soft: #a19f97; --rule: #353842;
-      --steel: #6f7684; --steel-dark: #474c57; --steel-light: #969ca8; --belt: #3f4552; --belt-mark: #9aa1b0; --on-steel: #15161a;
-      --crate: #d8c39a; --crate-edge: #8a6c3a; --crate-ink: #20180a;
-      --plate: #ecebe6; --plate-ink: #17181c; --accent: #8fbce6; color-scheme: dark; }
+    :root {
+      --floor: #17181c; --card: #1f2127; --ink: #ecebe6; --soft: #a19f97; --rule: #353842; --steel: #6f7684; --steel-dark: #474c57; --steel-light: #969ca8;
+      --belt: #3f4552; --belt-mark: #9aa1b0; --on-steel: #15161a; --crate: #d8c39a; --crate-edge: #8a6c3a; --crate-ink: #20180a; --crate-state-ink: #ecebe6;
+      --go: #2e9e63; --wait: #e0a12b; --stop: #d2493b; --idle: #a9a59a; --mark-ink: #ffffff; --plate: #ecebe6; --plate-ink: #17181c; --accent: #8fbce6;
+      --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace; --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color-scheme: dark;
+    }
   }
+  :root[data-theme="control-room"] {
+    --floor: #0a0c0f; --card: #0e1216; --ink: #e8ecf1; --soft: #a3aeba; --rule: #2a323c; --steel: #5a6673; --steel-dark: #3e4855; --steel-light: #7d8996;
+    --belt: #1e242c; --belt-mark: #5a6673; --on-steel: #0a0c0f; --crate: #b6c0cb; --crate-edge: #5a6673; --crate-ink: #0a0c0f; --crate-state-ink: #e8ecf1;
+    --go: #3dd68c; --wait: #ffb224; --stop: #ff8a90; --idle: #5a6673; --mark-ink: #0a0c0f; --plate: #343d49; --plate-ink: #e8ecf1; --accent: #a9c4de;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color-scheme: dark;
+  }
+</style>
+<script>
+"use strict";
+const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room", "label": "Control room"}], THEME_KEY = "factory.theme";
+// A person's own theme, kept in this browser alone and never sent anywhere, put on before anything is drawn. Only
+// the name of a theme the app ships is taken; anything else in the browser's storage, or none, leaves the floor's own.
+(() => { let mine = null; try { mine = localStorage.getItem(THEME_KEY); } catch (e) { /* a browser that keeps nothing */ }
+  if (THEMES.some(t => t.name === mine)) document.documentElement.setAttribute("data-theme", mine); })();
+</script>
+<!-- THEMES END -->
+<style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body { margin: 0; background: var(--floor); color: var(--ink); font: 15px/1.45 var(--sans); }
@@ -69,12 +89,12 @@
   .crate text { fill: var(--crate-ink); font: 600 11px var(--mono); text-anchor: middle; pointer-events: none; }
   .crate.c-stop rect { fill: color-mix(in srgb, var(--stop) 55%, var(--card)); stroke: var(--stop); stroke-width: 2; }
   .crate.c-wait rect { fill: color-mix(in srgb, var(--wait) 70%, var(--card)); stroke: color-mix(in srgb, var(--wait) 60%, var(--ink)); stroke-width: 2; }
-  @media (prefers-color-scheme: dark) { .crate.c-go text, .crate.c-stop text { fill: var(--ink); } }      /* their crates are dark there: a light number */
+  .crate.c-go text, .crate.c-stop text { fill: var(--crate-state-ink); }      /* their own number colour: a light one where their crates are dark */
   .crate.c-go rect { fill: color-mix(in srgb, var(--go) 45%, var(--card)); stroke: var(--go); stroke-width: 2; }
   .tag { display: none; } .crate.binned .tag { display: inline; } .tag polygon { fill: var(--steel-dark); stroke: var(--card); stroke-width: 1; } .tag line { stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
   .mark { opacity: 0; transition: opacity .15s; pointer-events: none; } .mark.on { opacity: 1; }
   .mark circle { fill: var(--go); stroke: var(--card); stroke-width: 1.5; } .mark.cross circle { fill: var(--stop); } .mark.hold circle { fill: var(--wait); }
-  .mark path { stroke: #fff; stroke-width: 2.2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+  .mark path { stroke: var(--mark-ink); stroke-width: 2.2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
   .crate.draft rect { stroke-dasharray: 4 3; stroke-width: 2; } .key i.k-draft { border-style: dashed; }
   .crate.raw rect { fill: var(--card); stroke: var(--steel-dark); stroke-dasharray: 3 2; } .crate.raw text { fill: var(--soft); }
   .crate:hover rect, .crate:focus rect { filter: brightness(1.12); }
@@ -136,6 +156,8 @@
   #wins .win th:first-child, #wins .win td:first-child { text-align: left; padding-left: 0; white-space: normal; overflow-wrap: anywhere; }
   #wins .win svg.moved { width: 100%; height: 56px; margin: 4px 0 6px; } #wins .win svg.moved rect { fill: var(--accent); } #wins .win svg.moved rect:hover { fill: var(--ink); } #wins .win svg.moved line { stroke: var(--rule); stroke-width: 1; }
   footer { color: var(--soft); font-size: 12px; padding: 4px 22px 16px; }
+  .look { white-space: nowrap; margin-left: 6px; } .look select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 2px 6px; margin-left: 4px; }
+  select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -183,7 +205,7 @@
 <section id="logbox" hidden><h2>The history, to read</h2><ol id="log"></ol></section>
 <div id="shade" hidden></div>
 <div id="wins"></div>
-<footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written.</footer>
+<footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written. <span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you. Kept in this browser only: it changes nothing for anybody else, and nothing about what the floor says."></select></span></footer>
 <script>
 "use strict";
 // Every word that came from a project (a title, a reviewer's note, a label) is put on the page as text, never as markup.
@@ -198,6 +220,24 @@ const BELT = 232, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: h
 const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 let shape = null, state = null, past = null, project = null, at = null, playing = false, reading = false, running = 0, speed = 1, W = 1400, G = {};
 let fits = true, svg = null, crateLayer = null, outText = null, unsureText = null, crates = new Map(), where = new Map(), spots = {}, arms = {}, lamps = {}, counts = {};
+
+/* ── the theme ──────────────────────────────────────────────────────────────── */
+// The floor's own theme is the one whoever runs it chose (the page names it); a person may choose another for
+// themselves. That choice is kept in this browser alone (THEME_KEY), never sent to the server, and changes only how
+// the page looks here: what a colour means, and every word and number, stay the same in every theme.
+(() => {
+  const pick = document.getElementById("theme"), root = document.documentElement, known = name => THEMES.some(t => t.name === name);
+  const floorTheme = known(root.getAttribute("data-floor-theme")) ? root.getAttribute("data-floor-theme") : THEMES[0].name;
+  pick.append(new Option("Floor default (" + THEMES.find(t => t.name === floorTheme).label + ")", ""));
+  for (const t of THEMES) pick.append(new Option(t.label, t.name));
+  let mine = null; try { mine = localStorage.getItem(THEME_KEY); } catch (e) { /* a browser that keeps nothing */ }
+  pick.value = known(mine) ? mine : "";
+  pick.addEventListener("change", () => {
+    const chosen = known(pick.value) ? pick.value : "";
+    root.setAttribute("data-theme", chosen || floorTheme);
+    try { if (chosen) localStorage.setItem(THEME_KEY, chosen); else localStorage.removeItem(THEME_KEY); } catch (e) { /* kept for as long as the page is open */ }
+  });
+})();
 
 /* ── the drawer ─────────────────────────────────────────────────────────────── */
 // What has happened at each place on the floor, from the kept history: which steps belong to it.

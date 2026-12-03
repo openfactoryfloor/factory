@@ -1898,5 +1898,51 @@ class TheImage(unittest.TestCase):
         self.assertTrue(callable(on_lambda.handler))
 
 
+class Themes(unittest.TestCase):
+    """The floor's own theme on Lambda: one of the settings this tool holds, so every other change sends it back."""
+    def test_a_theme_is_set_and_taken_away_in_the_settings_sent_back_whole(self):
+        cloud = Cloud(images=("0.83.0-lambda",)).function(version="0.83.0", FACTORY_DECIDE="1", GITHUB_REPOSITORIES="example/shop,example/till")
+        before = dict(env_of(cloud))
+        code, said = run(cloud, "update", "shop", "--theme", "control-room")
+        self.assertEqual((code, did(cloud)), (0, ["lambda update-function-configuration"]), said)
+        self.assertIn("its theme is now control-room", said)
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_THEME": "control-room"})
+        for argv in (("--decide", "off"), ("--repo", "example/shop"), ("--secret", "floor/sign-in"), ("--secret", "none")):
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual(code, 0, said)
+            self.assertEqual(env_of(cloud)["FACTORY_THEME"], "control-room", argv)       # every other change keeps it
+        self.assertIn("FACTORY_THEME", tool.SETTINGS)                    # one of the settings the tool holds and sends back
+        self.assertEqual(run(cloud, "update", "shop", "--theme", "classic")[0], 0)
+        self.assertNotIn("FACTORY_THEME", env_of(cloud))
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--theme", "classic")
+        self.assertEqual((code, cloud.did[since:]), (0, []))
+        self.assertIn("already so, left alone", said)
+
+    def test_a_theme_is_refused_before_anything_is_touched_when_it_is_unknown_or_the_floor_too_old(self):
+        for argv, words in ((("update", "shop", "--theme", "nosuch"), "There is no theme called 'nosuch'."),
+                            (("update", "shop", "--theme", "control-room"), "shop would run version 0.74.0, which does not have the theme control-room"),
+                            (("update", "--all", "--theme", "control-room", "--version", "0.75.0"), "would run version 0.75.0")):
+            cloud = Cloud().function()
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did), (2, []), argv)
+            self.assertIn(words, said)
+
+    def test_a_floor_is_made_with_its_theme(self):
+        made = ("create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--version", "0.83.0")
+        cloud = Cloud(images=("0.83.0-lambda",))
+        code, said = run(cloud, *made, "--theme", "control-room")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(env_of(cloud)["FACTORY_THEME"], "control-room")
+        code, said = run(cloud, *made)
+        self.assertEqual(code, 0, said)
+        self.assertIn("so --theme was not used", said)
+        self.assertEqual(env_of(cloud)["FACTORY_THEME"], "control-room")
+        cloud = Cloud()
+        code, said = run(cloud, *CREATE, "--theme", "control-room")
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("does not have the theme control-room: it first came with 0.83.0", said)
+
+
 if __name__ == "__main__":
     unittest.main()

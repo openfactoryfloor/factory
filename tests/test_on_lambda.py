@@ -1251,5 +1251,15 @@ class AcrossAFreeze(unittest.TestCase):
         self.assertEqual((len(world.read), world.api.asked), (1, asked))      # a long-lived copy would have read GitHub there and then
 
 
+class Themed(unittest.TestCase):
+    def test_a_function_serves_its_floors_theme_and_refuses_one_the_app_does_not_ship(self):
+        world = Function(self, FACTORY_THEME="control-room")
+        status, page, _, _ = read(world.copy()(event("GET", "/")))
+        self.assertEqual((status, page), (200, app.themes.page_for(pathlib.Path(app.PAGE).read_bytes(), "control-room")))
+        world = Function(self, FACTORY_THEME="nosuch")
+        self.assertEqual(read(world.copy()(event("GET", "/")))[0], 503)
+        self.assertIn("There is no theme called 'nosuch'", world.log())
+
+
 if __name__ == "__main__":
     unittest.main()

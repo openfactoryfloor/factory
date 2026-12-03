@@ -110,6 +110,10 @@ The example line on the .org home is the one drawing left on the sites: stations
 - **Never** draw crates with planks, chimneys, robots, hard hats, hazard stripes or faces. A glow is allowed only on a lit lamp or beam.
 - **Never** use colour without a state, gradients, or a picture that shows nothing true about the product. The line is an example, and its caption says so.
 
+## The app's Control room theme
+
+The factory app's floor has a theme called Control room, in these colours, for whoever runs a floor or chooses it for themselves. The app keeps its own rules for themes, and its own list of colours, in [Themes](THEMES.md): a theme changes how the floor looks, never what it means.
+
 ## Nothing from elsewhere
 
 The sites load nothing from any other site: no fonts, scripts, images or stylesheets. Their Content-Security-Policy (`hosting/aws_site.py`) lets a page load only its own stylesheet, its own script, its own images and its own fonts (`font-src 'self'`), and refuses any style or script written into the page. So:

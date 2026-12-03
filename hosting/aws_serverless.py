@@ -12,7 +12,7 @@ bucket, its keys, its images and its rules.
     python3 hosting/aws_serverless.py create shop --repo OWNER/REPO [--repo …] --client-id Iv23... --version 0.74.0 \\
                                                   [--decide] [--secret NAME] [--own-key] [--address https://NAME --zone ZONE] [--plan]
     python3 hosting/aws_serverless.py switch shop --zone ZONE [--was VALUE] [--plan]
-    python3 hosting/aws_serverless.py update [shop …|--all] [--version 0.75.0] [--decide on|off] [--repo …] [--secret NAME|none]
+    python3 hosting/aws_serverless.py update [shop …|--all] [--version 0.75.0] [--decide on|off] [--repo …] [--secret NAME|none] [--theme NAME]
     python3 hosting/aws_serverless.py update shop --shared-key | --own-key
     python3 hosting/aws_serverless.py list
     python3 hosting/aws_serverless.py cost shop [--days 7]
@@ -143,7 +143,7 @@ ASKS = {
     "apprunner": ("list-services", "describe-service", "describe-custom-domains"),
 }
 # The function's settings this tool gives, reads and sends back. Of any other it keeps the name alone, never the value.
-SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM")
+SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM", floor.THEME_VAR)
 
 # LIST PRICES, in US dollars, for `cost`. From AWS's public price lists for US East (N. Virginia) as remembered in
 # December 2026, and NOT checked against them since: check each at https://aws.amazon.com/lambda/pricing/,
@@ -366,7 +366,7 @@ def function_there(aws: Aws, name: str) -> dict | None:
                    f"This tool does not handle secrets, so nothing was changed. Put the secret in Secrets Manager, take that setting off the function by hand, and give `update {name} --secret NAME`.")
     return {"name": name, "arn": config.get("FunctionArn"), "state": config.get("State") or "Active", "updating": config.get("LastUpdateStatus") or "Successful", "env": env, "others": others,
             "version": uri.rsplit(":", 1)[-1][:-len(SUFFIX)], "image": uri, "address": env.get("FACTORY_HOSTED"), "repos": floor.repos_of(env), "decide": env.get("FACTORY_DECIDE") == "1",
-            "secret": env.get(SECRET_FROM) or None, "key": env.get(floor.KEY_VAR) or None, "role": (config.get("Role") or "").rsplit("/", 1)[-1],
+            "secret": env.get(SECRET_FROM) or None, "key": env.get(floor.KEY_VAR) or None, "theme": env.get(floor.THEME_VAR) or floor.PLAIN_THEME, "role": (config.get("Role") or "").rsplit("/", 1)[-1],
             "memory": config.get("MemorySize") or MEMORY, "arch": (config.get("Architectures") or ["x86_64"])[0], "timeout": config.get("Timeout"),
             "copies": (found.get("Concurrency") or {}).get("ReservedConcurrentExecutions")}
 
@@ -916,10 +916,11 @@ def how_to_look(host: str, domain: dict) -> list[str]:
 
 
 def create(aws: Aws, name: str, repos: list[str], client: str, version: str, decide: bool, secret: str | None = None, copies: int = COPIES, memory: int = MEMORY, timeout: int = TIMEOUT,
-           plain: bool = False, own_key: bool = False, host: str | None = None, zone: str | None = None) -> int:
+           plain: bool = False, own_key: bool = False, host: str | None = None, zone: str | None = None, theme: str = floor.PLAIN_THEME) -> int:
     """`host`, `zone`: an address of its own (`--address https://HOST --zone ZONE`), reached through an HTTP API, and
-    no function URL. Without them, the floor is at its function URL."""
+    no function URL. Without them, the floor is at its function URL. `theme`: the floor's own theme."""
     gateway = host is not None
+    floor.theme_fits(theme, version, name)
     if not gateway:
         new_enough(aws)                                  # first of all, and of the `aws` command alone: can it finish what it begins? (Only a function URL needs the newer one)
     account, region = aws.account(), aws.region()
@@ -943,6 +944,8 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
     if there:
         if secret:
             aws.say(f"{name} is already there, so --secret was not used: `update {name} --secret NAME` is what changes a floor that exists.")
+        if theme != there["theme"]:
+            aws.say(f"{name} is already there, so --theme was not used: `update {name} --theme {theme}` is what changes a floor that exists.")
         decide, secret = there["decide"], KEEP           # as it is: `update` is what changes a floor that exists
     elif secret:
         secret = floor.secret_there(aws, secret, account, region)
@@ -977,7 +980,8 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
         # Without its address (FACTORY_HOSTED): Lambda only says what the address is once the function is there.
         # A function without it answers every request 503 and does nothing else (factory/on_lambda.py).
         env = {"FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{floor.bucket_name(account)}/{name}", floor.KEY_VAR: key, "FACTORY_STORE": f"dynamodb://{table_name(name)}",
-               **({"FACTORY_DECIDE": "1"} if decide else {}), **({SECRET_FROM: secret} if secret else {}), **({"FACTORY_HOSTED": "https://" + host} if gateway else {})}
+               **({"FACTORY_DECIDE": "1"} if decide else {}), **({SECRET_FROM: secret} if secret else {}), **({"FACTORY_HOSTED": "https://" + host} if gateway else {}),
+               **({floor.THEME_VAR: theme} if theme != floor.PLAIN_THEME else {})}
         floor.set_repos(env, repos)
         asked = ["lambda", "create-function", "--function-name", fn, "--description", f"The hosted factory floor {name}", "--package-type", "Image", "--code", f"ImageUri={image_uri(account, region, version)}",
                  "--role", role, "--architectures", ARCH, "--memory-size", str(memory), "--timeout", str(timeout), "--environment", json.dumps({"Variables": env}), "--tags", "project=factory"]
@@ -1088,10 +1092,11 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
     return 0
 
 
-def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP) -> int:
-    """`key`: "shared" or "own", to move the floors named from the key they lock with to the other kind."""
-    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP:
-        raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key or --own-key.")
+def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP) -> int:
+    """`key`: "shared" or "own", to move the floors named from the key they lock with to the other kind. `theme`:
+    the floor's own theme (classic: the setting taken away)."""
+    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP:
+        raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key or --theme.")
     if version and not floor.has_image(aws, version + SUFFIX):
         raise Stop(f"There is no Lambda image for version {version} yet: make it with `image {version}`.")
     there = floors(aws)
@@ -1114,6 +1119,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                 raise Stop(f"{one['name']} does not run with the role this tool makes ({role_name(one['name'])}). Nothing was changed.")
         if key is not KEEP and not one["address"]:
             raise Stop(f"{one['name']} has no address yet: it was stopped part-way through being made. Nothing was changed: finish it with `create` and the same words first.")
+        if theme is not KEEP:
+            floor.theme_fits(theme, version or one["version"], one["name"])
     if secret is not KEEP and secret is not None:
         secret = floor.secret_there(aws, secret, account, region)
     # The key each floor is to have, asked for (and only asked for) before anything is touched: there already and
@@ -1145,6 +1152,10 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             env.pop(SECRET_FROM, None)
         elif secret is not KEEP:
             env[SECRET_FROM] = secret
+        if theme == floor.PLAIN_THEME:
+            env.pop(floor.THEME_VAR, None)
+        elif theme is not KEEP:
+            env[floor.THEME_VAR] = theme
         newer = bool(version) and version != one["version"]
         if env != one["env"]:
             not_ours(name, one["others"])
@@ -1186,7 +1197,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         elif changing and had:
             floor.give_leave(aws, role, [secret])        # the secret it had before is no longer its to read
         aws.say(f"{name}: " + ", ".join([*([f"now version {version}"] if newer else []), *([] if decide is None else [f"deciding {'on' if decide else 'off'}"]),
-                                          *([] if repos is None else [f"its projects are now {', '.join(repos)}"]),
+                                          *([] if repos is None else [f"its projects are now {', '.join(repos)}"]), *([] if theme is KEEP else [f"its theme is now {theme}"]),
                                           *([] if secret is KEEP else ["people sign in by code again; the secret itself is untouched" if secret is None else f"people sign in by one click, and it may read {secret} and no other secret"]),
                                           *([] if key is KEEP else [(f"it locks its sign-ins with the key floors here share ({SHARED_ALIAS})" if key == "shared" else f"it locks its sign-ins with a key of its own ({floor.key_alias(name)})")
                                                                     + (", which its role may use only for its own address" if moving else ", as before; its leave was written again, for its own address")])])
@@ -1575,6 +1586,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     new.add_argument("--copies", type=int, default=COPIES, help=f"how many copies may run at once (default {COPIES})")
     new.add_argument("--memory", type=int, default=MEMORY, help=f"MB of memory for each copy (default {MEMORY})")
     new.add_argument("--timeout", type=int, default=TIMEOUT, help=f"seconds one run may take, a reading of GitHub among them (default {TIMEOUT})")
+    new.add_argument("--theme", default=floor.PLAIN_THEME, help="the floor's own theme, its colours and fonts (default classic). Each person may still choose another for themselves")
     new.add_argument("--own-key", action="store_true", help="give the floor a KMS key of its own (about a dollar a month) and not the one key the floors here share")
     new.add_argument("--plain-trust", action="store_true", help="make the role one Lambda may take without the condition on the account. Only if `create` has said Lambda would not take "
                      "the role as this tool makes it (docs/SERVERLESS.md)")
@@ -1593,6 +1605,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     up.add_argument("--decide", choices=("on", "off"))
     up.add_argument("--repo", action="append", help="OWNER/REPO; the floor's projects become exactly the ones given")
     up.add_argument("--secret", help="the name or ARN of a Secrets Manager secret, or `none` to take it away")
+    up.add_argument("--theme", help="the floor's own theme: its colours and fonts, for everybody who has not chosen another for themselves")
     which = up.add_mutually_exclusive_group()
     which.add_argument("--shared-key", action="store_true", help="move the floors named to the one KMS key the floors here share. Everybody on them signs in again, once")
     which.add_argument("--own-key", action="store_true", help="give each floor named a KMS key of its own. Everybody on them signs in again, once")
@@ -1630,7 +1643,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             if args.all and args.names:
                 raise Stop("Name floors, or give --all: not both.")
             return update(aws, args.names, args.all, args.version, None if args.decide is None else args.decide == "on", floor.checked_repos(args.repo) if args.repo else None,
-                          KEEP if args.secret is None else None if args.secret == "none" else args.secret, "shared" if args.shared_key else "own" if args.own_key else KEEP)
+                          KEEP if args.secret is None else None if args.secret == "none" else args.secret, "shared" if args.shared_key else "own" if args.own_key else KEEP,
+                          KEEP if args.theme is None else floor.checked_theme(args.theme))
         if not floor.CLIENT.fullmatch(args.client_id):
             raise Stop("--client-id is the GitHub App's public client id (it starts with Iv), not a secret.")
         if not (1 <= args.copies <= 100 and 128 <= args.memory <= 3008 and 30 <= args.timeout <= 900):
@@ -1655,7 +1669,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                     f"the one {host} is in, and to have no record of that name yet: where a real run finds one, it stops before the last step and `switch` is what changes it.")
             aws = Aws(run=Pretend(say, region, host), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
         return create(aws, args.name, floor.checked_repos(args.repo), args.client_id, args.version, args.decide, None if args.secret in ("", "none") else args.secret, args.copies, args.memory, args.timeout,
-                      args.plain_trust, args.own_key, host, args.zone or None)
+                      args.plain_trust, args.own_key, host, args.zone or None, floor.checked_theme(args.theme))
     except Stop as e:
         print(str(e), file=sys.stderr)
         return 2

@@ -85,6 +85,21 @@ Nothing jumps across the floor. (Where waiting crates close up after one has lef
 
 The building is drawn at once, from the factory file. The floor is shown at once too, from the last reading that was kept (the top of the page says when it was made), while GitHub is read behind it; the newer reading replaces it when it is ready, unless you are watching the history, when it waits until you are back at "now" (a line above the floor says it has come, without moving the floor, and goes when "Back to now" shows it). While its tab is not in front the page asks nothing; it asks once when you come back to it, and takes up a reading that landed meanwhile. Only the very first reading, and "Read again", make you wait: up to a minute on a busy project. The page reads GitHub when it opens, when you press "Read again", and for up to twelve minutes after you decide something; otherwise not by itself ([why](#githubs-hourly-allowance)).
 
+## Themes
+
+**A theme changes how the floor looks, never what it means.** It is a set of colours and fonts, and nothing else. Green still means passed or open, amber still means waiting for a person, red still means sent back or failing, in every theme; each theme has its own shade of each, never the same shade for two of them. Every word, every number on a crate, and everything you can click stay the same.
+
+The app ships two:
+
+- **Classic**, the look the floor has always had: light on a light device and dark on a dark one, following the device.
+- **Control room**, dark on every device, in the colours of the Open Factory Floor sites.
+
+**The floor's own theme** is chosen by whoever runs it: `--theme control-room` (or the setting `FACTORY_THEME=control-room`). Without it a floor is Classic. A name the app does not ship is refused when the app starts, in words, and nothing is started.
+
+**Your own theme.** At the foot of the page, "Theme" lists the themes and "Floor default". What you choose there is kept in this browser only, under one name in its storage (`factory.theme`). It is never sent to the server, it changes nothing for anybody else, and it is put on before the floor is drawn, so the page does not flash the other theme first. Choose "Floor default" to go back to the floor's own. A browser that keeps nothing, or that holds a name the app does not ship, shows the floor's own.
+
+How a theme is made, and the rules every theme is held to, are in [Themes](THEMES.md).
+
 ## A change that clashes
 
 A change that has passed everything can still clash with what was merged after it was made. GitHub then cannot merge it. The floor asks GitHub about each passed change, and shows one that clashes among those waiting to be reworked, not among those waiting for a person to merge: its window says why, offers no merge, and still offers sending it back or rejecting it. Where GitHub has not worked it out yet, the change stays where it was.

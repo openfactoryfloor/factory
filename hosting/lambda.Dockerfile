@@ -25,7 +25,7 @@ COPY factory ${LAMBDA_TASK_ROOT}/factory
 #   FACTORY_HOSTED     the function's own address, https://ID.lambda-url.REGION.on.aws. Without it every request is answered 503
 #   FACTORY_STORE      dynamodb://TABLE. On Lambda a copy remembers nothing itself, so this is needed
 #   FACTORY_KEEP       s3://BUCKET/PREFIX, and FACTORY_SESSIONS_KEY, a KMS key: both needed by the store
-#   FACTORY_SIGN_IN, GITHUB_REPOSITORY or GITHUB_REPOSITORIES, FACTORY_DECIDE, FACTORY_LET_IN   as hosting/Dockerfile says
+#   FACTORY_SIGN_IN, GITHUB_REPOSITORY or GITHUB_REPOSITORIES, FACTORY_DECIDE, FACTORY_LET_IN, FACTORY_THEME   as hosting/Dockerfile says
 #   FACTORY_SIGN_IN_SECRET_FROM   the NAME of the Secrets Manager secret that holds the GitHub App's client secret
 #                      (optional: people then sign in with one click). The function reads it itself as it starts.
 #                      Never put the secret itself in a function's settings: anybody who may look at the function can read them.

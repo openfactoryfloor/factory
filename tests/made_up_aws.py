@@ -1,0 +1,287 @@
+"""AWS, made up, for the tests of the shared store: a DynamoDB table and an S3 bucket that answer over the same
+wire the real ones do (the request a test's server sends is the request AWS would be sent), and nothing real.
+
+`Table` understands the handful of DynamoDB requests factory/store.py makes, and checks them as DynamoDB does: a
+condition is read and worked out (not matched as a string), a stand-in name or value that is given and not used
+is refused, as is one that is used and not given. It can be told to refuse, fail, throttle, answer slowly or not
+at all, for everything or for one kind of request. `Bucket` is S3 with its conditions (`If-Match`,
+`If-None-Match`)."""
+import hashlib
+import io
+import json
+import re
+import threading
+import urllib.error
+import urllib.parse
+
+ACCESS = {"id": "AKIAIOSFODNN7EXAMPLE", "secret": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "token": "MADE-UP-SESSION-TOKEN", "until": None}      # AWS's own published example
+AWS_WORDS = "words of AWS's own that nobody should repeat"
+
+
+class Resp:
+    def __init__(self, body, headers=None, status=200):
+        self.body, self.headers, self.status = json.dumps(body).encode() if not isinstance(body, bytes) else body, headers or {}, status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, most=-1):
+        return self.body if most is None or most < 0 else self.body[:most]
+
+
+class Invalid(Exception):
+    pass
+
+
+TOKEN = re.compile(r"\s*(attribute_not_exists|if_not_exists|AND\b|OR\b|<=|>=|<>|<|>|=|\(|\)|,|#[A-Za-z_]+|:[A-Za-z_]+)")
+
+
+class Condition:
+    """A DynamoDB condition, worked out against one item (or none)."""
+
+    def __init__(self, text, names, values):
+        self.tokens, self.names, self.values, self.used = [], names or {}, values or {}, set()
+        at = 0
+        while at < len(text):
+            found = TOKEN.match(text, at)
+            if not found:
+                raise Invalid(f"cannot read the condition at {at}")
+            self.tokens.append(found.group(1))
+            at = found.end()
+
+    def holds(self, item):
+        self.item, self.at = item or {}, 0
+        answer = self._or()
+        if self.at != len(self.tokens):
+            raise Invalid("the condition goes on after its end")
+        return answer
+
+    def _next(self):
+        self.at += 1
+        return self.tokens[self.at - 1]
+
+    def _peek(self):
+        return self.tokens[self.at] if self.at < len(self.tokens) else None
+
+    def _or(self):
+        answer = self._and()
+        while self._peek() == "OR":
+            self._next()
+            answer = self._and() or answer
+        return answer
+
+    def _and(self):
+        answer = self._term()
+        while self._peek() == "AND":
+            self._next()
+            answer = self._term() and answer
+        return answer
+
+    def _name(self, token):
+        if token not in self.names:
+            raise Invalid(f"{token} is used and was not given")
+        self.used.add(token)
+        return self.names[token]
+
+    def _value(self, token):
+        if token not in self.values:
+            raise Invalid(f"{token} is used and was not given")
+        self.used.add(token)
+        return self.values[token]
+
+    def _term(self):
+        token = self._next()
+        if token == "(":
+            answer = self._or()
+            if self._next() != ")":
+                raise Invalid("a bracket is not closed")
+            return answer
+        if token == "attribute_not_exists":
+            if self._next() != "(":
+                raise Invalid("attribute_not_exists wants a bracket")
+            name = self._name(self._next())
+            if self._next() != ")":
+                raise Invalid("a bracket is not closed")
+            return name not in self.item
+        if not token.startswith("#"):
+            raise Invalid("a comparison begins with a name")
+        name, how, value = self._name(token), self._next(), self._value(self._next())
+        held = self.item.get(name)
+        if held is None or set(held) != set(value):      # not there, or of another kind: a comparison with it does not hold
+            return False
+        (kind, mine), = held.items()
+        theirs = value[kind]
+        if kind == "N":
+            mine, theirs = float(mine), float(theirs)
+        return {"=": mine == theirs, "<=": mine <= theirs, ">": mine > theirs, "<": mine < theirs, ">=": mine >= theirs, "<>": mine != theirs}[how]
+
+
+class Table:
+    """One DynamoDB table, made up. Every request is written down (`asked`: the operation, the item's name, the
+    whole body, the timeout it was given)."""
+
+    def __init__(self, name="factory-floor", region="eu-west-2"):
+        self.name, self.region, self.items, self.asked, self.lock = name, region, {}, [], threading.Lock()
+        self.how = None              # "down", "hang", or one of AWS's refusals by name: for every request
+        self.only = None             # ...or only for these operations ("GetItem", ...), or for requests this says yes to
+        self.gate, self.hung = threading.Event(), threading.Event()
+        self.slow = None             # an Event: every request waits for it (a deliberately slow answer), at most `slow_for` seconds
+        self.slow_for = 5
+        self.before = None           # called with (operation, name) before each request is done: to make things happen in between
+
+    def no(self, req, code, kind):
+        return urllib.error.HTTPError(req.full_url, code, "no", {}, io.BytesIO(json.dumps({"__type": "com.amazonaws.dynamodb.v20120810#" + kind,
+                                                                                           "message": f"{AWS_WORDS}: {ACCESS['secret']}"}).encode()))
+
+    def reads(self):
+        return [one for one in self.asked if one[0] == "GetItem"]
+
+    def writes(self):
+        return [one for one in self.asked if one[0] != "GetItem"]
+
+    def texts(self):
+        """Everything in the table, as text: to look for what must never be there."""
+        with self.lock:
+            return json.dumps(self.items)
+
+    def __call__(self, req, timeout):
+        headers = {k.lower(): v for k, v in req.header_items()}
+        assert req.full_url == f"https://dynamodb.{self.region}.amazonaws.com/", req.full_url
+        assert req.get_method() == "POST" and headers["content-type"] == "application/x-amz-json-1.0"
+        assert headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=") and f"/{self.region}/dynamodb/aws4_request" in headers["authorization"]
+        target, body = headers["x-amz-target"].split(".", 1)[1], json.loads(req.data)
+        assert headers["x-amz-target"].startswith("DynamoDB_20120810.")
+        name = (body.get("Key") or body.get("Item"))["name"]["S"]
+        self.asked.append((target, name, body, timeout))
+        if self.before is not None:
+            self.before(target, name)
+        if self.slow is not None:
+            self.slow.wait(min(self.slow_for, timeout))
+            if not self.slow.is_set():
+                raise TimeoutError("timed out")
+        struck = self.how is not None and (self.only is None or (target in self.only if not callable(self.only) else self.only(target, name)))
+        if struck:
+            if self.how == "down":
+                raise urllib.error.URLError("no route, and " + ACCESS["secret"])
+            if self.how == "hang":                       # says nothing until it is let go, or the asker's patience runs out
+                self.hung.set()
+                self.gate.wait(timeout)
+                raise TimeoutError("timed out")
+            raise self.no(req, 500 if self.how in ("InternalServerError", "ServiceUnavailable") else 400, self.how)
+        if body.get("TableName") != self.name:
+            raise self.no(req, 400, "ResourceNotFoundException")
+        try:
+            with self.lock:
+                return Resp(getattr(self, "_" + target)(name, body))
+        except Invalid as e:
+            raise urllib.error.HTTPError(req.full_url, 400, "no", {}, io.BytesIO(json.dumps({"__type": "com.amazon.coral.validate#ValidationException", "message": str(e)}).encode()))
+        except KeyError:
+            raise self.no(req, 400, "ConditionalCheckFailedException") from None
+
+    def _check(self, name, body, more=""):
+        """The condition, if there is one: KeyError when it does not hold. Every stand-in given must be used."""
+        names, values = body.get("ExpressionAttributeNames"), body.get("ExpressionAttributeValues")
+        text = body.get("ConditionExpression")
+        if text is None:
+            if (names or values) and not more:
+                raise Invalid("stand-ins were given and there is no expression")
+            return
+        if names == {} or values == {}:
+            raise Invalid("an empty set of stand-ins is refused")
+        condition = Condition(text, names, values)
+        holds = condition.holds(self.items.get(name))
+        used = condition.used | set(re.findall(r"[#:][A-Za-z_]+", more))
+        unused = (set(names or {}) | set(values or {})) - used
+        if unused:
+            raise Invalid(f"given and not used: {sorted(unused)}")
+        if not holds:
+            raise KeyError(name)
+
+    def _GetItem(self, name, body):
+        if body.get("ConsistentRead") is not True:
+            raise Invalid("this app reads consistently")
+        return {"Item": self.items[name]} if name in self.items else {}
+
+    def _PutItem(self, name, body):
+        self._check(name, body)
+        if len(json.dumps(body["Item"])) > 400_000:
+            raise Invalid("Item size has exceeded the maximum allowed size")
+        self.items[name] = body["Item"]
+        return {}
+
+    def _DeleteItem(self, name, body):
+        self._check(name, body)
+        self.items.pop(name, None)
+        return {}
+
+    def _UpdateItem(self, name, body):
+        update = body["UpdateExpression"]
+        found = re.fullmatch(r"ADD (#[a-z]+) (:[a-z]+)(?: SET (#[a-z]+) = if_not_exists\((#[a-z]+), (:[a-z]+)\))?", update)
+        if not found or body.get("ReturnValues") != "UPDATED_NEW":
+            raise Invalid("not an update this table knows")
+        self._check(name, body, more=update)
+        names, values = body["ExpressionAttributeNames"], body["ExpressionAttributeValues"]
+        item = self.items.setdefault(name, {"name": {"S": name}})
+        count = names[found.group(1)]
+        item[count] = {"N": str(int(item.get(count, {"N": "0"})["N"]) + int(values[found.group(2)]["N"]))}
+        if found.group(3):
+            if names[found.group(3)] != names[found.group(4)]:
+                raise Invalid("not an update this table knows")
+            item.setdefault(names[found.group(3)], values[found.group(5)])
+        return {"Attributes": {count: item[count]}}
+
+    def remove_what_has_lapsed(self, now):
+        """DynamoDB's own time-to-live, which runs when it likes: here, when a test says."""
+        with self.lock:
+            for name in [name for name, item in self.items.items() if "until" in item and int(item["until"]["N"]) <= now]:
+                del self.items[name]
+
+
+class Bucket:
+    """One S3 bucket, made up, with S3's conditions. `held`: {path: text}. Every request is written down."""
+
+    def __init__(self, name="factory-kept", region="eu-west-2"):
+        self.name, self.region, self.held, self.asked, self.lock = name, region, {}, [], threading.Lock()
+        self.how, self.only, self.before = None, None, None      # "down" or an HTTP status, for every request or only for these methods
+
+    @staticmethod
+    def tag(text):
+        return '"' + hashlib.md5(text.encode()).hexdigest() + '"'
+
+    def texts(self):
+        with self.lock:
+            return json.dumps(self.held)
+
+    def __call__(self, req, timeout):
+        url, method = urllib.parse.urlsplit(req.full_url), req.get_method()
+        headers = {k.lower(): v for k, v in req.header_items()}
+        assert url.netloc == f"{self.name}.s3.{self.region}.amazonaws.com", url.netloc
+        assert headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=")
+        self.asked.append((method, url.path, {k: v for k, v in headers.items() if k.startswith("if-")}))
+        if self.before is not None:
+            self.before(method, url.path)
+        if self.how is not None and (self.only is None or method in self.only):
+            if self.how == "down":
+                raise urllib.error.URLError("no route, and " + ACCESS["secret"])
+            raise urllib.error.HTTPError(req.full_url, self.how, "no", {}, io.BytesIO(AWS_WORDS.encode()))
+        no = lambda code: urllib.error.HTTPError(req.full_url, code, "no", {}, io.BytesIO(b""))      # noqa: E731
+        with self.lock:
+            there = self.held.get(url.path)
+            if method == "GET":
+                if there is None:
+                    raise no(404)
+                if headers.get("if-none-match") == self.tag(there):
+                    raise no(304)
+                return Resp(there.encode(), {"ETag": self.tag(there)})
+            assert method == "PUT", method
+            if headers.get("if-none-match") == "*" and there is not None:
+                raise no(412)
+            if "if-match" in headers and there is None:
+                raise no(404)                            # as AWS documents it: nothing there to match
+            if "if-match" in headers and headers["if-match"] != self.tag(there):
+                raise no(412)
+            self.held[url.path] = req.data.decode()
+            return Resp(b"", {"ETag": self.tag(self.held[url.path])})

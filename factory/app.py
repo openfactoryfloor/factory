@@ -374,6 +374,33 @@ class Projects:
             return None
         return {"last_reading": dict(gh.counts), "allowance": dict(gh.allowance) if gh.allowance else None}
 
+    def _cost_now(self, project: str) -> tuple:
+        """Work the cost report out now, with this person's access: (why it could not be, the report, what it cost
+        to ask). It never raises: a failure is said in words."""
+        why = report = asked = None
+        try:
+            if project not in self.cost_hubs:
+                self.cost_hubs[project] = self.costing(project)
+            gh = self.cost_hubs[project]
+            if hasattr(gh, "start_counting"):
+                gh.start_counting()
+            try:
+                cfg = config.parse(gh.raw_file(config.FILE, "HEAD"))
+            except (config.ConfigError, urllib.error.HTTPError):
+                cfg = None                           # no factory file, or one that cannot be used: the factory's own workflows are still named
+            report = cost.gather(gh, cfg, COST_DAYS, dict(cost.PRICES), False)
+            asked = dict(gh.counts) if hasattr(gh, "counts") else None
+        except kept.LowAllowance as e:
+            why = str(e)
+        except urllib.error.HTTPError as e:
+            why = f"GitHub failed on a request (HTTP {e.code}); try again shortly." if e.code >= 500 \
+                else f"GitHub refused a request (HTTP {e.code}): your access may not cover this project's workflow runs, or has reached its hourly limit."
+        except (OSError, http.client.HTTPException, json.JSONDecodeError):
+            why = "GitHub could not be reached, or its answer could not be read."
+        except Exception as e:  # noqa: BLE001  working it out behind the scenes must not take the server down
+            why = f"The cost could not be worked out ({type(e).__name__}). Try again."
+        return why, report, asked
+
     def what_it_cost(self, project: str) -> dict:
         """What the project's factory cost to run over the last COST_DAYS days (cost.gather, quick mode), with the
         short history of earlier reports: {"report", "age_seconds", "working", "failed", "questions", "history"}.
@@ -398,28 +425,7 @@ class Projects:
             done = costs.done
 
         def work():
-            why = report = asked = None
-            try:
-                if project not in self.cost_hubs:
-                    self.cost_hubs[project] = self.costing(project)
-                gh = self.cost_hubs[project]
-                if hasattr(gh, "start_counting"):
-                    gh.start_counting()
-                try:
-                    cfg = config.parse(gh.raw_file(config.FILE, "HEAD"))
-                except (config.ConfigError, urllib.error.HTTPError):
-                    cfg = None                           # no factory file, or one that cannot be used: the factory's own workflows are still named
-                report = cost.gather(gh, cfg, COST_DAYS, dict(cost.PRICES), False)
-                asked = dict(gh.counts) if hasattr(gh, "counts") else None
-            except kept.LowAllowance as e:
-                why = str(e)
-            except urllib.error.HTTPError as e:
-                why = f"GitHub failed on a request (HTTP {e.code}); try again shortly." if e.code >= 500 \
-                    else f"GitHub refused a request (HTTP {e.code}): your access may not cover this project's workflow runs, or has reached its hourly limit."
-            except (OSError, http.client.HTTPException, json.JSONDecodeError):
-                why = "GitHub could not be reached, or its answer could not be read."
-            except Exception as e:  # noqa: BLE001  working it out behind the scenes must not take the server down
-                why = f"The cost could not be worked out ({type(e).__name__}). Try again."
+            why, report, asked = self._cost_now(project)
             if why is None:
                 try:
                     self.histories[project].add_cost(report)
@@ -1600,7 +1606,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
     site = site or Site()
     callers = callers or (Callers() if site.hosted else None)
     one_click = bool(signins is not None and signins.one_click and site.hosted)
-    kept_in = bool(signins is not None and getattr(signins, "staying", None) is not None)      # does a restart leave people signed in? Said in /me, and nowhere else
+    # Does a restart leave people signed in? Said in /me, and nowhere else. (`shared`: sessions are in a store all copies share: shared.py.)
+    kept_in = bool(signins is not None and (getattr(signins, "staying", None) is not None or getattr(signins, "shared", False)))
     attempt_cookie = "__Host-" + ATTEMPT_COOKIE
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -1779,7 +1786,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 except signin.SignInError as e:
                     return self._json(503, {"error": str(e)})
                 except Exception as e:  # noqa: BLE001
-                    return self._json(503, {"error": f"The sign-in could not be done ({type(e).__name__}). Try again."})
+                    return self._json(503, {"error": f"The {'sign-out' if where == '/api/v1/sign-out' else 'sign-in'} could not be done ({type(e).__name__}). Try again."})
             mine = self._mine()
             if mine is None:
                 return self._json(401, {"error": "Sign in with GitHub first.", "sign_in": True})
@@ -1860,6 +1867,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep-sign-ins", metavar="KEY", default=os.environ.get("FACTORY_SESSIONS_KEY", ""), help="with --hosted and --keep: keep people signed in across a "
                         "restart. KEY is an AWS KMS key (its id, an alias, or its ARN). Each session's refresh token is then kept in the kept place, locked by that key; "
                         "no access token is. Without it nothing of a sign-in is kept, and a restart signs everybody out (docs/HOSTING.md)")
+    parser.add_argument("--store", metavar="WHERE", default=os.environ.get("FACTORY_STORE", ""), help="with --hosted, --keep s3://… and --keep-sign-ins: dynamodb://TABLE, a DynamoDB "
+                        "table that several copies of this server share, so that they behave as one. Sessions are then kept in the table, every token in it locked by the "
+                        "KMS key; without it everything is as it always was, in this one copy's memory (docs/SERVERLESS.md)")
     parser.add_argument("--bind", metavar="IP", default="", help="with --hosted: the address to listen on (default: every address). Without --hosted the app listens on 127.0.0.1 only.")
     args = parser.parse_args(argv)
     args.sign_in = args.sign_in or os.environ.get("FACTORY_SIGN_IN", "")
@@ -1899,6 +1909,21 @@ def main(argv: list[str] | None = None) -> int:
             print("--keep-sign-ins needs AWS KMS to lock what it keeps, and this container was given no AWS access to ask it with. Nothing else is used in its place: "
                   "no sign-in is ever kept unlocked, or locked by something home-made. Nothing was started. Run it where a container is given a role, or without --keep-sign-ins.", file=sys.stderr)
             return 2
+    # A store that several copies of the server share (store.py, shared.py): only when a table is named, and then
+    # only with everything it needs: an S3 place for what is too large for a table, and a KMS key, since sessions
+    # are then in the table and no token is ever put there unlocked. Nothing of it is loaded otherwise.
+    table = None
+    if args.store:
+        if not (site.hosted and args.keep.startswith("s3:") and locker is not None):
+            print("--store goes with --hosted, --keep s3://BUCKET/PREFIX and --keep-sign-ins KEY: what the copies share is kept in the table and in that bucket, and every "
+                  "token in the table is locked by that key. Nothing was started.", file=sys.stderr)
+            return 2
+        from . import shared, store as shared_store      # noqa: PLC0415  loaded only by a server that was given a table
+        try:
+            table = shared_store.named(args.store, os.environ, space=site.host)
+        except ValueError as e:
+            print(f"{e} Nothing was started.", file=sys.stderr)
+            return 2
     # The GitHub App's client secret, for the one-click sign-in. From the environment alone (what is typed after a
     # command shows in the machine's list of what is running), taken out of it at once, and never printed.
     secret = os.environ.pop("FACTORY_SIGN_IN_SECRET", "")
@@ -1923,7 +1948,7 @@ def main(argv: list[str] | None = None) -> int:
     if not token and not args.sign_in:
         print("No GitHub access found: sign in with `gh auth login`, or set GITHUB_TOKEN to a token that can read the repository.", file=sys.stderr)
         return 2
-    history, staying = None, None
+    history, staying, places = None, None, None
     if args.keep:
         try:
             keeper = keep.keeper(args.keep, os.environ)
@@ -1931,7 +1956,25 @@ def main(argv: list[str] | None = None) -> int:
             print(str(e), file=sys.stderr)
             return 2
         said = lambda text: print(f"Keeping: {text}", file=sys.stderr, flush=True)      # noqa: E731
-        if len(projects) == 1:                           # one project: kept where it always was
+        if table is not None:
+            # The copies share the history where it always was kept, each project's under its own name or in its
+            # own folder, and the cost report beside it. Sessions are in the table, so nothing is kept of them here.
+            try:
+                places = {project: (keeper, keep.name_for(project), project.replace("/", "__") + ".cost.json")} if len(projects) == 1 \
+                    else {name: (keep.under(keeper, name), keep.SHARED_NAME, "cost.json") for name in projects}
+                table.get("usual")                       # asked once, before anything is listened on: is the table there, and may it be used?
+            except keep.KeepError as e:
+                print(str(e), file=sys.stderr)
+                return 2
+            except shared_store.Refused as e:
+                print(f"--store: {e} Nothing was started.", file=sys.stderr)
+                return 2
+            except shared_store.StoreError as e:         # it may mend itself: until it does, nobody is taken to be signed in
+                print(f"The store: {e}", file=sys.stderr, flush=True)
+            print(f"This copy shares {table} with any other copy of this server, and keeps each project's history and cost report in {keeper}. Sessions are kept in the "
+                  "table, every token locked by AWS KMS. People stay signed in across a restart.", flush=True)
+            stay.forget(keeper, say=lambda text: print(text, file=sys.stderr, flush=True))
+        elif len(projects) == 1:                         # one project: kept where it always was
             history = kept_history.History(keeper=keeper, name=keep.name_for(project), say=said)
             print(f"The history is kept in {keeper}: " + ("what was kept has been read back." if history.reading else "nothing was kept there yet, or it could not be read."), flush=True)
         else:                                            # several: each in a folder of its own, and none can reach another's
@@ -1942,7 +1985,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             back = sum(1 for one in history.values() if one.reading)
             print(f"The histories are kept in {keeper}, each project's in a folder of its own: what was kept has been read back for {back} of {len(projects)}.", flush=True)
-        if locker is not None:
+        if table is not None:
+            pass
+        elif locker is not None:
             staying = stay.Stay(keeper, locker, "https://" + site.host, RENEWED_SECONDS, say=lambda text: print(f"Keeping sign-ins: {text}", file=sys.stderr, flush=True))
             print(f"Sign-ins are kept in {keeper}, as {stay.NAME}: for each, a refresh token locked by AWS KMS, and no access token. People stay signed in across a restart, "
                   f"until the week their sign-in lasts is up. {staying.read_back} kept from before.", flush=True)
@@ -1950,7 +1995,11 @@ def main(argv: list[str] | None = None) -> int:
             stay.forget(keeper, say=lambda text: print(text, file=sys.stderr, flush=True))
     try:
         server = http.server.ThreadingHTTPServer((args.bind or ("0.0.0.0" if site.hosted else "127.0.0.1"), args.port),
-                                                 handler(None, PAGE.read_bytes(), SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "",
+                                                 handler(None, PAGE.read_bytes(), shared.SignIns(args.sign_in, project if len(projects) == 1 else projects, table, locker, "https://" + site.host,
+                                                                                                deciding=args.decide, let_in=args.let_in, secret=secret, places=places,
+                                                                                                say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True)),
+                                                         site, shared.Callers(table)) if table is not None
+                                                 else handler(None, PAGE.read_bytes(), SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "",
                                                                                          history=history, secret=secret, address="https://" + site.host if site.hosted else "", staying=staying), site) if args.sign_in
                                                  else handler(Projects({project: token}, deciding=args.decide), PAGE.read_bytes()))
     except OSError:

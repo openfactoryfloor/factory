@@ -1,6 +1,6 @@
 # Setup guide: stage 1
 
-Stage 1 puts two stations in front of every change: the project's own tests, then an independent review. Nothing merges until both pass. This is the stage the factory supports today.
+Stage 1 puts two stations in front of every change: the project's own tests, then an independent review. Nothing merges until both pass. This is the stage Open Factory Floor supports today.
 
 This page is written for an agent setting it up with the repository's owner. A person can follow it too. Run [the readiness check](READINESS.md) first; this guide uses its report.
 
@@ -19,7 +19,7 @@ This page is written for an agent setting it up with the repository's owner. A p
 | `factory.yml` | The rules: which checks must pass, which changes need a review, which paths are risky and why |
 | `docs/REVIEW_STANDARD.md` | What a reviewer checks and how the result is recorded |
 | `.github/workflows/factory-pull-request.yml` | A workflow that does nothing when a pull request is opened or changed, so that the gate can start after it |
-| `.github/workflows/factory-gate.yml` | A few lines that call the factory's gate at one fixed version |
+| `.github/workflows/factory-gate.yml` | A few lines that call Open Factory Floor's gate at one fixed version |
 | A paragraph in the notes agents read (`AGENTS.md`, `CLAUDE.md` or the contributor guide) | How work is done here now |
 
 And one setting: the test checks and `independent-review` become required to merge.
@@ -28,7 +28,7 @@ And one setting: the test checks and `independent-review` become required to mer
 
 Use the readiness report. If its verdict is not stage 1, stop and give the owner the gaps. If it has an "unknown" in section A, get it answered first. The one exception is A1 graded unknown because Actions are limited to a selected list: only a run settles that, so carry on and watch for it in step 9.
 
-## Step 2. Pick the factory version
+## Step 2. Pick the Open Factory Floor version
 
 ```
 git ls-remote --tags --sort=-v:refname https://github.com/theaiengineers/factory | head -2
@@ -38,7 +38,7 @@ Take the 40-character id on the line for the newest tag; if a second line for th
 
 Use a version later than v0.76.0: the gate workflow in step 6 starts in a way that earlier versions cannot be started in. (The starter files and the preview this guide uses arrived in v0.2.0, and the starter's `never_skip` line is read from v0.5.0.)
 
-Get a copy of the factory at that version to work from, in a new directory outside the repository you are setting up:
+Get a copy of Open Factory Floor at that version to work from, in a new directory outside the repository you are setting up:
 
 ```
 FACTORY=$(mktemp -d)
@@ -51,7 +51,7 @@ The later steps call this directory `$FACTORY`. If your shell does not keep vari
 
 ## Step 3. Write the rules
 
-Copy `starter/factory.yml` from the factory to the root of the repository as `factory.yml`, and fill it in from the readiness report's "For setup" section. [The factory file spec](../spec/factory-file.md) says what each key means. `factory:` is only a name for the group of repositories run this way; nothing reads it yet, and the organisation's name will do.
+Copy `starter/factory.yml` from your copy of Open Factory Floor to the root of the repository as `factory.yml`, and fill it in from the readiness report's "For setup" section. [The factory file spec](../spec/factory-file.md) says what each key means. `factory:` is only a name for the group of repositories run this way; nothing reads it yet, and the organisation's name will do.
 
 **Owner decides** two lists. Put your proposal in front of them with the reason for each entry.
 
@@ -70,7 +70,7 @@ The preview in step 4 follows `never_skip` too, so it shows what the list does.
 
 When the file is filled in, delete the starter's comments about replacing values; `grep -n CHANGE factory.yml` should then find nothing. The gate accepts a file with a placeholder left in: a placeholder path never matches, and a placeholder `why` is shown to reviewers as it stands.
 
-Set `require` under the `testing` station to the test check names from the readiness report. The gate does not enforce that list yet. It is the record of what step 8 makes required, and it is where a later factory version will read it from.
+Set `require` under the `testing` station to the test check names from the readiness report. The gate does not enforce that list yet. It is the record of what step 8 makes required, and it is where a later version of Open Factory Floor will read it from.
 
 A risk area may name paths that do not exist yet (the scripts a later step will add): it does no harm, and it is in force the moment they appear.
 
@@ -97,11 +97,11 @@ Change the rules and run it again until the owner is content. Its limits: it see
 
 ## Step 5. Add the review standard
 
-Copy `docs/REVIEW_STANDARD.md` from the factory to the same path in the repository, or point `standard:` in `factory.yml` at a standard the team already has. If the team writes its own, it must keep the record section word for word: the gate reads that marker and nothing else.
+Copy `docs/REVIEW_STANDARD.md` from your copy of Open Factory Floor to the same path in the repository, or point `standard:` in `factory.yml` at a standard the team already has. If the team writes its own, it must keep the record section word for word: the gate reads that marker and nothing else.
 
 ## Step 6. Add the workflows
 
-Copy two files from the factory:
+Copy two files from your copy of Open Factory Floor:
 
 - `starter/factory-pull-request.yml` to `.github/workflows/factory-pull-request.yml`, unchanged. Keep its `name:`: the gate starts when a workflow of that name finishes.
 - `starter/factory-gate.yml` to `.github/workflows/factory-gate.yml`, and replace `COMMIT`, in both places, with the id from step 2. Then tidy the comment at the top: the lines about copying the file and finding the commit id have done their job; keep the sentences that say when the workflow starts and that it never runs a pull request's code.
@@ -132,7 +132,7 @@ How long something wrong can last: with 20 or fewer commits at the head of open 
 
 What it costs. Requests: about one for each hundred open pull requests to read the list, then about eight for each commit judged, and some twenty more for each commit whose status it corrects. So a sweep is about 160 requests at 20 or at 100 open pull requests, and about 165 at 500; every half hour, about 330 an hour, of the 1,000 an hour GitHub gives a workflow's token in each repository (15,000 on GitHub Enterprise Cloud). A run after a push is about 20 requests, after a comment about 19, plus two for each further hundred open pull requests. If the allowance runs out GitHub refuses requests for the rest of the hour; the gate tries each three times, then the run fails: a status it had not yet written stays as it was, one it could not finish is `error`, and none is ever turned green by a refusal. Keep `sweep_limit` times the sweeps an hour times ten well inside the allowance. Minutes: on a public repository nothing. On a private one each sweep is a short billed run, rounded up to a minute: every half hour is some 1,500 minutes a month. Make it hourly (`"11 * * * *"`) or take the `schedule` lines out if that is too much. Without it, a status left standing by a change of base lasts until somebody comments on or pushes to the pull request, and a pull request whose runs were skipped has no status until then. A private repository can also simply stay on `pull_request_target` (below), which needs no policy there and judged a change of base at once.
 
-**Already set up with `pull_request_target`?** You need not move if the repository is private, or if its owner has allowed `pull_request_target` by an Actions policy: the old starters keep working, and a newer factory version serves them exactly as before. To move, in one pull request: add `factory-pull-request.yml`; in `factory-gate.yml` replace the `pull_request_target:` trigger and its `types:` line with the three `workflow_run:` lines from the new starter (keep `issue_comment`); move both commit ids to a version later than v0.76.0. Do the same for the reviewer and the leftovers if you have them (see [the automatic reviewer](AUTOMATIC_REVIEWER.md) and [hoppers](HOPPERS.md)). That pull request is judged by the workflows already on the default branch. On a public repository whose old trigger has stopped starting, it gets its status when its review record is posted: the gate's run on a comment was never affected. Once it has merged, every pull request is judged the new way from its next push.
+**Already set up with `pull_request_target`?** You need not move if the repository is private, or if its owner has allowed `pull_request_target` by an Actions policy: the old starters keep working, and a newer version of Open Factory Floor serves them exactly as before. To move, in one pull request: add `factory-pull-request.yml`; in `factory-gate.yml` replace the `pull_request_target:` trigger and its `types:` line with the three `workflow_run:` lines from the new starter (keep `issue_comment`); move both commit ids to a version later than v0.76.0. Do the same for the reviewer and the leftovers if you have them (see [the automatic reviewer](AUTOMATIC_REVIEWER.md) and [hoppers](HOPPERS.md)). That pull request is judged by the workflows already on the default branch. On a public repository whose old trigger has stopped starting, it gets its status when its review record is posted: the gate's run on a comment was never affected. Once it has merged, every pull request is judged the new way from its next push.
 
 Check before you commit:
 
@@ -198,7 +198,7 @@ EOF
 gh api repos/OWNER/REPO/branches/BRANCH/protection
 ```
 
-`strict: false` means a pull request need not be up to date with the branch before merging; that is the owner's choice and not something the factory needs. Read the protection again just before sending it, in case something was added since the readiness check. When rules already exist, do not send this request. Change them in the repository's settings pages; or, if status checks are already required, add the names and nothing else with `gh api -X POST repos/OWNER/REPO/branches/BRANCH/protection/required_status_checks/contexts -f 'contexts[]=independent-review'`.
+`strict: false` means a pull request need not be up to date with the branch before merging; that is the owner's choice and not something Open Factory Floor needs. Read the protection again just before sending it, in case something was added since the readiness check. When rules already exist, do not send this request. Change them in the repository's settings pages; or, if status checks are already required, add the names and nothing else with `gh api -X POST repos/OWNER/REPO/branches/BRANCH/protection/required_status_checks/contexts -f 'contexts[]=independent-review'`.
 
 Once `independent-review` is required, a pull request on which the gate has not reported cannot merge. That is intended. It also means that if the workflow is ever removed or cannot start, merging stops until it is fixed or the requirement is lifted (see "Turning it off").
 
@@ -235,7 +235,7 @@ If the status never appears, look at the workflow's runs. The usual causes: the 
 
 Tell the owner, in plain words:
 
-- what is now required to merge, and which factory version is pinned;
+- what is now required to merge, and which Open Factory Floor version is pinned;
 - the rules they agreed, and where to change them (`factory.yml`, by pull request, always reviewed);
 - who reviews;
 - anything from the readiness report still open, with the worst test gap first;
@@ -245,7 +245,7 @@ Tell the owner, in plain words:
 
 **Changing the rules.** Edit `factory.yml` by pull request. The gate reads the rules from the default branch, so a change to the rules is judged by the rules as they were, and takes effect when it merges. Run step 4 again before proposing it.
 
-**Taking a new factory version.** Nothing arrives by itself. To move, replace the commit id in both places in `factory-gate.yml`, by pull request. Read what changed between the two versions first. To go back, restore the old id.
+**Taking a new Open Factory Floor version.** Nothing arrives by itself. To move, replace the commit id in both places in `factory-gate.yml`, by pull request. Read what changed between the two versions first. To go back, restore the old id.
 
 **The automatic reviewer's credential.** If you use the automatic reviewer, its model credential will one day expire or be withdrawn. Nothing merges unreviewed when it does, but reviews stop until a person replaces it. Add the health check so that somebody is told: see [when the credential stops working](AUTOMATIC_REVIEWER.md#when-the-credential-stops-working).
 

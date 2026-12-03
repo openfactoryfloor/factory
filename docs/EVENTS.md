@@ -7,14 +7,14 @@ For a change's own life and for the independent review, nothing new has to be st
 That has three consequences worth knowing:
 
 - **It can be made again at any time.** Lose the file and it can be written out again, apart from the few things GitHub itself stops keeping and the review events of a replaced commit that nobody reviewed (see "What stays the same between exports" and "What it cannot tell you" below).
-- **It covers the past.** A repository that adopts the factory today can write out the record of last month's pull requests.
+- **It covers the past.** A repository that adopts Open Factory Floor today can write out the record of last month's pull requests.
 - **It needs no secret of its own.** A token that can read the repository is enough.
 
 **It covers test results, as they stand** (from version 0.18.0). Where the factory file has a `uses: checks` station, each commit of a change gets one event once every check the station requires has ended: passed, or failed with the names of the checks that failed. See [Test results](#test-results) for what that does and does not promise.
 
 ## Writing the record out
 
-From a clone of the factory at the version you use, with its one dependency installed (as in step 2 of the [setup guide](SETUP.md)):
+From a clone of Open Factory Floor at the version you use, with its one dependency installed (as in step 2 of the [setup guide](SETUP.md)):
 
 ```
 export GITHUB_REPOSITORY=OWNER/REPO
@@ -159,7 +159,7 @@ lines:
 
 **Raise the gate's version first.** The release gate refuses a line key it does not know, and versions before 0.14.0 do not know `workflow`. If your release workflow pins an earlier `factory_ref`, move it to 0.14.0 or later before adding the key, or every release will stop at the gate with that message until you do.
 
-Like everything else here they are worked out from what GitHub already holds: the runs of that workflow, read as the [release gate](RELEASE.md) itself reads them, by the jobs of the factory's reusable workflow.
+Like everything else here they are worked out from what GitHub already holds: the runs of that workflow, read as the [release gate](RELEASE.md) itself reads them, by the jobs of Open Factory Floor's reusable workflow.
 
 | In a run of the release workflow | Event |
 |---|---|

@@ -50,7 +50,7 @@ Each command is a program and its arguments, run without a shell. For pipes or s
 
 ## Running it
 
-A job in your release workflow, after production. It needs whatever your two commands need (a checkout, your cloud role), plus the factory and `issues: write`:
+A job in your release workflow, after production. It needs whatever your two commands need (a checkout, your cloud role), plus a checkout of Open Factory Floor and `issues: write`:
 
 ```yaml
   watch:

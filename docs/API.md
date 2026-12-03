@@ -1,4 +1,4 @@
-# The factory's API
+# The Open Factory Floor API
 
 How a factory describes itself, its state and its history, as plain data. [The app](APP.md) is built on it and on nothing else, and so can anything else be: a script, an agent, another page.
 
@@ -35,7 +35,7 @@ The factory's shape. `version` is 1; a reader should check it before drawing any
 | a `gate` | `unattended` (may it release without a person), `holds_when` (each rule: `when`, plain `text`, and `paths` or `kind`), `always_holds_when` (what holds whatever the settings say), `not_in_release` |
 | `hoppers` | Each [hopper](HOPPERS.md): `id`, `label`, `pick_up` (`person` or `agent`), `takes_leftovers` |
 | `bin`, `builder` | The bin's settings and the builder's, or null |
-| `lines_error`, `hoppers_error` | When that part of the factory file cannot be used: why, in the factory's words. The rest is still described |
+| `lines_error`, `hoppers_error` | When that part of the factory file cannot be used: why, in Open Factory Floor's own words. The rest is still described |
 | `told_when_a_person_is_needed` | The accounts named for a hold |
 
 The same answer on its own: `python3 -m factory.describe`.

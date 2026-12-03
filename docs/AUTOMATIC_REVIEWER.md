@@ -34,7 +34,7 @@ A pull request is written by someone the reviewer should not take orders from. A
 
 - **The model has no tools.** It cannot run a command, open a file, or reach the network. It is given text and returns text.
 - **The pull request is never checked out or run.** Its content arrives as text through the API.
-- **The model does not write the record.** It fills in a small form. The factory's code checks the form, writes the marker line itself, and turns the model's words into plain text: no link, image, mention, issue reference or HTML in them renders. Two visible side effects: a dollar sign is shown as the full-width sign (nothing else stops GitHub rendering maths), and a full commit id still links to that commit.
+- **The model does not write the record.** It fills in a small form. Open Factory Floor's code checks the form, writes the marker line itself, and turns the model's words into plain text: no link, image, mention, issue reference or HTML in them renders. Two visible side effects: a dollar sign is shown as the full-width sign (nothing else stops GitHub rendering maths), and a full commit id still links to that commit.
 - **Two rules are applied by code, not left to the model.** A pass that lists a blocking finding is recorded as findings. A pass on a change that contains text addressed to the reviewer is recorded as findings, with the text quoted, so a person looks at why it is there.
 - **The job that holds the model's credential cannot write anything.** A second job, which never sees the credential, posts the record.
 - **The record is signed.** The reviewer posts from `github-actions[bot]`, the account every workflow in a repository shares. That account alone proves nothing: another workflow that repeats text from a pull request could post a forged marker from it. So the record carries a proof made with a key only your repository holds, tied to the repository, the pull request, the commit and the verdict. The gate counts a record from that account only when the proof is right. A signed record is public once posted, so the gate also counts each signed verdict once (the same text posted again is ignored), and an automatic pass never clears findings a person recorded for the same commit.
@@ -48,8 +48,8 @@ Do [stage 1 setup](SETUP.md) first. The automatic reviewer adds five things.
 
 Before you start:
 
-- **The files to copy** are in the factory at the commit your workflows are pinned to. Get them as step 2 of the setup guide does (a temporary clone checked out at that commit).
-- **One version for everything.** The reviewer needs v0.3.0 or later, the health check v0.4.0 or later, and all the factory workflows in a repository should carry the same commit id. If your gate is pinned to an older one, move the gate to the newer id in the same pull request, having read what changed.
+- **The files to copy** are in Open Factory Floor's repository at the commit your workflows are pinned to. Get them as step 2 of the setup guide does (a temporary clone checked out at that commit).
+- **One version for everything.** The reviewer needs v0.3.0 or later, the health check v0.4.0 or later, and all of Open Factory Floor's workflows in a repository should carry the same commit id. If your gate is pinned to an older one, move the gate to the newer id in the same pull request, having read what changed.
 - **The pull request that adds all this is high risk** (it changes `factory.yml` and workflows), and the automatic reviewer is not working until it has merged. It needs a person's review, or a fresh agent's, as in step 7 of the setup guide.
 - **Add the two secrets (steps 2 and 3) before that pull request merges.** Merged first, the reviewer runs on every pull request with nothing to reach its model with: it says so in a notice on each one, and reviews nothing.
 
@@ -93,7 +93,7 @@ Pull requests opened by Dependabot do not receive repository secrets, so an auto
 
 ### 3. Give it a way to reach the model
 
-The repository's owner adds one secret. The factory never sees it.
+The repository's owner adds one secret. Open Factory Floor never sees it.
 
 | Secret | What it is | Fits |
 |---|---|---|
@@ -114,7 +114,7 @@ Like the gate, it starts working once it is on the default branch.
 
 Started that way, the reviewer finds the pull request for itself: exactly one open pull request whose head is the commit GitHub says the finished run was for, from the repository it says. Nothing the finished run made is read, because on a fork's pull request that run is the fork's own. Its title says what happened to the pull request, and the reviewer does nothing after an edit or a close, as before; a fork can write any title, but a false one can only start a review that is then checked as usual, or skip one, which leaves the change to a person. When a branch is open as two pull requests at once, the reviewer cannot tell which was meant and does nothing; start it by hand. It also does not start at all when the small workflow did not run: a head commit whose message holds a skip instruction (`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]` or `[actions skip]`, or a `skip-checks: true` trailer after two empty lines) stops every `pull_request` workflow, and with it the reviewer, which the old trigger did not; so does a first-time contributor's pull request waiting for its runs to be approved, which starts the reviewer later, once approved. Such a commit is left for a person, or start the reviewer by hand. The gate's sweep gives it a status (not passed) meanwhile, but never starts a review. Its jobs belong to the default branch, so they are not listed among the pull request's checks; the record and the status are where they always were.
 
-A reviewer set up from a starter of v0.76.0 or before starts from `pull_request_target`. It need not move on a private repository, or on a public one whose owner has allowed that trigger by an Actions policy (GitHub has not started it on a public repository by default since 2 December 2026); a newer factory version serves it exactly as before. To move, replace its `pull_request_target:` trigger and `types:` line with the starter's three `workflow_run:` lines, in the same pull request that moves the gate.
+A reviewer set up from a starter of v0.76.0 or before starts from `pull_request_target`. It need not move on a private repository, or on a public one whose owner has allowed that trigger by an Actions policy (GitHub has not started it on a public repository by default since 2 December 2026); a newer version of Open Factory Floor serves it exactly as before. To move, replace its `pull_request_target:` trigger and `types:` line with the starter's three `workflow_run:` lines, in the same pull request that moves the gate.
 
 ### 5. Add the health check
 

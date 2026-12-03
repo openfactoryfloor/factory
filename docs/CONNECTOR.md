@@ -6,7 +6,7 @@ It is a Model Context Protocol (MCP) server that the agent's program starts on t
 
 ## Setting it up
 
-You need a clone of the factory at the version you use, with its one dependency installed (as in step 2 of the [setup guide](SETUP.md)), and access to the repository on GitHub: either `gh auth login` done once, or a token in `GITHUB_TOKEN`.
+You need a clone of Open Factory Floor at the version you use, with its one dependency installed (as in step 2 of the [setup guide](SETUP.md)), and access to the repository on GitHub: either `gh auth login` done once, or a token in `GITHUB_TOKEN`.
 
 In Claude Code:
 
@@ -17,7 +17,7 @@ claude mcp add factory \
   -- /path/to/factory/.venv/bin/python -m factory.connector
 ```
 
-For any other program that speaks MCP over standard input and output, the same three things: the command `python -m factory.connector` (with the Python that has the factory's dependency), `PYTHONPATH` set to the factory clone, and `GITHUB_REPOSITORY` set to the repository to ask about.
+For any other program that speaks MCP over standard input and output, the same three things: the command `python -m factory.connector` (with the Python that has Open Factory Floor's dependency), `PYTHONPATH` set to the Open Factory Floor clone, and `GITHUB_REPOSITORY` set to the repository to ask about.
 
 | Setting | What it is |
 |---|---|

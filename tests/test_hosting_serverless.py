@@ -44,6 +44,11 @@ def no(kind):
     return Done(code=254, err=f"An error occurred ({kind}) when calling an operation: no")
 
 
+ZONE, NAME, ADDRESS = "Z0123456789EXAMPLE", "floor.example.com", "https://floor.example.com"
+RUNNER = "abcdefghij.eu-west-2.awsapprunner.com"         # App Runner's own name for an always-on floor's address
+APIGW_ZONE = "ZAPIGATEWAYEUWEST2"                         # the zone API Gateway's regional names are in
+
+
 class Cloud:
     """As much of AWS as the tool asks of, and no more: a command it does not know is a failure of the test. It
     remembers every command (`asked`), and those that change something (`did`)."""
@@ -57,6 +62,12 @@ class Cloud:
         self.stops_at, self.refuses, self.role_not_yet, self.pending, self.metrics, self.measured, self.table_takes = None, set(), 0, 0, {}, [], 0
         self.wants_plain = False                         # True: a Lambda that does not say whose function it takes a role for, and so never meets the trust's condition
         self.cli = "aws-cli/2.43.1 Python/3.13.9 Darwin/25.1.0 exe/arm64"      # what the `aws` command says of itself
+        # For a floor at an address of its own: ACM, API Gateway (HTTP APIs), Route 53 and, to be looked at, App Runner.
+        self.certs, self.apis, self.domains, self.services = {}, {}, {}, []
+        self.zones = {ZONE: {"name": "example.com.", "private": False, "records": []}}
+        self.issue_after = 2                             # times ACM is asked about a certificate whose proof is in the zone before it says ISSUED
+        self.cert_lags = False                           # True: ACM still says a certificate is in use for a while after its custom domain is gone
+        self.before_change = None                        # called before Route 53 applies a change: to change the zone in between
 
     # What a test puts there beforehand.
     def key(self, name="shop", shared=False):
@@ -85,6 +96,18 @@ class Cloud:
         if "FACTORY_SIGN_IN_SECRET_FROM" in env:
             self.roles[fn + "-lambda"]["inline"]["read-sign-in-secret"] = {"Statement": [{"Resource": env["FACTORY_SIGN_IN_SECRET_FROM"]}]}
         return self
+
+    def always_on(self, host=NAME, target=RUNNER, record=True, ttl=300):
+        """An always-on floor of ours at this address, as hosting/aws_floor.py leaves one: an App Runner service, and
+        the address's record, one CNAME to App Runner's name for it."""
+        arn = f"arn:aws:apprunner:{REGION}:{ACCOUNT}:service/factory-floor-shop/0123456789abcdef"
+        self.services.append({"ServiceName": "factory-floor-shop", "ServiceArn": arn, "host": host, "target": target})
+        if record:
+            self.zones[ZONE]["records"].append({"Name": host + ".", "Type": "CNAME", "TTL": ttl, "ResourceRecords": [{"Value": target}]})
+        return self
+
+    def records(self, name=NAME, zone=ZONE):
+        return [r for r in self.zones[zone]["records"] if r["Name"].rstrip(".") == name.rstrip(".")]
 
     def __call__(self, cmd, capture_output=True, text=True, input=None):
         a = list(cmd[1:-2] if cmd[-2:-1] == ["--output"] else cmd[1:])
@@ -260,7 +283,7 @@ class Cloud:
         if what == "lambda get-function-url-config":
             return Done({"FunctionUrl": f["url"], "AuthType": "NONE"}) if f["url"] else no("ResourceNotFoundException")
         if what == "lambda get-policy":
-            return Done({"Policy": json.dumps({"Statement": [{"Sid": sid} for sid in f["policy"]]})}) if f["policy"] else no("ResourceNotFoundException")
+            return Done({"Policy": json.dumps({"Statement": [f.get("statements", {}).get(sid) or {"Sid": sid} for sid in f["policy"]]})}) if f["policy"] else no("ResourceNotFoundException")
         if what == "lambda put-function-concurrency":
             f["Concurrency"] = {"ReservedConcurrentExecutions": int(arg("--reserved-concurrent-executions"))}
         if what == "lambda put-function-event-invoke-config":
@@ -275,6 +298,10 @@ class Cloud:
             if arg("--statement-id") in f["policy"]:
                 return no("ResourceConflictException")
             f["policy"].append(arg("--statement-id"))
+            if "--source-arn" in a:                      # as Lambda writes such a leave down
+                f.setdefault("statements", {})[arg("--statement-id")] = {
+                    "Sid": arg("--statement-id"), "Effect": "Allow", "Principal": {"Service": arg("--principal")}, "Action": arg("--action"), "Resource": f["Configuration"]["FunctionArn"],
+                    "Condition": {**({"StringEquals": {"AWS:SourceAccount": arg("--source-account")}} if "--source-account" in a else {}), "ArnLike": {"AWS:SourceArn": arg("--source-arn")}}}
         if what == "lambda update-function-configuration":
             f["Configuration"]["Environment"] = json.loads(arg("--environment"))
         if what == "lambda update-function-code":
@@ -286,14 +313,159 @@ class Cloud:
             del self.functions[name]
         return Done({})
 
+    def _acm(self, a, arg, what):
+        if what == "acm list-certificates":
+            statuses = a[a.index("--certificate-statuses") + 1:] if "--certificate-statuses" in a else None
+            return Done({"CertificateSummaryList": [{"CertificateArn": arn, "DomainName": c["domain"], "Status": c["status"]} for arn, c in self.certs.items()
+                                                    if statuses is None or c["status"] in statuses]})
+        if what == "acm request-certificate":
+            token = arg("--idempotency-token")
+            same = next((arn for arn, c in self.certs.items() if c["token"] == token), None)
+            if same:
+                return Done({"CertificateArn": same})
+            n = len(self.certs) + 1
+            arn = f"arn:aws:acm:{REGION}:{ACCOUNT}:certificate/{n:08d}-cert"
+            assert arg("--validation-method") == "DNS"
+            self.certs[arn] = {"domain": arg("--domain-name"), "tags": json.loads(arg("--tags")), "status": "PENDING_VALIDATION", "token": token, "asked": 0, "in_use": [],
+                               "record": {"Name": f"_proof{n}.{arg('--domain-name')}.", "Type": "CNAME", "Value": f"_value{n}.acm-validations.aws."}}
+            return Done({"CertificateArn": arn})
+        arn = arg("--certificate-arn")
+        if arn not in self.certs:
+            return no("ResourceNotFoundException")
+        c = self.certs[arn]
+        if what == "acm list-tags-for-certificate":
+            return Done({"Tags": c["tags"]})
+        if what == "acm describe-certificate":
+            proved = any(r["Name"] == c["record"]["Name"] and r.get("ResourceRecords") == [{"Value": c["record"]["Value"]}] for z in self.zones.values() for r in z["records"])
+            if c["status"] == "PENDING_VALIDATION" and proved:
+                c["asked"] += 1
+                if c["asked"] > self.issue_after:
+                    c["status"] = "ISSUED"
+            return Done({"Certificate": {"CertificateArn": arn, "DomainName": c["domain"], "Status": c["status"], "InUseBy": list(c["in_use"]), "Type": c.get("type", "AMAZON_ISSUED"),
+                                         "SubjectAlternativeNames": c.get("names", [c["domain"]]),
+                                         "DomainValidationOptions": [{"DomainName": c["domain"], "ValidationMethod": "DNS", "ResourceRecord": c["record"]}]}})
+        if c["in_use"]:                                  # delete-certificate
+            del self.did[-1]
+            return no("ResourceInUseException")
+        del self.certs[arn]
+        return Done({})
+
+    def _apigatewayv2(self, a, arg, what):
+        if what == "apigatewayv2 get-apis":
+            return Done({"Items": [{k: v for k, v in api.items() if k not in ("integrations", "routes", "stages")} for api in self.apis.values()]})
+        if what == "apigatewayv2 create-api":
+            made = f"api{len(self.apis) + 1:04d}xyz"
+            assert arg("--protocol-type") == "HTTP"
+            self.apis[made] = {"ApiId": made, "Name": arg("--name"), "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": "--disable-execute-api-endpoint" in a,
+                               "ApiEndpoint": f"https://{made}.execute-api.{REGION}.amazonaws.com", "Tags": json.loads(arg("--tags")), "integrations": [], "routes": [], "stages": []}
+            return Done({"ApiId": made, "Name": arg("--name")})
+        if what.split()[1] in ("get-domain-name", "create-domain-name", "get-api-mappings", "create-api-mapping", "delete-api-mapping", "delete-domain-name"):
+            return self._domain(a, arg, what)
+        api = self.apis.get(arg("--api-id"))
+        if api is None:
+            return no("NotFoundException")
+        if what in ("apigatewayv2 get-integrations", "apigatewayv2 get-routes", "apigatewayv2 get-stages"):
+            return Done({"Items": api[what.split("-", 1)[1]]})
+        if what == "apigatewayv2 create-integration":
+            made = {"IntegrationId": f"int{len(api['integrations']) + 1}", "IntegrationType": arg("--integration-type"), "IntegrationUri": arg("--integration-uri"),
+                    "PayloadFormatVersion": arg("--payload-format-version"), "TimeoutInMillis": int(arg("--timeout-in-millis"))}
+            api["integrations"].append(made)
+            return Done(made)
+        if what == "apigatewayv2 create-route":
+            api["routes"].append({"RouteId": f"route{len(api['routes']) + 1}", "RouteKey": arg("--route-key"), "Target": arg("--target"), "AuthorizationType": "NONE"})
+            return Done(api["routes"][-1])
+        if what == "apigatewayv2 create-stage":
+            api["stages"].append({"StageName": arg("--stage-name"), "AutoDeploy": "--auto-deploy" in a, "DefaultRouteSettings": json.loads(arg("--default-route-settings")),
+                                  "Tags": json.loads(arg("--tags"))})
+            return Done(api["stages"][-1])
+        assert what == "apigatewayv2 delete-api"
+        del self.apis[arg("--api-id")]
+        return Done({})
+
+    def _domain(self, a, arg, what):
+        host = arg("--domain-name")
+        if what == "apigatewayv2 create-domain-name":
+            if host in self.domains:
+                return no("ConflictException")
+            config = json.loads(arg("--domain-name-configurations"))[0]
+            cert = self.certs.get(config["CertificateArn"])
+            if not cert or cert["status"] != "ISSUED":
+                del self.did[-1]
+                return no("BadRequestException")
+            cert["in_use"].append(f"arn:aws:apigateway:{REGION}::/domainnames/{host}")
+            self.domains[host] = {"tags": json.loads(arg("--tags")), "mappings": [], "config": {**config, "ApiGatewayDomainName": f"d-{len(self.domains) + 1:04d}made.execute-api.{REGION}.amazonaws.com",
+                                                                                                "HostedZoneId": APIGW_ZONE, "DomainNameStatus": "AVAILABLE"}}
+            return Done({"DomainName": host})
+        if host not in self.domains:
+            return no("NotFoundException")
+        domain = self.domains[host]
+        if what == "apigatewayv2 get-domain-name":
+            return Done({"DomainName": host, "Tags": domain["tags"], "DomainNameConfigurations": [domain["config"]]})
+        if what == "apigatewayv2 get-api-mappings":
+            return Done({"Items": domain["mappings"]})
+        if what == "apigatewayv2 create-api-mapping":
+            assert "--api-mapping-key" not in a and arg("--stage") == "$default"
+            domain["mappings"].append({"ApiMappingId": f"map{len(domain['mappings']) + 1}", "ApiId": arg("--api-id"), "Stage": arg("--stage")})
+            return Done(domain["mappings"][-1])
+        if what == "apigatewayv2 delete-api-mapping":
+            domain["mappings"] = [m for m in domain["mappings"] if m["ApiMappingId"] != arg("--api-mapping-id")]
+            return Done({})
+        del self.domains[host]                           # delete-domain-name
+        if not self.cert_lags:
+            for cert in self.certs.values():
+                cert["in_use"] = [u for u in cert["in_use"] if not u.endswith("/domainnames/" + host)]
+        return Done({})
+
+    def _route53(self, a, arg, what):
+        zone = self.zones.get(arg("--hosted-zone-id") if what != "route53 get-hosted-zone" else arg("--id"))
+        if zone is None:
+            return no("NoSuchHostedZone")
+        if what == "route53 get-hosted-zone":
+            return Done({"HostedZone": {"Id": "/hostedzone/" + arg("--id"), "Name": zone["name"], "Config": {"PrivateZone": zone["private"]}}})
+        if what == "route53 list-resource-record-sets":
+            start = arg("--start-record-name").rstrip(".") + "."
+            after = sorted((r for r in zone["records"] if r["Name"] >= start), key=lambda r: (r["Name"], r["Type"]))
+            return Done({"ResourceRecordSets": json.loads(json.dumps(after[:int(arg("--max-items"))]))})
+        if self.before_change is not None:
+            self.before_change(zone)
+        held = json.loads(json.dumps(zone["records"]))   # change-resource-record-sets: all of it, or nothing
+        for change in json.loads(arg("--change-batch"))["Changes"]:
+            record, how = change["ResourceRecordSet"], change["Action"]
+            same = [r for r in held if (r["Name"], r["Type"]) == (record["Name"], record["Type"])]
+            if how == "DELETE":
+                if record not in held:                   # Route 53 deletes only what is given exactly
+                    del self.did[-1]
+                    return no("InvalidChangeBatch")
+                held.remove(record)
+            elif how == "CREATE":
+                if same or any(r["Name"] == record["Name"] and "CNAME" in (r["Type"], record["Type"]) for r in held):
+                    del self.did[-1]
+                    return no("InvalidChangeBatch")
+                held.append(record)
+            else:
+                held = [r for r in held if r not in same] + [record]
+        zone["records"] = held
+        return Done({"ChangeInfo": {"Status": "PENDING"}})
+
+    def _apprunner(self, a, arg, what):
+        if what == "apprunner list-services":
+            return Done({"ServiceSummaryList": [{"ServiceName": s["ServiceName"], "ServiceArn": s["ServiceArn"]} for s in self.services]})
+        one = next(s for s in self.services if s["ServiceArn"] == arg("--service-arn"))
+        if what == "apprunner describe-service":
+            return Done({"Service": {"ServiceName": one["ServiceName"], "ServiceArn": one["ServiceArn"], "Status": "RUNNING", "InstanceConfiguration": {},
+                                     "SourceConfiguration": {"ImageRepository": {"ImageIdentifier": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/factory-app:0.74.0", "ImageRepositoryType": "ECR",
+                                                                                 "ImageConfiguration": {"RuntimeEnvironmentVariables": {"FACTORY_HOSTED": "https://" + one["host"], "GITHUB_REPOSITORY": "example/shop"}}}}}})
+        return Done({"DNSTarget": one["target"], "CustomDomains": [{"DomainName": one["host"], "Status": "ACTIVE"}]})
+
     def _cloudwatch(self, a, arg, what):
-        self.measured.append((arg("--namespace"), arg("--metric-name"), arg("--dimensions"), arg("--start-time"), arg("--end-time"), arg("--period"), arg("--statistics")))
+        dims = a[a.index("--dimensions") + 1:a.index("--start-time")]
+        self.measured.append((arg("--namespace"), arg("--metric-name"), dims[0] if len(dims) == 1 else tuple(dims), arg("--start-time"), arg("--end-time"), arg("--period"), arg("--statistics")))
         return Done({"Datapoints": [{"Sum": value, "Unit": "Count"} for value in self.metrics.get((arg("--namespace"), arg("--metric-name")), [])]})
 
     def state(self):
         """Everything there is, to compare one account with another."""
         return json.loads(json.dumps({"functions": self.functions, "roles": self.roles, "tables": self.tables, "logs": self.logs, "keys": sorted(self.keys), "made_keys": len(self.made_keys),
-                                      "bucket": (self.bucket, self.bucket_tagged)}))
+                                      "bucket": (self.bucket, self.bucket_tagged), "certs": self.certs, "apis": self.apis, "domains": self.domains, "zones": self.zones}))
 
 
 def key_meta(n=1, **more):
@@ -774,8 +946,9 @@ class ItsOwnHand(unittest.TestCase):
                       ("iam", "put-user-policy"), ("iam", "attach-role-policy"), ("s3api", "get-object", "--bucket", BUCKET, "--key", "shop/history.json", "out"), ("s3api", "put-object"),
                       ("s3api", "delete-object"), ("s3api", "delete-bucket"), ("s3api", "list-objects-v2"), ("s3", "cp", "s3://x/y", "."), ("s3", "ls"), ("s3", "rm", "s3://x/y"),
                       ("ec2", "describe-instances"), ("ec2", "run-instances"), ("ssm", "get-parameter", "--name", "x", "--with-decryption"), ("ssm", "send-command"),
-                      ("sts", "assume-role"), ("sts", "get-session-token"), ("ecr", "batch-delete-image"), ("ecr", "delete-repository"), ("apprunner", "list-services"),
-                      ("route53", "change-resource-record-sets"), ("organizations", "list-accounts"), ("configure", "export-credentials"), ("resourcegroupstaggingapi", "get-resources"), ("logs", "get-log-events"), ("logs", "filter-log-events"), ("logs", "delete-log-group"), ("cloudwatch", "put-metric-data"),
+                      ("sts", "assume-role"), ("sts", "get-session-token"), ("ecr", "batch-delete-image"), ("ecr", "delete-repository"),
+                      ("route53", "delete-hosted-zone"), ("apprunner", "update-service"), ("apprunner", "delete-service"), ("apprunner", "pause-service"), ("acm", "export-certificate"),
+                      ("acm", "import-certificate"), ("apigatewayv2", "update-api"), ("apigatewayv2", "create-authorizer"), ("apigatewayv2", "update-stage"), ("organizations", "list-accounts"), ("configure", "export-credentials"), ("resourcegroupstaggingapi", "get-resources"), ("logs", "get-log-events"), ("logs", "filter-log-events"), ("logs", "delete-log-group"), ("cloudwatch", "put-metric-data"),
                       ("cloudwatch", "delete-alarms"), ("secretsmanager", "get-secret-value", "--secret-id", "floor/sign-in"), ("secretsmanager", "put-secret-value"),
                       ("secretsmanager", "delete-secret"), ("kms", "decrypt"), ("kms", "encrypt"), ("kms", "schedule-key-deletion"), ("kms", "put-key-policy"), ("kms", "disable-key")):
             with self.assertRaises(tool.Stop, msg=asked):
@@ -788,12 +961,15 @@ class ItsOwnHand(unittest.TestCase):
     def test_the_lists_hold_nothing_that_reads_what_is_kept_or_opens_what_is_locked(self):
         every = {f"{service} {ask}" for service, asks in tool.ASKS.items() for ask in asks}
         self.assertEqual({service: len(asks) for service, asks in tool.ASKS.items()},
-                         {"sts": 1, "ecr": 4, "s3api": 9, "secretsmanager": 1, "kms": 8, "lambda": 14, "dynamodb": 5, "iam": 8, "logs": 4, "cloudwatch": 1})      # every one of them, and no service else
+                         {"sts": 1, "ecr": 4, "s3api": 9, "secretsmanager": 1, "kms": 8, "lambda": 14, "dynamodb": 5, "iam": 8, "logs": 4, "cloudwatch": 1,
+                          "acm": 5, "apigatewayv2": 15, "route53": 3, "apprunner": 3})      # every one of them, and no service else
         self.assertFalse([one for one in every if one.split()[1].endswith("-object") or one.startswith(("s3 ", "ec2 ", "ssm "))])      # (it asks whether the bucket holds anything; never for a thing in it)
         for never in ("invoke", "get-item", "scan", "query", "get-log-events", "delete-table", "delete-log-group", "attach-role-policy", "remove-permission"):
             self.assertFalse([one for one in every if one.split()[1] == never], never)
         self.assertEqual({one for one in every if one.split()[1].startswith("delete-")},
-                         {"lambda delete-function-url-config", "lambda delete-function", "iam delete-role-policy", "iam delete-role"})
+                         {"lambda delete-function-url-config", "lambda delete-function", "iam delete-role-policy", "iam delete-role", "acm delete-certificate",
+                          "apigatewayv2 delete-api-mapping", "apigatewayv2 delete-domain-name", "apigatewayv2 delete-api"})
+        self.assertEqual(sorted(one for one in every if one.startswith("apprunner ")), ["apprunner describe-custom-domains", "apprunner describe-service", "apprunner list-services"])      # App Runner: looked at, never changed
 
     def test_a_function_that_holds_the_secret_itself_is_not_touched_and_the_secret_is_not_said(self):
         for argv in (("update", "shop", "--version", "0.75.0"), ("list",), ("delete", "shop"), ("cost", "shop"), CREATE):
@@ -1106,6 +1282,546 @@ class WhatItCosts(unittest.TestCase):
         about = source[source.index("# LIST PRICES"):source.index("PRICES = {")]
         for needed in ("NOT checked", "December 2026", "aws.amazon.com/lambda/pricing", "list prices and not a bill"):
             self.assertIn(needed, about)
+
+
+AT = (*CREATE, "--address", ADDRESS, "--zone", ZONE)
+
+
+def domain_target(cloud, host=NAME):
+    return cloud.domains[host]["config"]["ApiGatewayDomainName"]
+
+
+class AnAddressOfItsOwn(unittest.TestCase):
+    def test_a_floor_at_an_address_of_its_own_is_made_in_order_with_no_function_url_and_the_name_written_last(self):
+        cloud = Cloud()
+        code, said = run(cloud, *AT, "--secret", "floor/sign-in")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("--version", cloud.asked)       # (only a function URL's leave needs the newer `aws` command)
+        self.assertEqual(did(cloud), ["acm request-certificate", "route53 change-resource-record-sets",
+                                      "kms create-key", "kms create-alias", "s3api create-bucket", "s3api put-public-access-block", "s3api put-bucket-versioning",
+                                      "s3api put-bucket-lifecycle-configuration", "s3api put-bucket-tagging", "dynamodb create-table", "dynamodb update-time-to-live",
+                                      "logs create-log-group", "logs put-retention-policy", "iam create-role", *["iam put-role-policy"] * 5, "iam put-role-policy",
+                                      "lambda create-function", "lambda put-function-concurrency", "lambda put-function-event-invoke-config",
+                                      "apigatewayv2 create-api", "apigatewayv2 create-integration", "apigatewayv2 create-route", "apigatewayv2 create-stage", "lambda add-permission",
+                                      "apigatewayv2 create-domain-name", "apigatewayv2 create-api-mapping", "route53 change-resource-record-sets"])
+        self.assertNotIn("lambda create-function-url-config", did(cloud))
+        f = cloud.functions[FN]
+        self.assertIsNone(f["url"])
+        made = next(d for d in cloud.did if d[:2] == ["lambda", "create-function"])
+        self.assertEqual(json.loads(flag(made, "--environment"))["Variables"]["FACTORY_HOSTED"], ADDRESS)      # told its address as it is made
+        key_leave = next(n for n, d in enumerate(cloud.did) if d[:2] == ["iam", "put-role-policy"] and flag(d, "--policy-name") == "lock-sign-ins")
+        self.assertLess(key_leave, cloud.did.index(made))                     # the leave to use the key, for that address, first
+        self.assertEqual(cloud.roles[ROLE]["inline"]["lock-sign-ins"]["Statement"][0]["Condition"], {"StringEquals": {"kms:EncryptionContext:server": ADDRESS}})
+        (api_id, api), = cloud.apis.items()
+        self.assertEqual((api["Name"], api["ProtocolType"], api["DisableExecuteApiEndpoint"], api["Tags"]), (FN, "HTTP", True, {"project": "factory", "floor": "shop", "address": NAME, "zone": ZONE}))
+        self.assertEqual([(i["IntegrationType"], i["IntegrationUri"], i["PayloadFormatVersion"], i["TimeoutInMillis"]) for i in api["integrations"]],
+                         [("AWS_PROXY", f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{FN}", "2.0", 30000)])
+        self.assertEqual([(r["RouteKey"], r["Target"]) for r in api["routes"]], [("$default", "integrations/int1")])
+        self.assertEqual([(st["StageName"], st["AutoDeploy"], st["DefaultRouteSettings"]) for st in api["stages"]], [("$default", True, {"ThrottlingRateLimit": 5, "ThrottlingBurstLimit": 25})])
+        # The API alone may call the function: Lambda's leave for API Gateway, held to this API and this account.
+        self.assertEqual(f["policy"], [f"FactoryFloorGateway-{api_id}"])
+        self.assertEqual(f["statements"][f"FactoryFloorGateway-{api_id}"], {"Sid": f"FactoryFloorGateway-{api_id}", "Effect": "Allow", "Principal": {"Service": "apigateway.amazonaws.com"},
+                                                                             "Action": "lambda:InvokeFunction", "Resource": f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{FN}",
+                                                                             "Condition": {"StringEquals": {"AWS:SourceAccount": ACCOUNT}, "ArnLike": {"AWS:SourceArn": f"arn:aws:execute-api:{REGION}:{ACCOUNT}:{api_id}/*"}}})
+        (cert_arn, cert), = cloud.certs.items()
+        self.assertEqual((cert["domain"], cert["status"], cert["in_use"]), (NAME, "ISSUED", [f"arn:aws:apigateway:{REGION}::/domainnames/{NAME}"]))
+        self.assertEqual(cloud.domains[NAME]["config"]["CertificateArn"], cert_arn)
+        self.assertEqual((cloud.domains[NAME]["config"]["EndpointType"], cloud.domains[NAME]["config"]["SecurityPolicy"], cloud.domains[NAME]["mappings"]),
+                         ("REGIONAL", "TLS_1_2", [{"ApiMappingId": "map1", "ApiId": api_id, "Stage": "$default"}]))
+        self.assertEqual(cloud.records(), [{"Name": NAME + ".", "Type": "A", "AliasTarget": {"HostedZoneId": APIGW_ZONE, "DNSName": domain_target(cloud), "EvaluateTargetHealth": False}}])
+        self.assertEqual(cloud.records(cert["record"]["Name"]), [{"Name": cert["record"]["Name"], "Type": "CNAME", "TTL": 300, "ResourceRecords": [{"Value": cert["record"]["Value"]}]}])
+        for words in (f"The floor shop is at {ADDRESS}/", f"the GitHub App needs the callback URL {ADDRESS}/signin/callback", "5 requests a second (25 at once)", f"may use only for {ADDRESS}"):
+            self.assertIn(words, said)
+
+    def test_the_certificate_is_waited_for_ten_minutes_and_a_run_stopped_while_it_waits_carries_on_with_it(self):
+        cloud = Cloud()
+        cloud.issue_after = 10_000                       # ACM takes longer than the tool waits
+        code, said = run(cloud, *AT)
+        self.assertEqual(code, 2)
+        self.assertEqual(did(cloud), ["acm request-certificate", "route53 change-resource-record-sets"])      # nothing else made while it waits
+        for words in ("still being checked after 10 minutes", "Nothing public was made", "Run `create` again with the same words: it carries on from here", "dig NS"):
+            self.assertIn(words, said)
+        self.assertEqual(cloud.asked.count("acm describe-certificate"), 1 + 60)
+        cloud.issue_after = 0
+        code, said = run(cloud, *AT)
+        self.assertEqual((code, len(cloud.certs), did(cloud).count("acm request-certificate")), (0, 1, 1), said)
+
+    def test_cut_short_at_any_step_the_next_run_finishes_and_nothing_is_made_twice(self):
+        whole = Cloud()
+        run(whole, *AT, "--secret", "floor/sign-in")
+        steps = len(whole.did)
+        for at in range(steps):
+            cloud = Cloud()
+            cloud.stops_at = at
+            code, said = run(cloud, *AT, "--secret", "floor/sign-in")
+            self.assertEqual(code, 2, at)
+            if cloud.functions.get(FN, {}).get("policy"):      # anything may call it only once the function is told its address and limited
+                self.assertEqual((cloud.functions[FN]["Concurrency"], env_of(cloud)["FACTORY_HOSTED"]), ({"ReservedConcurrentExecutions": 5}, ADDRESS), at)
+            if cloud.records():                          # and the name leads to it only once all else is there
+                self.assertTrue(cloud.domains[NAME]["mappings"], at)
+            code, said = run(cloud, *AT, "--secret", "floor/sign-in")
+            self.assertEqual(code, 0, f"{at}: {said}")
+            self.assertEqual(json.dumps(cloud.state(), sort_keys=True), json.dumps(whole.state(), sort_keys=True), at)
+            made = lambda c: sorted(one for one in did(c) if one.split()[1].startswith("create-") or one in ("lambda add-permission", "acm request-certificate"))      # noqa: E731
+            self.assertEqual(made(cloud), made(whole), at)
+
+    def test_run_again_on_a_finished_floor_it_makes_nothing(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        before, since = cloud.state(), len(cloud.did)
+        code, said = run(cloud, *AT)
+        self.assertEqual((code, cloud.state()), (0, before), said)
+        self.assertEqual([one for one in did(cloud, since) if not one.startswith(("iam put-role-policy", "lambda put-function-"))], [])
+        self.assertIn(f"The floor shop is at {ADDRESS}/", said)
+
+    def test_a_name_that_already_has_a_record_is_never_written_over_and_the_floor_is_left_ready_behind_it(self):
+        cloud = Cloud().always_on()
+        before = cloud.records()
+        code, said = run(cloud, *AT)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(cloud.records(), before)        # the always-on floor's record, untouched
+        self.assertEqual(did(cloud)[-1], "apigatewayv2 create-api-mapping")   # everything made but the name
+        target = domain_target(cloud)
+        for words in ("NOT SWITCHED", f"CNAME {NAME}. {RUNNER} (TTL 300)", "The floor shop is ready behind it",
+                      f"curl --connect-to {NAME}:443:{target}:443 https://{NAME}/healthz", f"dig +short {target}", "/etc/hosts",
+                      f"`switch shop --zone {ZONE} --was {RUNNER}`"):
+            self.assertIn(words, said)
+        self.assertNotIn("The floor shop is at", said)
+        code, said = run(cloud, "list")
+        self.assertIn(f"shop 0.74.0 behind looks code shared key {ADDRESS}", " ".join(said.split()))
+        self.assertIn(f"`switch shop --zone {ZONE}`", said)
+
+    def test_switch_replaces_that_one_record_in_one_change_and_says_exactly_how_to_put_it_back(self):
+        cloud = Cloud().always_on()
+        run(cloud, *AT)
+        old, since = cloud.records(), len(cloud.did)
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE, "--was", RUNNER)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud, since), ["route53 change-resource-record-sets"])      # one change
+        batch = json.loads(flag(cloud.did[-1], "--change-batch"))
+        new = {"Name": NAME + ".", "Type": "A", "AliasTarget": {"HostedZoneId": APIGW_ZONE, "DNSName": domain_target(cloud), "EvaluateTargetHealth": False}}
+        self.assertEqual([(c["Action"], c["ResourceRecordSet"]) for c in batch["Changes"]], [("DELETE", old[0]), ("CREATE", new)])      # never without a record
+        self.assertEqual(cloud.records(), [new])
+        for words in ("Switched", "Everybody signs in again here, once", "pages already open there keep asking it until it is paused", "To put it back later, in this order",
+                      f"1. AWS_REGION={REGION} python3 hosting/aws_floor.py pause shop", f"2. AWS_REGION={REGION} python3 hosting/aws_floor.py resume shop",
+                      f"python3 hosting/aws_floor.py delete shop --zone {ZONE}", "those steps of the history are lost (nothing on GitHub is)"):
+            self.assertIn(words, said)
+        self.assertEqual(said.splitlines()[-2], f"NOW, AT ONCE: AWS_REGION={REGION} python3 hosting/aws_floor.py pause shop")      # its last words: what to run next, and why
+        self.assertLess(said.index("pause shop     (if it is not paused"), said.index("resume shop"))
+        self.assertLess(said.index("resume shop"), said.index("3. aws route53 change-resource-record-sets"))
+        back = re.search(r"aws route53 change-resource-record-sets --hosted-zone-id (\S+) --change-batch '([^']+)'", said)
+        self.assertEqual(back.group(1), ZONE)
+        code, _ = run(cloud, "list")
+        self.assertIn("running", _)
+        cloud(["aws", "route53", "change-resource-record-sets", "--hosted-zone-id", ZONE, "--change-batch", back.group(2), "--output", "json"])      # put back, as it says
+        self.assertEqual(cloud.records(), old)
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE)                     # and switched again
+        self.assertEqual((code, cloud.records()), (0, [new]))
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE)
+        self.assertEqual((code, len(cloud.records())), (0, 1))
+        self.assertIn("leads to the floor shop already. Nothing was changed.", said)
+
+    def test_switch_with_plan_says_the_change_and_sends_nothing(self):
+        cloud = Cloud().always_on()
+        run(cloud, *AT)
+        old, since = cloud.records(), len(cloud.did)
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE, "--plan")
+        self.assertEqual((code, did(cloud, since), cloud.records()), (0, [], old), said)
+        for words in ("AND NOTHING WAS SENT", '"Action": "DELETE"', '"Action": "CREATE"', "To put it back afterwards"):
+            self.assertIn(words, said)
+
+    def test_switch_refuses_any_record_but_the_one_an_always_on_floor_of_ours_stands_behind(self):
+        def other_cname(cloud):
+            cloud.zones[ZONE]["records"].append({"Name": NAME + ".", "Type": "CNAME", "TTL": 300, "ResourceRecords": [{"Value": "somewhere.example.net"}]})
+
+        def other_service(cloud):
+            cloud.always_on(target="zzzzzzzzzz.eu-west-2.awsapprunner.com", record=False)
+            cloud.zones[ZONE]["records"].append({"Name": NAME + ".", "Type": "CNAME", "TTL": 300, "ResourceRecords": [{"Value": RUNNER}]})
+
+        def plain_a(cloud):
+            cloud.always_on(record=False)
+            cloud.zones[ZONE]["records"].append({"Name": NAME + ".", "Type": "A", "TTL": 300, "ResourceRecords": [{"Value": "192.0.2.1"}]})
+
+        def two(cloud):
+            cloud.always_on()
+            cloud.zones[ZONE]["records"].append({"Name": NAME + ".", "Type": "TXT", "TTL": 300, "ResourceRecords": [{"Value": '"x"'}]})
+
+        def weighted(cloud):
+            cloud.always_on(record=False)
+            cloud.zones[ZONE]["records"].append({"Name": NAME + ".", "Type": "CNAME", "TTL": 300, "SetIdentifier": "a", "Weight": 50, "ResourceRecords": [{"Value": RUNNER}]})
+        for put, more, why in ((other_cname, (), "and there is no such service in this account and region"), (other_service, (), "which is zzzzzzzzzz.eu-west-2.awsapprunner.com"),
+                               (plain_a, (), "That is not the record hosting/aws_floor.py writes"), (two, (), "has 2 records"), (weighted, (), "That is not the record"),
+                               (lambda cloud: cloud.always_on(), ("--was", "elsewhere.example.net"), "not elsewhere.example.net as given")):
+            cloud = Cloud()
+            put(cloud)
+            run(cloud, *AT)
+            before, since = cloud.records(), len(cloud.did)
+            code, said = run(cloud, "switch", "shop", "--zone", ZONE, *more)
+            self.assertEqual((code, did(cloud, since), cloud.records()), (2, [], before), why)
+            self.assertIn(why, said)
+            self.assertIn("Nothing was changed", said)
+
+    def test_a_record_that_changed_after_it_was_looked_at_makes_route53_refuse_the_whole_change(self):
+        cloud = Cloud().always_on()
+        run(cloud, *AT)
+
+        def meanwhile(zone):                             # somebody changes the record between the look and the change
+            next(r for r in zone["records"] if r["Name"] == NAME + ".")["TTL"] = 60
+            cloud.before_change = None
+        cloud.before_change = meanwhile
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE)
+        self.assertEqual(code, 2)
+        self.assertEqual([r["Type"] for r in cloud.records()], ["CNAME"])      # still the always-on floor's: nothing half done
+        self.assertIn("InvalidChangeBatch", said)
+
+    def test_switch_refuses_a_floor_that_is_not_finished_or_not_at_an_address_of_its_own(self):
+        cloud = Cloud().function()
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE)
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("is at its function URL", said)
+        cloud = Cloud().always_on()
+        cloud.stops_at = 26                              # stopped before its API may call it
+        run(cloud, *AT)
+        since = len(cloud.did)
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE)
+        self.assertEqual((code, did(cloud, since)), (2, []), said)
+        self.assertIn("is not finished behind its address yet", said)
+
+    def test_what_can_be_refused_is_asked_before_anything_is_made(self):
+        def no_zone(cloud):
+            cloud.zones.clear()
+
+        def private(cloud):
+            cloud.zones[ZONE]["private"] = True
+
+        def elsewhere(cloud):
+            cloud.zones[ZONE]["name"] = "example.org."
+
+        def their_api(cloud):
+            cloud.apis["theirs00"] = {"ApiId": "theirs00", "Name": FN, "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": True, "Tags": {}, "integrations": [], "routes": [], "stages": []}
+
+        def open_api(cloud):
+            cloud.apis["ours0000"] = {"ApiId": "ours0000", "Name": FN, "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": False, "Tags": {"project": "factory", "floor": "shop"},
+                                      "integrations": [], "routes": [], "stages": []}
+
+        def more_routes(cloud):
+            cloud.apis["ours0000"] = {"ApiId": "ours0000", "Name": FN, "ProtocolType": "HTTP", "DisableExecuteApiEndpoint": True,
+                                      "Tags": {"project": "factory", "floor": "shop", "address": NAME, "zone": ZONE},
+                                      "integrations": [{"IntegrationId": "int1", "IntegrationType": "AWS_PROXY", "IntegrationUri": f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{FN}", "PayloadFormatVersion": "2.0"}],
+                                      "routes": [{"RouteKey": "$default", "Target": "integrations/int1"}, {"RouteKey": "GET /admin", "Target": "integrations/int1"}], "stages": []}
+
+        def their_domain(cloud):
+            cloud.domains[NAME] = {"tags": {}, "mappings": [], "config": {"ApiGatewayDomainName": "d-x.execute-api.eu-west-2.amazonaws.com", "HostedZoneId": APIGW_ZONE, "EndpointType": "REGIONAL"}}
+
+        def two_certs(cloud):
+            for n in (1, 2):
+                cloud.certs[f"arn:aws:acm:{REGION}:{ACCOUNT}:certificate/{n}"] = {"domain": NAME, "tags": [{"Key": "project", "Value": "factory"}, {"Key": "floor", "Value": "shop"}],
+                                                                                 "status": "ISSUED", "token": str(n), "asked": 0, "in_use": [], "record": {}}
+
+        def at_its_url(cloud):
+            cloud.function()
+
+        def called_by_others(cloud):
+            cloud.function(FACTORY_HOSTED=ADDRESS)
+            cloud.functions[FN]["url"], cloud.functions[FN]["policy"] = None, ["FunctionURLAllowPublicAccess"]
+
+        def with_a_url(cloud):
+            cloud.function(FACTORY_HOSTED=ADDRESS)
+            cloud.functions[FN]["policy"] = []
+
+        def elsewhere_floor(cloud):
+            cloud.function(FACTORY_HOSTED="https://other.example.com")
+        for put, why in ((no_zone, "There is no Route 53 zone"), (private, "is a private one"), (elsewhere, "is not a name in the zone"), (their_api, "an API called factory-floor-shop that this tool did not make"),
+                         (open_api, "answers at its own address too"), (more_routes, "route GET /admin"), (their_domain, "API Gateway already has the custom domain floor.example.com"),
+                         (two_certs, "2 certificates for floor.example.com carry this floor's tags"), (at_its_url, "its function URL. Nothing was changed"),
+                         (called_by_others, "may be called by others than this floor's own API (FunctionURLAllowPublicAccess)"), (with_a_url, "has a function URL"),
+                         (elsewhere_floor, "at https://other.example.com, not https://floor.example.com")):
+            cloud = Cloud()
+            put(cloud)
+            before = cloud.state()
+            code, said = run(cloud, *AT)
+            self.assertEqual((code, cloud.did), (2, []), why)
+            self.assertIn(why, said)
+            self.assertEqual(cloud.state(), before)
+
+    def test_a_certificate_somebody_else_made_for_the_name_is_neither_used_nor_touched(self):
+        cloud = Cloud()
+        theirs = f"arn:aws:acm:{REGION}:{ACCOUNT}:certificate/theirs"
+        cloud.certs[theirs] = {"domain": NAME, "tags": [], "status": "ISSUED", "token": "t", "asked": 0, "in_use": [], "record": {}}
+        code, said = run(cloud, *AT)
+        self.assertEqual(code, 0, said)
+        self.assertNotEqual(cloud.domains[NAME]["config"]["CertificateArn"], theirs)
+        self.assertEqual(len(cloud.certs), 2)
+
+    def test_bad_words_about_the_address_are_refused_before_aws_is_asked_anything(self):
+        for more, why in ((("--address", ADDRESS), "--address goes with --zone"), (("--zone", ZONE), "--address is the https address"),
+                          (("--address", "http://floor.example.com", "--zone", ZONE), "--address is the https address"),
+                          (("--address", "https://floor.example.com/x", "--zone", ZONE), "--address is the https address"),
+                          (("--address", f"https://abc.lambda-url.{REGION}.on.aws", "--zone", ZONE), "not one of AWS's"),
+                          (("--address", "https://x.execute-api.eu-west-2.amazonaws.com", "--zone", ZONE), "not one of AWS's"),
+                          (("--address", ADDRESS, "--zone", "z-lower"), "--address goes with --zone")):
+            cloud = Cloud()
+            code, said = run(cloud, *CREATE, *more)
+            self.assertEqual((code, cloud.asked), (2, []), more)
+            self.assertIn(why, said)
+        code, said = run(Cloud(), "switch", "shop", "--zone", "nope")
+        self.assertIn("--zone is a Route 53 hosted zone id", said)
+
+    def test_create_without_the_address_does_not_give_such_a_floor_a_function_url(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        before = cloud.state()
+        code, said = run(cloud, *CREATE)
+        self.assertEqual((code, cloud.state()), (2, before))
+        self.assertIn("an address of its own, so give its --address and --zone again", said)
+
+    def test_a_floor_at_an_address_of_its_own_is_updated_as_any_floor_is_with_its_leave_held_to_its_own_address(self):
+        cloud = Cloud()
+        run(cloud, *AT, "--own-key")
+        code, said = run(cloud, "update", "shop", "--shared-key", "--secret", "floor/sign-in", "--version", "0.75.0")
+        self.assertEqual(code, 0, said)
+        leave = cloud.roles[ROLE]["inline"]["lock-sign-ins"]["Statement"][0]
+        self.assertEqual((leave["Resource"], leave["Condition"]), (cloud.keys[SHARED]["Arn"], {"StringEquals": {"kms:EncryptionContext:server": ADDRESS}}))
+        self.assertEqual((env_of(cloud)["FACTORY_HOSTED"], env_of(cloud)["FACTORY_SIGN_IN_SECRET_FROM"], cloud.functions[FN]["url"]), (ADDRESS, SECRET, None))
+
+    def test_a_plan_for_an_address_of_its_own_prints_the_very_commands_a_first_run_makes(self):
+        said, err = [], io.StringIO()
+
+        def never(*a, **k):
+            raise AssertionError("--plan ran a command")
+        with contextlib.redirect_stderr(err), mock.patch.dict(os.environ, {"AWS_REGION": REGION}), mock.patch.object(tool.subprocess, "run", never):
+            code = tool.main([*AT, "--plan", "--secret", "floor/sign-in"], tool.Aws(run=never, say=said.append, sleep=never))
+        self.assertEqual((code, err.getvalue()), (0, ""))
+        planned = [" ".join(line.split()[2:4]) for line in said if re.match(r"\s*\d+\. aws ", line)]
+        cloud = Cloud()
+        cloud.issue_after = 0
+        run(cloud, *AT, "--secret", "floor/sign-in")
+        self.assertEqual(planned, [one for one in cloud.asked if one != "configure get"])
+        whole = "\n".join(said)
+        for needed in ("--disable-execute-api-endpoint", "--payload-format-version 2.0", "--route-key '$default'", '"ThrottlingRateLimit": 5', "--principal apigateway.amazonaws.com",
+                       "--source-arn 'arn:aws:execute-api:eu-west-2:000000000000:API-ID/*'", '"EndpointType": "REGIONAL"', '"Action": "CREATE"', "--validation-method DNS",
+                       '"kms:EncryptionContext:server": "https://floor.example.com"', "(it would say: The floor shop is at https://floor.example.com/"):
+            self.assertIn(needed, whole)
+        self.assertNotIn("create-function-url-config", whole)
+
+
+class TakingAnAddressAway(unittest.TestCase):
+    def test_the_name_the_domain_the_api_the_function_the_role_the_certificate_and_its_proof_go_and_what_was_kept_is_left(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        proof = next(iter(cloud.certs.values()))["record"]["Name"]
+        since = len(cloud.did)
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud, since), ["route53 change-resource-record-sets", "apigatewayv2 delete-api-mapping", "apigatewayv2 delete-domain-name", "apigatewayv2 delete-api",
+                                             "lambda delete-function", *["iam delete-role-policy"] * 5, "iam delete-role", "route53 change-resource-record-sets", "acm delete-certificate"])
+        self.assertEqual((cloud.records(), cloud.records(proof), cloud.apis, cloud.domains, cloud.certs, cloud.functions), ([], [], {}, {}, {}, {}))
+        self.assertIn(f"Removed the floor shop: the name {NAME}", said)
+        self.assertIn(f"the table {TABLE}", said)
+
+    def test_a_name_that_leads_elsewhere_is_left_and_said(self):
+        cloud = Cloud().always_on()
+        run(cloud, *AT)
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(cloud.records()[0]["ResourceRecords"], [{"Value": RUNNER}])      # the always-on floor's record is not this tool's to take away
+        self.assertIn(f"The name {NAME} was left as it is (CNAME {NAME}. {RUNNER}", said)
+
+    def test_a_certificate_acm_has_not_yet_let_go_of_is_left_and_goes_at_the_next_run(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        cloud.cert_lags = True
+        proof = next(iter(cloud.certs.values()))["record"]["Name"]
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, len(cloud.certs), cloud.records(proof), cloud.functions), (0, 1, [], {}), said)
+        self.assertIn("was left: ACM has not yet let go of it", said)
+        for cert in cloud.certs.values():                # ACM lets go of it
+            cert["in_use"] = []
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, cloud.certs, cloud.records(proof)), (0, {}, []), said)
+        self.assertIn("Removed what was left of the floor shop" if "what was left" in said else "Removed the floor shop", said)
+        self.assertEqual(run(cloud, "delete", "shop")[0], 2)      # and then there is nothing
+
+    def test_the_proof_is_left_when_another_certificate_here_is_for_the_same_name(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        proof = next(iter(cloud.certs.values()))["record"]
+        cloud.certs["arn:aws:acm:eu-west-2:123456789012:certificate/theirs"] = {"domain": NAME, "tags": [], "status": "ISSUED", "token": "t", "asked": 0, "in_use": [], "record": proof}
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, len(cloud.records(proof["Name"]))), (0, 1), said)
+        self.assertIn("another certificate here is for the same name", said)
+
+    def test_a_certificate_something_else_uses_is_left_with_its_proof(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        cert = next(iter(cloud.certs.values()))
+        cert["in_use"].append(f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:loadbalancer/app/somebodys/1")
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, len(cloud.certs), len(cloud.records(cert["record"]["Name"]))), (0, 1, 1), said)
+        self.assertIn("ACM says something else uses it (arn:aws:elasticloadbalancing", said)
+
+    def test_cut_short_at_any_step_the_next_run_finishes(self):
+        whole = Cloud()
+        run(whole, *AT)
+        start = len(whole.did)
+        run(whole, "delete", "shop")
+        for at in range(len(whole.did) - start):
+            cloud = Cloud()
+            run(cloud, *AT)
+            cloud.stops_at = len(cloud.did) + at
+            self.assertEqual(run(cloud, "delete", "shop")[0], 2, at)
+            code, said = run(cloud, "delete", "shop")
+            self.assertEqual(code, 0, f"{at}: {said}")
+            self.assertEqual((cloud.functions, cloud.roles, cloud.apis, cloud.domains, cloud.certs, cloud.zones[ZONE]["records"]), ({}, {}, {}, {}, {}, []), at)
+
+
+class AfterTheReview(unittest.TestCase):
+    """The independent review's remarks on #104, each held by a test."""
+
+    def switched(self):
+        cloud = Cloud().always_on()
+        run(cloud, *AT)
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE)
+        assert code == 0, said
+        return cloud, said
+
+    def test_delete_of_a_floor_switched_to_is_refused_while_an_always_on_floor_still_claims_the_address_and_says_the_put_back_in_full(self):
+        cloud, _ = self.switched()
+        before, since = cloud.state(), len(cloud.did)
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, did(cloud, since), cloud.state()), (2, [], before), said)      # nothing changed: the name keeps its one record
+        for words in ("the always-on floor shop still claims that address", "Put the name back first, in this order", f"python3 hosting/aws_floor.py pause shop",
+                      f"python3 hosting/aws_floor.py resume shop", "Then run `delete shop` again"):
+            self.assertIn(words, said)
+        back = re.search(r"aws route53 change-resource-record-sets --hosted-zone-id (\S+) --change-batch '([^']+)'", said)
+        cloud(["aws", "route53", "change-resource-record-sets", "--hosted-zone-id", back.group(1), "--change-batch", back.group(2), "--output", "json"])      # the command, as printed
+        self.assertEqual(cloud.records(), [{"Name": NAME + ".", "Type": "CNAME", "TTL": 300, "ResourceRecords": [{"Value": RUNNER}]}])
+        code, said = run(cloud, "delete", "shop")        # and now it goes, leaving the always-on floor's record
+        self.assertEqual((code, cloud.records()[0]["Type"], cloud.functions), (0, "CNAME", {}), said)
+
+    def test_delete_of_a_floor_switched_to_goes_once_no_always_on_floor_claims_the_address(self):
+        cloud, _ = self.switched()
+        cloud.services.clear()                           # the always-on floor was taken away (hosting/aws_floor.py delete)
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, cloud.records()), (0, []), said)
+
+    def test_switch_holds_to_the_zone_the_floor_was_made_in(self):
+        cloud = Cloud().always_on()
+        run(cloud, *AT)
+        other = "Z9999999999OTHER"
+        cloud.zones[other] = json.loads(json.dumps(cloud.zones[ZONE]))      # another public zone of the same name, with the same CNAME
+        since = len(cloud.did)
+        code, said = run(cloud, "switch", "shop", "--zone", other)
+        self.assertEqual((code, did(cloud, since)), (2, []), said)
+        self.assertIn(f"was made with its name in the zone {ZONE}, not {other}", said)
+
+    def test_an_address_at_the_zones_own_name_is_refused_before_anything_is_made(self):
+        cloud = Cloud()
+        cloud.zones[ZONE]["records"] += [{"Name": "example.com.", "Type": "NS", "TTL": 172800, "ResourceRecords": [{"Value": "ns-1.example.net."}]}]
+        code, said = run(cloud, *CREATE, "--address", "https://example.com", "--zone", ZONE)
+        self.assertEqual((code, cloud.did), (2, []), said)
+        self.assertIn("is the zone's own name (its apex)", said)
+
+    def test_the_leave_and_the_trust_are_read_back_whatever_the_case_of_their_condition_keys(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        f = cloud.functions[FN]
+        for st in f["statements"].values():              # as AWS's own examples write them
+            st["Condition"] = {"StringEquals": {"aws:sourceaccount": ACCOUNT}, "ArnLike": {"aws:sourcearn": st["Condition"]["ArnLike"]["AWS:SourceArn"]}}
+        cloud.roles[ROLE]["trust"]["Statement"][0]["Condition"] = {"StringEquals": {"AWS:SOURCEACCOUNT": ACCOUNT}}
+        code, said = run(cloud, *AT)
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"The floor shop is at {ADDRESS}/", said)
+        cloud.always_on(record=False)
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE)
+        self.assertIn("leads to the floor shop already", said)
+
+    def test_a_tagged_api_certificate_or_domain_not_as_the_tool_makes_it_is_refused_by_name(self):
+        def run_made(cloud):
+            run(cloud, *AT)
+
+        def cors(cloud):
+            next(iter(cloud.apis.values()))["CorsConfiguration"] = {"AllowOrigins": ["https://evil.example"]}
+
+        def access_log(cloud):
+            next(iter(cloud.apis.values()))["stages"][0]["AccessLogSettings"] = {"DestinationArn": "arn:aws:logs:eu-west-2:999999999999:log-group:theirs", "Format": "$context.requestId"}
+
+        def no_throttle(cloud):
+            next(iter(cloud.apis.values()))["stages"][0]["DefaultRouteSettings"] = {"ThrottlingRateLimit": 10000.0, "ThrottlingBurstLimit": 5000}
+
+        def mapped(cloud):
+            next(iter(cloud.apis.values()))["integrations"][0]["RequestParameters"] = {"overwrite:header.x": "y"}
+
+        def imported(cloud):
+            next(iter(cloud.certs.values()))["type"] = "IMPORTED"
+
+        def wider(cloud):
+            next(iter(cloud.certs.values()))["names"] = [NAME, "*.example.com"]
+
+        def old_tls(cloud):
+            cloud.domains[NAME]["config"]["SecurityPolicy"] = "TLS_1_0"
+        for spoil, why in ((cors, "CORS settings"), (access_log, "an access log"), (no_throttle, "with its limit of 5 requests a second"), (mapped, "with mappings or credentials of its own"),
+                           (imported, "it was imported (IMPORTED), so somebody else may hold its private key"), (wider, "not exactly floor.example.com"), (old_tls, "TLS_1_0")):
+            cloud = Cloud()
+            run_made(cloud)
+            spoil(cloud)
+            before, since = cloud.state(), len(cloud.did)
+            code, said = run(cloud, *AT)
+            self.assertEqual((code, did(cloud, since)), (2, []), why)
+            self.assertIn(why, said)
+            self.assertEqual(cloud.state(), before, why)
+
+    def test_delete_of_a_floor_at_its_function_url_needs_no_leave_to_read_api_gateway_or_acm(self):
+        cloud = Cloud().function()
+        cloud.stops_at = 2                               # cut short with the function gone and the role left
+        run(cloud, "delete", "shop")
+        self.assertNotIn(FN, cloud.functions)
+        cloud.refuses = {"apigatewayv2 get-apis", "acm list-certificates", "apigatewayv2 get-domain-name"}
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, ROLE in cloud.roles), (0, False), said)
+        self.assertIn("API Gateway and ACM could not be asked", said)
+
+    def test_a_custom_domain_whose_api_was_deleted_by_hand_is_taken_away_with_its_stale_mapping(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        cloud.apis.clear()                               # its API deleted by hand; the mapping to it is left
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, cloud.domains, cloud.certs), (0, {}, {}), said)
+
+    def test_the_proof_is_said_to_be_checked_in_this_region_only_and_every_kind_of_key_is_asked_for(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        proof = next(iter(cloud.certs.values()))["record"]
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"no other certificate for that name is in this region ({REGION})", said)
+        self.assertIn(f"{proof['Name']} CNAME {proof['Value']}", said)
+        asked = [d for d in cloud.asked if d == "acm list-certificates"]
+        self.assertTrue(asked)
+
+
+class WhatAnAddressCosts(unittest.TestCase):
+    def test_the_apis_requests_are_counted_at_their_list_price(self):
+        cloud = Cloud()
+        run(cloud, *AT)
+        api = next(iter(cloud.apis))
+        cloud.metrics = {("AWS/ApiGateway", "Count"): [2_000_000], ("AWS/Lambda", "Invocations"): [1_000_000]}
+        code, said = run(cloud, "cost", "shop", "--days", "30", "--key-month", "0")
+        self.assertEqual(code, 0, said)
+        self.assertIn(("AWS/ApiGateway", "Count", (f"Name=ApiId,Value={api}", "Name=Stage,Value=$default")), [m[:3] for m in cloud.measured])
+        self.assertIn("API Gateway requests (HTTP API)", said)
+        self.assertIn("2,000,000   $2.0000", said)
+        self.assertIn("A month like these 30 days: $2.20", said)                # $2 for the API's, $0.20 for Lambda's
+        code, said = run(cloud, "cost", "shop", "--days", "30", "--key-month", "0", "--per-gateway-request", "0")
+        self.assertIn("A month like these 30 days: $0.20", said)
+        code, said = run(Cloud().function(), "cost", "shop")
+        self.assertNotIn("API Gateway", said)            # a floor at its function URL has no API
+
+    def test_the_price_says_where_it_is_from(self):
+        source = (ROOT / "hosting" / "aws_serverless.py").read_text()
+        line = source[source.index('"gateway_request"'):source.index("}", source.index('"gateway_request"'))]
+        for needed in ("December 2026", "not checked", "aws.amazon.com/api-gateway/pricing"):
+            self.assertIn(needed, line)
 
 
 class TheImage(unittest.TestCase):

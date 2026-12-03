@@ -88,6 +88,11 @@ JOB_START = 15                   # on a copy that leaves its work for later: a j
 JOB_TRIES = 3                    # how many times one piece of work left to be done is begun. One that was begun this often and never ended (each
                                  # copy that took it died, or was cut off for taking too long) is not begun again: it is said to have failed
 FIRST = "This project is being read from GitHub for the first time here. It takes up to a minute: ask again shortly."
+PROGRESS_EVERY = 5               # how far a reading has got is written to the store no more often than this, while one stage of it goes on
+PROGRESS_BEAT = 15               # and no less often than this while the reading goes on, though nothing has changed: that the copy making it is alive
+PROGRESS_STALE = 40              # progress written longer ago than this is said to nobody: the copy that was writing it has died, or been cut off
+PROGRESS_MOST = 30               # writes of it at most, for one reading
+STAGES = ("changes", "lines", "hoppers")      # the stages of a reading that are said (status.gather)
 
 
 def name_of(text: str) -> str:
@@ -917,7 +922,7 @@ class SignIns(app.SignIns):
             if begun > JOB_TRIES:
                 room.finish(kind, "This was begun several times and could not be finished in the time this server may work for. Try again later.", by=job.get("by"))
                 return 0
-            floor.run(kind)
+            floor.run(kind, job) if room.later else floor.run(kind)      # (told which job it is, where how far it has got is said to those waiting)
             return 1
         finally:
             held.give_back()
@@ -1455,6 +1460,60 @@ class Room(app.Room):
             return report
 
 
+class Progress:
+    """How far a reading that is being made has got, for the people waiting on it: "read 12 of 31 changes". Only
+    on a copy that leaves its readings for later (`Room.later`), where the first reading of a project is some
+    tens of seconds during which the person would otherwise be shown one unchanging line.
+
+    It is what status.gather is given to tell (`progress`), and it keeps ONE small thing in the store,
+    `progress/PROJECT`: the stage, how many of how many, when that was written, and whose reading it is. Each
+    write is a write that is paid for, and nothing rests on any of them, so they are few: one as each stage
+    begins, then one every PROGRESS_EVERY seconds while a stage goes on (never one for each change read, and
+    never one for each request to GitHub), and one every PROGRESS_BEAT seconds when nothing has changed, so
+    that those waiting can tell a reading that is slow from one whose copy has died. Some six to eight writes
+    for a reading of half a minute, PROGRESS_MOST at the very most, each a few hundred bytes.
+
+    A write that fails is nothing: the reading goes on, and the page says less. Nothing is removed at the end:
+    progress is said only beside the very job it was written for, while that job is still left to be done, and
+    only if it was written in the last PROGRESS_STALE seconds; DynamoDB tidies the thing away by itself."""
+
+    def __init__(self, room, by, everybodys: bool, job):
+        self.room, self.by, self.everybodys, self.job = room, by, bool(everybodys), (job or {}).get("asked")
+        self.lock, self.over = threading.Lock(), threading.Event()
+        self.stage, self.done, self.total, self.wrote, self.writes = None, None, None, None, 0
+        threading.Thread(target=self._beat, daemon=True).start()
+
+    def __call__(self, stage, done=None, total=None) -> None:
+        if stage not in STAGES or self.over.is_set():
+            return
+        whole = lambda n: n if type(n) is int and n >= 0 else None      # noqa: E731
+        with self.lock:
+            new = stage != self.stage
+            if not new and (whole(done) or 0) <= (self.done or 0):      # (changes are read side by side, and may be counted out of order: the count never goes back)
+                return
+            self.stage, self.done, self.total = stage, whole(done), whole(total)
+            due = new or self.wrote is None or time.monotonic() - self.wrote >= PROGRESS_EVERY
+        if due:
+            self._write()
+
+    def _write(self) -> None:
+        with self.lock:
+            if self.stage is None or self.writes >= PROGRESS_MOST:
+                return
+            self.writes, self.wrote = self.writes + 1, time.monotonic()
+            now = self.room.clock()
+            said = {"by": self.by, "shared": self.everybodys, "job": self.job, "stage": self.stage, "done": self.done, "total": self.total, "at": now}
+        quietly(lambda: self.room.store.put("progress/" + self.room.project, said, until=now + 600))
+
+    def _beat(self) -> None:
+        while not self.over.wait(PROGRESS_BEAT):
+            if self.wrote is not None and time.monotonic() - self.wrote >= PROGRESS_BEAT:
+                self._write()
+
+    def close(self) -> None:
+        self.over.set()
+
+
 NOT_MINE = object()
 
 
@@ -1507,9 +1566,9 @@ class Projects(app.Projects):
         finally:
             held.give_back()
 
-    def _read(self, project: str) -> dict:
+    def _read(self, project: str, progress=None) -> dict:
         """As app.Projects._read: read GitHub now, add what it says happened to the kept history, and when the
-        reading is everybody's, say so in the store."""
+        reading is everybody's, say so in the store. `progress`: told how far the reading has got (status.gather)."""
         room = self.room
 
         def work():
@@ -1520,7 +1579,8 @@ class Projects(app.Projects):
                 serial = room.store.count("made/" + project, 1)
             except stores.StoreError:
                 pass
-            report = app.status.gather(self.hubs[project], self._config(project), 7, keep_events=True, remembered=self._settled(project))
+            report = app.status.gather(self.hubs[project], self._config(project), 7, keep_events=True, remembered=self._settled(project),
+                                       **({"progress": progress} if progress is not None else {}))      # (asked for only where it is said to somebody: otherwise the reading is called exactly as it always was)
             if serial is not None:
                 report = {**report, "serial": serial}
             found = app.history(report)
@@ -1614,7 +1674,35 @@ class Projects(app.Projects):
                     job, failed = None, self._failed(room.glance())
             else:
                 room.kick()
-        return {**old, "reading": job is not None, "reading_failed": failed["why"] if failed else None}
+        return {**old, "reading": job is not None, "reading_failed": failed["why"] if failed else None, **self._progress(job)}
+
+    def _progress(self, job) -> dict:
+        """How far the reading that is being made has got, to go in an answer that says one is: {"progress": {…}},
+        or {} when there is nothing to say. Only on a copy that leaves its readings for later, where it is
+        written (`Progress`); one read of the store.
+
+        It is said only when it is this very job's, written a short while ago, and either everybody's (the
+        reading of somebody who may write, which will be everybody's reading) or this person's own: somebody who
+        may only look has readings of their own, and how far one has got is theirs alone too. Whoever is asking
+        has been let in to this project by the door already (`_report`). What goes out is the stage, as one of
+        the words this app uses, and whole numbers: nothing that was merely found in the store is repeated."""
+        room = self.room
+        if not room.later or not isinstance(job, dict):
+            return {}
+        try:
+            found = room.store.get("progress/" + room.project)
+            said = found.value if found is not None else None
+            if not isinstance(said, dict) or said.get("job") != job.get("asked") or said.get("by") != job.get("by") or said.get("stage") not in STAGES:
+                return {}
+            if not (said.get("shared") is True or (self.session is not None and said.get("by") == self.session)):
+                return {}
+            age = room.clock() - said["at"]
+            if not -PROGRESS_EVERY <= age < PROGRESS_STALE:      # written too long ago: whoever was writing it is gone, and a count that no longer moves is said to nobody
+                return {}
+            whole = lambda n: n if type(n) is int and 0 <= n < 100000 else None      # noqa: E731
+            return {"progress": {"stage": said["stage"], "done": whole(said.get("done")), "total": whole(said.get("total")), "age": max(0, int(age)), "stale_after": PROGRESS_STALE}}
+        except Exception:  # noqa: BLE001  it is only something to show while waiting
+            return {}
 
     def _later(self, said: dict, old, afresh: bool) -> dict:
         """On a copy that never reads GitHub inside a request (`Room.later`), where app.Projects would read now
@@ -1630,8 +1718,10 @@ class Projects(app.Projects):
         if old is None:
             if failed is not None:                       # their first reading failed a moment ago: said as it would have been, and not tried again at once
                 raise app.CannotAnswer(failed["why"])
-            raise app.NotYet(FIRST)
-        return {**old, "reading": failed is None, "reading_failed": failed["why"] if failed else None}
+            not_yet = app.NotYet(FIRST)
+            not_yet.progress = self._progress(job).get("progress")      # how far it has got, when a copy is at work on it
+            raise not_yet
+        return {**old, "reading": failed is None, "reading_failed": failed["why"] if failed else None, **(self._progress(job) if failed is None else {})}
 
     def _honestly(self, report: dict, said: dict, at: float) -> dict:
         """A young reading, as it is handed out. On a copy that leaves its readings for later (`Room.later`) it
@@ -1650,7 +1740,7 @@ class Projects(app.Projects):
             return report
         if job is not None:
             self._nudge("reading", job)
-        return {**report, "reading": job is not None, "reading_failed": failed["why"] if failed else None}
+        return {**report, "reading": job is not None, "reading_failed": failed["why"] if failed else None, **self._progress(job)}
 
     def _nudge(self, kind: str, job) -> None:
         """A job somebody else's request left is still there. Where a run is asked for and paid for (`Room.later`),
@@ -1671,22 +1761,27 @@ class Projects(app.Projects):
         failed = ((said.get("failed") or {}).get("reading") or {}).get(str(self.session))
         return failed if failed is not None and self.room.clock() - failed["at"] < app.KEPT_SECONDS else None
 
-    def run(self, kind: str):
+    def run(self, kind: str, job=None):
         """Do one job that was left to be done, as this person, and say in the store how it went. -> the reading
-        or the report made, or None when it could not be."""
+        or the report made, or None when it could not be. `job`: the job as it was left, on a copy that says how
+        far a reading has got to those waiting for it (`Progress`)."""
         project, room = self.room.project, self.room
         if kind == "reading":
             why = report = None
+            progress = Progress(room, self.session, self.standing in ("admin", "write"), job) if room.later and isinstance(job, dict) else None
             # A reading left to be done is always a reading of GitHub: one this copy made for this person a moment
             # ago (before somebody decided something, or before they pressed "Read again" on another copy) is not
             # handed out in its place.
             self.kept.pop((project, "report"), None)
             try:
-                report = self._read(project)
+                report = self._read(project, progress)
             except app.CannotAnswer as e:
                 why = str(e)
             except Exception as e:  # noqa: BLE001  a reading left to be done must not take the server down
                 why = f"The factory could not work that out ({type(e).__name__})."
+            finally:
+                if progress is not None:
+                    progress.close()
             room.finish("reading", why, by=self.session)
             return report
         why, report, asked = self._cost_now(project)

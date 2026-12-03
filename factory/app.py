@@ -1025,7 +1025,8 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
     except SignedOut as e:
         return 401, {"error": str(e), "sign_in": True, "ended": "no_access"}
     except CannotAnswer as e:
-        return 503, {"error": str(e), **({"reading": True} if isinstance(e, NotYet) else {})}
+        # (`progress`: how far the reading that is being made has got, where the server says: shared.Progress.)
+        return 503, {"error": str(e), **({"reading": True, **({"progress": e.progress} if getattr(e, "progress", None) else {})} if isinstance(e, NotYet) else {})}
     return 200, body
 
 

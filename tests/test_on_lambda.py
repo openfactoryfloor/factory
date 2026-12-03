@@ -65,6 +65,7 @@ class Function:
         self.table, self.s3, self.kms, self.gh = made_up_aws.Table(), made_up_aws.Bucket(), before.Kms(), signing.GitHub()
         self.secrets, self.api = made_up_aws.Secrets({"floor/sign-in": SECRET_MARK}), made_up_aws.Functions()
         self.read, self.costed, self.sent, self.read_how, self.said, self.wall = [], [], [], None, [], [None]
+        self.writers, self.telling = None, None          # the tokens of the only people GitHub lets write (None: everybody); what the reading under way was given to say how far it has got with
         world, real_keeper = self, keep.keeper
 
         def route(req, timeout=30):                      # everything the app asks of AWS and of GitHub's sign-in, by where it is sent
@@ -89,9 +90,10 @@ class Function:
                 return "version: 1\n"
 
             def get(self, path):
-                return {"permissions": {"push": True, "pull": True}}
+                return {"permissions": {"push": world.writers is None or self.token in world.writers, "pull": True}}
 
-        def gather(gh, cfg, days, keep_events=True, remembered=None):
+        def gather(gh, cfg, days, keep_events=True, remembered=None, progress=None):
+            world.telling = progress                     # what the reading was given to say how far it has got with
             if world.read_how is not None:
                 world.read_how(gh)
             world.read.append(gh.token)
@@ -149,6 +151,16 @@ class OnLambda(unittest.TestCase):
 
     def get(self, what, mine, copy=None):
         return read((copy or self.copy)(event("GET", f"/api/v1/projects/{SHOP}/{what}", cookies=(mine,))))
+
+    def later(self, seconds, *copies):
+        """Move the wall's clock on, for the rooms and for what each copy remembers by itself."""
+        self.wall = getattr(self, "wall", None) or [time.time()]
+        self.wall[0] += seconds
+        for copy in copies or (self.copy,):
+            copy.ready()
+            copy.signins.own_clock.clock = lambda: self.wall[0]
+            for room in copy.signins.rooms.values():
+                room.clock = lambda: self.wall[0]
 
 
 class BuiltOnce(OnLambda):
@@ -426,16 +438,6 @@ class Jobs(OnLambda):
         read(self.copy(event("GET", f"/api/v1/projects/{SHOP}/state?fresh=1", cookies=(self.mine,))))      # asked for again by a person, it is a new job
         self.assertEqual(self.world.copy()(on_lambda.JOBS), {"factory": "jobs", "done": 1})
 
-    def later(self, seconds, *copies):
-        """Move the wall's clock on, for the rooms and for what each copy remembers by itself."""
-        self.wall = getattr(self, "wall", None) or [time.time()]
-        self.wall[0] += seconds
-        for copy in copies or (self.copy,):
-            copy.ready()
-            copy.signins.own_clock.clock = lambda: self.wall[0]
-            for room in copy.signins.rooms.values():
-                room.clock = lambda: self.wall[0]
-
     def test_a_request_is_answered_all_the_same_when_lambda_cannot_be_asked(self):
         self.world.api.how = 403
         self.assertEqual(self.get("state", self.mine)[:2], (503, {"error": shared.FIRST, "reading": True}))      # the request that left the job asked, and was refused
@@ -491,6 +493,224 @@ class Jobs(OnLambda):
         self.get("state", self.mine)
         self.assertEqual((self.world.api.asked, len(self.world.api.invoked)), (2, 1))
         self.assertNotIn("could not be started", self.world.log())
+
+
+class HowFarAReadingHasGot(OnLambda):
+    """While a reading is being made by a run of its own, the answer that says so says how far it has got."""
+
+    def setUp(self):
+        super().setUp()
+        self.mine = self.world.sign_in(self.copy)
+        self.other = self.world.copy()                   # the copy the page's asks reach while the first is at work
+
+    def progress_writes(self):
+        return [body for op, name, body, *_ in self.world.table.asked if op == "PutItem" and "|progress/" in name]
+
+    def midway(self, *told, then=None):
+        """Have the reading, part-way through, say each of `told`, and then be asked how it stands through another copy."""
+        seen = []
+
+        def how(gh):
+            for said in told:
+                self.world.telling(*said)
+            seen.append(self.get("state", self.mine, copy=self.other))
+            if then is not None:
+                then()
+        self.world.read_how = how
+        return seen
+
+    def test_a_first_reading_under_way_says_how_many_changes_it_has_read_of_how_many(self):
+        seen = self.midway(("changes", 0, 31))
+        self.assertEqual(self.get("state", self.mine)[:2], (503, {"error": shared.FIRST, "reading": True}))      # left to be done, and not begun: nothing to say yet
+        self.copy(on_lambda.JOBS)
+        self.assertEqual(seen[0][:2], (503, {"error": shared.FIRST, "reading": True, "progress": {"stage": "changes", "done": 0, "total": 31, "age": 0, "stale_after": shared.PROGRESS_STALE}}))
+        status, said, _, _ = self.get("state", self.mine)
+        self.assertEqual((status, "progress" in said, said.get("reading")), (200, False, None))      # and nothing of it once the reading is there
+
+    def test_how_far_it_has_got_is_written_a_handful_of_times_and_not_once_for_each_change(self):
+        self.midway(("changes", 0, 31), *[("changes", n, 31) for n in range(1, 32)], ("lines", None, None), ("hoppers", None, None))
+        before = len(self.world.table.asked)
+        self.get("state", self.mine)
+        self.copy(on_lambda.JOBS)
+        writes = self.progress_writes()
+        self.assertEqual(len(writes), 3)                 # one as each stage began: the thirty-one changes were read within five seconds of the first
+        self.assertEqual([json.loads(w["Item"]["value"]["S"])["stage"] for w in writes], ["changes", "lines", "hoppers"])
+        for write in writes:                             # each a few hundred bytes: one write unit
+            self.assertLess(len(json.dumps(write["Item"])), 600)
+        self.assertGreater(len(self.world.table.asked), before)
+
+    def test_while_one_stage_goes_on_it_is_written_again_every_five_seconds_and_the_count_never_goes_back(self):
+        clock = [1000.0]
+        with mock.patch.object(shared.time, "monotonic", lambda: clock[0]):
+            said = []
+
+            def how(gh):
+                tell = self.world.telling
+                tell("changes", 0, 31)
+                tell("changes", 5, 31)                   # at once: not written
+                clock[0] += shared.PROGRESS_EVERY
+                tell("changes", 12, 31)                  # five seconds on: written
+                tell("changes", 11, 31)                  # counted out of order, by a change that ended a moment earlier: not said
+                said.append(self.get("state", self.mine, copy=self.other)[1]["progress"])
+            self.world.read_how = how
+            self.get("state", self.mine)
+            self.copy(on_lambda.JOBS)
+        self.assertEqual((said[0]["done"], said[0]["total"], len(self.progress_writes())), (12, 31, 2))
+
+    def test_a_kept_reading_being_made_again_says_how_far_the_new_one_has_got_beside_the_old(self):
+        self.get("state", self.mine)
+        self.copy(on_lambda.JOBS)
+        seen = self.midway(("changes", 0, 4), ("lines", None, None))
+        read(self.copy(event("GET", f"/api/v1/projects/{SHOP}/state?fresh=1", cookies=(self.mine,))))
+        self.copy(on_lambda.JOBS)
+        status, said, _, _ = seen[0]
+        self.assertEqual((status, said["as_of"], said["reading"], said["progress"]), (200, "2026-01-16T12:00:01Z", True, {"stage": "lines", "done": None, "total": None, "age": 0, "stale_after": shared.PROGRESS_STALE}))
+
+    def test_a_reading_whose_copy_died_does_not_go_on_saying_twelve_of_thirty_one(self):
+        def dies():
+            raise Died()
+        seen = self.midway(("changes", 12, 31), then=dies)
+        self.get("state", self.mine)
+        with self.assertRaises(Died):
+            self.copy(on_lambda.JOBS)
+        self.assertEqual(seen[0][1]["progress"]["done"], 12)                  # said while the copy was alive
+        self.world.read_how = None
+        self.later(shared.PROGRESS_STALE - 10, self.copy, self.other)
+        status, said, _, _ = self.get("state", self.mine, copy=self.other)
+        self.assertEqual((status, said["progress"]["done"], said["progress"]["age"]), (503, 12, shared.PROGRESS_STALE - 10))      # how old it is goes with it, for the page to count on from
+        self.later(11, self.copy, self.other)
+        status, said, _, _ = self.get("state", self.mine, copy=self.other)
+        self.assertEqual((status, said), (503, {"error": shared.FIRST, "reading": True}))      # past that, nothing is said of how far: only that it is being read
+
+    def test_progress_left_from_an_earlier_reading_is_never_said_of_a_later_one(self):
+        seen = self.midway(("changes", 3, 4))
+        self.get("state", self.mine)
+        self.copy(on_lambda.JOBS)
+        self.world.read_how = None
+        status, said, _, _ = read(self.other(event("GET", f"/api/v1/projects/{SHOP}/state?fresh=1", cookies=(self.mine,))))      # "Read again": a new job, which no copy has begun
+        self.assertEqual((status, said["reading"], "progress" in said), (200, True, False))
+        self.assertEqual(len(seen), 1)
+
+    def test_what_is_found_in_the_store_is_never_repeated_only_a_known_stage_and_whole_numbers(self):
+        self.get("state", self.mine)
+        job, name = self.world.room()["jobs"]["reading"], f"{HOST}|progress/{SHOP}"
+        for planted, shown in (({"stage": "<b>anything</b>", "done": 1, "total": 2}, None), ({"stage": "changes", "done": "<i>12</i>", "total": -4}, {"stage": "changes", "done": None, "total": None}),
+                               ({"stage": "changes", "done": 2, "total": 9, "words": "somebody's own words"}, {"stage": "changes", "done": 2, "total": 9}),
+                               ({"stage": "changes", "done": 2, "total": 9, "at": "now"}, None), ({"stage": "changes", "done": 2, "total": 9, "job": 1.5}, None)):
+            value = {"by": job["by"], "shared": True, "job": job["asked"], "at": time.time(), **planted}
+            self.world.table.items[name] = {"name": {"S": name}, "value": {"S": json.dumps(value)}, "version": {"S": "v"}, "until": {"N": str(int(time.time()) + 600)}}
+            status, said, _, _ = self.get("state", self.mine)
+            self.assertEqual(status, 503)
+            self.assertEqual(said.get("progress"), {**shown, "age": 0, "stale_after": shared.PROGRESS_STALE} if shown else None, planted)
+
+
+class LookingOnly(OnLambda):
+    """A floor that lets readers in. Somebody who may only look has readings of their own, and how far one has got is theirs too."""
+
+    def setUp(self):
+        self.world = Function(self, FACTORY_LET_IN="read", FACTORY_DECIDE=None)
+        self.copy, self.other = self.world.copy(), self.world.copy()
+        self.writer = self.world.sign_in(self.copy)
+        self.world.writers = {self.world.gh.issued[0]}   # GitHub lets the first person write, and anybody after them read and no more
+        self.reader = self.world.sign_in(self.copy)
+
+    def test_how_far_a_readers_own_reading_has_got_is_said_to_them_and_to_nobody_else(self):
+        seen = []
+
+        def how(gh):
+            self.world.telling("changes", 2, 9)
+            seen.extend(self.get("state", who, copy=self.other) for who in (self.reader, self.writer))
+        self.world.read_how = how
+        self.assertEqual(self.get("state", self.reader)[0], 503)              # the reader's ask leaves the job: it is done as them
+        self.copy(on_lambda.JOBS)
+        self.assertEqual(self.world.read, [self.world.gh.issued[2]])
+        theirs, writers = seen
+        self.assertEqual(theirs[1]["progress"], {"stage": "changes", "done": 2, "total": 9, "age": 0, "stale_after": shared.PROGRESS_STALE})
+        self.assertEqual(writers[:2], (503, {"error": shared.FIRST, "reading": True}))      # the writer is told a reading is being made, and nothing of how far the reader's has got
+
+    def test_how_far_a_writers_reading_has_got_is_said_to_everybody_let_in_as_the_reading_will_be(self):
+        seen = []
+
+        def how(gh):
+            self.world.telling("changes", 2, 9)
+            seen.append(self.get("state", self.reader, copy=self.other))
+        self.world.read_how = how
+        self.get("state", self.writer)
+        self.copy(on_lambda.JOBS)
+        self.assertEqual(seen[0][1]["progress"]["done"], 2)
+
+    def test_nobody_who_is_not_let_in_is_told_anything_of_a_reading(self):
+        seen = []
+
+        def how(gh):
+            self.world.telling("changes", 2, 9)
+            seen.append(read(self.other(event("GET", f"/api/v1/projects/{SHOP}/state"))))                               # not signed in
+            seen.append(read(self.other(event("GET", f"/api/v1/projects/{SHOP}/state", cookies=("__Host-factory_session=not-a-session-anybody-has",)))))
+        self.world.read_how = how
+        self.get("state", self.writer)
+        self.copy(on_lambda.JOBS)
+        for status, said, _, _ in seen:
+            self.assertEqual((status, "progress" in said, "reading" in said), (401, False, False))
+
+
+class AReturningVisit(OnLambda):
+    """Somebody comes back to a floor that has a kept reading: shown it at once, and a fresh one is left to be made."""
+
+    def setUp(self):
+        super().setUp()
+        self.mine = self.world.sign_in(self.copy)
+        self.get("state", self.mine)
+        self.copy(on_lambda.JOBS)                        # the reading that is kept
+        self.first = self.get("state", self.mine)[1]["as_of"]
+
+    def come_back(self, seconds):
+        """The copies that served them are gone. They come back later, to a copy that has never seen them."""
+        copy = self.world.copy()
+        self.later(seconds, copy)
+        return copy
+
+    def run_jobs(self):
+        """The run Lambda was asked for: a copy of its own, at the same time of day."""
+        copy = self.world.copy()
+        self.later(0, copy)
+        return copy(on_lambda.JOBS)
+
+    def test_the_kept_reading_is_shown_at_once_with_its_age_and_a_fresh_one_is_left_to_be_made(self):
+        copy, asked = self.come_back(3600), self.world.api.asked
+        status, said, _, _ = self.get("state", self.mine, copy=copy)
+        self.assertEqual((status, said["as_of"], said["reading"], said["reading_failed"]), (200, self.first, True, None))      # the reading that was kept, when it was made, and that a newer one is coming
+        self.assertEqual((len(self.world.read), self.world.api.asked - asked, list(self.world.room()["jobs"])), (1, 1, ["reading"]))      # GitHub was not read inside the request; one run was asked for
+        status, kept, _, _ = self.get("history", self.mine, copy=copy)
+        self.assertEqual((status, kept["reading"], kept["kept"]), (200, True, True))
+        for _ in range(4):                               # the page asks again while the run is at work: no more runs, and the same reading
+            self.assertEqual(self.get("state", self.mine, copy=copy)[1]["as_of"], self.first)
+        self.assertEqual(self.world.api.asked - asked, 1)
+
+    def test_the_fresh_reading_is_there_at_the_next_ask_after_the_run_with_nothing_pressed(self):
+        copy = self.come_back(3600)
+        self.get("state", self.mine, copy=copy)
+        self.assertEqual(self.run_jobs(), {"factory": "jobs", "done": 1})
+        status, said, _, _ = self.get("state", self.mine, copy=copy)
+        self.assertEqual((status, said["as_of"] > self.first, said.get("reading"), len(self.world.read)), (200, True, None, 2))
+        self.assertEqual(self.get("history", self.mine, copy=copy)[1]["reading"], False)
+        self.assertEqual(self.world.room().get("jobs"), {})
+
+    def test_a_reading_still_young_is_shown_as_it_is_and_nothing_is_left_to_be_made(self):
+        copy, asked = self.come_back(120), self.world.api.asked
+        status, said, _, _ = self.get("state", self.mine, copy=copy)
+        self.assertEqual((status, said["as_of"], said.get("reading"), self.world.api.asked - asked, len(self.world.read)), (200, self.first, None, 0, 1))
+
+    def test_what_the_returning_visit_asks_of_the_table(self):
+        copy = self.come_back(3600)
+        read(copy(event("GET", "/api/v1/me", cookies=(self.mine,))))          # (the copy meets them: the door is asked, once)
+        before = len(self.world.table.asked)
+        self.get("state", self.mine, copy=copy)
+        first = [op for op, *_ in self.world.table.asked[before:]]
+        before = len(self.world.table.asked)
+        self.get("state", self.mine, copy=copy)                               # each ask the page makes while it waits
+        again = [op for op, *_ in self.world.table.asked[before:]]
+        self.assertEqual((first.count("GetItem"), len(first) - first.count("GetItem")), (5, 1), first)      # the session; the room, three times (as it stands, to leave the job, and after); how far it has got
+        self.assertEqual((again.count("GetItem"), len(again) - again.count("GetItem")), (3, 0), again)      # the session, the room, and how far it has got: one read more than before this was said
 
 
 class ThePage(unittest.TestCase):

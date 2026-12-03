@@ -65,6 +65,8 @@ On a server whose copies [share a store](SERVERLESS.md), `state` also carries `s
 
 **On a server that leaves its readings to be done later** (a floor [on AWS Lambda](SERVERLESS.md#what-is-left-to-be-done-later)), `state` and `history` never wait for a reading of GitHub. Where there is an older reading it is given at once with `reading: true`, as on any server. Where there is none at all (a floor nobody has opened before) the answer is 503 with `error` in words and `reading: true`: a reading is being made, and asking again shortly will have it. "Read again" (`state?fresh=1`) answers the same two ways, and `cost` answers `working: true` at once.
 
+Either answer that says `reading: true` may also carry `progress`, once a run is at work on the reading: `{"stage": "changes", "done": 12, "total": 31, "age": 3, "stale_after": 40}`. `stage` is `changes` (with how many of how many have been read), `lines` or `hoppers`; `age` is how many seconds ago that was written, and past `stale_after` it is no longer said, since whoever was writing it has stopped. It is something to show while waiting and nothing else: there is no `progress` on a server that reads inside its requests, and none until the run has begun ([what it is and what it costs](SERVERLESS.md#what-is-left-to-be-done-later)).
+
 ## Deciding
 
 Off unless the server was started to allow it (`--decide`); `access.deciding` says which, and `access.may` then carries `decide` for someone GitHub lets write to a project that is not archived.

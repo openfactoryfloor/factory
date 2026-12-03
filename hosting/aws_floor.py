@@ -1311,7 +1311,7 @@ def image(aws: Aws, version: str, run=subprocess.run, file: str = "hosting/Docke
     told = run(["git", "show", "HEAD:factory/__init__.py"], capture_output=True, text=True)
     said = re.search(r'__version__ = "([^"]+)"', told.stdout or "") if told.returncode == 0 else None
     if not said or said.group(1) != version:
-        raise Stop(f"This checkout is {'version ' + said.group(1) if said else 'not a checkout of the factory'}, not {version}. Run `image` at the top of a checkout of the version you name.")
+        raise Stop(f"This checkout is {'version ' + said.group(1) if said else 'not a checkout of Open Factory Floor'}, not {version}. Run `image` at the top of a checkout of the version you name.")
     tagged = run(["git", "tag", "--points-at", "HEAD"], capture_output=True, text=True)
     if tagged.returncode != 0 or "v" + version not in (tagged.stdout or "").split():
         raise Stop(f"The commit checked out is not the one tagged v{version}: the image would not be the version it is named for. Check out v{version} (or tag the release first).")

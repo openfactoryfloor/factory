@@ -45,7 +45,7 @@ jobs:
         run: python3 -m factory.release failed --line api
 ```
 
-The last two steps need the factory checked out and its one dependency installed, as the reusable workflow does, and `GITHUB_TOKEN` in their environment. Check the factory out to its own folder (`path: .factory`, then `PYTHONPATH=.factory`), so that a folder called `factory` in your own repository cannot stand in for it.
+The last two steps need Open Factory Floor checked out and its one dependency installed, as the reusable workflow does, and `GITHUB_TOKEN` in their environment. Check it out to its own folder (`path: .factory`, then `PYTHONPATH=.factory`), so that a folder called `factory` in your own repository cannot stand in for it.
 
 Nothing has to be set up to record releases: **the run is the record** (below).
 
@@ -69,7 +69,7 @@ The gate keeps no record of its own, and believes nobody else's. It asks GitHub 
 
 - a run of this same workflow file, in this repository, on the releasing branch, started by a push or by hand;
 - that has finished, and **succeeded as a whole**;
-- in which the job `factory-release-gate-go (<line>)` succeeded, once, beside the gate's own job. That job is part of the factory's reusable workflow and runs only when the gate has said go, or that nothing on the line needed releasing. In a run where the gate held, it is skipped.
+- in which the job `factory-release-gate-go (<line>)` succeeded, once, beside the gate's own job. That job is part of Open Factory Floor's reusable workflow and runs only when the gate has said go, or that nothing on the line needed releasing. In a run where the gate held, it is skipped.
 
 So a held run is not a release, a run whose production failed is not a release, and a release started by hand is one. Nobody can write a run as they can write a note: GitHub makes it. And nothing in the factory file says which runs count, so a merged change to the settings cannot change it.
 
@@ -130,7 +130,7 @@ If the factory file names nobody, or GitHub will not accept the names or the lab
 - **`released` is a courtesy**, not a record: it closes the waiting issue. Left out, the release still counts and the issue stays open until someone closes it. If the step runs and fails, though, it fails its job like any step: the run did not succeed, so it is not counted, and the next gate judges from the release before. Give it `continue-on-error: true` if you would sooner an unclosed issue than that.
 - **Never put `continue-on-error` on the job that releases, nor on a step in it that releases.** The gate takes the run's word for it. A production job marked so, that fails, leaves the run a success with the go job succeeded, and that run is counted as a release that was done: what it carried is not judged again and nobody is told. The same goes for a releasing step marked so, whose job then ends a success with nothing to show the failure at all. Keep `continue-on-error` for what comes after the release and cannot undo it (the `released` step, a tidy-up job), and give those a job or a step of their own.
 - **The judge, if the factory file names one, is run here** as it is for reviews, with no token in its environment; here it is fetched from the commit being released. See [the judge's guide](JUDGE.md) for what that does and does not protect.
-- **Pin what the release workflow calls.** A workflow or action called from another repository by a branch or a tag can change without any file here changing, and the hold on workflow files cannot see it. Pin them to commit ids, the factory's own workflow included (`uses:` and `factory_ref`). A local action kept outside `.github/actions/` is not covered either: list it under `release_path`.
+- **Pin what the release workflow calls.** A workflow or action called from another repository by a branch or a tag can change without any file here changing, and the hold on workflow files cannot see it. Pin them to commit ids, Open Factory Floor's own workflow included (`uses:` and `factory_ref`). A local action kept outside `.github/actions/` is not covered either: list it under `release_path`.
 - **The switch can be turned on as well as off** by anyone who may edit the repository's variables. It is a convenience for stopping unattended releases, not a lock.
 - **Releases on one line should not overlap.** Give the releasing job a `concurrency` group in your workflow; the gate does not serialise them.
 

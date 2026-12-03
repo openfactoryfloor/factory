@@ -1,10 +1,12 @@
-# Factory
+# Open Factory Floor
 
-An open framework for running a repository as a software factory.
+Open Factory Floor is an open framework for running a repository as a software factory.
 
-AI agents can now write most of a change. What is still missing is the line the change travels down afterwards: the tests, the independent review, the trial run, the decision about whether it may be released without a person, the release itself and the watch that follows. Factory describes that line in one file, enforces it, and records every step so that people can see what happened.
+AI agents can now write most of a change. What is still missing is the line the change travels down afterwards: the tests, the independent review, the trial run, the decision about whether it may be released without a person, the release itself and the watch that follows. Open Factory Floor describes that line in one file, enforces it, and records every step so that people can see what happened.
 
-**Status: early, and usable.** Every station the factory itself provides now runs: the independent review check, the release decision, the watch afterwards with undo, and the record. They have been proven on throwaway projects and run beside one production system; none has long real use yet. The specs are still drafts.
+Open Factory Floor is an open-source project created by [The AI Engineers](https://theaiengineers.co.uk) for the community. Guides are at [openfactoryfloor.org](https://openfactoryfloor.org), and hosted floors at [openfactoryfloor.com](https://openfactoryfloor.com).
+
+**Status: early, and usable.** Every station Open Factory Floor itself provides now runs: the independent review check, the release decision, the watch afterwards with undo, and the record. They have been proven on throwaway projects and run beside one production system; none has long real use yet. The specs are still drafts.
 
 ## What runs today
 

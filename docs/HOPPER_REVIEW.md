@@ -23,7 +23,7 @@ One comment on each waiting item, replaced by the next review:
 ## Setting it up
 
 1. Name your hoppers in `factory.yml` ([how](HOPPERS.md#naming-them)).
-2. Copy `starter/factory-hopper-review.yml` to `.github/workflows/factory-hopper-review.yml` and replace `COMMIT`, in both places, with the commit id of the factory version you use (0.24.0 or later).
+2. Copy `starter/factory-hopper-review.yml` to `.github/workflows/factory-hopper-review.yml` and replace `COMMIT`, in both places, with the commit id of the Open Factory Floor version you use (0.24.0 or later).
 3. It needs one repository secret for the model, the same one the [automatic reviewer](AUTOMATIC_REVIEWER.md) uses: `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`.
 
 The starter runs it on Monday mornings and whenever you start it by hand (Actions, "factory-hopper-review", "Run workflow").

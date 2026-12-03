@@ -220,11 +220,13 @@ def of_our_kind(meta: dict) -> bool:
             and not meta.get("CustomKeyStoreId") and not meta.get("XksKeyConfiguration"))
 
 
-def key_there(aws: Aws, name: str, account: str, region: str) -> str | None:
+def key_there(aws: Aws, name: str, account: str, region: str, alias: str | None = None) -> str | None:
     """The floor's own key for locking the sign-ins it keeps, found by its alias: its whole name (ARN), or None when
     there is none yet. A key of that alias that cannot be the floor's stops everything: one this tool did not make
-    (no tag project=factory), one of another kind, one switched off or marked to be deleted. It only asks."""
-    alias = key_alias(name)
+    (no tag project=factory), one of another kind, one switched off or marked to be deleted. It only asks.
+    `alias`: another alias to look under than the floor's own (the one key that floors on Lambda share,
+    hosting/aws_serverless.py); every check is the same."""
+    alias = alias or key_alias(name)
     found = aws("kms", "describe-key", "--key-id", alias, missing=("NotFoundException",))
     if found is None:
         return None
@@ -240,7 +242,8 @@ def key_there(aws: Aws, name: str, account: str, region: str) -> str | None:
     tags = aws("kms", "list-resource-tags", "--key-id", meta["Arn"]).get("Tags") or []
     if not any(t.get("TagKey") == "project" and t.get("TagValue") == "factory" for t in tags):
         raise Stop(f"There is already a key called {alias} that this tool did not make (it has no tag project=factory). Nothing was changed: "
-                   "if it is the floor's, put that tag on it; otherwise delete the alias, or choose another name for the floor.")
+                   + ("if it is the floor's, put that tag on it; otherwise delete the alias, or choose another name for the floor." if alias == key_alias(name)
+                      else "if it is the floors' own, put that tag on it; otherwise delete the alias, or give the floor a key of its own."))
     # A name and a tag are not proof that this tool made a key: anybody in the account who may make keys can give
     # one both. What a floor locks with a key is every sign-in it keeps, so who the KEY ITSELF lets use it is looked at.
     why = key_opened(aws, meta["Arn"], account)
@@ -281,10 +284,12 @@ def key_tags(name: str) -> list[dict]:
     return [*({"TagKey": t["Key"], "TagValue": t["Value"]} for t in TAGS), {"TagKey": "floor", "TagValue": name}, {"TagKey": "purpose", "TagValue": "sign-ins"}]
 
 
-def key_unnamed(aws: Aws, name: str, account: str, region: str) -> str | None:
+def key_unnamed(aws: Aws, name: str, account: str, region: str, alias: str | None = None, tags: list | None = None, whose: str | None = None) -> str | None:
     """A key this tool made for this floor and never named: a run that was stopped between making the key and
     giving it its alias. Its whole name (ARN), or None. Asked only when no key answers to the alias, so that such a
     run is finished with the key it made and a second is not left costing a dollar a month. It only asks.
+    `alias`, `tags`, `whose`: for a key that is not one floor's own (the one that floors on Lambda share): the
+    alias it would have been given, the tags it was made with, and what to call it. Every check is the same.
 
     The account's keys are listed and each one's tags read. That is one question for each key in the account, and
     it is KMS's own, current answer: AWS's index of tags across services would be one question, but can be minutes
@@ -298,7 +303,8 @@ def key_unnamed(aws: Aws, name: str, account: str, region: str) -> str | None:
     name, with the reason: it is not used, and not passed over for a new key either, since somebody put it there.
     Two that are stop everything too: this tool does not choose. (One marked to be deleted is nobody's to use and
     is passed over.)"""
-    wanted, found = {(t["TagKey"], t["TagValue"]) for t in key_tags(name)}, []
+    alias, whose = alias or key_alias(name), whose or f"{name}'s key for sign-ins"
+    wanted, found = {(t["TagKey"], t["TagValue"]) for t in (tags or key_tags(name))}, []
     for one in aws("kms", "list-keys").get("Keys") or []:
         whole = KEY_ARN.fullmatch(one.get("KeyArn") or "")
         if not whole or (whole.group(2), whole.group(1)) != (account, region):
@@ -312,9 +318,9 @@ def key_unnamed(aws: Aws, name: str, account: str, region: str) -> str | None:
         found.append((one["KeyArn"], meta))
     if not found:
         return None
-    left = "Nothing was changed. Look at it in the KMS console: if it is not yours, schedule its deletion; if it is, and is as it should be, give it the alias " + key_alias(name) + " yourself. Then run this again."
+    left = "Nothing was changed. Look at it in the KMS console: if it is not yours, schedule its deletion; if it is, and is as it should be, give it the alias " + alias + " yourself. Then run this again."
     if len(found) > 1:
-        raise Stop(f"{len(found)} keys without a name carry the tags of {name}'s key for sign-ins: {', '.join(arn for arn, _ in found)}. This tool made one at most, and does not choose between them. "
+        raise Stop(f"{len(found)} keys without a name carry the tags of {whose}: {', '.join(arn for arn, _ in found)}. This tool made one at most, and does not choose between them. "
                    + left.replace("Look at it", "Look at each").replace("if it is not yours, schedule its deletion; if it is, and is as it should be, give it", "schedule the deletion of any that is not yours, and give the one that is"))
     key, meta = found[0]
     why = ""
@@ -323,37 +329,50 @@ def key_unnamed(aws: Aws, name: str, account: str, region: str) -> str | None:
     elif meta.get("KeyState") != "Enabled":
         why = f"it is {meta.get('KeyState')}, not switched on"
     elif aws("kms", "list-aliases", "--key-id", key).get("Aliases"):
-        why = "it has a name already, and not this floor's"
+        why = "it has a name already, and not " + ("this floor's" if alias == key_alias(name) else "the one it was made for")
     why = why or key_opened(aws, key, account)
     if why:
-        raise Stop(f"A key without this floor's name carries the tags of {name}'s key for sign-ins ({key}), and is not as this tool makes one: {why}. Tags are not proof of who made a key, "
+        raise Stop(f"A key without {'this floor' if alias == key_alias(name) else 'its'}'s name carries the tags of {whose} ({key}), and is not as this tool makes one: {why}. Tags are not proof of who made a key, "
                    "and the floor would lock every sign-in it keeps with it, so it is not used; and no other key is made while it is there. " + left)
     return key
 
 
-def make_key(aws: Aws, name: str, unnamed: str | None = None) -> str:
+def make_key(aws: Aws, name: str, unnamed: str | None = None, alias: str | None = None, tags: list | None = None, what: str | None = None) -> str:
     """A key of the floor's own, and its alias, by which the next run finds it. `unnamed`: a key an earlier run made
     for this floor and was stopped before naming (`key_unnamed`): it is given the alias, and no other is made.
-    AWS's usual key policy is left on it: the account itself, and so only those the account's own IAM policies allow."""
+    AWS's usual key policy is left on it: the account itself, and so only those the account's own IAM policies allow.
+    `alias`, `tags`, `what`: for a key that is not one floor's own (the one that floors on Lambda share): its
+    alias, its tags, and what it is for, in words."""
+    alias, what = alias or key_alias(name), what or f"{name}'s sign-ins"
     if unnamed:
-        aws("kms", "create-alias", "--alias-name", key_alias(name), "--target-key-id", unnamed.rsplit("/", 1)[-1])
-        aws.say(f"Found the KMS key an earlier run made for {name}'s sign-ins and was stopped before naming, and named it ({key_alias(name)}). No second key was made.")
+        aws("kms", "create-alias", "--alias-name", alias, "--target-key-id", unnamed.rsplit("/", 1)[-1])
+        aws.say(f"Found the KMS key an earlier run made for {what} and was stopped before naming, and named it ({alias}). No second key was made.")
         return unnamed
-    made = aws("kms", "create-key", "--description", f"The hosted factory floor {name}: locks the sign-ins it keeps", "--key-usage", "ENCRYPT_DECRYPT", "--key-spec", "SYMMETRIC_DEFAULT",
-               "--tags", json.dumps(key_tags(name)))["KeyMetadata"]
+    made = aws("kms", "create-key", "--description", f"The hosted factory floor {name}: locks the sign-ins it keeps" if alias == key_alias(name) else "Hosted factory floors: locks the sign-ins they keep",
+               "--key-usage", "ENCRYPT_DECRYPT", "--key-spec", "SYMMETRIC_DEFAULT", "--tags", json.dumps(tags or key_tags(name)))["KeyMetadata"]
     try:
-        aws("kms", "create-alias", "--alias-name", key_alias(name), "--target-key-id", made["KeyId"])
+        aws("kms", "create-alias", "--alias-name", alias, "--target-key-id", made["KeyId"])
     except Stop as e:
-        raise Stop(f"{e}\nA key was made ({made['Arn']}) and could not be given its name, {key_alias(name)}. Run this again: it finds that key by its tags, names it, and makes no other. "
+        raise Stop(f"{e}\nA key was made ({made['Arn']}) and could not be given its name, {alias}. Run this again: it finds that key by its tags, names it, and makes no other. "
                    "(It costs about a dollar a month for as long as it is there, named or not.)") from None
-    aws.say(f"Made a KMS key for {name}'s sign-ins ({key_alias(name)}). It costs about a dollar a month, and is never deleted by this tool.")
+    aws.say(f"Made a KMS key for {what} ({alias}). It costs about a dollar a month, and is never deleted by this tool.")
     return made["Arn"]
 
 
-def give_key_leave(aws: Aws, role: str, key: str) -> None:
-    """Leave to lock and unlock with exactly this key and no other, as a policy of its own name."""
-    aws("iam", "put-role-policy", "--role-name", role, "--policy-name", KEY_LEAVE, "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
-        {"Effect": "Allow", "Action": ["kms:Encrypt", "kms:Decrypt"], "Resource": key}]}))
+def key_leave(key, server: str | None = None) -> dict:
+    """The policy that lets a role lock and unlock with exactly this key (or these, while a floor moves from one
+    to another) and no other. `server`: and only for words that name this address. KMS is sent a handful of
+    plain words with everything it locks or unlocks (its "encryption context", factory/kms.py), and the app always
+    sends its own address among them, as `server`. Held to that, a role can ask KMS for nothing in another
+    floor's name: not to unlock what another floor locked, and not to lock anything another floor would open.
+    A request that sends no words at all has no `server` to compare, and is refused with the rest."""
+    return {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["kms:Encrypt", "kms:Decrypt"], "Resource": key,
+                                                    **({"Condition": {"StringEquals": {"kms:EncryptionContext:server": server}}} if server else {})}]}
+
+
+def give_key_leave(aws: Aws, role: str, key, server: str | None = None) -> None:
+    """Leave to lock and unlock with exactly this key and no other, as a policy of its own name (`key_leave`)."""
+    aws("iam", "put-role-policy", "--role-name", role, "--policy-name", KEY_LEAVE, "--policy-document", json.dumps(key_leave(key, server)))
 
 
 def take_key_leave(aws: Aws, role: str) -> None:

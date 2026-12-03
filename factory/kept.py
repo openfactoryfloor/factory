@@ -126,6 +126,17 @@ class _Answer:
         return self.body
 
 
+THAWS = [0]                      # how many times this process has been told it may have been frozen (`thawed`)
+
+
+def thawed() -> None:
+    """The process may have been frozen since it last ran, for minutes or hours (AWS Lambda freezes a copy between
+    requests: on_lambda.py says so before each one). A connection that was open across that may be dead without
+    this end knowing, and a question sent down a dead one can hang for its whole timeout. So no connection made
+    before now is used again: each `Keepalive` opens a new one the next time it is asked."""
+    THAWS[0] += 1
+
+
 class Keepalive:
     """An opener that keeps its connection to the host open between requests, one for each thread.
 
@@ -143,6 +154,10 @@ class Keepalive:
         held = getattr(self.local, "held", None)
         if held is None:
             held = self.local.held = {}
+        if getattr(self.local, "thaws", THAWS[0]) != THAWS[0]:      # opened before a freeze (`thawed`): none is used again
+            self.close()
+            held = self.local.held
+        self.local.thaws = THAWS[0]
         if fresh and (scheme, host) in held:
             try:
                 held.pop((scheme, host)).close()

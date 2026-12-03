@@ -188,7 +188,7 @@ const NS = "http://www.w3.org/2000/svg";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
 const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
-const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; throw no; } return body; };
+const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; no.reading = body.reading === true; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; throw no; } return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
 const BELT = 232, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
@@ -1579,7 +1579,13 @@ async function read(again) {
     if (!shape) { shape = await api("projects/" + project + "/describe"); build(); }
     if (!access) whoIsLooking();
     if (!state) notice("Reading today's work from GitHub. A busy project takes up to a minute…");
-    const fresh = await api("projects/" + project + "/state" + (again ? "?fresh=1" : ""));
+    // A server that reads GitHub behind the scenes even the first time (one that runs only while it is asked) says
+    // "being read" where there is nothing to show yet: ask it (never GitHub) again, a bounded number of times.
+    let fresh = null;
+    for (let i = 0; !fresh; i++) {
+      try { fresh = await api("projects/" + project + "/state" + (again && !i ? "?fresh=1" : "")); }
+      catch (e) { if (!e.reading || i >= 30) throw e; if (state) notice("Reading today's work from GitHub…"); await sleep(4000); }
+    }
     state = fresh; at = null; build();
     past = await api("projects/" + project + "/history");
     notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : state.open_cut_short ? "This project has more open changes than were read: the floor shows the newest."

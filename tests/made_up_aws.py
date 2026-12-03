@@ -283,3 +283,61 @@ class Bucket:
                 raise no(412)
             self.held[url.path] = req.data.decode()
             return Resp(b"", {"ETag": self.tag(self.held[url.path])})
+
+
+class Secrets:
+    """AWS Secrets Manager, made up: GetSecretValue and nothing else. `held`: {a secret's name or ARN: its value}.
+    Every request is written down. It can be told to refuse (one of AWS's refusals by name) or to be out of reach
+    ("down"), for every request or for the next `times` of them."""
+
+    def __init__(self, held=None, region="eu-west-2"):
+        self.held, self.region, self.asked, self.how, self.times = dict(held or {}), region, [], None, None
+
+    def __call__(self, req, timeout):
+        headers = {k.lower(): v for k, v in req.header_items()}
+        assert req.full_url == f"https://secretsmanager.{self.region}.amazonaws.com/", req.full_url
+        assert req.get_method() == "POST" and headers["content-type"] == "application/x-amz-json-1.1" and headers["x-amz-target"] == "secretsmanager.GetSecretValue", headers
+        assert headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=") and f"/{self.region}/secretsmanager/aws4_request" in headers["authorization"]
+        body = json.loads(req.data)
+        assert sorted(body) == ["SecretId"], body
+        self.asked.append((body["SecretId"], timeout))
+        how = self.how if self.times is None or self.times > 0 else None
+        if self.times:
+            self.times -= 1
+        if how == "down":
+            raise urllib.error.URLError("no route, and " + ACCESS["secret"])
+        if how is None and body["SecretId"] not in self.held:
+            how = "ResourceNotFoundException"
+        if how is not None:
+            raise urllib.error.HTTPError(req.full_url, 500 if how == "InternalServiceError" else 400, "no", {}, io.BytesIO(json.dumps(
+                {"__type": how, "Message": f"{AWS_WORDS}: {' '.join(str(v) for v in self.held.values())}"}).encode()))
+        value = self.held[body["SecretId"]]
+        return Resp({"ARN": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:made-up-AbCdEf", "Name": "made-up", "VersionId": "made-up",
+                     **({"SecretString": value} if isinstance(value, str) else {"SecretBinary": "bWFkZS11cA=="})})
+
+
+class Functions:
+    """AWS Lambda's own API, made up: Invoke without waiting (invocation type Event), and nothing else. Every
+    event it was handed is written down, with the function it was for. `how`: an HTTP status to refuse with, or
+    "down", for every request or for the next `times` of them."""
+
+    def __init__(self, region="eu-west-2"):
+        self.region, self.invoked, self.asked, self.how, self.times = region, [], 0, None, None
+
+    def __call__(self, req, timeout):
+        headers = {k.lower(): v for k, v in req.header_items()}
+        found = re.fullmatch(rf"https://lambda\.{self.region}\.amazonaws\.com/2015-03-31/functions/([A-Za-z0-9_-]+)/invocations", req.full_url)
+        assert found, req.full_url
+        assert req.get_method() == "POST" and headers["x-amz-invocation-type"] == "Event", headers
+        assert headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=") and f"/{self.region}/lambda/aws4_request" in headers["authorization"]
+        assert "x-amz-invocation-type" in headers["authorization"].split("SignedHeaders=")[1].split(",")[0].split(";")       # signed, so it cannot be changed on the way
+        self.asked += 1
+        how = self.how if self.times is None or self.times > 0 else None
+        if self.times:
+            self.times -= 1
+        if how == "down":
+            raise urllib.error.URLError("no route, and " + ACCESS["secret"])
+        if how is not None:
+            raise urllib.error.HTTPError(req.full_url, how, "no", {}, io.BytesIO(json.dumps({"Message": f"{AWS_WORDS}: {ACCESS['secret']}"}).encode()))
+        self.invoked.append((found.group(1), json.loads(req.data), timeout))
+        return Resp(b"", status=202)

@@ -57,7 +57,8 @@ Stop, KEEP, PREFIX, TAGS = floor.Stop, floor.KEEP, floor.PREFIX, floor.TAGS
 LAMBDA = "lambda.amazonaws.com"                  # who may take a floor's role: Lambda, running this account's functions, nobody else
 SUFFIX, DOCKERFILE, PLATFORM, ARCH = "-lambda", "hosting/lambda.Dockerfile", "linux/arm64", "arm64"      # arm64: a fifth cheaper a second than x86, and nothing here needs x86
 NO_DIGEST = "sha256:" + "0" * 64                 # what hosting/lambda.Dockerfile names its base image by until somebody has put the real digest there
-MEMORY = 512                                     # MB. Lambda gives a function processor in step with its memory; `cost` and the function's own log say whether less would do
+MEMORY = 256                                     # MB. A request is mostly waiting (for the table, for GitHub), and waiting costs memory times time: so as little as runs
+                                                 # it well. The function's own log says whether it is enough (docs/SERVERLESS.md): `--memory` gives more
 TIMEOUT = 300                                    # seconds one run may take: a reading or a cost report of a busy project, done by a run of its own (factory/on_lambda.py)
 COPIES = 5                                       # copies that may run at once. A flood of requests cannot run up a bill, or ask more of GitHub than five copies can
 LOG_DAYS = 14

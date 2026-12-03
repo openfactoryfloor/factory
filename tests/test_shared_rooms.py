@@ -70,10 +70,18 @@ class World:
         def go_ahead(gh, cfg, report, number, opener):
             if number >= 9000:
                 raise decide.Refused("That request is not waiting.")      # refused before anything is sent
-            world.sent.append((gh.token, number))
-            if world.send is not None:
-                world.send(gh, number)
+            if world.before_send is not None:
+                world.before_send(number)
+            decide.send(gh, f"issues/{number}/labels", {"labels": ["go-ahead"]}, opener)      # the real sending, through the person's own opener
             return {"did": "go-ahead", "request": number}
+
+        def github(req, timeout=60):                     # GitHub itself, made up: what reaches here was sent
+            number = int(req.full_url.split("/issues/")[1].split("/")[0])
+            world.sent.append((req.get_header("Authorization").split()[1], number))
+            if world.send is not None:
+                world.send(None, number)
+            return before.Resp({})
+        self.github, self.before_send = github, None
 
         def cost_gather(gh, cfg, days, prices, exact):
             if callable(world.cost_how):
@@ -122,7 +130,7 @@ class Copy:
 
         def make(token):
             mine = app.Floors(token, clock=clock, whoami=lambda: {"login": "person-" + token[-5:], "name": None})
-            mine.floors = {SHOP: shared.Projects({SHOP: token}, clock=clock, hub=world.Hub, room=self.signins.rooms[SHOP], whoami=mine.whoami, deciding=True)}
+            mine.floors = {SHOP: shared.Projects({SHOP: token}, clock=clock, hub=world.Hub, room=self.signins.rooms[SHOP], whoami=mine.whoami, deciding=True, opener=world.github)}
             return mine
 
         def start(work):                                 # what is left to be done: done there and then, or by nobody (until somebody runs the jobs)
@@ -250,10 +258,62 @@ class Decisions(Rooms):
         self.assertEqual(code, 409)                      # (A still holds the turn: nothing is sent)
         self.world.later(shared.LEASE + 1)
         code, said = self.b.press(self.bob, 7)
-        self.assertEqual(code, 409)
-        self.assertIn("already asked", said["error"])    # the turn has lapsed; the mark A wrote before sending has not
-        self.assertEqual(self.b.press(self.bob, 8)[0], 200)      # and anything else may be decided
+        self.assertEqual((code, said.get("not_known")), (409, True))           # the turn has lapsed; the mark A wrote before sending has not
+        self.assertIn("may already have been asked for", said["error"])        # and the words say no more than is known:
+        self.assertIn("not known whether it was sent", said["error"])          # sending had begun, and nothing says how it ended
+        self.assertNotIn("This was already asked for", said["error"])
+        self.assertEqual(self.b.press(self.bob, 8)[0], 200)      # anything else may be decided
         self.assertEqual([number for _, number in self.world.sent], [7, 8])
+
+    def test_a_copy_that_dies_after_writing_its_mark_and_before_sending_holds_nothing_back_once_its_turn_has_lapsed(self):
+        def dies(number):
+            self.a.wire.dead = True                      # marked as being asked for; A is gone before anything was sent
+            raise Died()
+        self.world.before_send = dies
+        with self.assertRaises(Died):
+            self.a.press(self.ann, 7)
+        self.world.before_send = None
+        code, said = self.b.press(self.bob, 7)
+        self.assertEqual(code, 409)
+        self.assertIn("nothing was sent", said["error"])                       # A still holds the turn, as far as anybody can tell
+        self.world.later(shared.LEASE + 1)
+        self.assertEqual(self.b.press(self.bob, 7)[0], 200)                    # its sending never began, so nothing was sent: it is not "already asked"
+        self.assertEqual(self.world.sent, [(self.b.signins.projects_for(self.bob).token, 7)])
+
+    def test_a_copy_frozen_in_the_middle_of_a_decision_for_longer_than_its_turn_sends_nothing_when_it_wakes(self):
+        seen = []
+
+        def frozen(number):
+            if number == 7:                              # A holds the turn and has checked the reading; and is frozen for over a minute
+                self.world.before_send = None
+                self.world.later(shared.LEASE + 3)
+                seen.append(self.b.press(self.bob, 8)[0])                      # meanwhile another decision has its turn, and the floor moves on
+        self.world.before_send = frozen
+        code, said = self.a.press(self.ann, 7)           # A wakes, and is about to send on the reading it took before
+        self.assertEqual((seen, code), ([200], 409))
+        self.assertIn("no longer its turn to decide, so nothing was sent", said["error"])
+        self.assertEqual([number for _, number in self.world.sent], [8])
+        self.assertEqual(self.a.press(self.ann, 7)[0], 200)                    # pressed again, on a turn of its own, it goes
+        self.assertEqual([number for _, number in self.world.sent], [8, 7])
+
+    def test_a_copy_frozen_while_another_is_in_the_middle_of_its_turn_sends_nothing_either(self):
+        def frozen(number):
+            self.world.before_send = None
+            self.world.later(shared.LEASE + 3)
+            self.assertTrue(self.b.store.lease(f"acting/{SHOP}", "another-copys-turn", 60))
+        self.world.before_send = frozen
+        code, said = self.a.press(self.ann, 7)
+        self.assertEqual((code, self.world.sent), (409, []))
+        self.assertIn("nothing was sent", said["error"])
+
+    def test_when_the_store_cannot_be_told_that_sending_is_beginning_nothing_is_sent(self):
+        def store_fails(number):
+            self.world.table.how = "ThrottlingException"
+        self.world.before_send = store_fails
+        code, said = self.a.press(self.ann, 7)
+        self.world.table.how = self.world.before_send = None
+        self.assertEqual((code, self.world.sent), (409, []))
+        self.assertIn("nothing was sent", said["error"])
 
     def test_whatever_request_to_the_store_fails_during_a_decision_it_is_never_sent_twice_and_never_sent_unmarked(self):
         """Each request the store is sent while somebody decides is made to fail, one run for each. Then the same
@@ -288,6 +348,20 @@ class Decisions(Rooms):
         code, said = self.b.ask(self.bob, "history")
         mine = [step for step in said["steps"] if step.get("step") == "go_ahead"]
         self.assertEqual([(step["request"], step["by"]) for step in mine], [(7, "person-" + self.token(self.ann)[-5:])])
+
+    def test_a_copy_does_not_hand_out_its_own_reading_from_before_a_decision_made_through_another_copy(self):
+        was = self.a.ask(self.ann, "state")[1]           # Ann's own reading, held by A, and young
+        self.world.later(2)
+        self.b.press(self.ann, 7)                        # she decides through B, and her page asks B to watch it come through
+        now = self.b.ask(self.ann, "state?watch=1")[1]
+        self.assertGreater(now["as_of"], was["as_of"])
+        again = self.a.ask(self.ann, "state")[1]         # back on A: not the reading from before she decided, handed out as current
+        self.assertEqual((again["as_of"], again.get("reading")), (now["as_of"], None))
+        self.a.runs = self.b.runs = "nobody"
+        self.world.later(2)
+        self.b.ask(self.bob, "state?watch=1")            # and when the newer reading is still only left to be done, A says so
+        said = self.a.ask(self.ann, "state")[1]
+        self.assertTrue(said["reading"])
 
     def test_somebody_who_decided_through_one_copy_is_owed_a_reading_at_once_by_any_other(self):
         self.assertEqual(self.a.ask(self.ann, "state")[0], 200)
@@ -490,6 +564,16 @@ class TheHistory(Rooms):
         self.assertEqual(self.world.s3.held["/floors/history.json"], was)
         self.assertTrue(self.note(self.b, 3))
         self.assertEqual({step["request"] for step in self.world.kept_history()["steps"].values()}, {1, 3})
+
+    def test_a_history_deleted_from_the_bucket_under_a_running_copy_is_written_afresh_with_what_the_copy_holds(self):
+        self.note(self.a, 1)
+        self.note(self.b, 2)
+        self.a.signins.rooms[SHOP].history.catch_up()
+        del self.world.s3.held["/floors/history.json"]   # somebody removed it; A's memory, and the table's pointer, still say the old version
+        self.assertTrue(self.note(self.a, 3))
+        self.assertEqual({step["request"] for step in self.world.kept_history()["steps"].values()}, {1, 2, 3})      # nothing A held is lost
+        self.assertTrue(self.note(self.b, 4))            # and the other copy, which also remembers the old version, carries on from A's
+        self.assertEqual({step["request"] for step in self.world.kept_history()["steps"].values()}, {1, 2, 3, 4})
 
     def test_a_kept_place_that_fails_stops_no_reading_and_is_said_once_without_anything_secret(self):
         self.world.s3.how = 500

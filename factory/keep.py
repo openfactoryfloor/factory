@@ -255,7 +255,7 @@ class Bucket:
         """Write it only if what is there still carries `tag` (None: only if nothing is there). The new tag.
         Clash when somebody else wrote first."""
         status, _, new = self._ask("PUT", name, text.encode("utf-8"), {"if-match": tag} if tag else {"if-none-match": "*"})
-        if status in (409, 412):
+        if status in (409, 412) or (status == 404 and tag):      # (404 on `If-Match`: what this writer read is no longer there at all)
             raise Clash(f"{name} was written by another copy first.")
         if status != 200:
             raise KeepError(f"S3 refused to keep {name} (HTTP {status}).")

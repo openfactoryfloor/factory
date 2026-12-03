@@ -62,7 +62,7 @@ The whole list of what the server holds beyond one request. "Lost" means: the co
 | How many wrong `state`s came back for an attempt | Memory | `wrong/HASH`, a counter | Ten minutes | The count begins again |
 | Who has one of the 200 places, and since when (the house, the two safe minutes) | Memory | `house`: one small thing, changed by compare-and-set | As long as each place | Nobody is signed out. The count begins from nothing, so more than 200 could be in for a while |
 | How often each caller has begun a sign-in | Memory (`Callers`) | `caller/HASH`, under a hash of their address | Ten minutes | They may begin five more |
-| One renewal at a time for a session | A lock in memory | `renewing/HASH`, a lease of 45 seconds | The renewal | It lapses by itself |
+| One renewal at a time for a session | A lock in memory | `renewing/HASH`, a lease of 45 seconds, and `refused/HASH` while a refused renewal waits | The renewal | It lapses by itself |
 | "GitHub could not be asked to renew a moment ago" (not again for half a minute) | Memory | Each copy's memory | Half a minute | GitHub is asked once more, by one copy at a time |
 | What a person may do on each project, when the door last said yes, the grace while GitHub is down, a no not asked about again for a minute | Memory, for each person | **Each copy's memory, for each person.** A copy asks GitHub itself, with the person's own access, before it shows them anything. Nothing one copy learned lets anybody in on another | Five minutes; a quarter of an hour's grace | The door is asked again |
 | What was already asked of GitHub from here (a release, a merge, a go-ahead…) | Memory, for everybody let in (`Room.asked`), and a note in the history | `asked/PROJECT/HASH`, written **before** anything is sent | A quarter of an hour | It could be asked for twice. The note in the history still says it was asked |
@@ -90,11 +90,12 @@ Every name begins with the floor's address and `|`. A HASH is a SHA-256.
 | `house` | For each sign-in part-way through and each session: a hash, and two times |
 | `attempt/HASH` | Under a hash of what the browser holds while signing in. `web`, `began`, `until`; for one click, `state` (a hash of the state), `used`, and the PKCE verifier **locked**; for a code, `interval`, `asked`, and the device code **locked** |
 | `wrong/HASH` | A count |
-| `session/HASH` | Under a hash of the session's id. The id is the cookie's value and is never kept, so nothing in the table can be used as a cookie. `login`, `how` (`click` or `code`), `began`, `until`, `token_until`, `early`, `renewable`, and `locked`: the access token and the refresh token together, **locked** |
+| `session/HASH` | Under a hash of the session's id. The id is the cookie's value and is never kept, so nothing in the table can be used as a cookie. `login`, `how` (`click` or `code`), `began`, `until`, `token_until`, `renewable`, and `locked`: the access token, the refresh token and when the token lapses, together, **locked**. [What each field is trusted for](#what-each-part-of-a-sessions-record-is-trusted-for) is below |
+| `refused/HASH` | When GitHub first refused to renew a session whose record had not changed, and which version that was: the wait before such a session is ended is one wait for all copies |
 | `caller/HASH` | Under a hash of a caller's address: the times they began a sign-in in the last ten minutes |
 | `usual` | How long the last sign-in was to last, and whether its token can be renewed |
-| `room/PROJECT` | Which reading is newest and which version of the history holds it; when somebody last decided; what is left to be done, with a hash of the session that asked; why the last cost report failed, and why each person's last reading failed (under a hash of their session), in the app's own words; when the cost report was made and what it cost to ask; hashes of the sessions that have just decided |
-| `asked/PROJECT/HASH` | Under a hash of what was asked (which line, change or request): when, and whether it was sent |
+| `room/PROJECT` | Which reading is newest and which version of the history holds it; when somebody last decided; what is left to be done, with a hash of the session that asked; why the last cost report failed, and why each person's last reading failed (under a hash of their session), in the app's own words; when the cost report was made and what it cost to ask; hashes of the sessions that have just decided; and, on a copy that leaves its readings for later, when each such session's watch last had a reading made and how many it has had |
+| `asked/PROJECT/HASH` | Under a hash of what was asked (which line, change or request): when, whether sending it had begun, and whether it was sent |
 | `turns/PROJECT` | A count |
 | `asking/HASH`, `renewing/HASH`, `acting/PROJECT`, `job/KIND/PROJECT` | Leases: a random word for the owner, and when it lapses |
 | `begun/KIND/PROJECT/HASH` | How many times one job (under a hash of what it is) has been begun: a count, kept an hour |
@@ -107,10 +108,27 @@ No token, refresh token, device code, verifier, `state`, cookie, client secret o
 
 And in the kept place, as before: each project's `history.json` (or `OWNER__REPO.history.json` for one project), and beside it `cost.json` (`OWNER__REPO.cost.json`), the last cost report whole.
 
+## What each part of a session's record is trusted for
+
+Somebody who can write the table can change any of it. So nothing a copy acts on is taken from outside the lock unless changing it is harmless.
+
+| Field | Where | What rests on it |
+|---|---|---|
+| The access token, the refresh token | Inside the lock | Everything. They open only for this floor, this session's hash, `how`, `began` and `until` |
+| When the token lapses, and how long before that it is renewed | Inside the lock | When a copy renews. A copy takes these from what it unlocked, never from beside it |
+| `began`, `until` | Outside, and among the words the lock is tied to | **The session's ending.** KMS opens the tokens only for the very `began` and `until` they were locked for, so a changed one opens nothing and the record is removed. Once a copy has unlocked a record it compares that `until` with the clock on every request, and refuses and removes the session when it has passed. Every renewal locks the new pair for the same two, so the ending never moves |
+| `how` | Outside, and among the words | Which way the session is renewed. A changed one opens nothing |
+| The record's own time-to-live (DynamoDB's `until` attribute) | Outside | Nothing. It is tidying: moving it later keeps a dead record in the table and nobody signed in |
+| `token_until` beside the lock | Outside | Only the house's count: which session may give up its place when all 200 are taken. Changing it can cost somebody their place (a table writer can sign people out anyway), never give anybody anything |
+| `login` | Outside | Never believed by itself. A copy that has not seen the session asks GitHub whose the token is, and if that is not this name the session ends. Otherwise it is only what a reader of the table sees |
+| `renewable` | Outside | Nothing. It is for a reader of the table |
+| The version | Outside | Whether a copy must unlock again. Changing it costs a KMS request and the door being asked afresh |
+
 ## Who can do what with it
 
 - **Somebody who can read the table and nothing else** learns who is signed in (their GitHub names), how and since when, which projects are being read, and what was decided when. A caller's address is kept as a hash, but there are few enough addresses that a determined reader could try them all. They cannot sign in as anybody: no cookie is there, and every token is locked by a key they cannot use.
-- **Somebody who can also write the table** can sign people out; fill the house so nobody can sign in, or empty it; clear a caller's count; clear the note that something was already asked for (a person would still have to press the button again, and GitHub still decides whether it happens); hold up decisions and readings by taking leases; and leave a job that makes a copy read GitHub as a signed-in person, spending that person's hourly allowance, with the result shown only to people already let in. They cannot make a session that opens, move one to another cookie, or give one a later ending. They can put back an older record of a session: its tokens are by then spent or lapsed, GitHub refuses them, and the session ends. So the table must be writable by the app alone.
+- **Somebody who can also write the table** can sign people out; fill the house so nobody can sign in, or empty it; clear a caller's count; clear the note that something was already asked for (a person would still have to press the button again, the note in the kept history still refuses it, and GitHub still decides whether it happens); hold up decisions and readings by taking leases or writing marks; and leave a job that makes a copy read GitHub as a signed-in person, spending that person's hourly allowance, with the result shown only to people already let in. They cannot make a session that opens, move one to another cookie, or give one a later ending: a session is refused and removed once the clock passes the ending its tokens were locked for, whatever its record has been made to say ([below](#what-each-part-of-a-sessions-record-is-trusted-for)). So the table must be writable by the app alone.
+- **Somebody who can write the table and also holds a person's cookie** can do two things more, both only until that session's own week is up. They can put back the record of a session that was signed out (they must have copied it before), and the cookie is good again: signing out removes the record, and nothing else in the table remembers it. A note of the sign-out kept in the same table would stop nothing, since whoever can put the record back can remove the note; so none is kept, and every request is spared a second read. And they can put back an older record of a session that has since been renewed: its refresh token is spent, GitHub refuses it, and the session ends for everybody a minute and a half later. If a cookie and the table may both have been taken, [revoke the tokens at GitHub](HOSTING.md#staying-signed-in-across-a-restart): that is the one thing that ends a session for certain.
 - **Somebody who holds the copy's own role** (the table, the bucket and the key) can unlock every token in the table, and so can act on GitHub as each person who is signed in, within what the GitHub App may do for them. That was already so for refresh tokens on a floor that keeps sign-ins; with a store it is so for access tokens too, with no renewal needed. Keep the role to the copies alone. Every unlocking is in AWS's record (CloudTrail), with the floor's address and the session's hash.
 - **AWS** is trusted with the tokens: KMS is sent each one to lock it.
 
@@ -124,18 +142,21 @@ And in the kept place, as before: each project's `history.json` (or `OWNER__REPO
 
 **A sign-in begun on one copy is finished on another, once.** The attempt is in the table. The copy the browser comes back to marks it used by compare-and-set: of two copies handed the same way back at the same instant, one signs the person in and the other says the attempt was used. Wrong `state`s are counted in one step in the table, so the fifth spends the attempt wherever it arrives. For a code, one copy at a time asks GitHub (a lease), and no more often than GitHub said (the time of the last ask is in the table).
 
-**A refresh token is never spent twice.** GitHub's refresh token works once. The copy that renews takes a lease on the session (`renewing/HASH`, 45 seconds), looks again in case another copy has just renewed, asks GitHub, locks the new pair and puts it in the old one's place only if the record is still the one it read. A copy that finds the lease taken waits up to four seconds for the new pair and otherwise carries on with the token it holds, which is still good for ten minutes. Then:
+**A refresh token is never spent twice, and a renewal that worked is never thrown away.** GitHub's refresh token works once. The copy that renews takes a lease on the session (`renewing/HASH`, 45 seconds), looks again in case another copy has just renewed, asks GitHub, locks the new pair for the session's own first beginning and ending (so a week never grows by being renewed) and puts it in the old one's place only if the record is still the version it read. A copy that finds the lease taken waits up to four seconds for the new pair and otherwise carries on with the token it holds, which is still good for ten minutes. The lease only saves asking twice; it is not what keeps the tokens safe. A lease is a time, and a copy can stall or have a clock that is off, so two copies may both ask GitHub. GitHub answers one of them. The one it refuses reads the record again: if it has moved on, it takes the other's pair up and removes nothing. If it has not, the other copy may be holding the new pair and not yet have saved it, so the record is left alone for a minute and a half from the first such refusal (one wait for all copies, kept in the table) while the token held goes on being used for as long as it is good. Only then is the session ended, and only the version that was read is removed. Then:
 
 | What happens | What comes of it |
 |---|---|
 | The copy dies before GitHub was asked | The lease lapses in 45 seconds. The next copy renews |
-| The copy dies after GitHub answered and before the new pair was saved | The lease lapses. The next copy offers the spent token, GitHub refuses, the session ends: the person signs in again, and nothing worse |
-| GitHub answered and the table or KMS would not take the new pair | The copy keeps the pair in memory and saves it at that person's next request there. If it dies first: as the line above |
+| The copy stalls for longer than its lease, before asking GitHub or after its answer | Another copy renews, or waits for it. Nobody is signed out, whichever finishes first |
+| The copy dies after GitHub answered and before the new pair was saved | The lease lapses. The next copy offers the spent token and GitHub refuses. A minute and a half later, the record still unchanged, the session ends: the person signs in again, and nothing worse |
+| GitHub answered and the table or KMS would not take the new pair | The save is tried again for about three seconds within the request, the lease taken again each time. If it still will not, that copy keeps the pair and saves it at the person's next request there. If another copy is asked first it is refused by GitHub and waits as above, which is the first copy's time to save. If that runs out, or the copy dies, the session ends for every copy alike and the person signs in again: no copy goes on alone with a pair the others do not have |
+| The save was done and only its answer lost | The copy finds that what is kept opens to the pair it holds, and carries on |
+| GitHub truly refuses the renewal (the person took the app's authorization away) | The session ends a minute and a half later, not at once; meanwhile GitHub refuses the token itself, so nothing is shown that should not be |
 | Somebody signs out, on any copy, while a renewal is under way | The new pair has nowhere to go: nothing is brought back |
 
-**The limits are counted once.** The 200 places are one thing in the table, changed by compare-and-set, so two copies cannot each let in 200. The two safe minutes and "the oldest unfinished sign-in gives up its place" are worked out from it exactly as before. Before a session is put out as "not used since its token lapsed", its own record is read: one whose token was renewed after all keeps its place. A caller's five sign-ins in ten minutes are one list in the table, however many copies they come through.
+**The limits are counted once.** The 200 places are one thing in the table, changed by compare-and-set, so two copies cannot each let in 200. The two safe minutes and "the oldest unfinished sign-in gives up its place" are worked out from it exactly as before. Before a session is put out as "not used since its token lapsed", its own record is read: one whose token was renewed after all keeps its place, and only the version that was read is removed. A caller's five sign-ins in ten minutes are one list in the table, however many copies they come through. The list is only ever written back over the very version that was read, and an entry is left out only for being older than ten minutes by the clock of the copy that writes, never for seeming to come from the future (another copy's clock may be ahead, and a request that began later may have written first). So the count cannot leak, whatever the order things happen in: sixty at once from one address over three copies begin five.
 
-**A decision is sent once.** Before anything is sent to GitHub, the copy writes down that it is being asked for, and only one copy can write that (put-if-absent): the same button pressed on two copies at the same instant is one request to GitHub and one "already asked for". The mark stays for a quarter of an hour whether or not GitHub's answer came back, and whether or not the copy lived to see it: a lost answer, or a copy that died in the middle, holds everybody back on every copy. Only a decision refused before anything was sent takes its mark back. Decisions are taken one at a time across all copies by a lease the deciding copy keeps taking again while it works; if it dies, the lease lapses in a minute. A decision that cannot have its turn in thirty seconds is refused, and says nothing was sent.
+**A decision is sent once, and only in its own turn.** Before anything is sent to GitHub, the copy writes down that it is being asked for, and only one copy can write that (put-if-absent): the same button pressed on two copies at the same instant is one request to GitHub and one "already asked for". Decisions are taken one at a time across all copies by a lease the deciding copy keeps taking again while it works; if it dies, the lease lapses in a minute. A decision that cannot have its turn in thirty seconds is refused, and says nothing was sent. **Immediately before each request to GitHub the copy confirms the turn is still its own**: it takes the lease again and checks that nobody's turn has come between. A copy that was frozen for longer than its lease, and wakes to find another decision was taken meanwhile, sends nothing and asks the person to look again and press again. Then it writes that sending is beginning, and only then sends. So a mark says one of three things, and the words a second person is shown say no more than is known. *Written down, sending not begun*: whoever wrote it died or was refused before anything was sent, so the next person in their own turn simply takes the mark over. *Sending begun, no ending recorded* (the copy died in the middle, or the answer was lost): "this may already have been asked for… it is not known whether it was sent", for a quarter of an hour, on every copy. *Sent*: "this was already asked for from here". Only a decision refused before anything was sent takes its mark back.
 
 **One reading, one cost report, one history.** The newest reading anybody let in made is everybody's, on every copy; a reading begun before somebody decided is not. The history is one object in the bucket, as before. A copy that adds to it writes it back on the condition that nobody else wrote meanwhile (`If-Match`); if somebody did, it reads theirs, adds its own steps to that, and writes again. Two copies adding steps at the same instant both end up in it. (Read-change-write on a condition, and not a log to append to, because the app may only read and write an object by name: a log would need listing, and tidying.) An older reading never takes the place of a newer one another copy kept.
 
@@ -162,11 +183,11 @@ Counted against the made-up table, for one project. A read is one `GetItem`; a w
 | `run_jobs()` with nothing to do | 2 for each project | 0 | | |
 | The first reading ever, or "Read again" | 5 | 2 | 2 reads, 1 write | |
 | Beginning a one-click sign-in (`/signin/start`), with the caller's count | 3 | 3 | | 1 |
-| Coming back (`/signin/callback`) | 2 | 6 | | 2 |
-| A request that renews the token (every eight hours for each person) | 3 | 4 | | 1 |
+| Coming back (`/signin/callback`) | 3 | 7 | | 2 |
+| A request that renews the token (every eight hours for each person) | 3 | 5 | | 1 |
 | …the next request on another copy, which takes the new token up | 1 | 0 | | 1 |
-| A decision | 7 | 7 | 1 write | |
-| The same decision pressed again (refused) | 6 | 4 | | |
+| A decision | 10 | 9 | 1 write | |
+| The same decision pressed again (refused) | 7 | 4 | | |
 | `cost`, a kept report | 2 | 0 | a read the first time on a copy | |
 | `cost`, the first ask: leaves a job, then one read a second for up to twenty seconds while it waits | 4 or more | 1 | | |
 | Signing out | 1 | 3 | | |
@@ -181,13 +202,12 @@ Nothing here makes a copy more willing than one server would be. In these places
 - **What a reading cost you is said only by the copy that made it.** On another copy you are given the same reading as everybody's newest, which has no `github`.
 - **GitHub's "has this changed?" saving is each copy's own.** A reading made on a copy that has not made one for you before is paid in full from your hourly allowance. The shared reading means few readings are made at all.
 - **Somebody who may only read** has readings of their own that are never shared ([why](HOSTING.md#who-is-let-in)), so each copy they reach may read GitHub for them once in five minutes.
-- **A place can be held by nobody for a while.** A copy that dies between taking a place and writing the session leaves the place counted until the token it was for would have lapsed (eight hours at most). It matters only when all 200 are taken, and then such a place is the first to go.
-- **The copies' clocks must agree to within a few seconds.** Leases and endings are times. Lambda's clocks are kept right by AWS.
-- **A reading a copy made for you itself, before you decided something through another copy, is handed to you by that copy as if it were current** until the reading your decision started is kept (seconds, as a rule), or it is five minutes old. One server would have marked it `reading`. On Lambda this is closed: there a copy marks any reading `reading` while a newer one is left to be made. It is open on long-lived copies sharing a store, and is for the store's own stage to close (`shared.Projects._report`: compare the copy's own reading with `decided`).
+- **A place can be held by nobody for a few minutes.** A place taken for a session counts as its own for two minutes, until the session's record is written and says when its token lapses. A copy that dies in between leaves a place that is nobody's two minutes later, and the first to go when the house is full. A sign-out while the house could not be told leaves a place too: before a full house turns a newcomer away it looks at ten of its places, picked at random, and gives up any whose session has no record. The one case that lasts longer: a session's record written by a copy that died before the browser was given its cookie holds a place until its token lapses (eight hours at most), and then goes like any other nobody has used.
+- **What the copies' clocks are trusted for.** Nothing that keeps a token or a decision safe rests on two copies' clocks agreeing: a renewal is saved over a version, GitHub answers one of two that ask, a refused copy takes up the other's pair, and a decision is confirmed against a count of turns before it is sent. Clocks that differ cost time, not safety. A session ends by the clock of the copy that is asked, so it may end sooner or later by the difference; a caller's ten minutes and an attempt's ten minutes likewise; a lease may be taken early or late, so GitHub may be asked to renew twice (one is refused, nobody is signed out), and a turn may be taken while its holder still works (the holder then sends nothing). Tested with copies a hundred seconds apart. Lambda's clocks are kept right by AWS to well within a second.
 
 ## What the store has been run against
 
-Everything above is tested against a made-up DynamoDB, S3, KMS and GitHub (`tests/test_store.py`, `test_shared_sign_ins.py`, `test_shared_rooms.py`, `test_shared_start.py`), with two and three real copies of the server sharing one store, requests going to copies at random, the same request sent to several copies at the same instant many times over, copies killed in the middle of a renewal, a decision, a reading, a cost report and a history write, and the store refusing, failing, throttling and hanging. **It has not been run against AWS.** The first real run is a trial. What only AWS can confirm:
+Everything above is tested against a made-up DynamoDB, S3, KMS and GitHub (`tests/test_store.py`, `test_shared_sign_ins.py`, `test_shared_rooms.py`, `test_shared_start.py`), with two and three real copies of the server sharing one store, requests going to copies at random, the same request sent to several copies at the same instant many times over, copies with clocks a hundred seconds apart, copies stalled past a lease and frozen in the middle of a decision, copies killed in the middle of a renewal, a decision, a reading, a cost report and a history write, and the store refusing, failing, throttling and hanging. **It has not been run against AWS.** The first real run is a trial. What only AWS can confirm:
 
 - **That DynamoDB takes the requests as written.** They are few and are in one place ([`factory/store.py`](../factory/store.py), under THE REQUESTS) so they can be read beside AWS's reference. Attribute names are never written into an expression, since `name`, `value`, `count`, `owner` and `until` are among the words DynamoDB reserves; each is given a stand-in. The counter's update is `ADD #count :by SET #until = if_not_exists(#until, :until)` with a condition, and makes the item when there is none.
 - **That S3 keeps its conditions as documented**: `If-None-Match: *` and `If-Match: TAG` on a write answer 412 when the condition does not hold (409 when another write of the same object is under way, treated the same), a write answers with the new `ETag`, and `If-None-Match: TAG` on a read answers 304. The app assumes an object's tag changes whenever its content does, and nothing else about it. `If-Match` on a write needs `s3:GetObject` as well as `s3:PutObject`; the floor's role has both.
@@ -303,7 +323,7 @@ Why an image and not a zip file: it is the same road the other image takes, so t
 | 3 | The floor's own table, `factory-floor-NAME`: paid for by the request, key `name`, what has lapsed removed by `until` | `dynamodb create-table`, `dynamodb update-time-to-live` |
 | 4 | The function's log group, kept 14 days | `logs create-log-group`, `logs put-retention-policy` |
 | 5 | The role `factory-floor-NAME-lambda`, which only Lambda may take and only for this account, with six small policies of its own | `iam create-role`, `iam put-role-policy` × 5 or 6 |
-| 6 | The function, **without its address**: 512 MB, 300 seconds, arm64 | `lambda create-function` |
+| 6 | The function, **without its address**: 256 MB, 300 seconds, arm64 | `lambda create-function` |
 | 7 | Its limits: five copies at once; a jobs event is not tried again and not kept beyond a minute | `lambda put-function-concurrency`, `lambda put-function-event-invoke-config` |
 | 8 | Its address, with sign-in left to the app (`NONE`). Nobody can call it yet | `lambda create-function-url-config` |
 | 9 | The address, told to the function (`FACTORY_HOSTED`) | `lambda update-function-configuration` |
@@ -324,7 +344,10 @@ A function only has an address once it is there, and the app must be told its ad
 
 **The table is a cache and a session store**, so it has no point-in-time recovery: everything in it lapses within a week, and none of it is anything that signing in again or reading GitHub again would not bring back. It is encrypted at rest as every table is.
 
-**Memory** is 512 MB to begin with. How to decide: Lambda gives a function processor in step with its memory and charges for memory times time, so half the memory is cheaper only if a request does not then take twice as long. A page view is mostly waiting for the table and a reading is mostly waiting for GitHub, so less memory should cost less; `cost NAME` says how long a request takes and the function's log says how much memory it used (`Max Memory Used`). Try 256 with `create --memory 256` on a floor that does not matter, and compare.
+**Memory** is 256 MB unless `create --memory` says otherwise. Lambda gives a function processor in step with its memory and charges for memory times time. A page view is mostly waiting for the table and a reading is mostly waiting for GitHub, and waiting costs the same however much processor there is; so the least memory that runs it well is the cheapest. Nothing in the app is known to need more: it holds the page, a project's history and one reading, some tens of MB in all. Whether 256 is enough on a real floor is in the function's own log, in the `REPORT` line Lambda writes for every run:
+
+- `Max Memory Used` well under `Memory Size: 256 MB`: enough. Within some tens of MB of it, or a run that ends with `Runtime.OutOfMemory` or `signal: killed`: give it more.
+- `Duration` of an ordinary request (not a run of the jobs) in the hundreds of milliseconds, where `cost NAME` shows an average of tens: the processor is what is short. Try 512 and see whether `cost` comes out lower or higher: twice the memory is the same money only if the time halves.
 
 - **`--secret NAME`** is as for an always-on floor ([how the secret is put into Secrets Manager](HOSTING.md#one-click-sign-in-on-a-floor)), with one difference: the function is told the secret's *name* and reads it itself. The tool asks only whether the secret is there. The GitHub App's callback URL is the floor's address and `/signin/callback`, which `create` prints.
 - **`update`** changes the version, whether a named floor decides, its projects, or its secret, and nothing else: every other setting is read from the function and sent back as it was. A secret's leave is given before the setting and taken away after it. Updating signs nobody out: sessions are in the table.
@@ -338,19 +361,22 @@ A function only has an address once it is there, and the app must be told its ad
 
 ## What a floor costs a month
 
-**How often the page asks.** Nothing ticks: a page left open all day asks nothing. It asks when it is opened (seven requests: the page, `me`, `projects`, `describe`, `access`, `state`, `history`), when somebody presses a button, and in three bounded waits: every 8 seconds while a reading is being made (36 times at most), every 2 seconds while a cost report is (60 at most), and for up to twelve minutes after a decision (below). An ask costs so little (a request, a twentieth of a second of the function, two reads) that none of these is worth changing: a whole wait is a few thousandths of a cent. **What costs is the readings**, each some tens of seconds of the function waiting on GitHub. So the one thing in the page worth looking at again is the watch after a decision: every 30 seconds it asks for a *new* reading until what was decided shows, up to twelve minutes. In the busy case below that is nearly half of all readings. It is left as it is here (it is what makes a decision show promptly); asking every minute, or stopping the first time the reading shows no change, would be a small change to make after a real floor has been watched.
+**How often the page asks.** Nothing ticks: a page left open all day asks nothing. It asks when it is opened (seven requests: the page, `me`, `projects`, `describe`, `access`, `state`, `history`), when somebody presses a button, and in three bounded waits: every 8 seconds while a reading is being made (36 times at most), every 2 seconds while a cost report is (60 at most), and for up to twelve minutes after a decision. An ask costs so little (a request, a twentieth of a second of the function, two reads) that none of these is worth changing: a whole wait is a few thousandths of a cent. **What costs is the readings**, each some tens of seconds of the function waiting on GitHub.
 
-**How the handler was measured.** On this machine (an Apple arm64 laptop, Python 3.13), with AWS and GitHub made up and in the same process, 200 times each: the page 0.2 ms; a signed-in question 0.1 ms; a run of the jobs with nothing to do 0.05 ms; building a copy 1 ms. So the app's own work is next to nothing, and **the time a request takes on Lambda will be the time it waits for AWS**, which this cannot measure: each ask of the table, the bucket or KMS opens a connection of its own. The figures below take 25 ms for each such ask, 5 ms for the app's own work on Lambda's smaller processor, and 1.5 s for a cold start. Lambda will differ; `cost NAME` says by how much.
+**The watch after a decision is gentler on Lambda.** The page watches for what was decided by asking for a *new* reading every half minute until it shows, for up to twelve minutes: some twenty readings when it never shows. Where every reading is a run that is paid for, the server spaces them out: the first at once, the next no sooner than a minute after it, then two minutes, then four. That is four readings in twelve minutes where there were twenty; an ask that comes sooner is given the reading there is. The price is that a decision which takes two minutes to show on GitHub is seen on the floor at about four minutes and not two and a half. A long-lived copy is as it was. (`shared.WATCH_GAPS`; the page is not changed.)
 
-**What is counted for each thing that happens** (the table and bucket counts are [measured](#what-it-costs-to-ask), and measured again with the jobs done by runs of their own):
+**How the handler was measured.** On this machine (an Apple arm64 laptop, Python 3.13), with AWS and GitHub made up and in the same process, 200 times each: the page 0.2 ms; a signed-in question 0.1 ms; a run of the jobs with nothing to do 0.05 ms; building a copy 2 ms. So the app's own work is next to nothing, and **the time a request takes on Lambda will be the time it waits for AWS**, which this cannot measure: each ask of the table, the bucket or KMS opens a connection of its own. The figures below take, at 256 MB, 35 ms for each such ask, 10 ms for the app's own work, and 2 s for a cold start (at 512 MB: 25 ms, 5 ms, 1.5 s). Lambda will differ; `cost NAME` says by how much.
+
+**What is counted for each thing that happens** (the table and bucket counts are [measured](#what-it-costs-to-ask), and measured again with the jobs done by runs of their own; `a` is the seconds one ask of AWS takes, `w` the app's own work in a request):
 
 | | Requests to the function | Seconds of it | Table reads | Table writes | Bucket | KMS |
 |---|---|---|---|---|---|---|
-| A view of the page | 7 | 7 × 0.005 + 8 × 0.025 | 8 | 0 | | |
-| A reading (the ask that leaves it, the run that makes it, `p` asks while it is made, the history after) | 2 + 2p | the reading itself + 0.4 + 0.135p | 12 + 4p | 7 + p | 1 write, 2 reads | |
-| A cold start | | 1.5 | 1 | | 1 read | 1 |
-| A decision | 1 | 1.9 | 7 | 7 | 1 write | |
-| A sign-in | 2 | 1.4 | 5 | 9 | | 3 |
+| A view of the page | 7 | 7w + 8a | 8 | 0 | | |
+| A reading (the ask that leaves it, the run that makes it, `p` asks while it is made, the history after) | 2 + 2p | the reading itself + 17a + w + p(5a + 2w) | 12 + 4p | 7 + p | 1 write, 2 reads | |
+| A cold start | | 2 (1.5 at 512 MB) | 1 | | 1 read | 1 |
+| A decision | 1 | 1.5 + 20a | 10 | 9 | 1 write | |
+| A sign-in (off to GitHub, and back) | 2 | 1 + 19a | 6 | 10 | | 3 |
+| A token renewed (every eight hours for each person who is about) | | 0.5 + 9a | 3 | 5 | | 1 |
 
 **The formula**, with prices `P`, for a floor with `MB` of memory:
 
@@ -365,34 +391,34 @@ a month = requests × P.request
         + P.key_month                                  (the floor's own key)
 ```
 
-**Two floors**, at 512 MB:
+**Two floors**, at 256 MB:
 
 | | Quiet: three people, four looks a day each | Busy: twenty people, twenty looks a day each, twenty decisions a day |
 |---|---|---|
-| Taken as | 264 views a month; every view finds the reading aged (264 readings of 15 s) and the function cold; 10 decisions; 12 sign-ins | 8,800 views; 3,872 readings of 40 s (one every five minutes through the working day, and four after each decision); 400 cold starts; 440 decisions; 80 sign-ins |
-| Lambda requests | 3,466 = $0.0007 | 108,664 = $0.02 |
-| Lambda time | 5,035 s = 2,517 GB-seconds = $0.03 | 162,766 s = 81,383 GB-seconds = **$1.09** |
-| DynamoDB reads | 8,050 = $0.001 | 198,184 = $0.02 |
-| DynamoDB writes | 5,108 units = $0.003 | 100,528 units = $0.06 |
-| S3 requests | 274 writes, 1,056 reads = $0.002 | 4,312 writes, 8,144 reads = $0.02 |
-| KMS requests | 564 = $0.002 | 640 = $0.002 |
-| CloudWatch Logs | 2 MB = $0.001 | 49 MB = $0.02 |
+| Taken as | 264 views a month; every view finds the reading aged (264 readings of 15 s) and the function cold; 10 decisions; 12 sign-ins; 66 renewals | 8,800 views; 3,432 readings of 40 s (one every five minutes through the working day, and three after each decision); 400 cold starts; 440 decisions; 80 sign-ins; 440 renewals |
+| Lambda requests | 3,466 = $0.0007 | 103,384 = $0.02 |
+| Lambda time | 5,467 s = 1,367 GB-seconds = $0.02 | 148,042 s = 37,011 GB-seconds = **$0.49** |
+| DynamoDB reads | 8,290 = $0.001 | 186,824 = $0.02 |
+| DynamoDB writes | 5,832 units = $0.004 | 96,288 units = $0.06 |
+| S3 requests | 274 writes, 1,056 reads = $0.002 | 3,872 writes, 7,264 reads = $0.02 |
+| KMS requests | 630 = $0.002 | 1,080 = $0.003 |
+| CloudWatch Logs | 2 MB = $0.001 | 47 MB = $0.02 |
 | Sent to browsers | 46 MB = $0.004 | 1,531 MB = $0.14 |
-| **By use** | **$0.05** | **$1.38** |
+| **By use** | **$0.03** | **$0.78** |
 | The floor's own KMS key | $1.00 | $1.00 |
-| **A month** | **$1.05** | **$2.38** |
-| …at 256 MB, if requests take no longer for it | $1.03 | $1.84 |
-| …with one key between a hundred floors | $0.06 | $1.39 (256 MB: $0.85) |
+| **A month** | **$1.03** | **$1.78** |
+| …with one key between a hundred floors | $0.04 | $0.79 |
+| …at 512 MB instead | $1.05 | $2.26 |
 
-So a quiet floor costs what its key costs and almost nothing else, and a busy one is **not** well under two dollars as it stands. What moves it, largest first:
+So a quiet floor costs what its key costs and almost nothing else, and a busy one is under two dollars, though not well under until the key is shared. What moves it, largest first:
 
-- **One KMS key for every floor, not one each.** At a dollar a key a month this is nearly the whole cost of a quiet floor. Nothing in the app needs a key of its own: everything it locks is locked for words that include the floor's own address, so one floor cannot open another's with the same key, and each role's leave can be held to its own address (`kms:EncryptionContext:server`). The tool makes a key for each floor today, as `aws_floor.py` does. **This is the first thing to change for a hosted product.**
-- **Memory.** Lambda's time is four fifths of a busy floor's use, and nearly all of that time is a reading waiting for GitHub. At 256 MB it is half, if a reading takes no longer; that wants measuring ([above](#setting-one-up)).
-- **The readings after a decision** (above): nearly half the busy floor's readings.
-- **The page is 171 kB and is sent whole each time**, with `Cache-Control: no-store`. Compressed it would be about a quarter of that. A tenth of a dollar a month on a busy floor.
+- **One KMS key for every floor, not one each.** At a dollar a key a month this is nearly the whole cost of a quiet floor and more than half of a busy one's. Nothing in the app needs a key of its own: everything it locks is locked for words that include the floor's own address, so one floor cannot open another's with the same key, and each role's leave can be held to its own address (`kms:EncryptionContext:server`). The tool makes a key for each floor today, as `aws_floor.py` does. **This is the first thing to change for a hosted product.**
+- **Memory.** Lambda's time is most of a busy floor's use, and nearly all of that time is a reading waiting for GitHub. That is why the tool gives a floor 256 MB: at 512 the busy floor is 48 cents a month dearer. It rests on a reading taking no longer for it, which the first real floor will show ([how to tell](#setting-one-up)).
+- **The readings after a decision**, now spaced out (above): three for a decision that shows in two minutes where there were four, which is 440 readings and about 6 cents a month on the busy floor (12 at 512 MB); and four where there were twenty for one that never shows.
+- **The page is 171 kB and is sent whole each time**, with `Cache-Control: no-store`. Compressed it would be about a quarter of that. A tenth of a dollar a month on a busy floor, and now its second largest item by use.
 - **One table for every floor saves nothing**: a table paid for by the request costs nothing by being there. (The app can share one: every name in it begins with the floor's address.)
 - **A secret in Secrets Manager is 40 cents a month** and is not in the table above: one GitHub App, and so one secret, serves every floor that signs in with it.
-- **AWS's free allowance is not counted.** Lambda's alone (a million requests and 400,000 GB-seconds a month, for a whole account) covers a few busy floors or very many quiet ones. A product with many floors in one account outgrows it.
+- **AWS's free allowance is not counted.** Lambda's alone (a million requests and 400,000 GB-seconds a month, for a whole account) covers several busy floors or very many quiet ones. A product with many floors in one account outgrows it.
 
 **The prices used**, in US dollars, for US East (N. Virginia). They are from memory, as of December 2026. **Every one needs checking against AWS's own price list for your region before it is relied on**, and `cost` takes each as a flag:
 
@@ -435,6 +461,6 @@ What only AWS can confirm, beyond [the store's own list](#what-the-store-has-bee
 
 1. **A first real run against AWS**, with the lists above in hand: `--plan`, then a floor that does not matter.
 2. **One key for many floors**, and each role's leave held to its own address: it is most of what a quiet floor costs.
-3. **Memory, measured**; and the readings after a decision.
+3. **Memory, measured** on a real floor; and the page sent compressed.
 4. **A custom domain through CloudFront**, and what that changes ([above](#on-aws-lambda)).
 5. **Sharing what is still each copy's own**, where it is worth it: the door's last yes (so that the grace is the same on every copy, and a new copy asks GitHub less), and GitHub's "has this changed?" answers for the shared reading.

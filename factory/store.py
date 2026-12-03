@@ -184,8 +184,10 @@ class Memory:
             one = self._there(key)
             if not by:                                   # only asked what it is: nothing is made
                 return one["count"] if one is not None and "count" in one else 0
-            if one is None:                              # the first to count sets when the counter lapses; nobody after moves it
-                one = self.held[key] = {"count": 0, "until": _ends(until)}
+            if one is None:
+                one = self.held[key] = {"count": 0, "until": None}
+            if one["until"] is None:                     # the first count that names an ending sets it; nobody after moves it
+                one["until"] = _ends(until)
             one["count"] += int(by)
             return one["count"]
 
@@ -201,7 +203,7 @@ class Memory:
     def release(self, key: str, owner: str) -> bool:
         _fair(key)
         with self.lock:
-            one = self._there(key)
+            one = self.held.get(key)                     # (its own lease that has lapsed and nobody took is still its own to give back)
             if one is None or one.get("owner") != owner:
                 return False
             del self.held[key]
@@ -243,7 +245,7 @@ def delete_item(table: str, name: str, condition: str = "", names: dict | None =
 
 def add_to_count(table: str, name: str, by: int, until, now: int) -> dict:
     """UpdateItem: add `by` to the counter in one step and answer what it is now. It makes the counter when there
-    is none. `until` is set only by whoever counts first. Refused (the condition) when the counter has lapsed:
+    is none. `until` is set by the first count that names one, and never moved after. Refused (the condition) when the counter has lapsed:
     it is then begun again (`begin_count`)."""
     return {"TableName": table, "Key": {"name": _s(name)},
             "UpdateExpression": "ADD #count :by" + (" SET #until = if_not_exists(#until, :until)" if until is not None else ""),

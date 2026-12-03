@@ -305,6 +305,30 @@ class Jobs(OnLambda):
         status, said, _, _ = self.get("cost", self.mine)
         self.assertEqual((said["report"], said["working"]), ({"made": 1, "days": 7}, False))
 
+    def test_the_watch_after_a_decision_reads_at_once_and_then_at_growing_intervals(self):
+        self.get("state", self.mine)
+        self.copy(on_lambda.JOBS)
+        shop, wall = f"/api/v1/projects/{SHOP}/", [time.time()]
+        for room in self.copy.signins.rooms.values():
+            room.clock = lambda: wall[0]
+
+        def watch(after):
+            """The page's ask `after` seconds on, and the run it may have left. -> was a new reading made?"""
+            wall[0] += after
+            before_ = len(self.world.read)
+            status, said, _, _ = read(self.copy(event("GET", shop + "state?watch=1", cookies=(self.mine,))))
+            self.assertEqual(status, 200)
+            self.copy(on_lambda.JOBS)
+            return len(self.world.read) > before_
+        self.assertEqual(read(self.copy(event("POST", shop + "go-ahead", OWN, b'{"request": 7}', cookies=(self.mine,))))[0], 200)
+        # The page asks 20 seconds after the decision, then every half minute or so, for twelve minutes.
+        made = [watch(20), *[watch(36) for _ in range(19)]]
+        self.assertEqual([n for n, new in enumerate(made) if new], [0, 2, 6, 13])      # at 20 s, then 72 s, 144 s and 252 s after the one before: four readings where there were twenty
+        self.assertEqual(self.get("state", self.mine)[1].get("reading"), None)       # an ask that came too soon was given the reading there is, as it is
+        # Another decision begins again: its first watch reads at once.
+        self.assertEqual(read(self.copy(event("POST", shop + "go-ahead", OWN, b'{"request": 8}', cookies=(self.mine,))))[0], 200)
+        self.assertEqual([watch(20), watch(36)], [True, False])
+
     def test_a_run_with_nothing_to_do_asks_the_store_twice_and_nobody_else(self):
         self.get("state", self.mine)
         self.copy(on_lambda.JOBS)

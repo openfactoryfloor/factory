@@ -1798,7 +1798,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 except signin.SignInError as e:
                     return self._json(503, {"error": str(e)})
                 except Exception as e:  # noqa: BLE001
-                    return self._json(503, {"error": f"The sign-in could not be done ({type(e).__name__}). Try again."})
+                    return self._json(503, {"error": f"The {'sign-out' if where == '/api/v1/sign-out' else 'sign-in'} could not be done ({type(e).__name__}). Try again."})
             mine = self._mine()
             if mine is None:
                 return self._json(401, {"error": "Sign in with GitHub first.", "sign_in": True})

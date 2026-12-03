@@ -307,7 +307,7 @@ class Making(unittest.TestCase):
                                       "lambda create-function-url-config", "lambda update-function-configuration", "lambda add-permission", "lambda add-permission"])
         made = next(d for d in cloud.did if d[:2] == ["lambda", "create-function"])
         self.assertEqual((flag(made, "--function-name"), flag(made, "--package-type"), flag(made, "--code"), flag(made, "--architectures"), flag(made, "--memory-size"), flag(made, "--timeout"), flag(made, "--tags")),
-                         (FN, "Image", f"ImageUri={ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/factory-app:0.74.0-lambda", "arm64", "512", "300", "project=factory"))
+                         (FN, "Image", f"ImageUri={ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/factory-app:0.74.0-lambda", "arm64", "256", "300", "project=factory"))
         self.assertEqual(flag(made, "--role"), f"arn:aws:iam::{ACCOUNT}:role/{ROLE}")
         key = key_meta(1)["Arn"]
         self.assertEqual(env_of(cloud), {"FACTORY_SIGN_IN": "Iv23abcdefgh", "FACTORY_KEEP": f"s3://{BUCKET}/shop", "FACTORY_SESSIONS_KEY": key, "FACTORY_STORE": f"dynamodb://{TABLE}",
@@ -359,6 +359,13 @@ class Making(unittest.TestCase):
         self.assertNotIn("FACTORY_SIGN_IN_SECRET", env_of(cloud))             # the name, never the secret
         self.assertIn(f"the GitHub App needs the callback URL https://shop0made0up.lambda-url.{REGION}.on.aws/signin/callback", said)
         self.assertIn(f"The function may read {SECRET} and no other secret", said)
+
+    def test_a_floor_is_given_256_mb_unless_more_is_asked_for(self):
+        cloud = Cloud()
+        code, said = run(cloud, *CREATE, "--memory", "512")
+        self.assertEqual((code, cloud.functions[FN]["Configuration"]["MemorySize"]), (0, 512))
+        self.assertIn("512 MB each", said)
+        self.assertEqual(tool.MEMORY, 256)
 
     def test_a_floor_for_several_projects_is_given_the_list(self):
         cloud = Cloud()

@@ -9,9 +9,7 @@
 #   SITE_REGION                                              the region of the sites' buckets
 #   SITE_ORG_ROLE, SITE_ORG_BUCKET, SITE_ORG_DISTRIBUTION    for openfactoryfloor.org
 #   SITE_COM_ROLE, SITE_COM_BUCKET, SITE_COM_DISTRIBUTION    for openfactoryfloor.com
-#   SITE_CONTACT_ENDPOINT                                    the interest form's address (hosting/aws_site.py contact)
-# A site whose three are not all set is built and checked, and not published: its step is skipped. Without the
-# form's address the .com's form says it is not open yet.
+# A site whose three (and SITE_REGION) are not all set is built and checked, and not published: its step is skipped.
 #
 # No action from anybody else is trusted with credentials: the role is taken with a few lines of shell, from the
 # token GitHub gives this job (id-token: write) and `aws sts assume-role-with-web-identity`. The credentials live
@@ -47,10 +45,7 @@ jobs:
           persist-credentials: false
 
       - name: Build both sites
-        env:
-          ENDPOINT: ${{ vars.SITE_CONTACT_ENDPOINT }}
-        run: |
-          if [ -n "$ENDPOINT" ]; then python3 site/build.py --contact-endpoint "$ENDPOINT"; else python3 site/build.py; fi
+        run: python3 site/build.py
 
       - name: Check them
         run: python3 -m unittest tests.test_site -v

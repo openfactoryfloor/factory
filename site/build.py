@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the two sites of Open Factory Floor. See docs/SITES.md.
 
-    python3 site/build.py [--out site/out] [--contact-endpoint https://….lambda-url.REGION.on.aws/]
+    python3 site/build.py [--out site/out]
 
 writes `site/out/org/` (openfactoryfloor.org: what it is, how to start, every guide, how to contribute) and
 `site/out/com/` (openfactoryfloor.com: hosted floors are coming, and a form to say you are interested).
@@ -14,8 +14,8 @@ build, and so does one the builder does not know how to write.
 The same files in give the same bytes out: nothing depends on the time, the machine or the order a directory is
 listed in. It uses Python's standard library only.
 
-`--contact-endpoint` is the address of the form's backend (hosting/contact/, made by `hosting/aws_site.py contact`).
-Without it the form says it is not open yet, in place of its button, so the site can be published first.
+The .com's form posts to its own site, `/api/contact`, which CloudFront passes to the form's backend
+(hosting/contact/, made by `hosting/aws_site.py contact`). Nothing about the backend is written into the pages.
 """
 from __future__ import annotations
 
@@ -42,7 +42,6 @@ BRANCH = "main"
 MAKERS = "https://theaiengineers.co.uk"
 CREDIT = (f'{NAME} is an open-source project created by <a href="{MAKERS}" rel="noopener">The AI Engineers</a> for the community.')
 LEFT_OUT = {"EARLY_REVIEW_HISTORY.md"}                   # kept in the repository as a record; not a guide
-ENDPOINT = re.compile(r"https://[a-z0-9][a-z0-9.-]{1,250}[a-z0-9](?::\d{2,5})?/?")
 
 # How the guides are grouped on the index, in order. A guide in docs/ that is named nowhere here is still built,
 # and listed under "More": a new guide is never left off the site.
@@ -263,8 +262,8 @@ class Filler:
     """Fills the {{…}} places in a page's words: drawings, links to guides and files (checked as they are
     written), the guides' list and the form."""
 
-    def __init__(self, guides: Guides, endpoint: str | None):
-        self.guides, self.endpoint = guides, endpoint
+    def __init__(self, guides: Guides):
+        self.guides = guides
 
     def __call__(self, name: str, body: str) -> str:
         def fill(m):
@@ -310,21 +309,15 @@ class Filler:
         return "\n".join(out)
 
     def form(self) -> str:
-        endpoint = f' data-endpoint="{html.escape(self.endpoint, quote=True)}"' if self.endpoint else ""
-        if self.endpoint:
-            send = ('<p id="needs-script" class="needs-script">This form needs JavaScript to send. Nothing you type is sent anywhere until you press the button.</p>\n'
-                    '<button type="submit" disabled>Register my interest</button>')
-        else:
-            send = ('<p class="closed" role="note"><strong>The form is not open yet.</strong> Nothing typed here can be sent, and nothing is kept. '
-                    f'Until it opens, you can follow the project <a href="{REPO}" rel="noopener">on GitHub</a>.</p>')
-        return f"""<form id="interest" class="interest" method="post" novalidate{endpoint} aria-describedby="form-note">
-<p id="form-note" class="quiet">Every field but your organisation is needed. <a href="/privacy/">What happens to what you type</a>.</p>
-<div><label for="f-name">Your name</label><input id="f-name" name="name" type="text" autocomplete="name" required maxlength="100"></div>
+        return """<form id="interest" class="interest" method="post" novalidate aria-describedby="form-note">
+<p id="form-note" class="quiet">Every field but your project or organisation is needed. <a href="/privacy/">What happens to what you type</a>.</p>
+<div><label for="f-name">Your name</label><input id="f-name" name="name" type="text" autocomplete="name" required maxlength="120"></div>
 <div><label for="f-email">Your email address</label><input id="f-email" name="email" type="email" autocomplete="email" required maxlength="200" inputmode="email"></div>
-<div><label for="f-org">Project or organisation <span class="hint">(if you like)</span></label><input id="f-org" name="organisation" type="text" autocomplete="organization" maxlength="150"></div>
-<div><label for="f-message">What would you use a hosted floor for?</label><textarea id="f-message" name="message" required maxlength="2000" rows="5"></textarea></div>
+<div><label for="f-org">Project or organisation <span class="hint">(if you like)</span></label><input id="f-org" name="organisation" type="text" autocomplete="organization" maxlength="200"></div>
+<div><label for="f-message">What would you use a hosted floor for?</label><textarea id="f-message" name="message" required maxlength="5000" rows="5"></textarea></div>
 <div class="trap" aria-hidden="true"><label for="f-website">Leave this empty</label><input id="f-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
-{send}
+<p id="needs-script" class="needs-script">This form needs JavaScript to send. Nothing you type is sent anywhere until you press the button.</p>
+<button type="submit" disabled>Register my interest</button>
 <p id="said" class="said" role="status" aria-live="polite" tabindex="-1"></p>
 </form>"""
 
@@ -374,16 +367,14 @@ def file_for(path: str) -> str:
     return (path.lstrip("/") + "index.html")
 
 
-def build(out: pathlib.Path, endpoint: str | None = None) -> dict[str, dict[str, bytes]]:
+def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
     """Make both sites. -> {"org": {file: bytes}, "com": {…}}, also written under `out`."""
-    if endpoint is not None and not ENDPOINT.fullmatch(endpoint):
-        raise Broken("--contact-endpoint is an https address with nothing after the name but an optional /, such as https://ID.lambda-url.REGION.on.aws/")
     css_bytes = (SRC / "style.css").read_bytes()
     css = f"style.{fingerprint(css_bytes)}.css"
     js_bytes = (SRC / "form.js").read_bytes()
     js = f"form.{fingerprint(js_bytes)}.js"
     guides = Guides()
-    filler = Filler(guides, endpoint)
+    filler = Filler(guides)
     sites: dict[str, dict[str, bytes]] = {"org": {}, "com": {}}
     listed: dict[str, list[str]] = {"org": [], "com": []}
     for site in ("org", "com"):
@@ -394,7 +385,7 @@ def build(out: pathlib.Path, endpoint: str | None = None) -> dict[str, dict[str,
             meta, body = source_page(name)
             filled = filler(name, body)
             index = meta.get("index", "yes") != "no"
-            script = js if "{{form}}" in body and endpoint else None
+            script = js if "{{form}}" in body else None
             if script:
                 files[js] = js_bytes
             files[file_for(meta["path"])] = page(site, meta["path"], meta["title"], meta["description"], filled, css, index, script).encode()
@@ -471,10 +462,9 @@ def check_links(sites: dict[str, dict[str, bytes]]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build openfactoryfloor.org and openfactoryfloor.com from site/src and the guides in docs/.")
     parser.add_argument("--out", default=str(HERE / "out"), help="where to write org/ and com/ (default site/out)")
-    parser.add_argument("--contact-endpoint", default=None, help="the address of the interest form's backend; without it the form says it is not open yet")
     args = parser.parse_args(argv)
     try:
-        sites = build(pathlib.Path(args.out), args.contact_endpoint or None)
+        sites = build(pathlib.Path(args.out))
     except Broken as e:
         print(f"The sites were not built. {e}", file=sys.stderr)
         return 2

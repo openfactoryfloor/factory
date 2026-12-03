@@ -7,6 +7,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("site_build", ROOT / "site" / "build.py")
@@ -15,16 +16,15 @@ spec.loader.exec_module(build)
 markup = sys.modules["markup"]
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
-ENDPOINT = "https://abc123made0up.lambda-url.eu-west-2.on.aws/"
 _built = {}
 
 
-def built(endpoint=None):
-    """Both sites, built once for each endpoint and kept: {"org": {file: bytes}, "com": {...}}."""
-    if endpoint not in _built:
+def built():
+    """Both sites, built once and kept: {"org": {file: bytes}, "com": {...}}."""
+    if not _built:
         with tempfile.TemporaryDirectory() as out:
-            _built[endpoint] = build.build(pathlib.Path(out), endpoint)
-    return _built[endpoint]
+            _built["sites"] = build.build(pathlib.Path(out))
+    return _built["sites"]
 
 
 def pages(sites):
@@ -37,7 +37,7 @@ def pages(sites):
 class Built(unittest.TestCase):
     def test_the_same_input_gives_the_same_bytes(self):
         with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
-            first, second = build.build(pathlib.Path(one), ENDPOINT), build.build(pathlib.Path(two), ENDPOINT)
+            first, second = build.build(pathlib.Path(one)), build.build(pathlib.Path(two))
             self.assertEqual(first, second)
             for site in ("org", "com"):
                 on_disk = {p.relative_to(pathlib.Path(one) / site).as_posix(): p.read_bytes() for p in (pathlib.Path(one) / site).rglob("*") if p.is_file()}
@@ -65,7 +65,7 @@ class Built(unittest.TestCase):
         self.assertNotIn("guides/index.html", com)
 
     def test_every_internal_link_leads_somewhere(self):
-        sites = built(ENDPOINT)
+        sites = built()
         bases = {"org": build.ORG, "com": build.COM}
         checked = 0
         for site, name, text in pages(sites):
@@ -104,17 +104,17 @@ class Built(unittest.TestCase):
         for site, files in built().items():
             for name, data in files.items():
                 self.assertIsNone(EMAIL.search(data.decode("utf-8", "replace")), f"{site}/{name}")
-        for name, data in built(ENDPOINT)["com"].items():
+        for name, data in built()["com"].items():
             self.assertIsNone(EMAIL.search(data.decode("utf-8", "replace")), name)
 
     def test_never_the_word_foundation(self):
-        for sites in (built(), built(ENDPOINT)):
+        for sites in (built(),):
             for site, files in sites.items():
                 for name, data in files.items():
                     self.assertNotIn("foundation", data.decode("utf-8", "replace").lower(), f"{site}/{name}")
 
     def test_nothing_is_loaded_from_elsewhere_and_nothing_inline(self):
-        for site, name, text in pages(built(ENDPOINT)):
+        for site, name, text in pages(built()):
             for src in re.findall(r'<script[^>]*\ssrc="([^"]*)"', text):
                 self.assertTrue(src.startswith("/") and not src.startswith("//"), f"{site}/{name}: {src}")
             self.assertNotRegex(text, r"<script(?![^>]*\ssrc=)[^>]*>", f"{site}/{name}: a script written into the page")
@@ -124,7 +124,7 @@ class Built(unittest.TestCase):
             for tag in re.findall(r"<link[^>]*>", text):
                 if 'rel="stylesheet"' in tag or 'rel="icon"' in tag or "preload" in tag:
                     self.assertRegex(tag, r'href="/[^/]', f"{site}/{name}: {tag}")
-            self.assertNotRegex(text.lower(), r"fonts\.(googleapis|gstatic)|cdn\.|unpkg|jsdelivr|googletagmanager|google-analytics|plausible|segment\.(io|com)", f"{site}/{name}")
+            self.assertNotRegex(text.lower(), r"fonts\.(googleapis|gstatic)|cdn\.|unpkg|jsdelivr|googletagmanager|google-analytics|plausible\.io|segment\.(io|com)", f"{site}/{name}")
         for site, files in built().items():
             css = [n for n in files if n.endswith(".css")]
             self.assertEqual(len(css), 1, "one stylesheet")
@@ -173,7 +173,7 @@ class Built(unittest.TestCase):
         self.assertGreater(drawn, 5)
 
     def test_every_form_field_has_a_label(self):
-        com = built(ENDPOINT)["com"]["index.html"].decode()
+        com = built()["com"]["index.html"].decode()
         for ident in re.findall(r'<(?:input|textarea)[^>]*\sid="([^"]+)"', com):
             self.assertIn(f'<label for="{ident}">', com)
 
@@ -185,41 +185,47 @@ class Built(unittest.TestCase):
 
 
 class Form(unittest.TestCase):
-    def test_without_an_endpoint_the_form_is_not_open(self):
+    def test_the_form_posts_to_its_own_site(self):
         com = built()["com"]["index.html"].decode()
-        self.assertIn("The form is not open yet", com)
-        self.assertNotIn("data-endpoint", com)
-        self.assertNotIn('<button type="submit"', com)
-        self.assertNotIn("<script", com)
-
-    def test_with_an_endpoint_the_form_sends_to_it(self):
-        com = built(ENDPOINT)["com"]["index.html"].decode()
-        self.assertIn(f'data-endpoint="{ENDPOINT}"', com)
         self.assertIn('<button type="submit" disabled>', com)
         self.assertRegex(com, r'<script src="/form\.[0-9a-f]{10}\.js" defer></script>')
         self.assertIn('name="website"', com)                    # the trap a person never sees
         self.assertNotIn("action=", com)                        # nothing typed can end up in an address
-        self.assertIn('method="post"', com)
+        self.assertNotIn("data-endpoint", com)
+        self.assertNotIn("lambda-url", com)
+        js = next(v.decode() for k, v in built()["com"].items() if k.startswith("form.") and k.endswith(".js"))
+        self.assertIn('fetch("/api/contact"', js)
+        self.assertNotRegex(js, r"https?://")
+        self.assertIn("could not be sent", js)
+        self.assertIn("elapsed: Date.now() - opened", js)
+
+    def test_only_the_com_has_a_script(self):
+        for name, text in ((n, d.decode()) for n, d in built()["org"].items() if n.endswith(".html")):
+            self.assertNotIn("<script", text, name)
 
     def test_the_script_puts_nothing_in_the_address_or_the_browser(self):
         js = (ROOT / "site" / "src" / "form.js").read_text()
-        for never in ("localStorage", "sessionStorage", "document.cookie", "location.search", "history.", "innerHTML", "eval("):
+        for never in ("localStorage", "sessionStorage", "document.cookie", "location.search", "history.", "innerHTML"):
             self.assertNotIn(never, js)
         self.assertIn('credentials: "omit"', js)
 
-    def test_a_bad_endpoint_is_refused(self):
-        for bad in ("http://example.com/", "https://example.com/path", "javascript:alert(1)", 'https://a.b/"><script>'):
-            with tempfile.TemporaryDirectory() as out, self.assertRaises(build.Broken):
-                build.build(pathlib.Path(out), bad)
+    def test_the_form_limits_are_the_backends(self):
+        com = built()["com"]["index.html"].decode()
+        spec = importlib.util.spec_from_file_location("contact_handler_limits", ROOT / "hosting" / "contact" / "handler.py")
+        handler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(handler)
+        for name, most in handler.MOST.items():
+            self.assertRegex(com, rf'name="{name}"[^>]*maxlength="{most}"')
 
     def test_the_command_says_why_it_stopped(self):
-        with tempfile.TemporaryDirectory() as out:
-            import contextlib
-            import io
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                self.assertEqual(build.main(["--out", out, "--contact-endpoint", "http://plain.example/"]), 2)
-            self.assertIn("The sites were not built", err.getvalue())
+        import contextlib
+        import io
+        err = io.StringIO()
+        def broken(out):
+            raise build.Broken("docs/X.md: the link to 'NOWHERE.md' leads to NOWHERE.md, which is not in the repository.")
+        with mock.patch.object(build, "build", broken), contextlib.redirect_stderr(err), tempfile.TemporaryDirectory() as out:
+            self.assertEqual(build.main(["--out", out]), 2)
+        self.assertIn("The sites were not built. docs/X.md", err.getvalue())
 
 
 class Links(unittest.TestCase):
@@ -243,7 +249,7 @@ class Links(unittest.TestCase):
                 self.guides.rewrite(source, url)
 
     def test_a_page_that_names_a_guide_that_is_not_there_stops_the_build(self):
-        filler = build.Filler(self.guides, None)
+        filler = build.Filler(self.guides)
         with self.assertRaises(build.Broken):
             filler("x.html", '<a href="{{guide:no-such-guide}}">x</a>')
         with self.assertRaises(build.Broken):

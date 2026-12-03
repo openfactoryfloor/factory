@@ -15,7 +15,7 @@ Both are plain HTML, one small stylesheet and, on the .com only, one small scrip
 | [`site/src/`](../site/src) | The words of each page (`org-*.html`, `com-*.html`), the stylesheet and the form's script |
 | [`site/drawings.py`](../site/drawings.py) | The drawings, in the factory app's own style |
 | [`site/markup.py`](../site/markup.py) | Turns the guides' Markdown into HTML |
-| [`hosting/contact/handler.py`](../hosting/contact/handler.py) | The form's backend: a small AWS Lambda function |
+| [`hosting/contact/handler.py`](../hosting/contact/handler.py) | The form's backend: a small AWS Lambda function that sends one email through Amazon SES |
 | [`hosting/aws_site.py`](../hosting/aws_site.py) | Makes, publishes and removes the sites and the form's backend on AWS |
 | [`.github/workflows/site.yml`](../.github/workflows/site.yml) | Builds, checks and publishes both sites when `main` changes |
 | [`tests/test_site.py`](../tests/test_site.py), [`tests/test_contact.py`](../tests/test_contact.py), [`tests/test_hosting_site.py`](../tests/test_hosting_site.py) | Their tests |
@@ -44,7 +44,7 @@ python3 hosting/aws_site.py publisher org --repo theaiengineers/factory
 python3 hosting/aws_site.py publisher com --repo theaiengineers/factory
 ```
 
-`create` makes a private bucket, a certificate proved by a DNS record in the Route 53 zone you name, a CloudFront distribution that alone may read the bucket, and the DNS records for the name and `www.`. It waits for the certificate (usually a few minutes); stopped anywhere, it carries on when run again. Add `--plan` to `create`, `publish`, `contact` or `publisher` to see every command a first run would send, without asking AWS anything.
+`create` makes a private bucket, a certificate proved by a DNS record in the Route 53 zone you name, a CloudFront distribution that alone may read the bucket, and the DNS records for the name and `www.`. It waits for the certificate (usually a few minutes); stopped anywhere, it carries on when run again. Add `--plan` to `create`, `publish`, `contact`, `recipient` or `publisher` to see every command a first run would send, without asking AWS anything.
 
 The pages are served over HTTPS only (plain http is sent to https), TLS 1.2 or later, HTTP/2 and HTTP/3, compressed, with HSTS, `nosniff`, no framing, a referrer policy and a strict Content-Security-Policy that lets a page load only the site's own stylesheet, script and icon. `/guides/setup/` is served from `guides/setup/index.html`, an address without its last slash is sent to the one with it, and `www.` is sent to the bare name.
 
@@ -56,31 +56,35 @@ To publish from your own machine instead: `python3 site/build.py`, then `python3
 
 ## The interest form
 
-The form on the .com sends what is typed, as JSON, to a small function (`hosting/contact/handler.py`) at an address of its own. The function checks it strictly and passes it on as plain text to an SNS topic, which emails it to whoever has subscribed. It is made with:
+The form on the .com posts what is typed, as JSON, to its own site: `POST /api/contact`. CloudFront sends that one path, uncached, to a small function (`hosting/contact/handler.py`) at a function URL, adding a header, `x-origin-secret`, that only CloudFront and the function know. The function checks what was typed and sends it as one plain-text email through Amazon SES to the recipient, with Reply-To set to the sender's address, so answering is just replying. Because the page and the form are on the same site, there is no cross-site request: the Content-Security-Policy allows `connect-src 'self'` and nothing more.
+
+It is made, once the .com itself has been made, with:
 
 ```
-python3 hosting/aws_site.py contact com --origin https://openfactoryfloor.com --origin https://www.openfactoryfloor.com
+python3 hosting/aws_site.py contact com --zone ZONE_ID
 ```
 
-That prints the form's address, and the one command with which you subscribe **your own** email address:
+That makes the SES identity for the site's domain (Easy DKIM: its three DKIM records are written to the zone, and it waits a while for SES to see them), the function, its role, its log and its function URL, and adds the origin and the `/api/contact` behaviour to the site's distribution. The email is sent from `contact@` the site's domain, in the region you run it in (the account is expected to be out of the SES sandbox there; the tool checks, and says what to do if it is not, since in the sandbox mail to an unverified address is refused).
+
+It does not set who receives the messages. It ends by printing the one command that does:
 
 ```
-aws sns subscribe --topic-arn TOPIC_ARN --protocol email --notification-endpoint YOUR_ADDRESS
+python3 hosting/aws_site.py recipient com
 ```
 
-AWS then emails that address a link to confirm, and nothing is sent to it until the link is followed. **The recipient's address lives only in that subscription.** It is not in this repository, the function, its settings or either site, and the tool never asks for it.
+which asks for the address and reads it from standard input, never from an argument (so it is never in your shell's history), checks it looks like an address, adds it to the function's settings keeping all the others, and says only "recipient set". `python3 hosting/aws_site.py list` says whether each site's form has a recipient, yes or no, and never who. **The recipient's address lives only in the function's settings.** It is not in this repository or either site, and nobody else is ever told it. Until it is set the form answers that it cannot take messages, and the page says the message could not be sent.
 
-Then let the site use the form: set the repository variable `SITE_CONTACT_ENDPOINT` to the printed address (or build by hand with `--contact-endpoint`), and run `create com …` again with `--connect ADDRESS` so the site's Content-Security-Policy lets its pages send to it. Until then the form shows "not open yet" in place of its button, so the site can go up first.
+**The origin secret.** The tool makes a long random value (`secrets.token_urlsafe(48)`) and puts it in two places only: the function's settings and the distribution's origin header. It never prints it, never writes it to a file, and never shows it in `--plan`; a later run reads it back from the function so that the two stay the same. Anybody who may read the function's or the distribution's configuration in the AWS account can read it. It only stops people going round CloudFront to the function's own address; it is not a password to anything else.
 
 What the function does:
 
-- It takes only POST (and the browser's OPTIONS before it) from the origins you named, only JSON, at most 8 KB.
-- Name, email address and message are needed; the project or organisation is not. Each has a length limit, and line breaks and control characters in the one-line fields are refused, so nothing typed can reach an email header. The subject line is always the same.
-- A hidden field a person never sees (programs fill it in) and the time the page was open (under three seconds is refused) keep most automated messages out.
-- It answers in small JSON of its own words, and never repeats what was sent. Its log says only that a message of so many bytes was passed on, or why one was refused.
-- At most two copies run at once, for at most five seconds each, so a flood can neither run up a bill nor fill a mailbox.
+- It refuses, with 403, anything without the right `x-origin-secret` (compared in constant time), and takes POST only, a JSON object only, at most 20,000 bytes.
+- A hidden field a person never sees (`website`, which programs fill in), or less than two and a half seconds on the page, gets the answer "sent" and nothing is sent.
+- Name (120 characters), email address (200, of a plausible shape) and message (5,000) are needed; project or organisation (200) is not. Line breaks and tabs are taken out of every one-line field, so nothing typed can reach an email header. The subject is "Website enquiry: NAME".
+- It answers in small JSON of its own words, never cached, and never repeats what was sent. Its log says only that a message of so many bytes was sent, or why one was not: never a message, never an address.
+- At most three copies run at once, for at most ten seconds each (256 MB), so a flood can neither run up a bill nor fill a mailbox. Its log is kept 90 days.
 
-Its role may publish to that one topic and write its own log, and nothing else; and the topic refuses a publish from anybody but that role.
+Its role may write its own log and send email as `contact@` the site's domain, and nothing else (`ses:SendEmail` with the condition `ses:FromAddress`).
 
 ## What it costs
 
@@ -89,7 +93,7 @@ In plain words, for two small sites like these:
 - **S3 and CloudFront:** pennies a month. A few hundred kilobytes stored, and CloudFront's charges for requests and data, which at this size come to a few pence. The first thousand invalidations a month are free, and a publish makes one.
 - **The certificates:** nothing. Certificates from AWS Certificate Manager used with CloudFront are free.
 - **DNS:** the Route 53 zone you already have. Lookups of alias records that point at CloudFront are not charged for.
-- **The form:** nothing while nobody uses it. A Lambda function and an SNS topic cost nothing standing still, and each message costs a tiny fraction of a penny. Its log is kept a fortnight.
+- **The form:** nothing while nobody uses it. A Lambda function costs nothing standing still, and each message costs a tiny fraction of a penny in Lambda and SES.
 - **GitHub Actions:** a minute or two of a runner for each change to the guides.
 
 Check AWS's prices for your region; none of this is a quote.
@@ -100,8 +104,8 @@ Check AWS's prices for your region; none of this is a quote.
 |---|---|
 | A publish | Revert the change on `main` (the workflow publishes the reverted pages), or build an older commit and `publish` it by hand. The bucket also keeps older copies of every file for 30 days |
 | The workflow publishing | Delete the site's three repository variables: its step is then skipped. Or disable the workflow in the Actions tab |
-| The form, but not the site | Clear `SITE_CONTACT_ENDPOINT` (the form says "not open yet" at the next publish), and remove your subscription with `aws sns unsubscribe --subscription-arn …` |
-| A whole site | `python3 hosting/aws_site.py delete org` says what it would remove, and removes nothing. `delete org --yes --zone ZONE_ID` removes the DNS records that point at it, the distribution (switched off first, which takes CloudFront a while: run it again if it says so), the CloudFront function, header policy and origin access control, the certificate, the bucket and every file in it, the form's function, topic and role, and the publishing role. It refuses unless every part is its own |
-| What `delete` leaves | The form's log group (`aws logs delete-log-group --log-group-name /aws/lambda/factory-site-NAME-contact`), the DNS record that proved the domain for the certificate (a CNAME whose name starts with an underscore), and GitHub's OpenID Connect provider, which other roles in the account may trust |
+| Who receives the form's messages | Run `recipient com` again with another address. To stop all mail, remove the `RECIPIENT` setting from the function in the Lambda console: the form then answers that it cannot take messages |
+| A whole site | `python3 hosting/aws_site.py delete org` says what it would remove, and removes nothing. `delete org --yes --zone ZONE_ID` removes the DNS records that point at it, the distribution (switched off first, which takes CloudFront a while: run it again if it says so), the CloudFront function, header policy and origin access control, the certificate, the bucket and every file in it, the form's function and role, and the publishing role. It refuses unless every part is its own |
+| What `delete` leaves | The form's log group (`aws logs delete-log-group --log-group-name /aws/lambda/factory-site-NAME-contact`), the SES identity for the domain and its three DKIM records (other mail from the domain may rely on them: `aws sesv2 delete-email-identity --email-identity DOMAIN`), the DNS record that proved the domain for the certificate (a CNAME whose name starts with an underscore), and GitHub's OpenID Connect provider, which other roles in the account may trust |
 
 Everything the tool makes is named `factory-site-NAME…` and tagged `project=factory` and `factory-site=NAME` (or, where AWS allows no tags, says so in its description), so it can always be found and told apart from anything else in the account.

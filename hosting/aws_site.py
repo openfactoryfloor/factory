@@ -2,16 +2,17 @@
 """The project's two small static sites on AWS (S3 behind CloudFront), and the interest form's backend: set up,
 published and taken away the same way every time. See docs/SITES.md.
 
-    python3 hosting/aws_site.py create org --domain openfactoryfloor.org --zone ZONEID [--www] [--connect URL] [--plan]
+    python3 hosting/aws_site.py create org --domain openfactoryfloor.org --zone ZONEID [--www] [--plan]
     python3 hosting/aws_site.py publish org --from site/out/org [--bucket B --distribution ID] [--plan]
-    python3 hosting/aws_site.py contact com --origin https://openfactoryfloor.com [--origin https://www.openfactoryfloor.com] [--plan]
+    python3 hosting/aws_site.py contact com --zone ZONEID [--plan]
+    python3 hosting/aws_site.py recipient com [--plan]          (reads the address from standard input)
     python3 hosting/aws_site.py publisher org --repo theaiengineers/factory [--make-provider] [--plan]
     python3 hosting/aws_site.py list
     python3 hosting/aws_site.py delete org [--yes]
 
 It drives the `aws` command you are already signed in with (AWS_PROFILE and AWS_REGION choose the account and the
-region the bucket and the form's function live in; the certificate is always in us-east-1, where CloudFront wants
-it). It holds no secret and makes none. Everything it makes is named `factory-site-NAME…` and is tagged
+region the bucket and the form's function live in, and the form sends its email from; the certificate is always in
+us-east-1, where CloudFront wants it). It holds no secret of its own; the one it makes (below) it never shows. Everything it makes is named `factory-site-NAME…` and is tagged
 project=factory and factory-site=NAME, or, where AWS gives a thing no tags (an origin access control, a CloudFront
 function, a response-headers policy), says so in its description. A second run adopts only what is its own, and
 puts it back as it makes it; anything of the same name that is not its own stops everything, and nothing is
@@ -21,8 +22,7 @@ changed.
 domain (and `www.` with --www) validated by DNS in the given Route 53 zone, and a CloudFront distribution that
 alone may read the bucket. It serves HTTPS only (plain http is redirected), TLS 1.2 or later, HTTP/2 and 3,
 compressed, with a response-headers policy (HSTS, nosniff, no framing, a referrer policy and a strict
-Content-Security-Policy for what the sites load: their own files, and, with --connect, the form's address), a
-CloudFront Function that serves /path/ from /path/index.html and sends www. to the bare name, and its own 404
+Content-Security-Policy for what the sites load: their own files, and nothing from anywhere else), a CloudFront Function that serves /path/ from /path/index.html and sends www. to the bare name, and its own 404
 page. Last, the A and AAAA records for the name (and www.) point at it. Stopped anywhere, it carries on when run
 again.
 
@@ -30,11 +30,14 @@ again.
 and how long it may be cached (fingerprinted files a year, everything else five minutes), removes what is no longer
 there, and asks CloudFront to forget what it holds.
 
-`contact NAME --origin …` makes the form's backend (hosting/contact/handler.py): an encrypted SNS topic only the
-function may publish to, the function (arm64, 128 MB, 5 seconds, at most 2 at once, so a flood cannot run up a
-bill or a mailbox), its role (publish to that topic and write its own log, nothing else), its log (kept a fortnight)
-and its public address. It prints the address, and the one command with which the owner subscribes their own email
-address to the topic. Nobody's address is ever given to this tool.
+`contact NAME --zone ZONEID` makes the form's backend (hosting/contact/handler.py) for a site already made: the SES
+identity for the site's domain (Easy DKIM, its three records written to the zone), the function (arm64, 256 MB,
+10 seconds, at most 3 at once, so a flood can run up neither a bill nor a mailbox), its role (send email as
+contact@DOMAIN and write its own log, nothing else), its log (kept 90 days), its function URL, and on the site's
+distribution a way to it: `/api/contact`, uncached, with a header carrying a secret only CloudFront and the function
+know, so a request that goes round the site is refused. The secret is made here, kept only in the function's
+settings and the distribution's, and never printed or written down. `recipient NAME` sets who receives the
+messages, reading the address from standard input: never from an argument, and never said back.
 
 `publisher NAME --repo OWNER/REPO` makes the role GitHub Actions takes, by OIDC, to publish the site: only from that
 repository's main branch, and only to list, put and delete files in that site's bucket and invalidate that
@@ -44,7 +47,7 @@ distribution.
 safe order, and only if every part is this tool's own (with --zone, the A and AAAA records that point at it too). It leaves the log group, the DNS record that proved the certificate and
 GitHub's OIDC provider, and says so.
 
-`--plan` (create, publish, contact, publisher) asks AWS nothing at all and changes nothing: it prints every `aws`
+`--plan` (create, publish, contact, recipient, publisher) asks AWS nothing at all and changes nothing: it prints every `aws`
 command a first run would send, in order, as an account in which nothing of the site is there yet would answer.
 """
 from __future__ import annotations
@@ -57,6 +60,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import shlex
 import sys
 import tempfile
@@ -72,21 +76,22 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PREFIX = "factory-site-"
 NAME = re.compile(r"[a-z][a-z0-9-]{0,19}")
 DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
-ORIGIN = re.compile(r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
-CONNECT = re.compile(r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]/?")
 REPO = floor.REPO
 ZONE = floor.ZONE
 CERT_REGION = "us-east-1"                                # CloudFront takes certificates from here only
 CLOUDFRONT_ZONE = "Z2FDTNDATAQYW2"                       # the hosted zone every CloudFront address is in, for an alias record (the same in every account)
 CACHING_OPTIMIZED = "658327ea-f89d-4fab-a63d-7e88639e58f6"      # AWS's own cache policy that keeps what the bucket says (Cache-Control), and compresses
 GITHUB_OIDC = "token.actions.githubusercontent.com"
-CONTACT_MEMORY, CONTACT_TIMEOUT, CONTACT_COPIES, LOG_DAYS = 128, 5, 2, 14
+CONTACT_MEMORY, CONTACT_TIMEOUT, CONTACT_COPIES, CONTACT_LOG_DAYS = 256, 10, 3, 90
+CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"       # AWS's own cache policy that caches nothing
+ALL_BUT_HOST = "b689b0a8-53d0-40ab-baf2-68738e2966ac"           # AWS's own origin request policy: every viewer header but Host (a function URL refuses a Host not its own)
+API_PATH, CONTACT_ORIGIN, SECRET_HEADER = "/api/contact", "contact", "x-origin-secret"
 RUNTIME = "python3.13"
 PUBLIC = serverless.PUBLIC                               # the two leaves that make a function URL public, first the one that opens nothing by itself
-TOPIC_LEAVE, LOG_LEAVE, SITE_LEAVE = "publish-own-topic", "write-own-log", "publish-own-site"
+SES_LEAVE, LOG_LEAVE, SITE_LEAVE = "send-as-contact", "write-own-log", "publish-own-site"
 # EVERYTHING this tool ever asks of AWS, service by service. A command that is not here is refused by the tool's
-# own hand before it is run, whatever is written further down. It cannot read an object, run a function, read a
-# message, subscribe anybody to anything, or ask anything of a service that is not named. (Beside these it asks
+# own hand before it is run, whatever is written further down. It cannot read an object, run a function, send an
+# email, or ask anything of a service that is not named. (Beside these it asks
 # the `aws` command which version it is, once, as `contact` begins, and of nobody but the command itself.)
 ASKS = {
     "sts": ("get-caller-identity",),
@@ -101,7 +106,7 @@ ASKS = {
                    "delete-response-headers-policy"),
     "acm": ("list-certificates", "describe-certificate", "list-tags-for-certificate", "request-certificate", "delete-certificate"),
     "route53": ("get-hosted-zone", "list-resource-record-sets", "change-resource-record-sets"),
-    "sns": ("get-topic-attributes", "list-tags-for-resource", "create-topic", "set-topic-attributes", "list-subscriptions-by-topic", "delete-topic"),
+    "sesv2": ("get-account", "get-email-identity", "create-email-identity"),
     "lambda": ("get-function", "get-function-configuration", "create-function", "update-function-code", "update-function-configuration",
                "put-function-concurrency", "get-function-url-config", "create-function-url-config", "get-policy", "add-permission",
                "delete-function-url-config", "delete-function"),
@@ -170,23 +175,22 @@ def names(domain: str, www: bool) -> list[str]:
 
 # The rules the sites are served with.
 
-def csp(connect: str | None) -> str:
+def csp() -> str:
     """The Content-Security-Policy: what the built sites really load (site/build.py), and nothing else. Their own
     stylesheet, script and icon; no inline script or style; nothing framed, nothing framing them; no form posted
-    anywhere (the form sends by script, to `connect`)."""
-    to = " " + connect.rstrip("/") if connect else ""
+    anywhere (the form sends by script, to its own site's /api/contact)."""
     return ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; "
-            f"connect-src 'self'{to}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests")
+            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests")
 
 
-def headers_policy(name: str, connect: str | None) -> dict:
+def headers_policy(name: str) -> dict:
     return {"Name": thing_name(name), "Comment": marker(name),
             "SecurityHeadersConfig": {
                 "StrictTransportSecurity": {"Override": True, "AccessControlMaxAgeSec": 63072000, "IncludeSubdomains": False, "Preload": False},
                 "ContentTypeOptions": {"Override": True},
                 "FrameOptions": {"Override": True, "FrameOption": "DENY"},
                 "ReferrerPolicy": {"Override": True, "ReferrerPolicy": "strict-origin-when-cross-origin"},
-                "ContentSecurityPolicy": {"Override": True, "ContentSecurityPolicy": csp(connect)}},
+                "ContentSecurityPolicy": {"Override": True, "ContentSecurityPolicy": csp()}},
             "CustomHeadersConfig": {"Quantity": 2, "Items": [
                 {"Header": "Permissions-Policy", "Value": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()", "Override": True},
                 {"Header": "Cross-Origin-Opener-Policy", "Value": "same-origin", "Override": True}]}}
@@ -194,12 +198,16 @@ def headers_policy(name: str, connect: str | None) -> dict:
 
 def function_code(domain: str) -> str:
     """The CloudFront Function, run on every request before the cache: www. goes to the bare name; /path/ is
-    served from /path/index.html; /path with no dot in its last part goes to /path/. `domain` is written in, so
-    no Host header can choose where anybody is sent."""
+    served from /path/index.html; /path with no dot in its last part goes to /path/; /api/… is never touched (it
+    has a behaviour of its own, which this function does not run on, but it is left alone here too). `domain` is
+    written in, so no Host header can choose where anybody is sent."""
     return ("function handler(event) {\n"
             "  var request = event.request;\n"
             "  var host = request.headers.host ? request.headers.host.value.toLowerCase() : '';\n"
             "  var uri = request.uri;\n"
+            "  if (uri.indexOf('/api/') === 0) {\n"
+            "    return request;\n"
+            "  }\n"
             f"  if (host.indexOf('www.') === 0) {{\n"
             f"    return {{statusCode: 301, statusDescription: 'Moved Permanently', headers: {{location: {{value: 'https://{domain}' + uri}}}}}};\n"
             "  }\n"
@@ -250,7 +258,12 @@ def shape(config: dict) -> dict:
     def items(v):
         return sorted(json.dumps(i, sort_keys=True) for i in ((v or {}).get("Items") or []))
     behaviour = config.get("DefaultCacheBehavior") or {}
-    origins = [(o.get("Id"), o.get("DomainName"), o.get("OriginAccessControlId"), o.get("OriginPath") or "") for o in (config.get("Origins") or {}).get("Items") or []]
+    origins = sorted((o.get("Id"), o.get("DomainName"), o.get("OriginAccessControlId") or "", o.get("OriginPath") or "",
+                      tuple(sorted(h.get("HeaderName", "") for h in (o.get("CustomHeaders") or {}).get("Items") or [])),
+                      ((o.get("CustomOriginConfig") or {}).get("OriginProtocolPolicy") or "")) for o in (config.get("Origins") or {}).get("Items") or [])
+    others = sorted((b.get("PathPattern"), b.get("TargetOriginId"), b.get("ViewerProtocolPolicy"), b.get("CachePolicyId"), b.get("OriginRequestPolicyId"),
+                     tuple(sorted((b.get("AllowedMethods") or {}).get("Items") or [])), len((b.get("FunctionAssociations") or {}).get("Items") or []))
+                    for b in (config.get("CacheBehaviors") or {}).get("Items") or [])
     cert = config.get("ViewerCertificate") or {}
     return {"aliases": sorted((config.get("Aliases") or {}).get("Items") or []), "root": config.get("DefaultRootObject"), "origins": origins,
             "viewer": behaviour.get("ViewerProtocolPolicy"), "compress": behaviour.get("Compress"), "cache": behaviour.get("CachePolicyId"),
@@ -259,7 +272,7 @@ def shape(config: dict) -> dict:
             "errors": sorted((e.get("ErrorCode"), e.get("ResponsePagePath"), str(e.get("ResponseCode"))) for e in (config.get("CustomErrorResponses") or {}).get("Items") or []),
             "cert": (cert.get("ACMCertificateArn"), cert.get("SSLSupportMethod"), cert.get("MinimumProtocolVersion")), "http": config.get("HttpVersion"),
             "ipv6": config.get("IsIPV6Enabled"), "enabled": config.get("Enabled"), "comment": config.get("Comment"), "waf": config.get("WebACLId") or "",
-            "behaviours": (config.get("CacheBehaviors") or {}).get("Quantity") or 0}
+            "behaviours": others}
 
 
 # Finding what is there. Each answers what it found, or None, and stops everything at a thing of the site's name
@@ -454,15 +467,15 @@ def ensure_function(aws: Aws, name: str, domain: str, found: dict | None) -> str
     return ((published.get("FunctionSummary") or {}).get("FunctionMetadata") or {}).get("FunctionARN") or (found or {}).get("arn")
 
 
-def ensure_policy(aws: Aws, name: str, connect: str | None, found: dict | None) -> str:
-    wanted = headers_policy(name, connect)
+def ensure_policy(aws: Aws, name: str, found: dict | None) -> str:
+    wanted = headers_policy(name)
     if found is None:
         return aws("cloudfront", "create-response-headers-policy", "--response-headers-policy-config", json.dumps(wanted))["ResponseHeadersPolicy"]["Id"]
     held = found["config"]
     if (held.get("SecurityHeadersConfig"), held.get("CustomHeadersConfig")) != (wanted["SecurityHeadersConfig"], wanted["CustomHeadersConfig"]):
         etag = aws("cloudfront", "get-response-headers-policy", "--id", found["id"]).get("ETag")
         aws("cloudfront", "update-response-headers-policy", "--id", found["id"], "--if-match", etag, "--response-headers-policy-config", json.dumps(wanted))
-        aws.say("Rewrote the site's response headers as this tool makes them" + (f" (the form's address: {connect})." if connect else "."))
+        aws.say("Rewrote the site's response headers as this tool makes them.")
     return found["id"]
 
 
@@ -474,8 +487,11 @@ def ensure_distribution(aws: Aws, name: str, wanted: dict, found: dict | None) -
     held = aws("cloudfront", "get-distribution-config", "--id", found["id"])
     config = held.get("DistributionConfig") or {}
     for origin in (config.get("Origins") or {}).get("Items") or []:
-        if origin.get("DomainName") != wanted["Origins"]["Items"][0]["DomainName"]:
+        if origin.get("Id") not in ("site", CONTACT_ORIGIN) or (origin.get("Id") == "site" and origin.get("DomainName") != wanted["Origins"]["Items"][0]["DomainName"]):
             raise NotOurs(f"The distribution {found['id']} reads from {origin.get('DomainName')}, not from this site's bucket. Nothing was changed.")
+    host, secret = contact_way(config)
+    if host:                                             # the form's way through, which `contact` added, is kept as it is
+        wanted = with_contact(wanted, host, secret, wanted["DefaultCacheBehavior"]["ResponseHeadersPolicyId"])
     if shape(config) != shape(wanted):
         aws("cloudfront", "update-distribution", "--id", found["id"], "--if-match", held["ETag"], "--distribution-config",
             json.dumps({**wanted, "CallerReference": config.get("CallerReference") or wanted["CallerReference"]}))
@@ -496,7 +512,7 @@ def ensure_aliases(aws: Aws, zone: str, domain: str, www: bool, target: str) -> 
         aws("route53", "change-resource-record-sets", "--hosted-zone-id", zone, "--change-batch", json.dumps({"Comment": "factory-site", "Changes": changes}))
 
 
-def create(aws: Aws, name: str, domain: str, zone: str, www: bool, connect: str | None) -> int:
+def create(aws: Aws, name: str, domain: str, zone: str, www: bool) -> int:
     account, region = account_and_region(aws)
     zone_covers(aws, zone, domain)
     # EVERYTHING THAT CAN BE REFUSED IS ASKED FIRST, and only asked. A refusal leaves nothing half made.
@@ -511,7 +527,7 @@ def create(aws: Aws, name: str, domain: str, zone: str, www: bool, connect: str 
     cert = ensure_cert(aws, name, domain, www, zone, cert)
     oac_id = ensure_oac(aws, name, oac)
     function_arn = ensure_function(aws, name, domain, function)
-    policy_id = ensure_policy(aws, name, connect, policy)
+    policy_id = ensure_policy(aws, name, policy)
     dist = ensure_distribution(aws, name, distribution_config(name, domain, www, bucket, region, oac_id, cert, function_arn, policy_id), there)
     aws("s3api", "put-bucket-policy", "--bucket", bucket, "--expected-bucket-owner", account, "--policy", json.dumps(bucket_policy(bucket, dist["arn"])))
     ensure_aliases(aws, zone, domain, www, dist["domain"])
@@ -594,20 +610,11 @@ def lambda_trust(account: str) -> dict:
                                                     "Condition": {"StringEquals": {"aws:SourceAccount": account}}}]}
 
 
-def topic_policy(topic: str, role_arn: str, account: str) -> dict:
-    """Only the form's function may publish to the topic: nobody else in the account either. The account may still
-    look after it (subscribe an address, read its settings, remove it)."""
-    return {"Version": "2012-10-17", "Statement": [
-        {"Sid": "TheFormPublishes", "Effect": "Allow", "Principal": {"AWS": role_arn}, "Action": "sns:Publish", "Resource": topic},
-        {"Sid": "NobodyElsePublishes", "Effect": "Deny", "Principal": "*", "Action": "sns:Publish", "Resource": topic,
-         "Condition": {"ArnNotEquals": {"aws:PrincipalArn": role_arn}}},
-        {"Sid": "TheAccountLooksAfterIt", "Effect": "Allow", "Principal": {"AWS": f"arn:aws:iam::{account}:root"}, "Resource": topic,
-         "Action": ["sns:GetTopicAttributes", "sns:SetTopicAttributes", "sns:Subscribe", "sns:ListSubscriptionsByTopic", "sns:DeleteTopic", "sns:TagResource", "sns:ListTagsForResource"]}]}
-
-
-def role_leaves(topic: str, log_arn: str) -> dict:
-    return {TOPIC_LEAVE: {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "sns:Publish", "Resource": topic}]},
-            LOG_LEAVE: {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": f"{log_arn}:*"}]}}
+def role_leaves(domain: str, log_arn: str) -> dict:
+    """The form's role: its own log, and sending email from contact@DOMAIN and from no other address."""
+    return {LOG_LEAVE: {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": f"{log_arn}:*"}]},
+            SES_LEAVE: {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "ses:SendEmail", "Resource": "*",
+                                                                 "Condition": {"StringEquals": {"ses:FromAddress": f"contact@{domain}"}}}]}}
 
 
 def role_there(aws: Aws, role: str, name: str, leaves: tuple) -> dict | None:
@@ -619,14 +626,6 @@ def role_there(aws: Aws, role: str, name: str, leaves: tuple) -> dict | None:
     if not ours((found.get("Role") or {}).get("Tags"), name) or attached or set(inline) - set(leaves):
         raise NotOurs(f"There is already a role called {role} that this tool did not make, or that allows other things. Nothing was changed.")
     return {"arn": found["Role"]["Arn"], "inline": inline}
-
-
-def topic_there(aws: Aws, topic: str, name: str) -> bool:
-    if aws("sns", "get-topic-attributes", "--topic-arn", topic, missing=("NotFound",)) is None:
-        return False
-    if not ours(aws("sns", "list-tags-for-resource", "--resource-arn", topic).get("Tags"), name):
-        raise NotOurs(f"There is already an SNS topic {topic} that this tool did not make. Nothing was changed.")
-    return True
 
 
 def log_there(aws: Aws, name: str, account: str, region: str) -> dict | None:
@@ -648,6 +647,19 @@ def function_there(aws: Aws, name: str) -> dict | None:
     return found
 
 
+def identity_there(aws: Aws, domain: str, name: str) -> dict | None:
+    """The SES identity for the domain: None, or what SES says of it, with `ours`. One that is not this tool's is
+    used only if it is already verified, and is never changed."""
+    found = aws("sesv2", "get-email-identity", "--email-identity", domain, missing=("NotFoundException",))
+    if found is None:
+        return None
+    mine = ours(found.get("Tags"), name)
+    if not mine and not found.get("VerifiedForSendingStatus"):
+        raise NotOurs(f"There is already an SES identity for {domain} that this tool did not make, and it is not verified for sending. Nothing was changed: "
+                      "verify it yourself in the SES console, or remove it, and run this again.")
+    return {**found, "ours": mine}
+
+
 def wait_ready(aws: Aws, fn: str, tries: int = 60) -> dict:
     for _ in range(tries):
         config = aws("lambda", "get-function-configuration", "--function-name", fn)
@@ -656,42 +668,120 @@ def wait_ready(aws: Aws, fn: str, tries: int = 60) -> dict:
         if config.get("State") == "Failed" or config.get("LastUpdateStatus") == "Failed":
             raise Stop(f"Lambda could not make {fn} ready ({config.get('StateReasonCode') or config.get('LastUpdateStatusReasonCode') or 'no reason given'}).")
         aws.sleep(5)
-    raise Stop(f"{fn} is still not ready. Run `contact` again in a moment: it carries on from here.")
+    raise Stop(f"{fn} is still not ready. Run this again in a moment: it carries on from here.")
 
 
-def contact(aws: Aws, name: str, origins: list[str]) -> int:
+def bare(dist: dict) -> str | None:
+    """The name a site answers at, without www."""
+    return next((a for a in dist.get("aliases") or [] if not a.startswith("www.")), None)
+
+
+def ensure_identity(aws: Aws, name: str, domain: str, zone: str, found: dict | None, tries: int = 30) -> bool:
+    """The domain's SES identity, with Easy DKIM: made if there is none, its three DKIM records written to the
+    zone, and waited for a while. -> whether SES says it may send from the domain yet."""
+    if found is None:
+        found = aws("sesv2", "create-email-identity", "--email-identity", domain, "--tags", *(f"Key={t['Key']},Value={t['Value']}" for t in tags(name)))
+        aws.say(f"Made the SES identity for {domain}, signed by Easy DKIM.")
+    if found.get("VerifiedForSendingStatus"):
+        return True
+    if found.get("ours", True):
+        wanted = [(f"{t}._domainkey.{domain}", f"{t}.dkim.amazonses.com") for t in (found.get("DkimAttributes") or {}).get("Tokens") or []]
+        changes = []
+        for host, value in wanted:
+            there = [r for r in records(aws, zone, host) if r.get("Type") == "CNAME"]
+            held = [v.get("Value", "").rstrip(".") for r in there for v in r.get("ResourceRecords") or []]
+            if there and held != [value]:
+                raise Stop(f"The zone already has {host} saying something else. Nothing was written: remove it, and run this again.")
+            if not there:
+                changes.append({"Action": "UPSERT", "ResourceRecordSet": {"Name": host, "Type": "CNAME", "TTL": 1800, "ResourceRecords": [{"Value": value}]}})
+        if changes:
+            aws("route53", "change-resource-record-sets", "--hosted-zone-id", zone, "--change-batch", json.dumps({"Comment": marker(name), "Changes": changes}))
+            aws.say(f"Wrote the {len(changes)} DKIM records that let SES send as {domain}. Waiting for SES to see them…")
+    for _ in range(tries):
+        now = aws("sesv2", "get-email-identity", "--email-identity", domain)
+        if now.get("VerifiedForSendingStatus"):
+            return True
+        aws.sleep(10)
+    return False
+
+
+def with_contact(config: dict, host: str, secret: str, policy: str | None) -> dict:
+    """A distribution's settings with the form's way through: an origin for the function's address, carrying the
+    secret header, and a behaviour that sends `/api/contact` to it uncached. Anything else is left as it is."""
+    config = json.loads(json.dumps(config))
+    origins = [o for o in (config.get("Origins") or {}).get("Items") or [] if o.get("Id") != CONTACT_ORIGIN]
+    origins.append({"Id": CONTACT_ORIGIN, "DomainName": host, "OriginPath": "", "CustomHeaders": {"Quantity": 1, "Items": [{"HeaderName": SECRET_HEADER, "HeaderValue": secret}]},
+                    "CustomOriginConfig": {"HTTPPort": 80, "HTTPSPort": 443, "OriginProtocolPolicy": "https-only", "OriginSslProtocols": {"Quantity": 1, "Items": ["TLSv1.2"]},
+                                           "OriginReadTimeout": 30, "OriginKeepaliveTimeout": 5},
+                    "ConnectionAttempts": 3, "ConnectionTimeout": 10})
+    config["Origins"] = {"Quantity": len(origins), "Items": origins}
+    behaviours = [b for b in (config.get("CacheBehaviors") or {}).get("Items") or [] if b.get("PathPattern") != API_PATH]
+    every = ["GET", "HEAD", "OPTIONS", "PUT", "PATCH", "POST", "DELETE"]      # CloudFront lets POST through only with all seven; the function answers 405 to the rest
+    behaviours.append({"PathPattern": API_PATH, "TargetOriginId": CONTACT_ORIGIN, "ViewerProtocolPolicy": "https-only", "Compress": False,
+                       "CachePolicyId": CACHING_DISABLED, "OriginRequestPolicyId": ALL_BUT_HOST,
+                       **({"ResponseHeadersPolicyId": policy} if policy else {}),
+                       "AllowedMethods": {"Quantity": 7, "Items": every, "CachedMethods": {"Quantity": 2, "Items": ["GET", "HEAD"]}},
+                       "FunctionAssociations": {"Quantity": 0}, "LambdaFunctionAssociations": {"Quantity": 0}, "FieldLevelEncryptionId": "", "SmoothStreaming": False})
+    config["CacheBehaviors"] = {"Quantity": len(behaviours), "Items": behaviours}
+    return config
+
+
+def contact_way(config: dict) -> tuple[str | None, str | None]:
+    """(the form's address, its secret) as a distribution's settings hold them, or (None, None)."""
+    for origin in (config.get("Origins") or {}).get("Items") or []:
+        if origin.get("Id") == CONTACT_ORIGIN:
+            header = next((h.get("HeaderValue") for h in (origin.get("CustomHeaders") or {}).get("Items") or [] if h.get("HeaderName") == SECRET_HEADER), None)
+            return origin.get("DomainName"), header
+    return None, None
+
+
+def contact(aws: Aws, name: str, zone: str, plan: bool = False) -> int:
     serverless.new_enough(aws)                           # first: can the `aws` command finish what it begins (the last step needs a recent one)?
     account, region = account_and_region(aws)
-    fn, role = contact_name(name), contact_name(name)
-    topic = f"arn:aws:sns:{region}:{account}:{contact_name(name)}"
+    dist = find_distribution(aws, name)
+    if dist is None:
+        raise Stop(f"There is no site called {name} here yet: make it with `create {name} …` first. The form is reached through the site's own address.")
+    domain = bare(dist)
+    if not domain:
+        raise Stop(f"The site {name} answers at no name yet: run `create {name} …` again to finish it.")
+    zone_covers(aws, zone, domain)
+    fn = role = contact_name(name)
     log_arn = f"arn:aws:logs:{region}:{account}:log-group:{log_name(name)}"
-    env = {"TOPIC_ARN": topic, "ALLOWED_ORIGINS": ",".join(origins)}
     # Asked first, only asked: anything of these names that is not this tool's stops everything here.
-    has_topic, log, held_role, there = topic_there(aws, topic, name), log_there(aws, name, account, region), role_there(aws, role, name, (TOPIC_LEAVE, LOG_LEAVE)), function_there(aws, name)
+    log, held_role, there = log_there(aws, name, account, region), role_there(aws, role, name, (LOG_LEAVE, SES_LEAVE)), function_there(aws, name)
+    identity = identity_there(aws, domain, name)
+    production = bool(aws("sesv2", "get-account").get("ProductionAccessEnabled"))
     address = aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) if there else None
     allowed = aws("lambda", "get-policy", "--function-name", fn, missing=("ResourceNotFoundException",)) if there else None
-    # Made from here on.
-    if not has_topic:
-        aws("sns", "create-topic", "--name", contact_name(name), "--attributes", json.dumps({"KmsMasterKeyId": "alias/aws/sns"}),
-            "--tags", *(f"Key={t['Key']},Value={t['Value']}" for t in tags(name)))
-        aws.say(f"Made the topic {topic} (encrypted).")
+    held_env = dict((((there or {}).get("Configuration") or {}).get("Environment") or {}).get("Variables") or {})
+    # The secret CloudFront adds to every request it passes on: the one the function already holds, or a new one.
+    # Never printed, never written to a file, never in --plan.
+    secret = held_env.get("ORIGIN_SECRET") or ("(a new secret, not shown)" if plan else secrets.token_urlsafe(48))
+    try:
+        return made_contact(aws, name, zone, domain, dist, fn, role, log_arn, account, log, held_role, there, identity, production, address, allowed, held_env, secret)
+    except Stop as e:
+        raise Stop(str(e).replace(secret, "(the secret)")) from None
+
+
+def made_contact(aws, name, zone, domain, dist, fn, role, log_arn, account, log, held_role, there, identity, production, address, allowed, held_env, secret) -> int:
+    verified = ensure_identity(aws, name, domain, zone, identity)
     if log is None:
         aws("logs", "create-log-group", "--log-group-name", log_name(name), "--tags", ",".join(f"{t['Key']}={t['Value']}" for t in tags(name)))
-    if not log or log.get("retentionInDays") != LOG_DAYS:
-        aws("logs", "put-retention-policy", "--log-group-name", log_name(name), "--retention-in-days", str(LOG_DAYS))
+    if not log or log.get("retentionInDays") != CONTACT_LOG_DAYS:
+        aws("logs", "put-retention-policy", "--log-group-name", log_name(name), "--retention-in-days", str(CONTACT_LOG_DAYS))
     if held_role is None:
-        role_arn = aws("iam", "create-role", "--role-name", role, "--description", f"The interest form of the site {name}: publish to its topic, write its log",
+        role_arn = aws("iam", "create-role", "--role-name", role, "--description", f"The form of the site {name}: send as contact@{domain}, write its own log",
                        "--assume-role-policy-document", json.dumps(lambda_trust(account)), "--tags", json.dumps(tags(name)))["Role"]["Arn"]
     else:
         role_arn = held_role["arn"]
         aws("iam", "update-assume-role-policy", "--role-name", role, "--policy-document", json.dumps(lambda_trust(account)))
-    for leave, document in role_leaves(topic, log_arn).items():
+    for leave, document in role_leaves(domain, log_arn).items():
         aws("iam", "put-role-policy", "--role-name", role, "--policy-name", leave, "--policy-document", json.dumps(document))
-    aws("sns", "set-topic-attributes", "--topic-arn", topic, "--attribute-name", "Policy", "--attribute-value", json.dumps(topic_policy(topic, role_arn, account)))
+    env = {**held_env, "ORIGIN_SECRET": secret, "SITE_DOMAIN": domain}      # RECIPIENT, when the owner has set it, is kept as it is
     path, sha = zipped()
     try:
         if there is None:
-            asked = ["lambda", "create-function", "--function-name", fn, "--description", f"The interest form of the site {name} (hosting/contact/handler.py)",
+            asked = ["lambda", "create-function", "--function-name", fn, "--description", f"The form of the site {name} (hosting/contact/handler.py)",
                      "--runtime", RUNTIME, "--handler", "handler.lambda_handler", "--role", role_arn, "--zip-file", f"fileb://{path}", "--architectures", "arm64",
                      "--memory-size", str(CONTACT_MEMORY), "--timeout", str(CONTACT_TIMEOUT), "--environment", json.dumps({"Variables": env}),
                      "--tags", ",".join(f"{t['Key']}={t['Value']}" for t in tags(name))]
@@ -708,8 +798,7 @@ def contact(aws: Aws, name: str, origins: list[str]) -> int:
                 aws("lambda", "update-function-code", "--function-name", fn, "--zip-file", f"fileb://{path}")
                 wait_ready(aws, fn)
                 aws.say(f"Sent {fn} the code as it is now.")
-            settings = ((config.get("Environment") or {}).get("Variables") or {})
-            if settings != env or config.get("MemorySize") != CONTACT_MEMORY or config.get("Timeout") != CONTACT_TIMEOUT or config.get("Runtime") != RUNTIME:
+            if held_env != env or config.get("MemorySize") != CONTACT_MEMORY or config.get("Timeout") != CONTACT_TIMEOUT or config.get("Runtime") != RUNTIME:
                 aws("lambda", "update-function-configuration", "--function-name", fn, "--environment", json.dumps({"Variables": env}), "--memory-size", str(CONTACT_MEMORY),
                     "--timeout", str(CONTACT_TIMEOUT), "--runtime", RUNTIME, "--role", role_arn)
     finally:
@@ -718,27 +807,61 @@ def contact(aws: Aws, name: str, origins: list[str]) -> int:
     aws("lambda", "put-function-concurrency", "--function-name", fn, "--reserved-concurrent-executions", str(CONTACT_COPIES))      # before it has an address
     if address is None:
         address = aws("lambda", "create-function-url-config", "--function-name", fn, "--auth-type", "NONE")
-    endpoint = str(address.get("FunctionUrl") or "")
-    if not CONNECT.fullmatch(endpoint):
+    found = floor.ADDRESS.fullmatch(str(address.get("FunctionUrl") or ""))
+    if not found:
         raise Stop(f"Lambda did not say what {fn}'s address is. Run `contact` again.")
+    host = found.group(1)
     try:
         held = [one.get("Sid") for one in json.loads((allowed or {}).get("Policy") or "{}").get("Statement") or []]
     except ValueError:
         held = []
-    for sid, how in PUBLIC:                              # last: until here the address answered nobody
+    for sid, how in PUBLIC:                              # both are needed: lambda:InvokeFunctionUrl for auth NONE, and lambda:InvokeFunction through the URL
         if sid not in held:
             aws("lambda", "add-permission", "--function-name", fn, "--statement-id", sid, *how)
-    subscribed = aws("sns", "list-subscriptions-by-topic", "--topic-arn", topic).get("Subscriptions") or []
-    aws.say(f"The form's address: {endpoint}")
-    aws.say(f"It takes messages from {', '.join(origins)} only, at most {CONTACT_COPIES} at once, and passes each to the topic {topic}.")
-    if subscribed:
-        aws.say(f"The topic has {len(subscribed)} subscription{'' if len(subscribed) == 1 else 's'}. `aws sns list-subscriptions-by-topic --topic-arn {topic}` lists them.")
-    else:
-        aws.say("Nobody receives the messages yet. To have them sent to your own email address, run this once yourself (this tool is never given anybody's address):")
-    aws.say(f"  aws sns subscribe --topic-arn {topic} --protocol email --notification-endpoint YOUR_ADDRESS")
-    aws.say("AWS then emails that address a link to confirm: nothing is sent to it until the link is followed.")
-    aws.say(f"Then build the site with `python3 site/build.py --contact-endpoint {endpoint}` (or set SITE_CONTACT_ENDPOINT for the workflow), and run `create` for the site "
-            f"again with `--connect {endpoint}` so its pages may send to it.")
+    # The site's own way to it: /api/contact, through CloudFront, with the secret. Only this tool's distribution.
+    current = aws("cloudfront", "get-distribution-config", "--id", dist["id"])
+    config = current.get("DistributionConfig") or {}
+    if contact_way(config) != (host, secret) or shape(config) != shape(with_contact(config, host, secret, behaviour_policy(config))):
+        aws("cloudfront", "update-distribution", "--id", dist["id"], "--if-match", current["ETag"], "--distribution-config",
+            json.dumps(with_contact(config, host, secret, behaviour_policy(config))))
+        aws.say(f"The site's distribution now sends {API_PATH} to the form, uncached. It takes CloudFront a few minutes to reach every edge.")
+    recipient = bool(env.get("RECIPIENT"))
+    aws.say(f"The form of https://{domain}/ sends to the function {fn} through {API_PATH}, at most {CONTACT_COPIES} at once. A request that did not come through the site is refused.")
+    aws.say(f"It sends email as contact@{domain} through Amazon SES in {aws.region()}." + ("" if verified else
+            f" SES has not yet verified {domain} (the DKIM records can take up to a few hours to be seen): until it has, nothing can be sent. Run `contact {name} --zone {zone}` again later to check."))
+    if not production:
+        aws.say(f"THIS ACCOUNT'S SES IS IN THE SANDBOX in {aws.region()}: it may send only to addresses verified in SES, so mail to the recipient is refused unless that address is "
+                "verified too. Ask for production access in the SES console (Account dashboard, Request production access), or verify the recipient's address there.")
+    aws.say("The recipient is set." if recipient else "Nobody receives the messages yet: until a recipient is set, the form answers that it cannot take messages.")
+    aws.say(f"To {'change' if recipient else 'set'} who receives them, run this and type the address when it asks (it is never an argument, never printed, and every other setting is kept):")
+    aws.say(f"  python3 hosting/aws_site.py recipient {name}")
+    return 0
+
+
+def behaviour_policy(config: dict) -> str | None:
+    """The response-headers policy the site's pages are served with: the form's answers are given the same."""
+    return (config.get("DefaultCacheBehavior") or {}).get("ResponseHeadersPolicyId") or None
+
+
+def recipient(aws: Aws, name: str, address: str) -> int:
+    """Set who receives the form's messages: merged into the function's settings, everything else kept."""
+    fn = contact_name(name)
+    there = function_there(aws, name)
+    if there is None:
+        raise Stop(f"The site {name} has no form yet: make it with `contact {name} --zone …` first.")
+    config = aws("lambda", "get-function-configuration", "--function-name", fn)
+    env = dict(((config.get("Environment") or {}).get("Variables") or {}))
+    hidden = [v for k, v in env.items() if k in ("ORIGIN_SECRET", "RECIPIENT") and v]
+    env["RECIPIENT"] = address
+    try:
+        aws("lambda", "update-function-configuration", "--function-name", fn, "--environment", json.dumps({"Variables": env}))
+        wait_ready(aws, fn)
+    except Stop as e:
+        words = str(e)
+        for one in (*hidden, address):
+            words = words.replace(one, "(not shown)")
+        raise Stop(words) from None
+    aws.say("recipient set")
     return 0
 
 
@@ -806,11 +929,10 @@ def survey(aws: Aws, name: str) -> dict:
     domain = None
     if cert:
         domain = ((aws("acm", "describe-certificate", "--certificate-arn", cert, "--region", CERT_REGION).get("Certificate") or {}).get("DomainName"))
-    topic = f"arn:aws:sns:{region}:{account}:{contact_name(name)}"
     return {"account": account, "region": region, "bucket": bucket_state(aws, name, account), "distribution": dist, "cert": cert, "domain": domain,
             "oac": find_oac(aws, name), "function": find_function(aws, name), "policy": find_policy(aws, name),
-            "contact": function_there(aws, name), "contact_role": role_there(aws, contact_name(name), name, (TOPIC_LEAVE, LOG_LEAVE)),
-            "topic": topic if topic_there(aws, topic, name) else None, "publisher": role_there(aws, publisher_name(name), name, (SITE_LEAVE,))}
+            "contact": function_there(aws, name), "contact_role": role_there(aws, contact_name(name), name, (LOG_LEAVE, SES_LEAVE)),
+            "publisher": role_there(aws, publisher_name(name), name, (SITE_LEAVE,))}
 
 
 def show(aws: Aws) -> int:
@@ -825,10 +947,11 @@ def show(aws: Aws) -> int:
     if not found:
         aws.say("No sites here yet.")
     for name, one in sorted(found, key=lambda f: f[0]):
-        form = aws("lambda", "get-function-url-config", "--function-name", contact_name(name), missing=("ResourceNotFoundException",))
+        form = aws("lambda", "get-function-configuration", "--function-name", contact_name(name), missing=("ResourceNotFoundException",))
         aliases = ", ".join((one.get("Aliases") or {}).get("Items") or []) or "(no name yet)"
+        has = bool((((form or {}).get("Environment") or {}).get("Variables") or {}).get("RECIPIENT"))      # only whether there is one: never who
         aws.say(f"{name:<12} {aliases:<44} {one['Id']:<16} {one.get('Status', ''):<11} {'on' if one.get('Enabled') else 'OFF'}"
-                + (f"  form: {form.get('FunctionUrl')}" if form else ""))
+                + (f"  form: yes, recipient: {'yes' if has else 'no'}" if form else "  form: no"))
     return 0
 
 
@@ -838,14 +961,14 @@ def delete(aws: Aws, name: str, yes: bool, zone: str | None = None, tries: int =
     bucket = bucket_name(name, account)
     held = [what for what, there in (("distribution", parts["distribution"]), ("certificate", parts["cert"]), ("bucket", parts["bucket"] != "absent"),
                                      ("origin access control", parts["oac"]), ("CloudFront function", parts["function"]), ("response-headers policy", parts["policy"]),
-                                     ("form function", parts["contact"]), ("form role", parts["contact_role"]), ("form topic", parts["topic"]),
+                                     ("form function", parts["contact"]), ("form role", parts["contact_role"]),
                                      ("publisher role", parts["publisher"])) if there]
     if not held:
         raise Stop(f"There is no site called {name} here. Nothing was removed.")
     if not yes:
         aws.say(f"The site {name} has: {', '.join(held)}. Every part is this tool's own.")
         aws.say(f"`delete {name} --yes` removes them all: its DNS records, the distribution (switched off first, which takes CloudFront some minutes), the bucket and EVERY file in it "
-                "(every older copy too), the certificate, the form and its topic (its subscriptions go with it), and the publisher role. Nothing was removed.")
+                "(every older copy too), the certificate, the form's function and role, and the publisher role. Nothing was removed.")
         return 0
     dist = parts["distribution"]
     if dist:
@@ -907,11 +1030,12 @@ def delete(aws: Aws, name: str, yes: bool, zone: str | None = None, tries: int =
             for leave in there["inline"]:
                 aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", leave, missing=("NoSuchEntity",))
             aws("iam", "delete-role", "--role-name", role, missing=("NoSuchEntity",))
-    if parts["topic"]:
-        aws("sns", "delete-topic", "--topic-arn", parts["topic"])
     aws.say(f"Removed the site {name}: {', '.join(held)}.")
     aws.say("Left, and how to remove each if you want to:")
-    aws.say(f"  the form's log group {log_name(name)}, if it has one (its lines go by themselves after {LOG_DAYS} days): aws logs delete-log-group --log-group-name {log_name(name)}")
+    aws.say(f"  the form's log group {log_name(name)}, if it has one (its lines go by themselves after {CONTACT_LOG_DAYS} days): aws logs delete-log-group --log-group-name {log_name(name)}")
+    if parts["domain"]:
+        aws.say(f"  the SES identity for {parts['domain']}, if the form made one, and its three DKIM records (names ending ._domainkey.{parts['domain']}): other mail from the domain may rely on them. "
+                f"To remove it: aws sesv2 delete-email-identity --email-identity {parts['domain']}")
     aws.say("  the CNAME record in the zone that proved the domain for the certificate: harmless, and found in the Route 53 console under a name starting with an underscore.")
     aws.say(f"  GitHub Actions' OpenID Connect provider ({GITHUB_OIDC}), which other roles in the account may trust.")
     return 0
@@ -924,12 +1048,14 @@ class Ran(floor.Ran):
 
 
 class Pretend:
-    """AWS for --plan: every command a first run would send is printed, in order, and answered as an account would
-    answer in which nothing of the site is there yet. What only AWS could say is written as a stand-in."""
+    """AWS for --plan: every command a run would send is printed, in order, and answered as an account would answer
+    in which nothing of the site is there yet; or, for the commands that work on a site already made (`site`), in
+    which the site is there as `create` leaves it, without a form (or, `form`, with one). What only AWS could say is
+    written as a stand-in, in capitals."""
     ACCOUNT = "000000000000"
 
-    def __init__(self, say, region: str, domain: str = "DOMAIN"):
-        self.say, self.region, self.domain, self.n = say, region, domain, 0
+    def __init__(self, say, region: str, domain: str = "your-domain.example", site: bool = False, form: bool = False, name: str = "SITE"):
+        self.say, self.region, self.domain, self.site, self.form, self.name, self.n, self.asked = say, region, domain, site, form, name, 0, {}
 
     def __call__(self, cmd, capture_output=True, text=True, input=None):
         args = list(cmd[1:-2] if cmd[-2:-1] == ["--output"] else cmd[1:])
@@ -937,9 +1063,13 @@ class Pretend:
         if what == "configure get":
             return Ran("")
         self.n += 1
+        self.asked[what] = self.asked.get(what, 0) + 1
         self.say(f"{self.n:>3}. aws {shlex.join(args)}")
         if what == serverless.CLI_ASK:
             return Ran("aws-cli/" + ".".join(str(n) for n in serverless.CLI_NEEDS))
+        name = self.name
+        tagged = [{"Key": "project", "Value": "factory"}, {"Key": "factory-site", "Value": name}]
+        dist = {"Id": "DISTRIBUTION-ID", "ARN": f"arn:aws:cloudfront::{self.ACCOUNT}:distribution/DISTRIBUTION-ID", "DomainName": "DISTRIBUTION.cloudfront.net"}
         answers = {
             "sts get-caller-identity": self.ACCOUNT,
             "route53 get-hosted-zone": {"HostedZone": {"Name": self.domain + "."}},
@@ -947,49 +1077,83 @@ class Pretend:
             "cloudfront list-origin-access-controls": {}, "cloudfront list-response-headers-policies": {}, "cloudfront list-distributions": {},
             "acm list-certificates": {}, "logs describe-log-groups": {}, "iam list-open-id-connect-providers": {"OpenIDConnectProviderList": [{"Arn": f"arn:aws:iam::{self.ACCOUNT}:oidc-provider/{GITHUB_OIDC}"}]},
             "acm request-certificate": {"CertificateArn": f"arn:aws:acm:{CERT_REGION}:{self.ACCOUNT}:certificate/CERT-ID"},
-            "cloudfront describe-function": None,
             "cloudfront create-origin-access-control": {"OriginAccessControl": {"Id": "OAC-ID"}},
             "cloudfront create-function": {"ETag": "ETAG"},
             "cloudfront publish-function": {"FunctionSummary": {"FunctionMetadata": {"FunctionARN": f"arn:aws:cloudfront::{self.ACCOUNT}:function/FUNCTION"}}},
             "cloudfront create-response-headers-policy": {"ResponseHeadersPolicy": {"Id": "POLICY-ID"}},
-            "cloudfront create-distribution-with-tags": {"Distribution": {"Id": "DISTRIBUTION-ID", "ARN": f"arn:aws:cloudfront::{self.ACCOUNT}:distribution/DISTRIBUTION-ID", "DomainName": "DISTRIBUTION.cloudfront.net"}},
+            "cloudfront create-distribution-with-tags": {"Distribution": dist},
             "iam create-role": {"Role": {"Arn": f"arn:aws:iam::{self.ACCOUNT}:role/ROLE"}},
             "lambda create-function-url-config": {"FunctionUrl": f"https://url-id.lambda-url.{self.region}.on.aws/"},
-            "lambda get-function-configuration": {"State": "Active", "LastUpdateStatus": "Successful"},
-            "s3api list-objects-v2": {}, "sns list-subscriptions-by-topic": {},
+            "lambda get-function-configuration": {"State": "Active", "LastUpdateStatus": "Successful",
+                                                  "Environment": {"Variables": {"ORIGIN_SECRET": "(the secret, not shown)", "SITE_DOMAIN": self.domain}} if self.form else {}},
+            "s3api list-objects-v2": {},
+            "sesv2 get-account": {"ProductionAccessEnabled": True},
+            "sesv2 create-email-identity": {"DkimAttributes": {"Tokens": ["DKIM-ONE", "DKIM-TWO", "DKIM-THREE"]}},
         }
+        if self.site:
+            answers.update({
+                "s3api head-bucket": {}, "s3api get-bucket-tagging": {"TagSet": tagged},
+                "cloudfront list-distributions": {"DistributionList": {"Items": [{**dist, "Comment": f"factory-site {name}", "Status": "Deployed", "Enabled": True,
+                                                                                   "Aliases": {"Items": [self.domain, "www." + self.domain]}}]}},
+                "cloudfront list-tags-for-resource": {"Tags": {"Items": tagged}},
+                "cloudfront get-distribution-config": {"ETag": "ETAG", "DistributionConfig": distribution_config(
+                    name, self.domain, True, f"{PREFIX}{name}-{self.ACCOUNT}", self.region, "OAC-ID", "CERT-ARN", "FUNCTION-ARN", "POLICY-ID")},
+            })
+        if self.form:
+            answers["lambda get-function"] = {"Configuration": {"PackageType": "Zip"}, "Tags": {"project": "factory", "factory-site": name}}
         if what == "acm describe-certificate":           # asked for the record that proves the domain, then issued
-            self.certs = getattr(self, "certs", 0) + 1
             proof = {"Name": f"_PROOF.{self.domain}.", "Type": "CNAME", "Value": "_PROOF.acm-validations.aws."}
-            return Ran({"Certificate": {"Status": "PENDING_VALIDATION", "DomainValidationOptions": [{"ResourceRecord": proof}]}} if self.certs == 1 else {"Certificate": {"Status": "ISSUED"}})
-        if what in answers and answers[what] is not None:
+            return Ran({"Certificate": {"Status": "PENDING_VALIDATION", "DomainValidationOptions": [{"ResourceRecord": proof}]}} if self.asked[what] == 1 else {"Certificate": {"Status": "ISSUED"}})
+        if what == "sesv2 get-email-identity" and self.asked.get("sesv2 create-email-identity"):
+            return Ran({"VerifiedForSendingStatus": True})
+        if what in answers:
             return Ran(answers[what])
         if args[1].startswith(("describe-", "get-", "list-", "head-")):
-            return Ran(code=254, err="(--plan) NotFound NoSuchEntity ResourceNotFoundException NoSuchFunctionExists 404 Not Found NoSuchBucket NoSuchTagSet")
+            return Ran(code=254, err="(--plan) NotFound NotFoundException NoSuchEntity ResourceNotFoundException NoSuchFunctionExists 404 Not Found NoSuchBucket NoSuchTagSet")
         return Ran({})
 
 
-def planned(aws: Aws, domain: str = "DOMAIN") -> Aws:
+def planned(aws: Aws, domain: str = "your-domain.example", site: bool = False, form: bool = False, name: str = "SITE") -> Aws:
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or ""
     if not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d", region):
         raise Stop("--plan asks AWS nothing, so it cannot ask your profile which region: set AWS_REGION.")
     say = aws.say
-    say(f"REGION {region} (from AWS_REGION). NOTHING IS ASKED OF AWS AND NOTHING IS CHANGED. What a first run would send, in order, for an account in which nothing of the site is there "
-        f"yet. The account is written {Pretend.ACCOUNT}, and what only AWS could say in capitals. A real run asks the first questions for real, and stops, changing nothing, at anything "
+    what = ("an account in which the site is there as `create` leaves it" + (", with its form" if form else ", without a form yet")) if site else "an account in which nothing of the site is there yet"
+    say(f"REGION {region} (from AWS_REGION). NOTHING IS ASKED OF AWS AND NOTHING IS CHANGED. What a run would send, in order, for {what}. The account is written "
+        f"{Pretend.ACCOUNT}, and what only AWS could say in capitals. A real run asks the first questions for real, and stops, changing nothing, at anything "
         "of the site's name that is not this tool's.")
-    return Aws(run=Pretend(say, region, domain), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
+    return Aws(run=Pretend(say, region, domain, site, form, name), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
 
 
-def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
+def read_address(stream=None) -> str:
+    """The recipient's address, from standard input: never an argument, so never in the shell's history."""
+    stream = stream or sys.stdin
+    if stream.isatty():
+        print("The address to send the form's messages to (it is not shown again): ", end="", file=sys.stderr, flush=True)
+    address = (stream.readline() or "").strip()
+    if not address:
+        raise Stop("No address was given on standard input. Nothing was changed.")
+    if not handler_rules().EMAIL.fullmatch(address) or len(address) > 200:
+        raise Stop("That does not look like an email address. Nothing was changed.")      # (and it is not said back)
+    return address
+
+
+def handler_rules():
+    spec = importlib.util.spec_from_file_location("contact_handler", ROOT / "hosting" / "contact" / "handler.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def main(argv: list[str] | None = None, aws: Aws | None = None, stdin=None) -> int:
     parser = argparse.ArgumentParser(description="The project's static sites on AWS (S3 behind CloudFront) and the interest form's backend: make, publish, list, take away.")
     sub = parser.add_subparsers(dest="what", required=True)
-    sub.add_parser("list", help="the sites in this account")
+    sub.add_parser("list", help="the sites in this account, and whether each has a form and a recipient (never who)")
     new = sub.add_parser("create", help="make a site (bucket, certificate, distribution, DNS), or carry on making one")
     new.add_argument("name", help="short name for the site: lower-case letters, digits, dashes (org, com)")
     new.add_argument("--domain", required=True, help="the name it answers at, such as openfactoryfloor.org")
     new.add_argument("--zone", required=True, help="the Route 53 hosted zone id that holds the domain")
     new.add_argument("--www", action="store_true", help="answer at www. too, and send it to the bare name")
-    new.add_argument("--connect", default="", help="the form's address (from `contact`): the site's pages may send to it")
     new.add_argument("--plan", action="store_true", help="ask AWS nothing and change nothing: print every aws command a first `create` would send")
     up = sub.add_parser("publish", help="put a built site in its bucket, remove what is gone, and refresh CloudFront")
     up.add_argument("name")
@@ -997,10 +1161,13 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     up.add_argument("--bucket", default="", help="the site's bucket (with --distribution: nothing else is looked up)")
     up.add_argument("--distribution", default="", help="the site's CloudFront distribution id")
     up.add_argument("--plan", action="store_true", help="ask AWS nothing and change nothing")
-    form = sub.add_parser("contact", help="make the interest form's backend for a site")
+    form = sub.add_parser("contact", help="make the interest form's backend for a site already made, and its way through the site at /api/contact")
     form.add_argument("name")
-    form.add_argument("--origin", required=True, action="append", help="https://NAME the form's page is served from; give it again for each further one")
+    form.add_argument("--zone", required=True, help="the Route 53 hosted zone id that holds the site's domain: the SES DKIM records are written there")
     form.add_argument("--plan", action="store_true", help="ask AWS nothing and change nothing")
+    who = sub.add_parser("recipient", help="set who receives the form's messages: the address is read from standard input")
+    who.add_argument("name")
+    who.add_argument("--plan", action="store_true", help="ask AWS nothing and change nothing (the address is not shown)")
     pub = sub.add_parser("publisher", help="make the role GitHub Actions takes to publish a site")
     pub.add_argument("name")
     pub.add_argument("--repo", required=True, help="OWNER/REPO whose main branch may publish")
@@ -1017,17 +1184,15 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             return show(aws)
         if not NAME.fullmatch(args.name):
             raise Stop("A site's name is lower-case letters, digits and dashes, starting with a letter, at most 20 long (org, com).")
+        if getattr(args, "zone", "") and not ZONE.fullmatch(args.zone):
+            raise Stop("--zone is a Route 53 hosted zone id, such as Z0123456789ABCDEFGHIJ.")
         if args.what == "create":
             domain = args.domain.lower().rstrip(".")
             if not DOMAIN.fullmatch(domain) or domain.startswith("www."):
                 raise Stop("--domain is the bare name, such as openfactoryfloor.org: no https://, no www., nothing after it.")
-            if not ZONE.fullmatch(args.zone):
-                raise Stop("--zone is a Route 53 hosted zone id, such as Z0123456789ABCDEFGHIJ.")
-            if args.connect and not CONNECT.fullmatch(args.connect):
-                raise Stop("--connect is an https address with nothing after the name, such as https://ID.lambda-url.REGION.on.aws/")
             if args.plan:
                 aws = planned(aws, domain)
-            return create(aws, args.name, domain, args.zone, args.www, args.connect or None)
+            return create(aws, args.name, domain, args.zone, args.www)
         if args.what == "publish":
             if bool(args.bucket) != bool(args.distribution):
                 raise Stop("Give --bucket and --distribution together, or neither.")
@@ -1036,25 +1201,23 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             if args.distribution and not re.fullmatch(r"[A-Z0-9]{8,20}", args.distribution):
                 raise Stop("--distribution is a CloudFront distribution id, such as E1ABCDEF2GHIJK.")
             if args.plan:
-                aws = planned(aws)
+                aws = planned(aws, site=True, name=args.name)
             return publish(aws, args.name, pathlib.Path(args.src), args.bucket or None, args.distribution or None)
         if args.what == "contact":
-            origins = []
-            for origin in args.origin:
-                if not ORIGIN.fullmatch(origin.rstrip("/")):
-                    raise Stop(f"--origin {origin}: an origin is https://NAME, with nothing after the name.")
-                origins.append(origin.rstrip("/"))
             if args.plan:
-                aws = planned(aws)
-            return contact(aws, args.name, origins)
+                aws = planned(aws, site=True, name=args.name)
+            return contact(aws, args.name, args.zone, plan=args.plan)
+        if args.what == "recipient":
+            address = read_address(stdin)
+            if args.plan:
+                aws, address = planned(aws, site=True, form=True, name=args.name), "(the address, not shown)"
+            return recipient(aws, args.name, address)
         if args.what == "publisher":
             if not REPO.fullmatch(args.repo):
                 raise Stop("--repo is OWNER/REPO.")
             if args.plan:
-                aws = planned(aws)
+                aws = planned(aws, site=True, name=args.name)
             return publisher(aws, args.name, args.repo, args.make_provider)
-        if args.zone and not ZONE.fullmatch(args.zone):
-            raise Stop("--zone is a Route 53 hosted zone id, such as Z0123456789ABCDEFGHIJ.")
         return delete(aws, args.name, args.yes, args.zone or None)
     except Stop as e:
         print(str(e), file=sys.stderr)

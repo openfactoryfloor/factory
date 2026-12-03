@@ -20,7 +20,8 @@ ACCOUNT, REGION, ZONE = "123456789012", "eu-west-2", "Z0123456789ABCDEFGHIJ"
 BUCKET = f"factory-site-org-{ACCOUNT}"
 OURS = [{"Key": "project", "Value": "factory"}, {"Key": "factory-site", "Value": "org"}]
 CREATE = ("create", "org", "--domain", "openfactoryfloor.org", "--zone", ZONE, "--www")
-CONTACT = ("contact", "com", "--origin", "https://openfactoryfloor.com", "--origin", "https://www.openfactoryfloor.com")
+CONTACT = ("contact", "org", "--zone", ZONE)
+OWNER = "owner@example.net"
 ALLOWED = {"configure get", tool.serverless.CLI_ASK, *(f"{service} {ask}" for service, asks in tool.ASKS.items() for ask in asks)}
 ASKING = ("describe-", "get-", "list-", "head-")
 
@@ -43,7 +44,8 @@ class Cloud:
         self.buckets, self.objects, self.versions = {}, {}, {}
         self.oacs, self.functions, self.policies, self.dists, self.certs = {}, {}, {}, {}, {}
         self.records = {}
-        self.topics, self.roles, self.lambdas, self.logs, self.providers = {}, {}, {}, {}, []
+        self.roles, self.lambdas, self.logs, self.providers = {}, {}, {}, []
+        self.identities, self.production, self.ses_sees = {}, True, True
         self.zone_name = "openfactoryfloor.org."
         self.cert_status = "ISSUED"
         self.cli = "aws-cli/2.43.1 Python/3.13.9 Darwin/25.1.0 exe/arm64"
@@ -281,29 +283,22 @@ class Cloud:
         del self.certs[arg("--certificate-arn")]
         return Done({})
 
-    # SNS, Lambda, IAM, logs.
-    def sns_get_topic_attributes(self, arg, args):
-        return Done({"Attributes": self.topics[arg("--topic-arn")]["attributes"]}) if arg("--topic-arn") in self.topics else no("NotFound")
+    # SES, Lambda, IAM, logs.
+    def sesv2_get_account(self, arg, args):
+        return Done({"ProductionAccessEnabled": self.production, "SendingEnabled": True})
 
-    def sns_list_tags_for_resource(self, arg, args):
-        return Done({"Tags": self.topics[arg("--resource-arn")]["tags"]})
+    def sesv2_get_email_identity(self, arg, args):
+        held = self.identities.get(arg("--email-identity"))
+        if held is None:
+            return no("NotFoundException")
+        if self.ses_sees and all((t + "._domainkey." + arg("--email-identity")).lower() in {n for n, _ in self.records} for t in held["tokens"]):
+            held["verified"] = True
+        return Done({"VerifiedForSendingStatus": held["verified"], "Tags": held["tags"], "DkimAttributes": {"Tokens": held["tokens"]}})
 
-    def sns_create_topic(self, arg, args):
-        arn = f"arn:aws:sns:{REGION}:{ACCOUNT}:{arg('--name')}"
+    def sesv2_create_email_identity(self, arg, args):
         given = args[args.index("--tags") + 1:]
-        self.topics[arn] = {"attributes": json.loads(arg("--attributes")), "tags": [dict(p.split("=", 1) for p in t.split(",")) for t in given], "subs": []}
-        return Done({"TopicArn": arn})
-
-    def sns_set_topic_attributes(self, arg, args):
-        self.topics[arg("--topic-arn")]["attributes"][arg("--attribute-name")] = arg("--attribute-value")
-        return Done({})
-
-    def sns_list_subscriptions_by_topic(self, arg, args):
-        return Done({"Subscriptions": self.topics[arg("--topic-arn")]["subs"]})
-
-    def sns_delete_topic(self, arg, args):
-        del self.topics[arg("--topic-arn")]
-        return Done({})
+        self.identities[arg("--email-identity")] = {"verified": False, "tags": [dict(p.split("=", 1) for p in t.split(",")) for t in given], "tokens": ["tok1", "tok2", "tok3"]}
+        return Done({"VerifiedForSendingStatus": False, "DkimAttributes": {"Tokens": ["tok1", "tok2", "tok3"]}})
 
     def logs_describe_log_groups(self, arg, args):
         return Done({"logGroups": [{"logGroupName": n, **g} for n, g in self.logs.items() if n.startswith(arg("--log-group-name-prefix"))]})
@@ -364,6 +359,8 @@ class Cloud:
         return Done({"Configuration": fn["config"], "Tags": fn["tags"]}) if fn else no("ResourceNotFoundException")
 
     def lambda_get_function_configuration(self, arg, args):
+        if arg("--function-name") not in self.lambdas:
+            return no("ResourceNotFoundException")
         return Done({**self.lambdas[arg("--function-name")]["config"], "State": "Active", "LastUpdateStatus": "Successful"})
 
     def lambda_create_function(self, arg, args):
@@ -383,6 +380,9 @@ class Cloud:
 
     def lambda_update_function_configuration(self, arg, args):
         self.lambdas[arg("--function-name")]["config"]["Environment"] = json.loads(arg("--environment"))
+        for flag, key in (("--memory-size", "MemorySize"), ("--timeout", "Timeout")):
+            if arg(flag):
+                self.lambdas[arg("--function-name")]["config"][key] = int(arg(flag))
         return Done({})
 
     def lambda_put_function_concurrency(self, arg, args):
@@ -418,11 +418,16 @@ class Cloud:
         return Done({})
 
 
-def run(cloud, *argv, env=None):
+class Typed(io.StringIO):
+    def isatty(self):
+        return False
+
+
+def run(cloud, *argv, env=None, stdin=""):
     out, err = io.StringIO(), io.StringIO()
     aws = tool.Aws(run=cloud, say=lambda t: print(t, file=out), sleep=lambda s: None)
-    with mock.patch.dict("os.environ", {"AWS_REGION": REGION, **(env or {})}), contextlib.redirect_stderr(err):
-        code = tool.main(list(argv), aws=aws)
+    with mock.patch.dict("os.environ", {"AWS_REGION": REGION, **(env or {})}), contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+        code = tool.main(list(argv), aws=aws, stdin=Typed(stdin))
     return code, out.getvalue(), err.getvalue()
 
 
@@ -479,11 +484,15 @@ class Create(unittest.TestCase):
         csp = security["ContentSecurityPolicy"]["ContentSecurityPolicy"]
         for rule in ("default-src 'none'", "script-src 'self'", "style-src 'self'", "frame-ancestors 'none'", "form-action 'none'", "base-uri 'none'", "connect-src 'self';"):
             self.assertIn(rule, csp)
+        self.assertNotIn("lambda-url", csp)
+        for rule in ():
+            self.assertIn(rule, csp)
         self.assertNotIn("unsafe", csp)
         (fn,) = cloud.functions.values()
         self.assertEqual(fn["live"], fn["comment"])                      # published, not only written
         self.assertIn("'https://openfactoryfloor.org' + uri", fn["code"])
         self.assertIn("uri + 'index.html'", fn["code"])
+        self.assertLess(fn["code"].index("'/api/'"), fn["code"].index("index.html"))      # /api/… is left alone, first
 
     def test_create_twice_changes_nothing(self):
         cloud = Cloud()
@@ -501,15 +510,6 @@ class Create(unittest.TestCase):
         self.assertEqual(state, held())
         self.assertEqual(len(cloud.dists), 1)
         self.assertEqual(len(cloud.certs), 1)
-
-    def test_the_form_address_is_added_to_what_the_pages_may_reach(self):
-        cloud = Cloud()
-        made(cloud)
-        code, _, err = run(cloud, *CREATE, "--connect", "https://form0made0up.lambda-url.eu-west-2.on.aws/")
-        self.assertEqual(code, 0, err)
-        (policy,) = cloud.policies.values()
-        self.assertIn("connect-src 'self' https://form0made0up.lambda-url.eu-west-2.on.aws;", policy["SecurityHeadersConfig"]["ContentSecurityPolicy"]["ContentSecurityPolicy"])
-        self.assertEqual(len(cloud.policies), 1)
 
     def test_a_distribution_changed_by_hand_is_put_back(self):
         cloud = Cloud()
@@ -573,7 +573,7 @@ class Create(unittest.TestCase):
     def test_words_are_checked_before_anything_is_asked(self):
         for argv in (("create", "Org", "--domain", "openfactoryfloor.org", "--zone", ZONE), ("create", "org", "--domain", "https://x.org", "--zone", ZONE),
                      ("create", "org", "--domain", "www.x.org", "--zone", ZONE), ("create", "org", "--domain", "x.org", "--zone", "nope"),
-                     ("create", "org", "--domain", "x.org", "--zone", ZONE, "--connect", "http://plain.example")):
+                     ("contact", "org", "--zone", "nope")):
             cloud = Cloud()
             code, _, err = run(cloud, *argv)
             self.assertEqual(code, 2, argv)
@@ -581,7 +581,7 @@ class Create(unittest.TestCase):
 
     def test_plan_asks_nothing(self):
         cloud = Cloud()
-        for argv in (CREATE, CONTACT, ("publish", "org", "--from", str(ROOT / "site" / "src"), "--plan")):
+        for argv in (CREATE, CONTACT, ("publisher", "org", "--repo", "theaiengineers/factory"), ("publish", "org", "--from", str(ROOT / "site" / "src"), "--plan")):
             code, out, err = run(cloud, *argv, *(("--plan",) if "--plan" not in argv else ()))
             self.assertEqual(cloud.asked, [], argv)
         code, out, err = run(cloud, *CREATE, "--plan")
@@ -655,65 +655,162 @@ class Publish(unittest.TestCase):
         self.assertIn("no site called org", err)
 
 
+def with_form(cloud=None):
+    cloud = cloud or Cloud()
+    made(cloud)
+    code, out, err = run(cloud, *CONTACT)
+    assert code == 0, err
+    return cloud, out
+
+
+def the_secret(cloud):
+    return cloud.lambdas["factory-site-org-contact"]["config"]["Environment"]["Variables"]["ORIGIN_SECRET"]
+
+
 class Contact(unittest.TestCase):
     def test_the_form_backend_is_exactly_as_narrow_as_said(self):
-        cloud = Cloud()
-        code, out, err = run(cloud, *CONTACT)
-        self.assertEqual(code, 0, err)
-        topic = f"arn:aws:sns:{REGION}:{ACCOUNT}:factory-site-com-contact"
-        role = cloud.roles["factory-site-com-contact"]
-        fn = cloud.lambdas["factory-site-com-contact"]
-        self.assertEqual(cloud.topics[topic]["attributes"]["KmsMasterKeyId"], "alias/aws/sns")
-        self.assertEqual(sorted(role["inline"]), ["publish-own-topic", "write-own-log"])
-        self.assertEqual(role["inline"]["publish-own-topic"]["Statement"], [{"Effect": "Allow", "Action": "sns:Publish", "Resource": topic}])
+        cloud, out = with_form()
+        role = cloud.roles["factory-site-org-contact"]
+        fn = cloud.lambdas["factory-site-org-contact"]
+        self.assertEqual(sorted(role["inline"]), ["send-as-contact", "write-own-log"])
+        self.assertEqual(role["inline"]["send-as-contact"]["Statement"], [{"Effect": "Allow", "Action": "ses:SendEmail", "Resource": "*",
+                                                                           "Condition": {"StringEquals": {"ses:FromAddress": "contact@openfactoryfloor.org"}}}])
         self.assertEqual(role["inline"]["write-own-log"]["Statement"], [{"Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
-                                                                         "Resource": f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/lambda/factory-site-com-contact:*"}])
+                                                                         "Resource": f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/lambda/factory-site-org-contact:*"}])
         self.assertEqual(role["trust"]["Statement"][0]["Principal"], {"Service": "lambda.amazonaws.com"})
         self.assertEqual(role["trust"]["Statement"][0]["Condition"], {"StringEquals": {"aws:SourceAccount": ACCOUNT}})
-        policy = json.loads(cloud.topics[topic]["attributes"]["Policy"])
-        allow, deny, owner = policy["Statement"]
-        self.assertEqual((allow["Principal"], allow["Action"]), ({"AWS": role["arn"]}, "sns:Publish"))
-        self.assertEqual((deny["Effect"], deny["Action"], deny["Condition"]), ("Deny", "sns:Publish", {"ArnNotEquals": {"aws:PrincipalArn": role["arn"]}}))
-        self.assertNotIn("sns:Publish", owner["Action"])
         config = fn["config"]
-        self.assertEqual((config["Architectures"], config["MemorySize"], config["Timeout"], config["Runtime"]), (["arm64"], 128, 5, "python3.13"))
-        self.assertEqual(fn["copies"], 2)
-        self.assertEqual(config["Environment"]["Variables"], {"TOPIC_ARN": topic, "ALLOWED_ORIGINS": "https://openfactoryfloor.com,https://www.openfactoryfloor.com"})
+        self.assertEqual((config["Architectures"], config["MemorySize"], config["Timeout"], config["Runtime"]), (["arm64"], 256, 10, "python3.13"))
+        self.assertEqual(fn["copies"], 3)
+        env = config["Environment"]["Variables"]
+        self.assertEqual(set(env), {"ORIGIN_SECRET", "SITE_DOMAIN"})                  # no recipient: the tool is never given one
+        self.assertEqual(env["SITE_DOMAIN"], "openfactoryfloor.org")
+        self.assertGreaterEqual(len(env["ORIGIN_SECRET"]), 60)
         self.assertEqual(fn["policy"], ["FunctionURLAllowInvokeAction", "FunctionURLAllowPublicAccess"])
-        self.assertEqual(cloud.logs["/aws/lambda/factory-site-com-contact"]["retentionInDays"], 14)
-        self.assertIn(f"aws sns subscribe --topic-arn {topic} --protocol email --notification-endpoint YOUR_ADDRESS", out)
-        self.assertIn("link to confirm", out)
-        self.assertIn(fn["url"], out)
-        self.assertNotRegex(json.dumps([cloud.topics, cloud.lambdas[next(iter(cloud.lambdas))]["config"]]), r"[\w.+-]+@[\w-]+\.[\w.]+")
+        self.assertEqual(cloud.logs["/aws/lambda/factory-site-org-contact"]["retentionInDays"], 90)
+        self.assertIn("python3 hosting/aws_site.py recipient org", out)
         import zipfile
         self.assertEqual(zipfile.ZipFile(io.BytesIO(fn["zip"])).namelist(), ["handler.py"])
 
-    def test_contact_twice_changes_nothing_but_writes_its_leave_again(self):
+    def test_ses_identity_and_its_dkim_records(self):
+        cloud, out = with_form()
+        identity = cloud.identities["openfactoryfloor.org"]
+        self.assertEqual(identity["tags"], OURS)
+        self.assertTrue(identity["verified"])
+        for token in identity["tokens"]:
+            record = cloud.records[(f"{token}._domainkey.openfactoryfloor.org", "CNAME")]
+            self.assertEqual(record["ResourceRecords"], [{"Value": f"{token}.dkim.amazonses.com"}])
+        self.assertNotIn("SANDBOX", out)
+
+    def test_not_yet_verified_and_the_sandbox_are_said_plainly(self):
         cloud = Cloud()
-        run(cloud, *CONTACT)
+        cloud.ses_sees, cloud.production = False, False
+        made(cloud)
+        code, out, err = run(cloud, *CONTACT)
+        self.assertEqual(code, 0, err)
+        self.assertIn("has not yet verified openfactoryfloor.org", out)
+        self.assertIn("SANDBOX", out)
+        self.assertIn("Request production access", out)
+
+    def test_the_distribution_sends_only_api_contact_to_it_with_the_secret(self):
+        cloud, _ = with_form()
+        (dist,) = cloud.dists.values()
+        config = dist["config"]
+        origin = next(o for o in config["Origins"]["Items"] if o["Id"] == "contact")
+        self.assertEqual(origin["DomainName"], f"form0made0up.lambda-url.{REGION}.on.aws")
+        self.assertEqual(origin["CustomOriginConfig"]["OriginProtocolPolicy"], "https-only")
+        self.assertEqual(origin["CustomHeaders"]["Items"], [{"HeaderName": "x-origin-secret", "HeaderValue": the_secret(cloud)}])
+        (behaviour,) = config["CacheBehaviors"]["Items"]
+        self.assertEqual(behaviour["PathPattern"], "/api/contact")
+        self.assertEqual(behaviour["TargetOriginId"], "contact")
+        self.assertEqual(behaviour["ViewerProtocolPolicy"], "https-only")
+        self.assertIn("POST", behaviour["AllowedMethods"]["Items"])
+        self.assertEqual(behaviour["CachePolicyId"], tool.CACHING_DISABLED)
+        self.assertEqual(behaviour["OriginRequestPolicyId"], tool.ALL_BUT_HOST)          # every header but Host
+        self.assertEqual(behaviour["FunctionAssociations"], {"Quantity": 0})          # the page function never runs on it
+        site = next(o for o in config["Origins"]["Items"] if o["Id"] == "site")
+        self.assertNotIn("CustomHeaders", {k: v for k, v in site.items() if v != {"Quantity": 0}})
+
+    def test_the_secret_is_never_shown(self):
+        cloud, out = with_form()
+        secret = the_secret(cloud)
+        texts = [out]
+        for argv in (CONTACT, ("list",), CREATE, ("delete", "org")):
+            texts.extend(run(cloud, *argv)[1:])
+        code, out2, err = run(cloud, "recipient", "org", stdin=OWNER + "\n")
+        texts += [out2, err]
+        # A failure on the way: AWS's own words repeat what it was given, and the tool's message still does not.
+        original = cloud.cloudfront_update_distribution
+
+        def failing(arg, args):
+            return Done(code=255, err=f"An error occurred (InvalidArgument): bad header value {the_secret(cloud)}")
+        cloud.cloudfront_update_distribution = failing
+        (dist,) = cloud.dists.values()
+        dist["config"]["CacheBehaviors"] = {"Quantity": 0, "Items": []}              # so contact has something to put back
+        code, out3, err3 = run(cloud, *CONTACT)
+        self.assertEqual(code, 2)
+        texts += [out3, err3]
+        cloud.cloudfront_update_distribution = original
+        for text in texts:
+            self.assertNotIn(secret, text)
+        self.assertIn("(the secret)", err3)
+        code, out4, err4 = run(cloud, *CONTACT, "--plan")
+        self.assertNotIn(secret, out4 + err4)
+
+    def test_contact_twice_keeps_the_secret_and_the_recipient(self):
+        cloud, _ = with_form()
+        run(cloud, "recipient", "org", stdin=OWNER + "\n")
+        secret = the_secret(cloud)
         before = len(cloud.did)
         code, out, err = run(cloud, *CONTACT)
         self.assertEqual(code, 0, err)
+        self.assertEqual(the_secret(cloud), secret)
+        self.assertEqual(cloud.lambdas["factory-site-org-contact"]["config"]["Environment"]["Variables"]["RECIPIENT"], OWNER)
         again = sorted({" ".join(a[:2]) for a in cloud.did[before:]})
-        self.assertEqual(again, ["iam put-role-policy", "iam update-assume-role-policy", "lambda put-function-concurrency", "sns set-topic-attributes"])
+        self.assertEqual(again, ["iam put-role-policy", "iam update-assume-role-policy", "lambda put-function-concurrency"])
+        self.assertIn("The recipient is set.", out)
+        self.assertNotIn(OWNER, out + err)
 
-    def test_a_new_origin_is_sent_to_the_function(self):
-        cloud = Cloud()
-        run(cloud, *CONTACT)
-        code, _, err = run(cloud, "contact", "com", "--origin", "https://openfactoryfloor.com")
+    def test_create_again_keeps_the_form(self):
+        cloud, _ = with_form()
+        before = len(cloud.did)
+        code, _, err = run(cloud, *CREATE)
         self.assertEqual(code, 0, err)
-        self.assertEqual(cloud.lambdas["factory-site-com-contact"]["config"]["Environment"]["Variables"]["ALLOWED_ORIGINS"], "https://openfactoryfloor.com")
+        self.assertNotIn(["cloudfront", "update-distribution"], [a[:2] for a in cloud.did[before:]])
+        (dist,) = cloud.dists.values()
+        self.assertEqual(dist["config"]["CacheBehaviors"]["Items"][0]["PathPattern"], "/api/contact")
 
     def test_what_is_not_its_own_stops_it(self):
         cloud = Cloud()
-        cloud.roles["factory-site-com-contact"] = {"arn": "x", "tags": [], "trust": {}, "inline": {}}
+        made(cloud)
+        cloud.roles["factory-site-org-contact"] = {"arn": "x", "tags": [], "trust": {}, "inline": {}}
+        before = len(cloud.did)
+        self.assertEqual(run(cloud, *CONTACT)[0], 2)
+        self.assertEqual(cloud.did[before:], [])
+        cloud = Cloud()
+        made(cloud)
+        cloud.identities["openfactoryfloor.org"] = {"verified": False, "tags": [], "tokens": ["a", "b", "c"]}
+        cloud.ses_sees = False
+        before = len(cloud.did)
         code, _, err = run(cloud, *CONTACT)
         self.assertEqual(code, 2)
-        self.assertEqual(cloud.did, [])
+        self.assertIn("SES identity", err)
+        self.assertEqual(cloud.did[before:], [])
+
+    def test_somebody_elses_verified_identity_is_used_and_not_changed(self):
         cloud = Cloud()
-        cloud.topics[f"arn:aws:sns:{REGION}:{ACCOUNT}:factory-site-com-contact"] = {"attributes": {}, "tags": [], "subs": []}
-        self.assertEqual(run(cloud, *CONTACT)[0], 2)
-        self.assertEqual(cloud.did, [])
+        made(cloud)
+        cloud.identities["openfactoryfloor.org"] = {"verified": True, "tags": [], "tokens": ["a", "b", "c"]}
+        code, _, err = run(cloud, *CONTACT)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn(("a._domainkey.openfactoryfloor.org", "CNAME"), cloud.records)
+        self.assertEqual(cloud.identities["openfactoryfloor.org"]["tags"], [])
+
+    def test_no_site_no_form(self):
+        cloud = Cloud()
+        code, _, err = run(cloud, *CONTACT)
+        self.assertEqual(code, 2)
+        self.assertIn("create org", err)
 
     def test_an_old_aws_command_stops_it_before_anything(self):
         cloud = Cloud()
@@ -722,11 +819,49 @@ class Contact(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(cloud.asked, [])
 
-    def test_origins_are_checked(self):
-        for bad in ("http://openfactoryfloor.com", "https://openfactoryfloor.com/path", "openfactoryfloor.com", "*"):
-            cloud = Cloud()
-            self.assertEqual(run(cloud, "contact", "com", "--origin", bad)[0], 2)
-            self.assertEqual(cloud.asked, [])
+
+class Recipient(unittest.TestCase):
+    def test_the_address_is_read_from_standard_input_merged_and_never_said(self):
+        cloud, _ = with_form()
+        secret = the_secret(cloud)
+        code, out, err = run(cloud, "recipient", "org", stdin=OWNER + "\n")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), "recipient set")
+        env = cloud.lambdas["factory-site-org-contact"]["config"]["Environment"]["Variables"]
+        self.assertEqual(env, {"ORIGIN_SECRET": secret, "SITE_DOMAIN": "openfactoryfloor.org", "RECIPIENT": OWNER})
+        self.assertNotIn(OWNER, out + err)
+        code, out, _ = run(cloud, "list")
+        self.assertIn("recipient: yes", out)
+        self.assertNotIn(OWNER, out)
+
+    def test_never_from_an_argument(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            tool.main(["recipient", "org", OWNER], aws=tool.Aws(run=Cloud()))
+
+    def test_a_bad_address_is_refused_and_not_said_back(self):
+        cloud, _ = with_form()
+        for bad in ("", "not an address", "a@b", "x\nBcc: y@example.org"):
+            before = len(cloud.did)
+            code, out, err = run(cloud, "recipient", "org", stdin=bad + "\n")
+            self.assertEqual(code, 2, bad)
+            self.assertEqual(cloud.did[before:], [])
+            for words in ("not an address", "a@b", "Bcc"):
+                self.assertNotIn(words, err)
+
+    def test_plan_masks_the_address(self):
+        cloud = Cloud()
+        code, out, err = run(cloud, "recipient", "org", "--plan", stdin=OWNER + "\n")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(cloud.asked, [])
+        self.assertIn("(the address, not shown)", out)
+        self.assertNotIn(OWNER, out + err)
+
+    def test_without_a_form(self):
+        cloud = Cloud()
+        made(cloud)
+        code, _, err = run(cloud, "recipient", "org", stdin=OWNER + "\n")
+        self.assertEqual(code, 2)
+        self.assertIn("no form yet", err)
 
 
 class Publisher(unittest.TestCase):
@@ -775,7 +910,7 @@ class Delete(unittest.TestCase):
         run(cloud, "publish", "org", "--from", str(root))
         cloud.providers.append(f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com")
         run(cloud, "publisher", "org", "--repo", "theaiengineers/factory")
-        run(cloud, "contact", "org", "--origin", "https://openfactoryfloor.org")
+        run(cloud, *CONTACT)
         return cloud
 
     def test_without_yes_nothing_is_removed(self):
@@ -790,12 +925,14 @@ class Delete(unittest.TestCase):
         cloud = self.everything()
         code, out, err = run(cloud, "delete", "org", "--yes", "--zone", ZONE)
         self.assertEqual(code, 0, err)
-        for held in (cloud.buckets, cloud.dists, cloud.oacs, cloud.functions, cloud.policies, cloud.certs, cloud.topics, cloud.roles, cloud.lambdas):
+        for held in (cloud.buckets, cloud.dists, cloud.oacs, cloud.functions, cloud.policies, cloud.certs, cloud.roles, cloud.lambdas):
             self.assertEqual(held, {} if isinstance(held, dict) else [], held)
         self.assertNotIn(("openfactoryfloor.org", "A"), cloud.records)
         self.assertIn(("openfactoryfloor.org", "MX"), cloud.records)
         self.assertEqual(len(cloud.providers), 1)                        # shared: left
         self.assertIn("/aws/lambda/factory-site-org-contact", cloud.logs)
+        self.assertIn("openfactoryfloor.org", cloud.identities)                   # SES identity: left, and said
+        self.assertIn("aws sesv2 delete-email-identity", out)
         order = [" ".join(a[:2]) for a in cloud.did]
         self.assertLess(order.index("route53 change-resource-record-sets", len(order) - 30), order.index("cloudfront update-distribution"))
         self.assertLess(order.index("cloudfront delete-distribution"), order.index("acm delete-certificate"))
@@ -830,14 +967,15 @@ class Allowed(unittest.TestCase):
     def test_a_command_not_on_the_list_is_never_sent(self):
         cloud = Cloud()
         aws = tool.Aws(run=cloud, say=lambda t: None, sleep=lambda s: None)
-        for asked in (("s3api", "get-object"), ("lambda", "invoke"), ("sns", "subscribe"), ("sns", "publish"), ("iam", "attach-role-policy"), ("s3", "sync")):
+        for asked in (("s3api", "get-object"), ("lambda", "invoke"), ("sesv2", "send-email"), ("sns", "publish"), ("iam", "attach-role-policy"), ("s3", "sync"),
+                      ("sesv2", "delete-email-identity")):
             with self.assertRaises(tool.Stop):
                 aws(*asked)
         self.assertEqual(cloud.asked, [])
 
     def test_the_list(self):
-        self.assertNotIn("subscribe", tool.ASKS["sns"])
-        self.assertNotIn("publish", tool.ASKS["sns"])
+        self.assertNotIn("sns", tool.ASKS)
+        self.assertEqual(tool.ASKS["sesv2"], ("get-account", "get-email-identity", "create-email-identity"))
         self.assertNotIn("invoke", tool.ASKS["lambda"])
         self.assertNotIn("get-object", tool.ASKS["s3api"])
         self.assertNotIn("attach-role-policy", tool.ASKS["iam"])

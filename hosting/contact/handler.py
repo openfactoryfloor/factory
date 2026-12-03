@@ -1,56 +1,46 @@
 """The "register your interest" form's backend, for openfactoryfloor.com. docs/SITES.md.
 
-One small AWS Lambda function behind a function URL. The page sends what was typed as JSON; this checks it
-strictly and passes it on, as plain text, to one SNS topic. Whoever should read it subscribes their own email
-address to that topic (`aws sns subscribe …`): the address is in the subscription, and nowhere in this code, the
-function's settings or the site.
+One small AWS Lambda function. The page posts to its own site, `POST /api/contact`, and CloudFront passes that one
+path on to this function's URL, adding a header only CloudFront knows (`x-origin-secret`). A request without it
+came round CloudFront, and is refused.
 
-It answers only POST (and the browser's OPTIONS before it) from the site's own address(es) (ALLOWED_ORIGINS),
-in small JSON answers of its own words: nothing that was sent is ever said back. Its log says only that a message
-of N bytes was passed on, or why one was refused: never what was typed, nor who typed it.
+It checks what was typed and sends it, as ONE plain-text email through Amazon SES, to the address in the setting
+RECIPIENT, with Reply-To set to the sender's address. The address is set by the owner (`aws_site.py recipient`),
+and is in nothing but that setting. Its answers are small JSON of its own words: nothing that was sent is ever
+said back. Its log holds no message and no address: only that a message of N bytes was sent, or why one was not.
 
-Settings: TOPIC_ARN (the topic), ALLOWED_ORIGINS (comma-separated, such as https://openfactoryfloor.com).
+Settings: ORIGIN_SECRET (the header CloudFront adds), SITE_DOMAIN (the From address is contact@ that), RECIPIENT.
 Standard library and boto3 only; boto3 is already in Lambda's Python.
 """
 from __future__ import annotations
 
 import base64
 import binascii
+import hmac
 import json
 import os
 import re
 import unicodedata
 
-MOST_BYTES = 8 * 1024                                    # a whole request body, before anything else is looked at
-MOST = {"name": 100, "email": 200, "organisation": 150, "message": 2000}      # characters, after spaces at the ends are taken off
+MOST_BYTES = 20_000                                      # a whole request body, before anything else is looked at
+MOST = {"name": 120, "email": 200, "organisation": 200, "message": 5000}      # characters
 NEEDED = ("name", "email", "message")
-KNOWN = set(MOST) | {"website", "seconds"}               # `website`: the trap a person never sees; `seconds`: how long the page was open
-FASTEST = 3                                              # seconds: a person does not fill the form in faster than this
-SLOWEST = 7 * 24 * 3600
+FASTEST = 2500                                           # milliseconds: a person does not fill the form in faster than this
 EMAIL = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
                    r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}")
-BIDI = {chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F, 0x061C)}
-SUBJECT = "Open Factory Floor: someone registered their interest"      # fixed: nothing typed ever reaches a header
 
-_sns = None
+_ses = None
 
 
 class Refused(Exception):
-    def __init__(self, status: int, words: str, why: str):
+    def __init__(self, status: int, words: str | None, why: str):
         super().__init__(why)
         self.status, self.words, self.why = status, words, why
 
 
-def origins(env) -> list[str]:
-    return [o.strip().rstrip("/") for o in (env.get("ALLOWED_ORIGINS") or "").split(",") if o.strip()]
-
-
-def answer(status: int, body: dict | None, origin: str | None = None, extra: dict | None = None) -> dict:
-    headers = {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Vary": "Origin"}
-    if origin:
-        headers["Access-Control-Allow-Origin"] = origin
-    headers.update(extra or {})
-    return {"statusCode": status, "headers": headers, "body": json.dumps(body) if body is not None else ""}
+def answer(status: int, body: dict) -> dict:
+    return {"statusCode": status, "headers": {"Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            "body": json.dumps(body)}
 
 
 def log(**what) -> None:
@@ -58,38 +48,35 @@ def log(**what) -> None:
     print(json.dumps(what, sort_keys=True))
 
 
-def text(data: dict, name: str, one_line: bool) -> str:
+def one_line(value: str) -> str:
+    """A one-line field: line breaks and tabs taken out (so nothing typed can reach an email header), and any
+    other control character with them."""
+    return "".join(ch for ch in value if ch not in "\r\n\t" and unicodedata.category(ch) not in ("Cc", "Zl", "Zp")).strip()
+
+
+def many_lines(value: str) -> str:
+    value = value.replace("\r\n", "\n").replace("\r", "\n")
+    return "".join(ch for ch in value if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Zl", "Zp")).strip()
+
+
+def field(data: dict, name: str) -> str:
     value = data.get(name, "")
     if value is None:
         value = ""
     if not isinstance(value, str):
         raise Refused(400, "Something in the form was not text.", f"{name} is not text")
-    value = value.replace("\r\n", "\n").strip()
+    value = many_lines(value) if name == "message" else one_line(value)
     if len(value) > MOST[name]:
         raise Refused(400, "Something in the form is too long.", f"{name} too long")
     if name in NEEDED and not value:
         raise Refused(400, "Please fill in your name, your email address and your message.", f"{name} empty")
-    for ch in value:
-        if ch in BIDI:
-            raise Refused(400, "The form holds characters it cannot take.", f"{name} has a direction control")
-        kind = unicodedata.category(ch)
-        if one_line and (kind in ("Cc", "Zl", "Zp") or ch in "\n\r"):
-            raise Refused(400, "The form holds characters it cannot take.", f"{name} has a line break or control character")
-        if not one_line and kind in ("Cc", "Zl", "Zp") and ch not in "\n\t":
-            raise Refused(400, "The form holds characters it cannot take.", f"{name} has a control character")
     return value
 
 
-def checked(event: dict, allowed: list[str]) -> tuple[dict, int]:
-    """(what was typed, as the four fields; the size of the body). Refused, with the reason, otherwise."""
-    headers = {str(k).lower(): v for k, v in (event.get("headers") or {}).items()}
-    kind = (headers.get("content-type") or "").split(";")[0].strip().lower()
-    if kind != "application/json":
-        raise Refused(415, "The form sends JSON.", "not json")
+def read(event: dict) -> tuple[dict, int]:
+    """(the JSON object sent, its size in bytes). Refused, with the reason, otherwise."""
     body = event.get("body") or ""
-    if not isinstance(body, str):
-        raise Refused(400, "The form could not be read.", "body is not text")
-    if len(body) > MOST_BYTES * 2:
+    if not isinstance(body, str) or len(body) > MOST_BYTES * 2:
         raise Refused(413, "That is too long to send.", "body too large")
     if event.get("isBase64Encoded"):
         try:
@@ -106,76 +93,73 @@ def checked(event: dict, allowed: list[str]) -> tuple[dict, int]:
         raise Refused(400, "The form could not be read.", "not valid json") from None
     if not isinstance(data, dict):
         raise Refused(400, "The form could not be read.", "not an object")
-    if set(data) - KNOWN:
-        raise Refused(400, "The form sent something it does not have.", "unknown field")
-    trap = data.get("website", "")
-    if trap not in ("", None):
-        raise Refused(200, None, "the hidden field was filled in")      # a program, not a person: told it went, and nothing is passed on
-    seconds = data.get("seconds")
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds != seconds:
-        raise Refused(400, "The form could not be read.", "no time on the page")
-    if seconds < FASTEST:
-        raise Refused(400, "That was sent very quickly. Please wait a moment, then send it again.", "sent too quickly")
-    if seconds > SLOWEST:
-        raise Refused(400, "The page has been open a long time. Please reload it and send again.", "page open too long")
-    fields = {"name": text(data, "name", True), "email": text(data, "email", True), "organisation": text(data, "organisation", True), "message": text(data, "message", False)}
-    if not EMAIL.fullmatch(fields["email"]) or len(fields["email"].split("@")[0]) > 64:
+    return data, len(raw)
+
+
+def checked(data: dict) -> dict:
+    fields = {name: field(data, name) for name in MOST}
+    email = fields["email"]
+    if not EMAIL.fullmatch(email) or len(email.split("@")[0]) > 64:
         raise Refused(400, "That email address does not look right.", "email not plausible")
-    return fields, len(raw)
+    return fields
 
 
-def letter(fields: dict) -> str:
-    return ("Someone registered their interest in hosted floors on openfactoryfloor.com.\n\n"
+def letter(fields: dict, domain: str) -> str:
+    return (f"Someone sent the form on {domain}.\n\n"
             f"Name: {fields['name']}\n"
             f"Email: {fields['email']}\n"
             f"Project or organisation: {fields['organisation'] or '(not given)'}\n\n"
-            f"What they would use a hosted floor for:\n{fields['message']}\n\n"
-            "Sent by the interest form's function. To answer, write to the email address above: not to this message.\n")
+            f"Message:\n{fields['message']}\n\n"
+            "Reply to this email to answer them: it goes to the address they gave.\n")
 
 
-def handle(event: dict, sns=None, env=None) -> dict:
+def handle(event: dict, ses=None, env=None) -> dict:
     env = os.environ if env is None else env
-    allowed = origins(env)
-    http = (event.get("requestContext") or {}).get("http") or {}
-    method = (http.get("method") or "").upper()
     headers = {str(k).lower(): v for k, v in (event.get("headers") or {}).items()}
-    origin = (headers.get("origin") or "").rstrip("/")
-    ours = origin in allowed
-    if method == "OPTIONS":
-        if not ours:
-            log(verdict="refused", why="preflight from another site")
-            return answer(403, {"error": "This form takes messages from its own site only."})
-        return answer(204, None, origin, {"Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "content-type", "Access-Control-Max-Age": "600"})
+    secret = env.get("ORIGIN_SECRET") or ""
+    given = headers.get("x-origin-secret") or ""
+    if not secret or not hmac.compare_digest(given.encode(), secret.encode()):
+        log(verdict="refused", why="not through the site")
+        return answer(403, {"error": "Forbidden."})
+    method = (((event.get("requestContext") or {}).get("http") or {}).get("method") or "").upper()
     if method != "POST":
         log(verdict="refused", why="not a POST")
-        return answer(405, {"error": "This address only takes the form."}, origin if ours else None, {"Allow": "POST, OPTIONS"})
-    if not ours:
-        log(verdict="refused", why="from another site")
-        return answer(403, {"error": "This form takes messages from its own site only."})
-    topic = env.get("TOPIC_ARN") or ""
-    if not topic:
-        log(verdict="refused", why="no topic set")
-        return answer(503, {"error": "The form is not open yet."}, origin)
+        return answer(405, {"error": "This address only takes the form."})
+    recipient, domain = env.get("RECIPIENT") or "", env.get("SITE_DOMAIN") or ""
+    if not recipient or not domain:
+        log(verdict="refused", why="the form has no recipient yet" if not recipient else "the form has no domain set")
+        return answer(503, {"error": "The form cannot take messages yet."})
     try:
-        fields, size = checked(event, allowed)
+        data, size = read(event)
+        trap, elapsed = data.get("website"), data.get("elapsed")
+        if trap not in (None, ""):
+            raise Refused(200, None, "the hidden field was filled in")
+        if isinstance(elapsed, bool) or not isinstance(elapsed, (int, float)) or elapsed != elapsed or elapsed < FASTEST:
+            raise Refused(200, None, "sent too quickly, or without the time on the page")
+        fields = checked(data)
     except Refused as no:
         log(verdict="refused", why=no.why)
-        return answer(no.status, {"ok": True} if no.status == 200 else {"error": no.words}, origin)
+        return answer(no.status, {"ok": True} if no.status == 200 else {"error": no.words})     # a program is told it went, and nothing is sent
     try:
-        (sns or client()).publish(TopicArn=topic, Subject=SUBJECT, Message=letter(fields))
-    except Exception as e:                               # what went wrong is named by its kind alone: AWS's words may repeat what was sent
-        log(verdict="failed", why="could not publish", kind=type(e).__name__)
-        return answer(502, {"error": "It could not be passed on just now."}, origin)
-    log(verdict="accepted", bytes=size)
-    return answer(200, {"ok": True}, origin)
+        (ses or client()).send_email(
+            FromEmailAddress=f'"{domain} website" <contact@{domain}>',
+            Destination={"ToAddresses": [recipient]},
+            ReplyToAddresses=[fields["email"]],
+            Content={"Simple": {"Subject": {"Data": f"Website enquiry: {fields['name']}", "Charset": "UTF-8"},
+                                "Body": {"Text": {"Data": letter(fields, domain), "Charset": "UTF-8"}}}})
+    except Exception as e:                               # named by its kind alone: AWS's words may repeat an address
+        log(verdict="failed", why="could not send", kind=type(e).__name__)
+        return answer(502, {"error": "It could not be sent just now."})
+    log(verdict="sent", bytes=size)
+    return answer(200, {"ok": True})
 
 
 def client():
-    global _sns
-    if _sns is None:
-        import boto3                                     # in Lambda's Python already; only needed when a message is passed on
-        _sns = boto3.client("sns")
-    return _sns
+    global _ses
+    if _ses is None:
+        import boto3                                     # in Lambda's Python already; only needed when a message is sent
+        _ses = boto3.client("sesv2")
+    return _ses
 
 
 def lambda_handler(event, context):

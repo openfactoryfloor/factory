@@ -67,7 +67,7 @@ python3 hosting/aws_floor.py update shop --keep-sign-ins on                     
 
 It costs what one small always-on App Runner service costs, for each floor, and a few pence of storage. A floor that keeps sign-ins has a KMS key of its own as well: about a dollar a month.
 
-**What it has been run against.** Everything the tool does is tested against a made-up AWS (`tests/test_hosting_aws.py`). The parts for several projects, for the secret and for keeping sign-ins, below, have so far been run against that only, and not yet against AWS itself: the first real run of each is a trial. The commands it sends are few and are named below, so they can be checked against AWS's own documentation.
+**What it has been run against.** Everything the tool does is tested against a made-up AWS (`tests/test_hosting_aws.py`). The parts for several projects, for the secret and for keeping sign-ins, below, were first run against that only. They have since been run against AWS itself, on the project's own floor: several projects on one floor and the secret by reference on 2 December 2026 (version 0.69.0), and keeping sign-ins on 2 and 3 December (versions 0.72.0 and 0.74.0), where a person signed in before an update was still signed in after the restart. What has not been run for real is said where it applies: a redeploy picking up a changed secret value, and `--keep-sign-ins off`. The commands it sends are few and are named below, so they can be checked against AWS's own documentation.
 
 ### Several projects on one floor
 

@@ -1258,6 +1258,8 @@ class Projects(app.Projects):
         job, failed = (said.get("jobs") or {}).get("reading"), self._failed(said)
         if job is None and failed is None:
             if not room.ask("reading", self.session):
+                if room.later:                           # (never within a request there: said, beside the reading there is)
+                    return {**old, "reading": False, "reading_failed": "A newer reading could not be asked for just now. Try again in a moment."}
                 return self._read(project)               # it cannot be left to be done: it is done now
             room.kick()
             held = self.kept.get((project, "report"))    # a kick that did it there and then has it already

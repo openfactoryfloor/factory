@@ -4,7 +4,6 @@ does when it cannot be built. AWS (DynamoDB, S3, KMS, Secrets Manager, Lambda's 
 That it answers as the HTTP server does is tests/test_on_lambda_same.py."""
 import base64
 import contextlib
-import datetime
 import io
 import json
 import os
@@ -551,6 +550,17 @@ class TheEntry(unittest.TestCase):
         del one["cookies"]                               # no list of AWS's: the header is what there is
         self.assertIn(b"cookie: from=a-header", on_lambda.as_request(one)[0])
 
+    def test_a_header_this_server_checks_sent_twice_matches_nothing_so_the_request_is_refused(self):
+        # AWS joins a header sent twice into one, with a comma; the HTTP server reads the first of the two. For the
+        # headers that say a request is this server's own page's, the joined one is neither value: refused.
+        handler = on_lambda.in_process(app.handler(same.Floor(), b"", None, app.Site(ADDRESS)))
+        act = lambda *headers: on_lambda.answer(handler, same.as_event("POST", "/api/v1/projects/example/shop/release", [("Host", HOST), ("Content-Type", "application/json"), *headers],      # noqa: E731
+                                                                         b"{}", "203.0.113.9", False))["statusCode"]
+        self.assertEqual(act(("X-Factory", "decide"), ("Origin", ADDRESS)), 200)
+        self.assertEqual(act(("X-Factory", "decide"), ("X-Factory", "decide"), ("Origin", ADDRESS)), 403)
+        self.assertEqual(act(("X-Factory", "decide"), ("Origin", ADDRESS), ("Origin", "https://evil.example")), 403)
+        self.assertEqual(act(("X-Factory", "decide"), ("Origin", "https://evil.example"), ("Origin", ADDRESS)), 403)
+
     def test_what_the_handler_did_not_foresee_is_answered_in_words_and_only_its_kind_is_logged(self):
         stub = Stub(self)
         status, said, _, headers = read(stub.copy(event("GET", "/boom")))
@@ -690,6 +700,22 @@ class AcrossAFreeze(unittest.TestCase):
                 room.clock = lambda: time.time() + app.KEPT_SECONDS + 1
             status, said, _, _ = read(copy(event("GET", f"/api/v1/projects/{SHOP}/state", cookies=(mine,))))
         self.assertEqual((status, said["reading"]), (200, True))             # aged: handed out as the older one it is, and a newer one left to be made
+
+    def test_a_reading_that_cannot_even_be_left_to_be_done_is_said_and_still_not_made_inside_the_request(self):
+        world = Function(self)
+        copy = world.copy()
+        mine = world.sign_in(copy)
+        read(copy(event("GET", f"/api/v1/projects/{SHOP}/state", cookies=(mine,))))
+        copy(on_lambda.JOBS)
+        floor = copy.signins.projects_for(mine.split("=", 1)[1]).floors[SHOP]
+        floor.clock.last += app.KEPT_SECONDS + 1          # the reading has aged
+        for room in copy.signins.rooms.values():
+            room.clock = lambda: time.time() + app.KEPT_SECONDS + 1
+        world.table.how, world.table.only = "ThrottlingException", lambda target, name: target == "PutItem" and "|room/" in name      # the table will not take the job
+        asked = world.api.asked
+        status, said, _, _ = read(copy(event("GET", f"/api/v1/projects/{SHOP}/state", cookies=(mine,))))
+        self.assertEqual((status, said["as_of"], said["reading"], said["reading_failed"]), (200, "2026-01-16T12:00:01Z", False, "A newer reading could not be asked for just now. Try again in a moment."))
+        self.assertEqual((len(world.read), world.api.asked), (1, asked))      # a long-lived copy would have read GitHub there and then
 
 
 if __name__ == "__main__":

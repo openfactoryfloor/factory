@@ -61,6 +61,8 @@ Everything the status report says, as data (`python3 -m factory.status --json` g
 
 `/projects/OWNER/REPO/access` says what GitHub lets that person do on the project: `standing` is `admin`, `write`, `read` or `none`, from the repository's own permissions. `could_decide` is true for `admin` and `write` on a project that is not archived. `archived` says whether it is: then nobody can change it, `could_decide` is false whatever the standing, and `may` never carries `decide`. `merge_kind` is how a merge from here would be made, in GitHub's word (`merge`, `squash` or `rebase`): the kind the factory file asks for with `merge:`, or, when it asks for none, a merge commit where the project allows one and otherwise the kind it does allow. `may` carries `decide` only when the server was started to allow it; otherwise this says what to expect. When the app acts, it acts as the person, so GitHub enforces the standing itself and its record names them; `could_decide` is a courtesy, not the lock.
 
+**On a server that leaves its readings to be done later** (a floor [on AWS Lambda](SERVERLESS.md#what-is-left-to-be-done-later)), `state` and `history` never wait for a reading of GitHub. Where there is an older reading it is given at once with `reading: true`, as on any server. Where there is none at all (a floor nobody has opened before) the answer is 503 with `error` in words and `reading: true`: a reading is being made, and asking again shortly will have it. "Read again" (`state?fresh=1`) answers the same two ways, and `cost` answers `working: true` at once.
+
 ## Deciding
 
 Off unless the server was started to allow it (`--decide`); `access.deciding` says which, and `access.may` then carries `decide` for someone GitHub lets write to a project that is not archived.

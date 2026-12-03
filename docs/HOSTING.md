@@ -31,6 +31,7 @@ docker run -p 8080:8080 \
 | `GITHUB_REPOSITORY` | The project, as `OWNER/REPO`. |
 | `GITHUB_REPOSITORIES` | In its place, for [several projects on one server](#several-projects-on-one-server): `OWNER/REPO,OWNER/REPO`, with commas between. |
 | `FACTORY_SIGN_IN_SECRET` | The GitHub App's client secret. Optional: with it people [sign in with one click](#signing-in-with-one-click); without it they type a code. **Only ever set here, in the environment.** |
+| `FACTORY_SIGN_IN_SECRET_FROM` | In its place, where the platform cannot hand a secret over that way (AWS Lambda): the name or ARN of the secret in AWS Secrets Manager. The copy reads it itself as it starts, with its own role, and does not start if it cannot: [the sign-in secret](SERVERLESS.md#the-sign-in-secret). Never both. |
 | `FACTORY_DECIDE` | `1` lets people decide from the page (merge, send back, release, go-ahead), each as themselves. Without it the app only looks. |
 | `FACTORY_LET_IN` | `write` (the default) or `read`: see below. |
 | `FACTORY_KEEP` | Where to keep the history across restarts: see [Keeping the history](#keeping-the-history). Optional. |
@@ -40,6 +41,8 @@ docker run -p 8080:8080 \
 The container listens on port 8080. Point the proxy's health check at `/healthz`, which answers `ok` and nothing else. Without a container the same thing is `python3 -m factory.app --hosted https://floor.example.com --sign-in Iv23... --repo OWNER/REPO`.
 
 ## On AWS, the same way every time
+
+There are two ways. The one below is a floor that is **always on** (App Runner): one small machine, paid for by the hour whether anybody looks or not. The other is a floor that **runs only while somebody is asking** (Lambda), set up by [`hosting/aws_serverless.py`](../hosting/aws_serverless.py) and described on its own page, with what it needs, what it costs and what has not yet been tried: [a floor that runs only when it is asked](SERVERLESS.md#on-aws-lambda). Neither tool touches the other's floors.
 
 [`hosting/aws_floor.py`](../hosting/aws_floor.py) sets a floor up on AWS App Runner by one command, and updates floors by another. It drives the `aws` command you are signed in with (`AWS_PROFILE` and `AWS_REGION` choose the account and region) and holds no secret.
 

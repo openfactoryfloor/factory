@@ -1902,8 +1902,9 @@ class Built:
     request handler (and, where people sign in, their sign-ins: `signins`). `main` listens with it; on AWS Lambda
     nothing listens, and on_lambda.py hands it one request at a time."""
 
-    def __init__(self, args, site: Site, projects: list, one_click: bool, shared: bool, make):
+    def __init__(self, args, site: Site, projects: list, one_click: bool, shared: bool, make, later=()):
         self.args, self.site, self.projects, self.one_click, self.shared, self._make, self.signins = args, site, projects, one_click, shared, make, None
+        self.later = list(later)     # tidying that need not be done before anybody is answered: for whoever runs this to do once, when it has the time
 
     def handler(self):
         made, self.signins = self._make()
@@ -2033,7 +2034,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     if not token and not args.sign_in:
         print("No GitHub access found: sign in with `gh auth login`, or set GITHUB_TOKEN to a token that can read the repository.", file=sys.stderr)
         return 2
-    history, staying, places = None, None, None
+    history, staying, places, later = None, None, None, []
     if args.keep:
         try:
             keeper = keep.keeper(args.keep, os.environ)
@@ -2058,7 +2059,10 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                 print(f"The store: {e}", file=sys.stderr, flush=True)
             print(f"This copy shares {table} with any other copy of this server, and keeps each project's history and cost report in {keeper}. Sessions are kept in the "
                   "table, every token locked by AWS KMS. People stay signed in across a restart.", flush=True)
-            stay.forget(keeper, say=lambda text: print(text, file=sys.stderr, flush=True))
+            # (Sign-ins an earlier run without a store kept in the bucket are removed. It is two asks of the bucket:
+            # a server that must be quick to start does it later, with its other work: `Built.later`.)
+            tidy = lambda: stay.forget(keeper, say=lambda text: print(text, file=sys.stderr, flush=True))      # noqa: E731
+            later.append(tidy) if (sharing or {}).get("later") else tidy()
         elif len(projects) == 1:                         # one project: kept where it always was
             history = kept_history.History(keeper=keeper, name=keep.name_for(project), say=said)
             print(f"The history is kept in {keeper}: " + ("what was kept has been read back." if history.reading else "nothing was kept there yet, or it could not be read."), flush=True)
@@ -2091,7 +2095,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                               address="https://" + site.host if site.hosted else "", staying=staying)
             return handler(None, page, signins, site, **how), signins
         return handler(Projects({project: token}, deciding=args.decide), page), None
-    return Built(args, site, projects, bool(secret), table is not None, make)
+    return Built(args, site, projects, bool(secret), table is not None, make, later)
 
 
 if __name__ == "__main__":

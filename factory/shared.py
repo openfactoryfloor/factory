@@ -83,6 +83,8 @@ ACT_WAIT = 30                    # how long a decision waits for somebody else's
 JOB_GRACE = 10                   # a reading left to be done and not begun by anybody after this long is done by the next request that wants it
 WATCH_GAPS = (60, 120, 240)      # on a copy that leaves its readings for later (`Room.later`), where every reading is a run that is paid for: after a
                                  # decision the first watch reads at once, the next no sooner than a minute after it, then two minutes, then four
+JOB_START = 15                   # on a copy that leaves its work for later: a job still waiting this long after it was left, with no copy at work on
+                                 # it, is asked for again (the run that was to do it never began). Sooner, or while a copy is at it, nobody is asked
 JOB_TRIES = 3                    # how many times one piece of work left to be done is begun. One that was begun this often and never ended (each
                                  # copy that took it died, or was cut off for taking too long) is not begun again: it is said to have failed
 FIRST = "This project is being read from GitHub for the first time here. It takes up to a minute: ask again shortly."
@@ -105,6 +107,21 @@ def change(store, key: str, how, until=None, tries: int = TRIES):
             return new
         time.sleep(random.uniform(0, 0.01 * (attempt + 1)))      # two copies that clashed do not clash again in step
     raise stores.Unreachable("The store was too busy to take a change. Try again in a moment.")
+
+
+def later_of(one, other):
+    """Of two readings, the one made later; `one` when it cannot be told. Each reading is numbered as it is begun
+    (`serial`: a counter in the store, the same for every copy, so no copy's clock comes into it). A reading
+    without a number (the store would not count just then, or it was kept before readings were numbered) is
+    ordered by the time written in it."""
+    if not isinstance(other, dict) or "as_of" not in other:
+        return one
+    if not isinstance(one, dict) or "as_of" not in one:
+        return other
+    a, b = one.get("serial"), other.get("serial")
+    if type(a) is int and type(b) is int and a != b:
+        return other if b > a else one
+    return other if str(other.get("as_of") or "") > str(one.get("as_of") or "") else one
 
 
 def quietly(work) -> None:
@@ -171,7 +188,7 @@ class SignIns(app.SignIns):
         # What the people let in to a project share is in the store too (`Room`, below). `places`: for each
         # project, (where its large things are kept, what its history is called there, what its cost report is).
         if places is not None and let_in:
-            self.rooms = {name: Room(name, app.LET_IN[let_in], store, *places[name], clock=clock, say=self.say, **({"own_clock": own_clock} if own_clock else {})) for name in self.projects}
+            self.rooms = {name: Room(name, app.LET_IN[let_in], store, *places[name], clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {})) for name in self.projects}
             self.room = self.rooms.get(self.project)
             self.make = make or self._person
             # What is left to be done later is done by whichever copy next has the chance (`run_jobs`). Here that is
@@ -1179,11 +1196,15 @@ class History(kept_history.History):
     as well. The object is written in the request that changed it, never behind the scenes. A failure to keep it
     is said once and stops nothing: it is a cache of GitHub's account."""
 
-    def __init__(self, place, name: str, say=None):
+    def __init__(self, place, name: str, say=None, lazy: bool = False):
         super().__init__()
         self.place, self.thing, self.tag, self.undone, self.busy, self.say, self.on_saved = place, name, None, [], threading.RLock(), say or (lambda text: None), None
         self.afresh = self.merged = None                 # which writing-afresh the kept history last went through, and whether this copy has added what it held to it
+        self.looked = False                              # has this copy looked for what is kept yet?
+        if lazy:                                         # not as the copy starts: when the project is first asked about (`catch_up`, which everything that uses it calls first)
+            return
         try:
+            self.looked = True
             self._load()
         except Exception as e:  # noqa: BLE001  begun empty: it is a cache
             self._tell("load", str(e) if isinstance(e, keep.KeepError) else f"What was kept could not be read back ({type(e).__name__}).")
@@ -1250,7 +1271,7 @@ class History(kept_history.History):
         with self.busy:
             if tag is not None and tag == self.tag:
                 return
-            was = self.merged
+            was, self.looked = self.merged, True
             try:
                 self._load()
             except Exception as e:  # noqa: BLE001
@@ -1269,7 +1290,7 @@ class History(kept_history.History):
             was = self.reading
             kept_history.History.add(self, report, steps, changes, shown)
             # The newest reading stands: one another copy kept since is not put back by an older one.
-            if shown and isinstance(was, dict) and str(was.get("as_of") or "") > str(report.get("as_of") or ""):
+            if shown and later_of(report, was) is not report:
                 with self.lock:
                     self.reading = was
         self._do(work)
@@ -1329,8 +1350,8 @@ class History(kept_history.History):
 class Room(app.Room):
     """What the people let in to one project share, kept in the store and the kept place (above)."""
 
-    def __init__(self, project: str, allowed: tuple, store, place, history_name: str, cost_name: str, clock=time.time, own_clock=time.monotonic, say=None):
-        super().__init__(allowed, History(place, history_name, say))
+    def __init__(self, project: str, allowed: tuple, store, place, history_name: str, cost_name: str, clock=time.time, own_clock=time.monotonic, say=None, lazy: bool = False):
+        super().__init__(allowed, History(place, history_name, say, lazy=lazy))
         self.project, self.store, self.place, self.cost_name, self.clock, self.own_clock = project, store, place, cost_name, clock, own_clock
         self.key, self.kick, self.woke = "room/" + project, (lambda: None), threading.Event()
         self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
@@ -1488,7 +1509,16 @@ class Projects(app.Projects):
         room = self.room
 
         def work():
+            if not room.history.looked:                  # (a copy that has not looked for what is kept yet: what is remembered of ended changes comes from it)
+                room.history.catch_up()
+            serial = None
+            try:                                         # numbered as it is begun, by the store, for every copy alike (`later_of`)
+                serial = room.store.count("made/" + project, 1)
+            except stores.StoreError:
+                pass
             report = app.status.gather(self.hubs[project], self._config(project), 7, keep_events=True, remembered=self._settled(project))
+            if serial is not None:
+                report = {**report, "serial": serial}
             found = app.history(report)
             room.history.catch_up(room.glance().get("history"))
             room.history.add(report, found["steps"], found["changes"], shown=everybodys)
@@ -1504,7 +1534,10 @@ class Projects(app.Projects):
             def share(said):                             # not when somebody decided something after it began: the reading that decision started is coming
                 if said.get("decided") is not None and began < said["decided"]:
                     return None
-                return {**said, "history": tag, "newest": {"began": began, "at": at, "as_of": report.get("as_of"), "tag": tag}}
+                was = said.get("newest")
+                if isinstance(was, dict) and later_of(report, was) is not report:      # a later reading is everybody's already: an earlier one that ended after it does not take its place
+                    return {**said, "history": tag} if said.get("history") != tag else None
+                return {**said, "history": tag, "newest": {"began": began, "at": at, "as_of": report.get("as_of"), "tag": tag, **({"serial": report["serial"]} if "serial" in report else {})}}
             quietly(lambda: room.alter(share))
             self.shared_one = report
         return report
@@ -1512,8 +1545,8 @@ class Projects(app.Projects):
     def _newest(self, said: dict, held) -> dict | None:
         """Everybody's newest reading, when it is young and newer than this person's own."""
         newest = said.get("newest")
-        if not isinstance(newest, dict) or self.room.clock() - newest["at"] >= app.KEPT_SECONDS or (held and newest["at"] <= self._wall(held[0])):
-            return None
+        if not isinstance(newest, dict) or self.room.clock() - newest["at"] >= app.KEPT_SECONDS or (held and later_of(held[1], newest) is held[1]):
+            return None                                  # (their own, when it is that very reading or a later one: it says what it cost them)
         reading = self.room.history.reading
         return {k: v for k, v in reading.items() if k != "github"} if isinstance(reading, dict) and "as_of" in reading else None
 
@@ -1534,9 +1567,16 @@ class Projects(app.Projects):
         if shared is not None:
             return self._honestly(shared, said, said["newest"]["at"])      # somebody else read it since, on whichever copy: GitHub is not asked again
         # (Their own reading is current only if nobody has decided anything since it was made, through any copy.)
-        if held and self.clock() - held[0] < app.KEPT_SECONDS and not (said.get("decided") is not None and self._wall(held[0]) < said["decided"]):
+        # (...and only if no later reading is everybody's. A copy never hands out a reading made before one it could know of.)
+        if held and self.clock() - held[0] < app.KEPT_SECONDS and not (said.get("decided") is not None and self._wall(held[0]) < said["decided"]) \
+                and later_of(held[1], said.get("newest")) is held[1]:
             return self._honestly(held[1], said, self._wall(held[0]))
+        # Nothing young: the latest reading this copy can know of is handed out while a newer one is made. That is
+        # the later of this person's own last reading here and the one in the kept history (which another copy
+        # may have made since: this copy's own is then from before it, perhaps from before a decision).
         old = held[1] if held else room.history.reading
+        if held and later_of(held[1], room.history.reading) is not held[1]:
+            old = {k: v for k, v in room.history.reading.items() if k != "github"}      # (what it cost is whoever made it's own)
         if afresh or not isinstance(old, dict) or "as_of" not in old:
             self.afresh.discard(project)
             if room.later:
@@ -1560,8 +1600,8 @@ class Projects(app.Projects):
                 return shared
             job, failed = (said.get("jobs") or {}).get("reading"), self._failed(said)
         elif job is not None:
-            if room.later:                               # (never within a request here: whoever runs the jobs is asked again)
-                room.kick()
+            if room.later:                               # (never within a request here: whoever runs the jobs is asked again, if no run has begun)
+                self._nudge("reading", job)
             elif wall - job["asked"] >= JOB_GRACE:       # left to be done, and nobody has had the chance: this request does it, if nobody is
                 done = self._do("reading", lambda: self.run("reading"))
                 if done is not NOT_MINE and done is not None:
@@ -1582,7 +1622,7 @@ class Projects(app.Projects):
         if job is None and failed is None and not room.ask("reading", self.session):
             raise app.CannotAnswer("The reading could not be asked for just now. Try again in a moment.")
         if failed is None:
-            room.kick()
+            room.kick() if job is None else self._nudge("reading", job)
         if old is None:
             if failed is not None:                       # their first reading failed a moment ago: said as it would have been, and not tried again at once
                 raise app.CannotAnswer(failed["why"])
@@ -1605,8 +1645,22 @@ class Projects(app.Projects):
         if job is None and failed is None:
             return report
         if job is not None:
-            self.room.kick()
+            self._nudge("reading", job)
         return {**report, "reading": job is not None, "reading_failed": failed["why"] if failed else None}
+
+    def _nudge(self, kind: str, job) -> None:
+        """A job somebody else's request left is still there. Where a run is asked for and paid for (`Room.later`),
+        one more is asked for only when the first plainly never began: the job has waited JOB_START seconds and
+        no copy holds its lease. Otherwise every ask the page makes while a reading takes its minute would start
+        a run that finds it taken. (On a long-lived copy asking is free: its own thread is told, as before.)"""
+        room = self.room
+        if not room.later:
+            return room.kick()
+        try:
+            if room.clock() - job["asked"] >= JOB_START and not room.store.leased(f"job/{kind}/{room.project}"):
+                room.kick()
+        except (stores.StoreError, KeyError, TypeError):
+            pass
 
     def _failed(self, said: dict) -> dict | None:
         """Why this person's last reading failed, when it did so in the last five minutes: it is not tried again sooner."""
@@ -1673,7 +1727,11 @@ class Projects(app.Projects):
                 # who has just decided is owed, and each later one further from the last (WATCH_GAPS). An ask
                 # that comes sooner is answered with the reading there is, and nothing is marked out of date.
                 watched = {k: v for k, v in (said.get("watched") or {}).items() if wall - v["at"] < app.ASKED_SECONDS}
-                before = None if decided else watched.get(str(self.session))
+                # (That they have just decided is in the store, for whichever copy the watch reaches, and is taken
+                # out by the first watch. The copy the decision was pressed on remembers it as well: that is not a
+                # second decision, and does not begin the spacing again.)
+                anew = str(self.session) in (said.get("prompt") or {}) or (mine[0] and str(self.session) not in watched)
+                before = None if anew else watched.get(str(self.session))
                 if before is not None and wall - before["at"] < WATCH_GAPS[min(before["n"], len(WATCH_GAPS)) - 1]:
                     mine[1] = True
                     return None
@@ -1743,7 +1801,7 @@ class Projects(app.Projects):
             if not fresh and job is None and failed is None and not room.ask("cost", self.session):
                 raise stores.Unreachable("")
             if not fresh and failed is None:
-                room.kick()
+                room.kick() if job is None else self._nudge("cost", job)
                 if not room.later:                       # (a copy that leaves its work for later answers `working` at once: the page asks again)
                     room.wait_for("cost", app.COST_WAIT)
                 cost, fresh, job, failed = stands()

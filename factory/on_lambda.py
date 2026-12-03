@@ -20,7 +20,11 @@ caller, so the handler is built never to look at one (app.handler, `proxied=Fals
 NOTHING HAPPENS BETWEEN REQUESTS. Lambda freezes the process when the answer has gone, for minutes or hours, and
 may run several copies at once. So:
 
-  - Everything is built once for each copy, before its first request (`Copy.ready`), and kept.
+  - Everything is built once for each copy and kept (`Copy.ready`): at its first event, not as the module is
+    loaded. Lambda allows ten seconds for loading, and a copy that overran them would be started again and
+    again; an event has the function's whole timeout. Building asks AWS for as little as it can (the secret,
+    when one is named, and one read of the table). Each project's history is fetched from the bucket when that
+    project is first asked about, and tidying up after an earlier way of running is left for a run of the jobs.
   - What is left to be done later (a reading of GitHub, a cost report: shared.py's JOBS) is never done inside a
     request, not even the first reading of a project. When a request leaves a job, this copy asks Lambda, before
     it answers, to run THIS function once more without waiting for it (`Copy._invoke`), with a small event of our
@@ -54,7 +58,8 @@ from . import app, keep, kept, signin
 
 JOBS = {"factory": "jobs"}       # our own event: do what was left to be done, and end
 AGAIN_SECONDS = 15               # a copy that could not be built tries again no sooner than this
-INVOKE_TIMEOUT = 3               # seconds to ask Lambda to run the jobs. It answers in a few hundredths of one
+INVOKE_TIMEOUT = 2               # seconds to ask Lambda to run the jobs. It answers in a few hundredths of one, and a request waits no longer on it:
+                                 # an ask that is lost only delays the job, which is still in the store
 LARGEST = 4_400_000              # bytes of one answer's body. Lambda takes 6 MB for a whole answer, and the body is sent as base64 (a third larger)
 METHOD = re.compile(r"[A-Z]{1,16}")
 TARGET = re.compile(r"/[!-~]{0,8000}")                   # a path and its question: plain characters, no space, nothing that could end a line
@@ -213,7 +218,7 @@ class Copy:
         self.environ, self.build, self.opener, self.clock = environ, build, opener, clock
         self.say = say or (lambda text: print(text, file=sys.stderr, flush=True))
         self.access = keep.Access(access)
-        self.handler, self.signins, self.tried, self.wanted, self.in_jobs, self.told = None, None, None, False, False, set()
+        self.handler, self.signins, self.tried, self.wanted, self.in_jobs, self.told, self.chores = None, None, None, False, False, set(), []
         # The app takes the client secret out of the environment as it reads it. Held here as well, in memory and
         # nowhere else, so that a copy that has to build itself a second time is built with the same sign-in.
         self._secret = environ.get("FACTORY_SIGN_IN_SECRET") or ""
@@ -239,7 +244,7 @@ class Copy:
                 self._tell("build", "This copy could not be built from its settings (why is said above). Every request is answered 503 until it can be; it tries again in a quarter of a minute.")
                 return False
             handler = in_process(made.handler())
-            self.handler, self.signins = handler, made.signins
+            self.handler, self.signins, self.chores = handler, made.signins, list(getattr(made, "later", ()))
             self.told.clear()
             self.say(f"The factory floor for {', '.join(made.projects)} answers at https://{made.site.host}/ on AWS Lambda. People sign in with GitHub "
                      f"({'one click' if made.one_click else 'a code to type'}). Readings and cost reports are left to be done by a run of this function of their own.")
@@ -260,8 +265,9 @@ class Copy:
 
     def _invoke(self) -> None:
         """Ask Lambda to run this function once more, for the jobs. It never fails a request: if Lambda cannot be
-        asked the job is still in the store, and the next request that finds it there asks again. Asked once
-        more when the first try never reached Lambda, and no more."""
+        asked the job is still in the store, and a later request that finds it waiting asks again. Asked once
+        more when the first try failed at once without reaching Lambda; never after a try that was waited out,
+        so a silent Lambda holds a request up for INVOKE_TIMEOUT seconds and no longer."""
         function, region = self.environ.get("AWS_LAMBDA_FUNCTION_NAME") or "", self.environ.get("AWS_REGION") or ""
         if not FUNCTION.fullmatch(function) or not keep.REGION.fullmatch(region):
             return self._tell("invoke", "The jobs could not be started: this function does not know its own name and region.")
@@ -280,6 +286,8 @@ class Copy:
                 break
             except Exception as e:  # noqa: BLE001
                 why = type(e).__name__
+                if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
+                    break
         self._tell("invoke", f"The jobs could not be started ({why}). What was left to be done is still in the store; the next request that finds it asks again.")
 
     def __call__(self, event, context=None) -> dict:
@@ -289,6 +297,11 @@ class Copy:
                 return {"factory": "jobs", "done": 0, "ready": False}
             self.in_jobs = True
             try:
+                while self.chores:                       # what was put off as the copy was built: once, here, where nobody waits for an answer
+                    try:
+                        self.chores.pop()()
+                    except Exception:  # noqa: BLE001  tidying that failed is tidying another copy will do
+                        pass
                 return {"factory": "jobs", "done": self.signins.run_jobs()}
             except Exception as e:  # noqa: BLE001  the jobs are still in the store
                 self.say(f"The jobs could not be run ({type(e).__name__}).")
@@ -323,6 +336,5 @@ def handler(event, context=None):
     return COPY(event, context)
 
 
-if os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):           # on Lambda: built as the copy starts, before its first request
+if os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):           # on Lambda: the copy is made as the module loads, and asks nobody anything until its first event
     COPY = Copy()
-    COPY.ready()

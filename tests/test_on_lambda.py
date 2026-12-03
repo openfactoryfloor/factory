@@ -188,6 +188,48 @@ class BuiltOnce(OnLambda):
             self.assertNotIn(secret, self.world.everything_said())
 
 
+class AColdStart(OnLambda):
+    def test_loading_the_module_asks_nobody_anything_and_the_copy_is_built_at_its_first_event(self):
+        source = pathlib.Path(on_lambda.__file__).read_text()
+        self.assertNotIn(".ready()", source.split("COPY = None")[1])          # nothing is built as the module loads: Lambda allows that ten seconds
+        made = on_lambda.Copy()
+        self.assertEqual((self.world.secrets.asked, self.world.table.asked, self.world.s3.asked, self.world.kms.asked, self.world.gh.asked), ([], [], [], [], []))
+        self.assertEqual(read(made(event("GET", "/healthz")))[0], 200)
+        # Built: the secret was read, the table asked once whether it is there, and that is all. Not the bucket.
+        self.assertEqual(self.world.secrets.asked, [("floor/sign-in", 5)])
+        self.assertEqual([(op, name.split("|")[1]) for op, name, *_ in self.world.table.asked], [("GetItem", "usual")])
+        self.assertEqual((self.world.s3.asked, self.world.kms.asked, self.world.gh.asked), ([], [], []))
+
+    def test_a_projects_history_is_fetched_when_the_project_is_first_asked_about(self):
+        mine = self.world.sign_in(self.copy)
+        read(self.copy(event("GET", "/api/v1/me", cookies=(mine,))))
+        read(self.copy(event("GET", "/api/v1/projects", cookies=(mine,))))
+        self.assertEqual(self.world.s3.asked, [])        # signing in and listing the projects wanted nothing of the bucket
+        self.get("state", mine)
+        self.assertEqual([(method, path) for method, path, _ in self.world.s3.asked], [("GET", "/shop/example__shop.history.json")])
+
+    def test_a_bucket_that_cannot_be_reached_does_not_stop_a_copy_starting_or_answering(self):
+        self.world.s3.how = "down"
+        made = self.world.copy()
+        self.assertEqual(read(made(event("GET", "/api/v1/me")))[0], 200)
+        mine = self.world.sign_in(made)
+        self.assertEqual(self.get("state", mine, copy=made)[:2], (503, {"error": shared.FIRST, "reading": True}))      # said as it is: no reading yet, and one left to be made
+        self.world.s3.how = None
+        made(on_lambda.JOBS)
+        self.assertEqual(self.get("state", mine, copy=made)[0], 200)
+
+    def test_tidying_up_after_an_earlier_way_of_running_waits_for_a_run_of_the_jobs(self):
+        self.world.s3.held["/shop/sign-ins.json"] = '{"format": 1, "server": "x", "sessions": [{"session": "x"}]}'      # kept by a floor that ran without a store
+        made = self.world.copy()
+        read(made(event("GET", "/")))
+        self.assertEqual(self.world.s3.asked, [])        # not before anybody is answered
+        made(on_lambda.JOBS)
+        self.assertEqual(self.world.s3.held["/shop/sign-ins.json"], '{"format": 1, "sessions": []}')
+        asked = len(self.world.s3.asked)
+        made(on_lambda.JOBS)
+        self.assertEqual(len(self.world.s3.asked), asked)                     # once for a copy
+
+
 class WhoIsCalling(OnLambda):
     def begin(self, source, forwarded=None):
         return read(self.copy(event("GET", "/signin/start", (("X-Forwarded-For", forwarded),) if forwarded else (), source=source)))[0]
@@ -321,13 +363,13 @@ class Jobs(OnLambda):
             self.copy(on_lambda.JOBS)
             return len(self.world.read) > before_
         self.assertEqual(read(self.copy(event("POST", shop + "go-ahead", OWN, b'{"request": 7}', cookies=(self.mine,))))[0], 200)
-        # The page asks 20 seconds after the decision, then every half minute or so, for twelve minutes.
-        made = [watch(20), *[watch(36) for _ in range(19)]]
-        self.assertEqual([n for n, new in enumerate(made) if new], [0, 2, 6, 13])      # at 20 s, then 72 s, 144 s and 252 s after the one before: four readings where there were twenty
+        # The page asks 20 seconds after the decision, then every half minute, for twelve minutes: 24 asks.
+        made = [watch(20), *[watch(30) for _ in range(23)]]
+        self.assertEqual([n for n, new in enumerate(made) if new], [0, 2, 6, 14, 22])      # at 20 s, then 60, 120, 240 and 240 s after the one before: five readings where there were twenty-four
         self.assertEqual(self.get("state", self.mine)[1].get("reading"), None)       # an ask that came too soon was given the reading there is, as it is
         # Another decision begins again: its first watch reads at once.
         self.assertEqual(read(self.copy(event("POST", shop + "go-ahead", OWN, b'{"request": 8}', cookies=(self.mine,))))[0], 200)
-        self.assertEqual([watch(20), watch(36)], [True, False])
+        self.assertEqual([watch(20), watch(30)], [True, False])
 
     def test_a_run_with_nothing_to_do_asks_the_store_twice_and_nobody_else(self):
         self.get("state", self.mine)
@@ -384,20 +426,65 @@ class Jobs(OnLambda):
         read(self.copy(event("GET", f"/api/v1/projects/{SHOP}/state?fresh=1", cookies=(self.mine,))))      # asked for again by a person, it is a new job
         self.assertEqual(self.world.copy()(on_lambda.JOBS), {"factory": "jobs", "done": 1})
 
+    def later(self, seconds, *copies):
+        """Move the wall's clock on, for the rooms and for what each copy remembers by itself."""
+        self.wall = getattr(self, "wall", None) or [time.time()]
+        self.wall[0] += seconds
+        for copy in copies or (self.copy,):
+            copy.ready()
+            copy.signins.own_clock.clock = lambda: self.wall[0]
+            for room in copy.signins.rooms.values():
+                room.clock = lambda: self.wall[0]
+
     def test_a_request_is_answered_all_the_same_when_lambda_cannot_be_asked(self):
-        for how, tries in ((403, 1), (429, 1), (500, 1), ("down", 2)):       # Lambda's own no is not asked again at once; a try that never reached it is, once
-            self.world.api.how, asked = how, self.world.api.asked
-            self.assertEqual(self.get("state", self.mine)[:2], (503, {"error": shared.FIRST, "reading": True}))
-            self.assertEqual(self.world.api.asked - asked, tries, how)
-        self.assertEqual(self.world.log().count("The jobs could not be started"), 1)      # said once, not at every request
+        self.world.api.how = 403
+        self.assertEqual(self.get("state", self.mine)[:2], (503, {"error": shared.FIRST, "reading": True}))      # the request that left the job asked, and was refused
+        self.assertEqual((self.world.api.asked, len(self.world.api.invoked)), (1, 0))
         self.assertIn("The jobs could not be started (HTTP 403). What was left to be done is still in the store", self.world.log())
         self.world.api.how = None
-        self.get("state", self.mine)                     # the next request finds the job still there, and asks again
+        for _ in range(3):                               # the page asks again at once and again: the job has not waited long, and Lambda is not asked for it
+            self.assertEqual(self.get("state", self.mine)[0], 503)
+        self.assertEqual(self.world.api.asked, 1)
+        self.later(shared.JOB_START + 1)                 # it has waited longer than a run takes to begin, and no copy is at work on it: asked for again
+        self.assertEqual(self.get("state", self.mine)[0], 503)
         self.assertEqual(len(self.world.api.invoked), 1)
         self.copy(on_lambda.JOBS)
         self.assertEqual(self.get("state", self.mine)[0], 200)
         for secret in (made_up_aws.AWS_WORDS, made_up_aws.ACCESS["secret"]):
             self.assertNotIn(secret, self.world.log())
+
+    def test_asks_while_a_copy_is_at_work_on_a_job_start_no_more_runs_however_long_it_takes(self):
+        self.get("state", self.mine)
+        self.assertEqual(self.world.api.asked, 1)
+        owner = "a-copy-at-work"
+        self.assertTrue(self.copy.signins.store.lease(f"job/reading/{SHOP}", owner, 3600))
+        for _ in range(8):                               # the page asks every few seconds for a minute and more
+            self.later(8)
+            self.assertEqual(self.get("state", self.mine)[0], 503)
+            self.assertEqual(self.get("history", self.mine)[0], 503)
+        self.assertEqual(self.world.api.asked, 1)        # one run was asked for: by the request that left the job
+        self.copy.signins.store.release(f"job/reading/{SHOP}", owner)      # the copy died, and its lease has gone
+        self.get("state", self.mine)
+        self.assertEqual(self.world.api.asked, 2)
+
+    def test_the_same_holds_for_read_again_and_for_the_cost(self):
+        self.get("state", self.mine)
+        self.copy(on_lambda.JOBS)
+        asked = self.world.api.asked
+        for what in ("state?fresh=1", "state", "state", "cost", "cost", "cost", "history"):
+            read(self.copy(event("GET", f"/api/v1/projects/{SHOP}/{what}", cookies=(self.mine,))))
+        self.assertEqual(self.world.api.asked - asked, 2)                    # one for the reading, one for the cost: each by the request that left it
+
+    def test_lambda_that_does_not_answer_holds_a_request_up_for_two_seconds_and_is_not_asked_twice(self):
+        waited = []
+
+        def silent(req, timeout):
+            waited.append(timeout)
+            raise TimeoutError("timed out")
+        self.world.api.__class__ = type("Silent", (made_up_aws.Functions,), {"__call__": lambda self_, req, timeout: silent(req, timeout)})
+        self.assertEqual(self.get("state", self.mine)[0], 503)
+        self.assertEqual(waited, [2])
+        self.assertIn("The jobs could not be started (TimeoutError)", self.world.log())
 
     def test_the_first_try_that_never_reached_lambda_is_made_once_more(self):
         self.world.api.how, self.world.api.times = "down", 1
@@ -604,7 +691,7 @@ class TheEntry(unittest.TestCase):
         stub.copy(event("GET", "/"))
         self.assertEqual(stub.api.asked, 0)
         stub.copy(event("GET", "/leave"))
-        self.assertEqual(stub.api.invoked, [("factory-floor-shop", {"factory": "jobs"}, 3)])
+        self.assertEqual(stub.api.invoked, [("factory-floor-shop", {"factory": "jobs"}, 2)])
         stub.copy(event("GET", "/"))                     # what one request left is not asked for again by the next
         self.assertEqual(stub.api.asked, 1)
 

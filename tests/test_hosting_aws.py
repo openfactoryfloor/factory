@@ -1,9 +1,12 @@
 """hosting/aws_floor.py: floors on AWS made and updated the same way every time. AWS itself is made up here."""
 import contextlib
+import copy
+import datetime
 import importlib.util
 import io
 import json
 import pathlib
+import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -16,6 +19,11 @@ SECRET = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:floor/sign-in-AbCdEf
 OTHER = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:floor/next-GhIjKl"
 TRUST = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "tasks.apprunner.amazonaws.com"}, "Action": "sts:AssumeRole",
                                                  "Condition": {"StringEquals": {"aws:SourceAccount": ACCOUNT}}}]}
+
+
+def hours_ago(n):
+    """A date as IAM writes one, n hours before now."""
+    return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=n)).isoformat(timespec="seconds")
 
 
 def key_meta(n=1, **more):
@@ -60,6 +68,14 @@ class Cloud:
         self.services, self.images, self.did, self.roles, self.bucket, self.zone, self.domains = {s["ServiceName"]: s for s in services}, set(images), [], {"AppRunnerECRAccessRole"}, False, [], {}
         self.inline, self.rolls_back, self.owner_asked, self.tagged = {}, False, [], False
         self.other_tags, self.holds, self.rules, self.stops_at = [], False, [], None      # of the bucket; and a command at which the run is cut short
+        self.changes_left, self.deletes_in = None, 2     # or how many more changes go through before the run is cut short
+        # What `delete` asks of: each service's and each role's tags (this tool's own, unless a test says otherwise),
+        # managed policies attached to a role, App Runner's operations, and services being deleted (polls left).
+        self.service_tags, self.role_tags, self.attached, self.operations, self.deleting = {}, {}, {}, {}, {}
+        # Where and when IAM says each role was last used (a floor that is there used its own here, an hour ago), and
+        # a permissions boundary put on a role by somebody.
+        self.created = {}                                # when roles made by the tool here were made
+        self.last_used, self.boundary = {made["ServiceName"]: {"Region": REGION, "LastUsedDate": hours_ago(1)} for made in services}, {}
         # Secrets are known by name and by whole name, and have no value at all: there is nothing here to hand over.
         self.asked = []                                  # every command, asking or changing
         self.secrets, self.secrets_asked, self.trust, self.leave, self.refuses_leave = {"floor/sign-in": {"ARN": SECRET}, "floor/next": {"ARN": OTHER}}, [], {}, {}, False
@@ -94,10 +110,24 @@ class Cloud:
         if what == "sts get-caller-identity":
             return Done(ACCOUNT)
         if what == "apprunner list-services":
-            return Done({"ServiceSummaryList": [{"ServiceName": n, "ServiceArn": s["ServiceArn"]} for n, s in self.services.items()] + [{"ServiceName": "someone-elses", "ServiceArn": "arn:other"}]})
+            return Done({"ServiceSummaryList": [{"ServiceName": n, "ServiceArn": s["ServiceArn"], "Status": s["Status"]} for n, s in self.services.items()]
+                         + [{"ServiceName": "someone-elses", "ServiceArn": "arn:other", "Status": "RUNNING"}]})
         if what == "apprunner describe-service":
-            found = next(s for s in self.services.values() if s["ServiceArn"] == arg("--service-arn"))
+            found = next((s for s in self.services.values() if s["ServiceArn"] == arg("--service-arn")), None)
+            if found is not None and found["ServiceArn"] in self.deleting:       # App Runner deleting it: a while, then gone
+                if self.deleting[found["ServiceArn"]] <= 0:
+                    del self.services[found["ServiceName"]], self.deleting[found["ServiceArn"]]
+                    self.domains.pop(found["ServiceArn"], None)
+                    found = None
+                else:
+                    self.deleting[found["ServiceArn"]] -= 1
+            if found is None:
+                return Done(code=254, err="An error occurred (ResourceNotFoundException) when calling the DescribeService operation: no such service")
             return Done(found["Status"]) if "--query" in a else Done({"Service": found})
+        if what == "apprunner list-tags-for-resource":
+            return Done({"Tags": self.service_tags.get(arg("--resource-arn"), [{"Key": "project", "Value": "factory"}])})
+        if what == "apprunner list-operations":
+            return Done({"OperationSummaryList": self.operations.get(arg("--service-arn"), [])})
         if what == "ecr describe-images":
             return Done({"imageDetails": [{}]}) if arg("--image-ids").split("=")[1] in self.images else Done(code=254, err="An error occurred (ImageNotFoundException)")
         if what == "s3api head-bucket":
@@ -136,22 +166,53 @@ class Cloud:
             return Done(code=254, err="An error occurred (ServiceUnavailable)")
         if what == "iam get-role":
             role = arg("--role-name")
-            return Done({"Role": {"Arn": f"arn:aws:iam::{ACCOUNT}:role/{role}", "AssumeRolePolicyDocument": self.trust.get(role, TRUST)}}) if role in self.roles else Done(code=254, err="An error occurred (NoSuchEntity)")
+            return Done({"Role": {"Arn": f"arn:aws:iam::{ACCOUNT}:role/{role}", "AssumeRolePolicyDocument": self.trust.get(role, TRUST), "Tags": self.role_tags.get(role, [{"Key": "project", "Value": "factory"}]),
+                                  "CreateDate": self.created.get(role, hours_ago(24 * 30)),      # a role that is there was made a month ago, unless made here
+                                  **({"RoleLastUsed": self.last_used[role]} if role in self.last_used else {}),
+                                  **({"PermissionsBoundary": {"PermissionsBoundaryType": "Policy", "PermissionsBoundaryArn": self.boundary[role]}} if role in self.boundary else {})}}) \
+                if role in self.roles else Done(code=254, err="An error occurred (NoSuchEntity)")
         if what == "iam list-role-policies":
             return Done({"PolicyNames": self.inline.get(arg("--role-name"), [])})
         if what == "iam list-attached-role-policies":
-            return Done({"AttachedPolicies": []})
+            return Done({"AttachedPolicies": self.attached.get(arg("--role-name"), [])})
         if what == "apprunner list-auto-scaling-configurations":
             return Done({"AutoScalingConfigurationSummaryList": []})
         if what == "apprunner describe-custom-domains":
             arn = arg("--service-arn")
-            return Done({"DNSTarget": "abc.awsapprunner.com", "CustomDomains": [{"DomainName": d, "CertificateValidationRecords": [{"Name": "_x." + d + ".", "Type": "CNAME", "Value": "_y.acm-validations.aws."}]}
+            return Done({"DNSTarget": "abc.awsapprunner.com", "CustomDomains": [{"DomainName": d, "Status": "active", "CertificateValidationRecords": [{"Name": "_x." + d + ".", "Type": "CNAME", "Value": "_y.acm-validations.aws."}]}
                                                                                  for d in self.domains.get(arn, [])]})
         if what == "route53 list-resource-record-sets":
-            return Done({"ResourceRecordSets": [r for r in self.zone if r["Name"] >= arg("--start-record-name")][:1]})
+            return Done({"ResourceRecordSets": [r for r in sorted(self.zone, key=lambda r: r["Name"]) if r["Name"] >= arg("--start-record-name")][:1]})
+        if what == "route53 change-resource-record-sets":      # all of a batch or none of it, and a DELETE only of a record exactly as it is
+            changes = json.loads(arg("--change-batch"))["Changes"]
+            if any(c["Action"] == "DELETE" and c["ResourceRecordSet"] not in self.zone for c in changes):
+                return Done(code=254, err="An error occurred (InvalidChangeBatch): Tried to delete resource record set but it was not found")
         if what == "iam put-role-policy" and ((arg("--policy-name") == "read-sign-in-secret" and self.refuses_leave) or (arg("--policy-name") == "lock-sign-ins" and self.refuses_key_leave)):
             return Done(code=254, err="An error occurred (AccessDenied) when calling the PutRolePolicy operation: not allowed")
+        if self.changes_left is not None:                # the run is cut short here: this change is not made
+            if self.changes_left <= 0:
+                return Done(code=254, err="An error occurred (ServiceUnavailable)")
+            self.changes_left -= 1
         self.did.append(a[:-2])                          # without the trailing --output json
+        if what == "route53 change-resource-record-sets":
+            for c in json.loads(arg("--change-batch"))["Changes"]:
+                record = c["ResourceRecordSet"]
+                self.zone = [r for r in self.zone if (r["Name"], r["Type"]) != (record["Name"], record["Type"])] + ([record] if c["Action"] == "UPSERT" else [])
+        if what == "apprunner disassociate-custom-domain":
+            self.domains[arg("--service-arn")].remove(arg("--domain-name"))
+        if what == "apprunner delete-service":
+            found = next(s for s in self.services.values() if s["ServiceArn"] == arg("--service-arn"))
+            found["Status"], self.deleting[found["ServiceArn"]] = "OPERATION_IN_PROGRESS", self.deletes_in
+            self.operations[found["ServiceArn"]] = [{"Type": "DELETE_SERVICE", "Status": "IN_PROGRESS"}, *self.operations.get(found["ServiceArn"], [])]
+        if what == "iam tag-role":
+            given = json.loads(arg("--tags"))
+            had = [t for t in self.role_tags.get(arg("--role-name"), [{"Key": "project", "Value": "factory"}]) if t["Key"] not in {g["Key"] for g in given}]
+            self.role_tags[arg("--role-name")] = had + given
+        if what == "iam delete-role":
+            if self.inline.get(arg("--role-name")) or self.attached.get(arg("--role-name")):
+                del self.did[-1]
+                return Done(code=254, err="An error occurred (DeleteConflict): Cannot delete entity, must delete policies first.")
+            self.roles.discard(arg("--role-name"))
         if what == "iam put-role-policy":
             self.inline.setdefault(arg("--role-name"), [])
             if arg("--policy-name") not in self.inline[arg("--role-name")]:
@@ -180,6 +241,8 @@ class Cloud:
             self.rules = json.loads(arg("--lifecycle-configuration"))["Rules"]
         if what == "iam create-role":
             self.roles.add(arg("--role-name"))
+            self.role_tags[arg("--role-name")] = json.loads(arg("--tags"))
+            self.created[arg("--role-name")] = hours_ago(0)
             return Done({"Role": {"Arn": f"arn:aws:iam::{ACCOUNT}:role/" + arg("--role-name")}})
         if what == "apprunner create-auto-scaling-configuration":
             return Done({"AutoScalingConfiguration": {"AutoScalingConfigurationArn": "arn:one"}})
@@ -187,6 +250,7 @@ class Cloud:
             name = arg("--service-name")
             self.services[name] = {"ServiceName": name, "ServiceArn": "arn:svc/" + name[len("factory-floor-"):], "Status": "RUNNING", "SourceConfiguration": json.loads(arg("--source-configuration")),
                                    "InstanceConfiguration": json.loads(arg("--instance-configuration"))}
+            self.service_tags[self.services[name]["ServiceArn"]] = json.loads(arg("--tags"))
             return Done({"Service": self.services[name]})
         if what == "apprunner associate-custom-domain":
             self.domains.setdefault(arg("--service-arn"), []).append(arg("--domain-name"))
@@ -1079,8 +1143,9 @@ class SignInsKept(unittest.TestCase):
         ran = []
         aws = floor.Aws(run=lambda *a, **k: ran.append(a) or Done({}), say=lambda text: None)
         for asked in (("s3api", "get-object", "--bucket", "x", "--key", "y", "out"), ("s3api", "put-object"), ("s3api", "delete-bucket"), ("s3", "cp", "s3://x/y", "."), ("s3", "rm", "s3://x"),
-                      ("ec2", "describe-instances"), ("ssm", "get-parameter", "--name", "x"), ("iam", "create-user"), ("iam", "delete-role"), ("iam", "create-access-key"),
-                      ("sts", "assume-role"), ("lambda", "invoke"), ("dynamodb", "scan"), ("apprunner", "delete-service"), ("ecr", "batch-delete-image"), ("route53", "delete-hosted-zone"),
+                      ("ec2", "describe-instances"), ("ssm", "get-parameter", "--name", "x"), ("iam", "create-user"), ("iam", "delete-user"), ("iam", "detach-role-policy"), ("iam", "create-access-key"),
+                      ("sts", "assume-role"), ("lambda", "invoke"), ("dynamodb", "scan"), ("apprunner", "delete-auto-scaling-configuration"), ("apprunner", "delete-connection"),
+                      ("ecr", "batch-delete-image"), ("ecr", "delete-repository"), ("route53", "delete-hosted-zone"), ("s3api", "delete-object"), ("kms", "schedule-key-deletion"), ("kms", "delete-alias"),
                       ("logs", "get-log-events"), ("configure", "export-credentials"), ("secretsmanager", "get-secret-value"), ("kms", "decrypt")):
             with self.assertRaises(floor.Stop, msg=asked):
                 aws(*asked)
@@ -1137,6 +1202,451 @@ class SignInsKept(unittest.TestCase):
         cloud.stops_at = None
         code, said = run(cloud, *self.ARGS, "--keep-sign-ins", "on")
         self.assertEqual((code, len(cloud.made_keys), env_of(cloud, "shop")["FACTORY_SESSIONS_KEY"]), (0, 1, KEY))
+
+
+ZONE_ID = "Z0123456789ABC"
+
+
+def addressed(cloud, *names):
+    """Floors as `create --zone` leaves them: each linked to its address, with its two records in the one zone."""
+    for name in names:
+        host = f"{name}.floor.example.com"
+        cloud.domains.setdefault("arn:svc/" + name, []).append(host)
+        cloud.zone += [{"Name": host + ".", "Type": "CNAME", "TTL": 300, "ResourceRecords": [{"Value": "abc.awsapprunner.com"}]},
+                       {"Name": f"_x.{host}.", "Type": "CNAME", "TTL": 300, "ResourceRecords": [{"Value": "_y.acm-validations.aws."}]}]
+    return cloud
+
+
+def state(cloud, name):
+    """Everything of one floor's that the made-up AWS holds, to compare before and after."""
+    role, host = "factory-floor-" + name, f"{name}.floor.example.com."
+    service = cloud.services.get(role)
+    return copy.deepcopy({"service": service, "tags": cloud.service_tags.get(service and service["ServiceArn"]), "role": role in cloud.roles, "inline": cloud.inline.get(role),
+                          "leave": cloud.leave.get(role), "key leave": cloud.key_leave.get(role), "domains": cloud.domains.get("arn:svc/" + name),
+                          "records": sorted((r for r in cloud.zone if r["Name"] == host or r["Name"].endswith("." + host)), key=lambda r: r["Name"])})
+
+
+class Deletes(unittest.TestCase):
+    STEPS = ["iam tag-role", "route53 change-resource-record-sets", "apprunner disassociate-custom-domain", "apprunner delete-service", "iam delete-role-policy", "iam delete-role"]
+
+    def setUp(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+
+    def three(self):
+        """Three floors sharing one zone and one bucket; one of them reads a secret."""
+        return addressed(Cloud(service("shop"), service("shop-old"), service("trial", secret=SECRET)), "shop", "shop-old", "trial")
+
+    def test_a_floor_is_taken_away_its_records_first_then_its_address_and_service_then_its_role(self):
+        cloud = addressed(Cloud(service("shop")), "shop")
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), self.STEPS)
+        batch = json.loads(cloud.did[1][cloud.did[1].index("--change-batch") + 1])
+        self.assertEqual([(c["Action"], c["ResourceRecordSet"]["Name"]) for c in batch["Changes"]], [("DELETE", "shop.floor.example.com."), ("DELETE", "_x.shop.floor.example.com.")])
+        self.assertEqual((cloud.zone, cloud.services, "factory-floor-shop" in cloud.roles), ([], {}, False))
+        for words in ("Took the floor shop away", "the App Runner service factory-floor-shop", "the role factory-floor-shop, and its policies (keep-own-folder)",
+                      f"its folder shop/ of the bucket factory-floor-keep-{ACCOUNT}: the history it kept", f"the bucket factory-floor-keep-{ACCOUNT} itself", "(factory-app)",
+                      "(factory-one-copy)", "(AppRunnerECRAccessRole)", "any secret in Secrets Manager: this tool never touches one"):
+            self.assertIn(words, said)
+        self.assertEqual([one for one in cloud.asked if one.split()[0] in ("s3api", "ecr", "secretsmanager")], [])      # the bucket, the images and secrets are not even asked about
+
+    def test_with_three_floors_sharing_a_zone_and_a_bucket_deleting_one_leaves_the_other_two_exactly_as_they_were(self):
+        cloud = Cloud()
+        for name in ("shop", "shop-old", "trial"):       # made as a person makes them
+            self.assertEqual(run(cloud, "create", name, "--repo", "example/" + name, "--address", f"https://{name}.floor.example.com", "--client-id", "Iv23abcdefgh",
+                                 "--version", "0.57.0", "--zone", ZONE_ID)[0], 0)
+        self.assertEqual(len(cloud.zone), 6)
+        before, first = {n: state(cloud, n) for n in ("shop-old", "trial")}, len(cloud.did)
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud, first), self.STEPS)
+        self.assertEqual({n: state(cloud, n) for n in before}, before)                     # records, services, roles, addresses: all as they were
+        self.assertEqual((state(cloud, "shop")["records"], state(cloud, "shop")["service"], state(cloud, "shop")["role"]), ([], None, False))
+        self.assertEqual(len(cloud.zone), 4)
+        for d in cloud.did[first:]:
+            self.assertNotIn("shop-old", " ".join(d))
+            self.assertNotIn("trial", " ".join(d))
+        self.assertTrue(cloud.bucket and cloud.tagged)
+
+    def test_cut_short_at_any_step_the_next_run_finishes_and_no_other_floor_is_touched(self):
+        steps = self.STEPS[:4] + ["iam delete-role-policy", "iam delete-role-policy", "iam delete-role"]      # its role reads a secret: two policies
+        for n in range(len(steps)):
+            cloud = self.three()
+            before = {name: state(cloud, name) for name in ("shop", "shop-old")}
+            cloud.changes_left = n
+            code, said = run(cloud, "delete", "trial", "--zone", ZONE_ID)
+            self.assertEqual((code, did(cloud)), (2, steps[:n]), n)
+            cloud.changes_left = None
+            code, said = run(cloud, "delete", "trial", "--zone", ZONE_ID)
+            self.assertEqual(code, 0, said)
+            self.assertEqual(did(cloud), steps, n)                                          # each step once, in order, over the two runs
+            self.assertEqual({name: state(cloud, name) for name in before}, before, n)
+            self.assertEqual((state(cloud, "trial")["service"], state(cloud, "trial")["role"], state(cloud, "trial")["records"]), (None, False, []), n)
+            self.assertIn("Took the floor trial away", said)
+            self.assertIn(SECRET if n < 4 else "any secret in Secrets Manager", said)          # named while the service that was handed it is there to say so
+            self.assertEqual(run(cloud, "delete", "trial", "--zone", ZONE_ID)[0], 2)      # and once it is all gone, there is nothing to take away
+            self.assertEqual(did(cloud), steps)
+
+    def test_a_run_cut_short_while_app_runner_deletes_is_finished_by_the_next_without_asking_again(self):
+        cloud = self.three()
+        cloud.deletes_in = 1000                          # App Runner takes longer than the run waits
+        code, said = run(cloud, "delete", "trial", "--zone", ZONE_ID)
+        self.assertEqual((code, did(cloud)), (2, self.STEPS[:4]))
+        self.assertIn("still deleting", said)
+        self.assertTrue(state(cloud, "trial")["role"])   # the role waits for the service
+        cloud.deleting["arn:svc/trial"] = 2
+        code, said = run(cloud, "delete", "trial", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), self.STEPS[:4] + ["iam delete-role-policy", "iam delete-role-policy", "iam delete-role"])      # no second delete-service, nor mark
+        self.assertIn("deleting its service already", said)
+
+    def test_a_delete_already_under_way_is_waited_for_and_then_finished(self):
+        cloud = addressed(Cloud(service("shop", status="OPERATION_IN_PROGRESS"), service("trial")), "shop", "trial")
+        cloud.operations["arn:svc/shop"], cloud.deleting["arn:svc/shop"] = [{"Type": "DELETE_SERVICE", "Status": "IN_PROGRESS"}, {"Type": "UPDATE_SERVICE", "Status": "SUCCEEDED"}], 3
+        before = state(cloud, "trial")
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), ["iam tag-role", "route53 change-resource-record-sets", "iam delete-role-policy", "iam delete-role"])
+        self.assertIn("App Runner is deleting its service already", said)
+        self.assertEqual(state(cloud, "trial"), before)
+
+    def test_a_floor_in_the_middle_of_something_else_is_left_as_it_is_and_says_what(self):
+        cloud = addressed(Cloud(service("shop", status="OPERATION_IN_PROGRESS")), "shop")
+        cloud.operations["arn:svc/shop"] = [{"Type": "UPDATE_SERVICE", "Status": "IN_PROGRESS"}]
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("in the middle of something else (update service)", said)
+
+    def test_a_paused_or_failed_floor_is_said_as_it_is_and_taken_away(self):
+        for status, words in (("PAUSED", "paused"), ("CREATE_FAILED", "create failed"), ("DELETE_FAILED", "delete failed")):
+            cloud = addressed(Cloud(service("shop", status=status)), "shop")
+            code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+            self.assertEqual((code, did(cloud)), (0, self.STEPS), status)
+            self.assertIn(f"its service is {words}. It is taken away all the same", said)
+        cloud = Cloud(service("shop", status="SOMETHING_NEW"))
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("SOMETHING_NEW", said)
+
+    def test_nothing_is_removed_when_anything_is_not_as_this_tool_leaves_it_and_what_was_found_is_said(self):
+        def where(change):
+            cloud = addressed(Cloud(service("shop")), "shop")
+            change(cloud)
+            return cloud
+        opened = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "sts:AssumeRole"}]}
+        for change, words in ((lambda c: c.service_tags.update({"arn:svc/shop": []}), "this tool did not make it: it has no tag project=factory"),
+                              (lambda c: c.service_tags.update({"arn:svc/shop": [{"Key": "project", "Value": "something-else"}]}), "this tool did not make it"),
+                              (lambda c: c.role_tags.update({"factory-floor-shop": []}), "it has no tag project=factory"),
+                              (lambda c: c.attached.update({"factory-floor-shop": [{"PolicyName": "AdministratorAccess", "PolicyArn": "arn:aws:iam::aws:policy/AdministratorAccess"}]}),
+                               "policies attached that this tool never attaches (AdministratorAccess)"),
+                              (lambda c: c.inline["factory-floor-shop"].append("something-wider"), "policies of its own that this tool does not write (something-wider)"),
+                              (lambda c: c.trust.update({"factory-floor-shop": opened}), "others than App Runner's running containers"),
+                              (lambda c: c.boundary.update({"factory-floor-shop": f"arn:aws:iam::{ACCOUNT}:policy/limits"}), f"a permissions boundary (arn:aws:iam::{ACCOUNT}:policy/limits)"),
+                              (lambda c: c.services["factory-floor-shop"]["InstanceConfiguration"].update({"InstanceRoleArn": f"arn:aws:iam::{ACCOUNT}:role/someone-elses"}),
+                               "runs with the role someone-elses"),
+                              (lambda c: c.domains["arn:svc/shop"].append("www.example.org"), "an address this tool did not give it (www.example.org)")):
+            cloud = where(change)
+            before = state(cloud, "shop")
+            code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+            self.assertEqual((code, cloud.did), (2, []), words)
+            self.assertIn(words, said)
+            self.assertIn("othing was removed", said)
+            self.assertEqual(state(cloud, "shop"), before, words)
+        gone = Cloud()                                   # the service gone, and a role of the name that is not as this tool makes one
+        gone.roles.add("factory-floor-shop")
+        gone.inline["factory-floor-shop"] = ["keep-own-folder", "something-wider"]
+        code, said = run(gone, "delete", "shop")
+        self.assertEqual((code, gone.did), (2, []))
+        self.assertIn("something-wider", said)
+        for argv, words in ((("delete", "shop"), "No such floor: shop, in eu-west-2. Nothing was removed."), (("delete", "Shop"), "lower-case letters"),
+                            (("delete", "shop", "--zone", "not-a-zone"), "--zone is a Route 53 hosted zone id")):
+            cloud = Cloud(service("trial"))
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did), (2, []), argv)
+            self.assertIn(words, said)
+
+    def test_a_record_that_says_anything_other_than_what_app_runner_said_is_left_and_named(self):
+        cloud = addressed(Cloud(service("shop")), "shop")
+        cloud.zone[0]["ResourceRecords"] = [{"Value": "elsewhere.example.net"}]           # the address, pointed elsewhere by somebody
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)
+        batch = json.loads(cloud.did[1][cloud.did[1].index("--change-batch") + 1])
+        self.assertEqual([c["ResourceRecordSet"]["Name"] for c in batch["Changes"]], ["_x.shop.floor.example.com."])
+        self.assertEqual([r["Name"] for r in cloud.zone], ["shop.floor.example.com."])
+        self.assertIn("shop.floor.example.com.  CNAME  -> elsewhere.example.net", said)
+        routed = addressed(Cloud(service("shop")), "shop")                                   # the same value, but with routing of its own: not what this tool wrote
+        routed.zone[1].update({"SetIdentifier": "theirs", "Weight": 10})
+        code, said = run(routed, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)
+        self.assertEqual([r["Name"] for r in routed.zone], ["_x.shop.floor.example.com."])
+        self.assertIn("_x.shop.floor.example.com.  CNAME", said)
+
+    def test_without_a_zone_no_record_is_touched_and_the_records_to_remove_are_said(self):
+        cloud = addressed(Cloud(service("shop")), "shop")
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), [one for one in self.STEPS if not one.startswith("route53")])
+        self.assertEqual(len(cloud.zone), 2)
+        self.assertNotIn("route53", " ".join(cloud.asked))
+        self.assertIn("No --zone was given", said)
+        self.assertIn("CNAME  shop.floor.example.com.  ->  abc.awsapprunner.com", said)
+        self.assertIn("CNAME  _x.shop.floor.example.com.  ->  _y.acm-validations.aws.", said)
+
+    def test_the_key_and_the_secret_are_left_and_named_with_what_a_key_costs_and_how_to_delete_it(self):
+        cloud = addressed(Cloud(service("shop", secret=SECRET, FACTORY_SESSIONS_KEY=KEY)), "shop")
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), self.STEPS[:4] + ["iam delete-role-policy"] * 3 + ["iam delete-role"])
+        self.assertEqual([one for one in cloud.asked if one.startswith("kms")], ["kms describe-key"])      # looked at, and nothing more
+        self.assertIn("alias/factory-floor-shop-sign-ins", cloud.keys)
+        for words in (f"the secret {SECRET}, which the floor was handed: this tool never touches a secret", f"the KMS key {KEY} (alias/factory-floor-shop-sign-ins)", "about a dollar a month",
+                      "a deleted key cannot be brought back", f"aws kms schedule-key-deletion --key-id {KEY} --pending-window-in-days 30", "aws kms delete-alias --alias-name alias/factory-floor-shop-sign-ins"):
+            self.assertIn(words, said)
+
+    def test_plan_asks_aws_nothing_and_prints_every_command_a_delete_sends_in_order(self):
+        cloud = Cloud()
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID, "--plan")
+        self.assertEqual((code, cloud.asked), (0, []), said)
+        self.assertIn("NOTHING IS ASKED OF AWS AND NOTHING IS CHANGED", said)
+        sent = [" ".join(line.split()[2:4]) for line in said.splitlines() if re.match(r"\s*\d+\. aws ", line)]
+        self.assertEqual(sent, ["sts get-caller-identity", "apprunner list-services", "apprunner describe-service", "apprunner list-tags-for-resource", "apprunner describe-custom-domains",
+                                "iam get-role", "iam list-role-policies", "iam list-attached-role-policies", "route53 list-resource-record-sets", "route53 list-resource-record-sets", "kms describe-key",
+                                "iam tag-role", "route53 change-resource-record-sets", "apprunner disassociate-custom-domain", "apprunner describe-service", "apprunner delete-service",
+                                "apprunner describe-service", "iam delete-role-policy", "iam delete-role"])
+        real = addressed(Cloud(service("shop")), "shop")                                     # the changes it prints are the ones a real run makes
+        run(real, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual([one for one in sent if one in self.STEPS], did(real))
+        self.assertIn("(it would say: Took the floor shop away", said)
+        import os
+        region = os.environ.pop("AWS_REGION")
+        try:
+            code, said = run(Cloud(), "delete", "shop", "--plan")
+        finally:
+            os.environ["AWS_REGION"] = region
+        self.assertEqual(code, 2)
+        self.assertIn("set AWS_REGION", said)
+
+    def elsewhere(self, used=None, mark=None):
+        """A floor called shop in another region, as this region sees it: no service here, its role (IAM is the same in
+        every region) with its policies, and its records in the shared zone."""
+        cloud = addressed(Cloud(service("trial")), "shop", "trial")
+        cloud.domains.pop("arn:svc/shop")
+        cloud.roles.add("factory-floor-shop")
+        cloud.inline["factory-floor-shop"] = ["keep-own-folder", "read-sign-in-secret"]
+        if used:
+            cloud.last_used["factory-floor-shop"] = used
+        if mark:
+            cloud.role_tags["factory-floor-shop"] = [{"Key": "project", "Value": "factory"}, {"Key": "factory-floor-deleting", "Value": mark}]
+        return cloud
+
+    def test_the_account_and_the_region_are_said_before_anything_else(self):
+        cloud = addressed(Cloud(service("shop")), "shop")
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(code, 0, said)
+        self.assertTrue(said.startswith(f"ACCOUNT {ACCOUNT}, REGION {REGION}. Only this region is looked at"), said)
+        code, said = run(Cloud(), "delete", "shop", "--zone", ZONE_ID, "--plan")
+        self.assertTrue(said.startswith(f"REGION {REGION} (from AWS_REGION)"), said)
+        self.assertIn(f"(it would say: ACCOUNT 000000000000, REGION {REGION}.", said)
+
+    def test_in_the_wrong_region_a_floor_of_the_name_elsewhere_is_never_touched(self):
+        for used, mark in (({"Region": "us-east-1", "LastUsedDate": hours_ago(1)}, None),          # running there now
+                           ({"Region": "us-east-1", "LastUsedDate": hours_ago(24 * 90)}, None),    # there, long ago
+                           (None, None),                                                         # never used, as far as IAM says
+                           ({"Region": REGION, "LastUsedDate": hours_ago(1)}, None),               # used here lately, and no service here: not shown to be this region's
+                           ({"Region": "us-east-1", "LastUsedDate": hours_ago(1)}, "us-east-1")):  # marked by a delete over there
+            cloud = self.elsewhere(used, mark)
+            before = {name: state(cloud, name) for name in ("shop", "trial")}
+            tags = list(cloud.role_tags.get("factory-floor-shop", []))
+            code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+            self.assertEqual((code, cloud.did), (2, []), (used, mark))
+            self.assertEqual({name: state(cloud, name) for name in before}, before)               # its role, its policies, its records: all as they were
+            self.assertEqual(cloud.role_tags.get("factory-floor-shop", []), tags)
+            self.assertIn(f"REGION {REGION}", said)
+            self.assertIn("Nothing was removed", said)
+            if used and used["Region"] != REGION:
+                self.assertIn(f"last used in us-east-1", said)
+                self.assertIn("AWS_REGION=us-east-1", said)
+            else:
+                self.assertIn(f"There is no App Runner service called factory-floor-shop in {REGION} (account {ACCOUNT})", said)
+                self.assertIn("It is left alone", said)
+                self.assertIn("--role-only", said)
+
+    def test_a_floor_here_whose_role_was_last_used_in_another_region_is_refused_whole(self):
+        cloud = addressed(Cloud(service("shop")), "shop")
+        cloud.last_used["factory-floor-shop"] = {"Region": "us-east-1", "LastUsedDate": hours_ago(1)}      # a floor of the same name there shares the role
+        before = state(cloud, "shop")
+        code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertEqual(state(cloud, "shop"), before)
+        self.assertIn("last used in us-east-1", said)
+
+    def test_a_role_that_another_service_here_runs_with_is_never_deleted(self):
+        borrower = service("other")
+        borrower["InstanceConfiguration"]["InstanceRoleArn"] = f"arn:aws:iam::{ACCOUNT}:role/factory-floor-shop"
+        for cloud in (addressed(Cloud(service("shop"), borrower), "shop"), Cloud(borrower)):
+            if "factory-floor-shop" not in cloud.roles:
+                cloud.roles.add("factory-floor-shop")
+                cloud.inline["factory-floor-shop"] = ["keep-own-folder"]
+            for argv in (("delete", "shop"), ("delete", "shop", "--role-only")):
+                code, said = run(cloud, *argv)
+                if "factory-floor-shop" in cloud.services and "--role-only" in argv:
+                    self.assertIn("--role-only is for a role with no floor", said)
+                else:
+                    self.assertIn("is also what factory-floor-other runs with, here in", said)
+                self.assertEqual((code, cloud.did), (2, []), argv)
+
+    def test_role_only_removes_a_role_no_floor_has_used_lately_and_refuses_one_used_lately_or_elsewhere(self):
+        for used, removed in (({"Region": REGION, "LastUsedDate": hours_ago(24 * 3)}, True), (None, True),
+                              ({"Region": REGION, "LastUsedDate": hours_ago(1)}, False), ({"Region": REGION, "LastUsedDate": hours_ago(47)}, False),
+                              ({"Region": REGION, "LastUsedDate": "yesterday"}, False), ({"Region": "us-east-1", "LastUsedDate": hours_ago(24 * 90)}, False)):
+            cloud = self.elsewhere(used)
+            before = state(cloud, "trial")
+            code, said = run(cloud, "delete", "shop", "--role-only")
+            self.assertEqual(state(cloud, "trial"), before)
+            if removed:
+                self.assertEqual((code, did(cloud)), (0, ["iam delete-role-policy", "iam delete-role-policy", "iam delete-role"]), used)
+                self.assertIn("the role factory-floor-shop, and its policies (keep-own-folder, read-sign-in-secret)", said)
+            else:
+                self.assertEqual((code, cloud.did), (2, []), used)
+                self.assertTrue("within the last 2 days" in said or "last used in us-east-1" in said, said)
+        code, said = run(addressed(Cloud(service("shop")), "shop"), "delete", "shop", "--role-only")
+        self.assertEqual(code, 2)
+        self.assertIn("--role-only is for a role with no floor", said)
+
+    def test_a_stop_after_changes_began_says_exactly_what_was_already_done(self):
+        cloud = self.three()
+        cloud.changes_left = 3                           # delete-service is refused
+        code, said = run(cloud, "delete", "trial", "--zone", ZONE_ID)
+        self.assertEqual(code, 2)
+        self.assertIn(f"This run had already marked the role factory-floor-trial with factory-floor-deleting={REGION}; removed from the zone {ZONE_ID}, the DNS records it wrote: "
+                      "trial.floor.example.com. CNAME, _x.trial.floor.example.com. CNAME; removed its address, trial.floor.example.com, unlinked from the service. "
+                      f"Nothing else was changed. Run this again, in {REGION}, to finish.", said)
+        cloud = self.three()
+        cloud.changes_left = 5                           # the second policy is refused
+        code, said = run(cloud, "delete", "trial", "--zone", ZONE_ID)
+        self.assertIn("removed the App Runner service factory-floor-trial; removed the policy keep-own-folder of the role factory-floor-trial (the role itself is still there)", said)
+        untagged = addressed(Cloud(service("shop")), "shop")
+        untagged.service_tags["arn:svc/shop"] = []
+        code, said = run(untagged, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual((code, untagged.did), (2, []))
+        self.assertNotIn("This run had already", said)    # refused before any change: nothing done, and nothing said to be
+
+    def test_plan_says_that_the_wait_after_delete_service_repeats(self):
+        code, said = run(Cloud(), "delete", "shop", "--plan")
+        lines = said.splitlines()
+        at = next(i for i, line in enumerate(lines) if "aws apprunner delete-service" in line)
+        self.assertIn("apprunner describe-service", lines[at + 2])
+        self.assertIn("a real run asks this again every 15 seconds", lines[at + 3])
+
+    def test_create_refuses_a_name_whose_role_a_floor_in_another_region_is_using(self):
+        cloud = Cloud()
+        cloud.roles.add("factory-floor-shop")
+        cloud.inline["factory-floor-shop"] = ["keep-own-folder"]
+        cloud.last_used["factory-floor-shop"] = {"Region": "us-east-1", "LastUsedDate": hours_ago(1)}
+        code, said = run(cloud, *Creates.ARGS)
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("last used in us-east-1 at", said)
+        self.assertIn("most likely by a floor in that region", said)
+        cloud.last_used["factory-floor-shop"]["Region"] = REGION                               # one left from a floor here: taken up as before
+        self.assertEqual(run(cloud, *Creates.ARGS)[0], 0)
+
+    def lately_made(self, made, used=None, mark=None, origin=None):
+        """The floor shop's role as `elsewhere`, made at `made`, and tagged for a region (`origin`) as `create` now tags one."""
+        cloud = self.elsewhere(used, mark)
+        cloud.created["factory-floor-shop"] = made
+        if origin:
+            cloud.role_tags["factory-floor-shop"] = [*cloud.role_tags.get("factory-floor-shop", [{"Key": "project", "Value": "factory"}]), {"Key": "factory-floor-region", "Value": origin}]
+        return cloud
+
+    def test_role_only_refuses_a_role_iam_has_not_recorded_a_use_of_yet_when_it_was_made_lately(self):
+        minute_ago, week_ago = hours_ago(1 / 60), hours_ago(24 * 7)
+        for made, origin, removed in ((minute_ago, None, False), (minute_ago, REGION, False), (week_ago, None, True), (None, None, False), ("not a date", None, False)):
+            cloud = self.lately_made(made, origin=origin)
+            if made is None:
+                cloud.created["factory-floor-shop"] = None
+            code, said = run(cloud, "delete", "shop", "--role-only")
+            if removed:
+                self.assertEqual((code, did(cloud)), (0, ["iam delete-role-policy", "iam delete-role-policy", "iam delete-role"]), made)
+            else:
+                self.assertEqual((code, cloud.did), (2, []), made)
+                self.assertIn("IAM records a use hours late" + (": a floor made lately may be running with it" if origin else ", and the role does not say which region"), said)
+                self.assertIn("Nothing was removed", said)
+        cloud = self.elsewhere({"LastUsedDate": hours_ago(24 * 90)})                       # a date, and no region
+        code, said = run(cloud, "delete", "shop", "--role-only")
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("IAM does not say in which region", said)
+
+    def test_a_mark_for_this_region_on_a_role_iam_has_not_recorded_a_use_of_finishes_only_when_the_role_says_it_was_made_here(self):
+        minute_ago, week_ago = hours_ago(1 / 60), hours_ago(24 * 7)
+        for made, origin, finished in ((minute_ago, None, False), (minute_ago, "us-east-1", False), (minute_ago, REGION, True), (week_ago, None, True)):
+            cloud = self.lately_made(made, mark=REGION, origin=origin)
+            code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+            if finished:
+                self.assertEqual((code, did(cloud)), (0, ["iam delete-role-policy", "iam delete-role-policy", "iam delete-role"]), (made, origin))
+                self.assertIn("marked its role before deleting its service", said)
+            else:
+                self.assertEqual((code, cloud.did), (2, []), (made, origin))
+                self.assertIn("It is left alone", said)
+                self.assertIn("made for a floor in us-east-1" if origin else "IAM has recorded no use of it yet", said)
+
+    def test_a_floor_here_whose_role_may_also_be_a_new_floor_elsewhere_is_refused_whole(self):
+        for origin, refused in ((None, True), ("us-east-1", True), (REGION, False)):
+            cloud = addressed(Cloud(service("shop")), "shop")
+            del cloud.last_used["factory-floor-shop"]
+            cloud.created["factory-floor-shop"] = hours_ago(1 / 60)
+            if origin:
+                cloud.role_tags["factory-floor-shop"] = [{"Key": "project", "Value": "factory"}, {"Key": "factory-floor-region", "Value": origin}]
+            before = state(cloud, "shop")
+            code, said = run(cloud, "delete", "shop", "--zone", ZONE_ID)
+            if refused:
+                self.assertEqual((code, cloud.did), (2, []), origin)
+                self.assertEqual(state(cloud, "shop"), before)
+                self.assertIn("is what the service here runs with, but", said)
+            else:
+                self.assertEqual((code, did(cloud)), (0, self.STEPS), said)
+
+    def test_create_tags_the_role_with_its_region_and_refuses_one_that_may_be_a_floors_elsewhere(self):
+        cloud = Cloud()
+        self.assertEqual(run(cloud, *Creates.ARGS)[0], 0)
+        self.assertIn({"Key": "factory-floor-region", "Value": REGION}, cloud.role_tags["factory-floor-shop"])
+        for origin, made, refused in (("us-east-1", hours_ago(24 * 30), "made for a floor in us-east-1"), (None, hours_ago(1 / 60), "IAM has recorded no use of it yet"),
+                                      (REGION, hours_ago(1 / 60), None), (None, hours_ago(24 * 30), None)):
+            cloud = Cloud()
+            cloud.roles.add("factory-floor-shop")
+            cloud.inline["factory-floor-shop"] = ["keep-own-folder"]
+            cloud.created["factory-floor-shop"] = made
+            if origin:
+                cloud.role_tags["factory-floor-shop"] = [{"Key": "project", "Value": "factory"}, {"Key": "factory-floor-region", "Value": origin}]
+            code, said = run(cloud, *Creates.ARGS)
+            if refused:
+                self.assertEqual((code, cloud.did), (2, []), origin)
+                self.assertIn(refused, said)
+            else:
+                self.assertEqual(code, 0, said)
+
+    def test_the_wrong_region_message_says_to_find_the_floors_region_before_it_names_role_only(self):
+        code, said = run(self.elsewhere({"Region": "us-east-1", "LastUsedDate": hours_ago(24 * 90)}), "delete", "shop")
+        self.assertLess(said.index("First find which region the floor called shop runs in"), said.index("--role-only"))
+        self.assertIn("(start with AWS_REGION=us-east-1)", said)
+        self.assertIn("Only if you know its floor is gone from every region", said)
+
+    def test_a_run_stopped_after_marking_the_role_says_what_the_mark_means_and_how_to_take_it_off(self):
+        cloud = self.three()
+        cloud.changes_left = 1
+        code, said = run(cloud, "delete", "trial", "--zone", ZONE_ID)
+        self.assertEqual(code, 2)
+        self.assertIn(f"The role factory-floor-trial now carries the tag factory-floor-deleting={REGION}", said)
+        self.assertIn("aws iam untag-role --role-name factory-floor-trial --tag-keys factory-floor-deleting", said)
+        self.assertIn("may finish by removing the role once the service is gone", said)
+
+    def test_delete_asks_only_what_is_on_the_written_list_and_adds_no_service_to_it(self):
+        self.assertEqual(floor.ASKS["apprunner"][-4:], ("list-tags-for-resource", "list-operations", "disassociate-custom-domain", "delete-service"))
+        self.assertEqual(floor.ASKS["iam"][-2:], ("delete-role", "tag-role"))
+        listed = {f"{service} {ask}" for service, asks in floor.ASKS.items() for ask in asks} | {"configure get"}
+        cloud = addressed(Cloud(service("shop", secret=SECRET, FACTORY_SESSIONS_KEY=KEY), service("trial")), "shop", "trial")
+        run(cloud, "delete", "shop", "--zone", ZONE_ID)
+        self.assertEqual(set(cloud.asked) - listed, set())
 
 
 class Images(unittest.TestCase):

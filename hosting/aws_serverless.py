@@ -605,7 +605,8 @@ def ours(tags: dict, name: str) -> bool:
 
 
 def pages(aws: Aws, service: str, ask: str, field: str, token_flag: str, *more: str) -> list:
-    """Every item a listing gives, page after page."""
+    """Every item a listing gives, page after page. (The `aws` command gathers the pages itself, and says NextToken
+    only when told to stop early; this goes on from there if it ever does.)"""
     found, token = [], None
     while True:
         page = aws(service, ask, *more, *([token_flag, token] if token else []))
@@ -624,7 +625,7 @@ def zone_for(aws: Aws, zone: str, host: str) -> str:
     named = (found.get("Name") or "").rstrip(".").lower()
     if (found.get("Config") or {}).get("PrivateZone"):
         raise Stop(f"The zone {zone} ({named}) is a private one: nobody outside a VPC would find the floor. Nothing was made.")
-    if not named or not host.endswith("." + named):
+    if not named or not (host == named or host.endswith("." + named)):
         raise Stop(f"{host} is not a name in the zone {zone} ({named or 'which has no name'}). Nothing was made: give the zone the address belongs in.")
     return named
 
@@ -665,7 +666,7 @@ def certificate_there(aws: Aws, name: str, host: str) -> dict | None:
     """The floor's certificate for its address, being checked or issued: as ACM describes it, or None. Found by
     the address and by this tool's tags, so a certificate somebody else made for the name is never used (nor
     touched). Two of ours stop everything: this tool does not choose. It only asks."""
-    listed = pages(aws, "acm", "list-certificates", "CertificateSummaryList", "--next-token", "--certificate-statuses", "PENDING_VALIDATION", "ISSUED")
+    listed = pages(aws, "acm", "list-certificates", "CertificateSummaryList", "--starting-token", "--certificate-statuses", "PENDING_VALIDATION", "ISSUED")
     mine = []
     for one in listed:
         if (one.get("DomainName") or "").lower() != host:
@@ -725,7 +726,7 @@ def api_there(aws: Aws, name: str) -> dict | None:
     """The floor's HTTP API, found by its name and this tool's tags, with its parts: {"id", "tags", "integrations",
     "routes", "stages"}; or None. An API of its name that this tool did not make, or whose own address
     (ID.execute-api…) has been switched on, stops everything. It only asks."""
-    named = [a for a in pages(aws, "apigatewayv2", "get-apis", "Items", "--next-token") if a.get("Name") == api_name(name)]
+    named = [a for a in pages(aws, "apigatewayv2", "get-apis", "Items", "--starting-token") if a.get("Name") == api_name(name)]
     if len(named) > 1:
         raise Stop(f"There are {len(named)} APIs called {api_name(name)}. This tool makes one, and does not choose. Nothing was changed.")
     if not named:
@@ -805,7 +806,7 @@ def front_found(aws: Aws, name: str, host: str, zone: str, there: dict | None, a
             raise Stop(f"The API {api_name(name)} was made for {api['tags'].get('address')} in the zone {api['tags'].get('zone')}, not {host} in {zone}. Nothing was changed: "
                        f"`delete {name}` first, to make it again at another address.")
     if domain:
-        if cert and domain["cert"] != cert["CertificateArn"] or domain["type"] != "REGIONAL":
+        if cert is None or domain["cert"] != cert["CertificateArn"] or domain["type"] != "REGIONAL":
             raise Stop(f"The custom domain {host} is not as this tool makes it (a regional one, with the floor's own certificate). Nothing was changed.")
         strays = [m for m in domain["mappings"] if not api or (m.get("ApiId"), m.get("Stage"), m.get("ApiMappingKey") or "") != (api["id"], DEFAULT, "")]
         if strays:
@@ -1204,12 +1205,12 @@ def front_left(aws: Aws, name: str, there: dict | None) -> dict:
     except NotOurs as e:
         left.append(str(e).replace(" Nothing was changed: choose another name for the floor.", " It was left as it is."))
     except Stop:
-        found["api"] = next((dict(a, id=a["ApiId"], tags=a.get("Tags") or {}) for a in pages(aws, "apigatewayv2", "get-apis", "Items", "--next-token")
+        found["api"] = next((dict(a, id=a["ApiId"], tags=a.get("Tags") or {}) for a in pages(aws, "apigatewayv2", "get-apis", "Items", "--starting-token")
                              if a.get("Name") == api_name(name) and ours(a.get("Tags"), name)), None)      # changed by hand since, and still the floor's own: it goes
     host = (there["address"][len("https://"):] if there and at_own_address(there["env"]) else None) or ((found["api"] or {}).get("tags") or {}).get("address")
     certs = []
     if host is None:                                     # neither the function nor its API is left to say the address: a certificate of the floor's may
-        for one in pages(aws, "acm", "list-certificates", "CertificateSummaryList", "--next-token", "--certificate-statuses", "PENDING_VALIDATION", "ISSUED"):
+        for one in pages(aws, "acm", "list-certificates", "CertificateSummaryList", "--starting-token", "--certificate-statuses", "PENDING_VALIDATION", "ISSUED"):
             tags = {t.get("Key"): t.get("Value") for t in aws("acm", "list-tags-for-certificate", "--certificate-arn", one["CertificateArn"]).get("Tags") or []}
             if ours(tags, name) and tags.get("address"):
                 host = tags["address"]
@@ -1290,7 +1291,7 @@ def delete(aws: Aws, name: str) -> int:
             # The proof first, then the certificate: stopped between the two, the next run finds the certificate by its
             # tags and finishes; and a certificate nothing uses needs no proof. The proof goes only when no other
             # certificate here is for the same name (ACM proves them all with the one record), and only as ACM said it.
-            others = [c["CertificateArn"] for c in pages(aws, "acm", "list-certificates", "CertificateSummaryList", "--next-token", "--certificate-statuses", "PENDING_VALIDATION", "ISSUED")
+            others = [c["CertificateArn"] for c in pages(aws, "acm", "list-certificates", "CertificateSummaryList", "--starting-token", "--certificate-statuses", "PENDING_VALIDATION", "ISSUED")
                       if (c.get("DomainName") or "").lower() == host and c["CertificateArn"] != arn]
             proof = record and zone and next((r for r in named_records(aws, zone, record["Name"]) if r.get("Type") == record["Type"] and value_of(r) == record["Value"].rstrip(".")), None)
             if proof and not others:

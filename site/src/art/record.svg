@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160" width="240" height="160">
+<!-- A stand-in drawing of the record station, to be replaced by commissioned artwork. See docs/DESIGN.md. -->
+<g fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
+<path d="M0 132H240M0 144H240" stroke="#5A6673"/><path d="M12 132v12M36 132v12M60 132v12M84 132v12M108 132v12M132 132v12M156 132v12M180 132v12M204 132v12M228 132v12" stroke="#2F3741"/>
+<rect x="112" y="104" width="16" height="28" fill="#0E1216" stroke="#A3AEBA"/>
+<rect x="46" y="22" width="148" height="90" rx="3" fill="#11161B" stroke="#5A6673"/>
+<circle cx="86" cy="58" r="24" fill="#0E1216" stroke="#C8A15A"/><circle cx="86" cy="58" r="15" stroke="#2F3741"/><circle cx="86" cy="58" r="5" stroke="#C8A15A"/><path d="M86 53V34M90 61L107 70M82 61L65 70" stroke="#5A6673"/>
+<circle cx="154" cy="58" r="24" fill="#0E1216" stroke="#C8A15A"/><circle cx="154" cy="58" r="10" stroke="#2F3741"/><circle cx="154" cy="58" r="5" stroke="#C8A15A"/><path d="M154 53V34M158 61L175 70M150 61L133 70" stroke="#5A6673"/>
+<path d="M76 80L104 98H136L164 80" stroke="#A3AEBA"/>
+<rect x="106" y="92" width="28" height="12" fill="#0E1216" stroke="#C8A15A"/>
+</g>
+<g fill="#A3AEBA"><circle cx="117" cy="111" r="1.2"/><circle cx="123" cy="111" r="1.2"/><circle cx="117" cy="117" r="1.2"/><circle cx="123" cy="123" r="1.2"/><circle cx="117" cy="123" r="1.2"/></g>
+<g fill="#C8A15A"><circle cx="52" cy="28" r="1.3"/><circle cx="188" cy="28" r="1.3"/><circle cx="52" cy="106" r="1.3"/><circle cx="188" cy="106" r="1.3"/></g>
+<circle cx="120" cy="32" r="7" fill="#3DD68C" opacity="0.16"/><circle cx="120" cy="32" r="3" fill="#3DD68C"/>
+</svg>

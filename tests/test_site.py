@@ -159,18 +159,73 @@ class Built(unittest.TestCase):
                 self.assertIn(f"<loc>{base}{path}</loc>", built()[site]["sitemap.xml"].decode(), name)
 
     def test_every_drawing_says_what_it_shows(self):
-        drawn = 0
         for site, name, text in pages(built()):
             for svg in re.findall(r"<svg[^>]*>", text):
                 if 'aria-hidden="true"' in svg:
                     continue
                 self.assertIn('role="img"', svg, f"{site}/{name}")
                 self.assertIn("aria-labelledby=", svg, f"{site}/{name}")
-                drawn += 1
             for ident in re.findall(r'<svg[^>]*aria-labelledby="([^"]+)"', text):
                 for one in ident.split():
                     self.assertRegex(text, rf'<(title|desc) id="{one}">[^<]+<', f"{site}/{name}")
-        self.assertGreater(drawn, 5)
+            for img in re.findall(r"<img[^>]*>", text):
+                self.assertRegex(img, r'\salt="[^"]{20,}"', f"{site}/{name}: {img}")
+                self.assertRegex(img, r'\swidth="\d+" height="\d+"', f"{site}/{name}: {img}")
+        home = built()["org"]["index.html"].decode()
+        for kind, words in build.ART.items():
+            found = re.search(rf'<img class="art" src="/(art/{kind}\.[0-9a-f]{{10}}\.(svg|png))" alt="([^"]+)"', home)
+            self.assertIsNotNone(found, kind)
+            self.assertIn(found.group(1), built()["org"], kind)
+            self.assertEqual(html.unescape(found.group(3)), words)
+        self.assertFalse(any(n.startswith("art/") for n in built()["com"]), "the .com shows no station drawing, so carries none")
+
+    def test_each_station_drawing_is_one_file_of_its_own(self):
+        art = ROOT / "site" / "src" / "art"
+        self.assertEqual(sorted(p.stem for p in art.iterdir()), sorted(build.ART))
+        for file in art.iterdir():
+            self.assertIn(file.suffix, build.ART_KINDS)
+        self.assertFalse((ROOT / "site" / "drawings.py").exists(), "the old drawings are gone")
+
+    def test_a_drawing_that_could_carry_a_style_or_a_script_stops_the_build(self):
+        good = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160"><rect width="10" height="10" fill="#C8A15A"/></svg>'
+        self.assertEqual(build.picture_size("x.svg", good.encode()), (240, 160))
+        for bad in ('<svg viewBox="0 0 1 1" style="fill:red"></svg>', '<svg viewBox="0 0 1 1"><style>*{}</style></svg>',
+                    '<svg viewBox="0 0 1 1"><script>x()</script></svg>', '<svg viewBox="0 0 1 1"><a href="https://x.example/">x</a></svg>',
+                    '<svg viewBox="0 0 1 1" onload="x()"></svg>', '<svg viewBox="0 0 1 1"><image href="a.png"/></svg>', "<p>no svg</p>"):
+            with self.assertRaises(build.Broken, msg=bad):
+                build.picture_size("x.svg", bad.encode())
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (480).to_bytes(4, "big") + (320).to_bytes(4, "big") + b"\x08\x06\x00\x00\x00"
+        self.assertEqual(build.picture_size("x.png", png), (480, 320))
+        with self.assertRaises(build.Broken):
+            build.picture_size("x.png", b"GIF89a" + bytes(30))
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(build, "SRC", pathlib.Path(folder)):
+            (pathlib.Path(folder) / "art").mkdir()
+            for kind in build.ART:
+                (pathlib.Path(folder) / "art" / f"{kind}.svg").write_text(good)
+            self.assertEqual(set(build.art_files()), set(build.ART))
+            (pathlib.Path(folder) / "art" / "gate.png").write_bytes(png)
+            with self.assertRaises(build.Broken):                 # two drawings for one station
+                build.art_files()
+            (pathlib.Path(folder) / "art" / "gate.svg").unlink()
+            self.assertTrue(build.art_files()["gate"][0].endswith(".png"))      # a raster stands in by being the file
+            (pathlib.Path(folder) / "art" / "hopper.svg").unlink()
+            with self.assertRaises(build.Broken):                 # one missing
+                build.art_files()
+
+    def test_dark_only_and_the_colours_are_named_once(self):
+        for site, name, text in pages(built()):
+            self.assertIn('<meta name="color-scheme" content="dark">', text, f"{site}/{name}")
+            self.assertNotIn("prefers-color-scheme", text, f"{site}/{name}")
+        css = (ROOT / "site" / "src" / "style.css").read_text()
+        self.assertIn("color-scheme: dark", css)
+        self.assertNotIn("prefers-color-scheme", css)
+        self.assertNotRegex(css, r"linear-gradient|conic-gradient", "no gradients but the dot grid")
+        self.assertIn("prefers-reduced-motion", css)
+        for token, value in (("--floor", "#0A0C0F"), ("--panel", "#0E1216"), ("--text", "#E8ECF1"), ("--work", "#FFB224"),
+                             ("--pass", "#3DD68C"), ("--back", "#FF8A90"), ("--dim", "#7D8996")):
+            self.assertRegex(css, rf"{token}:\s*{value};", token)
+        for font in ("--font-sans:", "--font-mono:"):
+            self.assertIn(font, css)
 
     def test_every_form_field_has_a_label(self):
         com = built()["com"]["index.html"].decode()

@@ -2,37 +2,48 @@ path: /
 title: Hosted factory floors
 description: Hosted Open Factory Floor is coming: your project's factory floor at your own address, signed in with GitHub, with nothing to run yourself. Register your interest.
 ---
-<div class="wrap">
 <section class="hero" aria-labelledby="hero-title">
-<div class="split">
-<div>
-<p class="eyebrow">Coming: hosted floors</p>
-<h1 id="hero-title">Your factory floor, run for you</h1>
-<p class="lead">Open Factory Floor puts every change to a GitHub project through your tests, an independent review and a release gate, and draws it all as a factory floor. Hosted floors are coming: that floor, run for your team, with nothing to set up or keep running yourself.</p>
-<div class="buttons"><a class="button main" href="#register">Register your interest</a><a class="button" href="{{org}}">What it is</a></div>
+<div class="wrap hero-top centred">
+<div class="hero-words">
+<p class="eyebrow"><span class="lamp work" aria-hidden="true"></span> Coming: hosted floors</p>
+<h1 id="hero-title" class="display">Your factory floor, run for you.</h1>
+<p class="lead">Open Factory Floor puts every change to a GitHub project through your tests, an independent review and a release gate. A hosted floor shows it all to your whole team, with nothing to set up or keep running yourself.</p>
+<div class="buttons"><a class="button primary" href="#register">Register your interest</a><a class="button" href="{{org}}">What it is</a></div>
 </div>
-<div>{{hosted}}</div>
+<figure class="example">
+<div class="projects">
+<p class="projects-head"><span class="lamp pass" aria-hidden="true"></span><span>https://floor.example.com</span></p>
+<p class="projects-label">Your projects</p>
+<ul>
+<li><span>your-org/web-app</span><span class="t-work">1 in review</span></li>
+<li><span>your-org/api</span><span class="t-pass">clear</span></li>
+<li><span>your-org/docs</span><span class="t-back">1 sent back</span></li>
+</ul>
+<p class="projects-foot">Signed in with GitHub. You see only the projects GitHub already lets you see.</p>
+</div>
+<figcaption>An example of what a hosted floor could show. The address and the projects are made up.</figcaption>
+</figure>
 </div>
 </section>
 
-<section aria-labelledby="what">
-<h2 id="what">What you would get</h2>
-<ul class="grid">
-<li class="card"><h3>A floor at your own address</h3><p>The factory app for your projects on the web, for the whole team: what is waiting, what is being tested or reviewed, what was sent back and why, what is waiting to go out.</p></li>
-<li class="card"><h3>Sign in with GitHub</h3><p>Everyone signs in with their own GitHub account and sees only the projects GitHub already lets them see.</p></li>
-<li class="card"><h3>Nothing to run yourself</h3><p>No server, no container and no cloud account of your own to look after.</p></li>
-<li class="card"><h3>Low cost</h3><p>A low-cost hosted version, so you do not need to run it yourself.</p></li>
+<section class="wrap block" aria-labelledby="what">
+<p class="eyebrow signal">What you would get</p>
+<h2 id="what" class="section-title">The same floor, without the upkeep.</h2>
+<ul class="entries cols four">
+<li class="entry"><h3>A floor at your own address</h3><p class="soft">The factory app for your projects on the web, for the whole team: what is waiting, what is being tested or reviewed, what was sent back and why, what is waiting to go out.</p></li>
+<li class="entry"><h3>Sign in with GitHub</h3><p class="soft">Everyone signs in with their own GitHub account and sees only the projects GitHub already lets them see.</p></li>
+<li class="entry"><h3>Nothing to run yourself</h3><p class="soft">No server, no container and no cloud account of your own to look after.</p></li>
+<li class="entry"><h3>Low cost</h3><p class="soft">A low-cost hosted version, so you do not need to run it yourself.</p></li>
 </ul>
 </section>
 
-<div class="callout">
-<h2 id="open-source">It is open source: run it yourself for free</h2>
-<p>The factory and its app are open source. You can set the factory up on your own repository today, and open the floor on your own machine, at no cost. <a href="{{org}}">Start at openfactoryfloor.org</a>.</p>
+<section class="ruled-section panel-ground" aria-labelledby="register">
+<div class="wrap block split top">
+<div>
+<h2 id="register" class="section-title">Register your interest.</h2>
+<p class="soft">Tell us a little about your project and we will write to you when hosted floors are ready. We will use what you send for that and nothing else.</p>
+<div class="entry narrow"><h3 id="open-source" class="label">It is open source</h3><p class="soft">The factory and its app are open source. You can set the factory up on your own repository today, and open the floor on your own machine, at no cost. <a href="{{org}}">Start at openfactoryfloor.org</a>.</p></div>
 </div>
-
-<section aria-labelledby="register">
-<h2 id="register">Register your interest</h2>
-<p>Tell us a little about your project and we will write to you when hosted floors are ready. We will use what you send for that and nothing else.</p>
 {{form}}
-</section>
 </div>
+</section>

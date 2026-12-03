@@ -26,11 +26,11 @@ import pathlib
 import re
 import shutil
 import sys
+import struct
 import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import drawings  # noqa: E402
 import markup  # noqa: E402
 
 ROOT = HERE.parent
@@ -50,8 +50,27 @@ GROUPS = [
     ("On the line", ["review-standard", "automatic-reviewer", "judge", "release-gate", "release", "watch"]),
     ("Before the line", ["hoppers", "hopper-review", "builder"]),
     ("Seeing how it is going", ["app", "status", "record-page", "events", "cost", "connector", "api"]),
-    ("Hosting", ["hosting", "serverless", "sites"]),
+    ("Hosting", ["hosting", "serverless", "sites", "design"]),
 ]
+
+# The station drawings: each is one file in site/src/art/, named here, with the words that say what it shows for
+# whoever cannot see it. They are stand-ins for commissioned artwork (docs/DESIGN.md): to replace one, replace its
+# file. An SVG or a PNG may stand in a name's place (`hopper.svg` or `hopper.png`), so a raster image is a file
+# swapped and nothing more. Change the words here if the new picture shows something else.
+ART = {
+    "hopper": "A hopper: a riveted funnel holding waiting requests, with a valve and a gauge, feeding the belt.",
+    "tests": "The test chamber: a change under a probe behind a window, with three check lamps.",
+    "review": "The review station: an optical instrument on an arm, its lens trained on one change on the belt.",
+    "gate": "The release gate: two pillars and a raised shutter over the belt, a green lamp above, a change passing through.",
+    "watch": "The watch: a round scope on a mast with a sweeping green needle, and a small gauge beside it.",
+    "record": "The record: a two-reel tape machine, a punched strip running from its head down to the belt.",
+}
+ART_KINDS = (".svg", ".png")                             # what hosting/aws_site.py knows how to serve
+
+# The small mark beside the name: a station's housing over the belt, with one change in it.
+MARK = ('<svg class="mark" width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">'
+        '<path d="M1 8V4a3 3 0 0 1 3-3h18a3 3 0 0 1 3 3v4M1 18v4a3 3 0 0 0 3 3h18a3 3 0 0 0 3-3v-4" stroke="#E8ECF1" stroke-width="1.5"/>'
+        '<path d="M0 13h8M18 13h8" stroke="#E8ECF1" stroke-width="1.5"/><rect x="10" y="10" width="6" height="6" fill="#FFB224"/></svg>')
 
 
 class Broken(Exception):
@@ -184,9 +203,8 @@ def head(site: str, path: str, title: str, description: str, css: str, index: bo
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         f"<title>{html.escape(full)}</title>",
         f'<meta name="description" content="{html.escape(description, quote=True)}">',
-        '<meta name="color-scheme" content="light dark">',
-        '<meta name="theme-color" content="#fffdf8" media="(prefers-color-scheme: light)">',
-        '<meta name="theme-color" content="#1f2127" media="(prefers-color-scheme: dark)">',
+        '<meta name="color-scheme" content="dark">',
+        '<meta name="theme-color" content="#0A0C0F">',
         '<meta name="referrer" content="strict-origin-when-cross-origin">',
     ]
     if index:
@@ -208,19 +226,21 @@ def head(site: str, path: str, title: str, description: str, css: str, index: bo
 
 def top(site: str, path: str) -> str:
     if site == "org":
-        ways = [("/get-started/", "Get started"), ("/guides/", "Guides"), ("/contribute/", "Contribute"), (REPO, "GitHub"), (COM + "/", "Hosted")]
-        home, sub = "/", "open source"
+        ways = [("/get-started/", "Get started"), ("/guides/", "Guides"), ("/contribute/", "Contribute")]
+        aside = f'<li><a href="{COM}/">Hosted floors</a></li><li><a class="button small" href="{REPO}" rel="noopener">GitHub</a></li>'
+        tag = ""
     else:
-        ways = [("/", "Hosted floors"), (ORG + "/", "Open source"), (REPO, "GitHub")]
-        home, sub = "/", "hosted"
+        ways = []
+        aside = f'<li><a href="{ORG}/">The open-source project</a></li><li><a class="button primary small" href="/#register">Register interest</a></li>'
+        tag = '<span class="tag">Hosted</span>'
     items = []
     for href, words in ways:
-        here = href != "/" and path.startswith(href) or (href == "/" and path == "/" and site == "com")
-        cls = ' class="other"' if href.startswith((ORG, COM)) else ""
-        items.append(f'<li><a href="{href}"{cls}{" aria-current=" + chr(34) + "page" + chr(34) if here else ""}>{words}</a></li>')
-    return (f'<a class="skip-link" href="#main">Skip to the content</a>\n<header class="top"><div class="wrap">'
-            f'<a class="brand" href="{home}">{drawings.mark()}<span>{NAME}<small>{sub}</small></span></a>'
-            f'<nav class="ways" aria-label="Site"><ul>{"".join(items)}</ul></nav></div></header>\n<div class="belt-rule" aria-hidden="true"></div>')
+        here = path.startswith(href)
+        items.append(f'<li><a href="{href}"{" aria-current=" + chr(34) + "page" + chr(34) if here else ""}>{words}</a></li>')
+    ways_html = f'<ul class="ways">{"".join(items)}</ul>' if items else ""
+    return (f'<a class="skip-link" href="#main">Skip to the content</a>\n<header class="site-top"><div class="wrap top-row">'
+            f'<a class="brand" href="/">{MARK}<span>{NAME}{tag}</span></a>'
+            f'<nav class="top-nav" aria-label="Site">{ways_html}<ul class="ways aside">{aside}</ul></nav></div></header>')
 
 
 def bottom(site: str, script: str | None = None) -> str:
@@ -231,8 +251,8 @@ def bottom(site: str, script: str | None = None) -> str:
         links = [(ORG + "/", "It is open source: run it yourself for free at openfactoryfloor.org"), (REPO, "Source on GitHub"), ("/privacy/", "Privacy")]
     items = "".join(f'<li><a href="{href}"{" rel=" + chr(34) + "noopener" + chr(34) if href.startswith(REPO) else ""}>{words}</a></li>' for href, words in links)
     tail = f'\n<script src="/{script}" defer></script>' if script else ""
-    return (f'<footer class="bottom"><div class="wrap"><p class="credit">{CREDIT}</p><ul>{items}</ul>'
-            f'<p class="quiet">No cookies, no trackers, nothing from anybody else\'s servers.</p></div></footer>{tail}\n</body>\n</html>\n')
+    return (f'<footer class="bottom"><div class="wrap"><p class="credit">{CREDIT}</p><ul class="bottom-links">{items}</ul>'
+            f'<p class="label quiet-note">No cookies, no trackers, nothing from anybody else\'s servers.</p></div></footer>{tail}\n</body>\n</html>\n')
 
 
 def page(site: str, path: str, title: str, description: str, body: str, css: str, index: bool = True, script: str | None = None) -> str:
@@ -258,22 +278,65 @@ def source_page(name: str) -> tuple[dict, str]:
     return meta, body
 
 
-class Filler:
-    """Fills the {{…}} places in a page's words: drawings, links to guides and files (checked as they are
-    written), the guides' list and the form."""
+def picture_size(name: str, data: bytes) -> tuple[int, int]:
+    """A drawing's own width and height, so the page keeps its place before it loads; and a check that it is a plain
+    picture: an SVG with no script, no style, no link and no handler; a PNG that is a PNG."""
+    if name.endswith(".png"):
+        if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+            raise Broken(f"site/src/art/{name} is not a PNG.")
+        return struct.unpack(">II", data[16:24])
+    text = data.decode("utf-8")
+    for never in (r"<script", r"<style", r"\sstyle=", r"\shref=", r"\son[a-z]+=", r"<foreignObject", r"<image", r"@import", r"url\(\s*['\"]?(https?:)?//"):
+        if re.search(never, text, flags=re.I):
+            raise Broken(f"site/src/art/{name} has something a drawing may not: {never.replace(chr(92), '')}.")
+    root = re.search(r"<svg\b[^>]*>", text)
+    if not root:
+        raise Broken(f"site/src/art/{name} is not an SVG.")
+    width, height = (re.search(rf'\s{k}="([\d.]+)"', root.group(0)) for k in ("width", "height"))
+    if width and height:
+        return round(float(width.group(1))), round(float(height.group(1)))
+    box = re.search(r'\sviewBox="[\d.\s-]+?\s([\d.]+)\s+([\d.]+)"', root.group(0))
+    if not box:
+        raise Broken(f"site/src/art/{name} says neither its size nor its viewBox.")
+    return round(float(box.group(1))), round(float(box.group(2)))
 
-    def __init__(self, guides: Guides):
+
+def art_files() -> dict[str, tuple[str, bytes, int, int]]:
+    """{name: (its file on the site, its bytes, width, height)} for each station drawing in site/src/art/."""
+    folder, found = SRC / "art", {}
+    for file in sorted(folder.iterdir()) if folder.is_dir() else []:
+        if file.name.startswith("."):
+            continue
+        if file.stem not in ART or file.suffix not in ART_KINDS:
+            raise Broken(f"site/src/art/{file.name} is not a drawing the builder knows: each is named in ART in site/build.py, as .svg or .png.")
+        if file.stem in found:
+            raise Broken(f"site/src/art/ has two drawings called {file.stem}: keep one.")
+        data = file.read_bytes()
+        width, height = picture_size(file.name, data)
+        found[file.stem] = (f"art/{file.stem}.{fingerprint(data)}{file.suffix}", data, width, height)
+    missing = sorted(set(ART) - set(found))
+    if missing:
+        raise Broken(f"site/src/art/ has no drawing for {', '.join(missing)}.")
+    return found
+
+
+class Filler:
+    """Fills the {{…}} places in a page's words: the station drawings, links to guides and files (checked as they
+    are written), the guides' list and the form."""
+
+    def __init__(self, guides: Guides, art: dict | None = None):
         self.guides = guides
+        self.art = art_files() if art is None else art
 
     def __call__(self, name: str, body: str) -> str:
         def fill(m):
             what, arg = m.group(1), m.group(2)
-            if what == "floor":
-                return drawings.floor()
-            if what == "mini":
-                return drawings.mini(arg)
-            if what in ("hosted", "lost"):
-                return getattr(drawings, what)()
+            if what == "art":
+                if arg not in self.art:
+                    raise Broken(f"site/src/{name}: there is no drawing called {arg}.")
+                file, _, width, height = self.art[arg]
+                return (f'<img class="art" src="/{file}" alt="{html.escape(ART[arg], quote=True)}" width="{width}" height="{height}" '
+                        'loading="lazy" decoding="async">')
             if what == "guide":
                 slug, _, anchor = arg.partition("#")
                 source = next((s for s, g in self.guides.slugs.items() if g == slug), None)
@@ -301,44 +364,54 @@ class Filler:
     def listing(self) -> str:
         out = []
         for heading, sources in self.guides.grouped():
-            out.append(f'<h2 id="{markup.slug(heading)}">{html.escape(heading)}</h2>\n<ul class="guides-list">')
+            out.append(f'<section class="guide-group" aria-labelledby="{markup.slug(heading)}">'
+                       f'<h2 id="{markup.slug(heading)}" class="label">{html.escape(heading)}</h2>\n<ul class="guides-list">')
             for s in sources:
                 out.append(f'<li><a href="/guides/{self.guides.slugs[s]}/"><strong>{html.escape(self.guides.title(s))}</strong>'
                            f'<span>{html.escape(self.guides.describe(s))}</span></a></li>')
-            out.append("</ul>")
+            out.append("</ul></section>")
         return "\n".join(out)
 
     def form(self) -> str:
         return """<form id="interest" class="interest" method="post" novalidate aria-describedby="form-note">
-<p id="form-note" class="quiet">Every field but your project or organisation is needed. <a href="/privacy/">What happens to what you type</a>.</p>
-<div><label for="f-name">Your name</label><input id="f-name" name="name" type="text" autocomplete="name" required maxlength="120"></div>
-<div><label for="f-email">Your email address</label><input id="f-email" name="email" type="email" autocomplete="email" required maxlength="200" inputmode="email"></div>
-<div><label for="f-org">Project or organisation <span class="hint">(if you like)</span></label><input id="f-org" name="organisation" type="text" autocomplete="organization" maxlength="200"></div>
-<div><label for="f-message">What would you use a hosted floor for?</label><textarea id="f-message" name="message" required maxlength="5000" rows="5"></textarea></div>
+<p id="form-note" class="form-note">Every field but your project or organisation is needed. <a href="/privacy/">What happens to what you type</a>.</p>
+<div class="field"><label for="f-name">Your name</label><input id="f-name" name="name" type="text" autocomplete="name" required maxlength="120"></div>
+<div class="field"><label for="f-email">Your email address</label><input id="f-email" name="email" type="email" autocomplete="email" required maxlength="200" inputmode="email"></div>
+<div class="field"><label for="f-org">Project or organisation <span class="hint">(if you like)</span></label><input id="f-org" name="organisation" type="text" autocomplete="organization" maxlength="200"></div>
+<div class="field"><label for="f-message">What would you use a hosted floor for?</label><textarea id="f-message" name="message" required maxlength="5000" rows="5"></textarea></div>
 <div class="trap" aria-hidden="true"><label for="f-website">Leave this empty</label><input id="f-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
 <p id="needs-script" class="needs-script">This form needs JavaScript to send. Nothing you type is sent anywhere until you press the button.</p>
-<button type="submit" disabled>Register my interest</button>
+<div class="form-end"><button type="submit" disabled>Register my interest</button></div>
 <p id="said" class="said" role="status" aria-live="polite" tabindex="-1"></p>
 </form>"""
 
 
 def guide_page(guides: Guides, source: str) -> tuple[str, str]:
-    """(the guide's path on the site, the HTML of its main part)."""
+    """(the guide's path on the site, the HTML of its main part): the guides' menu, the guide, and what is on it."""
     slug, gp = guides.slugs[source], guides.pages[source]
     sections = [(i, t) for level, i, t in gp.headings if level == 2]
-    toc = "".join(f'<li class="sub"><a href="#{i}">{html.escape(t)}</a></li>' for i, t in sections)
-    side = ['<nav class="side" aria-label="Guides">']
-    for heading, sources in guides.grouped():
-        side.append(f'<p class="group">{html.escape(heading)}</p><ul>')
-        for s in sources:
-            current = ' aria-current="page"' if s == source else ""
-            side.append(f'<li><a href="/guides/{guides.slugs[s]}/"{current}>{html.escape(guides.title(s))}</a></li>')
-            if s == source and toc:
-                side.append(toc)
-        side.append("</ul>")
-    side.append("</nav>")
-    order = [s for _, group in guides.grouped() for s in group]
-    after = order[order.index(source) + 1] if order.index(source) + 1 < len(order) else None
+    grouped = guides.grouped()
+    group_of = {s: heading for heading, group in grouped for s in group}
+
+    def menu(ident: str) -> str:
+        out = []
+        for heading, sources in grouped:
+            out.append(f'<p class="label" id="{ident}-{markup.slug(heading)}">{html.escape(heading)}</p><ul aria-labelledby="{ident}-{markup.slug(heading)}">')
+            for s in sources:
+                current = ' aria-current="page"' if s == source else ""
+                out.append(f'<li><a href="/guides/{guides.slugs[s]}/"{current}>{html.escape(guides.title(s))}</a></li>')
+            out.append("</ul>")
+        return "".join(out)
+
+    on_page = "".join(f'<li><a href="#{i}">{html.escape(t)}</a></li>' for i, t in sections)
+    side = f'<nav class="guide-menu wide-only" aria-label="Guides">{menu("menu")}</nav>'
+    narrow = (f'<details class="fold narrow-only"><summary>All the guides</summary><nav aria-label="Guides">{menu("fold")}</nav></details>')
+    toc_side = (f'<nav class="on-page" aria-labelledby="on-page-title"><p class="label" id="on-page-title">On this page</p><ul>{on_page}</ul></nav>'
+                if sections else '<div class="on-page" aria-hidden="true"></div>')
+    order = [s for _, group in grouped for s in group]
+    at = order.index(source)
+    before = order[at - 1] if at > 0 else None
+    after = order[at + 1] if at + 1 < len(order) else None
     body = gp.html
     first_h1 = re.search(r"<h1 [^>]*>.*?</h1>", body, flags=re.S)
     if source == "README.md" and first_h1:                 # the README's own name for the project stays in the repository; here it is the overview
@@ -346,16 +419,20 @@ def guide_page(guides: Guides, source: str) -> tuple[str, str]:
     elif not first_h1:
         body = f'<h1 id="top">{html.escape(guides.title(source))}</h1>\n' + body
     if sections:
-        mobile = (f'<details class="toc"><summary>On this page</summary><ul>'
-                  + "".join(f'<li><a href="#{i}">{html.escape(t)}</a></li>' for i, t in sections) + "</ul></details>")
+        folded = (f'<details class="fold toc"><summary>On this page</summary><ul>{on_page}</ul></details>')
         h1_end = body.find("</h1>") + len("</h1>")
-        body = body[:h1_end] + "\n" + mobile + body[h1_end:]
+        body = body[:h1_end] + "\n" + folded + body[h1_end:]
+    pager = []
+    if before:
+        pager.append(f'<a class="prev" href="/guides/{guides.slugs[before]}/"><span class="label">Previous</span>{html.escape(guides.title(before))}</a>')
+    if after:
+        pager.append(f'<a class="next" href="/guides/{guides.slugs[after]}/"><span class="label">Next</span>{html.escape(guides.title(after))}</a>')
     source_link = f"{REPO}/blob/{BRANCH}/{source}"
-    tail = (f'<p class="source">This guide is <a href="{source_link}" rel="noopener">{source}</a> in the repository, and this page is made from it. '
-            f'Something wrong or unclear? <a href="{REPO}/issues" rel="noopener">Open an issue</a> or send a pull request.'
-            + (f' Next: <a href="/guides/{guides.slugs[after]}/">{html.escape(guides.title(after))}</a>.' if after else "") + "</p>")
-    main = (f'<div class="wrap"><p class="eyebrow crumbs"><a href="/guides/">Guides</a></p><div class="guide">{"".join(side)}'
-            f'<article>\n{body}\n{tail}\n</article></div></div>')
+    tail = ((f'<nav class="pager" aria-label="Previous and next guides">{"".join(pager)}</nav>' if pager else "")
+            + f'<p class="source">This guide is <a href="{source_link}" rel="noopener">{source}</a> in the repository, and this page is made from it. '
+            f'Something wrong or unclear? <a href="{REPO}/issues" rel="noopener">Open an issue</a> or send a pull request.</p>')
+    crumbs = f'<p class="label crumbs"><a href="/guides/">Guides</a> / {html.escape(group_of[source])}</p>'
+    main = (f'<div class="wrap guide">{side}<div class="guide-main">{narrow}<article class="prose">\n{crumbs}\n{body}\n{tail}\n</article></div>{toc_side}</div>')
     return f"/guides/{slug}/", main
 
 
@@ -380,10 +457,14 @@ def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
     for site in ("org", "com"):
         files = sites[site]
         files[css] = css_bytes
-        files["favicon.svg"] = drawings.FAVICON.encode()
+        files["favicon.svg"] = (SRC / "favicon.svg").read_bytes()
         for name in sorted(p.name for p in SRC.glob(f"{site}-*.html")):
             meta, body = source_page(name)
             filled = filler(name, body)
+            for drawn in PLACE.finditer(body):
+                if drawn.group(1) == "art":
+                    file, data, _, _ = filler.art[drawn.group(2)]
+                    files[file] = data
             index = meta.get("index", "yes") != "no"
             script = js if "{{form}}" in body else None
             if script:

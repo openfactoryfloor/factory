@@ -198,7 +198,7 @@ class Readable(unittest.TestCase):
     def test_the_page_says_a_state_in_more_than_colour_in_every_theme(self):
         # The tick, the cross and the hold are drawn shapes, and every crate state is named in the key: the same rules
         # in every theme, since no theme carries anything but colours and fonts.
-        for needed in ('<span><i class="k-stop"></i>sent back, or failing</span>', "<span><i class=\"k-go\"></i>passed</span>", "✓ a station passed it · ✗ sent it back"):
+        for needed in ('</i>sent back, or failing</span>', "</i>passed</span>", "a station's lamp and its verdict: ✓ passed · ✗ sent back · ‖ held"):
             self.assertIn(needed, PAGE)
 
 

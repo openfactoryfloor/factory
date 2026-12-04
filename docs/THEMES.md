@@ -7,7 +7,7 @@ How the factory app's floor can look different without meaning anything differen
 **A theme changes how the floor looks, never what it means.** A theme is colours and fonts, and nothing else:
 
 - The states keep their roles in every theme. Green (`go`) is passed, open, may start by itself. Amber (`wait`) is waiting for a person. Red (`stop`) is sent back, failing, not done. `idle` is a lamp with nothing to say. A theme gives its own shade of each, but never swaps two, never gives two the same shade, and never uses a state's colour for anything that is not that state.
-- Colour is how the floor signals a state (a lamp says it in colour alone), so the state colours are kept apart from the colours of words. Words written in a state's colour (a bay's label, “Not done”) use that state's **ink** (`go-ink`, `wait-ink`, `stop-ink`): the same colour family, moved only as far as it must be to be read on its ground. Making words readable never moves the signal, and the signal never has to give way for the words.
+- Colour is one way the floor signals a state, never the only one: since 0.84.2 every green lamp or crate also carries a tick, every red one a cross, and every amber one a hold. Those shapes are drawn by the page in every theme; a theme cannot remove or change them. The state colours are still kept apart from the colours of words. Words written in a state's colour (a bay's label, “Not done”) use that state's **ink** (`go-ink`, `wait-ink`, `stop-ink`): the same colour family, moved only as far as it must be to be read on its ground. Making words readable never moves the signal, and the signal never has to give way for the words.
 - Every word, every number on a crate, every shape and what can be clicked are the app's, the same in every theme.
 - A theme carries no code: named colours written `#rrggbb`, and font names. Nothing in a theme is ever read from a web address, a setting or a browser's storage. A floor's setting and a person's choice name a theme the app ships, and a name the app does not ship is refused (at start for the floor's setting; silently ignored, leaving the floor's own, for what a browser holds).
 - The page loads nothing from anywhere else, so a theme names fonts the reader's own machine has, ending with a generic family (`monospace`, `sans-serif`) so there is always one.
@@ -61,7 +61,7 @@ So the page is the same file whatever theme a floor uses. Classic is the page's 
 | `wait-ink` | Words written in the amber of `wait`: a waiting bay's label. Amber, and readable on its ground. |
 | `stop-ink` | Words written in the red of `stop`: a sent-back bay's label, the rework loop's words, “undone: needs a person”, “Not done”, the unattended band's label. Red, and readable on its ground. |
 | `idle` | A lamp with nothing to say. No colour of a state. |
-| `mark-ink` | The tick, cross or hold drawn on a small go, stop or wait disc over a crate. |
+| `mark-ink` | The tick, cross or hold drawn on a small go, stop or wait disc: the verdict over a crate, and every lamp. (The mark a resting crate carries where its "#" would be is drawn in its number's colour.) |
 | `plate` | Name plates: the name on a hopper, a station, a line. |
 | `plate-ink` | The words on a name plate. |
 | `accent` | Links, keyboard focus, the row chosen in the history, station windows' tint and the cost chart. Never a state. |

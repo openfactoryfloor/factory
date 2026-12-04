@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import datetime
 import hashlib
 import hmac
 import json
@@ -138,22 +139,36 @@ def is_proven(key: str | None, repo: str, number: int, body: str | None) -> bool
 # over that hash and everything the first proof covers. Where unattended mode is what lets an automatic pass stand
 # alone, the pass counts only when that line is there, proven, and for the difference the pull request has now. A
 # record without it (an older reviewer's) never stands alone. With the mode off the line is not read at all.
-DIFFERENCE = re.compile(r"^<!--\s*factory-reviewer-difference\s+v1\s+([0-9a-f]{64})\s+([0-9a-f]{64})\s*-->\s*$")
+#
+# What the hash covers is the difference itself: for each changed file its name, old name, status, the blob at the
+# head, and its patch, which GitHub works out against the merge base. So pointing the pull request at another base
+# changes the hash wherever it changes what the pull request does, and the base moving on (the merge base staying
+# where it is) does not. GitHub leaves the patch out for a binary file and for a large one: then what changed cannot
+# be told, the hash is None, and nothing stands alone. A pure rename (no lines changed) has no patch and needs none.
+# Version 2 of the line: a line of version 1 (0.84.0's first form, which hashed the names alone) is not read.
+DIFFERENCE = re.compile(r"^<!--\s*factory-reviewer-difference\s+v2\s+([0-9a-f]{64})\s+([0-9a-f]{64})\s*-->\s*$")
 
 
-def difference(files: list[dict]) -> str:
-    """A hash of a pull request's changed files as GitHub lists them: each one's name, old name, status and content."""
-    rows = sorted([str(f.get(k) or "") for k in ("filename", "previous_filename", "status", "sha")] for f in files if isinstance(f, dict))
-    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+def difference(files: list[dict]) -> str | None:
+    """A hash of what a pull request changes, as GitHub lists it; None when that cannot be told in full."""
+    rows = []
+    for f in files:
+        if not isinstance(f, dict):
+            return None
+        patch = f.get("patch")
+        if not isinstance(patch, str) and not (f.get("status") == "renamed" and f.get("changes") == 0):
+            return None
+        rows.append([str(f.get(k) or "") for k in ("filename", "previous_filename", "status", "sha")] + [patch or ""])
+    return hashlib.sha256(json.dumps(sorted(rows), separators=(",", ":")).encode()).hexdigest()
 
 
 def difference_proof(key: str, repo: str, number: int, sha: str, verdict: str, diff: str) -> str:
-    message = f"d1\n{repo.lower()}\n{int(number)}\n{sha.lower()}\n{verdict}\n{diff}".encode()
+    message = f"d2\n{repo.lower()}\n{int(number)}\n{sha.lower()}\n{verdict}\n{diff}".encode()
     return hmac.new(key.encode(), message, hashlib.sha256).hexdigest()
 
 
 def difference_line(key: str, repo: str, number: int, sha: str, verdict: str, diff: str) -> str:
-    return f"<!-- factory-reviewer-difference v1 {diff} {difference_proof(key, repo, number, sha, verdict, diff)} -->"
+    return f"<!-- factory-reviewer-difference v2 {diff} {difference_proof(key, repo, number, sha, verdict, diff)} -->"
 
 
 def signed_difference(key: str | None, repo: str, number: int, body: str | None) -> str | None:
@@ -431,6 +446,29 @@ JUDGING = "Working out how much care this change needs"
 MISSING = object()               # a factory file with no unattended block, or no factory file at all
 
 
+def _canon(value) -> str:
+    """A value read from YAML as text that keeps its type: `1`, `1.0`, `true` and `'1'` are four different things here,
+    as they are to the factory file's readers, though Python calls the first three equal. Raises TypeError for a
+    value of a kind not listed, which the caller counts as a change."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return f"{type(value).__name__}:{value!r}"
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return f"{type(value).__name__}:{value.isoformat()}"
+    if isinstance(value, list):
+        return "list[" + ",".join(_canon(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "map{" + ",".join(sorted(_canon(k) + "=" + _canon(v) for k, v in value.items())) + "}"
+    raise TypeError(type(value).__name__)
+
+
+def same_data(a, b) -> bool:
+    """Do two values read from YAML say the same thing, type and all? Anything that cannot be told is not the same."""
+    try:
+        return _canon(a) == _canon(b)
+    except (TypeError, RecursionError):
+        return False
+
+
 UNREAD, GONE, UNKNOWN = "unread", "gone", "unknown"   # the head's factory file: not asked for, not there, cannot be told
 
 
@@ -466,7 +504,7 @@ def block_changed(head, cfg: dict, cut_short: bool) -> bool:
         return True
     if head in (UNREAD, GONE) or config.UNATTENDED not in head:
         return False
-    return config.UNATTENDED not in cfg["raw"] or head[config.UNATTENDED] != cfg["raw"][config.UNATTENDED]
+    return config.UNATTENDED not in cfg["raw"] or not same_data(head[config.UNATTENDED], cfg["raw"][config.UNATTENDED])
 
 
 def unattended_rule(gh, pr: dict, files: list[dict], cfg: dict, tier: dict) -> str | None:
@@ -496,10 +534,12 @@ def unattended_rule(gh, pr: dict, files: list[dict], cfg: dict, tier: dict) -> s
     named = {n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n}
     if any(r.get("file") not in named for r in tier.get("reasons") or []) or (level == risk.HIGH and not tier.get("reasons")):
         return None                  # a reason that cannot be placed: as the release gate, it is not lifted
+    if difference(files) is None:
+        return None                  # what the change is cannot be told in full (a patch GitHub does not give)
     from . import hoppers, release_gate      # (here, not above: hoppers reaches this module through release.py)
     rules = [n for n in named if n in release_gate.rule_files(cfg, checked=False)]
     # The factory file may be in the list and still say, as data, what it said: a change of layout or comments only.
-    same = isinstance(head, dict) and (head == cfg["raw"] or head == {k: v for k, v in cfg["raw"].items() if k != config.UNATTENDED})
+    same = isinstance(head, dict) and (same_data(head, cfg["raw"]) or same_data(head, {k: v for k, v in cfg["raw"].items() if k != config.UNATTENDED}))
     if rules and not (rules == [config.FILE] and same):
         return None                  # the rules changed: a person, as without the mode
     head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name")

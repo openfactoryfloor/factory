@@ -1,5 +1,7 @@
 """Unattended mode (docs/UNATTENDED.md): people out of the loop, every station still running."""
 import datetime
+import hashlib
+import hmac
 import os
 import pathlib
 import tempfile
@@ -189,8 +191,8 @@ def pr(author="alice", head_repo=REPO, ref="feature"):
             "head": {"sha": HEAD, "ref": ref, "repo": {"full_name": head_repo} if head_repo else None}, "base": {"ref": "main", "sha": LAST}}
 
 
-BILLING = [{"filename": "api/billing/x.py", "status": "modified"}]
-RULES_FILE = [{"filename": "factory.yml", "status": "modified"}]
+BILLING = [{"filename": "api/billing/x.py", "status": "modified", "patch": "@@ -1 +1 @@"}]
+RULES_FILE = [{"filename": "factory.yml", "status": "modified", "patch": "@@ -1 +1 @@"}]
 
 
 GONE = object()                  # GitHub does not give the head's factory file
@@ -491,8 +493,8 @@ if __name__ == "__main__":
 
 
 # ── after review: what a signed pass was made for (the difference), what cannot be listed, and the rules ───────────
-SIGN_IN = [{"filename": "site/auth/login.py", "status": "modified", "sha": "1" * 40}]
-SMALL = [{"filename": "api/billing/x.py", "status": "modified", "sha": "2" * 40}]
+SIGN_IN = [{"filename": "site/auth/login.py", "status": "modified", "sha": "1" * 40, "patch": "@@ -1 +1 @@"}]
+SMALL = [{"filename": "api/billing/x.py", "status": "modified", "sha": "2" * 40, "patch": "@@ -1 +1 @@"}]
 
 
 def signed_for(files, verdict="pass", n=1, key=KEY):
@@ -541,7 +543,7 @@ class Difference(unittest.TestCase):
         self.assertEqual(judged(RULED, SMALL, [forged])[0]["state"], "failure")
 
     def test_off_and_where_the_reviewer_may_pass_anyway_nothing_changes(self):
-        code = [{"filename": "api/util.py", "status": "modified", "sha": "3" * 40}]
+        code = [{"filename": "api/util.py", "status": "modified", "sha": "3" * 40, "patch": "@@ -1 +1 @@"}]
         for rules in (BASE, ON):
             with self.subTest(on=rules is ON):
                 found, _ = judged(rules, code + SMALL[:0], [signed()])          # an older record, a code-level change
@@ -551,7 +553,7 @@ class Difference(unittest.TestCase):
         self.assertIn("also needs a person's review", found["description"])
 
 
-MANY = [{"filename": f"api/f{i}.py", "status": "modified", "sha": "4" * 40} for i in range(review_gate.MAX_FILES)]
+MANY = [{"filename": f"api/f{i}.py", "status": "modified", "sha": "4" * 40, "patch": "@@ -1 +1 @@"} for i in range(review_gate.MAX_FILES)]
 
 
 class CutShort(unittest.TestCase):
@@ -579,8 +581,8 @@ class StillAPerson(unittest.TestCase):
         for reasons in ([{"area": "the judge failed", "file": "(pull request)", "rule": "-", "why": "-"}], []):
             tier = {"review": "high", "files": 1, "areas": [r["area"] for r in reasons], "code": ["api/util.py"], "reasons": reasons}
             with self.subTest(reasons=bool(reasons)), mock.patch.object(review_gate.judge, "classify", return_value=tier):
-                found, _ = judged(ON, [{"filename": "api/util.py", "status": "modified", "sha": "3" * 40}],
-                                  [signed_for([{"filename": "api/util.py", "status": "modified", "sha": "3" * 40}])], head_file=ON)
+                found, _ = judged(ON, [{"filename": "api/util.py", "status": "modified", "sha": "3" * 40, "patch": "@@ -1 +1 @@"}],
+                                  [signed_for([{"filename": "api/util.py", "status": "modified", "sha": "3" * 40, "patch": "@@ -1 +1 @@"}])], head_file=ON)
                 self.assertEqual(found["state"], "failure")
 
     def test_a_change_to_the_rules_keeps_needing_a_person(self):
@@ -597,13 +599,13 @@ class StillAPerson(unittest.TestCase):
                 found, _ = judged(rules, RULES_FILE, [signed_for(RULES_FILE)], head_file=head)
                 self.assertEqual(found["state"], "failure")
         for name in ("docs/REVIEW_STANDARD.md",):
-            files = [{"filename": name, "status": "modified", "sha": "5" * 40}]
+            files = [{"filename": name, "status": "modified", "sha": "5" * 40, "patch": "@@ -1 +1 @@"}]
             self.assertEqual(judged(ON, files, [signed_for(files)], head_file=ON)[0]["state"], "failure")
         for name in ("scripts/judge.py", "scripts/rules.json"):
             # As judge.classify answers for the judge's own files: high, in the rules' area.
             tier = {"review": "high", "files": 1, "areas": [risk.RULES_AREA], "code": [name],
                     "reasons": [{"area": risk.RULES_AREA, "file": name, "rule": "the judge", "why": risk.RULES_WHY}]}
-            files = [{"filename": name, "status": "modified", "sha": "6" * 40}]
+            files = [{"filename": name, "status": "modified", "sha": "6" * 40, "patch": "@@ -1 +1 @@"}]
             with mock.patch.object(review_gate.judge, "classify", return_value=tier):
                 found, _ = judged(judged_by, files, [signed_for(files)], head_file=judged_by)
             self.assertEqual(found["state"], "failure", name)
@@ -673,3 +675,53 @@ class CutShortOff(unittest.TestCase):
         self.assertIn("also needs a person's review", found["description"])
         self.assertNotIn("unattended mode", found["tier"]["areas"])
         self.assertEqual(gh.read, [])
+
+
+class WhatTheDifferenceIs(unittest.TestCase):
+    """A pass is bound to the difference itself, each file's patch, and not only to the list of names."""
+
+    def login(self, lines):
+        return [{"filename": "site/auth/login.py", "status": "modified", "sha": "7" * 40, "additions": lines, "deletions": 0,
+                 "changes": lines, "patch": "@@ -1,1 +1,%d @@\n" % lines + "".join(f"+line {i}\n" for i in range(lines))}]
+
+    def test_the_reviewers_story_a_new_base_with_the_same_files_and_more_in_them(self):
+        reviewed, now = self.login(1), self.login(60)
+        found, _ = judged(RULED, now, [signed_for(reviewed)])
+        self.assertEqual(found["state"], "failure")
+        self.assertIn("another difference", found["description"])
+
+    def test_a_stacked_pair_touching_the_same_file(self):
+        upper_alone, both = self.login(3), self.login(40)
+        self.assertEqual(judged(RULED, both, [signed_for(upper_alone)])[0]["state"], "failure")
+
+    def test_main_moving_on_underneath_leaves_the_pass_standing(self):
+        same = self.login(3)                       # the merge base, and so every patch, is unchanged
+        self.assertEqual(judged(RULED, same, [signed_for(self.login(3))])[0]["state"], "success")
+
+    def test_a_file_whose_patch_github_does_not_give_cannot_be_told(self):
+        for missing in ({"filename": "site/auth/logo.png", "status": "modified", "sha": "8" * 40, "changes": 0},
+                        {"filename": "site/auth/big.py", "status": "modified", "sha": "9" * 40, "changes": 5000}):
+            files = self.login(1) + [missing]
+            self.assertIsNone(review_gate.difference(files))
+            self.assertEqual(judged(RULED, files, [signed_for(self.login(1))])[0]["state"], "failure")
+        renamed = [{"filename": "site/auth/b.py", "previous_filename": "site/auth/a.py", "status": "renamed", "sha": "8" * 40, "changes": 0}]
+        self.assertIsNotNone(review_gate.difference(renamed))            # a pure rename has no patch, and nothing to read
+
+    def test_a_third_line_in_the_earlier_form_does_not_stand_alone(self):
+        files = self.login(1)
+        old_diff = hashlib.sha256(b"anything").hexdigest()
+        proof = hmac.new(KEY.encode(), f"d1\n{REPO}\n7\n{HEAD}\npass\n{old_diff}".encode(), hashlib.sha256).hexdigest()
+        body = (f"<!-- independent-review sha={HEAD} verdict=pass -->\n{review_gate.proof_line(KEY, REPO, 7, HEAD, 'pass')}\n"
+                f"<!-- factory-reviewer-difference v1 {old_diff} {proof} -->\nbody")
+        record = {**signed_for(files), "body": body}
+        self.assertEqual(judged(RULED, files, [record])[0]["state"], "failure")
+
+
+class SameAsData(unittest.TestCase):
+    def test_values_that_python_calls_equal_but_the_reader_does_not_are_a_change(self):
+        base = ON + "other: 1\n"
+        for head in (ON + "other: true\n", ON + "other: 1.0\n", ON + "other: '1'\n"):
+            with self.subTest(head=head[-12:]):
+                found, _ = judged(base, RULES_FILE, [signed_for(RULES_FILE)], head_file=head)
+                self.assertEqual(found["state"], "failure")
+        self.assertEqual(judged(base, RULES_FILE, [signed_for(RULES_FILE)], head_file=base + "# a comment\n")[0]["state"], "success")

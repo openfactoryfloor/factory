@@ -89,14 +89,19 @@ JUDGING = "judging"              # the gate's own "being judged" status: a momen
 DECISIONS = (
     ("No code changed", SKIPPED, "review.not_needed", "No reviewed file changed, so no review was needed"),
     ("Review record for ", PASSED, "review.pass", "A review of this commit recorded a pass"),
+    (review_gate.ALONE + ":", PASSED, "review.pass_unattended",
+     "Passed by the automatic review alone: unattended mode is on, and without it this change would have needed a person's review"),
     ("Review of ", SENT_BACK, "review.findings", "A review of this commit recorded blocking findings"),
     ("Automatic review passed ", PERSON, "review.person_needed", "The automatic review passed; this change also needs a person's review"),
     ("The review record is older than commit ", WAITING, "review.waiting", "Waiting for a review of this commit"),
+    (review_gate.OTHER_DIFFERENCE + " ", WAITING, "review.waiting", "Waiting for a review of this commit"),
     ("Review is for ", WAITING, "review.waiting", "Waiting for a review of this commit"),
     ("Review marker is malformed", WAITING, "review.waiting", "Waiting for a review of this commit"),
     ("No independent review recorded for ", WAITING, "review.waiting", "Waiting for a review of this commit"),
 )
 
+
+UNATTENDED_RELEASE = "Released without a person: unattended mode is on, and without it the gate would have held this for one"
 
 SHARED = re.compile(r"#(\d+) into [^:]*: ")
 
@@ -293,6 +298,10 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
         nothing = bool(go) and any(isinstance(s, dict) and s.get("name") == release.NOTHING_STEP and s.get("conclusion") == "success" for s in go[0].get("steps") or [])
         return jobs, gate, go, nothing
 
+    def alone(go) -> bool:
+        """Did the gate let this release go only because unattended mode was on? (release.UNATTENDED_STEP ran.)"""
+        return bool(go) and any(isinstance(s, dict) and s.get("name") == release.UNATTENDED_STEP and s.get("conclusion") == "success" for s in go[0].get("steps") or [])
+
     # What each run carried is a comparison with the release before it, one request each. Which comparisons are
     # wanted follows from the runs' jobs alone, so they are worked out first and asked side by side (and each once:
     # a held run and the by-hand run after it are the same comparison).
@@ -341,7 +350,8 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
         by_hand = run.get("event") == "workflow_dispatch"
         who = (run.get("triggering_actor") or run.get("actor") or {}).get("login") if by_hand else None
         out.add_line("shipment.started", go[0].get("completed_at"), line["id"], (run["id"], "started"), shipment=shipment, **common,
-                     actor={"kind": "person", **({"id": who} if who else {})} if by_hand else {"kind": "system"})
+                     actor={"kind": "person", **({"id": who} if who else {})} if by_hand else {"kind": "system"},
+                     **({"reason": {"code": "gate.unattended", "text": UNATTENDED_RELEASE}} if not by_hand and alone(go) else {}))
         watched = apart.get(str(run["id"]))            # a watch in a workflow of its own, which ended badly
         if run.get("conclusion") == "success":
             out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link, data=where)
@@ -521,7 +531,7 @@ def review_events(out: Writer, gh, number: int, sha: str, station: str, context:
             out.add("station.finished", when, number, sha, (*src, "finished"), station=station, outcome=kind,
                     actor=reviewer_of(comment, automatic) or gate,
                     evidence=(comment or {}).get("html_url") or link,
-                    reason={"code": code, "text": text} if kind == SENT_BACK else None)
+                    reason={"code": code, "text": text} if kind == SENT_BACK or code == "review.pass_unattended" else None)
         elif kind == SKIPPED:
             out.add("station.finished", when, number, sha, (*src, "finished"), station=station, outcome="skipped", actor=gate,
                     evidence=link, reason={"code": code, "text": text})

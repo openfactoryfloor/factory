@@ -65,6 +65,10 @@ STATUSES = ("added", "removed", "modified", "renamed", "copied", "changed", "unc
 MAX_FILES_NAMED = 40             # files named in one reason; the count is always given in full
 
 
+UNATTENDED_RELEASE = "unattended.released"     # a release that would have waited for a person, let go by unattended mode
+LIFTED = "unattended.lifted"                   # one hold that unattended mode lifted, with its files
+
+
 class GateError(config.ConfigError):
     """The factory file's `lines` cannot be used. A gate that cannot read its settings must hold, not guess."""
 
@@ -243,7 +247,7 @@ def _reason(code: str, text: str, files=()) -> dict:
 
 
 def _answer(outcome: str, reasons: list[dict], carries: int | None = None) -> dict:
-    return {"outcome": outcome, "release": outcome == RELEASE, "reasons": reasons, "carries": carries}
+    return {"outcome": outcome, "release": outcome == RELEASE, "reasons": reasons, "carries": carries, "unattended": False}
 
 
 def held(code: str, text: str) -> dict:
@@ -273,12 +277,29 @@ def risk_reasons(tier) -> list[dict] | None:
     return tier["reasons"]
 
 
+# The holds that are there to ask a person's judgement. Unattended mode (docs/UNATTENDED.md) lifts these, and only
+# these. Every hold that means "this cannot be told" or "something has already gone wrong" stands, mode or not: the
+# rules themselves changed, a workflow changed, a level of risk that cannot be placed, an open went-wrong issue,
+# no record of the last release, a list of changes cut short, the repository's switch, and the rest.
+JUDGEMENT = ("unattended.off", "changed.path", "changed.release_path", "risk.high")
+
+
 def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, workflow: str | None = None) -> list[dict]:
     """Every rule about what changed that matches. `files` have all passed `names`. `tier` is the level of care
     already worked out for these same files (by the repository's judge); without it the factory file's lists are used.
 
     A reason for high risk holds when its file feeds this line, and also when its file is not one of the changed
     files at all (a judge that failed names no file): what cannot be placed is not assumed to be elsewhere."""
+    return _plain(_all_holds(line, cfg, files, tier, workflow))
+
+
+def split_holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, workflow: str | None = None) -> tuple[list[dict], list[dict]]:
+    """`holds`, in two: (those that stand in unattended mode, those that are there for a person's judgement)."""
+    found = _all_holds(line, cfg, files, tier, workflow)
+    return _plain([r for r in found if not r.get("judgement")]), _plain([r for r in found if r.get("judgement")])
+
+
+def _all_holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, workflow: str | None = None) -> list[dict]:
     gate, reasons = line["gate"], []
     every = list(dict.fromkeys(n for f in files for n in names(f)))
     fed = {n for f in files if any(risk.first_match(n, line["feeds"]) for n in names(f)) for n in names(f)}
@@ -303,16 +324,16 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, wo
     if gate["release_path_holds"]:
         hit = [n for n in every if risk.first_match(n, gate["release_path"])]
         if hit:
-            reasons.append(_reason("changed.release_path", "the release's own machinery changed", hit))
+            reasons.append(_judgement(_reason("changed.release_path", "the release's own machinery changed", hit)))
     if gate["changed"]:
         hit = [n for n in every if risk.first_match(n, gate["changed"])]
         if hit:
-            reasons.append(_reason("changed.path", "a path that always waits for a person changed", hit))
+            reasons.append(_judgement(_reason("changed.path", "a path that always waits for a person changed", hit)))
     if gate.get("changed_kept"):
         # A rename is not a removal: it is judged under both its names, as everywhere.
         hit = list(dict.fromkeys(n for f in files if f.get("status") != "removed" for n in names(f) if risk.first_match(n, gate["changed_kept"])))
         if hit:
-            reasons.append(_reason("changed.path", "a path that always waits for a person changed", hit))
+            reasons.append(_judgement(_reason("changed.path", "a path that always waits for a person changed", hit)))
     # A level of risk that was handed over is looked at on every gate, for what cannot be placed: a judge that failed
     # must hold a line whether or not that line's rules mention risk. What can be placed holds only under `risk: high`.
     # Where the factory file names a judge, the lists are not what decides the level, so they are not used here
@@ -324,15 +345,33 @@ def holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, wo
         given = risk_reasons(found)
         if given is None:
             return reasons + [_reason("risk.unknown", "the level of risk could not be worked out")]
+        # Two kinds: a high-risk file that feeds this line under `risk: high` (a person's judgement), and a reason
+        # that cannot be placed at all (a file that is not among the changes, or no area named), which stands.
+        # An area with any reason that cannot be placed stands whole.
         by_area: dict[str, list[str]] = {}
+        unplaced: set[str] = set()
         for r in given:
             if r["file"] not in every or (gate["risk"] and r["file"] in fed):
                 by_area.setdefault(r["area"], []).append(r["file"])
+                if r["file"] not in every:
+                    unplaced.add(r["area"])
         if found["review"] == risk.HIGH and not given:
             by_area["no area was named"] = []
+            unplaced.add("no area was named")
         for area, hit in by_area.items():
-            reasons.append(_reason("risk.high", f"high risk: {area}", hit))
+            reason = _reason("risk.high", f"high risk: {area}", hit)
+            reasons.append(reason if area in unplaced else _judgement(reason))
     return reasons
+
+
+def _judgement(reason: dict) -> dict:
+    """Marks a hold as one that is there for a person's judgement (JUDGEMENT): unattended mode lifts it."""
+    return {**reason, "judgement": True}
+
+
+def _plain(reasons: list[dict]) -> list[dict]:
+    """Reasons as the answer gives them, without the working mark."""
+    return [{k: v for k, v in r.items() if k != "judgement"} for r in reasons]
 
 
 def decide(line: dict, cfg: dict, facts: dict, tier: dict | None = None) -> dict:
@@ -376,8 +415,13 @@ def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
     gate = line["gate"]
     if gate is None:
         return _answer(HOLD, [_reason("gate.none", "this line has no gate in the factory file, so nothing on it is released unattended")])
+    mode = cfg.get("unattended")
+    lifted = []                      # holds there only for a person's judgement, which unattended mode lifts
     if gate["unattended"] is not True:
-        return _answer(HOLD, [_reason("unattended.off", "every release on this line waits for a person")])
+        off = _reason("unattended.off", "every release on this line waits for a person")
+        if not mode:
+            return _answer(HOLD, [off])
+        lifted.append(off)
     last = facts.get("last")
     if type(last) is not str or not SHA.fullmatch(last):
         return _answer(HOLD, [_reason("last.unknown", "there is no record of the last release on this line; release once by hand")])
@@ -398,9 +442,27 @@ def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
         raise ValueError("the release workflow is not named as a plain path")
     # An open problem holds whatever changed. But the person who then decides whether to release by hand is told
     # everything that would have held it anyway: that the held changes touch the release's own scripts, say.
-    found = blocking + holds(line, cfg, files, tier, workflow)
-    if found:
-        return _answer(HOLD, found, carries)
+    found = _all_holds(line, cfg, files, tier, workflow)
+    kept, judged = _plain([r for r in found if not r.get("judgement")]), _plain([r for r in found if r.get("judgement")])
+    if not mode:
+        found = blocking + _plain(found)
+        if found:
+            return _answer(HOLD, found, carries)
+    else:
+        lifted += judged
+        if blocking or kept:
+            # Held for what the mode never lifts. The person who looks is told what else would have held it too.
+            return _answer(HOLD, blocking + kept + [_reason(r["code"], f"{r['text']} (this alone would not hold it: unattended mode is on)", r["files"])
+                                                    for r in lifted], carries)
+    if not carries and lifted:
+        # Nothing feeds this line, but a judgement rule matched (the release's own scripts changed, say, or the line
+        # waits for a person). Without the mode that holds, and a person hears of it now; the mode is not quieter.
+        return _answer(HOLD, lifted, 0)
     if not carries:
         return _answer(NOTHING, [_reason("nothing.to_release", "nothing merged since the last release is on this line")], 0)
+    if lifted:
+        why = "; ".join(r["text"] for r in lifted)
+        answer = _answer(RELEASE, [_reason(UNATTENDED_RELEASE, f"released without a person: unattended mode is on; without it this would have been held because {why}")]
+                         + [_reason(LIFTED, f"not held, because unattended mode is on: {r['text']}", r["files"]) for r in lifted], carries)
+        return {**answer, "unattended": True}
     return _answer(RELEASE, [_reason("rules.passed", "no rule holds what has been merged since the last release")], carries)

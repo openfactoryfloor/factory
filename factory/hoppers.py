@@ -21,8 +21,9 @@ Nothing here starts work, moves an item, or writes to GitHub (leftovers.py write
 part that starts work). docs/HOPPERS.md.
 
 EACH HOPPER'S RULE. A hopper says who may start on what waits in it: `pick_up: person` (the default: nothing starts
-until a person says so) or `pick_up: agent` (the builder may start by itself). `may_start` is the whole rule, and
-the report and the builder both ask it:
+until a person says so) or `pick_up: agent` (the builder may start by itself). With unattended mode on
+(docs/UNATTENDED.md), a hopper that does not say is read as `agent`; one that says `person` still waits. `may_start`
+is the whole rule, and the report and the builder both ask it:
 
   - an item goes ahead when a person has given it the go-ahead label (`builder.go`), whatever its hopper;
   - or when its hopper says `agent` AND it was written by someone who may write to the repository, or by the
@@ -88,7 +89,11 @@ def settings(cfg: dict) -> dict | None:
             raise HopperError(f"two hoppers share the id or the label of {ident}")
         seen_ids.add(ident)
         seen_labels.add(label.lower())
-        out.append({"id": ident, "label": label, "leftovers": h.get("leftovers") is True, "pick_up": h.get("pick_up", PICK_UP[0])})
+        # Unattended mode (docs/UNATTENDED.md): a hopper that does not say who picks up lets an agent start, as if it
+        # said `agent`, and is marked so. One that says `pick_up: person` in so many words still waits for a person.
+        alone = "pick_up" not in h and bool(cfg.get("unattended"))
+        out.append({"id": ident, "label": label, "leftovers": h.get("leftovers") is True, "pick_up": "agent" if alone else h.get("pick_up", PICK_UP[0]),
+                    **({"unattended": True} if alone else {})})
     if sum(1 for h in out if h["leftovers"]) > 1:
         raise HopperError("only one hopper may say `leftovers: true`")
     the_bin = None
@@ -122,7 +127,9 @@ def settings(cfg: dict) -> dict | None:
     if go is not None and not (isinstance(go, str) and LABEL.fullmatch(go) and go.strip() == go and go.lower() not in taken_labels):
         raise HopperError("`builder.go` is the name of a GitHub label of its own, not a hopper's or the bin's")
     if (go or any(h["pick_up"] == "agent" for h in out)) and not (the_bin and the_bin["label"]):
-        raise HopperError("a hopper an agent picks up from needs `bin.label`: the label the builder gives an item it could not build")
+        raise HopperError("a hopper an agent picks up from needs `bin.label`: the label the builder gives an item it could not build"
+                          + (" (with unattended mode on, a hopper with no `pick_up` is one an agent picks up from: give it `pick_up: person` "
+                             "to keep it for people)" if any(h.get("unattended") for h in out) else ""))
     return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go}}
 
 
@@ -169,7 +176,7 @@ def may_start(issue: dict, hopper: dict, builder: dict, writes) -> tuple[bool, s
     if hopper["pick_up"] != "agent":
         return False, "its hopper waits for a person"
     if own(issue) or writes((issue.get("user") or {}).get("login")):
-        return True, "its hopper lets an agent start"
+        return True, "its hopper lets an agent start: unattended mode is on" if hopper.get("unattended") else "its hopper lets an agent start"
     return False, "it was not written by someone who may write to this repository"
 
 
@@ -277,6 +284,7 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
             if live is not None:
                 live_minutes.append(live)
         out["hoppers"].append({"id": hopper["id"], "label": hopper["label"], "pick_up": hopper.get("pick_up", PICK_UP[0]),
+                               **({"unattended": True} if hopper.get("unattended") else {}),
                                "waiting": waiting, "done": done, "dropped": dropped})
     ready = sorted((i for h in out["hoppers"] for i in h["waiting"] if i["start"] and not i["building"]), key=lambda i: str(i["since"] or ""))
     out["builder"] = {"at_once": builder["at_once"], "in_progress": sorted(being_built.values()),

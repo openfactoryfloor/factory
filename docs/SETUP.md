@@ -66,6 +66,8 @@ Copy `starter/factory.yml` from your copy of Open Factory Floor to the root of t
 
 Two files are always high risk whatever the lists say: `factory.yml` itself and the review standard it names.
 
+Leave [unattended mode](UNATTENDED.md) off. It takes people out of the loop altogether, and is for a project that has run with them for long enough to trust its tests, its reviewer and its watch. It is not part of setting up.
+
 The preview in step 4 follows `never_skip` too, so it shows what the list does.
 
 When the file is filled in, delete the starter's comments about replacing values; `grep -n CHANGE factory.yml` should then find nothing. The gate accepts a file with a placeholder left in: a placeholder path never matches, and a placeholder `why` is shown to reviewers as it stands.

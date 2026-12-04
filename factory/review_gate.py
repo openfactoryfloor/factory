@@ -22,6 +22,8 @@ without a review having happened.
 
 SAFETY. Everything is read through the GitHub API as data. The pull request's code is never checked out or run, and
 the rules come from the factory file on the DEFAULT BRANCH, so a pull request cannot change the rules that judge it.
+The pull request's own factory file is read, as text, for one thing only: whether it adds or alters the
+`dangerously_unattended` block, which then always needs a person's review (docs/UNATTENDED.md).
 
     GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo python3 -m factory.review_gate --pr 123 [--context NAME] [--dry-run]
     ... python3 -m factory.review_gate --from-event [--context NAME]
@@ -40,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import datetime
 import hashlib
 import hmac
 import json
@@ -50,6 +53,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+import yaml
 
 from . import config, from_run, judge, risk
 
@@ -128,18 +133,81 @@ def is_proven(key: str | None, repo: str, number: int, body: str | None) -> bool
     return bool(found) and hmac.compare_digest(found.group(1), proof(key, repo, number, marker[0], marker[1]))
 
 
+# WHAT A PASS WAS MADE FOR. A signed record is for a commit, and a commit's pull request can change under it: point
+# the pull request at another base, and the same commit carries a different difference, one nobody read. So this
+# version's reviewer adds a third line: a hash of the list of changed files it reviewed (`difference`), and a proof
+# over that hash and everything the first proof covers. Where unattended mode is what lets an automatic pass stand
+# alone, the pass counts only when that line is there, proven, and for the difference the pull request has now. A
+# record without it (an older reviewer's) never stands alone. With the mode off the line is not read at all.
+#
+# What the hash covers is the difference itself: for each changed file its name, old name, status, the blob at the
+# head, and its patch, which GitHub works out against the merge base. So pointing the pull request at another base
+# changes the hash wherever it changes what the pull request does, and the base moving on (the merge base staying
+# where it is) does not. GitHub leaves the patch out for a binary file and for a large one: then what changed cannot
+# be told, the hash is None, and nothing stands alone. A pure rename (no lines changed) has no patch and needs none.
+# Version 2 of the line: a line of version 1 (0.84.0's first form, which hashed the names alone) is not read.
+DIFFERENCE = re.compile(r"^<!--\s*factory-reviewer-difference\s+v2\s+([0-9a-f]{64})\s+([0-9a-f]{64})\s*-->\s*$")
+
+
+def difference(files: list[dict]) -> str | None:
+    """A hash of what a pull request changes, as GitHub lists it; None when that cannot be told in full."""
+    rows = []
+    for f in files:
+        if not isinstance(f, dict):
+            return None
+        patch = f.get("patch")
+        if not isinstance(patch, str) and not (f.get("status") == "renamed" and f.get("changes") == 0):
+            return None
+        rows.append([str(f.get(k) or "") for k in ("filename", "previous_filename", "status", "sha")] + [patch or ""])
+    return hashlib.sha256(json.dumps(sorted(rows), separators=(",", ":")).encode()).hexdigest()
+
+
+def difference_proof(key: str, repo: str, number: int, sha: str, verdict: str, diff: str) -> str:
+    message = f"d2\n{repo.lower()}\n{int(number)}\n{sha.lower()}\n{verdict}\n{diff}".encode()
+    return hmac.new(key.encode(), message, hashlib.sha256).hexdigest()
+
+
+def difference_line(key: str, repo: str, number: int, sha: str, verdict: str, diff: str) -> str:
+    return f"<!-- factory-reviewer-difference v2 {diff} {difference_proof(key, repo, number, sha, verdict, diff)} -->"
+
+
+def signed_difference(key: str | None, repo: str, number: int, body: str | None) -> str | None:
+    """The difference a proven record says it was made for (its third line), or None when it says none or the proof fails."""
+    marker = parse_marker(body)
+    if not marker or not usable_key(key) or not repo:
+        return None
+    lines = (body or "").lstrip().split("\n")
+    found = DIFFERENCE.match(lines[2].strip()) if len(lines) > 2 else None
+    if not found or not hmac.compare_digest(found.group(2), difference_proof(key, repo, number, marker[0], marker[1], found.group(1))):
+        return None
+    return found.group(1)
+
+
+def stated_difference(body: str | None) -> str | None:
+    """The difference a record's third line names, unproven: for the reviewer, which does not hold the key, to tell
+    whether a review is wanted again. Never what the gate counts on."""
+    lines = (body or "").lstrip().split("\n")
+    found = DIFFERENCE.match(lines[2].strip()) if len(lines) > 2 else None
+    return found.group(1) if found else None
+
+
 def is_malformed_marker(body: str | None) -> bool:
     first = (body or "").lstrip().split("\n", 1)[0].strip()
     return bool(MARKER_ATTEMPT.match(first)) and not MARKER.match(first)
 
 
 def latest_record(comments: list[dict], head_sha: str, head_committed_at: str | None = None,
-                  automatic_passes: bool = False) -> dict:
+                  automatic_passes: bool = False, difference_needed: bool = False) -> dict:
     """What the pull request's comments record about `head_sha`.
 
     Returns {"verdict": "pass" | "findings" | None, "stale": sha of the newest record for another commit or None,
-    "malformed": n, "early": n, "held": n}. `held` counts passes from the automatic reviewer that were not counted
-    because `automatic_passes` is false: they neither pass the commit nor clear earlier findings.
+    "malformed": n, "early": n, "held": n, "automatic": bool}. `held` counts passes from the automatic reviewer that
+    were not counted because `automatic_passes` is false: they neither pass the commit nor clear earlier findings.
+    `automatic` says whether the record that gives the verdict is the automatic reviewer's.
+
+    With `difference_needed` (unattended mode is what lets an automatic pass stand), an automatic pass whose comment
+    is not marked `for_this_difference` is passed over altogether, as if it were not there, and counted in `other`:
+    it was made for another list of changed files, or says none.
 
     Two more rules for automatic records, because a signed record is public once posted and anything that can
     comment from the reviewer's account can post the same text again. An automatic verdict for a commit counts
@@ -153,6 +221,8 @@ def latest_record(comments: list[dict], head_sha: str, head_committed_at: str | 
     head = head_sha.lower()
     verdict, stale, malformed, early, held = None, None, 0, 0, 0
     unanswered, counted = False, set()        # unanswered: a person's findings that no person has since passed
+    by_automatic = False                      # whether the record that gives the verdict is the automatic reviewer's
+    other = 0                                 # automatic passes made for another difference (difference_needed)
     for c in sorted(comments, key=lambda c: (c.get("created_at") or "", c.get("id") or 0)):
         automatic = c.get("author_association") == AUTOMATIC
         if not automatic and c.get("author_association") not in TRUSTED_ASSOCIATIONS:
@@ -167,6 +237,8 @@ def latest_record(comments: list[dict], head_sha: str, head_committed_at: str | 
             stale = marker[0]
         elif head_committed_at and (c.get("created_at") or "") < head_committed_at:
             early += 1
+        elif automatic and marker[1] == PASS and difference_needed and not c.get("for_this_difference"):
+            other += 1
         elif automatic and marker[1] in counted:
             continue
         elif automatic and marker[1] == PASS and not automatic_passes:
@@ -179,23 +251,38 @@ def latest_record(comments: list[dict], head_sha: str, head_committed_at: str | 
                 counted.add(marker[1])
             else:
                 unanswered = marker[1] == FINDINGS
-            verdict = marker[1]
-    return {"verdict": verdict, "stale": stale, "malformed": malformed, "early": early, "held": held}
+            verdict, by_automatic = marker[1], automatic
+    return {"verdict": verdict, "stale": stale, "malformed": malformed, "early": early, "held": held, "automatic": by_automatic,
+            "other": other}
 
 
 def decide(tier: dict, head_sha: str, comments: list[dict], head_committed_at: str | None = None, standard: str | None = None,
-           automatic: dict | None = None) -> tuple[str, str]:
-    """(state, description) of the commit status. `automatic` is the review station's automatic reviewer, if any."""
+           automatic: dict | None = None, unattended: str | None = None) -> tuple[str, str]:
+    """(state, description) of the commit status. `automatic` is the review station's automatic reviewer, if any.
+
+    `unattended` is what unattended mode does for this pull request (docs/UNATTENDED.md; `unattended_rule` works it
+    out): None when it plays no part; LIFTED when the mode is on and the automatic reviewer's pass counts at every
+    level for it; PERSON_ALWAYS when the change touches the mode's own block, which no automatic pass ever clears."""
     short = head_sha[:7]
     level = tier["review"]
     if level == risk.NONE:
         return "success", "No code changed: no independent review needed"
     areas = ", ".join(tier["areas"]) if level == risk.HIGH else CODE_CHANGE
-    record = latest_record(comments, head_sha, head_committed_at, bool(automatic) and level in automatic["passes"])
+    allowed = bool(automatic) and level in automatic["passes"]
+    alone = unattended == LIFTED and bool(automatic) and not allowed          # a pass that counts only because the mode is on
+    if unattended == PERSON_ALWAYS:
+        allowed = False
+    record = latest_record(comments, head_sha, head_committed_at, allowed or alone, alone)
+    if record["verdict"] == PASS and alone and record["automatic"]:
+        return "success", _fit(f"{ALONE}: unattended mode is on; without it {short} would need a person's review", areas)
     if record["verdict"] == PASS:
         return "success", _fit(f"Review record for {short} says pass (a process control, not proof)", areas)
     if record["verdict"] == FINDINGS:
         return "failure", _fit(f"Review of {short} has open findings: fix or answer them, then review again", areas)
+    if record["other"] and not record["verdict"]:
+        return "failure", _fit(f"{OTHER_DIFFERENCE} {short} was made for another difference (has the base changed?): review again", areas)
+    if record["held"] and unattended == PERSON_ALWAYS:
+        return "failure", _fit(f"Automatic review passed {short}; a change to unattended mode always needs a person's review", areas)
     if record["held"]:
         return "failure", _fit(f"Automatic review passed {short}; this change also needs a person's review", areas)
     if record["early"]:
@@ -208,6 +295,13 @@ def decide(tier: dict, head_sha: str, comments: list[dict], head_committed_at: s
 
 
 CODE_CHANGE = "code change, not high risk"
+# Unattended mode (config.UNATTENDED, docs/UNATTENDED.md): what it does for one pull request.
+LIFTED = "lifted"                # the mode is on: the automatic reviewer's signed pass counts at every level
+PERSON_ALWAYS = "person"         # the change adds or alters the mode's own block: a person's review, whatever `passes` says
+ALONE = "Passed by the automatic review alone"            # how the gate's status starts for such a pass (events.py reads it)
+OTHER_DIFFERENCE = "The automatic pass of"            # an automatic pass made for another difference (events.py reads it)
+UNATTENDED_AREA = "unattended mode"
+UNATTENDED_WHY = "turns people out of the loop; adding or changing it always needs a person's review"
 
 
 def _fit(text: str, areas: str | None = None) -> str:
@@ -349,6 +443,132 @@ def trust_writers(gh, comments: list[dict], automatic: dict | None = None, prove
 JUDGING = "Working out how much care this change needs"
 
 
+MISSING = object()               # a factory file with no unattended block, or no factory file at all
+
+
+def _canon(value) -> str:
+    """A value read from YAML as text that keeps its type: `1`, `1.0`, `true` and `'1'` are four different things here,
+    as they are to the factory file's readers, though Python calls the first three equal. Raises TypeError for a
+    value of a kind not listed, which the caller counts as a change."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return f"{type(value).__name__}:{value!r}"
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return f"{type(value).__name__}:{value.isoformat()}"
+    if isinstance(value, list):
+        return "list[" + ",".join(_canon(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "map{" + ",".join(sorted(_canon(k) + "=" + _canon(v) for k, v in value.items())) + "}"
+    raise TypeError(type(value).__name__)
+
+
+def same_data(a, b) -> bool:
+    """Do two values read from YAML say the same thing, type and all? Anything that cannot be told is not the same."""
+    try:
+        return _canon(a) == _canon(b)
+    except (TypeError, RecursionError):
+        return False
+
+
+UNREAD, GONE, UNKNOWN = "unread", "gone", "unknown"   # the head's factory file: not asked for, not there, cannot be told
+
+
+def head_rules(gh, pr: dict, files: list[dict], cfg: dict):
+    """The pull request's own factory file, read as data (never run): a mapping, or GONE when the list of files says
+    it is taken away or moved off, UNKNOWN when it cannot be told, UNREAD when it was not needed. It is read when the
+    list names the factory file, and always while unattended mode is on (the list is then not taken on trust)."""
+    named = {n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n}
+    listed = config.FILE in named
+    if not listed and not cfg.get("unattended"):
+        return UNREAD
+    if listed and config.FILE not in {f.get("filename") for f in files if f.get("status") != "removed"}:
+        return GONE
+    try:
+        text = gh.raw_file(config.FILE, pr["head"]["sha"])
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return UNKNOWN           # not given, and the list does not say it was taken away: cannot tell
+        raise
+    try:
+        head = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError):
+        return UNKNOWN
+    return head if isinstance(head, dict) else UNKNOWN
+
+
+def block_changed(head, cfg: dict, cut_short: bool) -> bool:
+    """Does this pull request add, or alter, the `dangerously_unattended` block? (Taking it out is not "alter": that
+    turns the mode off.) The block on the default branch, where the rules come from, is set beside the block in the
+    pull request's own head commit (`head_rules`), both as data, so a change of layout alone is not a change. What
+    cannot be told counts as a change: a list of files GitHub cut short, or a head file that cannot be read."""
+    if cut_short or head == UNKNOWN:
+        return True
+    if head in (UNREAD, GONE) or config.UNATTENDED not in head:
+        return False
+    return config.UNATTENDED not in cfg["raw"] or not same_data(head[config.UNATTENDED], cfg["raw"][config.UNATTENDED])
+
+
+def unattended_rule(gh, pr: dict, files: list[dict], cfg: dict, tier: dict) -> str | None:
+    """What unattended mode does for this pull request (see `decide`): PERSON_ALWAYS when it adds or alters the
+    mode's own block, or might (whether or not the mode is on now); LIFTED when the mode is on and the change is one
+    the automatic reviewer's pass may stand for alone; otherwise None, and the gate judges as it always has.
+
+    The mode never lifts:
+      - for a list of files GitHub cut short, or a level of risk with a reason that cannot be placed (a judge that
+        failed, a level with no reason, a reason naming no changed file);
+      - for a change to the rules that judge: the factory file, the review standard, the judge and its files. Those
+        are the rules being judged by the rules they change. The exceptions: a factory file that, read as data, only
+        takes the block out (and so turns the mode off), or says the same as before;
+      - for a pull request from a fork, or whose author cannot write to the repository (Dependabot's included).
+    A change the builder built, on its own branch in this repository, is the project's own (hoppers.built_for)."""
+    cut_short = len(files) >= MAX_FILES
+    automatic = (cfg.get("review") or {}).get("automatic")
+    # A list cut short could hide a change to the block. It already needs a person, in the same words as before,
+    # unless the automatic pass could stand at the high level it is given: with the mode on, or `passes` with high.
+    blind = cut_short and (bool(cfg.get("unattended")) or bool(automatic and risk.HIGH in automatic["passes"]))
+    head = UNKNOWN if blind else head_rules(gh, pr, files, cfg)
+    if block_changed(head, cfg, blind):
+        return PERSON_ALWAYS
+    level = tier["review"]
+    if not cfg.get("unattended") or not automatic or level in automatic["passes"] or cut_short:
+        return None                  # off, or the automatic pass already counts at this level: the mode adds nothing
+    named = {n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n}
+    if any(r.get("file") not in named for r in tier.get("reasons") or []) or (level == risk.HIGH and not tier.get("reasons")):
+        return None                  # a reason that cannot be placed: as the release gate, it is not lifted
+    if difference(files) is None:
+        return None                  # what the change is cannot be told in full (a patch GitHub does not give)
+    from . import hoppers, release_gate      # (here, not above: hoppers reaches this module through release.py)
+    rules = [n for n in named if n in release_gate.rule_files(cfg, checked=False)]
+    # The factory file may be in the list and still say, as data, what it said: a change of layout or comments only.
+    same = isinstance(head, dict) and (same_data(head, cfg["raw"]) or same_data(head, {k: v for k, v in cfg["raw"].items() if k != config.UNATTENDED}))
+    if rules and not (rules == [config.FILE] and same):
+        return None                  # the rules changed: a person, as without the mode
+    head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
+    if not head_repo or head_repo.lower() != gh.repo.lower():
+        return None
+    if hoppers.own(pr) and hoppers.built_for(pr, gh.repo) is not None:
+        return LIFTED
+    login = ((pr.get("user") or {}).get("login") or "").strip()
+    if not login or login.endswith("[bot]"):
+        return None
+    try:
+        answer = gh.get(f"collaborators/{urllib.parse.quote(login, safe='')}/permission")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    return LIFTED if (answer or {}).get("permission") in WRITE_PERMISSIONS else None
+
+
+def warning(cfg: dict) -> str | None:
+    """The words every run prints while unattended mode is on; None while it is off."""
+    mode = cfg.get("unattended") if isinstance(cfg, dict) else None
+    if not mode:
+        return None
+    return (f"WARNING: UNATTENDED MODE IS ON (acknowledged by {mode['acknowledged_by']} on {mode['acknowledged_on']}). "
+            "Changes are merged and released with no person checking them: the automatic reviewer's pass counts at every "
+            f"level of risk. To stop it, remove `{config.UNATTENDED}` from {config.FILE} ({config.UNATTENDED_DOC}).")
+
+
 def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None, cache: dict | None = None, announce=None) -> dict:
     """The decision for one pull request (the API's pull request object)."""
     number, head_sha = pr["number"], pr["head"]["sha"]
@@ -383,13 +603,23 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None,
         tier["reasons"].append({"area": "unreadable diff", "file": judge.WHOLE_CHANGE, "rule": f"{MAX_FILES} or more changed files",
                                 "why": "GitHub does not list them all, so the change is treated as high risk"})
         tier["areas"] = sorted(set(tier["areas"]) | {"unreadable diff"})
-    comments, committed_at = [], None
+    comments, committed_at, mode = [], None, None
     if tier["review"] != risk.NONE:
+        mode = unattended_rule(gh, pr, files, cfg, tier)
+        if mode == PERSON_ALWAYS:
+            tier["review"] = risk.HIGH
+            tier["reasons"].append({"area": UNATTENDED_AREA, "file": config.FILE, "rule": config.UNATTENDED, "why": UNATTENDED_WHY})
+            tier["areas"] = sorted(set(tier["areas"]) | {UNATTENDED_AREA})
         key, repo = getattr(gh, "reviewer_key", ""), getattr(gh, "repo", "")
         proven = (lambda c: is_proven(key, repo, number, c.get("body"))) if automatic else None
         comments = trust_writers(gh, gh.pages(f"issues/{number}/comments", 10_000), automatic, proven)
+        if mode == LIFTED:
+            # Only here, where the mode is what may let an automatic pass stand: which difference each was made for.
+            want = difference(files)
+            comments = [{**c, "for_this_difference": signed_difference(key, repo, number, c.get("body")) == want}
+                        if c.get("author_association") == AUTOMATIC else c for c in comments]
         committed_at = gh.get(f"commits/{head_sha}")["commit"]["committer"]["date"]
-    state, description = decide(tier, head_sha, comments, committed_at, standard, automatic)
+    state, description = decide(tier, head_sha, comments, committed_at, standard, automatic, mode)
     return {**base, "tier": tier, "state": state, "description": description, "standard": standard}
 
 
@@ -432,6 +662,7 @@ def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None, jud
         if not subjects:
             return result
         cfg = load_config(gh, pr["base"]["repo"]["default_branch"])
+        result["warning"] = warning(cfg)
         deadline = cache = None
         if (cfg.get("review") or {}).get("judge"):
             # `judging` is kept by the caller across its looks at this commit: one allowance of time for every
@@ -695,6 +926,9 @@ def report(gh, result: dict, args) -> int:
         several = len(result["results"]) > 1
         text = "\n".join((f"### Pull request #{r['pr']} into `{r['base']}`\n\n" if several else "")
                          + summary(r["tier"], r["state"], r["description"], r["head_sha"], r.get("standard")) for r in result["results"])
+    if result.get("warning"):
+        print(f"::warning::{result['warning']}")
+        text = f"> **{result['warning']}**\n\n" + text
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:

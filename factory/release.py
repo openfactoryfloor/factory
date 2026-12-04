@@ -448,10 +448,15 @@ def setup(env: dict, line_id: str, head: str | None = None, gh=None):
     return gh, cfg, found[0], branch
 
 
-def write_output(env: dict, go: bool, outcome: str) -> None:
+UNATTENDED_STEP = "factory-released-unattended"     # the go job's step that runs only when unattended mode let a release go
+
+
+def write_output(env: dict, go: bool, outcome: str, unattended: bool = False) -> None:
+    """`unattended` is true only beside `go`: a release that, without unattended mode, would have waited for a person.
+    The reusable workflow then runs UNATTENDED_STEP, which is how the record (events.py) knows."""
     if env.get("GITHUB_OUTPUT"):
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-            fh.write(f"go={'true' if go else 'false'}\noutcome={outcome}\n")
+            fh.write(f"go={'true' if go else 'false'}\noutcome={outcome}\n" + ("unattended=true\n" if go and unattended else ""))
 
 
 def summary(line_id: str, head: str, answer: dict, notes: list[str]) -> str:
@@ -466,6 +471,10 @@ def decide(env: dict, line_id: str) -> int:
     """Returns the exit code. `go` is written false before anything that can fail, and true only at the very end."""
     write_output(env, False, "not decided")
     gh, cfg, line, branch = setup(env, line_id)
+    from . import review_gate
+    warned = review_gate.warning(cfg)
+    if warned:
+        print(f"::warning::{warned}")
     facts, tier = gather(gh, cfg, line, env)
     notes = facts.pop("notes")
     answer = release_gate.decide(line, cfg, facts, tier)
@@ -480,6 +489,8 @@ def decide(env: dict, line_id: str) -> int:
             notes = facts.pop("notes")
             answer = release_gate.decide(line, cfg, facts, tier)
     text = summary(line_id, env.get("GITHUB_SHA") or "", answer, notes)
+    if warned:
+        text = f"> **{warned}**\n\n" + text
     print(text)
     if env.get("GITHUB_STEP_SUMMARY"):
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
@@ -495,7 +506,8 @@ def decide(env: dict, line_id: str) -> int:
             print(f"The hold stands, but its issue could not be written ({getattr(e, 'code', type(e).__name__)}).", file=sys.stderr)
             write_output(env, False, answer["outcome"])
             return 1
-    write_output(env, answer["release"] is True and answer["outcome"] == release_gate.RELEASE, answer["outcome"])
+    go = answer["release"] is True and answer["outcome"] == release_gate.RELEASE
+    write_output(env, go, answer["outcome"], go and answer.get("unattended") is True)
     return 0
 
 

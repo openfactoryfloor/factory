@@ -86,6 +86,8 @@ def steps(evs: list[dict]) -> dict[int, dict]:
                 step["_sha"] = (e.get("change") or {}).get("commit")
         if odd:
             step["odd"] = True
+        if kind == "passed" and (e.get("reason") or {}).get("code") == "review.pass_unattended":
+            step["alone"] = True                         # passed by the automatic review alone: unattended mode is on
         c["steps"].append(step)
         if kind in ("merged", "closed"):
             c["state"] = kind
@@ -140,7 +142,10 @@ def gather(gh, cfg: dict, limit: int = 60, context: str = review_gate.CONTEXT, r
                 s["why"] = status.in_short(body)
     recorded = max((e["recorded"] for e in evs), default=recorded or "")
     data = {"slug": re.sub(r"[^A-Za-z0-9-]", "-", gh.repo), "repo": gh.repo, "note": "The factory's record", "recorded": recorded,
-            "changes": sorted(changes.values(), key=lambda c: -c["number"]), "lines": releases(gh, cfg)}
+            "changes": sorted(changes.values(), key=lambda c: -c["number"]), "lines": releases(gh, cfg),
+            # Unattended mode (docs/UNATTENDED.md): who acknowledged it and when, or None while it is off.
+            "unattended": {"acknowledged_by": status.one_line(cfg["unattended"]["acknowledged_by"], 40),
+                           "acknowledged_on": status.one_line(cfg["unattended"]["acknowledged_on"], 10)} if cfg.get("unattended") else None}
     return data, reviews
 
 
@@ -159,7 +164,7 @@ def releases(gh, cfg: dict) -> list[dict] | None:
     if found is None:
         return None
     return [{"line": ln["line"],
-             "items": [{"k": i["what"], "t": i["when"], "carries": i["carries"], "hand": bool(i.get("by_hand")),
+             "items": [{"k": i["what"], "t": i["when"], "carries": i["carries"], "hand": bool(i.get("by_hand")), **({"alone": True} if i.get("unattended") else {}),
                         "link": i["url"] if isinstance(i.get("url"), str) and i["url"].startswith("https://") and len(i["url"]) <= MAX_LINK else ""}
                        for i in reversed(ln["recent"][-MAX_RELEASES:])]} for ln in found]
 

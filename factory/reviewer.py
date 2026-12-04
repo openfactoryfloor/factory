@@ -137,7 +137,13 @@ def plan(gh, number: int, force: bool = False) -> dict:
     # person then reviews it.
     comments = review_gate.trust_writers(gh, gh.pages(f"issues/{number}/comments", 10_000), review["automatic"], lambda c: True)
     committed_at = gh.get(f"commits/{head}")["commit"]["committer"]["date"]
-    record = review_gate.latest_record(comments, head, committed_at, automatic_passes=True)
+    want = review_gate.difference(files) if cfg.get("unattended") else None
+    if want:
+        # Unattended mode counts an automatic pass only for the difference it was made for. A pass for another (the
+        # base was changed) is not a review of this one: review again. Read unproven here; the gate checks the proof.
+        comments = [{**c, "for_this_difference": review_gate.stated_difference(c.get("body")) == want}
+                    if c.get("author_association") == review_gate.AUTOMATIC else c for c in comments]
+    record = review_gate.latest_record(comments, head, committed_at, automatic_passes=True, difference_needed=bool(want))
     if record["verdict"]:
         return {**out, "why": "this commit already has a review record"}
     return {**out, "action": "review", "why": "", "pr_object": pr, "cfg": cfg, "files": files, "tier": tier}
@@ -567,7 +573,10 @@ def check_result(result) -> dict:
     lists = {k: result.get(k) or [] for k in ("areas", "checks")}
     if not all(isinstance(v, list) and all(isinstance(i, str) for i in v) for v in lists.values()):
         raise ReviewerError("The result's lists are malformed")
-    return {"action": "review", "head_sha": sha.lower(), "level": result["level"], **numbers,
+    found = result.get("difference")
+    if found is not None and not (isinstance(found, str) and re.fullmatch(r"[0-9a-f]{64}", found)):
+        raise ReviewerError("The result's difference is malformed")
+    return {"action": "review", "head_sha": sha.lower(), "level": result["level"], **numbers, **({"difference": found} if found else {}),
             "areas": lists["areas"][:20], "checks": lists["checks"][:20],
             "model": result.get("model") if isinstance(result.get("model"), str) else "",
             "answer": check_answer(result.get("answer"))}
@@ -613,7 +622,9 @@ def review(gh, number: int, environ, force: bool = False, wait_minutes: float = 
     except ReviewerError as e:
         return {**out, "notice": "model-failed", "why": str(e)}
     result = {"action": "review", "pr": number, "head_sha": decided["head_sha"], "level": tier["review"], "areas": tier["areas"],
-              "files": change["files"], "in_full": change["in_full"], "checks": checks, "model": model or "", "answer": answer}
+              "files": change["files"], "in_full": change["in_full"], "checks": checks, "model": model or "", "answer": answer,
+              # What was reviewed: the list of changed files, as a hash (review_gate.difference). The record carries it.
+              "difference": review_gate.difference(decided["files"])}
     if leaks(json.dumps(result), environ):
         return {**out, "notice": "model-failed", "why": "the answer carried a credential and was thrown away"}
     return result
@@ -648,9 +659,20 @@ def record(gh, number: int, result, context: str = review_gate.CONTEXT, run_gate
         return f"{config.FILE} no longer names an automatic reviewer: nothing recorded."
     trusted = review_gate.trust_writers(gh, comments, automatic, lambda c: review_gate.is_proven(key, gh.repo, number, c.get("body")))
     committed_at = gh.get(f"commits/{result['head_sha']}")["commit"]["committer"]["date"]
-    if review_gate.latest_record(trusted, result["head_sha"], committed_at, automatic_passes=True)["verdict"]:
+    diff = result.get("difference") if cfg.get("unattended") else None      # with the mode off the record step is as it was
+    if diff:
+        # The pull request's base may have changed while it was reviewed: then the difference read is not the one
+        # there now, and nothing is recorded. And a record for another difference does not stop this one.
+        if review_gate.difference(gh.pages(f"pulls/{number}/files", review_gate.MAX_FILES)) != diff:
+            return "The pull request's changes moved on while it was being reviewed (its base changed?): nothing recorded."
+        trusted = [{**c, "for_this_difference": review_gate.signed_difference(key, gh.repo, number, c.get("body")) == diff}
+                   if c.get("author_association") == review_gate.AUTOMATIC else c for c in trusted]
+    if review_gate.latest_record(trusted, result["head_sha"], committed_at, automatic_passes=True, difference_needed=bool(diff))["verdict"]:
         return "A review of this commit was recorded while this one ran: nothing recorded."
     signed = review_gate.proof_line(key, gh.repo, number, result["head_sha"], result["answer"]["verdict"])
+    if result.get("difference"):
+        # Signed whether or not the mode is on now: the gate reads it only while the mode is on.
+        signed += "\n" + review_gate.difference_line(key, gh.repo, number, result["head_sha"], result["answer"]["verdict"], result["difference"])
     body = render(result, signed)
     if len(body) > MAX_BODY:
         raise ReviewerError("The record is too long to post, so nothing was recorded: run the reviewer again, or ask a person")

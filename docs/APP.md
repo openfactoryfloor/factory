@@ -12,6 +12,8 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 
 ## What you see
 
+**A red band at the top, when [unattended mode](UNATTENDED.md) is on.** It says the mode is on, who acknowledged it and when, and that nothing waits for a person. It is in every theme and every way the app is hosted, and it cannot be closed: it goes when the mode is turned off. The history says which passes and releases were made with no person because of it.
+
 **The factory, drawn as a factory.** People know what one looks like, so the page shows one.
 
 | On the floor | What it is |

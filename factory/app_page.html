@@ -53,6 +53,11 @@ const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room"
   button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   #stage { padding: 0 12px; }
   svg { display: block; width: 100%; height: auto; margin: 0 auto; font-family: var(--sans); }
+  /* Unattended mode (docs/UNATTENDED.md): a band that stays at the top while the mode is on. It is never dismissed. */
+  .unattended { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; padding: 10px 22px; background: color-mix(in srgb, var(--stop) 16%, var(--card)); border-bottom: 3px solid var(--stop); color: var(--ink); font-size: 14px; }
+  .unattended strong { font: 700 12.5px/1.6 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: color-mix(in srgb, var(--stop) 70%, var(--ink)); }
+  .unattended span { overflow-wrap: anywhere; }
+  @media (max-width: 600px) { .unattended { padding: 8px 16px; font-size: 13.5px; } }
   .notice { margin: 8px 22px; background: color-mix(in srgb, var(--wait) 22%, var(--card)); border-radius: 8px; padding: 9px 14px; font-size: 14px; }
   .notice.stop { background: color-mix(in srgb, var(--stop) 22%, var(--card)); }
   /* How far a reading that is being made has got, beside the words that say one is. Words that change while one is made are laid in one cell over hidden copies of every wording they may take (`.room`): the cell is the size of the longest of them at whatever width there is, and wraps like any words, so nothing moves when one is said, changes or goes, and nothing reaches past the window. */
@@ -161,6 +166,7 @@ const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room"
 </style>
 </head>
 <body>
+<div id="unattended" class="unattended" role="alert" hidden><strong>Unattended mode is on</strong><span id="unattended-said"></span></div>
 <header>
   <h1>Open Factory Floor</h1>
   <span class="project" id="project"></span><select class="project" id="floors" hidden aria-label="Which factory floor" title="The factory floors open to you here. Choose one to go to it."></select>
@@ -731,7 +737,18 @@ function sayQuiet(completed) {
     if (left >= 110) fitText(q.feeds, left, takes(q.line)); else q.feeds.textContent = "";
   }
 }
+// UNATTENDED MODE (docs/UNATTENDED.md). While the factory file has it on, a band at the top says so, who
+// acknowledged it and when, and that nothing waits for a person. It is drawn from the shape, as the floor is, and
+// cannot be closed: it goes only when the mode is turned off. The login and the day are put on the page as text.
+function sayUnattended() {
+  const band = document.getElementById("unattended"), mode = shape && shape.unattended;
+  band.hidden = !mode;
+  document.getElementById("unattended-said").textContent = mode
+    ? "Acknowledged by @" + String(mode.acknowledged_by || "") + " on " + String(mode.acknowledged_on || "") + ". Nothing waits for a person: changes are merged and released with no person checking them."
+    : "";
+}
 function build() {
+  sayUnattended();
   // The building, from the factory's shape alone, laid out to the width there is. Where crates may stand is
   // remembered in `spots`, and the belts' geometry in `G`, which is what a crate's journey is routed along.
   const stage = document.getElementById("stage"), nLines = shape.lines.length, STEP = CW + 3;
@@ -1035,6 +1052,8 @@ function sentence(s) {
   if (s.step === "asked_release" && s.unsure) return "The release of “" + s.line + "” was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it started.";
   if (s.step === "asked_release") return "The release of “" + s.line + "” was started from the app" + (s.by ? ", by @" + s.by : "") + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + ".";
   const title = s.change != null ? (past.changes[s.change] || {}).title : null, where = s.station && (s.step === "stopped" || s.step === "failed") ? " at “" + short(s.station, 30) + "”" : "";
+  if (s.alone && s.change != null && s.step === "review_passed") return "#" + s.change + (title ? " “" + short(title, 48) + "”" : "") + " passed review by the automatic review alone: unattended mode is on" + (s.by ? ", by " + s.by : "") + ".";
+  if (s.alone && s.line && s.step === "released") return "A release on “" + s.line + "” went out with no person, because unattended mode is on" + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + ".";
   return s.change != null ? "#" + s.change + (title ? " “" + short(title, 48) + "”" : "") + " " + STEP_WORDS[s.step] + (s.step === "binned" && s.why ? " (" + short(s.why, 60) + ")" : "") + (s.by ? ", by " + s.by : "") + "."
     : "A release on “" + s.line + "” " + (s.step === "stopped" ? "was stopped" + where + ", before the gate: nothing was released" : s.step === "failed" ? "failed" + where + ": it waits for a person" : STEP_WORDS[s.step])
       + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + (s.by ? ", started by " + s.by : "") + ".";
@@ -1589,7 +1608,7 @@ window.addEventListener("hashchange", () => { const name = named(); if (name && 
 async function closedToMe() { try { return !(await api("projects")).projects.some(f => f.id === project); } catch (e) { return false; } }
 function leaveFloor() { if (recall() === project) remember(""); briefly("factory.left", "1"); history.replaceState(null, "", location.pathname + location.search); location.reload(); }
 function hideFloor() {
-  notice("");
+  notice(""); document.getElementById("unattended").hidden = true;
   for (const id of ["stage", "key", "history", "logbox"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
   document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = "";
 }

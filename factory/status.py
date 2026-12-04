@@ -313,7 +313,10 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 "tests_failed": list(on_head[-1]["data"]["factory"]["checks"]["failed"]) if on_head else [],
                 "test_failures": sum(1 for e in tested if e["outcome"] == "failed")}
 
+    mode = cfg.get("unattended") if isinstance(cfg.get("unattended"), dict) else None
     out = {"repository": gh.repo, "as_of": stamp, "days": days, "rules": rules, "open": [], "accepted": [], "closed": [], "review_station": bool(cfg.get("review")),
+           # Unattended mode (docs/UNATTENDED.md): who acknowledged it and when, or None while it is off.
+           "unattended": {"acknowledged_by": mode["acknowledged_by"], "acknowledged_on": mode["acknowledged_on"]} if mode else None,
            "note": NOTE,
            # Whether GitHub's list came back full, before anything is left out of it here: a full list means there
            # may be more that was never read, whatever the branch or the dates of the ones that were.
@@ -322,6 +325,8 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
         item = describe(pr)
         where, event = stand(pr, item["events"])
         item.update(stands=where, since=(event or {}).get("time") or pr.get("created_at"))
+        if where == "ready" and ((event or {}).get("reason") or {}).get("code") == "review.pass_unattended":
+            item["passed_alone"] = True                  # passed by the automatic review alone: unattended mode is on
         if where == "sent_back" and event is not None:
             actor = event.get("actor") or {}
             item["by"] = events.agent_words(actor, name) if actor.get("kind") == "agent" else name(actor.get("id")) if actor.get("kind") == "person" else None
@@ -447,6 +452,8 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
             started = [s for s in found if s["type"] == "shipment.started" and s["line"] == e["line"] and s.get("shipment") == e.get("shipment")]
             item["carries"] = [n for n in (started[-1].get("carries") if started else []) or [] if type(n) is int][:20]
             item["by_hand"] = bool(started) and (started[-1].get("actor") or {}).get("kind") == "person"
+            if started and (started[-1].get("reason") or {}).get("code") == "gate.unattended":
+                item["unattended"] = True                # let go with no person only because unattended mode was on
             if item["by_hand"] and isinstance(started[-1]["actor"].get("id"), str):
                 item["by"] = one_line(started[-1]["actor"]["id"], 60)          # who started it, as GitHub names them
         item["shipment"] = e.get("shipment")
@@ -500,7 +507,8 @@ def hopper_lines(found, days: int) -> list[str]:
         if not items:
             lines.append(f"  {h['id']}: nothing waiting.")
             continue
-        rule = " (an agent may start these)" if h.get("pick_up") == "agent" else " (each waits for a person's go-ahead)" if used else ""
+        rule = (" (an agent may start these: unattended mode is on)" if h.get("unattended") else " (an agent may start these)") if h.get("pick_up") == "agent" \
+            else " (each waits for a person's go-ahead)" if used else ""
         lines.append(f"  {h['id']}{rule}: {len(items)} waiting, the oldest for {items[0]['waited'] or 'an unknown time'}.")
         for i in items[:HOPPER_LISTED]:
             agent = h.get("pick_up") == "agent"
@@ -562,6 +570,12 @@ def render(report: dict) -> str:
     """The report as text. Other people's words are on lines of their own, each starting `title:`, `review says:`
     or `|`, and every other line is the report's own."""
     lines = [f"Factory status for {report['repository']}, as of {report['as_of'][:10]} {report['as_of'][11:16]} UTC.", ""]
+    mode = report.get("unattended")
+    if mode:
+        lines += [f"UNATTENDED MODE IS ON, acknowledged by {name(mode.get('acknowledged_by')) or 'an account'} on {mode.get('acknowledged_on')}. "
+                  "Nothing waits for a person: changes are merged and released with no person checking them. "
+                  "To stop every release now, set FACTORY_UNATTENDED_RELEASES to off; to turn the mode off, take "
+                  f"`{config.UNATTENDED}` out of the factory file ({config.UNATTENDED_DOC}).", ""]
     if not report["review_station"]:
         lines += ["This repository's factory file has no independent-review station, so nothing is reviewed and there is "
                   "nothing to report on beyond what was merged.", ""]
@@ -581,6 +595,8 @@ def render(report: dict) -> str:
             who = f" by {c['by']}" if c.get("by") else ""
             how_long = f"opened {c['waited']} ago" if key == "quiet" else f"for {c['waited']}"
             lines += [f"  #{c['number']}: {how_long}{who}{times}."] + their_lines(TITLE, c["title"])
+            if c.get("passed_alone"):
+                lines.append("      Passed by the automatic review alone: unattended mode is on.")
             if c.get("clashes"):
                 lines.append("      It clashes with what has been merged since: it cannot be merged until it is brought up to date.")
             if c.get("tests") == "failed":
@@ -635,7 +651,8 @@ def render(report: dict) -> str:
         elif now_ and now_["what"] == "failed":
             lines.append(f"  WENT WRONG {now_['ago']} ago ({numbers(now_['carries'])}): {now_['why']}.")
         if last:
-            lines.append(f"  Last released {last['ago']} ago ({numbers(last['carries'])}{', started by hand' if last.get('by_hand') else ''}).")
+            lines.append(f"  Last released {last['ago']} ago ({numbers(last['carries'])}{', started by hand' if last.get('by_hand') else ''}"
+                         f"{', with no person: unattended mode was on' if last.get('unattended') else ''}).")
         else:
             lines.append("  No release is in the runs that were read.")
         words = {"failed": "went wrong and not undone", "stopped": "stopped before the gate"}

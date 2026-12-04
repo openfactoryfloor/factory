@@ -31,6 +31,8 @@ Seeing the factory. `python3 -m factory.app` opens a page on your own machine th
 
 What it costs. `python3 -m factory.cost` says what a project's factory cost to run over the last days: the machine minutes of every workflow, and what the model calls spent, at list prices. See [docs/COST.md](docs/COST.md).
 
+Unattended mode. For a project that chooses it, one block in `factory.yml` takes people out of the loop: every station still runs and every change is still reviewed, but the automatic reviewer's pass counts at every level of risk and the release gate's holds for a person's judgement are lifted. It must be acknowledged in a fixed sentence, a person must review the change that turns it on, and while it is on every view of the factory says so. See [docs/UNATTENDED.md](docs/UNATTENDED.md).
+
 How the factory is getting on. One command says, in plain words, what is waiting for review, what was sent back and why, and what was accepted lately; an agent can run it to answer the question. See [docs/STATUS.md](docs/STATUS.md).
 
 Asking from an agent. A small connector (an MCP server that runs on your own machine and only reads) lets your agent answer "how's the factory getting on?", tell the story of one change, and say what was sent back and why. See [docs/CONNECTOR.md](docs/CONNECTOR.md).

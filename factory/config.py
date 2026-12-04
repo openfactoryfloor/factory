@@ -15,6 +15,14 @@ REVIEW = "independent-review"
 BOT_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\[bot\]")
 AUTOMATIC_LEVELS = ("code", "high")      # the levels an automatic reviewer's pass can be allowed to count for
 MERGE = ("commit", "squash", "rebase")   # how the app merges a change for a person, when the file says (`merge:`)
+# Unattended mode (docs/UNATTENDED.md): people out of the loop. The key says "dangerously" on purpose, and the
+# acknowledgement is this sentence and no other. The file is refused if it is not given word for word.
+UNATTENDED = "dangerously_unattended"
+ACKNOWLEDGEMENT = ("I understand that changes will be merged and released with no person checking them, "
+                   "and I accept the consequences.")
+PERSON_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")     # a GitHub account a person holds: a bot's ends [bot]
+UNATTENDED_DOC = "docs/UNATTENDED.md"
+EARLIEST_ACKNOWLEDGEMENT = "2026-12-01"   # no earlier day can be a real acknowledgement: the mode did not exist
 
 
 class ConfigError(ValueError):
@@ -99,12 +107,54 @@ def _day(value, where: str) -> str | None:
     raise ConfigError(f"{where} must be a day written YYYY-MM-DD")
 
 
+def today_anywhere() -> datetime.date:
+    """The latest calendar day it is anywhere in the world now (UTC+14). A day after it is in the future for everybody."""
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=14)).date()
+
+
+def _unattended(raw: dict, review: dict | None) -> dict | None:
+    """The `dangerously_unattended` block: {"acknowledged_by", "acknowledged_on"}, or None when the file has no such
+    key (which is the factory's ordinary behaviour, with people in the loop). Anything less than a whole, plain
+    acknowledgement is refused, never read as "off" and never as "on": a person meant to say something here."""
+    if UNATTENDED not in raw:
+        return None
+    value, where = raw[UNATTENDED], UNATTENDED
+    how = (f"{where} turns people out of the loop: changes are merged and released with nobody checking them "
+           f"({UNATTENDED_DOC}). It needs `acknowledged_by` (a person's GitHub login), `acknowledged_on` (the day, "
+           f"YYYY-MM-DD) and `acknowledgement`, which must be exactly: \"{ACKNOWLEDGEMENT}\"")
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} must be a mapping. {how}")
+    unknown = sorted((k for k in value if k not in ("acknowledged_by", "acknowledged_on", "acknowledgement")), key=str)
+    if unknown:
+        raise ConfigError(f"{where} has a key it does not know: {str(unknown[0])[:40]}. {how}")
+    who = value.get("acknowledged_by")
+    if not isinstance(who, str) or not PERSON_LOGIN.fullmatch(who):
+        raise ConfigError(f"{where}.acknowledged_by must be the GitHub login of the person who accepts the risk, not a bot's. {how}")
+    if value.get("acknowledged_on") is None:
+        raise ConfigError(f"{where}.acknowledged_on is missing. {how}")
+    day = _day(value.get("acknowledged_on"), f"{where}.acknowledged_on")
+    if datetime.date.fromisoformat(day) > today_anywhere():
+        raise ConfigError(f"{where}.acknowledged_on is a day in the future ({day}): give the day it was acknowledged")
+    if day < EARLIEST_ACKNOWLEDGEMENT:
+        raise ConfigError(f"{where}.acknowledged_on is {day}, before unattended mode existed: give the day it was acknowledged")
+    if value.get("acknowledgement") != ACKNOWLEDGEMENT:
+        raise ConfigError(f"{where}.acknowledgement must be exactly: \"{ACKNOWLEDGEMENT}\" "
+                          "(word for word, on one line, as docs/UNATTENDED.md gives it)")
+    if not review or not review.get("automatic"):
+        # With no automatic reviewer, nothing would review a change at all: that is skipping the review, not taking
+        # people out of it. The mode only lets the automatic reviewer's pass stand where a person's was needed.
+        raise ConfigError(f"{where} needs an automatic reviewer (the {REVIEW} station's `automatic`): without one "
+                          "changes would merge with no review at all, which this mode never allows")
+    return {"acknowledged_by": who, "acknowledged_on": day}
+
+
 REVIEW_KEYS = ("station", "uses", "standard", "skip_when_only", "never_skip", "automatic", "judge")
 
 
 def parse(text: str) -> dict:
     """The factory file as {"review": the independent-review station or None, "risk": [...], "merge": how the app
-    merges or None, "raw": everything}."""
+    merges or None, "unattended": the `dangerously_unattended` acknowledgement or None (docs/UNATTENDED.md),
+    "raw": everything}."""
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as e:
@@ -158,4 +208,7 @@ def parse(text: str) -> dict:
             raise ConfigError(f"risk area {area['area']!r} has no paths")
         risk.append({"area": str(area["area"]), "why": str(area["why"]), "paths": paths})
 
-    return {"review": review, "risk": risk, "merge": merge, "raw": raw}
+    # Last, once the review station is known: the mode needs its automatic reviewer.
+    unattended = _unattended(raw, review)
+
+    return {"review": review, "risk": risk, "merge": merge, "unattended": unattended, "raw": raw}

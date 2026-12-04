@@ -148,6 +148,102 @@ def _unattended(raw: dict, review: dict | None) -> dict | None:
     return {"acknowledged_by": who, "acknowledged_on": day}
 
 
+# Batched releases (docs/BATCHING.md): a line's `batch` block. Read by release_gate.lines, which reads the rest of a
+# line; it is here because it is a setting like the others in this file, and is checked as strictly.
+BATCH_KEYS = ("at_most", "no_longer_than", "alone", "staging", "hours")
+BATCH_DEFAULTS = {"at_most": 8, "no_longer_than": 4, "alone": "high", "staging": "together", "hours": None}
+BATCH_MOST = 50          # the most changes a batch may gather: well inside the 99 runs the release gate looks through
+BATCH_LONGEST = 168      # the most hours the oldest change may be set to wait: one week
+BATCH_ALONE = ("code", "high")           # the levels of risk (risk.py) at which a change is released by itself
+BATCH_STAGING = ("together", "each")
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")      # in the order Python numbers them, Monday 0
+CLOCK = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])|24:00")
+ZONE = re.compile(r"UTC|[A-Z][A-Za-z_+-]{1,30}(?:/[A-Za-z0-9_+-]{1,30}){1,2}")
+
+
+def _whole(value, where: str, most: int) -> int:
+    """A whole number from 1 to `most`. YAML's true and false are not numbers here, nor is 2.5."""
+    if type(value) is not int or not 1 <= value <= most:
+        raise ConfigError(f"{where} must be a whole number from 1 to {most}")
+    return value
+
+
+def _clock(value, where: str, end: bool = False) -> int:
+    """A time of day written "HH:MM" in quotes, as minutes after midnight. (Unquoted, YAML reads 18:00 as the number
+    1080.) "24:00" is the end of the day, and is only a `to`."""
+    if not isinstance(value, str) or not CLOCK.fullmatch(value) or (value == "24:00" and not end):
+        raise ConfigError(f"{where} must be a time of day in quotes, from \"00:00\" to \"23:59\"" + (" or \"24:00\" for the end of the day" if end else "")
+                          + (" (written without quotes, YAML reads it as a number)" if type(value) is int else ""))
+    hours, minutes = value.split(":")
+    return int(hours) * 60 + int(minutes)
+
+
+def _zone_known(name: str) -> bool:
+    import zoneinfo
+    try:
+        zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+        return False
+    return True
+
+
+def _hours(value, where: str) -> dict:
+    """When a release may start: {"days": [...], "from": minutes, "to": minutes, "timezone": name}. Every key is
+    needed: a window written in part is more likely a slip than a wish for every day or every hour.
+
+    A window that crosses midnight is refused. "22:00" to "06:00" on `fri` could mean Friday night into Saturday, or
+    the small hours of Friday and its evening; the two differ, so neither is guessed."""
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} must be a mapping with `days`, `from`, `to` and `timezone`")
+    unknown = sorted((k for k in value if k not in ("days", "from", "to", "timezone")), key=str)
+    if unknown:
+        raise ConfigError(f"{where} has a key it does not know: {str(unknown[0])[:40]}")
+    missing = [k for k in ("days", "from", "to", "timezone") if value.get(k) is None]
+    if missing:
+        raise ConfigError(f"{where} needs `{missing[0]}`: give `days`, `from`, `to` and `timezone`")
+    days = value["days"]
+    if not isinstance(days, list) or not days or not all(isinstance(d, str) and d in DAYS for d in days) or len(set(days)) != len(days):
+        raise ConfigError(f"{where}.days must be a list of days, each once, from: {', '.join(DAYS)}")
+    start, end = _clock(value["from"], f"{where}.from"), _clock(value["to"], f"{where}.to", end=True)
+    if start == end:
+        raise ConfigError(f"{where}: `from` and `to` are the same time, so the window has no length (leave `hours` out for any time)")
+    if start > end:
+        raise ConfigError(f"{where}: `from` is after `to`. A window that crosses midnight is not read, since which day it belongs to "
+                          "is not plain: keep it within one day, and end it at \"24:00\" or start it at \"00:00\" if it must touch midnight")
+    zone = value["timezone"]
+    if not isinstance(zone, str) or not ZONE.fullmatch(zone) or not _zone_known(zone):
+        raise ConfigError(f"{where}.timezone must be a time zone's name, such as Europe/London or UTC")
+    return {"days": [d for d in DAYS if d in days], "from": start, "to": end, "timezone": zone}
+
+
+def batch(value, where: str) -> dict | None:
+    """A line's `batch` block (docs/BATCHING.md), with every default filled in. Called only when the line has the key:
+    a line without it releases on every merge, as it always has. Anything that cannot be read is refused, never taken
+    as absent (a slip would then release every merge) and never guessed (it would hold work back). That includes the
+    key with nothing after it, which YAML reads as nothing at all: `batch: {}` takes every default."""
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} must be a mapping, such as `at_most: 8` (`batch: {{}}` takes every default)")
+    unknown = sorted((k for k in value if k not in BATCH_KEYS), key=str)
+    if unknown:
+        raise ConfigError(f"{where} has a key it does not know: {str(unknown[0])[:40]}")
+    out = dict(BATCH_DEFAULTS)
+    if "at_most" in value:
+        out["at_most"] = _whole(value["at_most"], f"{where}.at_most", BATCH_MOST)
+    if "no_longer_than" in value:
+        out["no_longer_than"] = _whole(value["no_longer_than"], f"{where}.no_longer_than", BATCH_LONGEST)
+    if "alone" in value:
+        if not isinstance(value["alone"], str) or value["alone"] not in BATCH_ALONE:
+            raise ConfigError(f"{where}.alone must be a level of risk, code or high: a change at that level or above is released by itself")
+        out["alone"] = value["alone"]
+    if "staging" in value:
+        if not isinstance(value["staging"], str) or value["staging"] not in BATCH_STAGING:
+            raise ConfigError(f"{where}.staging must be `together` (staging only with the release) or `each` (every merge goes to staging)")
+        out["staging"] = value["staging"]
+    if "hours" in value:
+        out["hours"] = _hours(value["hours"], f"{where}.hours")
+    return out
+
+
 REVIEW_KEYS = ("station", "uses", "standard", "skip_when_only", "never_skip", "automatic", "judge")
 
 

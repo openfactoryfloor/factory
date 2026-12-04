@@ -49,6 +49,35 @@ The last two steps need Open Factory Floor checked out and its one dependency in
 
 Nothing has to be set up to record releases: **the run is the record** (below).
 
+### On a line that batches
+
+A line with a `batch` block in the factory file ([batched releases](BATCHING.md)) is not released on every merge. Its workflow gets one more step, first, before staging: Open Factory Floor's `release-start.yml`, which answers whether a release should start now. Staging runs when it says `staging`, and the gate when it says `release`:
+
+```yaml
+jobs:
+  start:
+    permissions: { contents: read, actions: read }
+    uses: theaiengineers/factory/.github/workflows/release-start.yml@<commit>
+    with:
+      factory_ref: <the same commit>
+      line: api
+      typed: ${{ inputs.release }}
+  staging:
+    needs: start
+    if: needs.start.outputs.staging == 'true'
+    ...
+  gate:
+    needs: [start, staging]
+    if: needs.start.outputs.release == 'true'
+    ...                                  # as above
+  production:
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
+    ...
+```
+
+The step decides only when a release starts. What it starts goes to the gate, which judges everything since the last release as above. A person's start (typing `release`) always goes straight on, whatever is waiting and whatever the hour. What the step cannot work out also goes on, for the gate to judge. A line with no `batch` block needs no such step; with one, the step answers "release now" on every merge.
+
 ## Where each fact comes from
 
 | Fact | From |
@@ -99,6 +128,7 @@ What to know about it:
 - **A missing run number is taken for a deleted run, whatever its cause.** If a number is missing between the newest run and the last release, the gate holds. One hand release clears it.
 - **Two merges close together** each start a run. If the earlier run's gate decides after the later run has released, it holds ("the last release is not in the history"): an older commit is not released over a newer one. Nothing need be done; the later run carried the change out.
 - **"Nothing to release" counts as a release point.** Everything up to that commit was judged, and none of it was on the line or matched a rule.
+- **A run that waited for its batch is not a release point** ([batched releases](BATCHING.md)). The gate did not run in it, so its go job did not either; and an attempt in which the start's `factory-release-waits` step ran is never counted, even with a go job beside it. Such runs are among the 99 looked through, so on a line that batches a release is due once the workflow has run 80 times since the last one.
 - **One line to a workflow is simplest.** With two lines in one workflow, a run counts for a line only if the whole run succeeded: if the other line's production fails, this line's release is not counted, and the next gate judges a longer stretch than it need. That errs towards holding.
 - **A production job that is skipped for a reason of your own** (an extra `if:`) in a run where the gate said go still counts: those changes were judged and allowed out.
 - **Re-running an old release run** really does release that old commit again, and GitHub then reports that run as the most recently started. So the gate takes that old commit as the last release, and judges again everything merged since it. That is right: it is what production now lacks. It holds only while that old run is still among the 99 in view and has not been deleted; roll back by re-running a run older than that, and the gate does not know of it. After any rollback, make the next release by hand.

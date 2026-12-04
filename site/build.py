@@ -47,7 +47,7 @@ LEFT_OUT = {"EARLY_REVIEW_HISTORY.md"}                   # kept in the repositor
 # and listed under "More": a new guide is never left off the site.
 GROUPS = [
     ("Start here", ["overview", "readiness", "your-own-parts", "setup", "setup-release"]),
-    ("On the line", ["review-standard", "automatic-reviewer", "judge", "release-gate", "release", "watch", "unattended"]),
+    ("On the line", ["review-standard", "automatic-reviewer", "judge", "release-gate", "release", "batching", "watch", "unattended"]),
     ("Before the line", ["hoppers", "hopper-review", "builder"]),
     ("Seeing how it is going", ["app", "themes", "status", "record-page", "events", "cost", "connector", "api"]),
     ("Hosting", ["hosting", "serverless", "sites", "design"]),

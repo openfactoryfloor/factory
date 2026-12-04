@@ -1,5 +1,6 @@
 """The release gate at work: gather the facts, ask the rules, and tell a person when a release is held.
 
+    python -m factory.release start    --line api        (on a line that batches: should a release start now?)
     python -m factory.release decide   --line api        (EVENT and TYPED are read from the environment)
     python -m factory.release released --line api
     python -m factory.release failed   --line api --kind release-failed
@@ -37,6 +38,13 @@ WHAT IS TRUSTED
   wrote, under the gate's own title, with the mark as its last line: it brings up to date, closes, or counts as
   "already open" no other.
 
+`start` runs first in the release workflow, before staging, on a line whose factory file entry has a `batch` block
+(docs/BATCHING.md). It answers only whether a release should start now (batch.py), writing `staging` and `release`
+for the workflow to act on. It never decides whether a release may go without a person: what it starts goes to the
+gate like any other. What it cannot work out starts the release, for the gate to judge. A run that it ended at
+"wait" is never taken for a release (`was_release`): the gate's jobs did not run in it, and its own step that runs
+only on "wait" (WAIT_STEP) rules the attempt out besides.
+
 `beside` is for a repository that already has a release process of its own and wants to see what this gate would
 have said before relying on it. It is given one finished run of that process and the name of the job that does
 the releasing. It works out the last release before that run from the same job in earlier runs, asks the rules as
@@ -59,7 +67,7 @@ import time
 import urllib.error
 import urllib.parse
 
-from . import config, judge, release_gate
+from . import batch, config, judge, release_gate, risk
 
 TYPED = "release"                # what a person types to start a release by hand
 COMPARE_FILES = 300              # GitHub's comparison lists at most this many files
@@ -69,6 +77,8 @@ MAX_RUNS = 99                    # of the workflow's most recent successful runs
 GO_JOB = "factory-release-gate-go"       # the job the reusable workflow runs only when the gate has said go
 GATE_JOB = "factory-release-gate"        # the job in the reusable workflow that decides
 NOTHING_STEP = "factory-nothing-to-release"     # the go job's step that runs only when nothing on the line needed releasing
+START_JOB = "factory-release-start"      # the job of the reusable workflow that asks whether a release should start now
+WAIT_STEP = "factory-release-waits"      # its step that runs only when the answer is to wait
 OFF = ("off", "false", "0", "no", "disabled", "stop")
 ON = ("", "on", "true", "1", "yes", "enabled")
 RUN_ID = re.compile(r"[0-9]{1,20}")
@@ -144,6 +154,19 @@ def went(jobs: list, line_id: str) -> bool:
                                                          for n, c in gates)
 
 
+def start_job(line_id: str) -> str:
+    """The name of the reusable workflow's job that answers whether a release should start now, for this line."""
+    return f"{START_JOB} ({line_id})"
+
+
+def waited(jobs, line_id: str) -> bool:
+    """Did these jobs (of one attempt of a run) end at "wait" for this line? The start job's WAIT_STEP ran and
+    succeeded. Such an attempt is never a release: whatever else is in it, the start said not to release."""
+    return any(isinstance(j, dict) and str(j.get("name") or "").endswith(" / " + start_job(line_id))
+               and any(isinstance(s, dict) and s.get("name") == WAIT_STEP and s.get("conclusion") == "success" for s in j.get("steps") or [])
+               for j in (jobs if isinstance(jobs, list) else []))
+
+
 def nothing(jobs, line_id: str) -> bool:
     """Did the gate say, in these jobs, that nothing on the line needed releasing? (The go job runs then too.)"""
     return any(isinstance(j, dict) and str(j.get("name") or "").endswith(" / " + go_job(line_id)) and j.get("conclusion") == "success"
@@ -184,10 +207,19 @@ def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> b
     newest = run.get("run_attempt") if type(run.get("run_attempt")) is int else None
     clean = lambda of_one: all(j.get("conclusion") in ("success", "skipped") for j in of_one)      # noqa: E731
     allowed = lambda n, of_one: n is not None and n == newest and all(j.get("conclusion") in ("success", "skipped", "failure") for j in of_one)      # noqa: E731
-    return any(went(of_one, line_id) and (clean(of_one) or allowed(n, of_one)) for n, of_one in attempts.items())
+    # An attempt that a batched line's start ended at "wait" is not a release, even if a go job shows in it (a
+    # workflow that runs the gate whatever the start said): counting it would err towards releasing; not counting it
+    # costs a longer stretch for the next gate to judge.
+    return any(went(of_one, line_id) and not waited(of_one, line_id) and (clean(of_one) or allowed(n, of_one)) for n, of_one in attempts.items())
 
 
 def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str) -> str | None:
+    """See `last_release_and_since`: the commit alone."""
+    found = last_release_and_since(gh, line_id, branch, path, this_run)
+    return found[0] if found else None
+
+
+def last_release_and_since(gh, line_id: str, branch: str, path: str | None, this_run: str) -> tuple[str, int] | None:
     """The commit of the most recently started other run of this workflow that was a release on this line, or None
     when there is none among the workflow's MAX_RUNS most recent runs (of any kind, on any branch) (a person then releases once by hand, which makes
     one). A failure to read raises, and so does a run missing from GitHub's list: the caller holds.
@@ -195,7 +227,10 @@ def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str)
     A RUN CAN BE DELETED by anyone who can write to the repository. Deleting the last release's run would make the
     one before it look like the last, and changes released in between, then undone, would look like no change. Runs
     of a workflow are numbered without gaps, so a missing number between this run and the release it rests on means
-    a run has been deleted, and the last release is then not known."""
+    a run has been deleted, and the last release is then not known.
+
+    With the commit, how many runs in GitHub's list are numbered after that release's run (this one among them): how
+    close it is to falling out of the MAX_RUNS looked through (batch.WINDOW)."""
     if not path or not RUN_ID.fullmatch(this_run or ""):
         return None                  # which workflow this is, or which run, is not known: nothing can be compared
     name = path.rsplit("/", 1)[1]
@@ -226,12 +261,18 @@ def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str)
     if not releases:
         return None
     # The most recently STARTED: re-running an old release really does release that old commit again.
-    return max(releases, key=lambda r: (str(r.get("run_started_at") or r.get("created_at") or ""), r["run_number"]))["head_sha"]
+    newest = max(releases, key=lambda r: (str(r.get("run_started_at") or r.get("created_at") or ""), r["run_number"]))
+    return newest["head_sha"], len([r for r in runs if r["run_number"] > newest["run_number"]])
 
 
 def changes(gh, last: str, head: str) -> tuple[bool | None, list | None, bool]:
     """(is `last` in the history of `head`, the files changed between them, whether that list is cut short)."""
-    found = gh.get(f"compare/{last}...{head}")
+    return read_comparison(gh.get(f"compare/{last}...{head}"))
+
+
+def read_comparison(found) -> tuple[bool | None, list | None, bool]:
+    """`changes`, from GitHub's comparison already fetched."""
+    found = found if isinstance(found, dict) else {}
     status, files = found.get("status"), found.get("files")
     ancestor = True if status in ("ahead", "identical") else False if status in ("behind", "diverged") else None
     if not isinstance(files, list):
@@ -299,6 +340,93 @@ def gather(gh, cfg: dict, line: dict, env: dict, beside: dict | None = None) -> 
             notes.append(f"the changes since the last release could not be read ({getattr(e, 'code', type(e).__name__)})")
             facts["files"], facts["truncated"], tier = None, True, None
     return {**facts, "notes": notes}, tier
+
+
+# --- should a release start now? (a line that batches: docs/BATCHING.md) ---
+
+MAX_COMMITS = 250                # GitHub's comparison lists at most this many commits
+
+DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})")
+
+
+def when_made(commit) -> datetime.datetime:
+    """When a commit on the branch was made, as its committer gives it. For a pull request merged on GitHub, that is
+    GitHub, at the moment of the merge. Raises if it cannot be read."""
+    said = ((commit.get("commit") or {}).get("committer") or {}).get("date") if isinstance(commit, dict) else None
+    if not isinstance(said, str) or not DATE.fullmatch(said):
+        raise ValueError("when a change was merged could not be read")
+    return datetime.datetime.fromisoformat(said.replace("Z", "+00:00"))
+
+
+def merged_since(gh, line: dict, last: str, head: str, compared: dict, enough: int) -> tuple[int, datetime.datetime | None]:
+    """(how many changes merged since `last` feed this line, when the oldest of them was merged). A change is one
+    commit on the branch's own line of history (each one's first parent, from `head` back to `last`): a pull request
+    merged by any of GitHub's three ways, or a push. Whether it feeds the line is read from GitHub's comparison of it
+    with its first parent, so each change costs one request; counting stops at `enough`, when the batch is due
+    anyway. Raises when the history cannot be followed in full, or a change's files cannot be read in full."""
+    commits = compared.get("commits")
+    if not isinstance(commits, list) or compared.get("total_commits") != len(commits) or len(commits) >= MAX_COMMITS:
+        raise ValueError("the commits since the last release could not be listed in full")
+    by_sha = {c.get("sha"): c for c in commits if isinstance(c, dict) and isinstance(c.get("sha"), str)}
+    chain, at = [], head
+    while at != last:
+        commit = by_sha.get(at)
+        parents = commit.get("parents") if commit else None
+        if not commit or not isinstance(parents, list) or not parents or not isinstance(parents[0], dict) or len(chain) > len(commits):
+            raise ValueError("the branch's history could not be followed back to the last release")
+        chain.append((commit, parents[0].get("sha")))
+        at = parents[0].get("sha")
+    count, oldest = 0, None
+    for commit, parent in reversed(chain):          # the oldest first
+        if not isinstance(parent, str) or not release_gate.SHA.fullmatch(parent):
+            raise ValueError("the branch's history could not be followed back to the last release")
+        ancestor, files, cut = changes(gh, parent, commit["sha"])
+        if ancestor is not True or files is None or cut or not all(release_gate.names(f) for f in files):
+            raise ValueError(f"what the change {commit['sha'][:7]} changed could not be worked out in full")
+        if any(risk.first_match(n, line["feeds"]) for f in files for n in release_gate.names(f)):
+            count += 1
+            oldest = oldest or when_made(commit)
+            if count >= enough:
+                break
+    return count, oldest
+
+
+def start_facts(gh, cfg: dict, line: dict, env: dict) -> dict:
+    """The facts for `batch.answer`. Whatever cannot be worked out is said in `trouble`, and never guessed."""
+    branch = (cfg.get("raw") or {}).get("branch") if isinstance((cfg.get("raw") or {}).get("branch"), str) else "main"
+    head = env.get("GITHUB_SHA") or ""
+    event = started_by(env.get("EVENT") or "", env.get("TYPED") or "", env.get("GITHUB_REF") or "", branch,
+                       env.get("GITHUB_TRIGGERING_ACTOR") or env.get("GITHUB_ACTOR") or "")
+    facts = {"event": event, "trouble": None, "waiting": None, "oldest": None, "level": None, "runs_since": None}
+    if event != release_gate.MERGE or line.get("batch") is None:
+        return facts                 # nothing more is needed for the answer
+    try:
+        path = workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo)
+        if not path:
+            raise ValueError("which workflow this is could not be told from GITHUB_WORKFLOW_REF, so the last release is not known")
+        if not release_gate.SHA.fullmatch(head):
+            raise ValueError("the commit being released is not known")
+        found = last_release_and_since(gh, line["id"], branch, path, env.get("GITHUB_RUN_ID") or "")
+        if not found:
+            raise ValueError("there is no record of the last release on this line")
+        last, facts["runs_since"] = found
+        compared = gh.get(f"compare/{last}...{head}")
+        ancestor, files, cut = read_comparison(compared)
+        if ancestor is not True:
+            raise ValueError("the last release is not in the history being released")
+        if files is None or cut or not all(release_gate.names(f) for f in files):
+            raise ValueError("what changed since the last release could not be worked out in full")
+        every = list(dict.fromkeys(n for f in files for n in release_gate.names(f)))
+        fed = [n for n in every if risk.first_match(n, line["feeds"])]
+        tier = level(gh, cfg, last, head, files, branch) if (cfg.get("review") or {}).get("judge") else risk.classify(files, cfg)
+        facts["level"] = batch.placed_level(tier, every, fed)
+        if facts["level"] is None:
+            raise ValueError("the level of risk of what waits could not be worked out")
+        facts["waiting"], facts["oldest"] = merged_since(gh, line, last, head, compared, line["batch"]["at_most"]) if fed else (0, None)
+    except Exception as e:  # noqa: BLE001  not being able to find out is said, and starts the release
+        said = f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else one(e) if isinstance(e, ValueError) else type(e).__name__
+        facts["trouble"] = f"what waits on this line could not be worked out: {said}"
+    return facts
 
 
 # --- a watch that runs in a workflow of its own ---
@@ -465,6 +593,35 @@ def summary(line_id: str, head: str, answer: dict, notes: list[str]) -> str:
     out += [f"- {one(r['text'])}" + (f": {', '.join('`' + one(f).replace('`', chr(39)) + '`' for f in r['files'][:10])}" if r.get("files") else "") for r in answer["reasons"]]
     out += [f"- note: {one(n)}" for n in notes]
     return "\n".join(out) + "\n"
+
+
+def write_start(env: dict, staging: bool, release: bool, code: str) -> None:
+    if env.get("GITHUB_OUTPUT"):
+        with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write(f"staging={'true' if staging else 'false'}\nrelease={'true' if release else 'false'}\nreason={code}\n")
+
+
+def start(env: dict, line_id: str, now=lambda: datetime.datetime.now(datetime.timezone.utc)) -> int:
+    """Should a release start now? Writes `staging` and `release` (batch.py). "Release now" is written before anything
+    that can fail, and "wait" only at the very end: a start that fails part-way leaves the release to the gate."""
+    write_start(env, True, True, batch.UNKNOWN)
+    try:
+        gh, cfg, line, branch = setup(env, line_id)
+        facts = start_facts(gh, cfg, line, env)
+        said = batch.answer(line.get("batch"), facts, now())
+    except Exception as e:  # noqa: BLE001  the release starts, and the gate (which reads the same file) holds what it cannot read
+        said = batch.unknown(f"the batch could not be looked at ({type(e).__name__}: {one(e)})")
+    words = "START THE RELEASE" if said["release"] else "WAIT" + (" (staging now)" if said["staging"] else "")
+    text = "\n".join([f"## Batch, line {line_id}: {words}", "", f"Commit `{(env.get('GITHUB_SHA') or '')[:7]}`.", ""]
+                     + [f"- {one(r['text'])} ({r['code']})" for r in said["reasons"]]) + "\n"
+    print(text)
+    # A notice beside the run, as the watch leaves one, so that a later reader of the record can say why nothing went out.
+    print(f"::notice title=factory-release-start::line={line_id} release={'true' if said['release'] else 'false'} reason={said['code']}")
+    if env.get("GITHUB_STEP_SUMMARY"):
+        with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write(text)
+    write_start(env, said["staging"], said["release"], said["code"])
+    return 0
 
 
 def decide(env: dict, line_id: str) -> int:
@@ -635,7 +792,7 @@ def beside(env: dict, line_id: str, run_id: str, job: str, gh=None) -> int:
 
 def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     parser = argparse.ArgumentParser(description="The release gate: decide, and record what happened.")
-    parser.add_argument("command", choices=("decide", "released", "failed", "beside"))
+    parser.add_argument("command", choices=("start", "decide", "released", "failed", "beside"))
     parser.add_argument("--line", required=True)
     parser.add_argument("--kind", default="release-failed")
     parser.add_argument("--run", default="", help="beside: the id of the finished run of your own release workflow")
@@ -646,6 +803,8 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
         print("--line must be a line's id.", file=sys.stderr)
         return 2
     try:
+        if args.command == "start":
+            return start(env, args.line)
         if args.command == "decide":
             return decide(env, args.line)
         if args.command == "beside":
@@ -658,6 +817,12 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
         if args.command == "decide":
             try:
                 write_output(env, False, "failed")
+            except OSError:
+                pass
+        if args.command == "start":
+            # The release starts, and the gate judges it: a batch is never left waiting by a fault.
+            try:
+                write_start(env, True, True, batch.UNKNOWN)
             except OSError:
                 pass
         print(f"The release gate could not finish ({type(e).__name__}: {one(e)}).", file=sys.stderr)

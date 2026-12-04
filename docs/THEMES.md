@@ -23,7 +23,7 @@ All of them are in one file, [`factory/themes.json`](../factory/themes.json). Ea
 | `fonts` | `sans` (reading) and `mono` (labels and facts), each a list of font names, most wanted first. |
 | `light`, `dark` | A colour for every token below. With both, the theme follows the device. With one, that one is used on every device, and it says which it is (`"scheme": "dark"`). |
 
-The first theme is `classic`, with both: it is what a floor is when nobody chose another, and it is exactly the look the floor had before there were themes.
+The first theme is `classic`, with both: it is what a floor is when nobody chose another, and it is the look the floor had before there were themes, except that since 0.84.1 three of its colours are a shade deeper (or, on a dark device, lighter) so that every word can be read: the amber of a light device (a waiting bay's label), the red (“Not done”), and the quiet words (the time on the chosen row of the history).
 
 The page carries every theme, written into it from `themes.json`:
 
@@ -69,10 +69,10 @@ The page mixes some of these where it needs a tone between two (a crate that nee
 1. Add it to `themes.json`, after the others: a new `name`, a `label`, `since` set to the version it will be released in, both font stacks, and a colour for every token in `light`, `dark` or both. Every token, and nothing else: a token left out or one the app does not have is refused.
 2. Run `python3 -m factory.themes`.
 3. Run the tests. `tests/test_themes.py` holds every theme to these rules:
-   - **Words can be read.** Every place the page puts words on a ground (words on the page and in windows, quiet words, a station's words on steel, each kind of crate's number, name plates, links, the main button, bay labels, notices, the chosen row of the history) is at least 4.5 to 1, in every theme and in each of its light and dark sets. Classic has three places just under that in the look it has always had (five, counting its light and dark sets apart): a waiting bay's label, the words “Not done”, and the time on the chosen row; they are listed in the test by name and figure, and no other theme may have any.
+   - **Words can be read.** Every place the page puts words on a ground (words on the page and in windows, quiet words, a station's words on steel, each kind of crate's number, name plates, links, the main button, bay labels, notices, the chosen row of the history) is at least 4.5 to 1, in every theme and in each of its light and dark sets. Classic too, since 0.84.1: before that it had three places just under, which were mended by the least change to their colours.
    - **States keep their meaning.** `go` is a green, `wait` an amber and `stop` a red, each clearly coloured; `idle` has almost no colour; no two of them are near the same colour; and a plain crate never looks like a crate in a state.
    - **Nothing but colours and fonts.** A colour is `#rrggbb` in lower case; a font is a name of letters, digits, spaces and dashes; a theme has no other fields.
-   - **Classic is unchanged**, and the page holds what `themes.json` says.
+   - **Classic is the look the floor always had**, but for those three mended colours, and the page holds what `themes.json` says.
 4. Look at it: on a wide window and a narrow one, with a floor that has work on it, and with a window open. Check that crates, belts, plates, lamps, bays and every label read well, and that outlines do not disappear against the floor.
 
 A new theme needs a new version of the app. A floor on an older version does not have it, and the hosting tools say so rather than set it.

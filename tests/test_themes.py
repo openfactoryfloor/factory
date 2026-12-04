@@ -1,4 +1,5 @@
-"""factory/themes.py and the themes in the page: colours and fonts only, classic exactly as the floor always looked,
+"""factory/themes.py and the themes in the page: colours and fonts only, classic the look the floor always had (but for
+three words mended in 0.84.1),
 words that can be read in every theme, and states that keep their meaning."""
 import colorsys
 import contextlib
@@ -28,6 +29,11 @@ BEFORE_DARK = {**BEFORE_LIGHT, "floor": "#17181c", "card": "#1f2127", "ink": "#e
 # green or red crate was the crate's own ink on a light device and the page's ink on a dark one.
 BECAME_LIGHT = {"mark-ink": "#ffffff", "crate-state-ink": BEFORE_LIGHT["crate-ink"]}
 BECAME_DARK = {"mark-ink": "#ffffff", "crate-state-ink": BEFORE_DARK["ink"]}
+# In 0.84.1 classic was mended where its words fell short of 4.5 to 1, by the least change to the colour each is
+# drawn in: a waiting bay's label (amber, on a light device), "Not done" (red), and the time on the chosen row of
+# the history (the quiet words). Nothing else of classic changed.
+MENDED_LIGHT = {"wait": "#b28410", "stop": "#d14435", "soft": "#686359"}
+MENDED_DARK = {"stop": "#ec5541", "soft": "#a4a29a"}
 
 
 def declared(css: str) -> dict:
@@ -71,12 +77,6 @@ def pairs(t):
             ("the unattended mode band's label (.unattended strong)", mix(t["stop"], .70, t["ink"]), mix(t["stop"], .16, t["card"]))]
 
 
-# Classic is exactly the look the floor had before themes, and in three places that look falls short of 4.5 to 1.
-# They are kept (classic does not change), listed here so that no other theme may fall short anywhere and these
-# cannot quietly get worse; a later change to classic that mends one takes it off this list.
-CLASSIC_SHORT = {("light", "a waiting bay's label (.bay-text)"): 3.23, ("light", "“Not done” after deciding (.said.stop)"): 4.34,
-                 ("dark", "“Not done” after deciding (.said.stop)"): 3.64, ("light", "the time on the chosen row"): 4.39, ("dark", "the time on the chosen row"): 4.34}
-
 FAMILY = {"go": (90, 170), "wait": (25, 60), "stop": (335, 380)}       # hue in degrees: green, amber, red (380 is 20 round the wheel)
 
 
@@ -92,13 +92,13 @@ class Classic(unittest.TestCase):
         start = PAGE.index(themes.BEGIN)
         return PAGE[start:PAGE.index(themes.END)]
 
-    def test_the_default_page_has_exactly_the_colours_and_fonts_it_had_before_themes(self):
+    def test_the_default_page_has_the_colours_and_fonts_it_had_before_themes_but_for_three_mended_words(self):
         css = self.region()
         light = declared(css[css.index(":root {"):css.index("}", css.index(":root {"))])
         dark_at = css.index(":root {", css.index("@media (prefers-color-scheme: dark)"))
         dark = declared(css[dark_at:css.index("}", dark_at)])
-        self.assertEqual(light, {**BEFORE_LIGHT, **BECAME_LIGHT})
-        self.assertEqual(dark, {**BEFORE_DARK, **BECAME_DARK})
+        self.assertEqual(light, {**BEFORE_LIGHT, **BECAME_LIGHT, **MENDED_LIGHT})
+        self.assertEqual(dark, {**BEFORE_DARK, **BECAME_DARK, **MENDED_DARK})
 
     def test_the_rules_that_used_a_colour_of_their_own_now_use_its_token_and_follow_the_device_no_other_way(self):
         rest = PAGE.replace(self.region(), "")
@@ -128,7 +128,7 @@ class Readable(unittest.TestCase):
                 ratio = contrast(words, ground)
                 if ratio < 4.5:
                     short[(name, variant, where)] = round(ratio, 2)
-        self.assertEqual(short, {("classic", variant, where): ratio for (variant, where), ratio in CLASSIC_SHORT.items()})
+        self.assertEqual(short, {})                                     # classic too, since 0.84.1: no exceptions
 
     def test_the_states_keep_their_meaning_and_never_run_together(self):
         for name, variant, colours in every_set():

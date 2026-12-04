@@ -8,16 +8,16 @@
 <style>
   /* The themes: named colours and fonts. A theme changes how the floor looks, never what it means. */
   :root {
-    --floor: #efece3; --card: #fffdf8; --ink: #23211d; --soft: #6a655a; --rule: #d6d0c0; --steel: #8f96a3; --steel-dark: #5d6470; --steel-light: #c9ced6;
+    --floor: #efece3; --card: #fffdf8; --ink: #23211d; --soft: #686359; --rule: #d6d0c0; --steel: #8f96a3; --steel-dark: #5d6470; --steel-light: #c9ced6;
     --belt: #3b3f47; --belt-mark: #7a808c; --on-steel: #3a3d44; --crate: #ead9b8; --crate-edge: #9a7b45; --crate-ink: #2c2110; --crate-state-ink: #2c2110;
-    --go: #2e9e63; --wait: #e0a12b; --stop: #d2493b; --idle: #a9a59a; --mark-ink: #ffffff; --plate: #23211d; --plate-ink: #f4f1e8; --accent: #1f4e79;
+    --go: #2e9e63; --wait: #b28410; --stop: #d14435; --idle: #a9a59a; --mark-ink: #ffffff; --plate: #23211d; --plate-ink: #f4f1e8; --accent: #1f4e79;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace; --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --floor: #17181c; --card: #1f2127; --ink: #ecebe6; --soft: #a19f97; --rule: #353842; --steel: #6f7684; --steel-dark: #474c57; --steel-light: #969ca8;
+      --floor: #17181c; --card: #1f2127; --ink: #ecebe6; --soft: #a4a29a; --rule: #353842; --steel: #6f7684; --steel-dark: #474c57; --steel-light: #969ca8;
       --belt: #3f4552; --belt-mark: #9aa1b0; --on-steel: #15161a; --crate: #d8c39a; --crate-edge: #8a6c3a; --crate-ink: #20180a; --crate-state-ink: #ecebe6;
-      --go: #2e9e63; --wait: #e0a12b; --stop: #d2493b; --idle: #a9a59a; --mark-ink: #ffffff; --plate: #ecebe6; --plate-ink: #17181c; --accent: #8fbce6;
+      --go: #2e9e63; --wait: #e0a12b; --stop: #ec5541; --idle: #a9a59a; --mark-ink: #ffffff; --plate: #ecebe6; --plate-ink: #17181c; --accent: #8fbce6;
       --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace; --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color-scheme: dark;
     }
   }
@@ -832,16 +832,16 @@ function build() {
   spots.back = {x: G.bench - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.bench};
   const queue = (x, leftEdge) => ({x: x - PW / 2 - CW - 6, y: G.on, cols: Math.max(1, Math.min(6, Math.floor((x - PW / 2 - 6 - leftEdge) / STEP))), rows: 4, dx: -STEP, dy: -(CH + 3)});
   // A station's waiting place: when its window is full, the rest wait in a rack against its body on the side work
-  // comes in from, three high, one column (two where the stations stand far apart), and the last place says how
-  // many more ("+4"). It stands on the belt's edge, clear of the station before it (and of that one's lamp), and
+  // comes in from: up to three high, in one column (two where the stations stand far apart), and the last place says
+  // how many more ("+4"). It hangs from a fixed top, level with the station's roof, and is only as tall and as wide
+  // as what it holds, so its words never move. It is clear of the station before it (and of that one's lamp), and
   // its words fit between that lamp and the rework loop coming down into the station. Where the stations stand too
   // close for a rack (a narrow window), there is none: the station's own window counts the rest ("+5").
   const infeed = (x, prev, kind, machine) => {
-    const body = x - PW / 2, gap = body - (prev + PW / 2), cols = Math.min(2, Math.floor((gap - 8) / STEP));
+    const body = x - PW / 2, gap = body - (prev + PW / 2), cols = Math.min(2, Math.floor((gap - 8) / STEP)), top = BELT - 3 * (CH + 3) - 3;
     if (cols < 1) return null;
-    const w = cols * STEP + 6, left = body + 2 - w, mid = left + w / 2, from = prev + PW / 2 - 2, to = x - BT / 2 - 4;
-    return {x: body - CW - 4, y: BELT - 3 - CH, cols, rows: 3, dx: -STEP, dy: -(CH + 3),
-      rack: {x: left, y: BELT - 3 * (CH + 3) - 3, width: w, height: 3 * (CH + 3) + 3, words: ["waiting for " + kind, "waiting", ""], at: mid, room: 2 * Math.min(mid - from, to - mid),
+    return {x: body - CW - 4, y: top + 3, cols, rows: 3, dx: -STEP, dy: CH + 3,
+      rack: {right: body + 2, top, from: prev + PW / 2 - 2, to: x - BT / 2 - 4, words: ["waiting for " + kind, "waiting", ""],
         name: "the " + kind, open: () => { const m = [...svg.querySelectorAll("g.hit")].find(g => g.getAttribute("aria-label") === machine); if (m) m.dispatchEvent(new MouseEvent("click")); }}};
   };
   door.forEach((st, i) => {
@@ -965,13 +965,13 @@ function build() {
     if (i === nLines - 1) G.lastBay = gx - bw / 2;
     spots["gate:" + line.id] = {x: gx - bw / 2 + 6, y: y + BT + 41, cols: Math.max(2, Math.floor((bw - 8) / STEP)), rows: 2, dx: STEP, dy: CH + 3, at: gx};
     spots["in:gate:" + line.id] = inside(under, y, pw, under, "wait:" + line.id);
-    // Accepted, on this line, and waiting for its next release: a rack against the line's first station, two high and
-    // as many across as fit after the line's name (four at most), drawn only while something waits in it.
+    // Accepted, on this line, and waiting for its next release: a rack against the line's first station, up to two
+    // high and as many across as fit after the line's name (four at most), as big as what it holds, and drawn only
+    // while something waits in it.
     { const body = x0 + step / 2 - pw / 2, name = short(line.id, 16), from = Math.max(211, 150 + Math.max(54, name.length * 7.6 + 16) / 2 + 6),
-        cols = Math.max(1, Math.min(4, Math.floor((body - 4 - from) / STEP))), w = cols * STEP + 6, left = body + (stations.length ? 2 : 0) - w, mid = left + w / 2;
-      spots["wait:" + line.id] = {x: body - CW - 4, y: y - 3 - CH, cols, rows: 2, dx: -STEP, dy: -(CH + 3),
-        rack: {x: left, y: y - 2 * (CH + 3) - 3, width: w, height: 2 * (CH + 3) + 3, words: ["waiting for release", "waiting", ""], at: mid, room: 2 * Math.min(mid - 190, body - 4 - mid),
-          name: "the next release on line " + line.id, list: true}}; }
+        cols = Math.max(1, Math.min(4, Math.floor((body - 4 - from) / STEP))), top = y - 2 * (CH + 3) - 3;
+      spots["wait:" + line.id] = {x: body - CW - 4, y: top + 3, cols, rows: 2, dx: -STEP, dy: CH + 3,
+        rack: {right: body + (stations.length ? 2 : 0), top, from: 190, to: body - 4, words: ["waiting for release", "waiting", ""], name: "the next release on line " + line.id, list: true}}; }
     const lamp = S("circle", {class: "lamp idle", cx: liveX + 108, cy: y - 14, r: 6}), live = S("g");
     lamps[line.id] = lamp;
     counts[line.id] = S("text", {class: "count", x: liveX + 61, y: y + BT + 22, "text-anchor": "middle"}, "");
@@ -1190,12 +1190,17 @@ function showRacks(racks) {
   shownRacks = key; rackLayer.replaceChildren();
   for (const name in racks || {}) {
     if (!spots[name] || !spots[name].rack) continue;
-    const r = spots[name].rack, all = racks[name], g = S("g", {class: "infeed"}), said = S("text", {class: "rack-text", x: r.at, y: r.y - 5, "text-anchor": "middle"});
-    add(g, S("rect", {class: "rack", x: r.x, y: r.y, width: r.width, height: r.height, rx: 4}), said);
+    // As big as what it holds: the places in use, the "+N" among them, filled from the top and from the station out.
+    const spot = spots[name], r = spot.rack, all = racks[name], n = Math.min(all.length, spot.cols * spot.rows), across = Math.min(n, spot.cols), down = Math.ceil(n / spot.cols);
+    const width = across * (CW + 3) + 6, left = r.right - width, g = S("g", {class: "infeed"}), said = S("text", {class: "rack-text", y: r.top - 5, "text-anchor": "middle"});
+    add(g, S("rect", {class: "rack", x: left, y: r.top, width, height: down * (CH + 3) + 3, rx: 4}), said);
     const open = r.list ? () => drawer("Waiting for " + r.name, [["What it is", "Accepted work this line carries, waiting for the line's next release, which takes all of it."]], null,
       {title: plural(all.length, "change") + " waiting", items: all.map(c => ({number: c.n, title: (state && (state.accepted || []).find(x => x.number === c.n) || (past && past.changes[c.n]) || {}).title, open: c.open}))}) : r.open;
     rackLayer.append(hit(g, plural(all.length, "change") + " waiting for " + r.name, open));
-    fitText(said, r.room, r.words);
+    // Its words over it, in the room there is (nothing, where there is none), moved along only as far as they must be.
+    fitText(said, r.to - r.from, r.words);
+    const wide = said.textContent ? said.getComputedTextLength() : 0;
+    said.setAttribute("x", String(Math.max(r.from + wide / 2, Math.min(r.to - wide / 2, left + width / 2))));
   }
 }
 function showMore(more) {
@@ -1399,9 +1404,13 @@ function arrange(layout, moving, run, step) {
   // Put every crate where the layout says. With `moving`, each rides there along the belt, and the crate a step is
   // about goes through its station on the way; otherwise everything is set down.
   const next = slots(layout), had = shownMore; showMore(next.more); shownMore = next.more;
-  // A rack stays while a crate is still riding out of it, and is drawn as soon as one is on its way in.
+  // A rack stays while a crate is still riding out of it, and is drawn as soon as one is on its way in; once the
+  // rides are over it is as big as what it holds.
   const asked = ++racksAsked, before = racksHeld; racksHeld = next.racks;
-  showRacks(moving ? {...before, ...next.racks} : next.racks);
+  // While crates ride, each rack is as big as it was or will be, whichever is bigger: nothing is ever outside it.
+  const meanwhile = {...before};
+  for (const name in next.racks) if ((before[name] || []).length < next.racks[name].length) meanwhile[name] = next.racks[name];
+  showRacks(moving ? meanwhile : next.racks);
   const rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
   // The places where a crate changes row this time: there, the crates that only move along wait for it to go first.
   const hops = new Set(), hopping = [], alongside = {}, shown = [];

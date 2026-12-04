@@ -55,6 +55,8 @@ The whole rule, in two lines:
 - An item goes ahead when a person has given it the `go` label, whatever its hopper.
 - Or when its hopper says `pick_up: agent` **and** it was written by someone who may write to the repository, or by the factory itself (a review's leftover points). Anybody can open an issue on a public project; only the project's own people can have one built unasked. Anybody else's waits for the `go` label.
 
+With [unattended mode](UNATTENDED.md) on, a hopper that does not say `pick_up` is read as `pick_up: agent`, and needs `bin.label` like any other. One that says `pick_up: person` still waits. Who wrote the request still matters: a request from someone who cannot write to the repository waits for a person, mode or not. The bin is still a place for a person.
+
 This rule decides whether work **starts**. Whether finished work ships is still decided by the line: tests, review, the release gate. A bug fix can start by itself and still be held at release.
 
 An item is **in progress** while a pull request from its branch, `factory/item-<number>`, is open. No more than `at_once` are in progress together; the rest wait their turn, oldest first.

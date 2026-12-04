@@ -65,6 +65,9 @@ on:
       outcome:
         description: release, hold or nothing; `not decided` or `failed` when the gate could not finish.
         value: ${{ jobs.gate.outputs.outcome }}
+      unattended:
+        description: "`true` when this release goes out only because unattended mode is on (docs/UNATTENDED.md): without it, it would have waited for a person."
+        value: ${{ jobs.gate.outputs.unattended }}
 
 permissions:
   contents: read
@@ -84,6 +87,7 @@ jobs:
     outputs:
       go: ${{ steps.decide.outputs.go }}
       outcome: ${{ steps.decide.outputs.outcome }}
+      unattended: ${{ steps.decide.outputs.unattended }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
@@ -125,3 +129,8 @@ jobs:
       - name: factory-nothing-to-release
         if: needs.gate.outputs.outcome == 'nothing'
         run: echo "Nothing on this line needed releasing."
+      # Runs only when this release goes out because unattended mode is on: without it, it would have waited for a
+      # person. The record (factory/events.py) reads this step's name and whether it ran. Do not rename it.
+      - name: factory-released-unattended
+        if: needs.gate.outputs.go == 'true' && needs.gate.outputs.unattended == 'true'
+        run: echo "::warning::Released without a person, because unattended mode is on (docs/UNATTENDED.md)."

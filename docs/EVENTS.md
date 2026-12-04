@@ -54,7 +54,7 @@ Events come out in order of time. Events of the same second on one commit keep t
 | `change.opened` | The pull request | When it was opened |
 | `change.updated` | Each commit on the pull request whose own date is after the pull request was opened | The commit's own date (see "What it cannot tell you") |
 | `station.entered`, review | A gate status on a commit that says a review is awaited, when the one before it said something else | When the gate set it |
-| `station.finished`, review | A gate status that says pass (`pass`), open findings (`sent_back`), no review needed (`skipped`), or could not decide (`error`) | When the gate set it |
+| `station.finished`, review | A gate status that says pass (`pass`), open findings (`sent_back`), no review needed (`skipped`), or could not decide (`error`). A pass by the automatic review alone, because [unattended mode](UNATTENDED.md) is on, carries `reason.code` `review.pass_unattended` | When the gate set it |
 | `action.needed` | A gate status that says the automatic review passed and a person's review is also needed | When the gate set it |
 | `action.cleared` | The next gate status on that commit that says something else | When the gate set it |
 | `change.merged` | The pull request | When it merged |
@@ -166,6 +166,7 @@ Like everything else here they are worked out from what GitHub already holds: th
 | The gate held | `shipment.held`, with `reason.code` `gate.hold` |
 | The gate said nothing on the line needed releasing | No event. (Told by a step of the reusable workflow, `factory-nothing-to-release`, from version 0.14.0. A run made with an earlier version cannot be told from a release, and is written as one) |
 | The gate said go | `shipment.started`. `actor` is a person when the run was started by hand, otherwise `system` |
+| ...only because [unattended mode](UNATTENDED.md) is on | The same `shipment.started`, with `reason.code` `gate.unattended`. (Told by a step of the reusable workflow, `factory-released-unattended`, from version 0.84.0) |
 | ...and the whole run then succeeded | `shipment.landed`, at the time the run ended |
 | ...and [the watch](WATCH.md) undid the release | `shipment.rolled_back`, `reason.code` `watch.undone` |
 | ...and the watch failed some other way | `station.finished` for station `watch`: `failed` with `watch.undo_failed`, `watch.not_undone` or `watch.superseded` (the line had been released again, so nothing was undone), or `error` with `watch.lost` |

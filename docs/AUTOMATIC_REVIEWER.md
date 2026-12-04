@@ -68,6 +68,8 @@ Before you start:
 
 **Owner decides** `passes`. `[code]` means the reviewer's pass is enough for an ordinary code change, and a high-risk change still needs a person's pass. `[code, high]` lets its pass stand for high-risk changes too. Its findings always count, at every level.
 
+With [unattended mode](UNATTENDED.md) on, its signed pass counts at every level, as if `passes` listed `high`, for a change from this repository by an author who can write to it (a fork's, or Dependabot's, still waits for a person). The gate's status then starts "Passed by the automatic review alone". A change that adds or alters the mode's own block always needs a person, whatever `passes` says.
+
 `account` is the login the record is posted from. With the starter workflow that is `github-actions[bot]`, the account GitHub gives a workflow's own token. It must be a bot's login: the gate takes this account's records at its word, so it will not accept a person's name here.
 
 ### 2. Create the reviewer key
@@ -172,7 +174,7 @@ Use the workflow's "Run workflow" button with the pull request number. Do this a
 
 ## Turning it off
 
-Remove `automatic` from `factory.yml`. From then on the gate ignores its records, including ones already posted, and the reviewer stops asking the model. Then remove the workflow and the secrets. Replacing the key has the same effect on records already posted: they stop counting.
+Remove `automatic` from `factory.yml`. (While [unattended mode](UNATTENDED.md) is on, the factory file is refused without it: take the mode out first, or in the same change.) From then on the gate ignores its records, including ones already posted, and the reviewer stops asking the model. Then remove the workflow and the secrets. Replacing the key has the same effect on records already posted: they stop counting.
 
 ## Using another model or provider
 

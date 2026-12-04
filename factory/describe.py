@@ -114,7 +114,8 @@ def coming_in(cfg: dict) -> tuple[dict | None, str | None]:
         return None, _words(e)
     if not wanted:
         return None, None
-    return {"hoppers": [{"id": h["id"], "label": h["label"], "pick_up": h.get("pick_up", "person"), "takes_leftovers": bool(h.get("leftovers"))}
+    return {"hoppers": [{"id": h["id"], "label": h["label"], "pick_up": h.get("pick_up", "person"), "takes_leftovers": bool(h.get("leftovers")),
+                         **({"unattended": True} if h.get("unattended") else {})}
                         for h in wanted["hoppers"]],
             "bin": wanted["bin"], "builder": wanted.get("builder")}, None
 
@@ -125,7 +126,10 @@ def describe(cfg: dict, project: str) -> dict:
     the_lines, lines_error = lines(cfg)
     incoming, incoming_error = coming_in(cfg)
     people = raw.get("people") if isinstance(raw.get("people"), dict) else {}
+    mode = cfg.get("unattended") if isinstance(cfg.get("unattended"), dict) else None
     return {"version": VERSION, "project": project, "factory": _words(raw.get("factory") or "", 80) or None,
+            # Unattended mode (docs/UNATTENDED.md): on while this is not None. Who acknowledged it, and when.
+            "unattended": {"acknowledged_by": _words(mode["acknowledged_by"], 40), "acknowledged_on": _words(mode["acknowledged_on"], 10)} if mode else None,
             "branch": _words(raw.get("branch") or "", 100) or None,
             "merge": cfg.get("merge") if cfg.get("merge") in config.MERGE else None,      # how the app merges, when the file says
             "front_door": front_door(cfg),

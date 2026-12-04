@@ -22,6 +22,8 @@ without a review having happened.
 
 SAFETY. Everything is read through the GitHub API as data. The pull request's code is never checked out or run, and
 the rules come from the factory file on the DEFAULT BRANCH, so a pull request cannot change the rules that judge it.
+The pull request's own factory file is read, as text, for one thing only: whether it adds or alters the
+`dangerously_unattended` block, which then always needs a person's review (docs/UNATTENDED.md).
 
     GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo python3 -m factory.review_gate --pr 123 [--context NAME] [--dry-run]
     ... python3 -m factory.review_gate --from-event [--context NAME]
@@ -50,6 +52,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+import yaml
 
 from . import config, from_run, judge, risk
 
@@ -138,8 +142,9 @@ def latest_record(comments: list[dict], head_sha: str, head_committed_at: str | 
     """What the pull request's comments record about `head_sha`.
 
     Returns {"verdict": "pass" | "findings" | None, "stale": sha of the newest record for another commit or None,
-    "malformed": n, "early": n, "held": n}. `held` counts passes from the automatic reviewer that were not counted
-    because `automatic_passes` is false: they neither pass the commit nor clear earlier findings.
+    "malformed": n, "early": n, "held": n, "automatic": bool}. `held` counts passes from the automatic reviewer that
+    were not counted because `automatic_passes` is false: they neither pass the commit nor clear earlier findings.
+    `automatic` says whether the record that gives the verdict is the automatic reviewer's.
 
     Two more rules for automatic records, because a signed record is public once posted and anything that can
     comment from the reviewer's account can post the same text again. An automatic verdict for a commit counts
@@ -153,6 +158,7 @@ def latest_record(comments: list[dict], head_sha: str, head_committed_at: str | 
     head = head_sha.lower()
     verdict, stale, malformed, early, held = None, None, 0, 0, 0
     unanswered, counted = False, set()        # unanswered: a person's findings that no person has since passed
+    by_automatic = False                      # whether the record that gives the verdict is the automatic reviewer's
     for c in sorted(comments, key=lambda c: (c.get("created_at") or "", c.get("id") or 0)):
         automatic = c.get("author_association") == AUTOMATIC
         if not automatic and c.get("author_association") not in TRUSTED_ASSOCIATIONS:
@@ -179,23 +185,35 @@ def latest_record(comments: list[dict], head_sha: str, head_committed_at: str | 
                 counted.add(marker[1])
             else:
                 unanswered = marker[1] == FINDINGS
-            verdict = marker[1]
-    return {"verdict": verdict, "stale": stale, "malformed": malformed, "early": early, "held": held}
+            verdict, by_automatic = marker[1], automatic
+    return {"verdict": verdict, "stale": stale, "malformed": malformed, "early": early, "held": held, "automatic": by_automatic}
 
 
 def decide(tier: dict, head_sha: str, comments: list[dict], head_committed_at: str | None = None, standard: str | None = None,
-           automatic: dict | None = None) -> tuple[str, str]:
-    """(state, description) of the commit status. `automatic` is the review station's automatic reviewer, if any."""
+           automatic: dict | None = None, unattended: str | None = None) -> tuple[str, str]:
+    """(state, description) of the commit status. `automatic` is the review station's automatic reviewer, if any.
+
+    `unattended` is what unattended mode does for this pull request (docs/UNATTENDED.md; `unattended_rule` works it
+    out): None when it plays no part; LIFTED when the mode is on and the automatic reviewer's pass counts at every
+    level for it; PERSON_ALWAYS when the change touches the mode's own block, which no automatic pass ever clears."""
     short = head_sha[:7]
     level = tier["review"]
     if level == risk.NONE:
         return "success", "No code changed: no independent review needed"
     areas = ", ".join(tier["areas"]) if level == risk.HIGH else CODE_CHANGE
-    record = latest_record(comments, head_sha, head_committed_at, bool(automatic) and level in automatic["passes"])
+    allowed = bool(automatic) and level in automatic["passes"]
+    alone = unattended == LIFTED and bool(automatic) and not allowed          # a pass that counts only because the mode is on
+    if unattended == PERSON_ALWAYS:
+        allowed = False
+    record = latest_record(comments, head_sha, head_committed_at, allowed or alone)
+    if record["verdict"] == PASS and alone and record["automatic"]:
+        return "success", _fit(f"{ALONE}: unattended mode is on; without it {short} would need a person's review", areas)
     if record["verdict"] == PASS:
         return "success", _fit(f"Review record for {short} says pass (a process control, not proof)", areas)
     if record["verdict"] == FINDINGS:
         return "failure", _fit(f"Review of {short} has open findings: fix or answer them, then review again", areas)
+    if record["held"] and unattended == PERSON_ALWAYS:
+        return "failure", _fit(f"Automatic review passed {short}; a change to unattended mode always needs a person's review", areas)
     if record["held"]:
         return "failure", _fit(f"Automatic review passed {short}; this change also needs a person's review", areas)
     if record["early"]:
@@ -208,6 +226,12 @@ def decide(tier: dict, head_sha: str, comments: list[dict], head_committed_at: s
 
 
 CODE_CHANGE = "code change, not high risk"
+# Unattended mode (config.UNATTENDED, docs/UNATTENDED.md): what it does for one pull request.
+LIFTED = "lifted"                # the mode is on: the automatic reviewer's signed pass counts at every level
+PERSON_ALWAYS = "person"         # the change adds or alters the mode's own block: a person's review, whatever `passes` says
+ALONE = "Passed by the automatic review alone"            # how the gate's status starts for such a pass (events.py reads it)
+UNATTENDED_AREA = "unattended mode"
+UNATTENDED_WHY = "turns people out of the loop; adding or changing it always needs a person's review"
 
 
 def _fit(text: str, areas: str | None = None) -> str:
@@ -349,6 +373,82 @@ def trust_writers(gh, comments: list[dict], automatic: dict | None = None, prove
 JUDGING = "Working out how much care this change needs"
 
 
+MISSING = object()               # a factory file with no unattended block, or no factory file at all
+
+
+def block_changed(gh, pr: dict, files: list[dict], cfg: dict) -> bool:
+    """Does this pull request add, or alter, the `dangerously_unattended` block? (Taking it out is not "alter": that
+    turns the mode off, and is judged as any other change to the factory file.)
+
+    The block on the default branch, where the rules come from, is set beside the block in the pull request's own
+    head commit: both read as YAML and compared as data, so a change of layout alone is not a change. The head's
+    file is read as text through the API and never run. What cannot be told counts as a change: a head file that
+    cannot be read as a mapping, or one GitHub will not give for a reason the list of files does not explain."""
+    named = {n for f in files for n in (f.get("filename"), f.get("previous_filename")) if n}
+    if config.FILE not in named:
+        return False
+    there = config.FILE in {f.get("filename") for f in files if f.get("status") != "removed"}
+    base = cfg["raw"].get(config.UNATTENDED, MISSING) if config.UNATTENDED in cfg["raw"] else MISSING
+    if not there:
+        return False                 # the factory file is taken away or moved off: no block is left to add
+    try:
+        text = gh.raw_file(config.FILE, pr["head"]["sha"])
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return True              # listed as there, and not given: cannot tell
+        raise
+    try:
+        head = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError):
+        return True
+    if not isinstance(head, dict):
+        return True
+    if config.UNATTENDED not in head:
+        return False                 # taken out, or never there
+    return base is MISSING or head[config.UNATTENDED] != base
+
+
+def unattended_rule(gh, pr: dict, files: list[dict], cfg: dict, level: str) -> str | None:
+    """What unattended mode does for this pull request (see `decide`): PERSON_ALWAYS when it adds or alters the
+    mode's own block, whether or not the mode is on now; LIFTED when the mode is on and the change is one the
+    automatic reviewer's pass may stand for alone; otherwise None, and the gate judges as it always has.
+
+    The mode is never lifted for a pull request from a fork, nor for one whose author cannot write to the
+    repository (Dependabot's included): those wait for a person as before. A change the builder built, on its own
+    branch in this repository, is the project's own (hoppers.built_for)."""
+    if block_changed(gh, pr, files, cfg):
+        return PERSON_ALWAYS
+    automatic = (cfg.get("review") or {}).get("automatic")
+    if not cfg.get("unattended") or not automatic or level in automatic["passes"]:
+        return None                  # off, or the automatic pass already counts at this level: the mode adds nothing
+    from . import hoppers            # (here, not above: hoppers reaches this module through release.py)
+    head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
+    if not head_repo or head_repo.lower() != gh.repo.lower():
+        return None
+    if hoppers.own(pr) and hoppers.built_for(pr, gh.repo) is not None:
+        return LIFTED
+    login = ((pr.get("user") or {}).get("login") or "").strip()
+    if not login or login.endswith("[bot]"):
+        return None
+    try:
+        answer = gh.get(f"collaborators/{urllib.parse.quote(login, safe='')}/permission")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    return LIFTED if (answer or {}).get("permission") in WRITE_PERMISSIONS else None
+
+
+def warning(cfg: dict) -> str | None:
+    """The words every run prints while unattended mode is on; None while it is off."""
+    mode = cfg.get("unattended") if isinstance(cfg, dict) else None
+    if not mode:
+        return None
+    return (f"WARNING: UNATTENDED MODE IS ON (acknowledged by {mode['acknowledged_by']} on {mode['acknowledged_on']}). "
+            "Changes are merged and released with no person checking them: the automatic reviewer's pass counts at every "
+            f"level of risk. To stop it, remove `{config.UNATTENDED}` from {config.FILE} ({config.UNATTENDED_DOC}).")
+
+
 def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None, cache: dict | None = None, announce=None) -> dict:
     """The decision for one pull request (the API's pull request object)."""
     number, head_sha = pr["number"], pr["head"]["sha"]
@@ -383,13 +483,18 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None,
         tier["reasons"].append({"area": "unreadable diff", "file": judge.WHOLE_CHANGE, "rule": f"{MAX_FILES} or more changed files",
                                 "why": "GitHub does not list them all, so the change is treated as high risk"})
         tier["areas"] = sorted(set(tier["areas"]) | {"unreadable diff"})
-    comments, committed_at = [], None
+    comments, committed_at, mode = [], None, None
     if tier["review"] != risk.NONE:
+        mode = unattended_rule(gh, pr, files, cfg, tier["review"])
+        if mode == PERSON_ALWAYS:
+            tier["review"] = risk.HIGH
+            tier["reasons"].append({"area": UNATTENDED_AREA, "file": config.FILE, "rule": config.UNATTENDED, "why": UNATTENDED_WHY})
+            tier["areas"] = sorted(set(tier["areas"]) | {UNATTENDED_AREA})
         key, repo = getattr(gh, "reviewer_key", ""), getattr(gh, "repo", "")
         proven = (lambda c: is_proven(key, repo, number, c.get("body"))) if automatic else None
         comments = trust_writers(gh, gh.pages(f"issues/{number}/comments", 10_000), automatic, proven)
         committed_at = gh.get(f"commits/{head_sha}")["commit"]["committer"]["date"]
-    state, description = decide(tier, head_sha, comments, committed_at, standard, automatic)
+    state, description = decide(tier, head_sha, comments, committed_at, standard, automatic, mode)
     return {**base, "tier": tier, "state": state, "description": description, "standard": standard}
 
 
@@ -432,6 +537,7 @@ def evaluate(gh: GitHub, number: int, sha: str | None = None, announce=None, jud
         if not subjects:
             return result
         cfg = load_config(gh, pr["base"]["repo"]["default_branch"])
+        result["warning"] = warning(cfg)
         deadline = cache = None
         if (cfg.get("review") or {}).get("judge"):
             # `judging` is kept by the caller across its looks at this commit: one allowance of time for every
@@ -695,6 +801,9 @@ def report(gh, result: dict, args) -> int:
         several = len(result["results"]) > 1
         text = "\n".join((f"### Pull request #{r['pr']} into `{r['base']}`\n\n" if several else "")
                          + summary(r["tier"], r["state"], r["description"], r["head_sha"], r.get("standard")) for r in result["results"])
+    if result.get("warning"):
+        print(f"::warning::{result['warning']}")
+        text = f"> **{result['warning']}**\n\n" + text
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:

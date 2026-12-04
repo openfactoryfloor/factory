@@ -977,13 +977,16 @@ def history(report: dict) -> dict:
                 actor = e.get("actor") or {}
                 steps.append({"when": e["time"], "change": change["number"], "step": step,
                               "by": status.events.agent_words(actor, lambda login: person(login) if login else None) if step in ("review_passed", "sent_back") and actor.get("kind") == "agent"
-                              else person(actor.get("id")) if actor.get("kind") == "person" else None})
+                              else person(actor.get("id")) if actor.get("kind") == "person" else None,
+                              # passed by the automatic review alone, because unattended mode is on (docs/UNATTENDED.md)
+                              **({"alone": True} if step == "review_passed" and (e.get("reason") or {}).get("code") == "review.pass_unattended" else {})})
         if change.get("ended") and not any(s["change"] == change["number"] and s["step"] in ("merged", "closed") for s in steps):
             steps.append({"when": change["ended"], "change": change["number"], "step": "merged" if change in report["accepted"] else "closed", "by": None})
     for line in report.get("lines") or []:
         for item in line.get("recent") or []:
             steps.append({"when": item["when"], "line": line["line"], "step": item["what"], "carries": item.get("carries") or [],
-                          "by": person(item.get("by")) if item.get("by_hand") else None, "why": item.get("why"), "station": item.get("station")})
+                          "by": person(item.get("by")) if item.get("by_hand") else None, "why": item.get("why"), "station": item.get("station"),
+                          **({"alone": True} if item.get("unattended") else {})})
     steps.sort(key=lambda s: s["when"])
     return {"from": steps[0]["when"] if steps else report["as_of"], "to": report["as_of"], "days": report["days"], "steps": steps, "changes": changes,
             "kept": False}

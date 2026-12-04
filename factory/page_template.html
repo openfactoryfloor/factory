@@ -87,6 +87,8 @@ button { font: inherit; color: inherit; }
 .steps .what { min-width: 0; overflow-wrap: anywhere; }
 .open-all { align-self: start; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 .foot { color: var(--muted); font-size: .84rem; max-width: 70ch; margin: 0; }
+.unattended { margin: 0; padding: 10px 14px; background: var(--surface); border: 1px solid var(--bad); border-left-width: 5px; border-radius: 8px; overflow-wrap: anywhere; }
+.unattended b { color: var(--bad); text-transform: uppercase; letter-spacing: .04em; font-size: .84rem; margin-right: 6px; }
 @media (max-width: 520px) { .steps > li { grid-template-columns: 18px minmax(0, 1fr); } .steps > li > time { grid-column: 2; } }
 </style>
 
@@ -96,6 +98,7 @@ button { font: inherit; color: inherit; }
     <p class="lede">What happened to every change, read from the factory's record of every step. Open a change to see each step, why it was sent back, and the reviewer's full write-up.</p>
   </header>
 
+  <p class="unattended" id="unattended" role="alert" hidden></p>
   <div class="tabs" role="tablist" aria-label="Project" id="tabs"></div>
   <p class="meta" id="meta"></p>
   <div class="sum" id="sum"></div>
@@ -184,7 +187,7 @@ function releases(p) {
     const ol = el("ol", "steps");
     for (const it of items) {
       const li = el("li"), what = el("span", "what"), nums = (it.carries || []).map(x => "#" + x).join(", ");
-      what.append((REL[it.k] || [0, it.k])[1] + (it.hand ? ", started by hand" : "") + (nums ? ": " + nums : ""));
+      what.append((REL[it.k] || [0, it.k])[1] + (it.hand ? ", started by hand" : "") + (it.alone ? ", with no person: unattended mode was on" : "") + (nums ? ": " + nums : ""));
       if (web(it.link)) { const a = el("a", null, "the run on GitHub"); a.href = it.link; a.target = "_blank"; a.rel = "noopener"; what.append(" · ", a); }
       const t = el("time", null, when(it.t)); t.dateTime = it.t;
       li.append(el("span", "m " + (REL[it.k] || ["error"])[0]), what, t); ol.append(li);
@@ -193,6 +196,11 @@ function releases(p) {
   }
 }
 function show(p) {
+  // Unattended mode (docs/UNATTENDED.md): said at the top while the factory file has it on. Put on the page as text.
+  const band = document.getElementById("unattended"), mode = p.unattended;
+  band.hidden = !mode; band.replaceChildren();
+  if (mode) band.append(el("b", null, "Unattended mode is on"), "Acknowledged by @" + String(mode.acknowledged_by || "") + " on " + String(mode.acknowledged_on || "")
+    + ". Nothing waits for a person: changes are merged and released with no person checking them.");
   releases(p);
   document.getElementById("meta").textContent = p.note + " (" + p.repo + ")." + (p.recorded ? " Record written " + when(p.recorded) + " UTC." : " Nothing recorded yet.");
   const all = p.changes, n = k => all.reduce((sum, c) => sum + c.steps.filter(s => s.k === k).length, 0);
@@ -212,7 +220,7 @@ function show(p) {
     const ol = el("ol", "steps");
     for (const st of c.steps) {
       const li = el("li"), what = el("span", "what");
-      what.append((WORDS[st.k] || st.k) + (Array.isArray(st.checks) && st.checks.length ? ": " + st.checks.join(", ") : "") + (st.who ? " by " + st.who : "") + (st.odd ? " (set by hand, not in the review check's words)" : ""));
+      what.append((st.alone && st.k === "passed" ? "Passed by the automatic review alone: unattended mode is on" : WORDS[st.k] || st.k) + (Array.isArray(st.checks) && st.checks.length ? ": " + st.checks.join(", ") : "") + (st.who ? " by " + st.who : "") + (st.odd ? " (set by hand, not in the review check's words)" : ""));
       if (web(st.link)) { const a = el("a", null, "on GitHub"); a.href = st.link; a.target = "_blank"; a.rel = "noopener"; what.append(" · ", a); }
       const t = el("time", null, when(st.t)); t.dateTime = st.t;
       li.append(el("span", "m " + st.k), what, t);

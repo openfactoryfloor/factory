@@ -66,7 +66,9 @@ def pairs(t):
             ("a passing bay's label (.bay-text.go)", mix(t["go"], .70, t["ink"]), t["floor"]), ("a notice", t["ink"], mix(t["wait"], .22, t["card"])),
             ("a notice that something went wrong", t["ink"], mix(t["stop"], .22, t["card"])), ("“Not done” after deciding (.said.stop)", t["stop"], t["card"]),
             ("the chosen row of the history", t["ink"], mix(t["accent"], .16, t["card"])), ("the time on the chosen row", t["soft"], mix(t["accent"], .16, t["card"])),
-            ("a count over a crate (.more text)", t["ink"], t["card"]), ("a request not started (.crate.raw text)", t["soft"], t["card"])]
+            ("a count over a crate (.more text)", t["ink"], t["card"]), ("a request not started (.crate.raw text)", t["soft"], t["card"]),
+            ("the unattended mode band's words (.unattended)", t["ink"], mix(t["stop"], .16, t["card"])),
+            ("the unattended mode band's label (.unattended strong)", mix(t["stop"], .70, t["ink"]), mix(t["stop"], .16, t["card"]))]
 
 
 # Classic is exactly the look the floor had before themes, and in three places that look falls short of 4.5 to 1.

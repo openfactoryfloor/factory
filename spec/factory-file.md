@@ -155,6 +155,17 @@ A held shipment always raises an `action.needed` event naming what is held, why,
 | `compare` | The earlier period used as the baseline |
 | `on_breach` | `rollback` or `report` |
 
+## `dangerously_unattended`: people out of the loop
+
+```yaml
+dangerously_unattended:
+  acknowledged_by: alice
+  acknowledged_on: 2026-12-04
+  acknowledgement: "I understand that changes will be merged and released with no person checking them, and I accept the consequences."
+```
+
+Optional, and off when left out. With it, nothing waits for a person: the automatic reviewer's signed pass counts at every level of risk, the release gate's holds for a person's judgement are lifted, and a hopper with no `pick_up` lets an agent start. Every station still runs. `acknowledged_by` is a person's login, not a bot's; `acknowledged_on` is a day, not in the future; `acknowledgement` is exactly that sentence. Anything else is refused, and so is the block when the review station names no automatic reviewer. A change that adds or alters the block always needs a person's review. Versions before 0.84.0 do not read the key and behave as they always did. See [unattended mode](../docs/UNATTENDED.md).
+
 ## `people`
 
 ```yaml

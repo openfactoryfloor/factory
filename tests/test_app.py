@@ -391,6 +391,82 @@ class Page(unittest.TestCase):
         self.assertIn("const binRoom = (G.lastBay == null ? W : G.lastBay) - 10 - (G.binX + 96);", build)
         self.assertNotIn("if (W >= 1150)", build)
 
+    def test_work_waiting_for_a_station_waits_in_its_rack_and_the_rack_is_drawn_only_while_it_holds_any(self):
+        build = self.part("function build() {", "function lineNow(")
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        # Against the station's body on the side work comes in from, and the overflow of its window goes there only when it has one.
+        self.assertIn("const waits = infeed(x, i === 0 ? G.bench : G.tests, kind,", build)
+        self.assertIn('spots["in:" + kind] = inside(x, BELT, PW, x, waits ? kind : null);', build)      # no rack: the window counts the rest
+        self.assertIn('words: ["waiting for " + kind, "waiting", ""]', build)                          # the station's own name; shorter, or none, where there is less room
+        self.assertIn('words: ["waiting for release", "waiting", ""]', build)
+        # Drawn from what the layout puts there, under the crates, and gone when it is empty.
+        slots = self.part("function slots(", "function showRacks(")
+        self.assertIn("if (spots[name] && spots[name].rack) out.racks[name] = put[name];", slots)      # only a place that has crates in it
+        self.assertIn("svg.append(rackLayer, crateLayer, moreLayer);", build)
+        racks = self.part("function showRacks(", "function showMore(")
+        self.assertIn("rackLayer.append(hit(g, plural(all.length, \"change\") + \" waiting for \" + r.name, open));", racks)      # a button, by keyboard too, saying how many
+        # While the history plays, a rack stays until what is riding out of it has gone, and comes as soon as one is on its way in.
+        arrange = self.part("function arrange(", "function setGates(")
+        self.assertIn("showRacks(moving ? {...before, ...next.racks} : next.racks);", arrange)
+        self.assertIn("return Promise.all(rides).then(() => { if (asked === racksAsked) showRacks(next.racks); });", arrange)
+        # In the theme's own materials: tokens only, no colour of its own, and nothing inline.
+        rule = page[page.index("  .rack {"):page.index("\n", page.index("  .rack {"))]
+        self.assertNotRegex(rule, r"#[0-9a-fA-F]{3}")
+        self.assertIn("var(--steel-light)", rule)
+        self.assertIn("var(--steel-dark)", rule)
+        self.assertNotIn("style:", racks)
+
+    def test_a_stations_rack_clears_its_neighbours_at_every_width_the_floor_is_drawn_to(self):
+        # The page's own sums, done again here: the main belt's stations, and a rack wherever one fits.
+        build = self.part("function build() {", "function lineNow(")
+        self.assertIn("const PW = Math.max(96, Math.min(128, Math.round(W * 0.12 - 46)))", build)
+        self.assertIn("const body = x - PW / 2, gap = body - (prev + PW / 2), cols = Math.min(2, Math.floor((gap - 8) / STEP));", build)
+        self.assertIn("const w = cols * STEP + 6, left = body + 2 - w, mid = left + w / 2, from = prev + PW / 2 - 2, to = x - BT / 2 - 4;", build)
+        self.assertIn("rack: {x: left, y: BELT - 3 * (CH + 3) - 3, width: w, height: 3 * (CH + 3) + 3,", build)
+        self.assertIn("return {x: body - CW - 4, y: BELT - 3 - CH, cols, rows: 3, dx: -STEP, dy: -(CH + 3),", build)
+        belt, thick, cw, ch, step = 232, 36, 34, 20, 37
+        loop_bottom, roof = belt - 128 + thick, belt - 64
+        drawn = []
+        for wide in range(900, 1901, 5):
+            pw = max(96, min(128, round(wide * 0.12 - 46)))
+            for prev, x in ((wide * 0.34, wide * 0.46), (wide * 0.46, wide * 0.58), (wide * 0.34, (wide * 0.46 + wide * 0.58) / 2)):
+                body = x - pw / 2
+                gap = body - (prev + pw / 2)
+                cols = int(min(2, (gap - 8) // step))
+                if cols < 1:
+                    continue
+                drawn.append((wide, x == wide * 0.46 or x == wide * 0.58))
+                w = cols * step + 6
+                left, top = body + 2 - w, belt - 3 * (ch + 3) - 3
+                self.assertGreaterEqual(left - (prev + pw / 2), 4, wide)                  # clear of the station before it
+                self.assertGreaterEqual(left - (prev + pw / 2 - 12 + 6), 4, wide)         # and of that one's lamp
+                self.assertGreater(top - 15, loop_bottom, wide)                             # its words stay under the rework loop
+                self.assertLess(top, roof)                                                  # (a little taller than the station: three high)
+                for i in range(cols * 3):                                                   # every place in it is inside it
+                    cx, cy = body - cw - 4 - (i % cols) * step, belt - 3 - ch - (i // cols) * (ch + 3)
+                    self.assertTrue(left + 2 <= cx and cx + cw <= body and top + 2 <= cy and cy + ch <= belt - 2, (wide, i))
+                mid, frm, to = left + w / 2, prev + pw / 2 - 2, x - thick / 2 - 4
+                self.assertGreater(2 * min(mid - frm, to - mid), 40, wide)                   # room for "waiting" at least
+        self.assertIn((1440, True), drawn)
+        self.assertNotIn((900, True), drawn)                                                 # a narrow window: none, and the window counts the rest
+        self.assertIn((900, False), drawn)                                                   # (one station at the front door stands apart: there is room)
+
+    def test_a_release_lines_rack_stands_between_its_name_and_its_first_station(self):
+        build = self.part("function build() {", "function lineNow(")
+        self.assertIn("from = Math.max(211, 150 + Math.max(54, name.length * 7.6 + 16) / 2 + 6),", build)
+        self.assertIn("cols = Math.max(1, Math.min(4, Math.floor((body - 4 - from) / STEP))), w = cols * STEP + 6, left = body + (stations.length ? 2 : 0) - w", build)
+        for wide in range(900, 1901, 50):
+            x1 = wide - 100 - 136 - 30
+            for count in range(1, 8):
+                step = (x1 - 300) / count
+                pw = min(128, step - 22) if step - 22 >= 76 else max(44, min(76, step - 17))
+                body = 300 + step / 2 - pw / 2
+                for name in ("api", "storefront-site!"):
+                    frm = max(211, 150 + max(54, len(name) * 7.6 + 16) / 2 + 6)
+                    cols = max(1, min(4, (body - 4 - frm) // 37))
+                    left = body + 2 - (cols * 37 + 6)
+                    self.assertGreaterEqual(left, frm, (wide, count, name))                  # clear of the line's name plate
+
     def test_a_line_with_no_gate_still_has_a_bay_for_what_is_held_on_it(self):
         # The release gate holds every release on a line with no gate station, so "held" is real there.
         from factory import release_gate

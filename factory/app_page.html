@@ -74,7 +74,9 @@ const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room"
   .sign { fill: var(--ink); font: 600 12px var(--mono); } .small { fill: var(--soft); font-size: 11px; } .zone { fill: var(--soft); font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; }
   .count { fill: var(--ink); font: 700 17px var(--sans); }
   .lamp { stroke: var(--steel-dark); stroke-width: 1.5; } .go { fill: var(--go); } .wait { fill: var(--wait); } .stop { fill: var(--stop); } .idle { fill: var(--idle); }
-  .hit { cursor: pointer; } .hit:hover .steel, .hit:hover .funnel { filter: brightness(1.08); }
+  .hit { cursor: pointer; } .hit:hover .steel, .hit:hover .funnel, .hit:hover .rack { filter: brightness(1.08); }
+  /* A station's waiting place: a rack against its body, on the side work comes in from, drawn only while work waits in it. */
+  .rack { fill: var(--steel-light); stroke: var(--steel-dark); stroke-width: 1.5; } .rack-text { fill: var(--soft); font: 600 10px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
   .funnel { fill: var(--steel-light); stroke: var(--steel-dark); stroke-width: 2; stroke-linejoin: round; }
   .skip { fill: var(--steel-dark); stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: round; }
   .arm { fill: var(--stop); transition: transform .5s ease, fill .5s; }
@@ -283,7 +285,7 @@ function openStep(s) {
 // The panels are windows over the floor, and they stack: one opened from the floor starts afresh; one opened
 // from inside another (a change in a place's history) lies over it, and closing it shows the one underneath
 // again. Each can be dragged aside by its top bar.
-let moreLayer = null, shownMore = {}, deeper = false, nextPlace = null, gates = {}, tally = {}, leavingNow = new Set();
+let moreLayer = null, rackLayer = null, shownRacks = "", racksAsked = 0, racksHeld = {}, shownMore = {}, deeper = false, nextPlace = null, gates = {}, tally = {}, leavingNow = new Set();
 const wins = () => [...document.getElementById("wins").children];
 function reveal(d) {
   // Bring a window into view in the windows' layer: its top bar always, and as much of the rest as there is room for.
@@ -829,6 +831,19 @@ function build() {
   spots["in:built"] = inside(G.bench, BELT, PW, G.bench, "bench");
   spots.back = {x: G.bench - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.bench};
   const queue = (x, leftEdge) => ({x: x - PW / 2 - CW - 6, y: G.on, cols: Math.max(1, Math.min(6, Math.floor((x - PW / 2 - 6 - leftEdge) / STEP))), rows: 4, dx: -STEP, dy: -(CH + 3)});
+  // A station's waiting place: when its window is full, the rest wait in a rack against its body on the side work
+  // comes in from, three high, one column (two where the stations stand far apart), and the last place says how
+  // many more ("+4"). It stands on the belt's edge, clear of the station before it (and of that one's lamp), and
+  // its words fit between that lamp and the rework loop coming down into the station. Where the stations stand too
+  // close for a rack (a narrow window), there is none: the station's own window counts the rest ("+5").
+  const infeed = (x, prev, kind, machine) => {
+    const body = x - PW / 2, gap = body - (prev + PW / 2), cols = Math.min(2, Math.floor((gap - 8) / STEP));
+    if (cols < 1) return null;
+    const w = cols * STEP + 6, left = body + 2 - w, mid = left + w / 2, from = prev + PW / 2 - 2, to = x - BT / 2 - 4;
+    return {x: body - CW - 4, y: BELT - 3 - CH, cols, rows: 3, dx: -STEP, dy: -(CH + 3),
+      rack: {x: left, y: BELT - 3 * (CH + 3) - 3, width: w, height: 3 * (CH + 3) + 3, words: ["waiting for " + kind, "waiting", ""], at: mid, room: 2 * Math.min(mid - from, to - mid),
+        name: "the " + kind, open: () => { const m = [...svg.querySelectorAll("g.hit")].find(g => g.getAttribute("aria-label") === machine); if (m) m.dispatchEvent(new MouseEvent("click")); }}};
+  };
   door.forEach((st, i) => {
     const kind = st.kind === "checks" ? "tests" : "review", x = G[kind];
     svg.append(hit(portal(x, BELT, PW, kind, kind === "tests" ? ["automated tests", "tests"] : ["independent review", "reviewed"], "st:" + kind), kind === "tests" ? "The tests" : "The review", () => drawer(kind === "tests" ? "Tests (“" + st.id + "”)" : "Review (“" + st.id + "”)", kind === "tests"
@@ -836,12 +851,13 @@ function build() {
       : [["What it does", "A reviewer who did not write the change reads it."], ["Automatic reviewer", st.automatic_reviewer ? "Yes. Its pass counts for: " + st.automatic_passes.join(", ") + ". A higher-risk change still needs a person." : "No: a person or their agent records each review."],
          ["Skipped for", st.skipped_when_only && st.skipped_when_only.length ? "Changes that touch only: " + st.skipped_when_only.slice(0, 8).join(", ") : null], ["Sent back", "Goes round the rework loop."]],
       null, {title: "Here now", items: placedAt(kind).concat(kind === "review" || !reviewed ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))})));
-    spots[kind] = queue(x, (i === 0 ? G.bench : G.tests) + PW / 2 + 6);
-    spots["in:" + kind] = inside(x, BELT, PW, x, kind);
+    const waits = infeed(x, i === 0 ? G.bench : G.tests, kind, kind === "tests" ? "The tests" : "The review");
+    if (waits) spots[kind] = waits;
+    spots["in:" + kind] = inside(x, BELT, PW, x, waits ? kind : null);
     if (kind === "review") { svg.append(opens(holdingBay(x, BELT + BT + 40, BAYW, 52, ["needs a person's review", "needs a person"], "wait", labelRoom), "The bay of changes that need a person's review", "The review")); spots["hold:review"] = {x: x - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: x}; }
   });
-  if (!spots.tests) { spots.tests = spots.review || queue(G.tests, G.bench + PW / 2 + 6); spots["in:tests"] = spots["in:review"] || spots.tests; }
-  if (!spots.review) { spots.review = spots.tests; spots["in:review"] = spots["in:tests"]; }
+  if (!spots["in:tests"]) { if (spots["in:review"]) { if (spots.review) spots.tests = spots.review; spots["in:tests"] = spots["in:review"]; } else spots["in:tests"] = spots.tests = queue(G.tests, G.bench + PW / 2 + 6); }      // no station to stand against: on the belt
+  if (!spots["in:review"]) { if (spots.tests) spots.review = spots.tests; spots["in:review"] = spots["in:tests"]; }
   if (!reviewed) {
     // No review station in the factory file: a change that needs a person still has a bay of its own to wait in.
     const bay = holdingBay(personX, BELT + BT + 40, BAYW, 52, "needs a person", "wait", labelRoom), label = "The bay of changes that need a person";
@@ -949,8 +965,13 @@ function build() {
     if (i === nLines - 1) G.lastBay = gx - bw / 2;
     spots["gate:" + line.id] = {x: gx - bw / 2 + 6, y: y + BT + 41, cols: Math.max(2, Math.floor((bw - 8) / STEP)), rows: 2, dx: STEP, dy: CH + 3, at: gx};
     spots["in:gate:" + line.id] = inside(under, y, pw, under, "wait:" + line.id);
-    // Accepted, on this line, and waiting for its next release.
-    spots["wait:" + line.id] = {x: 214, y: G.lineOn[line.id], cols: Math.max(1, Math.floor((x0 + step / 2 - pw / 2 - 220) / STEP)), rows: 3, dx: STEP, dy: -(CH + 3)};
+    // Accepted, on this line, and waiting for its next release: a rack against the line's first station, two high and
+    // as many across as fit after the line's name (four at most), drawn only while something waits in it.
+    { const body = x0 + step / 2 - pw / 2, name = short(line.id, 16), from = Math.max(211, 150 + Math.max(54, name.length * 7.6 + 16) / 2 + 6),
+        cols = Math.max(1, Math.min(4, Math.floor((body - 4 - from) / STEP))), w = cols * STEP + 6, left = body + (stations.length ? 2 : 0) - w, mid = left + w / 2;
+      spots["wait:" + line.id] = {x: body - CW - 4, y: y - 3 - CH, cols, rows: 2, dx: -STEP, dy: -(CH + 3),
+        rack: {x: left, y: y - 2 * (CH + 3) - 3, width: w, height: 2 * (CH + 3) + 3, words: ["waiting for release", "waiting", ""], at: mid, room: 2 * Math.min(mid - 190, body - 4 - mid),
+          name: "the next release on line " + line.id, list: true}}; }
     const lamp = S("circle", {class: "lamp idle", cx: liveX + 108, cy: y - 14, r: 6}), live = S("g");
     lamps[line.id] = lamp;
     counts[line.id] = S("text", {class: "count", x: liveX + 61, y: y + BT + 22, "text-anchor": "middle"}, "");
@@ -972,8 +993,8 @@ function build() {
     const binRoom = (G.lastBay == null ? W : G.lastBay) - 10 - (G.binX + 96);
     if (binRoom >= 90) svg.append(sized(S("text", {class: "small", x: G.binX + 96, y: lastY + BT + 88}), binRoom, ["marked for the bin: drops out here", "for the bin: drops out here", "drops out here"]));
   }
-  crateLayer = S("g"); moreLayer = S("g");
-  svg.append(crateLayer, moreLayer);
+  rackLayer = S("g"); crateLayer = S("g"); moreLayer = S("g"); shownRacks = ""; racksHeld = {};
+  svg.append(rackLayer, crateLayer, moreLayer);
   // A floor drawn smaller to fit is given the room there is. In the replay, where it is at times shorter than the
   // height its scale was judged by (lines fold), it is given that share of the room, so that its scale stays the same.
   svg.style.maxHeight = fits ? (H === tall ? room : room * H / tall) + "px" : "";
@@ -1140,8 +1161,9 @@ function lastStep(k, index) { let found = null; for (const s of past.steps.slice
 /* ── moving crates: along the belts, never across the floor ─────────────────── */
 function slots(layout) {
   // The place on the floor for every crate in a layout: {id: {x, y, where, crate}}. A station that is full has
-  // the rest queue on the belt in front of it. A place holding more than it can draw shows as many as fit less
-  // one, and in its last place says how many more there are ("+4"): `more` is those, {place: {x, y, n}}.
+  // the rest wait in its rack (`infeed`). A place holding more than it can draw shows as many as fit less one, and
+  // in its last place says how many more there are ("+4"): `more` is those, {place: {x, y, n}}. `racks` is every
+  // place with a rack that has something in it, and what: {place: [crate, ...]}.
   const out = new Map(), used = {}, put = {};
   const at = (spot, i) => ({x: spot.x + (i % spot.cols) * spot.dx, y: spot.y + Math.floor(i / spot.cols) * spot.dy});
   for (const c of layout) {
@@ -1149,14 +1171,32 @@ function slots(layout) {
     if (k > spot.cols * spot.rows && spot.over) { name = spot.over; spot = spots[name] || spots.gone; k = used[name] = (used[name] || 0) + 1; }
     (put[name] = put[name] || []).push(c);
   }
-  out.more = {};
+  out.more = {}; out.racks = {};
   for (const name in put) {
+    if (spots[name] && spots[name].rack) out.racks[name] = put[name];
     const spot = spots[name] || spots.gone, room = spot.cols * spot.rows, all = put[name], under = room === 1 && spot.under,      // one place, with room beneath it for the count (a narrow hopper)
       counted = (room > 1 || under) && all.length > room && spots[name] && name !== "gone", shown = counted && !under ? room - 1 : room;
     all.slice(0, shown).forEach((c, i) => out.set(c.id, {...at(spot, i), where: name, crate: c}));
     if (counted) out.more[name] = {...(under ? {x: spot.x, y: spot.y + CH + 2} : at(spot, room - 1)), n: all.length - shown};
   }
   return out;
+}
+function showRacks(racks) {
+  // The racks with something waiting in them: an empty one is not drawn, and the floor is as it was. Each says what
+  // it waits for in the room there is (nothing, where there is none), and opens what it belongs to: a station's
+  // rack its window, which lists everything there; a line's rack the list of what waits in it.
+  const key = JSON.stringify(Object.keys(racks || {}).sort().map(name => [name, racks[name].map(c => c.id)]));
+  if (!rackLayer || key === shownRacks) return;
+  shownRacks = key; rackLayer.replaceChildren();
+  for (const name in racks || {}) {
+    if (!spots[name] || !spots[name].rack) continue;
+    const r = spots[name].rack, all = racks[name], g = S("g", {class: "infeed"}), said = S("text", {class: "rack-text", x: r.at, y: r.y - 5, "text-anchor": "middle"});
+    add(g, S("rect", {class: "rack", x: r.x, y: r.y, width: r.width, height: r.height, rx: 4}), said);
+    const open = r.list ? () => drawer("Waiting for " + r.name, [["What it is", "Accepted work this line carries, waiting for the line's next release, which takes all of it."]], null,
+      {title: plural(all.length, "change") + " waiting", items: all.map(c => ({number: c.n, title: (state && (state.accepted || []).find(x => x.number === c.n) || (past && past.changes[c.n]) || {}).title, open: c.open}))}) : r.open;
+    rackLayer.append(hit(g, plural(all.length, "change") + " waiting for " + r.name, open));
+    fitText(said, r.room, r.words);
+  }
 }
 function showMore(more) {
   // The "+N" in the last place of whatever is holding more than it can draw.
@@ -1359,6 +1399,9 @@ function arrange(layout, moving, run, step) {
   // Put every crate where the layout says. With `moving`, each rides there along the belt, and the crate a step is
   // about goes through its station on the way; otherwise everything is set down.
   const next = slots(layout), had = shownMore; showMore(next.more); shownMore = next.more;
+  // A rack stays while a crate is still riding out of it, and is drawn as soon as one is on its way in.
+  const asked = ++racksAsked, before = racksHeld; racksHeld = next.racks;
+  showRacks(moving ? {...before, ...next.racks} : next.racks);
   const rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
   // The places where a crate changes row this time: there, the crates that only move along wait for it to go first.
   const hops = new Set(), hopping = [], alongside = {}, shown = [];
@@ -1394,7 +1437,7 @@ function arrange(layout, moving, run, step) {
         .then(() => { leavingNow.delete(g); g.style.opacity = "0"; setTimeout(() => g.remove(), 420); }));
     } else { g.style.opacity = "0"; setTimeout(() => g.remove(), 420); }
   }
-  return Promise.all(rides);
+  return Promise.all(rides).then(() => { if (asked === racksAsked) showRacks(next.racks); });
 }
 function setGates(pastGates) {
   for (const line of shape.lines) {

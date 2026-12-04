@@ -287,10 +287,40 @@ class Page(unittest.TestCase):
     def test_a_long_change_number_is_never_set_smaller_than_a_four_digit_one_and_a_crate_says_its_number_in_full(self):
         crate = self.part("function crateFor(", "const MARKS")
         self.assertEqual(re.findall(r"font-size:([\d.]+)px", crate), ["9.5"])     # one smaller size, the four-digit one: nothing below it
-        self.assertIn('digits.length < 5 ? "#" + c.n', crate)                    # one to four digits are written as they were
+        self.assertIn('digits.length < 5 || toned ? [S("tspan", {class: "hash"}, "#")] : []', crate)    # one to four digits are written as they were: a "#" and the number
         self.assertIn('"lengthAdjust", "spacingAndGlyphs"', crate)                # a longer one is drawn narrower, at the same height
         self.assertIn("number.getComputedTextLength() > CW - 5", crate)          # and only when it would not fit its crate
         self.assertIn('(c.raw ? "Request #" : "Change #") + c.n', crate)          # pointing at it says the whole number
+
+    def test_a_lamp_or_a_crate_in_a_state_always_carries_its_shape_so_colour_is_never_the_only_signal(self):
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        marks = dict(re.findall(r'(\w+): "([^"]+)"', self.part("const MARKS = {", "};")))
+        self.assertEqual(set(marks), {"tick", "cross", "hold"})
+        # Lamps: every one is made by lampAt and set by lampTo, which draws the mark of its state; green is a tick,
+        # red a cross, amber a hold, and only idle is left empty.
+        self.assertIn('const LAMP_MARK = {go: "tick", stop: "cross", wait: "hold"};', page)
+        self.assertIn('lamp.setAttribute("class", "lamp " + tone); lamp.lastChild.setAttribute("d", MARKS[LAMP_MARK[tone]] || "");', page)
+        self.assertEqual(page.count('setAttribute("class", "lamp'), 1)                     # nothing else sets a lamp, so none is set without its mark
+        self.assertNotIn('S("circle", {class: "lamp', page)                                 # nor is one drawn as a bare disc
+        self.assertEqual(page.count('class: "lamp '), 2)                                    # lampAt, and the hopper's valve, which draws its own
+        self.assertIn('class: "lamp " + (pick === "agent" ? "go" : "wait")}), S("rect", {x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("path", {transform: `translate(${x} ${neck + 26.5}) scale(.62)`, d: MARKS[pick === "agent" ? "tick" : "hold"]})', page)
+        self.assertIn(".lamp path { fill: none; stroke: var(--mark-ink);", page)
+        # Crates: each carries all three marks, and its state's class shows the right one where its "#" stood.
+        crate = self.part("function crateFor(", "const MARKS")
+        self.assertIn('S("path", {class: "tick", d: MARKS.tick}), S("path", {class: "cross", d: MARKS.cross}), S("path", {class: "hold", d: MARKS.hold})', crate)
+        self.assertIn("  numberOn(g, c);\n  g.setAttribute(\"class\", \"crate\"", crate)          # the mark's room is made before the state is set
+        self.assertIn(".crate.c-go .state .tick, .crate.c-stop .state .cross, .crate.c-wait .state .hold { display: inline; }", page)
+        self.assertIn(".crate.c-go .hash, .crate.c-stop .hash, .crate.c-wait .hash { visibility: hidden; }", page)
+        self.assertNotRegex(page, r"\.c-(?:go|stop|wait)[^{}]*\.state[^{}]*\{[^}]*display: none")      # no state's mark is ever hidden
+        # The only other place a crate is given a state is a release: it, too, makes the mark's room first.
+        self.assertEqual(page.count('" c-go"'), 1)
+        self.assertIn('numberOn(g, {n: id.slice(1), tone: "go"});\n      g.setAttribute("class", g.getAttribute("class").replace(/\\bc-(wait|stop)\\b/g, "").trim() + " c-go");', page)
+        # The key draws the same marks on its swatches.
+        for cls, kind in (("k-go", "tick"), ("k-stop", "cross"), ("k-wait", "hold")):
+            self.assertIn(f'<i class="{cls}"><svg viewBox="-5 -3.5 10 7" aria-hidden="true"><path d="{marks[kind]}"/></svg></i>', page)
+        # And no theme can take a shape away: no rule keyed on a theme touches a mark.
+        for rule in re.findall(r"[^{}]*data-theme[^{}]*\{", page):
+            self.assertNotRegex(rule, r"\.(?:state|mark|lamp|hash)\b", rule)
 
     def test_the_floor_is_given_the_room_the_colour_key_and_the_play_bar_really_leave(self):
         build = self.part("function build() {", "function lineNow(")
@@ -454,7 +484,7 @@ class Page(unittest.TestCase):
                 for count in range(1, 9):
                     (left, top_, width, height), places = self.rack(count, cols, 3, body + 2, top)
                     self.assertGreaterEqual(left - (prev + pw / 2), 4, wide)              # clear of the station before it
-                    self.assertGreaterEqual(left - (prev + pw / 2 - 12 + 6), 4, wide)     # and of that one's lamp
+                    self.assertGreaterEqual(left - (prev + pw / 2 - 12 + 7), 4, wide)     # and of that one's lamp
                     self.assertLessEqual(top_ + height, belt, (wide, count))               # never down on the belt
                     for px, py in places:                                                   # every place in use is inside it, with none spare
                         self.assertTrue(left + 2 <= px and px + cw <= body and top_ + 2 <= py and py + ch <= top_ + height - 2, (wide, count))

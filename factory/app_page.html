@@ -76,6 +76,8 @@ const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room"
   .sign { fill: var(--ink); font: 600 12px var(--mono); } .small { fill: var(--soft); font-size: 11px; } .zone { fill: var(--soft); font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; }
   .count { fill: var(--ink); font: 700 17px var(--sans); }
   .lamp { stroke: var(--steel-dark); stroke-width: 1.5; } .go { fill: var(--go); } .wait { fill: var(--wait); } .stop { fill: var(--stop); } .idle { fill: var(--idle); }
+  /* A lamp says its state in shape as well as colour, in every theme: a tick when green, a cross when red, a hold when amber, nothing when idle. */
+  .lamp path { fill: none; stroke: var(--mark-ink); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .hit { cursor: pointer; } .hit:hover .steel, .hit:hover .funnel, .hit:hover .rack { filter: brightness(1.08); }
   /* A station's waiting place: a rack against its body, on the side work comes in from, drawn only while work waits in it. */
   .rack { fill: var(--steel-light); stroke: var(--steel-dark); stroke-width: 1.5; } .rack-text { fill: var(--soft); font: 600 10px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
@@ -100,6 +102,9 @@ const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room"
   .crate.c-wait rect { fill: color-mix(in srgb, var(--wait) 70%, var(--card)); stroke: color-mix(in srgb, var(--wait) 60%, var(--ink)); stroke-width: 2; }
   .crate.c-go text, .crate.c-stop text { fill: var(--crate-state-ink); }      /* their own number colour: a light one where their crates are dark */
   .crate.c-go rect { fill: color-mix(in srgb, var(--go) 45%, var(--card)); stroke: var(--go); stroke-width: 2; }
+  /* A crate in a state says it in shape too: its "#" gives way to a tick (passed), a cross (sent back or failing) or a hold (needs a person), drawn in its number's colour. */
+  .crate .state path { display: none; fill: none; stroke: var(--crate-ink); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; } .crate.c-go .state path, .crate.c-stop .state path { stroke: var(--crate-state-ink); }
+  .crate.c-go .state .tick, .crate.c-stop .state .cross, .crate.c-wait .state .hold { display: inline; } .crate.c-go .hash, .crate.c-stop .hash, .crate.c-wait .hash { visibility: hidden; }
   .tag { display: none; } .crate.binned .tag { display: inline; } .tag polygon { fill: var(--steel-dark); stroke: var(--card); stroke-width: 1; } .tag line { stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
   .mark { opacity: 0; transition: opacity .15s; pointer-events: none; } .mark.on { opacity: 1; }
   .mark circle { fill: var(--go); stroke: var(--card); stroke-width: 1.5; } .mark.cross circle { fill: var(--stop); } .mark.hold circle { fill: var(--wait); }
@@ -123,6 +128,7 @@ const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room"
   .key button { margin-left: auto; font-size: inherit; color: var(--soft); background: none; border: 0; border-radius: 3px; padding: 0; text-decoration: underline; } .key button:disabled { text-decoration: none; }
   .key i { display: inline-block; width: 14px; height: 11px; border-radius: 2px; background: var(--crate); border: 2px solid var(--crate-edge); vertical-align: -1px; margin-right: 5px; }
   .key i.k-stop { border-color: var(--stop); background: color-mix(in srgb, var(--stop) 55%, var(--card)); } .key i.k-wait { border-color: color-mix(in srgb, var(--wait) 60%, var(--ink)); background: color-mix(in srgb, var(--wait) 70%, var(--card)); } .key i.k-go { border-color: var(--go); background: color-mix(in srgb, var(--go) 45%, var(--card)); } .key i.k-raw { background: var(--card); border: 1.5px dashed var(--steel-dark); }
+  .key i svg { display: block; width: 10px; height: 7px; overflow: visible; } .key i path { fill: none; stroke: var(--crate-state-ink); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; } .key i.k-wait path { stroke: var(--crate-ink); }
   .speed { font-size: 13px; color: var(--soft); } .speed select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 3px 6px; }
   #logbox { padding: 6px 22px 18px; } #logbox h2 { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .12em; color: var(--soft); margin: 10px 0 6px; }
   #log { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; position: relative; border: 1px solid var(--rule); border-radius: 8px; background: var(--card); }
@@ -199,8 +205,8 @@ const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room"
 </section>
 <div id="stage"><p class="notice" id="reading">Reading the factory's shape…</p></div>
 <div class="key" id="key" hidden>
-  <span><i class="k-raw"></i>a request, not started</span><span><i></i>a change, on its way</span><span><i class="k-wait"></i>needs a person</span>
-  <span><i class="k-stop"></i>sent back, or failing</span><span><i class="k-go"></i>passed</span><span><i class="k-draft"></i>a draft</span><span>✓ a station passed it · ✗ sent it back</span>
+  <span><i class="k-raw"></i>a request, not started</span><span><i></i>a change, on its way</span><span><i class="k-wait"><svg viewBox="-5 -3.5 10 7" aria-hidden="true"><path d="M-2 -3.5 v7 M2 -3.5 v7"/></svg></i>needs a person</span>
+  <span><i class="k-stop"><svg viewBox="-5 -3.5 10 7" aria-hidden="true"><path d="M-3 -3 l6 6 M3 -3 l-6 6"/></svg></i>sent back, or failing</span><span><i class="k-go"><svg viewBox="-5 -3.5 10 7" aria-hidden="true"><path d="M-4 0 l3 3 l5 -6"/></svg></i>passed</span><span><i class="k-draft"></i>a draft</span><span>a station's lamp and its verdict: ✓ passed · ✗ sent back · ‖ held</span>
   <button id="foldall" type="button" hidden></button>
 </div>
 <div id="history" hidden>
@@ -609,7 +615,7 @@ function funnel(x, w, name, count, open, pick, place) {
   const g = S("g"), top = 62, neck = 142;
   add(g, legs(x - w / 2 + 6, x + w / 2 - 6, top + 30, BELT), S("polygon", {class: "funnel", points: `${x - w / 2},${top} ${x + w / 2},${top} ${x + 16},${neck} ${x - 16},${neck}`}),
       S("rect", {class: "steel-dark", x: x - w / 2 - 4, y: top - 7, width: w + 8, height: 9, rx: 3}), S("rect", {class: "steel", x: x - 13, y: neck, width: 26, height: 30}),
-      S("rect", {class: "lamp " + (pick === "agent" ? "go" : "wait"), x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("line", {class: "outline", x1: x, y1: neck + 31, x2: x, y2: BELT}),
+      add(S("g", {class: "lamp " + (pick === "agent" ? "go" : "wait")}), S("rect", {x: x - 20, y: neck + 22, width: 40, height: 9, rx: 3}), S("path", {transform: `translate(${x} ${neck + 26.5}) scale(.62)`, d: MARKS[pick === "agent" ? "tick" : "hold"]})), S("line", {class: "outline", x1: x, y1: neck + 31, x2: x, y2: BELT}),
       plate(x, top - 30, name, Math.min(w + 16, Math.max(60, name.length * 7.6 + 16))), (tally[place || name] = S("text", w < 96 ? {class: "count", x: x, y: top + 74, "text-anchor": "middle", style: "font-size:12px"} : {class: "count", x: x + w / 2 - 6, y: top + 22, "text-anchor": "end"}, count == null ? "" : String(count))),
       null);
   tally[place || name]._now = count;
@@ -631,10 +637,14 @@ function band(x1, y1, x2, y2, cls) {
       S("line", {class: "run", x1: level ? x1 + (x2 > x1 ? 8 : -8) : x1 + BT / 2, y1: level ? y1 + BT / 2 : y1 + (y2 > y1 ? 8 : -8), x2: level ? x2 - (x2 > x1 ? 8 : -8) : x1 + BT / 2, y2: level ? y1 + BT / 2 : y2 - (y2 > y1 ? 8 : -8)}));
   return g;
 }
+// A lamp: a disc, and on it the mark of its state (lampTo), so that colour is never the only thing that says it.
+function lampAt(cx, cy) { return add(S("g", {class: "lamp idle", transform: `translate(${cx} ${cy})`}), S("circle", {r: 7}), S("path", {transform: "scale(.85)", d: ""})); }
+const LAMP_MARK = {go: "tick", stop: "cross", wait: "hold"};
+function lampTo(lamp, tone) { lamp.setAttribute("class", "lamp " + tone); lamp.lastChild.setAttribute("d", MARKS[LAMP_MARK[tone]] || ""); }
 function portal(x, y, w, name, sub, lampId) {
   // A station: the belt runs through it. Its name at the top, a window where work is pulled off the belt and
   // judged, and under the belt what the station does.
-  const g = S("g"), lamp = S("circle", {class: "lamp idle", cx: x + w / 2 - 12, cy: y - 72, r: 6});
+  const g = S("g"), lamp = lampAt(x + w / 2 - 12, y - 72);
   add(g, S("rect", {class: "steel", x: x - w / 2, y: y - TOP, width: w, height: TOP, rx: 6}), S("rect", {class: "glass", x: x - w / 2 + 6, y: y - 34, width: w - 12, height: 28, rx: 4}),
       S("rect", {class: "steel-light", x: x - w / 2, y: y + BT, width: w, height: sub ? 30 : 10, rx: 5}),
       plate(x, y - TOP + 6, name, Math.min(w - 12, Math.max(54, name.length * 7.6 + 16))), sub ? fit(S("text", {class: "small on-steel", x: x, y: y + BT + 19, "text-anchor": "middle"}), w - 10, sub) : null);
@@ -928,7 +938,7 @@ function build() {
       // No crate stands on a folded line. Its places are still named, on its belt, so that nothing ever falls off the floor.
       G.gateX[line.id] = (x0 + x1) / 2;
       for (const place of ["wait:" + line.id, "gate:" + line.id, "in:gate:" + line.id, ...G.stations[line.id].map(st => st.spot)]) spots[place] = {x: 214, y: G.lineOn[line.id], cols: 1, rows: 1, dx: 0, dy: 0};
-      const lamp = S("circle", {class: "lamp idle", cx: liveX + 129, cy: mid, r: 6}), live = S("g");
+      const lamp = lampAt(liveX + 128, mid), live = S("g");
       lamps[line.id] = lamp;
       svg.append(hit(add(live, S("rect", {x: liveX, y: y - 2, width: 136, height: BT + 4, fill: "transparent"}), lamp), "What has been released on line " + line.id, released));
       spots["dock:" + line.id] = spots["undone:" + line.id] = {x: liveX + 8, y: G.lineOn[line.id], cols: 3, rows: 1, dx: STEP, dy: 0};
@@ -974,7 +984,7 @@ function build() {
         cols = Math.max(1, Math.min(4, Math.floor((body - 4 - from) / STEP))), top = y - 2 * (CH + 3) - 3;
       spots["wait:" + line.id] = {x: body - CW - 4, y: top + 3, cols, rows: 2, dx: -STEP, dy: CH + 3,
         rack: {right: body + (stations.length ? 2 : 0), top, from: 190, to: body - 4, words: ["waiting for release", "waiting", ""], name: "the next release on line " + line.id, list: true}}; }
-    const lamp = S("circle", {class: "lamp idle", cx: liveX + 108, cy: y - 14, r: 6}), live = S("g");
+    const lamp = lampAt(liveX + 108, y - 14), live = S("g");
     lamps[line.id] = lamp;
     counts[line.id] = S("text", {class: "count", x: liveX + 61, y: y + BT + 22, "text-anchor": "middle"}, "");
     add(live, S("rect", {x: liveX, y: y - 26, width: 122, height: BT + 58, fill: "transparent"}), lamp, counts[line.id]);
@@ -1287,23 +1297,40 @@ function crateFor(c) {
     g._mark = add(S("g", {class: "mark", transform: `translate(${CW - 2} 1)`}), S("circle", {r: 8}), S("path", {d: ""}));
     // The bin's marker: a crate carrying it rides past every station and drops into the bin at the bottom.
     const tag = add(S("g", {class: "tag", transform: "translate(-3 -5)"}), S("polygon", {points: "0,0 13,0 11,10 2,10"}), S("line", {x1: -1.5, y1: 0, x2: 14.5, y2: 0}));
-    // A number of four digits is set a little smaller, to stay inside its crate, and never smaller than that: a
-    // longer one drops its "#" and, where it is still too wide, is drawn narrower at the same height. One too long
-    // even for that shows its last six digits. Pointing at a crate says its number in full.
-    const digits = String(c.n), number = S("text", digits.length > 3 ? {x: CW / 2, y: CH - 6, style: "font-size:9.5px"} : {x: CW / 2, y: CH - 6}, digits.length < 5 ? "#" + c.n : digits.length < 8 ? digits : "…" + digits.slice(-6));
-    add(g, S("title", null, (c.raw ? "Request #" : "Change #") + c.n), S("rect", {x: 0, y: 0, width: CW, height: CH, rx: 3}), number, tag, g._mark);
+    const digits = String(c.n);
+    g._number = S("text", digits.length > 3 ? {x: CW / 2, y: CH - 6, style: "font-size:9.5px"} : {x: CW / 2, y: CH - 6});
+    // A crate in a state carries its mark where its "#" stands (the CSS shows the one its state has), so that its
+    // colour is never the only thing that says it.
+    g._state = add(S("g", {class: "state"}), S("path", {class: "tick", d: MARKS.tick}), S("path", {class: "cross", d: MARKS.cross}), S("path", {class: "hold", d: MARKS.hold}));
+    add(g, S("title", null, (c.raw ? "Request #" : "Change #") + c.n), S("rect", {x: 0, y: 0, width: CW, height: CH, rx: 3}), g._number, g._state, tag, g._mark);
     crateLayer.append(g); crates.set(c.id, g);
-    if (digits.length > 4 && number.getComputedTextLength() > CW - 5) { number.setAttribute("textLength", String(CW - 5)); number.setAttribute("lengthAdjust", "spacingAndGlyphs"); }
   }
+  numberOn(g, c);
   g.setAttribute("class", "crate" + (c.raw ? " raw" : "") + (c.tone ? " c-" + c.tone : "") + (c.dim ? " dim" : "") + (c.binned ? " binned" : "") + (c.draft ? " draft" : ""));
   g.setAttribute("aria-label", (c.raw ? "Request " : "Change ") + c.n);
   const go = () => { deeper = false; c.open(); };
   g.onclick = go; g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } };
   return g;
 }
+function numberOn(g, c) {
+  // A number of four digits is set a little smaller, to stay inside its crate, and never smaller than that: a
+  // longer one drops its "#" and, where it is still too wide, is drawn narrower at the same height. One too long
+  // even for that shows its last six digits. Pointing at a crate says its number in full.
+  // On a crate in a state (passed, sent back or failing, needs a person) the "#" gives way to that state's mark,
+  // drawn in its place; a longer number keeps a "#" for it, unseen, and is drawn narrower to make the room.
+  const toned = !!c.tone;
+  if (g._toned === toned) return;
+  g._toned = toned;
+  const digits = String(c.n), number = g._number, rest = digits.length < 8 ? digits : "…" + digits.slice(-6);
+  number.removeAttribute("textLength"); number.removeAttribute("lengthAdjust");
+  number.replaceChildren(...(digits.length < 5 || toned ? [S("tspan", {class: "hash"}, "#")] : []), rest);
+  if (digits.length > 4 && number.getComputedTextLength() > CW - 5) { number.setAttribute("textLength", String(CW - 5)); number.setAttribute("lengthAdjust", "spacingAndGlyphs"); }
+  const n = number.textContent.length, w = Math.min(number.getComputedTextLength() || n * (digits.length > 3 ? 5.7 : 6.6), CW - 5), each = w / n;
+  g._state.setAttribute("transform", `translate(${(CW / 2 - w / 2 + each / 2).toFixed(1)} 10) scale(${Math.min(.85, each / 8).toFixed(2)})`);
+}
 const MARKS = {tick: "M-4 0 l3 3 l5 -6", cross: "M-3 -3 l6 6 M3 -3 l-6 6", hold: "M-2 -3.5 v7 M2 -3.5 v7"};
 function mark(g, kind) { g._mark.setAttribute("class", "mark" + (kind ? " on " + kind : "")); if (kind) g._mark.lastChild.setAttribute("d", MARKS[kind]); }
-function flash(station, kind) { const lamp = lamps["st:" + String(station).replace(/^in:/, "")]; if (lamp) lamp.setAttribute("class", "lamp " + (kind === "tick" ? "go" : kind === "cross" ? "stop" : kind === "hold" ? "wait" : "idle")); }
+function flash(station, kind) { const lamp = lamps["st:" + String(station).replace(/^in:/, "")]; if (lamp) lampTo(lamp, kind === "tick" ? "go" : kind === "cross" ? "stop" : kind === "hold" ? "wait" : "idle"); }
 const still = ms => sleep(ms / speed);
 const slotOf = (name, i = 0) => { const s = spots[name]; return {x: s.x + (i % s.cols) * s.dx, y: s.y, where: name}; };
 async function verdict(g, kind, station, run, long = 1) {
@@ -1442,6 +1469,7 @@ function arrange(layout, moving, run, step) {
     if (moving && step && step.step === "released" && about.has(id) && was && spots["dock:" + step.line]) {
       // Released, but "completed" keeps only the last few crates in view. It still goes out with the rest: through
       // every station to "completed", and only there does it leave the floor.
+      numberOn(g, {n: id.slice(1), tone: "go"});
       g.setAttribute("class", g.getAttribute("class").replace(/\bc-(wait|stop)\b/g, "").trim() + " c-go");
       leavingNow.add(g);
       rides.push(journey(g, {x: g._x, y: g._y, where: was.where}, slotOf("dock:" + step.line), step, run, Math.max(0, step.carries.indexOf(Number(id.slice(1)))))
@@ -1461,7 +1489,7 @@ function setGates(pastGates) {
       up = tone === "go";
     }
     if (arm) arm.setAttribute("class", "arm" + (up ? " up" : ""));
-    if (lamp) lamp.setAttribute("class", "lamp " + tone);
+    if (lamp) lampTo(lamp, tone);
   }
 }
 
@@ -1547,7 +1575,7 @@ function snap(moving) {
   const then = at != null && past && past.steps.length;
   refit(then ? past.steps[at] : null);                      // the lines this view folds, before anything is set down on them
   const laid = then ? pastLayout(at) : null;
-  for (const key in lamps) if (key.startsWith("st:")) lamps[key].setAttribute("class", "lamp idle");
+  for (const key in lamps) if (key.startsWith("st:")) lampTo(lamps[key], "idle");
   for (const g of leavingNow) g.remove();                   // crates that were on their way out when the floor was set down afresh
   leavingNow.clear();
   arrange(then ? laid.crates : liveLayout(), moving === true && !then, running); setGates(then ? laid.gates : null); words();

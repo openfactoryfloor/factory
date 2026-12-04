@@ -1,5 +1,5 @@
 """factory/themes.py and the themes in the page: colours and fonts only, classic the look the floor always had (but for
-three words mended in 0.84.1),
+the inks its words were given in 0.84.1),
 words that can be read in every theme, and states that keep their meaning."""
 import colorsys
 import contextlib
@@ -29,11 +29,12 @@ BEFORE_DARK = {**BEFORE_LIGHT, "floor": "#17181c", "card": "#1f2127", "ink": "#e
 # green or red crate was the crate's own ink on a light device and the page's ink on a dark one.
 BECAME_LIGHT = {"mark-ink": "#ffffff", "crate-state-ink": BEFORE_LIGHT["crate-ink"]}
 BECAME_DARK = {"mark-ink": "#ffffff", "crate-state-ink": BEFORE_DARK["ink"]}
-# In 0.84.1 classic was mended where its words fell short of 4.5 to 1, by the least change to the colour each is
-# drawn in: a waiting bay's label (amber, on a light device), "Not done" (red), and the time on the chosen row of
-# the history (the quiet words). Nothing else of classic changed.
-MENDED_LIGHT = {"wait": "#b28410", "stop": "#d14435", "soft": "#686359"}
-MENDED_DARK = {"stop": "#ec5541", "soft": "#a4a29a"}
+# In 0.84.1 classic's words were mended where they fell short of 4.5 to 1, without moving a state's colour: words
+# written in a state's colour got an ink of their own (each the least move from its state that reads on every ground
+# it is written on), and the quiet words a shade more contrast. The states themselves (lamps, crates, bays) are as
+# they always were.
+MENDED_LIGHT = {"soft": "#686359", "go-ink": "#2e9e63", "wait-ink": "#b8811b", "stop-ink": "#d14435"}
+MENDED_DARK = {"soft": "#a4a29a", "go-ink": "#2e9e63", "wait-ink": "#e0a12b", "stop-ink": "#d96458"}
 
 
 def declared(css: str) -> dict:
@@ -68,16 +69,37 @@ def pairs(t):
             ("a sent-back crate's number (.crate.c-stop)", t["crate-state-ink"], mix(t["stop"], .55, t["card"])), ("a passed crate's number (.crate.c-go)", t["crate-state-ink"], mix(t["go"], .45, t["card"])),
             ("the number on a crate that needs a person (.crate.c-wait)", t["crate-ink"], mix(t["wait"], .70, t["card"])), ("a name plate", t["plate-ink"], t["plate"]),
             ("a link in a window", t["accent"], t["card"]), ("the project's name", t["accent"], t["floor"]), ("words on a window's main button (.act .go)", t["card"], t["accent"]),
-            ("a waiting bay's label (.bay-text)", mix(t["wait"], .70, t["ink"]), t["floor"]), ("a sent-back bay's label (.bay-text.stop)", mix(t["stop"], .75, t["ink"]), t["floor"]),
-            ("a passing bay's label (.bay-text.go)", mix(t["go"], .70, t["ink"]), t["floor"]), ("a notice", t["ink"], mix(t["wait"], .22, t["card"])),
-            ("a notice that something went wrong", t["ink"], mix(t["stop"], .22, t["card"])), ("“Not done” after deciding (.said.stop)", t["stop"], t["card"]),
+            ("a waiting bay's label (.bay-text)", mix(t["wait-ink"], .70, t["ink"]), t["floor"]),
+            ("a sent-back bay's label, and the rework loop's words (.bay-text.stop)", mix(t["stop-ink"], .75, t["ink"]), t["floor"]),
+            ("“undone: needs a person”, in “completed” (.bay-text.stop on .livebox)", mix(t["stop-ink"], .75, t["ink"]), mix(t["go"], .16, t["card"])),
+            ("a passing bay's label (.bay-text.go)", mix(t["go-ink"], .70, t["ink"]), t["floor"]), ("a notice", t["ink"], mix(t["wait"], .22, t["card"])),
+            ("a notice that something went wrong", t["ink"], mix(t["stop"], .22, t["card"])), ("“Not done” after deciding (.said.stop)", t["stop-ink"], t["card"]),
             ("the chosen row of the history", t["ink"], mix(t["accent"], .16, t["card"])), ("the time on the chosen row", t["soft"], mix(t["accent"], .16, t["card"])),
             ("a count over a crate (.more text)", t["ink"], t["card"]), ("a request not started (.crate.raw text)", t["soft"], t["card"]),
             ("the unattended mode band's words (.unattended)", t["ink"], mix(t["stop"], .16, t["card"])),
-            ("the unattended mode band's label (.unattended strong)", mix(t["stop"], .70, t["ink"]), mix(t["stop"], .16, t["card"]))]
+            ("the unattended mode band's label (.unattended strong)", mix(t["stop-ink"], .70, t["ink"]), mix(t["stop"], .16, t["card"]))]
 
 
 FAMILY = {"go": (90, 170), "wait": (25, 60), "stop": (335, 380)}       # hue in degrees: green, amber, red (380 is 20 round the wheel)
+
+# Colour-blind sight, simulated (Machado, Oliveira and Fernandes, 2009, full severity), applied to linear sRGB. The
+# states must stay as far apart, as seen with each, as they are now: classic as it was in 0.84.0 (and is), and
+# control-room as it is (its go and stop are already close for deuteranopia; this keeps them from getting closer).
+SIGHT = {"protanopia": ((0.152286, 1.052583, -0.204868), (0.114503, 0.786281, 0.099216), (-0.003882, -0.048116, 1.051998)),
+         "deuteranopia": ((0.367322, 0.860646, -0.227968), (0.280085, 0.672501, 0.047413), (-0.011820, 0.042940, 0.968881))}
+APART = {("classic", "protanopia"): {("go", "wait"): 85.2, ("go", "stop"): 74.6, ("wait", "stop"): 104.4},
+         ("classic", "deuteranopia"): {("go", "wait"): 89.7, ("go", "stop"): 48.5, ("wait", "stop"): 72.6},
+         ("control-room", "protanopia"): {("go", "wait"): 136.3, ("go", "stop"): 64.2, ("wait", "stop"): 152.0},
+         ("control-room", "deuteranopia"): {("go", "wait"): 107.4, ("go", "stop"): 4.5, ("wait", "stop"): 105.6}}
+
+
+def seen_with(colour, sight):
+    """The colour as `sight` sees it, in sRGB 0..255."""
+    lin = [x / 255 for x in rgb(colour)]
+    lin = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in lin]
+    out = [sum(m * x for m, x in zip(row, lin)) for row in SIGHT[sight]]
+    out = [min(1.0, max(0.0, x)) for x in out]
+    return [255 * (12.92 * x if x <= 0.0031308 else 1.055 * x ** (1 / 2.4) - 0.055) for x in out]
 
 
 def every_set(data=None):
@@ -137,6 +159,10 @@ class Readable(unittest.TestCase):
                 hue, _, saturation = colorsys.rgb_to_hls(r, g, b)
                 degrees = hue * 360 + (360 if hue * 360 < low - 1 else 0)
                 self.assertTrue(low <= degrees <= high and saturation > 0.35, f"{name} {variant}: {state} is {colours[state]}, not in its family")
+                r, g, b = (x / 255 for x in rgb(colours[state + "-ink"]))      # and the words written in it
+                hue, _, saturation = colorsys.rgb_to_hls(r, g, b)
+                degrees = hue * 360 + (360 if hue * 360 < low - 1 else 0)
+                self.assertTrue(low <= degrees <= high and saturation > 0.35, f"{name} {variant}: {state}-ink is {colours[state + '-ink']}, not in its family")
             r, g, b = (x / 255 for x in rgb(colours["idle"]))
             self.assertLess(colorsys.rgb_to_hls(r, g, b)[2], 0.25, f"{name} {variant}: idle has no colour of a state")
             for a, b in (("go", "wait"), ("go", "stop"), ("wait", "stop"), ("go", "idle"), ("wait", "idle"), ("stop", "idle")):
@@ -145,6 +171,29 @@ class Readable(unittest.TestCase):
             # A plain crate is no state: it is never the colour of one.
             for state in ("go", "wait", "stop"):
                 self.assertGreater(sum((x - y) ** 2 for x, y in zip(rgb(colours["crate"]), rgb(mix(colours[state], .7, colours["card"])))) ** 0.5, 60, f"{name} {variant}: a plain crate looks like {state}")
+
+    def test_the_states_stay_as_far_apart_for_colour_blind_sight_as_they_are(self):
+        for name, variant, colours in every_set():
+            for sight in SIGHT:
+                for (a, b), least in APART[(name, sight)].items():
+                    apart = sum((x - y) ** 2 for x, y in zip(seen_with(colours[a], sight), seen_with(colours[b], sight))) ** 0.5
+                    self.assertGreaterEqual(round(apart, 1), least, f"{name} {variant}, {sight}: {a} and {b} have come closer")
+
+    def test_words_in_a_states_colour_are_written_in_its_ink_and_the_state_is_left_alone(self):
+        rules = PAGE.replace(Classic.region(Classic()), "")
+        for rule in (".bay-text { fill: color-mix(in srgb, var(--wait-ink) 70%, var(--ink));", ".bay-text.stop { fill: color-mix(in srgb, var(--stop-ink) 75%, var(--ink)); }",
+                     ".bay-text.go { fill: color-mix(in srgb, var(--go-ink) 70%, var(--ink)); }", "#wins .win .act .said.stop { color: var(--stop-ink); }",
+                     "text-transform: uppercase; color: color-mix(in srgb, var(--stop-ink) 70%, var(--ink)); }"):
+            self.assertIn(rule, rules)
+        # No words anywhere are set in a state's own colour: a fill on text, or a `color`, never names go, wait or stop.
+        self.assertEqual(re.findall(r"(?<![-\w])color:[^;]*var\(--(?:go|wait|stop)\)", rules), [])
+        words = [selector.strip() for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", rules)
+                 if re.search(r"\btext\b|-text\b|said|strong", selector) and re.search(r"(?:fill|color):[^;]*var\(--(?:go|wait|stop)\)", body)]
+        self.assertEqual(words, [])
+        # And classic's states are the ones it always had.
+        for _, variant, colours in every_set():
+            if _ == "classic":
+                self.assertEqual({k: colours[k] for k in ("go", "wait", "stop")}, {"go": "#2e9e63", "wait": "#e0a12b", "stop": "#d2493b"}, variant)
 
     def test_the_page_says_a_state_in_more_than_colour_in_every_theme(self):
         # The tick, the cross and the hold are drawn shapes, and every crate state is named in the key: the same rules
@@ -174,6 +223,7 @@ class Checked(unittest.TestCase):
         cr = lambda d: d["themes"][1]      # noqa: E731
         for change, words in ((lambda d: cr(d)["dark"].update(ink="red"), "#rrggbb"), (lambda d: cr(d)["dark"].update(ink="#e8ecf1; background: url(x)"), "#rrggbb"),
                               (lambda d: cr(d)["dark"].update(ink="#E8ECF1"), "lower case"), (lambda d: cr(d)["dark"].pop("ink"), "missing ink"),
+                              (lambda d: cr(d)["dark"].pop("wait-ink"), "missing wait-ink"), (lambda d: d["tokens"].pop("stop-ink"), "an ink for the words of each"),
                               (lambda d: cr(d)["dark"].update(shadow="#000000"), "not a token: shadow"), (lambda d: cr(d).update(css=":root{}"), "has css"),
                               (lambda d: cr(d)["fonts"]["sans"].insert(0, "x; } body { display: none"), "letters, digits, spaces and dashes"),
                               (lambda d: cr(d)["fonts"]["sans"].insert(0, 'Evil"Font'), "letters, digits, spaces and dashes"),

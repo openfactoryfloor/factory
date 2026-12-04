@@ -49,7 +49,7 @@ GROUPS = [
     ("Start here", ["overview", "readiness", "your-own-parts", "setup", "setup-release"]),
     ("On the line", ["review-standard", "automatic-reviewer", "judge", "release-gate", "release", "watch"]),
     ("Before the line", ["hoppers", "hopper-review", "builder"]),
-    ("Seeing how it is going", ["app", "status", "record-page", "events", "cost", "connector", "api"]),
+    ("Seeing how it is going", ["app", "themes", "status", "record-page", "events", "cost", "connector", "api"]),
     ("Hosting", ["hosting", "serverless", "sites", "design"]),
 ]
 

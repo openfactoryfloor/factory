@@ -26,6 +26,7 @@ EXPOSE 8080
 #                      Give it when the container is run, from where the platform keeps secrets. Never write it in this file.
 #   FACTORY_DECIDE     1 to allow deciding from the page (optional)
 #   FACTORY_LET_IN     write (the default) or read (optional)
+#   FACTORY_THEME      the floor's own theme, such as control-room (optional; classic when not given). docs/THEMES.md
 #   FACTORY_KEEP       where to keep the history across restarts: a mounted directory, or s3://BUCKET/PREFIX (optional)
 #   FACTORY_SESSIONS_KEY  an AWS KMS key (id, alias or ARN): people then stay signed in across a restart (optional, with
 #                      FACTORY_KEEP). Without it no token of any kind is kept anywhere but in memory. With it, each

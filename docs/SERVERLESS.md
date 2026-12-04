@@ -331,7 +331,7 @@ python3 hosting/aws_serverless.py create shop --repo OWNER/REPO --client-id Iv23
 python3 hosting/aws_serverless.py create shop … --address https://floor.example.com --zone Z0123456789ABCDEFGHIJ        # an address of its own: below
 python3 hosting/aws_serverless.py switch shop --zone Z0123456789ABCDEFGHIJ [--plan]                                    # take the address over from an always-on floor
 python3 hosting/aws_serverless.py list
-python3 hosting/aws_serverless.py update shop --version 0.75.0        # or --all; --decide on|off; --repo …; --secret NAME|none
+python3 hosting/aws_serverless.py update shop --version 0.75.0        # or --all; --decide on|off; --repo …; --secret NAME|none; --theme NAME
 python3 hosting/aws_serverless.py update shop --shared-key            # or --own-key: which KMS key it locks with
 python3 hosting/aws_serverless.py cost shop --days 7
 python3 hosting/aws_serverless.py delete shop

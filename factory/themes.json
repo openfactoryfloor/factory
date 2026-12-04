@@ -1,0 +1,75 @@
+{
+  "about": "The app's themes: colours and fonts, and nothing else. A theme changes how the floor looks, never what it means. docs/THEMES.md says how to add one; `python3 -m factory.themes` writes them into factory/app_page.html.",
+  "tokens": {
+    "floor": "The page's ground, and what the drawing stands on.",
+    "card": "Windows, panels, the history bar, buttons and the inside of an empty crate.",
+    "ink": "Words and numbers that matter: titles, counts, the words in a window.",
+    "soft": "Quieter words: labels, times, the key, small print on the drawing.",
+    "rule": "Thin lines round panels and between rows.",
+    "steel": "The machines' bodies: stations, hopper necks, the bin's rim.",
+    "steel-dark": "The machines' edges: outlines, legs, lamp rims, the bin itself.",
+    "steel-light": "Rollers, hoppers' funnels, and the strip under a station that says what it does.",
+    "belt": "The conveyor belts.",
+    "belt-mark": "The moving centre line on a belt.",
+    "on-steel": "Words on steel-light: what a station does.",
+    "crate": "A change on its way: a plain crate.",
+    "crate-edge": "A plain crate's edge.",
+    "crate-ink": "The number on a plain crate and on one that needs a person.",
+    "crate-state-ink": "The number on a crate that passed (go) or was sent back (stop).",
+    "go": "Green: passed, open, may start by itself. A state: never used for anything else.",
+    "wait": "Amber: needs a person, waiting. A state: never used for anything else.",
+    "stop": "Red: sent back, failing, not done. A state: never used for anything else.",
+    "idle": "A lamp with nothing to say.",
+    "mark-ink": "The tick, cross or hold drawn on a small go, stop or wait disc over a crate.",
+    "plate": "Name plates: the name on a hopper, a station, a line.",
+    "plate-ink": "The words on a name plate.",
+    "accent": "Links, keyboard focus, the row chosen in the history, station windows' tint and the cost chart. Never a state."
+  },
+  "fonts": {
+    "sans": "Reading: titles, sentences, counts.",
+    "mono": "Labels and facts: plates, numbers on crates, times."
+  },
+  "themes": [
+    {
+      "name": "classic",
+      "label": "Classic",
+      "since": "0.83.0",
+      "fonts": {
+        "mono": ["ui-monospace", "SF Mono", "Menlo", "Consolas", "monospace"],
+        "sans": ["system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"]
+      },
+      "light": {
+        "floor": "#efece3", "card": "#fffdf8", "ink": "#23211d", "soft": "#6a655a", "rule": "#d6d0c0",
+        "steel": "#8f96a3", "steel-dark": "#5d6470", "steel-light": "#c9ced6", "belt": "#3b3f47", "belt-mark": "#7a808c", "on-steel": "#3a3d44",
+        "crate": "#ead9b8", "crate-edge": "#9a7b45", "crate-ink": "#2c2110", "crate-state-ink": "#2c2110",
+        "go": "#2e9e63", "wait": "#e0a12b", "stop": "#d2493b", "idle": "#a9a59a", "mark-ink": "#ffffff",
+        "plate": "#23211d", "plate-ink": "#f4f1e8", "accent": "#1f4e79"
+      },
+      "dark": {
+        "scheme": "dark",
+        "floor": "#17181c", "card": "#1f2127", "ink": "#ecebe6", "soft": "#a19f97", "rule": "#353842",
+        "steel": "#6f7684", "steel-dark": "#474c57", "steel-light": "#969ca8", "belt": "#3f4552", "belt-mark": "#9aa1b0", "on-steel": "#15161a",
+        "crate": "#d8c39a", "crate-edge": "#8a6c3a", "crate-ink": "#20180a", "crate-state-ink": "#ecebe6",
+        "go": "#2e9e63", "wait": "#e0a12b", "stop": "#d2493b", "idle": "#a9a59a", "mark-ink": "#ffffff",
+        "plate": "#ecebe6", "plate-ink": "#17181c", "accent": "#8fbce6"
+      }
+    },
+    {
+      "name": "control-room",
+      "label": "Control room",
+      "since": "0.83.0",
+      "fonts": {
+        "mono": ["ui-monospace", "SF Mono", "Cascadia Mono", "Menlo", "Consolas", "monospace"],
+        "sans": ["ui-sans-serif", "system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"]
+      },
+      "dark": {
+        "scheme": "dark",
+        "floor": "#0a0c0f", "card": "#0e1216", "ink": "#e8ecf1", "soft": "#a3aeba", "rule": "#2a323c",
+        "steel": "#5a6673", "steel-dark": "#3e4855", "steel-light": "#7d8996", "belt": "#1e242c", "belt-mark": "#5a6673", "on-steel": "#0a0c0f",
+        "crate": "#b6c0cb", "crate-edge": "#5a6673", "crate-ink": "#0a0c0f", "crate-state-ink": "#e8ecf1",
+        "go": "#3dd68c", "wait": "#ffb224", "stop": "#ff8a90", "idle": "#5a6673", "mark-ink": "#0a0c0f",
+        "plate": "#343d49", "plate-ink": "#e8ecf1", "accent": "#a9c4de"
+      }
+    }
+  ]
+}

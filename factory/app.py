@@ -56,7 +56,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-from . import __version__, config, cost, decide, describe, keep, kept, kms, review_gate, signin, status, stay
+from . import __version__, config, cost, decide, describe, keep, kept, kms, review_gate, signin, status, stay, themes
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
@@ -1940,10 +1940,20 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     parser.add_argument("--store", metavar="WHERE", default=os.environ.get("FACTORY_STORE", ""), help="with --hosted, --keep s3://… and --keep-sign-ins: dynamodb://TABLE, a DynamoDB "
                         "table that several copies of this server share, so that they behave as one. Sessions are then kept in the table, every token in it locked by the "
                         "KMS key; without it everything is as it always was, in this one copy's memory (docs/SERVERLESS.md)")
+    parser.add_argument("--theme", metavar="NAME", default=os.environ.get("FACTORY_THEME") or themes.DEFAULT, help="the floor's own theme, its colours and fonts, for everybody who "
+                        "has not chosen another for themselves on the page (default: classic). A theme changes how the floor looks, never what it means (docs/THEMES.md)")
     parser.add_argument("--bind", metavar="IP", default="", help="with --hosted: the address to listen on (default: every address). Without --hosted the app listens on 127.0.0.1 only.")
     args = parser.parse_args(argv)
     args.sign_in = args.sign_in or os.environ.get("FACTORY_SIGN_IN", "")
     args.decide = args.decide or os.environ.get("FACTORY_DECIDE", "") == "1"
+    try:
+        shipped = themes.names()
+    except themes.ThemeError as e:
+        print(f"The app's themes cannot be used: {e} Nothing was started.", file=sys.stderr)
+        return 2
+    if args.theme not in shipped:
+        print(f"There is no theme called {args.theme!r} (--theme, or FACTORY_THEME). The themes are: {', '.join(shipped)}. Nothing was started.", file=sys.stderr)
+        return 2
     if args.let_in not in LET_IN:
         print("FACTORY_LET_IN is `write` or `read`.", file=sys.stderr)
         return 2
@@ -2085,7 +2095,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             stay.forget(keeper, say=lambda text: print(text, file=sys.stderr, flush=True))
 
     def make():
-        page = PAGE.read_bytes()
+        page = themes.page_for(PAGE.read_bytes(), args.theme)      # classic: the page byte for byte; another: the one place that names the floor's theme
         how = {} if proxied else {"proxied": False}
         if table is not None:
             signins = shared.SignIns(args.sign_in, project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide, let_in=args.let_in,

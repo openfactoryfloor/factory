@@ -16,11 +16,11 @@ name: release-start
 #         typed: ${{ inputs.release }}
 #     staging:
 #       needs: start
-#       if: needs.start.outputs.staging == 'true'
+#       if: needs.start.outputs.staging != 'false'
 #       ...
 #     gate:
 #       needs: [start, staging]
-#       if: needs.start.outputs.release == 'true'      # exactly this: a release that waits must not reach the gate
+#       if: needs.start.outputs.release != 'false'     # only an explicit false skips: a missing answer goes to the gate
 #       uses: theaiengineers/factory/.github/workflows/release-gate.yml@<commit>
 #       ...
 #     production:

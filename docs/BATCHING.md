@@ -84,6 +84,8 @@ The release workflow still starts on every merge. A new first step, before stagi
 
 **Outside `hours`, a batch that is due waits** for the next merge inside them. A person's start is never limited by `hours`.
 
+> **A risky change merged outside `hours` waits like any other, and nobody is told.** A change at the `alone` level is released straight away only inside `hours`. Merged outside them, it waits with the rest until the next merge inside them, or until a person starts a release. Until the timer is built, nothing looks at it in between: if nothing more is merged, it can wait for days.
+
 With `staging: together`, staging runs only when the release does. With `staging: each`, every merge goes to staging, and the run then stops before the gate unless the batch is due.
 
 When the answer is to wait, the run ends there. It costs a machine for a minute and a few requests to GitHub: the list of the workflow's runs, the jobs of each run since the last release, one comparison, and one more for each waiting change (counting stops once the batch is due). If the factory file names a [judge](JUDGE.md), the judge is run too, to place the risk.
@@ -127,11 +129,11 @@ jobs:
       typed: ${{ inputs.release }}
   staging:
     needs: start
-    if: needs.start.outputs.staging == 'true'
+    if: needs.start.outputs.staging != 'false'
     ...
   gate:
     needs: [start, staging]
-    if: needs.start.outputs.release == 'true'
+    if: needs.start.outputs.release != 'false'
     permissions: { contents: read, issues: write, actions: read }
     uses: theaiengineers/factory/.github/workflows/release-gate.yml@<commit>
     with:
@@ -144,7 +146,7 @@ jobs:
     ...
 ```
 
-- **The gate's `if:` must be exactly `needs.start.outputs.release == 'true'`.** A gate that runs whatever the start said would release every merge, and a run in which the start said wait is never counted as a release, even if the gate then said go (below).
+- **The gate's `if:` is `needs.start.outputs.release != 'false'`, and staging's `needs.start.outputs.staging != 'false'`.** Only an explicit `false` skips them, so a missing or empty answer sends the run on to staging and the gate: what cannot be told goes to the gate, never quietly nowhere. This loosens nothing, because production still runs only on the gate's `go == 'true'`. A gate that runs whatever the start said would release every merge, and a run in which the start said wait is never counted as a release, even if the gate then said go (below).
 - When the answer is to release, it is always also to run staging, so the gate's `needs: [start, staging]` holds.
 - **Pin the same version for both**, 0.85.0 or later. **Raise the gate's version before adding `batch` to the factory file**: earlier versions refuse a line key they do not know, and every release would stop at the gate until you do.
 - Without this step in the workflow, the `batch` block does nothing: every merge goes to the gate as before.
@@ -169,6 +171,8 @@ The record ([events](EVENTS.md)) writes nothing for a run that waited, as for an
 - **Until the timer is built, a batch is looked at only when a run starts.** That is at each merge to the branch, and at a person's start. If nothing more is merged, a batch that is due by age, or that was due outside `hours`, waits until something is, or until a person starts a release. `no_longer_than` is checked then, not on the hour.
 - **Two merges close together** each ask, and both may start a release. The gate handles that as it always has (the earlier one holds as "the last release is not in the history"; nothing need be done).
 - **The time of a change is its commit's.** Someone who can push to the branch can date a commit as they like. A date in the past only makes the release start sooner; a date more than ten minutes ahead cannot be worked out, so the release starts.
+- **A batch is judged as one stretch.** The gate judges everything since the last release together, so one risky change in a batch holds its companions with it, and the gate's limit of 300 changed files is reached sooner than it would be one merge at a time.
+- **The step asks GitHub once for each commit since the last release**, until it has found enough changes that feed the line. On a line that is rarely fed in a busy repository that can be some 80 requests a run (more if pushes carry several commits; at most 250 commits are read, and beyond that the answer is release). If the token's allowance of requests runs out part-way, the answer cannot be worked out, so it is release.
 - **The level of risk is of everything waiting**, as the gate works it out: the factory file's `risk` list, or the [judge](JUDGE.md). A high-risk reason counts when its file feeds this line, when it names no file among the changes (it cannot be placed), or when it is about the rules themselves.
 - **The switch and unattended mode are unchanged.** With the repository's switch off, every release still waits for a person at the gate; batching only decides when the gate is asked.
 

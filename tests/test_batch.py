@@ -497,6 +497,28 @@ class Start(unittest.TestCase):
         self.assertEqual((code, said["release"], said["reason"]), (0, "true", batch.UNKNOWN))
         self.assertIn("at_most must be a whole number", text)
 
+    def test_release_now_is_written_before_anything_that_can_fail(self):
+        # Whatever stops the step part-way (here, reading the factory file), the answer already written is release.
+        seen = []
+
+        def stops(env, line_id, *rest):
+            with open(env["GITHUB_OUTPUT"]) as fh:
+                seen.append(fh.read())
+            raise KeyboardInterrupt
+        with tempfile.TemporaryDirectory() as folder, mock.patch("factory.release.setup", side_effect=stops):
+            with self.assertRaises(KeyboardInterrupt):
+                release.start(env_for(folder), "api")
+        self.assertEqual(seen, [f"staging=true\nrelease=true\nreason={batch.UNKNOWN}\n"])
+
+    def test_the_documented_wiring_skips_staging_and_the_gate_only_on_an_explicit_false(self):
+        for name in ("docs/BATCHING.md", "docs/RELEASE.md", ".github/workflows/release-start.yml"):
+            text = (ROOT / name).read_text()
+            for output in ("staging", "release"):
+                self.assertIn(f"if: needs.start.outputs.{output} != 'false'", text, name)
+                self.assertNotIn(f"needs.start.outputs.{output} == 'true'", text, name)
+            if name != ".github/workflows/release-start.yml":
+                self.assertIn("if: needs.gate.outputs.go == 'true'", text, name)
+
     def test_a_bad_line_id_is_refused_without_an_answer(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(release.main(["start", "--line", "no such line!"], env_for(folder)), 2)

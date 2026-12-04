@@ -51,7 +51,7 @@ Nothing has to be set up to record releases: **the run is the record** (below).
 
 ### On a line that batches
 
-A line with a `batch` block in the factory file ([batched releases](BATCHING.md)) is not released on every merge. Its workflow gets one more step, first, before staging: Open Factory Floor's `release-start.yml`, which answers whether a release should start now. Staging runs when it says `staging`, and the gate when it says `release`:
+A line with a `batch` block in the factory file ([batched releases](BATCHING.md)) is not released on every merge. Its workflow gets one more step, first, before staging: Open Factory Floor's `release-start.yml`, which answers whether a release should start now. Staging runs unless it says `staging` is `false`, and the gate unless it says `release` is `false`. Only an explicit `false` skips them: a missing answer goes on to the gate, as everything that cannot be told does. Production still waits for the gate's `go == 'true'`:
 
 ```yaml
 jobs:
@@ -64,11 +64,11 @@ jobs:
       typed: ${{ inputs.release }}
   staging:
     needs: start
-    if: needs.start.outputs.staging == 'true'
+    if: needs.start.outputs.staging != 'false'
     ...
   gate:
     needs: [start, staging]
-    if: needs.start.outputs.release == 'true'
+    if: needs.start.outputs.release != 'false'
     ...                                  # as above
   production:
     needs: gate

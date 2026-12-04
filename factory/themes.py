@@ -14,7 +14,9 @@ floor's own theme (`page_for`), and that only when the floor's theme is not the 
 choice is made in their browser and never reaches the server.
 
 A theme changes how the floor looks, never what it means: go, wait and stop keep their roles in every theme, and the
-tests (tests/test_themes.py) hold every theme to that, and to words that can be read on the ground they sit on.
+tests (tests/test_themes.py) hold every theme to that, and to words that can be read on the ground they sit on. Words
+written in a state's colour use that state's ink (go-ink, wait-ink, stop-ink), never the state colour itself, so that
+making words readable never moves the signal.
 """
 
 from __future__ import annotations
@@ -36,6 +38,10 @@ VERSION = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")
 VARIANTS = ("light", "dark")
 SCHEMES = ("light", "dark")
 FONTS = ("mono", "sans")
+# The states, and the ink each one's words are written in. A state's colour is the signal (lamps, crates, bays, marks,
+# the key); its ink is only for words, so that words can be made readable without moving the signal.
+STATES = ("go", "wait", "stop")
+INKS = tuple(state + "-ink" for state in STATES)
 DEFAULT = "classic"
 KEY = "factory.theme"          # where a person's own choice is kept in their browser (localStorage)
 BEGIN, END = "<!-- THEMES BEGIN", "<!-- THEMES END -->"
@@ -62,6 +68,8 @@ def checked(data) -> dict:
     for token in tokens:
         if not NAME.fullmatch(token) or not isinstance(data["tokens"][token], str) or not data["tokens"][token].strip():
             raise ThemeError(f"A token is named in lower-case letters, digits and dashes, and says what it is for: {token!r} does not.")
+    if not set(STATES + INKS) <= set(tokens):
+        raise ThemeError("themes.json names the three states (go, wait, stop) and an ink for the words of each: go-ink, wait-ink, stop-ink.")
     if set(data.get("fonts") or {}) != set(FONTS):
         raise ThemeError("themes.json says what each of the two font stacks is for: `mono` and `sans`.")
     seen = set()

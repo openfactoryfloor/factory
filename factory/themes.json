@@ -19,6 +19,9 @@
     "go": "Green: passed, open, may start by itself. A state: never used for anything else.",
     "wait": "Amber: needs a person, waiting. A state: never used for anything else.",
     "stop": "Red: sent back, failing, not done. A state: never used for anything else.",
+    "go-ink": "Words written in the green of go: a passing bay's label. Green, and readable on its ground; the state itself (lamps, crates, bays) is `go`.",
+    "wait-ink": "Words written in the amber of wait: a waiting bay's label. Amber, and readable on its ground; the state itself is `wait`.",
+    "stop-ink": "Words written in the red of stop: a sent-back bay's label, the rework loop's words, “Not done”, the unattended band's label. Red, and readable on its ground; the state itself is `stop`.",
     "idle": "A lamp with nothing to say.",
     "mark-ink": "The tick, cross or hold drawn on a small go, stop or wait disc over a crate.",
     "plate": "Name plates: the name on a hopper, a station, a line.",
@@ -39,18 +42,20 @@
         "sans": ["system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"]
       },
       "light": {
-        "floor": "#efece3", "card": "#fffdf8", "ink": "#23211d", "soft": "#6a655a", "rule": "#d6d0c0",
+        "floor": "#efece3", "card": "#fffdf8", "ink": "#23211d", "soft": "#686359", "rule": "#d6d0c0",
         "steel": "#8f96a3", "steel-dark": "#5d6470", "steel-light": "#c9ced6", "belt": "#3b3f47", "belt-mark": "#7a808c", "on-steel": "#3a3d44",
         "crate": "#ead9b8", "crate-edge": "#9a7b45", "crate-ink": "#2c2110", "crate-state-ink": "#2c2110",
         "go": "#2e9e63", "wait": "#e0a12b", "stop": "#d2493b", "idle": "#a9a59a", "mark-ink": "#ffffff",
+        "go-ink": "#2e9e63", "wait-ink": "#b8811b", "stop-ink": "#d14435",
         "plate": "#23211d", "plate-ink": "#f4f1e8", "accent": "#1f4e79"
       },
       "dark": {
         "scheme": "dark",
-        "floor": "#17181c", "card": "#1f2127", "ink": "#ecebe6", "soft": "#a19f97", "rule": "#353842",
+        "floor": "#17181c", "card": "#1f2127", "ink": "#ecebe6", "soft": "#a4a29a", "rule": "#353842",
         "steel": "#6f7684", "steel-dark": "#474c57", "steel-light": "#969ca8", "belt": "#3f4552", "belt-mark": "#9aa1b0", "on-steel": "#15161a",
         "crate": "#d8c39a", "crate-edge": "#8a6c3a", "crate-ink": "#20180a", "crate-state-ink": "#ecebe6",
         "go": "#2e9e63", "wait": "#e0a12b", "stop": "#d2493b", "idle": "#a9a59a", "mark-ink": "#ffffff",
+        "go-ink": "#2e9e63", "wait-ink": "#e0a12b", "stop-ink": "#d96458",
         "plate": "#ecebe6", "plate-ink": "#17181c", "accent": "#8fbce6"
       }
     },
@@ -68,6 +73,7 @@
         "steel": "#5a6673", "steel-dark": "#3e4855", "steel-light": "#7d8996", "belt": "#1e242c", "belt-mark": "#5a6673", "on-steel": "#0a0c0f",
         "crate": "#b6c0cb", "crate-edge": "#5a6673", "crate-ink": "#0a0c0f", "crate-state-ink": "#e8ecf1",
         "go": "#3dd68c", "wait": "#ffb224", "stop": "#ff8a90", "idle": "#5a6673", "mark-ink": "#0a0c0f",
+        "go-ink": "#3dd68c", "wait-ink": "#ffb224", "stop-ink": "#ff8a90",
         "plate": "#343d49", "plate-ink": "#e8ecf1", "accent": "#a9c4de"
       }
     }

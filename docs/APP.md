@@ -59,7 +59,9 @@ The app has no powers of its own. Each is done with your own GitHub access, so G
 
 Someone who may only read sees the same panels with no button and a line saying who can decide. 
 
-**When a place holds more than it can draw** (a hopper, a bay, the bin, a queue), its last place says how many more there are: "+4". Click the place to see them all.
+**When a station is full**, the rest wait in its rack: a small steel rack against the station's body, on the side work comes in from, labelled "waiting for tests" ("waiting" where there is less room). It holds up to three, one below another (six, in two columns, where the stations stand far apart). It hangs level with the station's roof and is only as big as what it holds, so it grows down and out as work comes and its label never moves, and it is drawn only while something waits in it: an empty floor looks as it always did. Clicking the rack opens the station's window, which lists everything there. A release line has one too, against its first station: accepted changes waiting for the line's next release, up to two rows of up to four, as big as what it holds, labelled "waiting for release"; clicking it lists them. In a narrow window, where the stations stand too close for a rack, there is none: the station's own window shows what fits and counts the rest, so nothing waits on the belt outside a station.
+
+**When a place holds more than it can draw** (a hopper, a bay, the bin, a rack, a station's window), its last place says how many more there are: "+4". Click the place to see them all.
 
 **Click anything** (a crate, a funnel, a machine, a gate, the bin, "completed") and a window opens over the floor: what it is, what is there now, and **what has happened there**, newest first with its date and time, eight at a time with "Older" and "Newer". For a machine that is what it ticked and crossed; for a gate, what it held and let go; for "completed", each release; for a hopper, what arrived and left.
 

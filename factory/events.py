@@ -94,6 +94,7 @@ DECISIONS = (
     ("Review of ", SENT_BACK, "review.findings", "A review of this commit recorded blocking findings"),
     ("Automatic review passed ", PERSON, "review.person_needed", "The automatic review passed; this change also needs a person's review"),
     ("The review record is older than commit ", WAITING, "review.waiting", "Waiting for a review of this commit"),
+    (review_gate.OTHER_DIFFERENCE + " ", WAITING, "review.waiting", "Waiting for a review of this commit"),
     ("Review is for ", WAITING, "review.waiting", "Waiting for a review of this commit"),
     ("Review marker is malformed", WAITING, "review.waiting", "Waiting for a review of this commit"),
     ("No independent review recorded for ", WAITING, "review.waiting", "Waiting for a review of this commit"),

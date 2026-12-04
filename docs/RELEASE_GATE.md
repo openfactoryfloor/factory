@@ -62,7 +62,7 @@ In this order; the first that applies is the answer (step 7 apart, which says wh
 11. Nothing feeds this line: nothing.
 12. Otherwise: release.
 
-With [unattended mode](UNATTENDED.md) on, steps 4 and 10 change: `unattended: false` and the rules `risk: high`, `changed`, `changed_unless_removed` and `changed_release_path` no longer hold, and a release they would have held goes out with the reason `unattended.released`, which says what would have held it (`unattended.lifted`, one for each). Everything else holds as before: the switch, the record of the last release, the history, the list of changes, a risk that cannot be placed, an open action, and what always holds (below). When something else holds, the person asked is told what the mode lifted too.
+With [unattended mode](UNATTENDED.md) on, steps 4 and 10 change: `unattended: false` and the rules `risk: high`, `changed`, `changed_unless_removed` and `changed_release_path` no longer hold, and a release they would have held goes out with the reason `unattended.released`, which says what would have held it (`unattended.lifted`, one for each). Everything else holds as before: the switch, the record of the last release, the history, the list of changes, a risk that cannot be placed, an open action, and what always holds (below). When something else holds, the person asked is told what the mode lifted too. And when nothing feeds the line but one of those rules matched, it still holds, as it does without the mode: the mode is never quieter.
 
 **Every unknown is a hold.** There is no path from "not known" to "release" but the first, a person's own start. The gate does not raise errors: a fault inside it is a hold too, with the reason `gate.failed`.
 

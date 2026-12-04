@@ -121,7 +121,8 @@ class Decide(unittest.TestCase):
         self.assertEqual(review_gate.decide(HIGH, HEAD, [note("pass", 1, review_gate.AUTOMATIC)], automatic=CODE_ONLY)[0], "failure")
 
     def test_on_the_automatic_pass_counts_alone_and_says_so(self):
-        state, said = review_gate.decide(HIGH, HEAD, [note("pass", 1, review_gate.AUTOMATIC)], automatic=CODE_ONLY, unattended=review_gate.LIFTED)
+        state, said = review_gate.decide(HIGH, HEAD, [{**note("pass", 1, review_gate.AUTOMATIC), "for_this_difference": True}], automatic=CODE_ONLY,
+                                         unattended=review_gate.LIFTED)
         self.assertEqual(state, "success")
         self.assertTrue(said.startswith(review_gate.ALONE + ": unattended mode is on"))
         self.assertLessEqual(len(said), review_gate.DESCRIPTION_LIMIT)
@@ -178,6 +179,7 @@ class Hub:
 
 
 def signed(verdict="pass", n=1):
+    """A record as an older reviewer wrote it: the proof, and no difference."""
     body = f"<!-- independent-review sha={HEAD} verdict={verdict} -->\n{review_gate.proof_line(KEY, REPO, 7, HEAD, verdict)}\nbody"
     return {"id": n, "created_at": f"2026-01-15T10:{n:02d}:00Z", "body": body, "author_association": "NONE", "user": {"login": BOT, "type": "Bot"}}
 
@@ -191,15 +193,21 @@ BILLING = [{"filename": "api/billing/x.py", "status": "modified"}]
 RULES_FILE = [{"filename": "factory.yml", "status": "modified"}]
 
 
-def judged(rules, files=BILLING, comments=(signed(),), head_file=None, **kw):
-    gh = Hub(files, comments, {HEAD: head_file} if head_file is not None else {}, kw.pop("permissions", None))
+GONE = object()                  # GitHub does not give the head's factory file
+
+
+def judged(rules, files=BILLING, comments=None, head_file=None, **kw):
+    """`head_file`: the factory file in the pull request's head commit; the same as the default branch's unless given."""
+    comments = comments if comments is not None else [signed_for(files)]
+    head_file = rules if head_file is None else head_file
+    gh = Hub(files, comments, {HEAD: head_file} if head_file is not GONE else {}, kw.pop("permissions", None))
     found = review_gate.evaluate_one(gh, pr(**kw), config.parse(rules))
     return found, gh
 
 
 class Evaluate(unittest.TestCase):
     def test_off_a_high_risk_change_waits_for_a_person_exactly_as_before(self):
-        found, gh = judged(BASE)
+        found, gh = judged(BASE, comments=[signed()])
         self.assertEqual(found["state"], "failure")
         self.assertIn("also needs a person's review", found["description"])
         self.assertEqual(gh.read, [])                                  # nothing more is read
@@ -256,9 +264,9 @@ class Evaluate(unittest.TestCase):
         self.assertNotIn("unattended mode", off["tier"]["areas"])
 
     def test_what_cannot_be_told_needs_a_person(self):
-        for head in ("{not: [yaml", "- a list\n", None):
-            with self.subTest(head=head):
-                found, _ = judged(ON, RULES_FILE, head_file=head)          # None: GitHub does not give the file
+        for head in ("{not: [yaml", "- a list\n", GONE):
+            with self.subTest(head=str(head)[:10]):
+                found, _ = judged(ON, RULES_FILE, head_file=head)          # GONE: GitHub does not give the file
                 self.assertEqual(found["state"], "failure")
                 self.assertIn("unattended mode", found["tier"]["areas"])
 
@@ -311,8 +319,10 @@ class ReleaseGate(unittest.TestCase):
         self.assertEqual((answer["outcome"], answer["unattended"]), (rg.RELEASE, True))
 
     def test_nothing_to_release_is_still_nothing(self):
-        answer = gate(changed("README.md"), rules=ON.replace("unattended: true", "unattended: false"))
-        self.assertEqual(answer["outcome"], rg.NOTHING)
+        self.assertEqual(gate(changed("README.md"))["outcome"], rg.NOTHING)
+        # ...but never quieter than without the mode: a line that waits for a person still says so.
+        for rules in (BASE, ON):
+            self.assertEqual(gate(changed("README.md"), rules=rules.replace("unattended: true", "unattended: false"))["outcome"], rg.HOLD)
 
     def test_an_ordinary_release_is_ordinary(self):
         answer = gate(changed("api/x.py"))
@@ -478,3 +488,188 @@ class Saying(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── after review: what a signed pass was made for (the difference), what cannot be listed, and the rules ───────────
+SIGN_IN = [{"filename": "site/auth/login.py", "status": "modified", "sha": "1" * 40}]
+SMALL = [{"filename": "api/billing/x.py", "status": "modified", "sha": "2" * 40}]
+
+
+def signed_for(files, verdict="pass", n=1, key=KEY):
+    """A record as this version's reviewer writes it: the proof, then the difference it was made for."""
+    body = (f"<!-- independent-review sha={HEAD} verdict={verdict} -->\n{review_gate.proof_line(key, REPO, 7, HEAD, verdict)}\n"
+            f"{review_gate.difference_line(key, REPO, 7, HEAD, verdict, review_gate.difference(files))}\nbody")
+    return {"id": n, "created_at": f"2026-01-15T10:{n:02d}:00Z", "body": body, "author_association": "NONE", "user": {"login": BOT, "type": "Bot"}}
+
+
+RULED = ON.replace("risk:\n", "risk:\n  - area: sign-in\n    why: decides who is let in\n    paths: [site/auth/**]\n")
+
+
+class Difference(unittest.TestCase):
+    def test_a_pass_for_the_difference_it_was_made_for_stands_alone(self):
+        found, _ = judged(RULED, SMALL, [signed_for(SMALL)])
+        self.assertEqual(found["state"], "success")
+        self.assertTrue(found["description"].startswith(review_gate.ALONE))
+
+    def test_changing_the_base_does_not_carry_the_pass_over(self):
+        # Reviewed against a branch that already held the sign-in change; then pointed at main.
+        found, _ = judged(RULED, SMALL + SIGN_IN, [signed_for(SMALL)])
+        self.assertEqual(found["state"], "failure")
+        self.assertIn("another difference", found["description"])
+        self.assertEqual(events.decision("failure", found["description"])[1], "review.waiting")
+
+    def test_a_stacked_change_pointed_at_main_early_is_not_passed_by_the_lower_ones_review(self):
+        lower, upper = SIGN_IN, SMALL
+        found, _ = judged(RULED, lower + upper, [signed_for(upper)])
+        self.assertEqual(found["state"], "failure")
+
+    def test_a_new_review_for_the_new_difference_counts_and_a_replay_of_the_old_does_not(self):
+        found, _ = judged(RULED, SMALL + SIGN_IN, [signed_for(SMALL, n=1), signed_for(SMALL + SIGN_IN, n=2)])
+        self.assertEqual(found["state"], "success")
+        found, _ = judged(RULED, SMALL + SIGN_IN, [signed_for(SMALL + SIGN_IN, n=1), signed_for(SMALL, n=2)])
+        self.assertEqual(found["state"], "success")                    # the replay is passed over, not counted against it
+
+    def test_a_record_signed_by_an_older_version_never_stands_alone(self):
+        found, _ = judged(RULED, SMALL, [signed()])
+        self.assertEqual(found["state"], "failure")
+
+    def test_a_forged_difference_is_no_difference(self):
+        forged = signed_for(SMALL, key="x" * 40)
+        lines = forged["body"].split("\n")
+        good = signed()["body"].split("\n")
+        forged = {**forged, "body": "\n".join([good[0], good[1], lines[2], "body"])}
+        self.assertEqual(judged(RULED, SMALL, [forged])[0]["state"], "failure")
+
+    def test_off_and_where_the_reviewer_may_pass_anyway_nothing_changes(self):
+        code = [{"filename": "api/util.py", "status": "modified", "sha": "3" * 40}]
+        for rules in (BASE, ON):
+            with self.subTest(on=rules is ON):
+                found, _ = judged(rules, code + SMALL[:0], [signed()])          # an older record, a code-level change
+                self.assertEqual(found["state"], "success")
+                self.assertTrue(found["description"].startswith("Review record for "))
+        found, _ = judged(BASE, SMALL + SIGN_IN, [signed_for(SMALL)])
+        self.assertIn("also needs a person's review", found["description"])
+
+
+MANY = [{"filename": f"api/f{i}.py", "status": "modified", "sha": "4" * 40} for i in range(review_gate.MAX_FILES)]
+
+
+class CutShort(unittest.TestCase):
+    def test_a_list_cut_short_never_lifts(self):
+        found, _ = judged(ON, MANY, [signed_for(MANY)], head_file=ON)
+        self.assertEqual(found["state"], "failure")
+
+    def test_a_list_cut_short_counts_as_the_block_changed_whether_or_not_the_factory_file_is_listed(self):
+        both = BASE.replace("passes: [code]", "passes: [code, high]")
+        for files in (MANY, MANY[:-1] + RULES_FILE):
+            with self.subTest(listed=files is not MANY):
+                found, _ = judged(both, files, [signed_for(files)], head_file=both + BLOCK)
+                self.assertEqual(found["state"], "failure")
+                self.assertIn("unattended mode", found["tier"]["areas"])
+
+    def test_with_the_mode_on_the_heads_copy_is_compared_even_when_the_file_is_not_listed(self):
+        changed = ON.replace("acknowledged_by: alice", "acknowledged_by: bob")
+        found, _ = judged(ON, SMALL, [signed_for(SMALL)], head_file=changed)
+        self.assertEqual(found["state"], "failure")
+        self.assertIn("unattended mode", found["tier"]["areas"])
+
+
+class StillAPerson(unittest.TestCase):
+    def test_a_judge_that_failed_or_a_reason_that_cannot_be_placed_is_not_lifted(self):
+        for reasons in ([{"area": "the judge failed", "file": "(pull request)", "rule": "-", "why": "-"}], []):
+            tier = {"review": "high", "files": 1, "areas": [r["area"] for r in reasons], "code": ["api/util.py"], "reasons": reasons}
+            with self.subTest(reasons=bool(reasons)), mock.patch.object(review_gate.judge, "classify", return_value=tier):
+                found, _ = judged(ON, [{"filename": "api/util.py", "status": "modified", "sha": "3" * 40}],
+                                  [signed_for([{"filename": "api/util.py", "status": "modified", "sha": "3" * 40}])], head_file=ON)
+                self.assertEqual(found["state"], "failure")
+
+    def test_a_change_to_the_rules_keeps_needing_a_person(self):
+        judged_by = ON.replace("    standard: docs/REVIEW_STANDARD.md\n", "    standard: docs/REVIEW_STANDARD.md\n    judge: {run: scripts/judge.py, with: [scripts/rules.json]}\n")
+        rule_changes = {
+            "the reviewer's account": (ON, ON.replace(f"account: '{BOT}'", "account: 'other[bot]'")),
+            "passes": (ON, ON.replace("passes: [code]", "passes: [code, high]")),
+            "the risk areas": (ON, ON.replace("    paths: [api/billing/**]", "    paths: [api/payments/**]")),
+            "the skip list": (ON, ON.replace("    standard: docs/REVIEW_STANDARD.md\n", "    standard: docs/REVIEW_STANDARD.md\n    skip_when_only: ['**']\n")),
+            "a line's gate": (ON, ON.replace("            - risk: high\n", "")),
+        }
+        for why, (rules, head) in rule_changes.items():
+            with self.subTest(why=why):
+                found, _ = judged(rules, RULES_FILE, [signed_for(RULES_FILE)], head_file=head)
+                self.assertEqual(found["state"], "failure")
+        for name in ("docs/REVIEW_STANDARD.md",):
+            files = [{"filename": name, "status": "modified", "sha": "5" * 40}]
+            self.assertEqual(judged(ON, files, [signed_for(files)], head_file=ON)[0]["state"], "failure")
+        for name in ("scripts/judge.py", "scripts/rules.json"):
+            # As judge.classify answers for the judge's own files: high, in the rules' area.
+            tier = {"review": "high", "files": 1, "areas": [risk.RULES_AREA], "code": [name],
+                    "reasons": [{"area": risk.RULES_AREA, "file": name, "rule": "the judge", "why": risk.RULES_WHY}]}
+            files = [{"filename": name, "status": "modified", "sha": "6" * 40}]
+            with mock.patch.object(review_gate.judge, "classify", return_value=tier):
+                found, _ = judged(judged_by, files, [signed_for(files)], head_file=judged_by)
+            self.assertEqual(found["state"], "failure", name)
+
+    def test_taking_the_block_out_and_nothing_else_still_passes_alone(self):
+        found, _ = judged(ON, RULES_FILE, [signed_for(RULES_FILE)], head_file=BASE)
+        self.assertEqual(found["state"], "success")
+        found, _ = judged(ON, RULES_FILE, [signed_for(RULES_FILE)], head_file=BASE.replace("passes: [code]", "passes: [code, high]"))
+        self.assertEqual(found["state"], "failure")                    # out, and something else changed with it
+
+    def test_an_absurd_day_is_refused(self):
+        for day in ("0001-01-01", "2026-11-30"):
+            with self.subTest(day=day), self.assertRaises(config.ConfigError):
+                config.parse(BASE + block(acknowledged_on=day))
+
+
+class NotQuieter(unittest.TestCase):
+    def test_with_nothing_on_the_line_a_judgement_hold_still_holds(self):
+        files = (changed("scripts/release/go.sh"),)
+        self.assertEqual(gate(*files, rules=BASE)["outcome"], rg.HOLD)
+        self.assertEqual(gate(*files)["outcome"], rg.HOLD)
+
+
+class Reviewer(unittest.TestCase):
+    """The automatic reviewer signs what it reviewed, and reviews again when the pull request's changes are not that."""
+
+    def setUp(self):
+        import test_reviewer
+        self.t = test_reviewer
+        self.on = test_reviewer.RULES + BLOCK
+
+    def result(self, files):
+        return {"action": "review", "pr": 7, "head_sha": self.t.HEAD, "level": "code", "areas": [], "files": 1, "in_full": 1, "checks": [],
+                "model": "", "answer": dict(self.t.ANSWER), "difference": review_gate.difference(files)}
+
+    def test_the_record_carries_the_difference_it_was_made_for(self):
+        from factory import reviewer
+        gh = self.t.FakeGitHub()
+        reviewer.record(gh, 7, self.result(gh.files), run_gate=lambda: 0, key=self.t.KEY)
+        body = gh.posted[0][2]["body"]
+        self.assertTrue(review_gate.is_proven(self.t.KEY, gh.repo, 7, body))            # older gates read it as before
+        self.assertEqual(review_gate.signed_difference(self.t.KEY, gh.repo, 7, body), review_gate.difference(gh.files))
+
+    def test_with_the_mode_on_nothing_is_recorded_for_changes_that_moved_on(self):
+        from factory import reviewer
+        gh = self.t.FakeGitHub(rules=self.on)
+        said = reviewer.record(gh, 7, self.result(gh.files + SIGN_IN), run_gate=lambda: self.fail("gate ran"), key=self.t.KEY)
+        self.assertEqual(gh.posted, [])
+        self.assertIn("moved on", said)
+
+    def test_with_the_mode_on_a_pass_for_another_difference_is_reviewed_again(self):
+        from factory import reviewer
+        old = {"id": 1, "created_at": "2026-01-15T10:01:00Z", "author_association": "NONE", "user": {"login": BOT, "type": "Bot"},
+               "body": f"<!-- independent-review sha={self.t.HEAD} verdict=pass -->\n{review_gate.proof_line(self.t.KEY, 'Owner/Repo', 7, self.t.HEAD, 'pass')}\n"
+                       f"{review_gate.difference_line(self.t.KEY, 'Owner/Repo', 7, self.t.HEAD, 'pass', review_gate.difference(SMALL))}\nx"}
+        self.assertEqual(reviewer.plan(self.t.FakeGitHub(rules=self.on, comments=[old]), 7)["action"], "review")
+        self.assertEqual(reviewer.plan(self.t.FakeGitHub(rules=self.t.RULES, comments=[old]), 7)["action"], "skip")     # off: as before
+        gh = self.t.FakeGitHub(rules=self.on, comments=[old])
+        reviewer.record(gh, 7, self.result(gh.files), run_gate=lambda: 0, key=self.t.KEY)
+        self.assertEqual(len(gh.posted), 1)
+
+
+class CutShortOff(unittest.TestCase):
+    def test_off_with_passes_for_code_only_a_list_cut_short_reads_as_before(self):
+        found, gh = judged(BASE, MANY, [signed()])
+        self.assertEqual(found["state"], "failure")
+        self.assertIn("also needs a person's review", found["description"])
+        self.assertNotIn("unattended mode", found["tier"]["areas"])
+        self.assertEqual(gh.read, [])

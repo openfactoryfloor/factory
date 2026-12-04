@@ -22,6 +22,7 @@ ACKNOWLEDGEMENT = ("I understand that changes will be merged and released with n
                    "and I accept the consequences.")
 PERSON_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")     # a GitHub account a person holds: a bot's ends [bot]
 UNATTENDED_DOC = "docs/UNATTENDED.md"
+EARLIEST_ACKNOWLEDGEMENT = "2026-12-01"   # no earlier day can be a real acknowledgement: the mode did not exist
 
 
 class ConfigError(ValueError):
@@ -134,6 +135,8 @@ def _unattended(raw: dict, review: dict | None) -> dict | None:
     day = _day(value.get("acknowledged_on"), f"{where}.acknowledged_on")
     if datetime.date.fromisoformat(day) > today_anywhere():
         raise ConfigError(f"{where}.acknowledged_on is a day in the future ({day}): give the day it was acknowledged")
+    if day < EARLIEST_ACKNOWLEDGEMENT:
+        raise ConfigError(f"{where}.acknowledged_on is {day}, before unattended mode existed: give the day it was acknowledged")
     if value.get("acknowledgement") != ACKNOWLEDGEMENT:
         raise ConfigError(f"{where}.acknowledgement must be exactly: \"{ACKNOWLEDGEMENT}\" "
                           "(word for word, on one line, as docs/UNATTENDED.md gives it)")

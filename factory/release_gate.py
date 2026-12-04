@@ -454,6 +454,10 @@ def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
             # Held for what the mode never lifts. The person who looks is told what else would have held it too.
             return _answer(HOLD, blocking + kept + [_reason(r["code"], f"{r['text']} (this alone would not hold it: unattended mode is on)", r["files"])
                                                     for r in lifted], carries)
+    if not carries and lifted:
+        # Nothing feeds this line, but a judgement rule matched (the release's own scripts changed, say, or the line
+        # waits for a person). Without the mode that holds, and a person hears of it now; the mode is not quieter.
+        return _answer(HOLD, lifted, 0)
     if not carries:
         return _answer(NOTHING, [_reason("nothing.to_release", "nothing merged since the last release is on this line")], 0)
     if lifted:

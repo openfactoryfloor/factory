@@ -68,7 +68,7 @@ Before you start:
 
 **Owner decides** `passes`. `[code]` means the reviewer's pass is enough for an ordinary code change, and a high-risk change still needs a person's pass. `[code, high]` lets its pass stand for high-risk changes too. Its findings always count, at every level.
 
-With [unattended mode](UNATTENDED.md) on, its signed pass counts at every level, as if `passes` listed `high`, for a change from this repository by an author who can write to it (a fork's, or Dependabot's, still waits for a person). The gate's status then starts "Passed by the automatic review alone". A change that adds or alters the mode's own block always needs a person, whatever `passes` says.
+With [unattended mode](UNATTENDED.md) on, its signed pass counts at every level, as if `passes` listed `high`, for a change from this repository by an author who can write to it (a fork's, or Dependabot's, still waits for a person). The gate's status then starts "Passed by the automatic review alone". Such a pass counts only for the list of changed files it was made for: the reviewer signs a hash of that list with its record (from 0.84.0), and a pass for another list, or an older record without one, does not stand alone. A change to the rules (the factory file, the review standard, the judge), a change of 3,000 files or more, and a level of risk the judge could not place still need a person. A change that adds or alters the mode's own block always needs a person, whatever `passes` says.
 
 `account` is the login the record is posted from. With the starter workflow that is `github-actions[bot]`, the account GitHub gives a workflow's own token. It must be a bot's login: the gate takes this account's records at its word, so it will not accept a person's name here.
 

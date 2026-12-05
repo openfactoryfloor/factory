@@ -78,6 +78,15 @@ Releases on line api
   In the last 7 days: 4 released, 2 held, 1 undone.
 ```
 
+On a line that [batches its releases](BATCHING.md#what-you-see), it also says what waits and why, each change by number with how long it has waited and who made it, and its title as other people's words; and a release asked for as a batch says so:
+
+```
+  Last released 3 hours ago (#38, #40, asked for as a batch).
+  BATCH: 2 of 8 merged and not yet released; the oldest has waited 2.5 of 4 hours. Waiting for its batch.
+    #41, waiting 2.5 hours, by @alice.
+      title: Make orders faster
+```
+
 While [unattended mode](UNATTENDED.md) is on, the report opens with a paragraph that says so, who acknowledged it and when. A change that passed by the automatic review alone says "Passed by the automatic review alone: unattended mode is on", and a release that went out only because of the mode says "with no person: unattended mode was on" after it.
 
 When an issue about a release that went wrong is open for the line (from the watch, or from a release that did not finish), the section starts with `STOPPED NOW` and the issue's number: nothing more is released unattended until a person closes it (from version 0.21.0). "Went wrong and not undone" in the counts is a release that did not finish, or a watch that ended badly without an undo: no undo command, an undo that did not finish, a later release already out, or a watch that could not look.

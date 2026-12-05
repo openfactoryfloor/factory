@@ -417,7 +417,7 @@ def waiting(gh, cfg: dict, now: datetime.datetime, since: str, open_changes: lis
     return found
 
 
-def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime, keep: list | None = None) -> list[dict] | None:
+def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime, keep: list | None = None, batch: bool = True) -> list[dict] | None:
     """For each line that names its release workflow: where it stands now, and what happened in the window. None
     when the releases could not be read (the rest of the report does not depend on them); [] when no line names one."""
     try:
@@ -454,6 +454,8 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
             item["by_hand"] = bool(started) and (started[-1].get("actor") or {}).get("kind") == "person"
             if started and (started[-1].get("reason") or {}).get("code") == "gate.unattended":
                 item["unattended"] = True                # let go with no person only because unattended mode was on
+            if started and (started[-1].get("data") or {}).get("started") == "batch":
+                item["batch"] = True                     # asked for as a batch (`batch` typed): the gate took it as a merge
             if item["by_hand"] and isinstance(started[-1]["actor"].get("id"), str):
                 item["by"] = one_line(started[-1]["actor"]["id"], 60)          # who started it, as GitHub names them
         item["shipment"] = e.get("shipment")
@@ -483,7 +485,32 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
         del line["before_last"]      # working notes, not part of the report
         for item in [line["now"], line["last_released"], *line["recent"]]:
             (item or {}).pop("shipment", None)
+    if batch:                        # (the record page does not show batches, and does not pay for them)
+        batches(gh, cfg, out, now)
     return list(out.values())
+
+
+def batches(gh, cfg: dict, out: dict, now: datetime.datetime) -> None:
+    """For each line that batches its releases: how its batch stands (waiting.summary), as `batch`. Read as `waiting`
+    reads it, once a reading (the app keeps a reading for five minutes). What it costs (docs/BATCHING.md, "What you
+    see"): finding the last release reads the jobs of every successful run of the line's release workflow on the
+    releasing branch among its 100 most recent runs, and on a line that batches every merge that waited is such a run,
+    so up to about 100 requests; then one for each commit since the last release, the newest runs twice with the jobs
+    of those at the branch's head or still going, the workflow's own open issues, and all open issues when the line's
+    gate has `open_action` rules. What cannot be read is said as `{"error": words}`, and costs only that line's batch:
+    the rest of the reading stands. A line that does not batch has no `batch`."""
+    from . import waiting            # (here: waiting reaches this module through the connector)
+    try:
+        batching = [ln["id"] for ln in release_gate.lines(cfg) if ln.get("batch") is not None and ln["id"] in out]
+    except release_gate.GateError:
+        return
+    for line_id in batching:
+        try:
+            out[line_id]["batch"] = waiting.summary(waiting.report(gh, cfg, line_id, now))
+        except waiting.Refused as e:
+            out[line_id]["batch"] = {"error": one_line(str(e), 200)}
+        except Exception as e:  # noqa: BLE001  a dropped connection, a low allowance (kept.LowAllowance), anything: this line's batch only
+            out[line_id]["batch"] = {"error": f"how the batch stands could not be read ({type(e).__name__})"}
 
 
 HOPPER_LISTED = 8                # items named for each hopper and for the bin; the count is always the whole
@@ -652,9 +679,25 @@ def render(report: dict) -> str:
             lines.append(f"  WENT WRONG {now_['ago']} ago ({numbers(now_['carries'])}): {now_['why']}.")
         if last:
             lines.append(f"  Last released {last['ago']} ago ({numbers(last['carries'])}{', started by hand' if last.get('by_hand') else ''}"
+                         f"{', asked for as a batch' if last.get('batch') else ''}"
                          f"{', with no person: unattended mode was on' if last.get('unattended') else ''}).")
         else:
             lines.append("  No release is in the runs that were read.")
+        batch = line.get("batch")
+        if batch and batch.get("error"):
+            lines.append(f"  BATCH: what waits could not be worked out: {batch['error']}")
+        elif batch and (batch.get("why") == "unknown" or batch.get("waiting") is None):
+            # Never "nothing waits" for "could not tell": an agent checking that its work is out must not be told it is.
+            lines.append("  BATCH: what waits could not be worked out" + (f": {one_line(batch['trouble'], 200)}" if batch.get("trouble") else "") + ".")
+        elif batch and batch.get("waiting"):
+            lines.append(f"  BATCH: {batch['waiting']} of {batch['at_most']} merged and not yet released; the oldest has waited "
+                         f"{batch['oldest_hours'] or 0:.1f} of {batch['no_longer_than']} hours. {batch['words'][0].upper() + batch['words'][1:]}.")
+            for c in batch["changes"][:LISTED]:
+                what = f"#{c['number']}" if c.get("number") else str(c.get("commit") or "")[:7]
+                lines += [f"    {what}, waiting {c.get('waited_hours') or 0:.1f} hours" + (f", by {c['by']}" if c.get("by") else "") + "."] \
+                    + their_lines(TITLE, one_line(c.get("title") or "", TITLE_LIMIT))
+        elif batch:
+            lines.append("  Batch: nothing merged waits to be released.")
         words = {"failed": "went wrong and not undone", "stopped": "stopped before the gate"}
         counts = [f"{line[k]} {words.get(k, k)}" for k in ("released", "held", "undone", "failed", "stopped") if line[k]]
         lines.append(f"  In the last {days} day{'s' if days != 1 else ''}: " + (", ".join(counts) if counts else "nothing") + ".")

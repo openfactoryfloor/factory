@@ -434,12 +434,12 @@ class Page(unittest.TestCase):
         self.assertIn("if (spots[name] && spots[name].rack) out.racks[name] = put[name];", slots)      # only a place that has crates in it
         self.assertIn("svg.append(rackLayer, crateLayer, moreLayer);", build)
         racks = self.part("function showRacks(", "function showMore(")
-        self.assertIn("rackLayer.append(hit(g, plural(all.length, \"change\") + \" waiting for \" + r.name, open));", racks)      # a button, by keyboard too, saying how many
+        self.assertIn(": plural(all.length, \"change\") + \" waiting for \" + r.name, open));", racks)      # a button, by keyboard too, saying how many (a batching line's says more: test_batch_floor)
         # As big as what it holds, "+N" included, hanging from a fixed top so that its words never move up or down.
         self.assertIn("n = Math.min(all.length, spot.cols * spot.rows), across = Math.min(n, spot.cols), down = Math.ceil(n / spot.cols);", racks)
         self.assertIn('add(g, S("rect", {class: "rack", x: left, y: r.top, width, height: down * (CH + 3) + 3, rx: 4}), said);', racks)
         self.assertIn('said = S("text", {class: "rack-text", y: r.top - 5,', racks)
-        self.assertIn("said.setAttribute(\"x\", String(Math.max(r.from + wide / 2, Math.min(r.to - wide / 2, left + width / 2))));", racks)      # over it, moved only as far as it must be
+        self.assertIn("t.setAttribute(\"x\", String(Math.max(r.from + wide / 2, Math.min(r.to - wide / 2, left + width / 2))));", racks)      # over it, moved only as far as it must be
         # While the history plays, a rack is as big as it was or will be until the crates have ridden, and stays until what rides out of it has gone.
         arrange = self.part("function arrange(", "function setGates(")
         self.assertIn("for (const name in next.racks) if ((before[name] || []).length < next.racks[name].length) meanwhile[name] = next.racks[name];", arrange)

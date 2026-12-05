@@ -3,10 +3,10 @@
 The [events](EVENTS.md) are the factory's record, written for programs. The [status report](STATUS.md) says how things stand now, in words. This is the third view: the record as one page for a person, with every change's journey drawn so that the difficult ones stand out.
 
 ```
-GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=... python -m factory.page --out record.html
+cd "$FACTORY" && GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=... .venv/bin/python -m factory.page --out record.html
 ```
 
-Open `record.html` in a browser. A token that can read the repository is enough (`gh auth token` gives one).
+`$FACTORY` is your copy of Open Factory Floor, made with its own Python environment as in step 2 of the [setup guide](SETUP.md); a plain `python3` stops with "No module named 'yaml'". Open `record.html` (in that copy) in a browser. A token that can read the repository is enough (`gh auth token` gives one).
 
 ## What it shows
 

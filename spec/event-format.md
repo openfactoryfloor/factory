@@ -72,7 +72,7 @@ A factory writes one event for each thing that happens to a change or a shipment
 | `action.needed` | A person must act before anything moves | `assignees` (may be empty when nobody is named), `reason`; `change` and `station` when it is about one change at one station |
 | `action.cleared` | They did, or it no longer applies | The same `change` and `station` as the `action.needed` it answers |
 
-`python3 -m factory.events check` reads events and says which of them lack a required field or use a type or outcome that is not listed here.
+`.venv/bin/python -m factory.events check`, run from a copy of Open Factory Floor set up as its setup guide says, reads events and says which of them lack a required field or use a type or outcome that is not listed here.
 
 ## Outcomes
 

@@ -3,10 +3,10 @@
 See your factory: what it is, and what it is doing now. One command, on your own machine.
 
 ```
-python3 -m factory.app --repo OWNER/REPO
+cd "$FACTORY" && .venv/bin/python -m factory.app --repo OWNER/REPO
 ```
 
-Run it from a clone of Open Factory Floor at the version you use, with its one dependency installed (as in step 2 of the [setup guide](SETUP.md)), signed in with `gh` (the GitHub command line). It starts a small web server that only this machine can reach, and opens the page in your browser. `--port` gives another port than 8787, and `--no-open` leaves the browser alone.
+`$FACTORY` is your copy of Open Factory Floor at the version you use, made with its own Python environment as in step 2 of the [setup guide](SETUP.md); run the app from inside it with that environment's Python, `.venv/bin/python` (a plain `python3` stops with "No module named 'yaml'"), signed in with `gh` (the GitHub command line). It starts a small web server that only this machine can reach, and opens the page in your browser. `--port` gives another port than 8787, and `--no-open` leaves the browser alone.
 
 Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout it is started in. The project needs a `factory.yml` on its default branch.
 
@@ -113,7 +113,7 @@ A change that has passed everything can still clash with what was merged after i
 Started as usual, the app uses the GitHub access already on your machine. Started with `--sign-in CLIENT_ID`, it has no access of its own: each person signs in with GitHub on the page, and the app shows them the factory, and does what they decide, with **their** access.
 
 ```
-python3 -m factory.app --repo OWNER/REPO --sign-in Iv23...
+cd "$FACTORY" && .venv/bin/python -m factory.app --repo OWNER/REPO --sign-in Iv23...
 ```
 
 - **How it goes.** The page shows a short code and a link to github.com. You type the code there and approve; the page notices and shows the floor. "Sign out" ends it. There is no password and no secret anywhere: this is GitHub's device flow.

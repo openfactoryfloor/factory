@@ -137,7 +137,7 @@ class Classic(unittest.TestCase):
         self.assertIn(b'<html lang="en" data-theme="classic" data-floor-theme="classic">', page)
 
     def test_the_page_is_written_from_themes_json(self):
-        self.assertEqual(themes.written(PAGE), PAGE, "run `python3 -m factory.themes`")
+        self.assertEqual(themes.written(PAGE), PAGE, "run `.venv/bin/python -m factory.themes`")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(themes.main(["--check"]), 0)
 

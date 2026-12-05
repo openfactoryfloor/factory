@@ -21,12 +21,18 @@ Read [the parts that are yours](YOUR_OWN_PARTS.md) before you start. The factory
 
 | The project has | Start on | You will add |
 |---|---|---|
-| Nothing live | Stage 1 only. Stop here | Nothing yet |
+| Nothing live | Stage 1 only. Stop here (or try the gate with [a pretend line](#trying-the-release-gate-with-a-pretend-line-optional)) | Nothing yet |
 | One live environment (or one pre-production environment and no customers yet) | One environment | Steps 2 to 8, without the trial run |
 | A place to release to, set up but never released to (a host switched on, an address that answers "not found") | One environment | Steps 2 to 8, without the trial run. The first release in step 6 is its first ever |
 | A test copy and a live system | The whole line | Steps 2 to 8 |
 
 With one environment there is no rehearsal, so two things matter more: an undo that works (step 5), and holding risky changes for a person (step 2).
+
+### Trying the release gate with a pretend line (optional)
+
+With nothing live, you can still watch the release half work before you need it. This is for seeing the gate hold, release and watch, on a throwaway repository or one where a pretend line harms nothing. It is not a real line: nothing is released and nothing is watched.
+
+A cold run of this guide did it this way, and it worked: one line, following steps 2 to 6, with a `production` job that only prints (`run: echo "pretend release of $GITHUB_SHA"` in place of its placeholder step), a `scripts/live_check.sh` and a `scripts/undo_release.sh` that each only `exit 0`, and a short watch (`--minutes 5` in the watch workflow, in place of `30`). The first merge held, as step 6 says; the first release was by hand; then the watch ran and ended well. Delete the line, its two workflows and its scripts afterwards, or keep them only where everyone knows they are pretend: a check that always says "well" would let a real line's broken release stand.
 
 ## Step 2. Describe the line in `factory.yml`
 
@@ -64,7 +70,7 @@ Use Open Factory Floor version 0.21.0 or later for everything in this guide (the
 
 ## Step 3. The release workflow
 
-Copy `starter/factory-release.yml` to `.github/workflows/release.yml`. Replace `COMMIT` everywhere with the full commit id of the Open Factory Floor version, and `CHANGE-line-id` with the line's `id`.
+Copy `starter/factory-release.yml` to `.github/workflows/release.yml`. Replace `COMMIT` everywhere with the full commit id of the Open Factory Floor version (it is in three places: after `@`, after `factory_ref:` and after `ref:`; the comments never use the word, so a search and replace changes only those), and `CHANGE-line-id` with the line's `id`.
 
 Then write the two jobs that are yours:
 
@@ -81,7 +87,7 @@ Copy `starter/scripts/live_check.sh` to `scripts/live_check.sh` and write it: ex
 
 ## Step 5. The undo, and the watch
 
-Copy `starter/scripts/undo_release.sh` to `scripts/undo_release.sh` and write it. Copy `starter/factory-release-watch.yml` to `.github/workflows/release-watch.yml` and replace `COMMIT` and `CHANGE-line-id`.
+Copy `starter/scripts/undo_release.sh` to `scripts/undo_release.sh` and write it. Copy `starter/factory-release-watch.yml` to `.github/workflows/release-watch.yml` and replace `COMMIT` (once, after `ref:`) and `CHANGE-line-id`.
 
 If the two scripts need to reach the live system, the watch workflow needs the same access your release has. Where that is a secret or a cloud role, **the owner adds it**; where it is a permission on the job, you add it and the review sees it. If your release is done by a workflow's own steps and not by a command, read [the undo](YOUR_OWN_PARTS.md#the-undo): the undo is then a second workflow, and the watch's job needs `actions: write`.
 

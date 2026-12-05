@@ -10,7 +10,7 @@ from unittest import mock
 
 from factory import batch, config, release, timer, waiting
 from test_batch import GO, LAST, C1, C2, HEAD, at, run_of
-from test_batch_start import LINED, Opener, WaitHub, start_job_of, waited_jobs
+from test_batch_start import LINED, AskForABatch, Opener, WaitHub, start_job_of, waited_jobs
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NOW = "2026-12-04T10:00:00Z"                  # a Friday, 10:00 in London
@@ -36,6 +36,10 @@ class TimerHub(WaitHub):
             if isinstance(self.timer_runs, Exception):
                 raise self.timer_runs
             return {"workflow_runs": [{"id": 500, "conclusion": None}] + [{"id": 400 + i, "conclusion": c} for i, c in enumerate(self.timer_runs)]}
+        if path.startswith("issues/"):
+            self.asked.append(path)
+            found = [i for i in self.issues if i["number"] == int(path.split("/")[1])]
+            return {**found[0], "state": "open"} if found else {"number": int(path.split("/")[1]), "state": "closed"}
         return super().get(path)
 
     def _request(self, method, path, body=None, accept=None):
@@ -63,6 +67,16 @@ BOT = {"login": "github-actions[bot]", "type": "Bot"}
 def hold_issue(number=7):
     """The gate's own waiting issue for line api, as the gate writes it after a hold."""
     return {"number": number, "title": release.hold_title("api"), "body": "the gate's reasons\n\n" + release.hold_mark("api"), "user": BOT}
+
+
+def timer_issue(number=12):
+    """A waiting issue the timer opened: the gate's title and mark, with the timer's mark above it."""
+    return {**hold_issue(number), "body": "a run was stuck\n\n" + waiting.timer_mark("api") + "\n" + release.hold_mark("api")}
+
+
+def outsider(number, kind, title="hello"):
+    """An issue anyone could open, ending with the went-wrong mark for line api."""
+    return {"number": number, "title": title, "body": "look\n\n" + release.wrong_mark("api", kind), "user": {"login": "mallory", "type": "User"}}
 
 
 def wrong_issue(number=9, kind="release-failed"):
@@ -260,11 +274,14 @@ class NoStorm(Ticking):
             self.assertEqual(gh.sent, [], block)                         # the gate's own issue tells the person
             self.assertIn("waiting for a person in issue #7", texts[-1])
 
-    def test_a_held_batch_whose_issue_could_not_be_written_is_still_tried_once(self):
+    def test_a_hold_with_no_issue_asking_anyone_is_tried_once_and_a_person_is_told_once(self):
+        # The gate held, and no issue of its asks a person (it could not write one, or a person closed it unreleased).
         gh = TimerHub(batching("    batch: {at_most: 2}\n"))
         runner, texts = self.ticks(gh, "held, and its issue could not be written")
         self.assertEqual(len(runner.requests), 1, texts)
         self.assertIn("already tried, in run 78, and the gate held it", texts[-1])
+        (method, path, body), = gh.sent
+        self.assertIn("the gate held it", body["body"])
 
     def test_a_failed_production_is_tried_once(self):
         gh = TimerHub(batching("    batch: {at_most: 2}\n"))
@@ -329,13 +346,43 @@ class NoStorm(Ticking):
         gh.jobs[78] = [{**j, "run_attempt": 1} for j in jobs] + [{**j, "run_attempt": 2} for j in waited_jobs()]
         self.assertEqual(len(self.tick(gh)[2].requests), 1)
 
-    def test_the_timers_own_issue_does_not_silence_it_and_is_closed_when_it_is_over(self):
+    def test_the_timers_own_issue_does_not_silence_it(self):
         gh = TimerHub(batching("    batch: {at_most: 2}\n"))
-        gh.issues = [{**hold_issue(12), "body": "a run was stuck\n\n" + waiting.timer_mark("api") + "\n" + release.hold_mark("api")}]
+        gh.issues = [timer_issue()]
         code, text, opener = self.tick(gh)
         self.assertEqual(len(opener.requests), 1, text)
+        self.assertEqual(gh.sent, [])                    # and it is not closed while the release it started is going
+
+    def test_the_timer_closes_its_own_issue_on_a_quiet_tick_once_it_is_over(self):
+        gh = TimerHub(batching())                        # not due: a quiet tick
+        gh.issues = [timer_issue()]
+        code, text, opener = self.tick(gh)
+        self.assertEqual((code, opener.requests), (0, []), text)
         self.assertEqual([(m, p) for m, p, _ in gh.sent], [("POST", "issues/12/comments"), ("PATCH", "issues/12")])
         self.assertEqual(gh.issues, [])
+        for _ in range(3):
+            self.assertEqual(self.tick(gh)[2].requests, [])
+        self.assertEqual(len(gh.sent), 2)
+
+    def test_the_timer_does_not_close_its_issue_while_a_release_is_going_or_once_the_gate_has_written_over_it(self):
+        going = [run_of(HEAD, 78, when="2026-12-04T09:30:00Z", status="in_progress", conclusion=None), run_of(LAST, 77)]
+        gh = TimerHub(batching(), runs=going, jobs={77: GO, 78: start_job_of(True)})
+        gh.issues = [timer_issue()]
+        self.tick(gh)
+        self.assertEqual(gh.sent, [])
+        # The gate wrote its reasons over the issue between the tick's reading and the closing: it is left.
+        gh = TimerHub(batching())
+        gh.issues = [timer_issue()]
+        real = gh.get
+
+        def rewritten(path):
+            if path == "issues/12":
+                return {**hold_issue(12), "state": "open"}
+            return real(path)
+        gh.get = rewritten
+        code, text, opener = self.tick(gh)
+        self.assertEqual(gh.sent, [], text)
+        self.assertIn("no longer the timer's own", text)
 
     def test_the_timer_tells_once_when_the_batch_is_due_and_the_gate_would_hold_it(self):
         gh = TimerHub(batching("    batch: {at_most: 2}\n"), files={C1: ["api/a.py"], C2: ["README.md"], HEAD: ["api/billing/charge.py"]})
@@ -343,6 +390,124 @@ class NoStorm(Ticking):
         self.assertEqual(runner.requests, [], texts)
         (method, path, body), = gh.sent
         self.assertIn("the gate would hold it for a person, because: high risk: payments", body["body"])
+
+
+OPEN_RULE = "            - open_action: release-failed\n"
+
+
+class NobodyElsesIssues(Ticking):
+    """Only issues the workflow's own account wrote, as the gate writes them, can quiet the timer or `batch`. The gate's
+    view is read as the gate reads it."""
+
+    def releasing(self, rules_text):
+        gh = TimerHub(rules_text)
+        gh.compares[f"compare/{HEAD}...{HEAD}"] = {"status": "identical", "files": [], "commits": [], "total_commits": 0}
+        return gh
+
+    def run_ticks(self, gh, times=4):
+        runner = Runner(gh, "released")
+        texts = [self.tick(gh, opener=runner)[1] for _ in range(times)]
+        return runner, texts
+
+    def test_an_outsiders_issue_of_a_kind_the_gate_does_not_list_quiets_nothing(self):
+        for title in ("hello", release.wrong_title("api")):
+            gh = self.releasing(batching("    batch: {at_most: 2}\n"))
+            gh.issues = [outsider(40, "made-up", title)]
+            runner, texts = self.run_ticks(gh)
+            self.assertEqual((len(runner.requests), gh.sent), (1, []), texts)
+            asked = WaitHub()
+            asked.issues.append(outsider(40, "made-up", title))
+            code, out, err, opener = AskForABatch.run_command(self, "batch", asked)
+            self.assertEqual((code, len(opener.requests)), (0, 1), err)
+
+    def test_an_outsiders_issue_of_a_kind_the_gate_lists_holds_as_the_gate_would_and_a_person_is_told_once(self):
+        gh = self.releasing(batching("    batch: {at_most: 2}\n"))
+        gh.issues = [outsider(40, "release-failed")]
+        runner, texts = self.run_ticks(gh)
+        self.assertEqual(runner.requests, [], texts)
+        (method, path, body), = gh.sent
+        self.assertIn("an earlier problem is still open: release-failed", body["body"])
+        asked = WaitHub()
+        asked.issues.append(outsider(40, "release-failed"))
+        code, out, err, opener = AskForABatch.run_command(self, "batch", asked)
+        self.assertEqual((code, opener.requests), (1, []))
+        self.assertIn("the gate would hold it", " ".join(err.split()))
+
+    def test_a_thousand_outsiders_issues_do_not_stop_a_healthy_line(self):
+        crowd = [outsider(1000 + n, "x", title=f"spam {n}") for n in range(release.MAX_ISSUES)]
+        gh = self.releasing(batching("    batch: {at_most: 2}\n").replace(OPEN_RULE, ""))
+        gh.issues = list(crowd)
+        runner, texts = self.run_ticks(gh)
+        self.assertEqual((len(runner.requests), gh.sent), (1, []), texts)
+        self.assertTrue(all("creator=" in p for p in gh.listed), gh.listed)        # the gate's full reading is not needed here
+        # Where the gate has open_action rules, the gate itself would hold (it cannot be sure): said, once, and nothing sent.
+        gh = self.releasing(batching("    batch: {at_most: 2}\n"))
+        gh.issues = list(crowd)
+        runner, texts = self.run_ticks(gh)
+        self.assertEqual(runner.requests, [], texts)
+        (method, path, body), = gh.sent
+        self.assertIn("so many open issues that the gate cannot be sure", body["body"])
+
+    def test_the_workflows_own_went_wrong_issue_still_quiets_it_whatever_its_kind(self):
+        for kind in ("release-failed", "made-up"):
+            gh = self.releasing(batching("    batch: {at_most: 2}\n"))
+            gh.issues = [wrong_issue(kind=kind)]
+            runner, texts = self.run_ticks(gh)
+            self.assertEqual((runner.requests, gh.sent), ([], []), (kind, texts))
+
+    def test_a_thousand_of_the_workflows_own_issues_cannot_be_worked_out(self):
+        gh = self.releasing(batching("    batch: {at_most: 2}\n").replace(OPEN_RULE, ""))
+        gh.timer_runs = ("success",)
+        gh.issues = [{**outsider(1000 + n, "x"), "user": BOT} for n in range(release.MAX_ISSUES)]
+        code, text, opener = self.tick(gh)
+        self.assertEqual((code, opener.requests), (1, []), text)
+        self.assertIn("too many open issues", text)
+
+    def test_the_gates_own_reading_is_as_it_was(self):
+        def old_find_issue(gh, mark, title):
+            for issue in gh.pages("issues?state=open", release.MAX_ISSUES):
+                user = issue.get("user") if isinstance(issue, dict) else None
+                if isinstance(user, dict) and user.get("login") == release.OWN_ACCOUNT and user.get("type") == "Bot" and "pull_request" not in issue \
+                        and issue.get("title") == title and (issue.get("body") or "").replace("\r", "").rstrip().split("\n")[-1] == mark:
+                    return issue
+            return None
+
+        def old_open_actions(gh, line_id):
+            issues = gh.pages("issues?state=open", release.MAX_ISSUES)
+            if len(issues) >= release.MAX_ISSUES:
+                return None
+            kinds = []
+            for issue in issues:
+                if isinstance(issue, dict) and "pull_request" not in issue:
+                    kinds += [kind for line, kind in release.WRONG.findall(issue.get("body") or "") if line == line_id]
+            return list(dict.fromkeys(kinds))
+        sets = [[], [hold_issue()], [timer_issue()], [wrong_issue()], [outsider(40, "release-failed")], [outsider(41, "x", release.hold_title("api"))],
+                [{**hold_issue(), "pull_request": {}}], [hold_issue(), wrong_issue(), outsider(40, "a"), outsider(41, "b")],
+                [outsider(n, "x") for n in range(release.MAX_ISSUES)]]
+        for issues in sets:
+            gh = WaitHub()
+            gh.issues = issues
+            self.assertEqual(release.find_issue(gh, release.hold_mark("api"), release.hold_title("api")),
+                             old_find_issue(gh, release.hold_mark("api"), release.hold_title("api")))
+            self.assertEqual(release.open_actions(gh, "api"), old_open_actions(gh, "api"))
+
+
+class MutationsCaught(Ticking):
+    def test_batch_refuses_when_the_gate_would_hold(self):
+        gh = WaitHub(files={C1: ["api/a.py"], C2: ["README.md"], HEAD: ["api/billing/charge.py"]})
+        code, out, err, opener = AskForABatch.run_command(self, "batch", gh)
+        self.assertEqual((code, opener.requests), (1, []))
+        self.assertIn("the gate would hold it for a person, because: high risk: payments", " ".join(err.split()))
+
+    def test_tried_at_head_does_not_look_past_a_release_to_an_older_failed_run(self):
+        gh = TimerHub(batching())
+        failed_jobs, conclusion, _ = OUTCOMES["staging failed"]
+        gh.runs.insert(0, run_of(HEAD, 78, event="workflow_dispatch", conclusion=conclusion))
+        gh.runs.insert(0, run_of(HEAD, 79, event="workflow_dispatch"))
+        gh.jobs.update({78: failed_jobs, 79: [ANSWERED] + GO})
+        self.assertIsNone(release.tried_at_head(gh, "api", "main", ".github/workflows/deploy.yml", HEAD))
+        gh.jobs[79] = waited_jobs()                     # with the later one a wait, the failed one is what decides
+        self.assertEqual(release.tried_at_head(gh, "api", "main", ".github/workflows/deploy.yml", HEAD), {"run": 78, "held": False, "conclusion": "failure"})
 
 
 class BatchRefusesWhatWasTried(unittest.TestCase):

@@ -220,7 +220,7 @@ Titles and names are other people's words. Each title has a line of its own afte
 - what waits cannot be worked out (nobody could then say what the batch would send: a person should look);
 - nothing waits;
 - a run of the release workflow is still going on the branch ([one release at a time](#one-release-at-a-time));
-- an issue for a release that went wrong is open on the line, or the gate's waiting issue for it is open: a person is already asked, and decides;
+- an issue for a release that went wrong is open on the line, or the gate's waiting issue for it is open, each as the workflow's own account wrote it: a person is already asked, and decides;
 - the batch at the branch's present head was already tried and did not release (held, failed or cancelled): it is tried again only after a new merge, or by a person's start;
 - the gate would hold what waits (as far as `waiting` can tell): asking would only run staging and the gate again to be held. Tell the person you work with; they release it by hand if it should go;
 - the first step would only answer wait. That is outside `hours`, mostly: the answer says when they next open. It is refused here rather than left to the first step, so that the agent hears it straight away and no run is spent; the first step still keeps to `hours` whatever starts the workflow.
@@ -287,21 +287,25 @@ It is a workflow of its own, not a schedule on the release workflow, so that its
 - a release run of the line has been going for longer than `no_longer_than` (stuck waiting for an approval, say);
 - GitHub refused its start (the timer's workflow may not start the release workflow, say);
 - what waits could not be worked out on three ticks running (the timer's own two runs before this one failed too). Any failed run of the timer counts towards the three, whatever made it fail: a tick that failed for another reason (a refused start, say) brings the issue a tick early;
-- the work at the branch's head was tried and did not release, and nothing else says so: staging failed, or the run was cancelled, or production failed without the `failed` step's issue;
+- the work at the branch's head was tried and did not release, and nothing else says so: staging failed, or the run was cancelled, or production failed without the `failed` step's issue, or the gate held it with no waiting issue open (a person closed it without releasing, say);
 - the batch is due, and the gate would hold it: the timer does not send a start only to be held, but asks a person instead.
 
-The issue it opens carries a mark of its own. It is not the gate's hold, so it does not keep the timer quiet, and the timer closes it itself, with a comment, at the first tick that finds nothing left to say about the line. When the gate later holds the line, it writes its own reasons into the issue, and the issue is then the gate's.
+The issue it opens carries a mark of its own. It is not the gate's hold, so it does not keep the timer quiet, and the timer closes it itself, with a comment, at the first tick that finds nothing left to say about the line and no release run going; it reads the issue again just before, and leaves it if the timer's mark is gone. When the gate later holds the line, it writes its own reasons into the issue, and the issue is then the gate's.
 
 **A held or failing line is tried once, then left to a person.** A held or failed release is not a release point, so the batch stays due; without a rule the timer would send it again at every tick, and each would run staging and the gate again. So the timer sends nothing, each of these enough on its own:
 
 - **the work at the head was already tried**: the newest finished run of the release workflow at the branch's present head, passing over runs that waited, tried to release the line (its first step answered release, or it has none) and was not a release. Held, failed before or after the gate, cancelled: all count. If that run cannot be read, nothing is sent, and the tick counts as one that could not work out what waits;
-- **an issue for a release that went wrong is open on the line**;
+- **an issue for a release that went wrong is open on the line**, opened by the `failed` step;
 - **the gate's waiting issue for the line is open** (its hold);
 - **the gate would hold what waits**, as far as `waiting` can tell.
 
+**Whose issues count.** For the first two, only an issue the workflow's own account (`github-actions[bot]`) opened, under the title the gate or the `failed` step gives it, with their mark as its last line: the same test the gate uses for its own issues. Only those issues are listed (GitHub's list, filtered by who opened them), so nobody else can quiet the timer or `batch`, or open so many issues that they stop. An issue anyone else opens with a went-wrong mark in it quiets nothing here. The gate itself still reads every open issue, whoever opened it, for the kinds its `open_action` rules name, and holds on them as it always has; so where the line's gate has such rules, `waiting` reads the issues as the gate does, and when the gate would hold for one, the timer sends nothing and asks a person once, and `batch` refuses.
+
+**A repository with a thousand or more open issues** cannot have a working batching line whose gate has `open_action` rules: the gate cannot be sure which are open, and holds every release, as it always has. The timer then asks a person once, and sends nothing. Without such rules the number of other people's issues does not matter. If the workflow's own account has a thousand open issues, what waits cannot be worked out.
+
 In each case a person is already asked, by the gate's hold, the went-wrong issue, or the timer's own issue (above). **A held batch moves again** when a person releases it by hand (typing `release`), which the gate does not judge; when a new merge moves the head, which its own run tries if the batch is due, and the timer tries once once no hold or went-wrong issue is open; or when a person answers the issue (closing a went-wrong issue once things are put right, say) and something new is merged. `batch` refuses in the same cases, and says which.
 
-When GitHub could not be reached while it was asking, whether the start was made is not known, and it says only that; the next tick finds the run under way, or asks again.
+When GitHub could not be reached while it was asking, whether the start was made is not known, and it says only that; the next tick finds the run under way, or asks again. **A start that GitHub accepts but that never becomes a run** (GitHub's own fault, or a release workflow that cannot start on a typed word) is asked for again at every tick, since nothing shows that it was tried; each tick's run says so. Look at the timer's runs if a batch is asked for again and again with no release run to show for it.
 
 **Which schedule.** Every 30 minutes is a good default: the shortest `no_longer_than` is one hour, so a batch is sent at most about half that late, and a tick costs a minute of a runner and a few requests to GitHub for each line (one for each waiting change, as for the first step). Every 15 minutes halves the delay and doubles the cost. Choose minutes off the hour (`7,37`, not `0,30`): GitHub's scheduler is busiest at the top of the hour, and runs then are more often late or dropped.
 

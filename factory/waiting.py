@@ -126,15 +126,15 @@ def report(gh, cfg: dict, line_id: str, now: datetime.datetime | None = None) ->
         going = release.run_under_way(gh, line_id, branch, path, None)
         out["under_way"] = going["run_number"] if going else None
         out["under_way_since"] = going.get("run_started_at") or going.get("created_at") if going else None
-        issues = gh.pages("issues?state=open", release.MAX_ISSUES)
-        if not isinstance(issues, list) or len(issues) >= release.MAX_ISSUES:
-            raise ValueError("there are too many open issues to be sure which are about this line")
-        out["went_wrong"] = release.wrong_kinds(issues, line_id)
-        held = release.find_in(issues, release.hold_mark(line_id), release.hold_title(line_id))
+        # Only issues the workflow's own account opened are read here, and only those it wrote as the gate writes
+        # them: nobody else's issue can quiet the timer or `batch`, or fill the list until they stop.
+        issues = release.own_issues(gh)
+        out["went_wrong"] = release.own_wrong_kinds(issues, line_id)
+        held = release.own_hold(issues, line_id)
         if held:
-            own = timer_mark(line_id) in (held.get("body") or "")
-            out["timer_issue" if own else "waiting_issue"] = held.get("number")
-        out["gate"] = gate_view(cfg, line, files, path, out["went_wrong"])
+            mine = timer_mark(line_id) in (held.get("body") or "")
+            out["timer_issue" if mine else "waiting_issue"] = held.get("number")
+        out["gate"] = gate_view(gh, cfg, line, files, path)
         out["tried"] = release.tried_at_head(gh, line_id, branch, path, head)
     except Refused:
         raise
@@ -156,10 +156,14 @@ def report(gh, cfg: dict, line_id: str, now: datetime.datetime | None = None) ->
     return out
 
 
-def gate_view(cfg: dict, line: dict, files: list, path: str, opened: list) -> dict:
+def gate_view(gh, cfg: dict, line: dict, files: list, path: str) -> dict:
     """Whether the gate would hold what waits, as far as the rules about what changed, and the open went-wrong
     issues, can say without running it: {"says": "holds" or "decides", "why": [...]}. "decides" is not "releases":
-    the repository's switch, its judge and the rest are read only when the gate runs."""
+    the repository's switch, its judge and the rest are read only when the gate runs.
+
+    The open went-wrong issues are read as the gate reads them (release.open_actions: every author), and only when
+    the line's gate has `open_action` rules: so that what is said here is what the gate will do, an outsider's
+    issue of a kind the gate lists included."""
     gate = line["gate"]
     if gate is None:
         return {"says": "holds", "why": ["this line has no gate, so every release on it waits for a person"]}
@@ -170,7 +174,15 @@ def gate_view(cfg: dict, line: dict, files: list, path: str, opened: list) -> di
     why = [r["text"] for r in kept + ([] if mode else judged)]
     if gate["unattended"] is not True and not mode:
         why.insert(0, "every release on this line waits for a person")
-    why += [f"an earlier problem is still open: {k}" for k in gate["open_actions"] if k in opened]
+    if gate["open_actions"]:
+        try:
+            opened = release.open_actions(gh, line["id"])
+        except Exception:  # noqa: BLE001  not read: the gate reads them when it runs
+            return {"says": "holds" if why else "decides", "why": why or ["whether an earlier problem is open is read when the gate runs"]}
+        if opened is None:
+            why.append("there are so many open issues that the gate cannot be sure no earlier problem is open")
+        else:
+            why += [f"an earlier problem is still open: {k}" for k in gate["open_actions"] if k in opened]
     if why:
         return {"says": "holds", "why": why}
     return {"says": "decides", "why": ["no rule about what changed holds it; the switch and the rest are read when the gate runs"]}

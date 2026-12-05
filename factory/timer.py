@@ -18,7 +18,7 @@ tries a request again: whatever GitHub answers is what it says.
 ONE ATTEMPT FOR EACH STATE OF THE BRANCH. A held or failed release is not a release point, so the batch stays due.
 The timer therefore sends nothing when the work at the branch's head was already tried and did not release
 (release.tried_at_head), when an issue for a release that went wrong is open on the line, when the gate's waiting
-issue for the line is open, or when the gate would hold what waits (waiting.blocked): each is enough on its own. A
+issue for the line is open (each only as the workflow's own account wrote it: release.own_issues), or when the gate would hold what waits (waiting.blocked): each is enough on its own. A
 new merge moves the head, and is tried once afresh; a person's start goes past all of them.
 
 TELLING A PERSON. Where what waits cannot move by itself, the timer opens the line's "waiting for a person" issue,
@@ -78,7 +78,7 @@ def stuck(found: dict, now: datetime.datetime) -> str | None:
 
 def tell(gh, cfg: dict, line_id: str, why: str, todo: str) -> str:
     """Opens the line's waiting issue when none is open. Returns what was done, in words."""
-    if release.find_issue(gh, release.hold_mark(line_id), release.hold_title(line_id)):
+    if release.own_hold(release.own_issues(gh), line_id):         # among the workflow's own issues: nobody else's can hide it
         return "the line's waiting issue is already open, so it is not written again"
     body = "\n".join([f"**What is stopped:** what waits on line `{line_id}`. The timer could not start its release: {release.one(why)}.",
                       "**If you do nothing:** it waits until the next merge on the line, a batch start, or a person's start, and may wait longer.",
@@ -89,7 +89,13 @@ def tell(gh, cfg: dict, line_id: str, why: str, todo: str) -> str:
 
 def clear(gh, line_id: str, number: int) -> str:
     """Closes the timer's own waiting issue once it has nothing left to say about the line, so that a stale one does
-    not stand for news that is over. Never one the gate wrote (it has no timer mark)."""
+    not stand for news that is over. Never one the gate wrote: the issue is read again just before, and closed only if
+    it is still open, still the timer's own as the gate's are recognised (account, title, last line), and still
+    carries the timer's mark (the gate, holding, writes its reasons over it and the mark goes)."""
+    issue = gh.get(f"issues/{number}")
+    if not (isinstance(issue, dict) and issue.get("state") == "open" and release.own(issue, release.hold_title(line_id), lambda last: last == release.hold_mark(line_id))
+            and waiting.timer_mark(line_id) in (issue.get("body") or "")):
+        return f"issue #{number} is no longer the timer's own, so it is left as it is"
     release.post(gh, f"issues/{number}/comments", {"body": "Cleared by the timer: what it asked about is over. It opens a new issue if anything else stops the line."})
     release.post(gh, f"issues/{number}", {"state": "closed", "state_reason": "completed"}, "PATCH")
     return f"its own issue #{number} is closed: what it said is over"
@@ -143,13 +149,14 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
         if late:
             print(f"{name}: nothing sent, because {late}.")
             news = (late, "look at that run of the release workflow and let it finish, or cancel it. The next tick then sends what is due.")
-        elif found.get("went_wrong") or found.get("waiting_issue") or (tried and tried["held"]):
-            # A person is already told: the went-wrong issue, or the gate's waiting issue (its hold). Quiet until a new
-            # merge, a person's start, or the issue is answered.
+        elif found.get("went_wrong") or found.get("waiting_issue"):
+            # A person is already told, in an issue the workflow's own account wrote: the went-wrong issue, or the
+            # gate's waiting issue (its hold). Quiet until a new merge, a person's start, or the issue is answered.
             print(f"{name}: nothing sent: {release.one(waiting.blocked(found))}.")
         elif tried:
-            # Tried at this head, and it did not reach a hold or a went-wrong issue (staging failed, say, or it was
-            # cancelled): nothing else tells a person, so the timer does, once.
+            # Tried at this head and not released, and no issue of the workflow's says so: held where the gate asked
+            # nobody (a start that was not a merge) or whose issue a person closed without releasing; staging failed;
+            # cancelled. Nothing else tells a person, so the timer does, once.
             print(f"{name}: nothing sent: {release.one(waiting.blocked(found))}.")
             news = (waiting.blocked(found), "look at that run of the release workflow. A new merge is tried afresh; a person can start the release by hand.")
         elif would_be_due(found) and (found.get("gate") or {}).get("says") == "holds":
@@ -169,7 +176,7 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
                 failed = True
             continue
         if not sent:
-            if found.get("timer_issue"):
+            if found.get("timer_issue") and not found.get("under_way"):      # not while a release is going: it may yet stop
                 try:
                     print(f"{name}: {clear(gh, name, found['timer_issue'])}.")
                 except Exception as e:  # noqa: BLE001
@@ -191,11 +198,6 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
             except Exception as e2:  # noqa: BLE001
                 print(f"{name}: a person could not be asked ({type(e2).__name__}).", file=sys.stderr)
             continue
-        if found.get("timer_issue"):
-            try:
-                print(f"{name}: {clear(gh, name, found['timer_issue'])}.")
-            except Exception as e:  # noqa: BLE001
-                print(f"{name}: its own issue could not be closed ({type(e).__name__}).", file=sys.stderr)
         reasons = "; ".join(r["text"] for r in found["merge_now"]["reasons"])
         print(f"{name}: asked for a batch release of {found['waiting']} waiting change{'s' if found['waiting'] != 1 else ''} ({release.one(reasons)}). "
               f"Watch it at https://github.com/{gh.repo}/actions/workflows/{urllib.parse.quote(workflow, safe='')}")

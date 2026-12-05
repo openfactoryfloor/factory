@@ -306,11 +306,6 @@ def open_actions(gh, line_id: str) -> list[str] | None:
     issues = gh.pages("issues?state=open", MAX_ISSUES)
     if len(issues) >= MAX_ISSUES:
         return None
-    return wrong_kinds(issues, line_id)
-
-
-def wrong_kinds(issues: list, line_id: str) -> list[str]:
-    """`open_actions`, from the open issues already read."""
     kinds = []
     for issue in issues:
         if isinstance(issue, dict) and "pull_request" not in issue:
@@ -639,17 +634,45 @@ def find_issue(gh, mark: str, title: str) -> dict | None:
     """The gate's own open issue: written by the workflow's account, under exactly the title the gate gives it, with
     the mark as its body's last line. Other workflows write as the same account, and one of them might end an issue
     with words a visitor chose; it would not also give it this title."""
-    return find_in(gh.pages("issues?state=open", MAX_ISSUES), mark, title)
-
-
-def find_in(issues: list, mark: str, title: str) -> dict | None:
-    """`find_issue`, among the open issues already read."""
-    for issue in issues:
+    for issue in gh.pages("issues?state=open", MAX_ISSUES):
         user = issue.get("user") if isinstance(issue, dict) else None
         if isinstance(user, dict) and user.get("login") == OWN_ACCOUNT and user.get("type") == "Bot" and "pull_request" not in issue \
                 and issue.get("title") == title and (issue.get("body") or "").replace("\r", "").rstrip().split("\n")[-1] == mark:
             return issue
     return None
+
+
+def own_issues(gh) -> list:
+    """The open issues the workflow's own account (OWN_ACCOUNT) opened, from GitHub's list filtered by who opened
+    them, so that nobody else's issues can fill it. Raises when there are MAX_ISSUES or more: then which are open is
+    not known. For the timer and `batch` (waiting.py), never for the gate, whose reading is `open_actions`."""
+    issues = gh.pages(f"issues?state=open&creator={urllib.parse.quote(OWN_ACCOUNT, safe='')}", MAX_ISSUES)
+    if not isinstance(issues, list) or len(issues) >= MAX_ISSUES:
+        raise ValueError("the workflow's own account has too many open issues to be sure which are about this line")
+    return issues
+
+
+def own(issue, title: str, last_line) -> bool:
+    """An issue the gate wrote: by the workflow's account, not a pull request, under exactly `title`, with a last line
+    that `last_line` accepts. As `find_issue` reads the gate's own issues."""
+    user = issue.get("user") if isinstance(issue, dict) else None
+    return isinstance(user, dict) and user.get("login") == OWN_ACCOUNT and user.get("type") == "Bot" and "pull_request" not in issue \
+        and issue.get("title") == title and bool(last_line((issue.get("body") or "").replace("\r", "").rstrip().split("\n")[-1]))
+
+
+def own_hold(issues: list, line_id: str) -> dict | None:
+    """The gate's own open waiting issue for the line, among `issues`: `find_issue`, without reading again."""
+    return next((i for i in issues if own(i, hold_title(line_id), lambda last: last == hold_mark(line_id))), None)
+
+
+def own_wrong_kinds(issues: list, line_id: str) -> list[str]:
+    """The kinds of went-wrong issue for the line that `failed` opened: by the workflow's account, under the title it
+    gives, with the mark as the last line. Nobody else's issue counts here, whatever it says."""
+    kinds = []
+    for issue in issues:
+        if own(issue, wrong_title(line_id), lambda last: (WRONG.fullmatch(last) or [None, None])[1] == line_id):
+            kinds.append(WRONG.fullmatch((issue.get("body") or "").replace("\r", "").rstrip().split("\n")[-1]).group(2))
+    return list(dict.fromkeys(kinds))
 
 
 def post(gh, path: str, body: dict, method: str = "POST"):

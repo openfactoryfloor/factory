@@ -25,8 +25,8 @@ name: release-watch-start
 # THE `if:` ABOVE IS NEEDED. With GitHub's default condition the calling job is skipped whenever ANY job before
 # production was skipped (a second gate, an optional step), production's success notwithstanding. A skipped job
 # does not fail the run, so the release would count as done, unwatched, and nothing here would run to say so. As a
-# second net, the next unattended release holds when the last one has no watch run named for it (factory/watch.py
-# `unwatched`).
+# second net, the next unattended release holds when, in the last run that released the line, every job this one
+# needs succeeded and the start job below did not run (factory/watch.py `unwatched`).
 #
 # IF THE WATCH CANNOT BE STARTED the run ends red, so it is not counted as a release, and the went-wrong issue
 # (`watch-failed`, the watch's own kind) is opened, which holds the line's unattended releases until a person closes
@@ -34,7 +34,7 @@ name: release-watch-start
 #
 # Two jobs, so that the one that can start workflows can do nothing else (`actions: write` alone, no checkout, no
 # code but the request), and the one that writes the issue cannot start workflows. Neither holds your production
-# credentials. Do not give any job of your own a name ending `factory-release-watch-start`.
+# credentials. Do not give any job of your own a name ending `factory-release-watch-start (<line>)`.
 
 on:
   workflow_call:
@@ -59,7 +59,7 @@ permissions:
 
 jobs:
   start:
-    name: factory-release-watch-start
+    name: factory-release-watch-start (${{ inputs.line }})      # the gate's second net looks for this name. Do not rename it.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -103,7 +103,7 @@ jobs:
   # that holds the line. The start job's own failure has already made the run red, so the run is not counted as a
   # release; this job adds no failure of its own unless the issue cannot be written.
   not-started:
-    name: factory-release-watch-not-started
+    name: factory-release-watch-not-started (${{ inputs.line }})
     needs: start
     if: always() && needs.start.result != 'success'
     runs-on: ubuntu-latest

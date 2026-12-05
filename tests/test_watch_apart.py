@@ -42,16 +42,22 @@ OLD_WATCH = "name: release-watch\non:\n  workflow_run:\n    workflows: [release]
 class Apart(Hub):
     """The release workflow's runs as the other tests have them, and beside them the watch workflow's."""
 
-    def __init__(self, watches=(), notes=None, watch_file=OLD_WATCH, **more):
+    def __init__(self, watches=(), notes=None, watch_file=OLD_WATCH, release_file=None, **more):
         super().__init__(rules=RULES, **more)
-        self.watches, self.notes, self.one, self.watch_file = watches, notes or {}, {}, watch_file
+        self.watches, self.notes, self.one, self.watch_file, self.release_file = watches, notes or {}, {}, watch_file, release_file
 
     def raw_file(self, path, ref):
-        if path == ".github/workflows/release-watch.yml":        # the watch workflow, at a release's commit
-            self.asked.append(("raw", path, ref))
-            if isinstance(self.watch_file, Exception):
-                raise self.watch_file
-            return self.watch_file
+        """The two workflow files at a release's commit: each a text, an error, or {commit: either}."""
+        for name, given in ((".github/workflows/release-watch.yml", self.watch_file), (WORKFLOW, self.release_file)):
+            if path == name:
+                self.asked.append(("raw", path, ref))
+                said = given.get(ref) if isinstance(given, dict) else given
+                if said is None:
+                    from tests.test_release import http
+                    raise http(404)
+                if isinstance(said, Exception):
+                    raise said
+                return said
         return super().raw_file(path, ref)
 
     def get(self, path):

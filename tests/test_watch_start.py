@@ -16,7 +16,7 @@ from unittest import mock
 import yaml
 
 from factory import release, watch
-from tests.test_release import GO, HEAD, HELD, LAST, Command, run_of
+from tests.test_release import GO, HEAD, HELD, LAST, OTHER, WORKFLOW, Command, run_of
 from tests.test_watch import Clock, N, W, looks
 from tests.test_watch_apart import LINE, Apart, done
 
@@ -287,8 +287,8 @@ class StartJob(unittest.TestCase):
         self.assertIn('python3 -m factory.release failed --line "$LINE" --kind watch-failed', runs)
         # The run is red already: the start job failed. The record then names that job as the one that broke.
         from factory import events
-        jobs = [{"name": "start-watch / factory-release-watch-start", "conclusion": "failure"}, {"name": "start-watch / factory-release-watch-not-started", "conclusion": "success"}]
-        self.assertEqual(events.failed_at(jobs), "factory-release-watch-start")
+        jobs = [{"name": "start-watch / " + watch.start_job("api"), "conclusion": "failure"}, {"name": "start-watch / factory-release-watch-not-started (api)", "conclusion": "success"}]
+        self.assertTrue(events.failed_at(jobs) is None or events.failed_at(jobs).startswith("factory-release-watch-start"))
         self.assertEqual(release.WATCH_NOT_STARTED, watch.KIND)
 
     def test_the_watch_starter_starts_by_dispatch_only_and_is_named_by_the_release_run(self):
@@ -429,55 +429,146 @@ if __name__ == "__main__":
     unittest.main()
 
 
-# --- the second net: the next gate holds when the last release went out with nothing watching it ---
+# --- the second net: the next gate holds when the last release's start-watch job did not run though it should have ---
 
-NEW_WATCH = (ROOT / "starter/factory-release-watch.yml").read_text().replace("COMMIT", SHA).replace("CHANGE-line-id", "api")
+def filled(path):
+    return (ROOT / path).read_text().replace("COMMIT", SHA).replace("CHANGE-line-id", "api")
 
 
-def named(of=77, branch="main", event="workflow_dispatch", made="2026-01-15T11:00:00Z"):
-    return {**watch_run(400, 9, of=of, event=event, branch=branch, made=made), "status": "completed", "conclusion": "success"}
+NEW_WATCH, NEW_RELEASE = filled("starter/factory-release-watch.yml"), filled("starter/factory-release.yml")
+STARTED = {"name": "start-watch / " + watch.start_job("api"), "conclusion": "success"}
+SKIPPED_START = {"name": "start-watch", "conclusion": "skipped"}              # a calling job GitHub skipped
+NOTHING = [GO[0], {**GO[1], "steps": [{"name": release.NOTHING_STEP, "conclusion": "success"}]}, {"name": "production", "conclusion": "skipped"}, SKIPPED_START]
+RELEASED = [*GO, STARTED]                                                    # production succeeded, the watch was started
+UNSTARTED = [*GO, SKIPPED_START]                                             # production succeeded, start-watch skipped
+OWN_SKIP = [*GO[:2], {"name": "production", "conclusion": "skipped"}, SKIPPED_START]   # the gate said go; the project's own `if:` skipped production
+
+
+def history(*kinds, sha=LAST):
+    """Runs 70, 71, ... of the release workflow, oldest first, each with its jobs; all at `sha` unless a pair says."""
+    runs, jobs = [], {}
+    for n, kind in enumerate(kinds):
+        kind, at = kind if isinstance(kind, tuple) else (kind, sha)
+        ident = 70 + n
+        runs.append(run_of(sha=at, ident=ident, when=f"2026-01-0{1 + n // 10}T00:0{n % 10}:00Z", html_url=f"https://github.test/runs/{ident}", updated_at="2026-01-15T10:00:00Z"))
+        jobs[ident] = kind
+    return runs, jobs
 
 
 class SecondNet(Command):
-    def decide(self, **more):
+    def decide(self, kinds, watch_file=NEW_WATCH, release_file=NEW_RELEASE, **env):
         from tests.test_release import changed
-        more.setdefault("watch_file", NEW_WATCH)
-        gh = Apart(files=[changed("api/orders.py")], runs=[done()], **more)
-        code, said, text = self.go(gh)
+        runs, jobs = history(*kinds)
+        gh = Apart(files=[changed("api/orders.py")], runs=runs, jobs=jobs, watch_file=watch_file, release_file=release_file)
+        code, said, text = self.go(gh, **env)
         return said, text, gh
 
-    def test_a_release_with_its_watch_named_for_it_lets_the_next_go(self):
-        for watches in ([named()], [named(event="workflow_run", branch="other")]):
-            self.assertEqual(self.decide(watches=watches)[0], {"go": "true", "outcome": "release"}, watches)
+    def healthy(self, kinds, noted=False, **more):
+        said, text, gh = self.decide(kinds, **more)
+        self.assertEqual("note: whether the last release's watch was started" in text, noted, text)
+        self.assertEqual(said, {"go": "true", "outcome": "release"}, (kinds, text))
+        self.assertNotIn("did not run", text)
+        self.assertNotIn("nothing to start", text)
+        return text
 
-    def test_a_release_nothing_watched_holds_the_next_and_a_person_is_told(self):
-        for watches in ([], [named(of=76)], [named(branch="someones-branch")], [named(event="push")],
-                        [named(made="2025-12-31T23:00:00Z")]):          # a watch of an earlier attempt of the run
-            said, text, gh = self.decide(watches=watches)
-            self.assertEqual(said, {"go": "false", "outcome": "hold"}, watches)
-            self.assertIn("went out with nothing watching it", text)
-            self.assertIn("start-watch", gh.sent[0][2]["body"])
+    def test_a_healthy_line_is_never_held_by_it(self):
+        self.healthy([RELEASED])
+        self.healthy([NOTHING])                                  # nothing-to-release is the only release point
+        for after in (1, 2, 5):                                  # a watched release, then runs with nothing on the line
+            self.healthy([RELEASED] + [NOTHING] * after)
+        self.healthy([OWN_SKIP])                                 # the project's own `if:` skipped production
+        self.healthy([RELEASED, OWN_SKIP, NOTHING])
+        person = [*RELEASED]                                     # a person's release and a batch release show the same jobs
+        batch = [GO[0], {**GO[1], "steps": [{"name": release.BATCH_STEP, "conclusion": "success"}]}, GO[2], STARTED]
+        self.healthy([person])
+        self.healthy([batch, NOTHING])
 
-    def test_the_watch_file_is_read_at_the_last_releases_own_commit(self):
-        said, text, gh = self.decide(watches=[named()])
-        self.assertIn(("raw", ".github/workflows/release-watch.yml", LAST), gh.asked)
-
-    def test_a_release_made_on_the_wiring_before_is_not_asked_about(self):
-        from tests.test_release import http
+    def test_a_release_on_the_old_wiring_then_nothing_on_the_new_is_not_held(self):
         from tests.test_watch_apart import OLD_WATCH
-        for watch_file in (OLD_WATCH, http(404)):
-            self.assertEqual(self.decide(watches=[], watch_file=watch_file)[0], {"go": "true", "outcome": "release"})
+        old, new = OTHER, LAST
+        runs, jobs = history(([*GO], old), (NOTHING, new), (NOTHING, new))
+        from tests.test_release import changed
+        gh = Apart(files=[changed("api/orders.py")], runs=runs, jobs=jobs, watch_file={old: OLD_WATCH, new: NEW_WATCH}, release_file=NEW_RELEASE)
+        code, said, text = self.go(gh)
+        self.assertEqual(said, {"go": "true", "outcome": "release"})
+        self.assertIn(("raw", ".github/workflows/release-watch.yml", old), gh.asked)        # it asked about the release, not the nothing runs
 
-    def test_what_cannot_be_read_holds(self):
+    def test_a_release_whose_start_watch_did_not_run_holds_and_names_its_run(self):
+        for kinds in ([UNSTARTED], [UNSTARTED, NOTHING, NOTHING], [[*GO]]):    # skipped, or not listed at all
+            said, text, gh = self.decide(kinds)
+            self.assertEqual(said, {"go": "false", "outcome": "hold"}, kinds)
+            body = gh.sent[0][2]["body"]
+            self.assertIn("its start-watch job did not run", body)
+            self.assertIn("https://github.test/runs/70", body)
+
+    def test_a_release_workflow_with_no_start_watch_beside_a_watch_only_started_by_hand_holds(self):
+        bare = NEW_RELEASE[:NEW_RELEASE.index("  # THE FACTORY'S, for a line whose watch")]
+        said, text, gh = self.decide([[*GO]], release_file=bare)
+        self.assertEqual(said["outcome"], "hold")
+        self.assertIn("no start-watch job", gh.sent[0][2]["body"])
+        # The same with a watch that also starts on workflow_run: its old trigger may have started one. Not held.
+        both = NEW_WATCH.replace("on:\n  workflow_dispatch:", "on:\n  workflow_run:\n    workflows: [release]\n    types: [completed]\n  workflow_dispatch:")
+        self.healthy([[*GO]], release_file=bare, watch_file=both)
+
+    def test_what_cannot_be_told_is_a_note_and_never_a_hold(self):
         from tests.test_release import http
-        for more in ({"watch_file": http(500)}, {"watch_file": "on: [\n"}):
-            said, text, gh = self.decide(watches=[named()], **more)
-            self.assertEqual(said["outcome"], "hold", more)
-            self.assertIn("could not be found out", text)
+        cases = ({"release_file": http(500)}, {"release_file": "jobs: [\n"}, {"watch_file": http(500)},
+                 {"release_file": NEW_RELEASE.replace("  production:\n", "  production:\n    name: ship ${{ inputs.release }}\n")},
+                 {"release_file": NEW_RELEASE.replace("      line: api\n      watch: release-watch.yml", "      line: ${{ vars.LINE }}\n      watch: release-watch.yml")})
+        for more in cases:
+            text = self.healthy([UNSTARTED], noted=True, **more)
+            self.assertIn("note: whether the last release's watch was started could not be", text)
+
+    def test_a_release_made_where_the_watch_did_not_exist_is_not_asked_about(self):
+        self.healthy([UNSTARTED], watch_file=None)
 
     def test_a_persons_start_is_not_held_by_it(self):
-        gh = Apart(runs=[done()], watch_file=NEW_WATCH)
+        from tests.test_release import changed
+        runs, jobs = history(UNSTARTED)
+        gh = Apart(files=[changed("api/orders.py")], runs=runs, jobs=jobs, watch_file=NEW_WATCH, release_file=NEW_RELEASE)
         self.assertEqual(self.go(gh, EVENT="workflow_dispatch", TYPED="release")[1]["go"], "true")
+
+
+class TwoLines(unittest.TestCase):
+    """Two lines released by one workflow, each with its own production and start-watch jobs."""
+
+    RELEASE = """
+name: release
+on: {push: {branches: [main]}}
+jobs:
+  production-api: {runs-on: x, steps: [{run: x}]}
+  production-web: {runs-on: x, steps: [{run: x}]}
+  start-watch-api:
+    needs: production-api
+    if: ${{ !cancelled() && needs.production-api.result == 'success' }}
+    uses: openfactoryfloor/factory/.github/workflows/release-watch-start.yml@%s
+    with: {factory_ref: x, line: api, watch: release-watch.yml}
+  start-watch-web:
+    needs: production-web
+    if: ${{ !cancelled() && needs.production-web.result == 'success' }}
+    uses: openfactoryfloor/factory/.github/workflows/release-watch-start.yml@%s
+    with: {factory_ref: x, line: web, watch: release-watch.yml}
+""" % (SHA, SHA)
+
+    def ask(self, line_id, jobs):
+        gate = lambda ln: {"name": f"gate-{ln} / " + release.GATE_JOB, "conclusion": "success"}       # noqa: E731
+        go = lambda ln, nothing=False: {"name": f"gate-{ln} / " + release.go_job(ln), "conclusion": "success",          # noqa: E731
+                                        "steps": [{"name": release.NOTHING_STEP, "conclusion": "success"}] if nothing else []}
+        both = [gate("api"), go("api"), gate("web"), go("web", nothing=True), *jobs]
+        runs, _ = history(both)
+        gh = Apart(runs=runs, jobs={70: both}, watch_file=NEW_WATCH, release_file=self.RELEASE)
+        gh.without_this_run = True
+        return watch.unwatched(gh, {"id": line_id, "workflow": "deploy.yml", "watch": "release-watch.yml"}, "main", WORKFLOW, None)
+
+    def test_one_released_and_the_other_had_nothing(self):
+        released_api = [{"name": "production-api", "conclusion": "success"}, {"name": "production-web", "conclusion": "skipped"},
+                        {"name": "start-watch-api / " + watch.start_job("api"), "conclusion": "success"}, {"name": "start-watch-web", "conclusion": "skipped"}]
+        self.assertEqual(self.ask("api", released_api), (None, None))
+        self.assertEqual(self.ask("web", released_api), (None, None))         # web's only release point is a nothing: passed over
+        # api's start skipped though production-api succeeded: held, for api alone.
+        broken = [*released_api[:2], {"name": "start-watch-api", "conclusion": "skipped"}, released_api[3]]
+        self.assertIn("did not run", self.ask("api", broken)[0])
+        self.assertEqual(self.ask("web", broken), (None, None))
 
 
 class Newest(unittest.TestCase):

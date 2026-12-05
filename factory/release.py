@@ -241,7 +241,7 @@ def last_release_and_since(gh, line_id: str, branch: str, path: str | None, this
     return (found[0]["head_sha"], found[1]) if found else None
 
 
-def last_release_run(gh, line_id: str, branch: str, path: str | None, this_run: str | None) -> tuple[dict, int] | None:
+def last_release_run(gh, line_id: str, branch: str, path: str | None, this_run: str | None, actual: bool = False) -> tuple[dict, int] | None:
     """GitHub's account of the most recently started other run of this workflow that was a release on this line, or None
     when there is none among the workflow's MAX_RUNS most recent runs (of any kind, on any branch) (a person then releases once by hand, which makes
     one). A failure to read raises, and so does a run missing from GitHub's list: the caller holds.
@@ -255,7 +255,10 @@ def last_release_run(gh, line_id: str, branch: str, path: str | None, this_run: 
     close it is to falling out of the MAX_RUNS looked through (batch.WINDOW).
 
     `this_run` None is a question asked from outside any run (`waiting`, `batch`): no run of its own need be in the
-    list, and every run in view is looked at. Inside a run it is that run's id, and an empty or odd one gives None."""
+    list, and every run in view is looked at. Inside a run it is that run's id, and an empty or odd one gives None.
+
+    `actual` passes over release points in which the gate answered that nothing on the line needed releasing (`nothing`):
+    the newest run in which the line was released. Only the watch's second net asks that (watch.unwatched)."""
     if not path or (this_run is not None and not RUN_ID.fullmatch(this_run)):
         return None                  # which workflow this is, or which run, is not known: nothing can be compared
     name = path.rsplit("/", 1)[1]
@@ -283,7 +286,7 @@ def last_release_run(gh, line_id: str, branch: str, path: str | None, this_run: 
             continue
         if run.get("conclusion") == "success" and run.get("head_branch") == branch:
             jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") or {}).get("jobs")
-            if was_release(run, jobs, gh.repo, branch, path, line_id):
+            if was_release(run, jobs, gh.repo, branch, path, line_id) and not (actual and nothing(jobs, line_id)):
                 releases.append(run)
     if not releases:
         return None
@@ -797,7 +800,9 @@ def decide(env: dict, line_id: str) -> int:
             if answer["release"] is True:
                 # A second net for a release that went out with nothing watching it and nobody told (watch.unwatched).
                 from . import watch
-                missing = watch.unwatched(gh, line, branch, workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo), env.get("GITHUB_RUN_ID") or "")
+                missing, note = watch.unwatched(gh, line, branch, workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo), env.get("GITHUB_RUN_ID") or "")
+                if note:
+                    notes.append(note)
                 if missing:
                     answer = release_gate.held("watch.missing", missing)
     text = summary(line_id, env.get("GITHUB_SHA") or "", answer, notes)

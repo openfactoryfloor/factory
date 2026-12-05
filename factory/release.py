@@ -236,7 +236,13 @@ def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str)
 
 
 def last_release_and_since(gh, line_id: str, branch: str, path: str | None, this_run: str | None) -> tuple[str, int] | None:
-    """The commit of the most recently started other run of this workflow that was a release on this line, or None
+    """See `last_release_run`: the commit, and how many runs in GitHub's list are numbered after that release's run."""
+    found = last_release_run(gh, line_id, branch, path, this_run)
+    return (found[0]["head_sha"], found[1]) if found else None
+
+
+def last_release_run(gh, line_id: str, branch: str, path: str | None, this_run: str | None) -> tuple[dict, int] | None:
+    """GitHub's account of the most recently started other run of this workflow that was a release on this line, or None
     when there is none among the workflow's MAX_RUNS most recent runs (of any kind, on any branch) (a person then releases once by hand, which makes
     one). A failure to read raises, and so does a run missing from GitHub's list: the caller holds.
 
@@ -245,7 +251,7 @@ def last_release_and_since(gh, line_id: str, branch: str, path: str | None, this
     of a workflow are numbered without gaps, so a missing number between this run and the release it rests on means
     a run has been deleted, and the last release is then not known.
 
-    With the commit, how many runs in GitHub's list are numbered after that release's run (this one among them): how
+    With the run, how many runs in GitHub's list are numbered after that release's run (this one among them): how
     close it is to falling out of the MAX_RUNS looked through (batch.WINDOW).
 
     `this_run` None is a question asked from outside any run (`waiting`, `batch`): no run of its own need be in the
@@ -283,7 +289,7 @@ def last_release_and_since(gh, line_id: str, branch: str, path: str | None, this
         return None
     # The most recently STARTED: re-running an old release really does release that old commit again.
     newest = max(releases, key=lambda r: (str(r.get("run_started_at") or r.get("created_at") or ""), r["run_number"]))
-    return newest["head_sha"], len([r for r in runs if r["run_number"] > newest["run_number"]])
+    return newest, len([r for r in runs if r["run_number"] > newest["run_number"]])
 
 
 def changes(gh, last: str, head: str) -> tuple[bool | None, list | None, bool]:
@@ -788,6 +794,12 @@ def decide(env: dict, line_id: str) -> int:
             facts, tier = gather(gh, cfg, line, env)
             notes = facts.pop("notes")
             answer = release_gate.decide(line, cfg, facts, tier)
+            if answer["release"] is True:
+                # A second net for a release that went out with nothing watching it and nobody told (watch.unwatched).
+                from . import watch
+                missing = watch.unwatched(gh, line, branch, workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo), env.get("GITHUB_RUN_ID") or "")
+                if missing:
+                    answer = release_gate.held("watch.missing", missing)
     text = summary(line_id, env.get("GITHUB_SHA") or "", answer, notes)
     if warned:
         text = f"> **{warned}**\n\n" + text

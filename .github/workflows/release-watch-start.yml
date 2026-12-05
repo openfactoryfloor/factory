@@ -9,6 +9,7 @@ name: release-watch-start
 #     production: ...
 #     start-watch:
 #       needs: production
+#       if: ${{ !cancelled() && needs.production.result == 'success' }}     # exactly this
 #       permissions: {actions: write, contents: read, issues: write}
 #       uses: openfactoryfloor/factory/.github/workflows/release-watch-start.yml@<commit>
 #       with:
@@ -20,6 +21,12 @@ name: release-watch-start
 # an event) for a run that a workflow's own token started, so a release the batching timer started was never followed
 # by a watch that waited for `workflow_run`. A workflow's own token may start a `workflow_dispatch` run: that is
 # GitHub's documented exception. So every release is watched however it was started, with no extra credential.
+#
+# THE `if:` ABOVE IS NEEDED. With GitHub's default condition the calling job is skipped whenever ANY job before
+# production was skipped (a second gate, an optional step), production's success notwithstanding. A skipped job
+# does not fail the run, so the release would count as done, unwatched, and nothing here would run to say so. As a
+# second net, the next unattended release holds when the last one has no watch run named for it (factory/watch.py
+# `unwatched`).
 #
 # IF THE WATCH CANNOT BE STARTED the run ends red, so it is not counted as a release, and the went-wrong issue
 # (`watch-failed`, the watch's own kind) is opened, which holds the line's unattended releases until a person closes

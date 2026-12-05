@@ -238,7 +238,10 @@ class StartJob(unittest.TestCase):
         jobs = load(ROOT / "starter/factory-release.yml")["jobs"]
         job = jobs["start-watch"]
         self.assertEqual(job["needs"], "production")
-        self.assertNotIn("if", job)                      # every kind of start: a merge, a person, a batch, the timer
+        # Every kind of start (a merge, a person, a batch, the timer), whatever was skipped before production: GitHub's
+        # default condition would skip this job whenever any earlier job was skipped.
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.production.result == 'success' }}")
+        self.assertTrue(watch.starts_if(job["if"]))
         self.assertTrue(job["uses"].startswith("openfactoryfloor/factory/.github/workflows/release-watch-start.yml@"))
         self.assertEqual(job["with"]["watch"], "release-watch.yml")
         self.assertEqual(job["permissions"], {"actions": "write", "contents": "read", "issues": "write"})
@@ -335,6 +338,28 @@ class GateWaits(unittest.TestCase):
         self.assertIn("could not be found out", why)
 
 
+IF_LINE = "    if: ${{ !cancelled() && needs.production.result == 'success' }}\n"
+
+
+class Condition(unittest.TestCase):
+    def test_only_the_condition_that_runs_after_any_skipped_job_is_taken(self):
+        for good in ("${{ !cancelled() && needs.production.result == 'success' }}", "!cancelled() && needs.production.result == 'success'",
+                     "${{!cancelled()  &&  needs.production.result == 'success'}}", "  !cancelled() &&\n needs.production.result == 'success' "):
+            self.assertTrue(watch.starts_if(good), good)
+        for bad in (None, "", "always()", "success()", "${{ always() }}", "needs.production.result == 'success'",
+                    "!cancelled()", "!cancelled() && needs.production.result == 'success' && false",
+                    "!cancelled() || needs.production.result == 'success'", "!cancelled() && needs.staging.result == 'success'",
+                    "${{ !cancelled() && needs.production.result == 'success' }} extra", True):
+            self.assertFalse(watch.starts_if(bad), bad)
+
+    def test_the_starter_with_the_condition_and_without_its_wrapper_is_read_as_starting_its_watch(self):
+        case = StartsItself()
+        files = case.files()
+        bare = files[".github/workflows/deploy.yml"].replace(IF_LINE, "    if: \"!cancelled() && needs.production.result == 'success'\"\n")
+        self.assertIn("if: \"!cancelled()", bare)
+        self.assertTrue(case.ask({**files, ".github/workflows/deploy.yml": bare})[0])
+
+
 class StartsItself(unittest.TestCase):
     """`release_starts_watch`: for the batching timer, whether a release it starts with its own token is watched."""
 
@@ -376,8 +401,11 @@ class StartsItself(unittest.TestCase):
                            ("no run-name", {".github/workflows/release-watch.yml": watch_text.replace("run-name: watch after release run ${{ inputs.release_run }}", "")}),
                            ("no release_run input", {".github/workflows/release-watch.yml": watch_text.replace("      release_run:", "      other:")}),
                            ("a release without the job", {".github/workflows/deploy.yml": no_job}),
-                           ("the job only sometimes", {".github/workflows/deploy.yml": release_text.replace("  start-watch:\n    needs: production\n",
-                                                                                                         "  start-watch:\n    needs: production\n    if: github.event_name == 'push'\n")}),
+                           ("no if: GitHub skips it after any skipped job", {".github/workflows/deploy.yml": release_text.replace(IF_LINE, "")}),
+                           ("another condition", {".github/workflows/deploy.yml": release_text.replace(IF_LINE, "    if: github.event_name == 'push'\n")}),
+                           ("always()", {".github/workflows/deploy.yml": release_text.replace(IF_LINE, "    if: always()\n")}),
+                           ("the right condition and more", {".github/workflows/deploy.yml": release_text.replace(IF_LINE, IF_LINE.replace(" }}", " && false }}"))}),
+                           ("not after production", {".github/workflows/deploy.yml": release_text.replace("  start-watch:\n    needs: production\n", "  start-watch:\n    needs: gate\n")}),
                            ("another watch", {".github/workflows/deploy.yml": release_text.replace("watch: release-watch.yml ", "watch: other.yml ")}),
                            ("another line", {".github/workflows/deploy.yml": release_text.replace("line: api", "line: web")}),
                            ("not YAML", {".github/workflows/deploy.yml": "jobs: [\n"}),
@@ -399,3 +427,76 @@ class Record(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- the second net: the next gate holds when the last release went out with nothing watching it ---
+
+NEW_WATCH = (ROOT / "starter/factory-release-watch.yml").read_text().replace("COMMIT", SHA).replace("CHANGE-line-id", "api")
+
+
+def named(of=77, branch="main", event="workflow_dispatch", made="2026-01-15T11:00:00Z"):
+    return {**watch_run(400, 9, of=of, event=event, branch=branch, made=made), "status": "completed", "conclusion": "success"}
+
+
+class SecondNet(Command):
+    def decide(self, **more):
+        from tests.test_release import changed
+        more.setdefault("watch_file", NEW_WATCH)
+        gh = Apart(files=[changed("api/orders.py")], runs=[done()], **more)
+        code, said, text = self.go(gh)
+        return said, text, gh
+
+    def test_a_release_with_its_watch_named_for_it_lets_the_next_go(self):
+        for watches in ([named()], [named(event="workflow_run", branch="other")]):
+            self.assertEqual(self.decide(watches=watches)[0], {"go": "true", "outcome": "release"}, watches)
+
+    def test_a_release_nothing_watched_holds_the_next_and_a_person_is_told(self):
+        for watches in ([], [named(of=76)], [named(branch="someones-branch")], [named(event="push")],
+                        [named(made="2025-12-31T23:00:00Z")]):          # a watch of an earlier attempt of the run
+            said, text, gh = self.decide(watches=watches)
+            self.assertEqual(said, {"go": "false", "outcome": "hold"}, watches)
+            self.assertIn("went out with nothing watching it", text)
+            self.assertIn("start-watch", gh.sent[0][2]["body"])
+
+    def test_the_watch_file_is_read_at_the_last_releases_own_commit(self):
+        said, text, gh = self.decide(watches=[named()])
+        self.assertIn(("raw", ".github/workflows/release-watch.yml", LAST), gh.asked)
+
+    def test_a_release_made_on_the_wiring_before_is_not_asked_about(self):
+        from tests.test_release import http
+        from tests.test_watch_apart import OLD_WATCH
+        for watch_file in (OLD_WATCH, http(404)):
+            self.assertEqual(self.decide(watches=[], watch_file=watch_file)[0], {"go": "true", "outcome": "release"})
+
+    def test_what_cannot_be_read_holds(self):
+        from tests.test_release import http
+        for more in ({"watch_file": http(500)}, {"watch_file": "on: [\n"}):
+            said, text, gh = self.decide(watches=[named()], **more)
+            self.assertEqual(said["outcome"], "hold", more)
+            self.assertIn("could not be found out", text)
+
+    def test_a_persons_start_is_not_held_by_it(self):
+        gh = Apart(runs=[done()], watch_file=NEW_WATCH)
+        self.assertEqual(self.go(gh, EVENT="workflow_dispatch", TYPED="release")[1]["go"], "true")
+
+
+class Newest(unittest.TestCase):
+    """A hand-started watch reads every later run until it finds a release, however many released nothing."""
+
+    def test_a_newer_release_behind_many_runs_that_released_nothing_is_found(self):
+        newer = released(ident=78, sha=HEAD, at="2026-01-15T11:59:00Z", began="2026-01-15T11:58:10Z")
+        quiet = [released(ident=n, sha=HEAD, at="2026-01-15T11:59:30Z", began=f"2026-01-15T11:59:{n - 70:02d}Z") for n in range(79, 110)]
+        jobs = {77: GO, 78: GO, **{n: HELD for n in range(79, 110)}}
+        code, gh, said, calls = started(looks(W), runs=[released(), newer, *quiet], jobs=jobs)
+        self.assertEqual((code, calls), (0, []))
+        self.assertIn("not line api's newest release", said)
+        # Runs that did not succeed cost no reading.
+        failed = [{**r, "conclusion": "failure"} for r in quiet]
+        code, gh, said, calls = started(looks(W), runs=[released(), newer, *failed], jobs=jobs)
+        self.assertFalse([p for p in gh.asked if any(f"actions/runs/{n}/jobs" in p for n in range(79, 110))])
+
+    def test_a_release_no_longer_in_githubs_list_cannot_be_told_newest(self):
+        later = [released(ident=n, sha=HEAD, at="2026-01-15T11:59:30Z", began="2026-01-15T11:59:00Z") for n in range(78, 90)]
+        code, gh, said, calls = started(looks(W), runs=later, jobs={77: GO, **{n: HELD for n in range(78, 90)}})
+        self.assertEqual((code, calls, gh.sent), (1, [], []))
+        self.assertIn("too many runs", said)

@@ -97,8 +97,12 @@ jobs:
   # Starts that watch on this release, however the release was started (a merge, a person, the batching timer), and
   # if it cannot, ends the run red and opens the issue that holds the line. Its job that starts workflows has
   # `actions: write` and nothing else; your production job keeps its own permissions and starts nothing.
+  # Keep the `if:` exactly as it is. Without it, GitHub skips this job whenever ANY earlier job was skipped (an
+  # optional step, a second gate), even though production succeeded; a skipped job does not fail the run, so the
+  # release would count as done with nothing watching it. With it, the job runs whenever production succeeded.
   start-watch:
     needs: production
+    if: ${{ !cancelled() && needs.production.result == 'success' }}
     permissions:
       actions: write
       contents: read

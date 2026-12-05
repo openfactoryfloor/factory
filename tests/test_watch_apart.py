@@ -35,14 +35,24 @@ people:
 NOW = datetime.datetime(2026, 1, 15, 12, 0, 0, tzinfo=datetime.timezone.utc)
 LONG_AGO, JUST_NOW = "2026-01-15T10:00:00Z", "2026-01-15T11:59:30Z"
 LINE = {"id": "api", "workflow": "deploy.yml", "watch": "release-watch.yml"}
+# The watch workflow as it was before 0.91.0: started when the release workflow finished.
+OLD_WATCH = "name: release-watch\non:\n  workflow_run:\n    workflows: [release]\n    types: [completed]\njobs: {}\n"
 
 
 class Apart(Hub):
     """The release workflow's runs as the other tests have them, and beside them the watch workflow's."""
 
-    def __init__(self, watches=(), notes=None, **more):
+    def __init__(self, watches=(), notes=None, watch_file=OLD_WATCH, **more):
         super().__init__(rules=RULES, **more)
-        self.watches, self.notes, self.one = watches, notes or {}, {}
+        self.watches, self.notes, self.one, self.watch_file = watches, notes or {}, {}, watch_file
+
+    def raw_file(self, path, ref):
+        if path == ".github/workflows/release-watch.yml":        # the watch workflow, at a release's commit
+            self.asked.append(("raw", path, ref))
+            if isinstance(self.watch_file, Exception):
+                raise self.watch_file
+            return self.watch_file
+        return super().raw_file(path, ref)
 
     def get(self, path):
         if path.startswith("actions/workflows/release-watch.yml/runs?"):

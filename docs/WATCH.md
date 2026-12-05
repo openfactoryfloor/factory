@@ -118,6 +118,7 @@ Run as a job of the release workflow, the watch keeps the run open until it ends
 ```yaml
   start-watch:
     needs: production
+    if: ${{ !cancelled() && needs.production.result == 'success' }}      # exactly this: see below
     permissions: {actions: write, contents: read, issues: write}
     uses: openfactoryfloor/factory/.github/workflows/release-watch-start.yml@<commit>
     with:
@@ -126,7 +127,7 @@ Run as a job of the release workflow, the watch keeps the run open until it ends
       watch: release-watch.yml
 ```
 
-Give it no `if:`: it must run after every release. Its job that starts the watch has `actions: write` and nothing else, runs no code but the request, and holds none of production's credentials; production gains nothing. **If the watch cannot be started** (the watch workflow does not take `workflow_dispatch`, its name is wrong, GitHub refused), the run ends red, so it is not counted as a release, and the issue `watch-failed` is opened, which holds the line's unattended releases until a person closes it. A release nobody watches never looks finished and well.
+**Keep its `if:` exactly as it is.** Without one, GitHub skips the job whenever any job before production was skipped (a second gate that is not used, an optional step), even though production succeeded; a skipped job does not turn the run red, so the release would count as done with nothing watching it and nobody told. The condition runs it whenever production succeeded, and not in a run that was cancelled. Its job that starts the watch has `actions: write` and nothing else, runs no code but the request, and holds none of production's credentials; production gains nothing. **If the watch cannot be started** (the watch workflow does not take `workflow_dispatch`, its name is wrong, GitHub refused), the run ends red, so it is not counted as a release, and the issue `watch-failed` is opened, which holds the line's unattended releases until a person closes it. A release nobody watches never looks finished and well.
 
 **2. The watch workflow.** It starts only when started (`workflow_dispatch`), and is named by the release run it watches:
 
@@ -196,7 +197,10 @@ What to know:
 - **The watch runs the releasing branch's copy of its workflow and scripts,** the branch the release ran on. (A watch started by `workflow_run`, before 0.91.0, runs the default branch's.) Do not download anything a run produced and execute it.
 - **A change to the watch workflow holds the next release,** as a change to any workflow file does (it holds even if the gate's `not_in_release` names it).
 - **If the watch's run cannot read the release it is for,** it fails and says that nothing is being watched. Nothing is undone and no issue is opened: the red run is how a person sees it.
-- **The gate does not tie a watch to its release.** It waits while any run of the watch workflow is unfinished, which a watch someone else started counts as too: such a start can only make the next release wait, or hold.
+- **The gate waits for any watch.** It waits while any run of the watch workflow is unfinished, which a watch someone else started counts as too: such a start can only make the next release wait, or hold.
+- **The gate holds when the last release was not watched.** A second net, for a release whose `start-watch` job never ran (its condition edited, the job removed) and so said nothing. When a merge would go out unattended, the gate, having waited for the previous watch, looks at the last release: if the watch workflow at that release's own commit takes `workflow_dispatch`, a run of it named `watch after release run <that run's id>` must exist, started from the releasing branch after that run began. If none does, it holds and says so in the waiting issue: check the live system, put the `start-watch` job right, and release by hand (a release by hand is watched, and becomes the last release). If it cannot tell, it holds. A release made on the wiring before 0.91.0 is not asked about. Nobody without write access to the repository can start, name or delete a run, so nobody outside can make this hold.
+- **A run cancelled after production** is not a release (it did not succeed), so the next gate judges what it carried again; but nothing starts its watch and no issue is opened. Cancel a release run only before production, or look at the live system yourself.
+- **A cloud role the watch assumes must trust the releasing branch.** The watch now runs from the releasing branch, started by `workflow_dispatch`, where before it ran from the default branch, started by `workflow_run`. If the role's trust names a branch (an OIDC subject such as `repo:OWNER/REPO:ref:refs/heads/main`) it must be the releasing branch's; if it names the event, it must allow `workflow_dispatch`. Let it trust only that branch: anyone who can write can start the watch on another branch with a workflow file of their own, and that run must not get the role.
 - **A watch started some other way is not a new way to undo.** Without the checks above, anyone who could start the watch could have it watch an old release and undo it during an unrelated fault. With them, the most a hostile start can do is watch the newest release within its first hour, which the release's own watch is already doing: the later of the two stands down.
 
 ## Before 0.91.0: started by `workflow_run`
@@ -207,14 +211,15 @@ A watch on that wiring keeps working exactly as before for releases started by a
 
 **To move**, in one pull request, with both commit ids moved to 0.91.0 or later:
 
-1. In the release workflow, add the `start-watch` job above, after `production`, with no `if:`, naming the line and the watch workflow's file name.
+1. In the release workflow, add the `start-watch` job above, after `production`, naming the line and the watch workflow's file name, with its `if:` exactly as shown. Without it GitHub skips the job whenever any earlier job was skipped, and the release goes out unwatched with the run still green.
 2. In the watch workflow, replace the `workflow_run:` trigger (its `workflows:` and `types:` lines) with the `workflow_dispatch:` trigger and its `release_run` input, add the `run-name:` line exactly as above, and set `RELEASE_RUN` from `${{ inputs.release_run }}`.
 3. Remove the watch workflow's `concurrency:` group, which was keyed on the `workflow_run` event: two watches of one release are now told apart by the watch itself.
 4. Raise the watch job's `timeout-minutes` by ten: the watch may wait up to ten minutes for the release run to finish.
 5. Check that the line names `watch:` in the factory file, and that its gate has `open_action: watch-failed`.
-6. After it merges, make one small release and look at its run: its last job, `start-watch / factory-release-watch-start`, succeeded, and one run of the watch workflow, named `watch after release run <that run's id>`, is watching it.
+6. After it merges, make one small release and look at its run: its last job, `start-watch / factory-release-watch-start`, succeeded, and one run of the watch workflow, named `watch after release run <that run's id>`, is watching it. **A `start-watch` that shows as skipped is the failure to look for**: a green release run with no watch run named for it means the wiring is wrong, and that release is not watched.
+7. If the watch assumes a cloud role, move the role's trust to the releasing branch and `workflow_dispatch` (above) in the same pull request; otherwise the first watch cannot reach the live system and ends "could not tell".
 
-Half moved, it is still safe. A release workflow with the new job and a watch workflow that does not take `workflow_dispatch` cannot start the watch: the release ends red and the issue holds the line (the old watch still watches releases started by a merge or a person). A watch workflow that takes both triggers gets two runs for a merge's release; the `workflow_run` one stands down.
+**Move the two files in one pull request.** Half moved one way, it is safe: a release workflow with the new job and a watch workflow that does not take `workflow_dispatch` cannot start the watch, so the release ends red and the issue holds the line (the old watch still watches releases started by a merge or a person). A watch workflow that takes both triggers gets two runs for a merge's release; the `workflow_run` one stands down. **Half moved the other way, it is not:** a watch workflow moved to `workflow_dispatch` alone, with a release workflow that has no `start-watch` job, is started by nothing, and the release goes out green and unwatched. That order must never land alone. The gate's second net (above) then holds the next unattended release, but the release already out has had no watch.
 
 ## What is not built
 

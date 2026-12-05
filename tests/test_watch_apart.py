@@ -35,30 +35,14 @@ people:
 NOW = datetime.datetime(2026, 1, 15, 12, 0, 0, tzinfo=datetime.timezone.utc)
 LONG_AGO, JUST_NOW = "2026-01-15T10:00:00Z", "2026-01-15T11:59:30Z"
 LINE = {"id": "api", "workflow": "deploy.yml", "watch": "release-watch.yml"}
-# The watch workflow as it was before 0.91.0: started when the release workflow finished.
-OLD_WATCH = "name: release-watch\non:\n  workflow_run:\n    workflows: [release]\n    types: [completed]\njobs: {}\n"
 
 
 class Apart(Hub):
     """The release workflow's runs as the other tests have them, and beside them the watch workflow's."""
 
-    def __init__(self, watches=(), notes=None, watch_file=OLD_WATCH, release_file=None, **more):
+    def __init__(self, watches=(), notes=None, **more):
         super().__init__(rules=RULES, **more)
-        self.watches, self.notes, self.one, self.watch_file, self.release_file = watches, notes or {}, {}, watch_file, release_file
-
-    def raw_file(self, path, ref):
-        """The two workflow files at a release's commit: each a text, an error, or {commit: either}."""
-        for name, given in ((".github/workflows/release-watch.yml", self.watch_file), (WORKFLOW, self.release_file)):
-            if path == name:
-                self.asked.append(("raw", path, ref))
-                said = given.get(ref) if isinstance(given, dict) else given
-                if said is None:
-                    from tests.test_release import http
-                    raise http(404)
-                if isinstance(said, Exception):
-                    raise said
-                return said
-        return super().raw_file(path, ref)
+        self.watches, self.notes, self.one = watches, notes or {}, {}
 
     def get(self, path):
         if path.startswith("actions/workflows/release-watch.yml/runs?"):

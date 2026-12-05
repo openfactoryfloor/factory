@@ -73,7 +73,6 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
 
 from . import config, release, release_gate
@@ -417,93 +416,6 @@ def release_starts_watch(gh, line: dict, branch: str) -> bool:
             for job in jobs.values())
     except Exception:  # noqa: BLE001  not known is not "watched"
         return False
-
-
-START_JOB = "factory-release-watch-start"       # the release-watch-start workflow's job that starts the watch
-
-
-def start_job(line_id: str) -> str:
-    """Its name for this line, as the job list shows it after `<the calling job> / `."""
-    return f"{START_JOB} ({line_id})"
-
-
-def unwatched(gh, line: dict, branch: str, path: str | None, this_run: str) -> tuple[str | None, str | None]:
-    """(why the next unattended release must hold, a note for the gate's summary). Asked by the gate (release.decide)
-    after it has waited for the previous watch, on a line that names `watch`.
-
-    The first net is the release's own start-watch job: if it cannot start the watch, the run is red and an issue
-    holds the line. This is the second, for a release in which that job never ran and so said nothing (its condition
-    edited, the job removed). It holds only on positive evidence, read from the newest run in which the line was
-    actually released (release.last_release_run with `actual`: a run whose gate answered "nothing to release" is passed
-    over) and from the two workflow files at that run's own commit:
-
-    - the watch workflow there takes `workflow_dispatch` with a `release_run` input (a release made on the wiring
-      before 0.91.0 is never asked about), and
-    - in that run no job `<caller> / factory-release-watch-start (<line>)` succeeded, and either
-      - the release workflow there has a job calling release-watch-start for this line, and every job that one
-        `needs` succeeded in the run's newest attempt: so the start job should have run and did not; or
-      - the release workflow there has no job calling release-watch-start at all, and the watch workflow does not
-        also start on `workflow_run`: so nothing could have started the watch.
-
-    Whatever cannot be told (a needed job named from an expression or not in the run, a file that cannot be read or
-    understood, GitHub not answering) is a note and NOT a hold: a second net that held a healthy line, and kept holding
-    it, would be worse than none. It says only that the start of the watch did not run; a watch that was started and
-    then refused, failed or was cancelled is not its business. Nobody without write access can change what a run's
-    jobs show, so nobody outside can make it hold."""
-    try:
-        found = release.last_release_run(gh, line["id"], branch, path, this_run, actual=True)
-        if not found:
-            return None, None
-        run = found[0]
-        try:
-            watcher = config.read_yaml(gh.raw_file(".github/workflows/" + line["watch"], run["head_sha"]))
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return None, None    # no watch workflow at that release's commit: there was nothing to start
-            raise
-        if not dispatchable(watcher):
-            return None, None
-        releaser = config.read_yaml(gh.raw_file(run["path"], run["head_sha"]))
-        declared = releaser.get("jobs") if isinstance(releaser, dict) else None
-        if not isinstance(declared, dict):
-            raise ValueError("the release workflow's jobs could not be read")
-        jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") or {}).get("jobs")
-        if not isinstance(jobs, list) or not all(isinstance(j, dict) for j in jobs):
-            raise ValueError("the release run's jobs could not be read")
-        if any(str(j.get("name") or "").endswith(" / " + start_job(line["id"])) and j.get("conclusion") == "success" for j in jobs):
-            return None, None
-        page = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else f"run {run['run_number']} of {line['workflow']}"
-        starters = {k: j for k, j in declared.items() if isinstance(j, dict) and STARTER.fullmatch(str(j.get("uses") or ""))}
-        mine = {k: j for k, j in starters.items() if isinstance(j.get("with"), dict) and j["with"].get("line") == line["id"]}
-        if not starters:
-            on = watcher.get("on", watcher.get(True))
-            if isinstance(on, dict) and "workflow_run" in on:
-                return None, None    # its old trigger may have started a watch: not known either way
-            return (f"the last release of line {line['id']} ({page}) went out with nothing to start its watch: at that commit the watch workflow "
-                    f"{line['watch']} starts only when started, and the release workflow has no start-watch job. Check the live system yourself, "
-                    "add the start-watch job to the release workflow (docs/WATCH.md), then release by hand."), None
-        if not mine:
-            return None, f"whether the last release's watch was started could not be told: no start-watch job names line {line['id']} plainly"
-        attempt = run.get("run_attempt")
-        newest = [j for j in jobs if j.get("run_attempt") == attempt] if type(attempt) is int and any(j.get("run_attempt") == attempt for j in jobs) else jobs
-        for key, job in mine.items():
-            needs = job.get("needs")
-            needs = [needs] if isinstance(needs, str) else needs
-            if not isinstance(needs, list) or not needs:
-                return None, "whether the last release's watch was started could not be told: its start-watch job needs nothing"
-            for need in needs:
-                named = (declared.get(need) or {}).get("name", need) if isinstance(declared.get(need), dict) else None
-                if not isinstance(named, str) or "${{" in named:
-                    return None, "whether the last release's watch was started could not be told: a job its start-watch job needs is named from an expression"
-                said = [j.get("conclusion") for j in newest if j.get("name") == named]
-                if said != ["success"]:
-                    return None, None   # a job it needs did not run or did not succeed (`production` skipped): the start was rightly skipped
-        return (f"the last release of line {line['id']} ({page}) went out and its start-watch job did not run, though every job it needs "
-                "succeeded: its watch was never started, and nothing said so. Its condition must be exactly the one in docs/WATCH.md. "
-                "Check the live system yourself, put the start-watch job right, then release by hand: a release by hand starts its watch, "
-                "and becomes the last release."), None
-    except Exception as e:  # noqa: BLE001  not known is a note, never a hold: see above
-        return None, f"whether the last release's watch was started could not be found out ({getattr(e, 'code', type(e).__name__)})"
 
 
 def title(line_id: str) -> str:

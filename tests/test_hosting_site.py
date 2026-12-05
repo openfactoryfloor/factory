@@ -22,7 +22,7 @@ OURS = [{"Key": "project", "Value": "factory"}, {"Key": "factory-site", "Value":
 CREATE = ("create", "org", "--domain", "openfactoryfloor.org", "--zone", ZONE, "--www")
 CONTACT = ("contact", "org", "--zone", ZONE)
 OWNER = "owner@example.net"
-IDS = "repo:theaiengineers@361972261/factory@1474493726"          # GitHub's subject prefix that carries numeric ids
+IDS = "repo:openfactoryfloor@365155074/factory@1474493726"          # GitHub's subject prefix that carries numeric ids
 ALLOWED = {"configure get", tool.serverless.CLI_ASK, *(f"{service} {ask}" for service, asks in tool.ASKS.items() for ask in asks)}
 ASKING = ("describe-", "get-", "list-", "head-")
 
@@ -615,7 +615,7 @@ class Create(unittest.TestCase):
 
     def test_plan_asks_nothing(self):
         cloud = Cloud()
-        for argv in (CREATE, CONTACT, ("publisher", "org", "--repo", "theaiengineers/factory"), ("publish", "org", "--from", str(ROOT / "site" / "src"), "--plan")):
+        for argv in (CREATE, CONTACT, ("publisher", "org", "--repo", "openfactoryfloor/factory"), ("publish", "org", "--from", str(ROOT / "site" / "src"), "--plan")):
             code, out, err = run(cloud, *argv, *(("--plan",) if "--plan" not in argv else ()))
             self.assertEqual(cloud.asked, [], argv)
         code, out, err = run(cloud, *CREATE, "--plan")
@@ -998,7 +998,7 @@ class Publisher(unittest.TestCase):
         cloud = Cloud()
         made(cloud)
         cloud.providers.append(f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com")
-        code, out, err = run(cloud, "publisher", "org", "--repo", "theaiengineers/factory")
+        code, out, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory")
         self.assertEqual(code, 0, err)
         role = cloud.roles["factory-site-org-publisher"]
         (did, dist), = cloud.dists.items()
@@ -1006,7 +1006,7 @@ class Publisher(unittest.TestCase):
         self.assertEqual(statement["Action"], "sts:AssumeRoleWithWebIdentity")
         self.assertEqual(statement["Principal"], {"Federated": cloud.providers[0]})
         self.assertEqual(statement["Condition"], {"StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-                                                                   "token.actions.githubusercontent.com:sub": "repo:theaiengineers/factory:ref:refs/heads/main"}})
+                                                                   "token.actions.githubusercontent.com:sub": "repo:openfactoryfloor/factory:ref:refs/heads/main"}})
         self.assertEqual(list(role["inline"]), ["publish-own-site"])
         self.assertEqual(role["inline"]["publish-own-site"]["Statement"], [
             {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:GetBucketTagging"], "Resource": f"arn:aws:s3:::{BUCKET}"},
@@ -1018,12 +1018,12 @@ class Publisher(unittest.TestCase):
     def test_no_provider_is_made_unless_asked(self):
         cloud = Cloud()
         made(cloud)
-        code, _, err = run(cloud, "publisher", "org", "--repo", "theaiengineers/factory")
+        code, _, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory")
         self.assertEqual(code, 2)
         self.assertIn("aws iam create-open-id-connect-provider", err)
         self.assertEqual(cloud.providers, [])
         self.assertNotIn("factory-site-org-publisher", cloud.roles)
-        code, _, err = run(cloud, "publisher", "org", "--repo", "theaiengineers/factory", "--make-provider")
+        code, _, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory", "--make-provider")
         self.assertEqual(code, 0, err)
         self.assertEqual(len(cloud.providers), 1)
 
@@ -1040,40 +1040,40 @@ class Publisher(unittest.TestCase):
 
     def test_a_subject_prefix_with_ids_is_used(self):
         cloud = self.ready()
-        code, out, err = run(cloud, "publisher", "org", "--repo", "theaiengineers/factory", "--subject-prefix", IDS)
+        code, out, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory", "--subject-prefix", IDS)
         self.assertEqual(code, 0, err)
         self.assertEqual(self.subject(cloud), IDS + ":ref:refs/heads/main")
         self.assertIn(IDS + ":ref:refs/heads/main", out)
 
     def test_the_plain_prefix_and_another_case_are_accepted(self):
-        for prefix in ("repo:theaiengineers/factory", "repo:TheAIEngineers@361972261/Factory@1474493726"):
+        for prefix in ("repo:openfactoryfloor/factory", "repo:OpenFactoryFloor@365155074/Factory@1474493726"):
             cloud = self.ready()
-            code, _, err = run(cloud, "publisher", "org", "--repo", "theaiengineers/factory", "--subject-prefix", prefix)
+            code, _, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory", "--subject-prefix", prefix)
             self.assertEqual(code, 0, err)
             self.assertEqual(self.subject(cloud), prefix + ":ref:refs/heads/main")
 
     def test_a_bad_prefix_is_refused_before_aws_is_asked(self):
-        for bad in ("repo:someoneelse@361972261/factory@1474493726", "repo:theaiengineers@361972261/other@1474493726",
-                    "repo:theaiengineers@*/factory@*", "repo:theaiengineers@361972261/factory@147449372?", "repo:*",
-                    "repo:theaiengineers@361972261/factory@1474493726:ref:refs/heads/x", "repo:theaiengineers/factory:ref:refs/heads/main",
-                    "repo:theaiengineers@361972261/factory@1474493726:environment:x",
-                    " repo:theaiengineers/factory", "repo:theaiengineers/factory ", "repo:theaiengineers@361972261 /factory@1474493726",
-                    "repo:theaiengineers@361972261/factory", "repo:theaiengineers/factory@1474493726",
-                    "theaiengineers/factory", "repo:theaiengineers@/factory@", "repo:theaiengineers@١٢/factory@١٢", ""):
+        for bad in ("repo:someoneelse@365155074/factory@1474493726", "repo:openfactoryfloor@365155074/other@1474493726",
+                    "repo:openfactoryfloor@*/factory@*", "repo:openfactoryfloor@365155074/factory@147449372?", "repo:*",
+                    "repo:openfactoryfloor@365155074/factory@1474493726:ref:refs/heads/x", "repo:openfactoryfloor/factory:ref:refs/heads/main",
+                    "repo:openfactoryfloor@365155074/factory@1474493726:environment:x",
+                    " repo:openfactoryfloor/factory", "repo:openfactoryfloor/factory ", "repo:openfactoryfloor@365155074 /factory@1474493726",
+                    "repo:openfactoryfloor@365155074/factory", "repo:openfactoryfloor/factory@1474493726",
+                    "openfactoryfloor/factory", "repo:openfactoryfloor@/factory@", "repo:openfactoryfloor@١٢/factory@١٢", ""):
             for plan in ((), ("--plan",)):
                 cloud = self.ready()
                 before = len(cloud.asked)
-                code, _, err = run(cloud, "publisher", "org", "--repo", "theaiengineers/factory", "--subject-prefix", bad, *plan)
+                code, _, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory", "--subject-prefix", bad, *plan)
                 self.assertEqual(code, 2, bad)
                 self.assertIn("--subject-prefix", err)
                 self.assertEqual(cloud.asked[before:], [], bad)
 
     def test_an_existing_role_has_its_trust_brought_up_to_date(self):
         cloud = self.ready()
-        run(cloud, "publisher", "org", "--repo", "theaiengineers/factory")
-        self.assertEqual(self.subject(cloud), "repo:theaiengineers/factory:ref:refs/heads/main")
+        run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory")
+        self.assertEqual(self.subject(cloud), "repo:openfactoryfloor/factory:ref:refs/heads/main")
         before = len(cloud.did)
-        code, out, err = run(cloud, "publisher", "org", "--repo", "theaiengineers/factory", "--subject-prefix", IDS)
+        code, out, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory", "--subject-prefix", IDS)
         self.assertEqual(code, 0, err)
         self.assertEqual(self.subject(cloud), IDS + ":ref:refs/heads/main")
         self.assertEqual(sorted({" ".join(a[:2]) for a in cloud.did[before:]}), ["iam put-role-policy", "iam update-assume-role-policy"])
@@ -1081,26 +1081,26 @@ class Publisher(unittest.TestCase):
 
     def test_an_unchanged_role_keeps_its_trust(self):
         cloud = self.ready()
-        run(cloud, "publisher", "org", "--repo", "theaiengineers/factory", "--subject-prefix", IDS)
+        run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory", "--subject-prefix", IDS)
         before = len(cloud.did)
-        code, out, err = run(cloud, "publisher", "org", "--repo", "theaiengineers/factory", "--subject-prefix", IDS)
+        code, out, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory", "--subject-prefix", IDS)
         self.assertEqual(code, 0, err)
         self.assertNotIn("iam update-assume-role-policy", {" ".join(a[:2]) for a in cloud.did[before:]})
         self.assertNotIn("Updated who may take the role", out)
 
     def test_a_role_not_its_own_is_still_refused(self):
         cloud = self.ready()
-        run(cloud, "publisher", "org", "--repo", "theaiengineers/factory")
+        run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory")
         cloud.roles["factory-site-org-publisher"]["attached"] = [{"PolicyArn": "arn:aws:iam::aws:policy/AdministratorAccess"}]
         before = len(cloud.did)
-        code, _, err = run(cloud, "publisher", "org", "--repo", "theaiengineers/factory", "--subject-prefix", IDS)
+        code, _, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory", "--subject-prefix", IDS)
         self.assertEqual(code, 2)
         self.assertIn("did not make", err)
         self.assertEqual(cloud.did[before:], [])
 
     def test_plan_shows_the_subject(self):
         cloud = Cloud()
-        code, out, err = run(cloud, "publisher", "org", "--repo", "theaiengineers/factory", "--subject-prefix", IDS, "--plan")
+        code, out, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory", "--subject-prefix", IDS, "--plan")
         self.assertEqual(code, 0, err)
         self.assertEqual(cloud.asked, [])
         self.assertIn("aws iam create-role", out)
@@ -1117,7 +1117,7 @@ class Delete(unittest.TestCase):
         (root / "404.html").write_bytes(b"x")
         run(cloud, "publish", "org", "--from", str(root))
         cloud.providers.append(f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com")
-        run(cloud, "publisher", "org", "--repo", "theaiengineers/factory")
+        run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory")
         run(cloud, *CONTACT)
         return cloud
 

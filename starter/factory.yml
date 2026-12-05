@@ -1,7 +1,7 @@
 # Starter factory file for stage 1: tests, then an independent review.
 # Copy it to the root of your repository as `factory.yml` and replace every value marked CHANGE.
-# What each key means: https://github.com/theaiengineers/factory/blob/main/spec/factory-file.md
-# How to fill it in:   https://github.com/theaiengineers/factory/blob/main/docs/SETUP.md
+# What each key means: https://github.com/openfactoryfloor/factory/blob/main/spec/factory-file.md
+# How to fill it in:   https://github.com/openfactoryfloor/factory/blob/main/docs/SETUP.md
 
 spec: factory/0.1
 factory: CHANGE-your-organisation       # a name for the group of repositories run this way; the organisation's name will do
@@ -25,7 +25,7 @@ intake:
     # CHANGE to the file or files your repository uses, or delete the line if it has none. Needs v0.5.0 or later.
     never_skip: ["**/AGENTS.md", "**/CLAUDE.md"]
     # To let the automatic reviewer's record count, uncomment these lines and add starter/factory-reviewer.yml.
-    # See https://github.com/theaiengineers/factory/blob/main/docs/AUTOMATIC_REVIEWER.md
+    # See https://github.com/openfactoryfloor/factory/blob/main/docs/AUTOMATIC_REVIEWER.md
     # automatic:
     #   account: github-actions[bot]
     #   passes: [code]          # add high to let its pass stand for high-risk changes too

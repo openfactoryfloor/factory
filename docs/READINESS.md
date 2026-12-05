@@ -39,7 +39,7 @@ gh repo view OWNER/REPO --json defaultBranchRef,visibility,isFork
 
 ### A1. GitHub Actions may run a workflow from another organisation
 
-The gate is a workflow that lives in `theaiengineers/factory` and is called from the repository's own workflow.
+The gate is a workflow that lives in `openfactoryfloor/factory` and is called from the repository's own workflow.
 
 ```
 gh api repos/OWNER/REPO/actions/permissions
@@ -48,7 +48,7 @@ gh api repos/OWNER/REPO/actions/permissions/selected-actions     # only when all
 
 - Ready: `enabled` is true and `allowed_actions` is `all`.
 - Gap: Actions are off, or `allowed_actions` is `local_only`. An administrator has to allow outside workflows.
-- Unknown: `allowed_actions` is `selected`. The gate needs two things allowed: the workflow in `theaiengineers/factory`, and `actions/checkout`, which that workflow uses (`github_owned_allowed`, or a pattern for it). Report what the selected list holds and say that only a run settles it: step 9 of the setup guide.
+- Unknown: `allowed_actions` is `selected`. The gate needs two things allowed: the workflow in `openfactoryfloor/factory`, and `actions/checkout`, which that workflow uses (`github_owned_allowed`, or a pattern for it). Report what the selected list holds and say that only a run settles it: step 9 of the setup guide.
 - Unknown: the commands answer 403 or 404. They need an administrator.
 
 An organisation or enterprise can set a stricter policy than the repository shows. If the repository belongs to one, say that this was not checked unless you could read it (`gh api orgs/ORG/actions/permissions`, which needs an organisation owner).

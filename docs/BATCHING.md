@@ -128,7 +128,7 @@ If the step cannot run at all (the machine never starts, say), staging and the g
 jobs:
   start:
     permissions: { contents: read, actions: read }
-    uses: theaiengineers/factory/.github/workflows/release-start.yml@<commit>
+    uses: openfactoryfloor/factory/.github/workflows/release-start.yml@<commit>
     with:
       factory_ref: <the same commit>
       line: api
@@ -141,7 +141,7 @@ jobs:
     needs: [start, staging]
     if: needs.start.outputs.release != 'false'
     permissions: { contents: read, issues: write, actions: read }
-    uses: theaiengineers/factory/.github/workflows/release-gate.yml@<commit>
+    uses: openfactoryfloor/factory/.github/workflows/release-gate.yml@<commit>
     with:
       factory_ref: <the same commit>
       line: api
@@ -270,7 +270,7 @@ concurrency: { group: factory-release-timer, cancel-in-progress: false }
 jobs:
   timer:
     permissions: { contents: read, actions: write, issues: write }
-    uses: theaiengineers/factory/.github/workflows/release-timer.yml@<commit>
+    uses: openfactoryfloor/factory/.github/workflows/release-timer.yml@<commit>
     with:
       factory_ref: <the same commit>
       # line: api                    # one line only; left out, every line that batches

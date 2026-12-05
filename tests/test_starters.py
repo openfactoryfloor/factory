@@ -142,7 +142,7 @@ class AfterThePullRequestWorkflow(unittest.TestCase):
                 for step in job.get("steps") or []:
                     if str(step.get("uses", "")).startswith("actions/checkout@"):
                         self.assertEqual((step["with"]["repository"], step["with"]["persist-credentials"]),
-                                         ("theaiengineers/factory", False), path.name)
+                                         ("openfactoryfloor/factory", False), path.name)
 
     def test_the_pull_request_is_found_through_the_api_when_started_by_workflow_run(self):
         gate = load(WORKFLOWS / "review-gate.yml")["jobs"]["gate"]

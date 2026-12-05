@@ -8,6 +8,8 @@ Open Factory Floor is an open-source project created by [The AI Engineers](https
 
 **Status: early, and usable.** Every station Open Factory Floor itself provides now runs: the independent review check, the release decision, the watch afterwards with undo, and the record. They have been proven on throwaway projects and run beside one production system; none has long real use yet. The specs are still drafts.
 
+**The repository has moved.** On 5 December 2026 it moved from theaiengineers/factory to openfactoryfloor/factory. Web links and git remotes to the old address are redirected. A workflow that calls the factory's reusable workflows with `uses: theaiengineers/factory/...` is not: it will not start until its `uses:` lines say `openfactoryfloor/factory/...` (the same commit ids work). A checkout step with `repository: theaiengineers/factory` is redirected, but change it too. [The setup guide](docs/SETUP.md#keeping-it-running) has the one command that does both.
+
 ## What runs today
 
 The independent-review gate. It reads the risk rules from your `factory.yml`, works out whether a pull request needs a review, and sets a commit status that passes only when a reviewer has recorded a pass for the exact head commit. See [docs/REVIEW_STANDARD.md](docs/REVIEW_STANDARD.md) for the record a reviewer leaves, and the comment at the top of [.github/workflows/review-gate.yml](.github/workflows/review-gate.yml) for the few lines that add it to a repository.

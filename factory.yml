@@ -1,7 +1,7 @@
 # This repository runs on itself. See spec/factory-file.md.
 spec: factory/0.1
-factory: theaiengineers
-building: theaiengineers/factory
+factory: openfactoryfloor
+building: openfactoryfloor/factory
 branch: main
 
 intake:

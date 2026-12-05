@@ -1,5 +1,5 @@
 # Starter workflow for the hopper review. Copy it to `.github/workflows/factory-hopper-review.yml` in your repository.
-# What it does and what it costs: https://github.com/theaiengineers/factory/blob/main/docs/HOPPER_REVIEW.md
+# What it does and what it costs: https://github.com/openfactoryfloor/factory/blob/main/docs/HOPPER_REVIEW.md
 #
 # Replace COMMIT, in BOTH places, with the full 40-character commit id of the Open Factory Floor version you are adopting
 # (v0.24.0 or later). It needs hoppers named in factory.yml, and one repository secret for the model:
@@ -21,7 +21,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-    uses: theaiengineers/factory/.github/workflows/hopper-review.yml@COMMIT
+    uses: openfactoryfloor/factory/.github/workflows/hopper-review.yml@COMMIT
     with:
       factory_ref: COMMIT
     secrets:

@@ -1,7 +1,7 @@
 # Starter workflow for the reviewer health check. Copy it to `.github/workflows/factory-reviewer-health.yml` in your
 # repository if you use the automatic reviewer. Once a month it checks that the reviewer can still reach its model and
 # opens an issue when it cannot, so an expired credential is not found out by accident:
-#   https://github.com/theaiengineers/factory/blob/main/docs/AUTOMATIC_REVIEWER.md#when-the-credential-stops-working
+#   https://github.com/openfactoryfloor/factory/blob/main/docs/AUTOMATIC_REVIEWER.md#when-the-credential-stops-working
 #
 # Replace the placeholder after `@` and after `factory_ref:` (the same value, in BOTH places) with the full
 # 40-character commit id of the Open Factory Floor version you are adopting: v0.4.0 or later. Use the same one as your gate.
@@ -26,7 +26,7 @@ jobs:
     permissions:
       contents: read
       issues: write
-    uses: theaiengineers/factory/.github/workflows/reviewer-health.yml@COMMIT
+    uses: openfactoryfloor/factory/.github/workflows/reviewer-health.yml@COMMIT
     with:
       factory_ref: COMMIT
     secrets:

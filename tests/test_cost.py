@@ -239,7 +239,7 @@ class Costs(unittest.TestCase):
                 "jobs:\n  gate:\n    uses: ./.github/workflows/review-gate.yml\n    with:\n      factory_ref: main\n",                       # the factory's own repository
                 "jobs:\n  gate:\n    uses: someone/our-copy/.github/workflows/review-gate.yml@abc\n    with:\n      factory_ref: abc\n")       # a copy kept under another name
         theirs = ("jobs:\n  lint:\n    runs-on: ubuntu-latest\n",
-                  "# We used to call theaiengineers/factory/.github/workflows/review-gate.yml@abc here.\njobs:\n  lint:\n    runs-on: ubuntu-latest\n",
+                  "# We used to call openfactoryfloor/factory/.github/workflows/review-gate.yml@abc here.\njobs:\n  lint:\n    runs-on: ubuntu-latest\n",
                   "#   uses: someone/factory/.github/workflows/review-gate.yml@abc\n#   run: python3 -m factory.review_gate\njobs: {}\n",
                   "jobs:\n  lint:\n    runs-on: ubuntu-latest   # not python3 -m factory.review_gate\n",
                   "jobs:\n  lint:\n    name: see someone/factory/.github/workflows/review-gate.yml@abc\n",                                     # named, not called

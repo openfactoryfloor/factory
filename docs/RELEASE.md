@@ -26,7 +26,7 @@ jobs:
   gate:
     needs: staging
     permissions: { contents: read, issues: write, actions: read }
-    uses: theaiengineers/factory/.github/workflows/release-gate.yml@<commit>
+    uses: openfactoryfloor/factory/.github/workflows/release-gate.yml@<commit>
     with:
       factory_ref: <the same commit>
       line: api
@@ -57,7 +57,7 @@ A line with a `batch` block in the factory file ([batched releases](BATCHING.md)
 jobs:
   start:
     permissions: { contents: read, actions: read }
-    uses: theaiengineers/factory/.github/workflows/release-start.yml@<commit>
+    uses: openfactoryfloor/factory/.github/workflows/release-start.yml@<commit>
     with:
       factory_ref: <the same commit>
       line: api

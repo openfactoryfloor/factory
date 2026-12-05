@@ -17,7 +17,7 @@ name: reviewer
 #         pull-requests: write
 #         statuses: write
 #         checks: read
-#       uses: theaiengineers/factory/.github/workflows/reviewer.yml@<commit>
+#       uses: openfactoryfloor/factory/.github/workflows/reviewer.yml@<commit>
 #       with:
 #         factory_ref: <the same commit>
 #       secrets:
@@ -101,7 +101,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
-          repository: theaiengineers/factory
+          repository: openfactoryfloor/factory
           ref: ${{ inputs.factory_ref }}
           persist-credentials: false
       - name: Install PyYAML, by hash, as a prebuilt wheel only
@@ -134,7 +134,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
-          repository: theaiengineers/factory
+          repository: openfactoryfloor/factory
           ref: ${{ inputs.factory_ref }}
           persist-credentials: false
       - name: Install PyYAML, by hash, as a prebuilt wheel only
@@ -175,7 +175,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
-          repository: theaiengineers/factory
+          repository: openfactoryfloor/factory
           ref: ${{ inputs.factory_ref }}
           persist-credentials: false
       - name: Install PyYAML, by hash, as a prebuilt wheel only

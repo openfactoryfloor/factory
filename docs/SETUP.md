@@ -31,7 +31,7 @@ Use the readiness report. If its verdict is not stage 1, stop and give the owner
 ## Step 2. Pick the Open Factory Floor version
 
 ```
-git ls-remote --tags --sort=-v:refname https://github.com/theaiengineers/factory | head -2
+git ls-remote --tags --sort=-v:refname https://github.com/openfactoryfloor/factory | head -2
 ```
 
 Take the 40-character id on the line for the newest tag; if a second line for the same tag ends `^{}`, take that one instead. That commit id is the version. Write it down with the tag name; it is used in steps 3 and 6.
@@ -42,7 +42,7 @@ Get a copy of Open Factory Floor at that version to work from, in a new director
 
 ```
 FACTORY=$(mktemp -d)
-git clone https://github.com/theaiengineers/factory "$FACTORY" && git -C "$FACTORY" checkout COMMIT
+git clone https://github.com/openfactoryfloor/factory "$FACTORY" && git -C "$FACTORY" checkout COMMIT
 python3 -m venv "$FACTORY/.venv"
 "$FACTORY/.venv/bin/pip" install --require-hashes --only-binary :all: -r "$FACTORY/requirements.txt"
 ```
@@ -248,6 +248,14 @@ Tell the owner, in plain words:
 **Changing the rules.** Edit `factory.yml` by pull request. The gate reads the rules from the default branch, so a change to the rules is judged by the rules as they were, and takes effect when it merges. Run step 4 again before proposing it.
 
 **Taking a new Open Factory Floor version.** Nothing arrives by itself. To move, replace the commit id in both places in `factory-gate.yml`, by pull request. Read what changed between the two versions first. To go back, restore the old id.
+
+**Set up before 5 December 2026?** That day the repository moved from theaiengineers/factory to openfactoryfloor/factory. Web links and git remotes to the old address are redirected, so a clone or a `git ls-remote` of it still works. A workflow that calls one of the factory's reusable workflows is not redirected: a `uses: theaiengineers/factory/.github/workflows/...` line no longer starts, so the gate, the reviewer, the release and the rest stop running, and new commits get no status. Change each such line to `uses: openfactoryfloor/factory/...` and keep the commit id after `@`: the commits are the same. A checkout step with `repository: theaiengineers/factory` (the release watch starter has one) is redirected and still works, but change it too. From the root of your repository this one command changes both, and leaves alone any other repository whose name only begins the same way:
+
+```
+git grep -l 'theaiengineers/factory' -- .github/workflows | xargs perl -pi -e 's{theaiengineers/factory(?![-\w])}{openfactoryfloor/factory}g'
+```
+
+Read the result with `git diff` and make the change by pull request. Its own status cannot come from the gate, which is one of the workflows that no longer starts, so it is the one change the owner reviews and merges past the required check by hand; from the next push the gate runs again. If the repository allows only selected actions (readiness A1), allow the workflows at the new address as well.
 
 **The automatic reviewer's credential.** If you use the automatic reviewer, its model credential will one day expire or be withdrawn. Nothing merges unreviewed when it does, but reviews stop until a person replaces it. Add the health check so that somebody is told: see [when the credential stops working](AUTOMATIC_REVIEWER.md#when-the-credential-stops-working).
 

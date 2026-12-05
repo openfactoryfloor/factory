@@ -37,7 +37,7 @@ ROOT = HERE.parent
 SRC = HERE / "src"
 NAME = "Open Factory Floor"
 ORG, COM = "https://openfactoryfloor.org", "https://openfactoryfloor.com"
-REPO = "https://github.com/theaiengineers/factory"
+REPO = "https://github.com/openfactoryfloor/factory"
 BRANCH = "main"
 MAKERS = "https://theaiengineers.co.uk"
 CREDIT = (f'{NAME} is an open-source project created by <a href="{MAKERS}" rel="noopener">The AI Engineers</a> for the community.')

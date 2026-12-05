@@ -41,8 +41,8 @@ Once, by hand, with AWS credentials for the account (`AWS_PROFILE`, and `AWS_REG
 ```
 python3 hosting/aws_site.py create org --domain openfactoryfloor.org --zone ZONE_ID --www
 python3 hosting/aws_site.py create com --domain openfactoryfloor.com --zone ZONE_ID --www
-python3 hosting/aws_site.py publisher org --repo theaiengineers/factory
-python3 hosting/aws_site.py publisher com --repo theaiengineers/factory
+python3 hosting/aws_site.py publisher org --repo openfactoryfloor/factory
+python3 hosting/aws_site.py publisher com --repo openfactoryfloor/factory
 ```
 
 `create` makes a private bucket, a certificate proved by a DNS record in the Route 53 zone you name, a CloudFront distribution that alone may read the bucket, and the DNS records for the name and `www.`. It waits for the certificate (usually a few minutes); stopped anywhere, it carries on when run again. Add `--plan` to `create`, `publish`, `contact`, `recipient` or `publisher` to see every command a first run would send, without asking AWS anything.
@@ -53,7 +53,7 @@ The pages are served over HTTPS only (plain http is sent to https), TLS 1.2 or l
 
 `publisher` makes the role GitHub Actions takes to publish one site: it may be taken only by a workflow running on this repository's `main` branch, and may only list, put and delete files in that site's bucket and refresh that site's distribution. It needs the account's OpenID Connect provider for GitHub; if there is none it says the one command that adds it, or `--make-provider` adds it. Run again, it brings the role's trust up to what was asked and says so, or changes nothing if it already matches.
 
-If the workflow is refused with "Not authorized to perform sts:AssumeRoleWithWebIdentity", the repository uses GitHub's subject that carries numeric ids for its owner and its name. Find it with `gh api repos/OWNER/REPO/actions/oidc/customization/sub`, and pass the `sub_claim_prefix` it gives as `--subject-prefix`, such as `--subject-prefix repo:theaiengineers@361972261/factory@1474493726`. The tool checks that it names the same repository as `--repo`, and asks GitHub nothing itself.
+If the workflow is refused with "Not authorized to perform sts:AssumeRoleWithWebIdentity", the repository uses GitHub's subject that carries numeric ids for its owner and its name. Find it with `gh api repos/OWNER/REPO/actions/oidc/customization/sub`, and pass the `sub_claim_prefix` it gives as `--subject-prefix`, such as `--subject-prefix repo:openfactoryfloor@365155074/factory@1474493726`. The tool checks that it names the same repository as `--repo`, and asks GitHub nothing itself.
 
 `publisher` prints the repository variables to set (none is secret): `SITE_REGION`, and for each site `SITE_ORG_ROLE`, `SITE_ORG_BUCKET`, `SITE_ORG_DISTRIBUTION` (and the same with `COM`). From then on every push to `main` that changes `docs/`, `site/` or `README.md` builds both sites, runs their tests, and publishes each site whose variables are set. It can also be run by hand from the Actions tab. It never runs on a pull request.
 

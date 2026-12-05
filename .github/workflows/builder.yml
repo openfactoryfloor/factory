@@ -78,7 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
-          repository: theaiengineers/factory
+          repository: openfactoryfloor/factory
           ref: ${{ inputs.factory_ref }}
           path: factory
           persist-credentials: false
@@ -128,7 +128,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
-          repository: theaiengineers/factory
+          repository: openfactoryfloor/factory
           ref: ${{ inputs.factory_ref }}
           path: factory
           persist-credentials: false

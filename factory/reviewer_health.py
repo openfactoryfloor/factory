@@ -35,7 +35,7 @@ PING_SYSTEM = "Reply with the single word OK."
 PING_ASK = "Answer as your instructions say."
 PING = "This is a check that the connection works."
 RAW = "application/vnd.github.raw+json"
-GUIDE = "https://github.com/theaiengineers/factory/blob/main/docs/AUTOMATIC_REVIEWER.md#when-the-credential-stops-working"
+GUIDE = "https://github.com/openfactoryfloor/factory/blob/main/docs/AUTOMATIC_REVIEWER.md#when-the-credential-stops-working"
 
 OFF, WORKING, MISSING, REFUSED, FAILED, DUE = "off", "working", "missing", "refused", "failed", "renewal-due"
 UNREADABLE = "unreadable"

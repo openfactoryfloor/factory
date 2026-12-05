@@ -3,7 +3,7 @@
 # Replace the placeholder after `@` and after `factory_ref:` (the same value, in BOTH places) with the full
 # 40-character commit id of the Open Factory Floor version you are adopting: one later than v0.76.0. To find the newest one:
 #
-#   git ls-remote --tags --sort=-v:refname https://github.com/theaiengineers/factory | head -2
+#   git ls-remote --tags --sort=-v:refname https://github.com/openfactoryfloor/factory | head -2
 #
 # and take the id on the newest tag's line (if a second line for it ends `^{}`, take that one). Use a commit id, not a tag name: a tag can be moved, a commit cannot.
 #
@@ -45,7 +45,7 @@ permissions:
 
 jobs:
   gate:
-    uses: theaiengineers/factory/.github/workflows/review-gate.yml@COMMIT
+    uses: openfactoryfloor/factory/.github/workflows/review-gate.yml@COMMIT
     with:
       factory_ref: COMMIT
       # To try the gate beside a review rule you already enforce, give its status another name:

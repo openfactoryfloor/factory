@@ -30,7 +30,7 @@ jobs:
     # itself whether a pull request with that head has just merged. Either way a closing whose head commit says
     # `[skip ci]` starts nothing, because GitHub skips the pull request workflow itself.
     if: github.event.workflow_run.display_title == 'pull request closed'
-    uses: theaiengineers/factory/.github/workflows/hopper-leftovers.yml@COMMIT
+    uses: openfactoryfloor/factory/.github/workflows/hopper-leftovers.yml@COMMIT
     with:
       factory_ref: COMMIT
     # Only if you use the automatic reviewer and want its remarks carried too: the key its records are signed with,

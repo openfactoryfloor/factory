@@ -61,7 +61,7 @@ A job in your release workflow, after production. It needs whatever your two com
     steps:
       - uses: actions/checkout@<commit>                     # your own repository, for your two scripts
       - uses: actions/checkout@<commit>
-        with: {repository: theaiengineers/factory, ref: <commit>, path: .factory, persist-credentials: false}
+        with: {repository: openfactoryfloor/factory, ref: <commit>, path: .factory, persist-credentials: false}
       - run: python3 -m pip install --require-hashes --only-binary :all: -r .factory/requirements.txt
       - env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -130,7 +130,7 @@ jobs:
     steps:
       - uses: actions/checkout@<commit>                     # the default branch's scripts: no `ref:`
       - uses: actions/checkout@<commit>
-        with: {repository: theaiengineers/factory, ref: <commit>, path: .factory, persist-credentials: false}
+        with: {repository: openfactoryfloor/factory, ref: <commit>, path: .factory, persist-credentials: false}
       - run: python3 -m pip install --require-hashes --only-binary :all: -r .factory/requirements.txt
       - env:
           GITHUB_TOKEN: ${{ github.token }}

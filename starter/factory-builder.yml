@@ -1,6 +1,6 @@
 # Starter workflow for the builder. Copy it to `.github/workflows/factory-builder.yml` in your repository.
 # What it does, what it may and may not touch, and what it costs:
-#   https://github.com/theaiengineers/factory/blob/main/docs/BUILDER.md
+#   https://github.com/openfactoryfloor/factory/blob/main/docs/BUILDER.md
 #
 # Replace COMMIT, in BOTH places, with the full 40-character commit id of the Open Factory Floor version you are adopting
 # (v0.27.0 or later). It also needs:
@@ -34,7 +34,7 @@ jobs:
       actions: write
       statuses: write
       checks: read
-    uses: theaiengineers/factory/.github/workflows/builder.yml@COMMIT
+    uses: openfactoryfloor/factory/.github/workflows/builder.yml@COMMIT
     with:
       factory_ref: COMMIT
       item: ${{ inputs.item }}

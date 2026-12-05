@@ -6,7 +6,7 @@ published and taken away the same way every time. See docs/SITES.md.
     python3 hosting/aws_site.py publish org --from site/out/org [--bucket B --distribution ID] [--plan]
     python3 hosting/aws_site.py contact com --zone ZONEID [--per-hour 20] [--per-day 100] [--plan]
     python3 hosting/aws_site.py recipient com [--plan]          (reads the address from standard input)
-    python3 hosting/aws_site.py publisher org --repo theaiengineers/factory [--subject-prefix PREFIX] [--make-provider] [--plan]
+    python3 hosting/aws_site.py publisher org --repo openfactoryfloor/factory [--subject-prefix PREFIX] [--make-provider] [--plan]
     python3 hosting/aws_site.py list
     python3 hosting/aws_site.py delete org [--yes]
 

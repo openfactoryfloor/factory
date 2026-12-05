@@ -40,7 +40,7 @@ jobs:
       contents: read
       issues: write
       actions: read
-    uses: theaiengineers/factory/.github/workflows/release-gate.yml@COMMIT
+    uses: openfactoryfloor/factory/.github/workflows/release-gate.yml@COMMIT
     with:
       factory_ref: COMMIT
       line: CHANGE-line-id          # the `id` of the line in factory.yml
@@ -70,7 +70,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         if: always()
         with:
-          repository: theaiengineers/factory
+          repository: openfactoryfloor/factory
           ref: COMMIT
           path: .factory
           persist-credentials: false

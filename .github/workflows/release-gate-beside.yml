@@ -15,7 +15,7 @@ name: release-gate-beside
 #     beside:
 #       if: github.event.workflow_run.event == 'push'
 #       permissions: {contents: read, actions: read, issues: read}
-#       uses: theaiengineers/factory/.github/workflows/release-gate-beside.yml@<commit>
+#       uses: openfactoryfloor/factory/.github/workflows/release-gate-beside.yml@<commit>
 #       with:
 #         factory_ref: <the same commit>
 #         line: api
@@ -64,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
-          repository: theaiengineers/factory
+          repository: openfactoryfloor/factory
           ref: ${{ inputs.factory_ref }}
           persist-credentials: false
       - name: Install the one dependency, by hash, as a prebuilt wheel only

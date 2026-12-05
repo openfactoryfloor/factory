@@ -31,7 +31,7 @@ Use the readiness report. If its verdict is not stage 1, stop and give the owner
 ## Step 2. Pick the Open Factory Floor version
 
 ```
-git ls-remote --tags --sort=-v:refname https://github.com/theaiengineers/factory | head -2
+git ls-remote --tags --sort=-v:refname https://github.com/openfactoryfloor/factory | head -2
 ```
 
 Take the 40-character id on the line for the newest tag; if a second line for the same tag ends `^{}`, take that one instead. That commit id is the version. Write it down with the tag name; it is used in steps 3 and 6.
@@ -42,7 +42,7 @@ Get a copy of Open Factory Floor at that version to work from, in a new director
 
 ```
 FACTORY=$(mktemp -d)
-git clone https://github.com/theaiengineers/factory "$FACTORY" && git -C "$FACTORY" checkout COMMIT
+git clone https://github.com/openfactoryfloor/factory "$FACTORY" && git -C "$FACTORY" checkout COMMIT
 python3 -m venv "$FACTORY/.venv"
 "$FACTORY/.venv/bin/pip" install --require-hashes --only-binary :all: -r "$FACTORY/requirements.txt"
 ```
@@ -51,7 +51,7 @@ The later steps call this directory `$FACTORY`. If your shell does not keep vari
 
 ## Step 3. Write the rules
 
-Copy `starter/factory.yml` from your copy of Open Factory Floor to the root of the repository as `factory.yml`, and fill it in from the readiness report's "For setup" section. [The factory file spec](../spec/factory-file.md) says what each key means. `factory:` is only a name for the group of repositories run this way; nothing reads it yet, and the organisation's name will do.
+Copy `starter/factory.yml` from your copy of Open Factory Floor to the root of the repository as `factory.yml`, and fill it in from the readiness report's "For setup" section. [The factory file spec](../spec/factory-file.md) says what each key means. `factory:` is only a name for the group of repositories run this way: the factory's description in the [API](API.md) and every [exported event](EVENTS.md) carry it, and nothing decides anything by it. The organisation's name will do.
 
 **Owner decides** two lists. Put your proposal in front of them with the reason for each entry.
 
@@ -248,6 +248,33 @@ Tell the owner, in plain words:
 **Changing the rules.** Edit `factory.yml` by pull request. The gate reads the rules from the default branch, so a change to the rules is judged by the rules as they were, and takes effect when it merges. Run step 4 again before proposing it.
 
 **Taking a new Open Factory Floor version.** Nothing arrives by itself. To move, replace the commit id in both places in `factory-gate.yml`, by pull request. Read what changed between the two versions first. To go back, restore the old id.
+
+**Set up before 5 December 2026?** That day Open Factory Floor's repository moved from theaiengineers/factory to openfactoryfloor/factory. This applies only to a project set up before then. A gate that is not stuck (step 1 says which) needs only step 2 below and an ordinary review. For a gate that is stuck, there was no moment to change the lines ahead of time: before the move the new address did not exist, so a line pointing at it could not start either, and after it the old one no longer starts. Steps 3 to 5 are for that case.
+
+Web links and git remotes to the old address are redirected, so a clone or a `git ls-remote` of it still works. A workflow that calls one of the factory's reusable workflows is not: a `uses: theaiengineers/factory/.github/workflows/...` line no longer starts. A checkout step with `repository: theaiengineers/factory` (the release watch starter has one) is redirected and still works, but change it too. The commits are the same at the new address, so keep the commit id after `@` and in `factory_ref` as it is.
+
+1. Who is stuck. A gate workflow that starts from the default branch, as the starter's does (`workflow_run`, `issue_comment` and `schedule`), runs the file that is on the default branch, and that file still has the old `uses:` line. So no gate run can start, and nothing can set `independent-review` on the pull request that fixes it, or on any other. (A gate that starts on `pull_request` from a branch of the same repository runs the fixed file from that pull request and sets its status as usual; it is not stuck.)
+2. From the root of your repository, run this one command. It changes the old address wherever it is written, in any capitals, in the workflows git knows about, and leaves alone any other repository whose name only begins the same way:
+
+   ```
+   git grep -il 'theaiengineers/factory' -- .github/workflows | xargs perl -pi -e 's{theaiengineers/factory(?![-\w])}{openfactoryfloor/factory}gi'
+   ```
+
+   Then read `git diff`: every changed line must differ only in the address.
+3. Open the pull request as usual. The tests still run on it; the gate cannot.
+4. An administrator takes `independent-review` (or the name step 6 gave the gate) out of the required checks for this one merge, merges the pull request, and puts the check back at once. Take the check out; do not lift "do not let administrators bypass the rules" (`enforce_admins`) in its place, which would let an administrator skip the tests too. Through the API, where step 8 set the rules up through it:
+
+   ```
+   gh api -X DELETE repos/OWNER/REPO/branches/BRANCH/protection/required_status_checks/contexts -f 'contexts[]=independent-review'
+   gh pr merge NUMBER --repo OWNER/REPO --merge
+   gh api -X POST repos/OWNER/REPO/branches/BRANCH/protection/required_status_checks/contexts -f 'contexts[]=independent-review'
+   gh api repos/OWNER/REPO/branches/BRANCH/protection
+   ```
+
+   Where the rules were set in the repository's settings pages, or in a ruleset, untick the check there, merge, and tick it again. Either way, read the rules back (the last command) and see that `independent-review` is required again, and that `enforce_admins` is still on. Then see that the next pull request gets an `independent-review` status: on its next push, or at the next sweep, within about half an hour.
+5. This one merge has no review record. The factory's record (the [events export](EVENTS.md) and the record page) shows it merged without a review, and the leftovers step finds no review for it. That is the truthful record of it; do not post a review afterwards to make it look otherwise.
+
+A pin older than version 0.89.0 checks the factory out inside the workflow from `theaiengineers/factory`, and so keeps working only through GitHub's redirect. That redirect ends if a repository is ever created again under the old name, and a workflow given `factory_ref: main` or a tag would then fetch whatever sits there: one more reason step 6 pins both places by full commit id, which nothing at another address can stand in for.
 
 **The automatic reviewer's credential.** If you use the automatic reviewer, its model credential will one day expire or be withdrawn. Nothing merges unreviewed when it does, but reviews stop until a person replaces it. Add the health check so that somebody is told: see [when the credential stops working](AUTOMATIC_REVIEWER.md#when-the-credential-stops-working).
 

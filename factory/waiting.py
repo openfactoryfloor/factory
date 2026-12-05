@@ -45,6 +45,12 @@ RULES = [
 Refused = connector.Refused
 
 
+def timer_mark(line_id: str) -> str:
+    """The line the timer (timer.py) puts in a waiting issue it opened, just above the gate's own mark, so that its
+    own can be told from a hold the gate opened. The gate, writing its reasons into the issue, removes it."""
+    return f"<!-- factory-timer line={line_id} -->"
+
+
 def _when(at: datetime.datetime | None) -> str | None:
     return at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if at else None
 
@@ -86,8 +92,8 @@ def report(gh, cfg: dict, line_id: str, now: datetime.datetime | None = None) ->
     judged = bool((cfg.get("review") or {}).get("judge"))
     out = {"repository": gh.repo, "line": line_id, "branch": branch, "head": head, "as_of": _when(now), "workflow": line["workflow"],
            "release_input": line["release_input"], "settings": line["batch"], "last_release": None, "changes": [], "waiting": None,
-           "oldest_waited_hours": None, "hours": None, "under_way": None, "merge_now": None, "batch_now": None, "gate": None,
-           "trouble": None, "note": status.THEIRS, "rules": RULES}
+           "oldest_waited_hours": None, "hours": None, "under_way": None, "under_way_since": None, "merge_now": None, "batch_now": None, "gate": None,
+           "tried": None, "waiting_issue": None, "timer_issue": None, "went_wrong": None, "trouble": None, "note": status.THEIRS, "rules": RULES}
     facts = {"trouble": None, "waiting": None, "oldest": None, "level": None, "runs_since": None, "under_way": None}
     try:
         found = release.last_release_and_since(gh, line_id, branch, path, None)
@@ -117,8 +123,19 @@ def report(gh, cfg: dict, line_id: str, now: datetime.datetime | None = None) ->
         facts["level"] = risk.NONE if judged else batch.placed_level(risk.classify(files, cfg), every, fed)
         out["waiting"] = len(waiting)
         out["oldest_waited_hours"] = out["changes"][0]["waited_hours"] if waiting else None
-        out["under_way"] = release.release_under_way(gh, line_id, branch, path, None)
+        going = release.run_under_way(gh, line_id, branch, path, None)
+        out["under_way"] = going["run_number"] if going else None
+        out["under_way_since"] = going.get("run_started_at") or going.get("created_at") if going else None
+        # Only issues the workflow's own account opened are read here, and only those it wrote as the gate writes
+        # them: nobody else's issue can quiet the timer or `batch`, or fill the list until they stop.
+        issues = release.own_issues(gh)
+        out["went_wrong"] = release.own_wrong_kinds(issues, line_id)
+        held = release.own_hold(issues, line_id)
+        if held:
+            mine = timer_mark(line_id) in (held.get("body") or "")
+            out["timer_issue" if mine else "waiting_issue"] = held.get("number")
         out["gate"] = gate_view(gh, cfg, line, files, path)
+        out["tried"] = release.tried_at_head(gh, line_id, branch, path, head)
     except Refused:
         raise
     except Exception as e:  # noqa: BLE001  what cannot be worked out is said, never guessed
@@ -142,7 +159,11 @@ def report(gh, cfg: dict, line_id: str, now: datetime.datetime | None = None) ->
 def gate_view(gh, cfg: dict, line: dict, files: list, path: str) -> dict:
     """Whether the gate would hold what waits, as far as the rules about what changed, and the open went-wrong
     issues, can say without running it: {"says": "holds" or "decides", "why": [...]}. "decides" is not "releases":
-    the repository's switch, its judge and the rest are read only when the gate runs."""
+    the repository's switch, its judge and the rest are read only when the gate runs.
+
+    The open went-wrong issues are read as the gate reads them (release.open_actions: every author), and only when
+    the line's gate has `open_action` rules: so that what is said here is what the gate will do, an outsider's
+    issue of a kind the gate lists included."""
     gate = line["gate"]
     if gate is None:
         return {"says": "holds", "why": ["this line has no gate, so every release on it waits for a person"]}
@@ -153,11 +174,15 @@ def gate_view(gh, cfg: dict, line: dict, files: list, path: str) -> dict:
     why = [r["text"] for r in kept + ([] if mode else judged)]
     if gate["unattended"] is not True and not mode:
         why.insert(0, "every release on this line waits for a person")
-    try:
-        opened = release.open_actions(gh, line["id"])
-        why += [f"an earlier problem is still open: {k}" for k in gate["open_actions"] if opened is not None and k in opened]
-    except (urllib.error.URLError, TimeoutError, ValueError):
-        pass
+    if gate["open_actions"]:
+        try:
+            opened = release.open_actions(gh, line["id"])
+        except Exception:  # noqa: BLE001  not read: the gate reads them when it runs
+            return {"says": "holds" if why else "decides", "why": why or ["whether an earlier problem is open is read when the gate runs"]}
+        if opened is None:
+            why.append("there are so many open issues that the gate cannot be sure no earlier problem is open")
+        else:
+            why += [f"an earlier problem is still open: {k}" for k in gate["open_actions"] if k in opened]
     if why:
         return {"says": "holds", "why": why}
     return {"says": "decides", "why": ["no rule about what changed holds it; the switch and the rest are read when the gate runs"]}
@@ -204,6 +229,27 @@ def render(r: dict) -> str:
     return "\n".join(status.fit(lines + ["", status.THEIRS])) + "\n"
 
 
+def blocked(r: dict) -> str | None:
+    """Why what waits must not be sent again by anything but a person, or None. Each is enough on its own: an issue
+    for a release that went wrong is open; the gate's waiting issue is open; the work at this head was already tried
+    and did not release; the gate would hold it. A person's start goes past all of them."""
+    if r.get("went_wrong"):
+        return (f"an issue for a release that went wrong is open on this line ({', '.join(r['went_wrong'])}): a person must put it right and "
+                "close it first")
+    if r.get("waiting_issue"):
+        return (f"a release on this line is waiting for a person in issue #{r['waiting_issue']}; a person releases it by hand "
+                f"(typing `release`) if it should go")
+    tried = r.get("tried")
+    if tried:
+        how = "the gate held it" if tried["held"] else "it was cancelled" if tried["conclusion"] == "cancelled" else "it did not finish"
+        return (f"the batch at this head was already tried, in run {tried['run']}, and {how}. It is tried again only after a new merge; "
+                "a person can start the release by hand")
+    if (r.get("gate") or {}).get("says") == "holds":
+        return ("the gate would hold it for a person, because: " + "; ".join(r["gate"]["why"])
+                + ". Tell the person you work with; they release it by hand if it should go")
+    return None
+
+
 def refusal(r: dict) -> str | None:
     """Why `batch` must not start anything now, or None."""
     if r["trouble"]:
@@ -212,6 +258,9 @@ def refusal(r: dict) -> str | None:
         return "nothing waits on this line"
     if r["under_way"]:
         return f"run {r['under_way']} of the release workflow is still going; ask again when it has finished"
+    held = blocked(r)
+    if held:
+        return held
     if not r["batch_now"]["release"]:
         return "the first step of the release would only answer wait: " + "; ".join(x["text"] for x in r["batch_now"]["reasons"])
     return None
@@ -237,6 +286,9 @@ def main(command: str, line_id: str, as_json: bool, env: dict, run=subprocess.ru
     try:
         decide.send(gh, f"actions/workflows/{urllib.parse.quote(workflow, safe='')}/dispatches",
                     {"ref": found["branch"], "inputs": {found["release_input"]: release.BATCH_TYPED}}, opener)
+    except decide.NotKnown as e:
+        print(str(e), file=sys.stderr)           # it may have been started: say only what is known
+        return 1
     except decide.Refused as e:
         print(f"Not started: {e}", file=sys.stderr)
         return 1

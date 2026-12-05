@@ -1,0 +1,67 @@
+name: release-timer
+
+# The timer for lines that batch their releases (docs/BATCHING.md, "The timer"; factory/timer.py). On each tick it
+# works out what waits on each line that batches, and where a batch is due and may start now, it asks for one: it
+# starts the line's release workflow with `batch` typed, once. The gate takes that as a merge. Otherwise it sends
+# nothing, and it never sends a start when it cannot work out what waits.
+#
+# Call it from a small workflow of its own, never from the release workflow (its runs must not use up the runs the
+# gate looks through for the last release):
+#
+#   name: release timer
+#   on:
+#     schedule:
+#       - cron: "7,37 * * * *"         # every 30 minutes, off the hour
+#     workflow_dispatch: {}
+#   concurrency: { group: factory-release-timer, cancel-in-progress: false }
+#   jobs:
+#     timer:
+#       permissions: { contents: read, actions: write, issues: write }
+#       uses: theaiengineers/factory/.github/workflows/release-timer.yml@<commit>
+#       with:
+#         factory_ref: <the same commit>
+#
+# It relies on GitHub letting a workflow's own token start a `workflow_dispatch` run: the documented exception to
+# "a workflow's token starts no workflows". Prove it on a trial repository before relying on it.
+#
+# SAFETY. Nothing from the repository is checked out or run here. The factory file is read from the releasing
+# branch. Pin both refs to a full commit id.
+
+on:
+  workflow_call:
+    inputs:
+      line:
+        description: The id of one line to look at. Left empty, every line in factory.yml that has a `batch` block.
+        type: string
+        default: ''
+      factory_ref:
+        description: The version of Open Factory Floor to run. Use the same ref as in `uses:`.
+        type: string
+        default: main
+
+permissions:
+  contents: read
+  actions: write       # to start the release workflow (a batch start), and to read its runs
+  issues: write        # to open the line's waiting issue when what waits cannot move by itself
+
+jobs:
+  timer:
+    name: factory-release-timer
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install the one dependency, by hash, as a prebuilt wheel only
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Is a batch due on any line?
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_WORKFLOW_REF: ${{ github.workflow_ref }}
+          LINE: ${{ inputs.line }}
+        run: |
+          if [ -n "$LINE" ]; then python3 -m factory.release timer --line "$LINE"; else python3 -m factory.release timer; fi

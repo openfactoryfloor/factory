@@ -76,6 +76,8 @@ jobs:
     ...
 ```
 
+Add the timer too, a scheduled workflow of its own that asks for a batch when one is due and tells a person when what waits cannot move ([the timer](BATCHING.md#the-timer)). Do not batch a line without it.
+
 The step decides only when a release starts. What it starts goes to the gate, which judges everything since the last release as above. A person's start (typing `release`) always goes straight on, whatever is waiting and whatever the hour. What the step cannot work out also goes on, for the gate to judge. A line with no `batch` block needs no such step; with one, the step answers "release now" on every merge.
 
 ## Where each fact comes from

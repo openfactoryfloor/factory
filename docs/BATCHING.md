@@ -4,7 +4,9 @@ Without batching, every merge to the releasing branch starts a whole release: th
 
 **Batching decides when a release starts. It never decides whether a release may go without a person.** Every change is still its own pull request, tested, reviewed and merged as before. Every release it starts goes to [the release gate](RELEASE_GATE.md), which judges everything since the last release, exactly as it always has.
 
-From version 0.85.0. The batch start, `waiting` and `batch`, and one release at a time on a line, from 0.86.0.
+From version 0.85.0. The batch start, `waiting` and `batch`, and one release at a time on a line, from 0.86.0. The timer from 0.87.0.
+
+**Do not batch a line without the timer.** Without it, a batch is looked at only when something starts a run, and work can wait for days with nobody told ([the timer](#the-timer)).
 
 ## The setting
 
@@ -84,9 +86,9 @@ The release workflow still starts on every merge. A new first step, before stagi
 - something waiting is at the `alone` level of risk or above. That includes a change to the rules (the factory file, the review standard, the judge), so that the gate holds it for a person straight away;
 - the release workflow has run 80 times since the last release (see [Limits](#limits)).
 
-**Outside `hours`, a batch that is due waits** for the next merge inside them. A person's start is never limited by `hours`.
+**Outside `hours`, a batch that is due waits** until they open: [the timer](#the-timer) then sends it at its first tick inside them, or the next merge does. A person's start is never limited by `hours`.
 
-> **A risky change merged outside `hours` waits like any other, and nobody is told.** A change at the `alone` level is released straight away only inside `hours`. Merged outside them, it waits with the rest until the next merge inside them, or until a person starts a release. Until the timer is built, nothing looks at it in between: if nothing more is merged, it can wait for days.
+> **A risky change merged outside `hours` waits like any other.** A change at the `alone` level is released straight away only inside `hours`. Merged outside them, it waits with the rest until they open, and the timer's first tick inside them sends it. **If the timer is not wired, or is failing, nothing looks at it in between**: if nothing more is merged, it can wait for days with nobody told.
 
 With `staging: together`, staging runs only when the release does. With `staging: each`, every merge goes to staging, and the run then stops before the gate unless the batch is due.
 
@@ -152,7 +154,7 @@ jobs:
 
 - **The gate's `if:` is `needs.start.outputs.release != 'false'`, and staging's `needs.start.outputs.staging != 'false'`.** Only an explicit `false` skips them, so a missing or empty answer sends the run on to staging and the gate: what cannot be told goes to the gate, never quietly nowhere. This loosens nothing, because production still runs only on the gate's `go == 'true'`. A gate that runs whatever the start said would release every merge, and a run in which the start said wait is never counted as a release, even if the gate then said go (below).
 - When the answer is to release, it is always also to run staging, so the gate's `needs: [start, staging]` holds.
-- **Pin the same version for both**, 0.85.0 or later; 0.86.0 or later for batch starts. A gate older than 0.86.0 takes `batch` typed as an unknown start, and holds it. **Raise the gate's version before adding `batch` to the factory file**: earlier versions refuse a line key they do not know, and every release would stop at the gate until you do.
+- **Pin the same version for both**, 0.85.0 or later; 0.86.0 or later for batch starts. A gate older than 0.86.0 takes `batch` typed as an unknown start, and holds it. **When you raise the version, move both pins together**, the code (`factory_ref`) and the workflow (`uses: ...@<commit>`) of the start, the gate and the timer: a gate workflow older than 0.86.0 has no `factory-started-as-batch` step, so a batch release would be written in the record as a person's start by hand. **Raise the gate's version before adding `batch` to the factory file**: earlier versions refuse a line key they do not know, and every release would stop at the gate until you do.
 - Without this step in the workflow, the `batch` block does nothing: every merge goes to the gate as before.
 - Do not give any job of your own a name ending `factory-release-start (<line>)`.
 
@@ -172,7 +174,7 @@ The record ([events](EVENTS.md)) writes nothing for a run that waited, as for an
 ## Limits
 
 - **Runs that wait use up the gate's view.** The gate looks through the release workflow's 99 most recent runs for the last release. Every run that waits is one of them, and so is every other run of the workflow. So once the workflow has run 80 times since the last release, a release is due whatever else says. Outside `hours` it waits all the same; if the last release then falls out of view, the next answer cannot be worked out, so the release starts, and the gate holds it for a person with "no record of the last release". One release by hand clears it. `at_most` is at most 50 for the same reason.
-- **Until the timer is built, a batch is looked at only when a run starts.** That is at each merge to the branch, at a batch start and at a person's start. If nothing more is merged, a batch that is due by age, or that was due outside `hours`, waits until something is, or until someone asks for a batch or a person starts a release. `no_longer_than` is checked then, not on the hour.
+- **Without the timer, a batch is looked at only when a run starts**: at each merge to the branch, at a batch start and at a person's start. If nothing more is merged, a batch that is due by age, or that was due outside `hours`, waits until something is. With the timer wired, `no_longer_than` and the opening of `hours` are acted on at its next tick: up to the time between ticks late, and later when GitHub runs the schedule late.
 - **Two runs close together**: see [one release at a time](#one-release-at-a-time).
 - **The time of a change is its commit's.** Someone who can push to the branch can date a commit as they like. A date in the past only makes the release start sooner; a date more than ten minutes ahead cannot be worked out, so the release starts.
 - **A batch is judged as one stretch.** The gate judges everything since the last release together, so one risky change in a batch holds its companions with it, and the gate's limit of 300 changed files is reached sooner than it would be one merge at a time.
@@ -218,6 +220,9 @@ Titles and names are other people's words. Each title has a line of its own afte
 - what waits cannot be worked out (nobody could then say what the batch would send: a person should look);
 - nothing waits;
 - a run of the release workflow is still going on the branch ([one release at a time](#one-release-at-a-time));
+- an issue for a release that went wrong is open on the line, or the gate's waiting issue for it is open, each as the workflow's own account wrote it: a person is already asked, and decides;
+- the batch at the branch's present head was already tried and did not release (held, failed or cancelled): it is tried again only after a new merge, or by a person's start;
+- the gate would hold what waits (as far as `waiting` can tell): asking would only run staging and the gate again to be held. Tell the person you work with; they release it by hand if it should go;
 - the first step would only answer wait. That is outside `hours`, mostly: the answer says when they next open. It is refused here rather than left to the first step, so that the agent hears it straight away and no run is spent; the first step still keeps to `hours` whatever starts the workflow.
 
 On a line with no `batch` block, `batch` works too, and says that the line does not batch: what it starts is judged by the gate as a merge.
@@ -226,7 +231,9 @@ On a line with no `batch` block, `batch` works too, and says that the line does 
 
 Two runs of a line's release workflow close together (two merges, a merge and a batch start, two batch starts) can each be let go by the gate. The gate decides one at a time, but it finds the last release only among runs that have finished, so until the first has finished the second judges from the release before. What it judges is then more than it need be, never less, so nothing goes out unjudged. But both can reach production, and if their production jobs reach the line's `concurrency` group out of order, an older commit can go out after a newer one.
 
-So on a line that batches, the first step of a merge or a batch start **waits while an earlier run of the release workflow is releasing the line** (`batch.in_progress`): one whose own first step has answered "release" and which has not finished. What waits goes with the next release. Only earlier runs are looked at, so two runs can never each wait for the other: the earlier goes on. A run whose first step has not answered yet is not counted, and if the runs cannot be read, nothing is counted: what cannot be told goes on to the gate, as before. `batch` refuses up front while any run of the workflow is going, except one that waited.
+So on a line that batches, the first step of a merge or a batch start **waits while an earlier run of the release workflow is releasing the line** (`batch.in_progress`): one whose own first step has answered "release" and which has not finished. What waits goes with the next release. Only earlier runs are looked at, so two runs can never each wait for the other: the earlier goes on. A run whose first step has not answered yet is not counted, and if the runs cannot be read, nothing is counted: what cannot be told goes on to the gate, as before. `batch` refuses up front while any run of the workflow is going, except one that waited. Only the workflow's 30 most recent runs are looked at.
+
+**A stuck earlier run holds up the line.** An earlier run that is waiting for an approval (a protected environment, say), or has been running for hours, makes every later merge and batch start on the line wait, and `batch` refuses, for as long as it has not finished. A person's start still goes. The timer asks a person in the line's waiting issue once such a run has been going for longer than `no_longer_than` ([the timer](#the-timer)).
 
 A person's start is never made to wait for it. Give production a `concurrency` group all the same ([running the release gate](RELEASE.md)): this narrows the window, it does not close it, and lines that do not batch are as before.
 
@@ -247,7 +254,72 @@ In plain words: a batch release sends everyone's waiting work, not only yours, s
 
 You do not decide whether a release may go without a person. The factory keeps to `at_most`, `no_longer_than`, `alone` and `hours` whatever you think, and the gate decides the rest.
 
+## The timer
+
+Without it, a batch is looked at again only when a run starts: a merge, a batch start, a person's start. The timer looks on a schedule, so that nothing merged on a batching line is left waiting with nobody told.
+
+It is a small workflow of the project's own, on a schedule, that calls Open Factory Floor's `release-timer.yml`:
+
+```yaml
+name: release timer
+on:
+  schedule:
+    - cron: "7,37 * * * *"            # every 30 minutes, off the hour
+  workflow_dispatch: {}
+concurrency: { group: factory-release-timer, cancel-in-progress: false }
+jobs:
+  timer:
+    permissions: { contents: read, actions: write, issues: write }
+    uses: theaiengineers/factory/.github/workflows/release-timer.yml@<commit>
+    with:
+      factory_ref: <the same commit>
+      # line: api                    # one line only; left out, every line that batches
+```
+
+It is a workflow of its own, not a schedule on the release workflow, so that its runs do not use up the 99 runs the gate looks through for the last release, and the gate's reading of who started a run is not touched. It runs `python3 -m factory.release timer`.
+
+**On each tick**, for each line that has a `batch` block (a line without one is never touched), it works out what waits, as `waiting` does. When a merge now would start a release (the batch is due by `at_most`, `no_longer_than`, `alone` or the 80-run rule, it is inside `hours`, and no release run is under way) and something waits, it asks for a batch: the same request, through the same code, as `batch`, with the workflow's own token. The gate takes it as a merge, and the first step answers it as a batch start. Otherwise it sends nothing. At most one start for each line on each tick; it never tries a request again.
+
+**It never starts a release it cannot account for.** When what waits cannot be worked out, it sends nothing, the opposite of the first step of a release. The timer is a convenience, and the next merge covers its silence; a start it should not have sent spends a release. The run then fails, so it shows on GitHub.
+
+**It tells a person** where what waits cannot move by itself, in the line's waiting issue: the same issue, under the same title, that the gate opens for a held release, assigned to the people under `people.action_needed`. It opens it only when none is open, never a second, and never rewrites one. The release that follows closes it (the `released` step, as for a hold), and if nobody answers, [the bin](HOPPERS.md) takes it up after `held_after` hours. It does so when:
+
+- a release run of the line has been going for longer than `no_longer_than` (stuck waiting for an approval, say);
+- GitHub refused its start (the timer's workflow may not start the release workflow, say);
+- what waits could not be worked out on three ticks running (the timer's own two runs before this one failed too). Any failed run of the timer counts towards the three, whatever made it fail: a tick that failed for another reason (a refused start, say) brings the issue a tick early;
+- the work at the branch's head was tried and did not release, and nothing else says so: staging failed, or the run was cancelled, or production failed without the `failed` step's issue, or the gate held it with no waiting issue open (a person closed it without releasing, say);
+- the batch is due, and the gate would hold it: the timer does not send a start only to be held, but asks a person instead.
+
+The issue it opens carries a mark of its own. It is not the gate's hold, so it does not keep the timer quiet, and the timer closes it itself, with a comment, at the first tick that finds nothing left to say about the line and no release run going; it reads the issue again just before, and leaves it if the timer's mark is gone. When the gate later holds the line, it writes its own reasons into the issue, and the issue is then the gate's.
+
+**A held or failing line is tried once, then left to a person.** A held or failed release is not a release point, so the batch stays due; without a rule the timer would send it again at every tick, and each would run staging and the gate again. So the timer sends nothing, each of these enough on its own:
+
+- **the work at the head was already tried**: the newest finished run of the release workflow at the branch's present head, passing over runs that waited, tried to release the line (its first step answered release, or it has none) and was not a release. Held, failed before or after the gate, cancelled: all count. If that run cannot be read, nothing is sent, and the tick counts as one that could not work out what waits;
+- **an issue for a release that went wrong is open on the line**, opened by the `failed` step;
+- **the gate's waiting issue for the line is open** (its hold);
+- **the gate would hold what waits**, as far as `waiting` can tell.
+
+**Whose issues count.** For the first two, only an issue the workflow's own account (`github-actions[bot]`) opened, under the title the gate or the `failed` step gives it, with their mark as its last line: the same test the gate uses for its own issues. Only those issues are listed (GitHub's list, filtered by who opened them), so nobody else can quiet the timer or `batch`, or open so many issues that they stop. An issue anyone else opens with a went-wrong mark in it quiets nothing here. The gate itself still reads every open issue, whoever opened it, for the kinds its `open_action` rules name, and holds on them as it always has; so where the line's gate has such rules, `waiting` reads the issues as the gate does, and when the gate would hold for one, the timer sends nothing and asks a person once, and `batch` refuses.
+
+**A repository with a thousand or more open issues** cannot have a working batching line whose gate has `open_action` rules: the gate cannot be sure which are open, and holds every release, as it always has. The timer then asks a person once, and sends nothing. Without such rules the number of other people's issues does not matter. If the workflow's own account has a thousand open issues, what waits cannot be worked out.
+
+In each case a person is already asked, by the gate's hold, the went-wrong issue, or the timer's own issue (above). **A held batch moves again** when a person releases it by hand (typing `release`), which the gate does not judge; when a new merge moves the head, which its own run tries if the batch is due, and the timer tries once once no hold or went-wrong issue is open; or when a person answers the issue (closing a went-wrong issue once things are put right, say) and something new is merged. `batch` refuses in the same cases, and says which.
+
+When GitHub could not be reached while it was asking, whether the start was made is not known, and it says only that; the next tick finds the run under way, or asks again. **A start that GitHub accepts but that never becomes a run** (GitHub's own fault, or a release workflow that cannot start on a typed word) is asked for again at every tick, since nothing shows that it was tried; each tick's run says so. Look at the timer's runs if a batch is asked for again and again with no release run to show for it.
+
+**Which schedule.** Every 30 minutes is a good default: the shortest `no_longer_than` is one hour, so a batch is sent at most about half that late, and a tick costs a minute of a runner and a few requests to GitHub for each line (one for each waiting change, as for the first step). Every 15 minutes halves the delay and doubles the cost. Choose minutes off the hour (`7,37`, not `0,30`): GitHub's scheduler is busiest at the top of the hour, and runs then are more often late or dropped.
+
+What to know:
+
+- **It relies on GitHub letting a workflow's own token start a `workflow_dispatch` run.** A workflow's own token starts no workflows, with that exception, which GitHub documents. Prove it on a trial repository before relying on it.
+- **GitHub runs a schedule late at busy times, sometimes much later, and now and then not at all.** The timer narrows the wait; it does not make it exact.
+- **GitHub turns a scheduled workflow off after 60 days without activity in a public repository**, and says so by email. A batching line in a quiet repository can lose its timer that way. Turn it back on from the Actions tab.
+- **Schedules run only from the default branch.** If the releasing branch is another, the timer's workflow must still be on the default branch.
+- **With a judge**, the timer does not run it (it is the repository's code), so it does not know whether a change waiting goes alone. Such a change goes with the next due batch, or at the next merge, whose first step runs the judge.
+- **When the factory file itself cannot be read**, the timer sends nothing and its run fails, but it cannot name a line to ask about. Watch its runs.
+
+**With the timer wired and working, a batch waits with nobody told only if the timer is not running or is failing**, and a failing timer fails its runs. Do not batch a line without it.
+
 ## What is not built yet
 
-- **A timer** that releases a batch once its oldest change has waited `no_longer_than` hours, without waiting for another merge or a batch start. Until it is built, the warnings above about a batch waiting with nobody told stand.
 - **The floor** showing a waiting batch. For now the reasons are in the run's summary, its notice, and `waiting`.

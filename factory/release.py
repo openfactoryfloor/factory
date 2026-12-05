@@ -4,6 +4,7 @@
     python -m factory.release decide   --line api        (EVENT and TYPED are read from the environment)
     python -m factory.release waiting  --line api [--json]   (what waits on the line; reads only)
     python -m factory.release batch    --line api        (an agent asks for what waits to be released now)
+    python -m factory.release timer   [--line api]       (on a schedule: asks for a batch where one is due; timer.py)
     python -m factory.release released --line api
     python -m factory.release failed   --line api --kind release-failed
     python -m factory.release beside   --line api --run 123 --job "Promote to production"
@@ -422,7 +423,13 @@ UNFINISHED = ("queued", "in_progress", "waiting", "requested", "pending")
 
 
 def release_under_way(gh, line_id: str, branch: str, path: str, this_run: str | None) -> int | None:
-    """The number of a run of this release workflow, on the releasing branch, started by a merge or by hand, that has
+    """See `run_under_way`: its number alone."""
+    found = run_under_way(gh, line_id, branch, path, this_run)
+    return found["run_number"] if found else None
+
+
+def run_under_way(gh, line_id: str, branch: str, path: str, this_run: str | None) -> dict | None:
+    """GitHub's account of a run of this release workflow, on the releasing branch, started by a merge or by hand, that has
     not finished and is going on to release this line; None when there is none. Inside a run (`this_run`), only runs
     numbered before it are looked at, so that two runs can never each wait for the other: the earlier goes on. Such a
     run is going on to release when its first step answered "release" (its start job succeeded and the wait step did
@@ -449,7 +456,42 @@ def release_under_way(gh, line_id: str, branch: str, path: str, this_run: str | 
             continue
         answered = any(isinstance(j, dict) and str(j.get("name") or "").endswith(" / " + start_job(line_id)) and j.get("conclusion") == "success" for j in jobs)
         if answered or this_run is None:
-            return run["run_number"]
+            return run
+    return None
+
+
+def tried_at_head(gh, line_id: str, branch: str, path: str, head: str) -> dict | None:
+    """Was the work at `head` already tried, and not released? The newest finished run of this release workflow at
+    `head`, on the releasing branch, started by a merge or by hand, whose newest attempt did not end at "wait" (its
+    first step answered release, or it has no first step), when that run was not a release (`was_release`):
+    {"run": its number, "held": True when the gate ran in it and held, "conclusion": GitHub's}. None when there is no
+    such run, or the newest is a release. Runs that waited are passed over. A run cancelled, or failed before the gate
+    (staging, say), counts as tried. Raises when the runs or their jobs cannot be read.
+
+    The timer (timer.py) and `batch` send nothing more for work already tried: a held or failed release is not a
+    release point, so without this the same batch would stay due and be sent again and again."""
+    name = path.rsplit("/", 1)[1]
+    listed = gh.get(f"actions/workflows/{name}/runs?per_page=30")
+    runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
+    if not isinstance(runs, list) or not all(isinstance(r, dict) and type(r.get("id")) is int and type(r.get("run_number")) is int for r in runs):
+        raise ValueError("GitHub's list of runs could not be read")
+    for run in sorted(runs, key=lambda r: r["run_number"], reverse=True):
+        if run.get("status") != "completed" or run.get("head_sha") != head or run.get("head_branch") != branch \
+                or run.get("event") not in ("push", "workflow_dispatch"):
+            continue
+        jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") or {}).get("jobs")
+        if not isinstance(jobs, list) or not all(isinstance(j, dict) for j in jobs):
+            raise ValueError("a run's jobs could not be read")
+        attempt = run.get("run_attempt")
+        newest = [j for j in jobs if j.get("run_attempt") == attempt] if type(attempt) is int and any(j.get("run_attempt") == attempt for j in jobs) else jobs
+        if waited(newest, line_id):
+            continue
+        if was_release(run, jobs, gh.repo, branch, path, line_id):
+            return None
+        names = {j.get("name"): j.get("conclusion") for j in newest}
+        held = any(str(n).endswith(" / " + GATE_JOB) and c == "success" for n, c in names.items()) \
+            and not any(str(n).endswith(" / " + go_job(line_id)) and c == "success" for n, c in names.items())
+        return {"run": run["run_number"], "held": held, "conclusion": run.get("conclusion")}
     return None
 
 
@@ -598,6 +640,39 @@ def find_issue(gh, mark: str, title: str) -> dict | None:
                 and issue.get("title") == title and (issue.get("body") or "").replace("\r", "").rstrip().split("\n")[-1] == mark:
             return issue
     return None
+
+
+def own_issues(gh) -> list:
+    """The open issues the workflow's own account (OWN_ACCOUNT) opened, from GitHub's list filtered by who opened
+    them, so that nobody else's issues can fill it. Raises when there are MAX_ISSUES or more: then which are open is
+    not known. For the timer and `batch` (waiting.py), never for the gate, whose reading is `open_actions`."""
+    issues = gh.pages(f"issues?state=open&creator={urllib.parse.quote(OWN_ACCOUNT, safe='')}", MAX_ISSUES)
+    if not isinstance(issues, list) or len(issues) >= MAX_ISSUES:
+        raise ValueError("the workflow's own account has too many open issues to be sure which are about this line")
+    return issues
+
+
+def own(issue, title: str, last_line) -> bool:
+    """An issue the gate wrote: by the workflow's account, not a pull request, under exactly `title`, with a last line
+    that `last_line` accepts. As `find_issue` reads the gate's own issues."""
+    user = issue.get("user") if isinstance(issue, dict) else None
+    return isinstance(user, dict) and user.get("login") == OWN_ACCOUNT and user.get("type") == "Bot" and "pull_request" not in issue \
+        and issue.get("title") == title and bool(last_line((issue.get("body") or "").replace("\r", "").rstrip().split("\n")[-1]))
+
+
+def own_hold(issues: list, line_id: str) -> dict | None:
+    """The gate's own open waiting issue for the line, among `issues`: `find_issue`, without reading again."""
+    return next((i for i in issues if own(i, hold_title(line_id), lambda last: last == hold_mark(line_id))), None)
+
+
+def own_wrong_kinds(issues: list, line_id: str) -> list[str]:
+    """The kinds of went-wrong issue for the line that `failed` opened: by the workflow's account, under the title it
+    gives, with the mark as the last line. Nobody else's issue counts here, whatever it says."""
+    kinds = []
+    for issue in issues:
+        if own(issue, wrong_title(line_id), lambda last: (WRONG.fullmatch(last) or [None, None])[1] == line_id):
+            kinds.append(WRONG.fullmatch((issue.get("body") or "").replace("\r", "").rstrip().split("\n")[-1]).group(2))
+    return list(dict.fromkeys(kinds))
 
 
 def post(gh, path: str, body: dict, method: str = "POST"):
@@ -860,18 +935,21 @@ def beside(env: dict, line_id: str, run_id: str, job: str, gh=None) -> int:
 
 def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     parser = argparse.ArgumentParser(description="The release gate: decide, and record what happened.")
-    parser.add_argument("command", choices=("start", "decide", "released", "failed", "beside", "waiting", "batch"))
+    parser.add_argument("command", choices=("start", "decide", "released", "failed", "beside", "waiting", "batch", "timer"))
     parser.add_argument("--json", action="store_true", help="waiting: write the answer as JSON")
-    parser.add_argument("--line", required=True)
+    parser.add_argument("--line", default=None, help="the line's id (timer: optional, every line that batches when left out)")
     parser.add_argument("--kind", default="release-failed")
     parser.add_argument("--run", default="", help="beside: the id of the finished run of your own release workflow")
     parser.add_argument("--job", default="", help="beside: the exact name of the job that releases")
     args = parser.parse_args(argv)
     env = dict(os.environ) if env is None else env
-    if not release_gate.LINE_ID.fullmatch(args.line):
+    if not (args.command == "timer" and args.line in (None, "")) and not release_gate.LINE_ID.fullmatch(args.line or ""):
         print("--line must be a line's id.", file=sys.stderr)
         return 2
     try:
+        if args.command == "timer":
+            from . import timer
+            return timer.main(args.line or None, env)
         if args.command in ("waiting", "batch"):
             from . import waiting
             return waiting.main(args.command, args.line, args.json, env)

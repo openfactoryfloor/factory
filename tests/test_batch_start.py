@@ -314,7 +314,12 @@ class WaitHub(StartHub):
         return super().get(path)
 
     def pages(self, path, limit):
-        return self.issues
+        self.listed = getattr(self, "listed", []) + [path]
+        if "creator=" in path:            # GitHub's own filter: only what that account opened
+            assert path == "issues?state=open&creator=github-actions%5Bbot%5D", path
+            return [i for i in self.issues if (i.get("user") or {}).get("login") == "github-actions[bot]"][:limit]
+        assert path == "issues?state=open", path
+        return self.issues[:limit]
 
 
 class Opener:

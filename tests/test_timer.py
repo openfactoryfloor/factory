@@ -524,6 +524,149 @@ class BatchRefusesWhatWasTried(unittest.TestCase):
             self.assertIn(words, " ".join(err.split()))
 
 
+WATCH_LINE = "    workflow: deploy.yml\n    watch: release-watch.yml\n"
+GIVEN = "made-up-timer-token-7f3a"            # a made-up token the timer is given; never a real one
+
+
+def watched(block="    batch: {at_most: 2}\n"):
+    """Line api, with its watch in a workflow of its own."""
+    return batching(block).replace("    workflow: deploy.yml\n", WATCH_LINE)
+
+
+def credential(req) -> str:
+    """Which made-up credential a request carried, by name, so that no token is ever printed by a failing test."""
+    said = req.get_header("Authorization") or ""
+    return {f"Bearer {GIVEN}": "given", "Bearer t0ken": "own"}.get(said, "other")
+
+
+class Unwatched(Ticking):
+    """A release the timer starts with the workflow's own token is not watched where the watch is a workflow of its
+    own: GitHub starts no workflow for a run that token started. The timer then starts nothing and tells a person once."""
+
+    def ticking(self, gh, env, times=4, opener=None, cfg_text=None):
+        opener = opener or Runner(gh, "released")
+        texts = []
+        for _ in range(times):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = timer.tick(gh, config.parse(cfg_text or gh.rules), env, None, at(NOW), opener)
+            texts.append((code, out.getvalue()))
+        everything = " ".join(t for _, t in texts) + json.dumps(gh.sent) + " ".join((r.data or b"").decode() + r.full_url for r in opener.requests)
+        self.assertNotIn(GIVEN, everything)
+        self.assertNotIn("t0ken", everything)
+        return opener, texts
+
+    def releasing(self, rules_text):
+        gh = TimerHub(rules_text)
+        gh.compares[f"compare/{HEAD}...{HEAD}"] = {"status": "identical", "files": [], "commits": [], "total_commits": 0}
+        return gh
+
+    def assert_told_once(self, gh, opener, texts):
+        self.assertEqual(opener.requests, [], texts)
+        self.assertEqual([code for code, _ in texts], [0, 0, 0, 0], texts)
+        (method, path, body), = gh.sent
+        self.assertEqual((method, path, body["title"]), ("POST", "issues", release.hold_title("api")))
+        words = " ".join(body["body"].split())
+        for part in ("the batch is due", "would not be watched", "release-watch.yml", "`timer_token`", "FACTORY_TIMER_TOKEN",
+                     "start the release with `batch` from an agent or a person", "which is watched"):
+            self.assertIn(part, words)
+        self.assertIn(waiting.timer_mark("api"), body["body"])
+        self.assertIn("already open", texts[-1][1])
+
+    def test_with_the_workflows_own_token_a_line_with_a_separate_watch_is_not_started_and_a_person_is_told_once(self):
+        gh = self.releasing(watched())
+        opener, texts = self.ticking(gh, dict(ENV))
+        self.assert_told_once(gh, opener, texts)
+        self.assertIn("nothing sent", texts[0][1])
+
+    def test_with_the_workflows_own_token_a_line_without_a_separate_watch_is_started_as_before(self):
+        gh = self.releasing(batching("    batch: {at_most: 2}\n"))
+        opener, texts = self.ticking(gh, dict(ENV))
+        self.assertEqual([credential(r) for r in opener.requests], ["own"], texts)
+        self.assertEqual(gh.sent, [])
+
+    def test_with_a_token_of_its_own_a_watched_line_is_started_once_and_only_with_that_token(self):
+        for env in ({**ENV, waiting.TIMER_TOKEN: GIVEN, "GITHUB_ACTIONS": "true"}, {**ENV, waiting.TIMER_TOKEN: GIVEN},
+                    {**ENV, waiting.TIMER_TOKEN: f"  {GIVEN}\n", "GITHUB_ACTIONS": "true"}):
+            gh = self.releasing(watched())
+            opener, texts = self.ticking(gh, env)
+            self.assertEqual([credential(r) for r in opener.requests], ["given"], texts)
+            self.assertEqual(opener.requests[0].full_url, "https://api.github.com/repos/example/shop/actions/workflows/deploy.yml/dispatches")
+            self.assertEqual(json.loads(opener.requests[0].data), {"ref": "main", "inputs": {"release": "batch"}})
+            self.assertEqual(gh.sent, [])
+        # A line without a separate watch is started with it too: the timer starts with the token it is given.
+        gh = self.releasing(batching("    batch: {at_most: 2}\n"))
+        opener, texts = self.ticking(gh, {**ENV, waiting.TIMER_TOKEN: GIVEN, "GITHUB_ACTIONS": "true"})
+        self.assertEqual([credential(r) for r in opener.requests], ["given"], texts)
+
+    def test_when_it_cannot_tell_it_takes_the_token_to_be_the_workflows_own(self):
+        for case, extra in (("not set", {}), ("empty", {waiting.TIMER_TOKEN: ""}), ("blank", {waiting.TIMER_TOKEN: "  \n"}),
+                            ("the workflow's own, given twice", {waiting.TIMER_TOKEN: "t0ken", "GITHUB_ACTIONS": "true"}),
+                            ("the workflow's own by its other name", {waiting.TIMER_TOKEN: "made-up-other-9", "GH_TOKEN": "made-up-other-9", "GITHUB_ACTIONS": "true"})):
+            gh = self.releasing(watched())
+            opener, texts = self.ticking(gh, {**ENV, **extra})
+            with self.subTest(case):
+                self.assert_told_once(gh, opener, texts)
+
+    def test_a_watch_named_in_either_factory_file_counts(self):
+        # The default branch's file names the watch, the releasing branch's does not; and the other way round.
+        for read, given in ((batching("    batch: {at_most: 2}\n"), watched()), (watched(), batching("    batch: {at_most: 2}\n"))):
+            gh = self.releasing(read)
+            opener, texts = self.ticking(gh, dict(ENV), cfg_text=given)
+            self.assert_told_once(gh, opener, texts)
+
+    def test_a_refused_token_tells_a_person_and_never_falls_back_to_the_workflows_own(self):
+        gh = self.releasing(watched())
+        env = {**ENV, waiting.TIMER_TOKEN: GIVEN, "GITHUB_ACTIONS": "true"}
+        for _ in range(3):
+            opener, texts = self.ticking(gh, env, times=1, opener=Opener(fail=http(401)))
+            self.assertEqual([credential(r) for r in opener.requests], ["given"])
+            self.assertEqual(texts[0][0], 1)
+        (method, path, body), = gh.sent
+        words = " ".join(body["body"].split())
+        self.assertIn("the access is not accepted", words)
+        self.assertIn("has not expired", words)
+        self.assertIn("never falls back to the workflow's own token", words)
+
+    def test_once_given_a_token_the_next_tick_starts_what_is_due(self):
+        gh = self.releasing(watched())
+        self.ticking(gh, dict(ENV), times=1)
+        self.assertEqual(len(gh.issues), 1)
+        # Given a token, the next tick starts the release; the issue is left while it goes, as for any start.
+        opener, texts = self.ticking(gh, {**ENV, waiting.TIMER_TOKEN: GIVEN, "GITHUB_ACTIONS": "true"}, times=1)
+        self.assertEqual([credential(r) for r in opener.requests], ["given"], texts)
+
+
+class BatchInsideAWorkflow(unittest.TestCase):
+    """`batch` uses a person's or an agent's own access, and is unchanged on their machine. Inside a workflow its
+    access may be the workflow's own token, so there it refuses on a line with a separate watch, in the timer's words."""
+
+    def ask(self, rules_text, env):
+        gh = WaitHub(rules_text)
+        out, err, opener = io.StringIO(), io.StringIO(), Opener()
+        with mock.patch("factory.connector.connect", return_value=(gh, config.parse(gh.rules))), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = waiting.main("batch", "api", False, {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t0ken", **env}, opener=opener, now=at(NOW))
+        everything = out.getvalue() + err.getvalue()
+        self.assertNotIn("t0ken", everything)
+        self.assertNotIn(GIVEN, everything)
+        return code, " ".join(err.getvalue().split()), [credential(r) for r in opener.requests]
+
+    def test_on_a_persons_machine_it_is_unchanged(self):
+        line = LINED.replace("    workflow: deploy.yml\n", WATCH_LINE) + "    batch: {}\n"
+        self.assertEqual(self.ask(line, {})[0::2], (0, ["own"]))
+        self.assertEqual(self.ask(line, {waiting.TIMER_TOKEN: GIVEN})[0::2], (0, ["own"]))     # its own access, as before
+
+    def test_inside_a_workflow_a_watched_line_is_refused_in_the_timers_words(self):
+        line = LINED.replace("    workflow: deploy.yml\n", WATCH_LINE) + "    batch: {}\n"
+        code, err, sent = self.ask(line, {"GITHUB_ACTIONS": "true"})
+        self.assertEqual((code, sent), (1, []))
+        self.assertIn("Not started: " + waiting.unwatched("release-watch.yml", {}), err)
+        self.assertIn(" ".join(waiting.WAYS_FORWARD.split()), err)
+        self.assertEqual(self.ask(line, {"GITHUB_ACTIONS": "true", waiting.TIMER_TOKEN: "t0ken"})[0::2], (1, []))
+        self.assertEqual(self.ask(line, {"GITHUB_ACTIONS": "true", waiting.TIMER_TOKEN: GIVEN})[0::2], (0, ["given"]))
+        self.assertEqual(self.ask(LINED + "    batch: {}\n", {"GITHUB_ACTIONS": "true"})[0::2], (0, ["own"]))
+
+
 class Workflow(unittest.TestCase):
     def test_the_reusable_timer_asks_only_for_what_it_needs(self):
         text = (ROOT / ".github" / "workflows" / "release-timer.yml").read_text()
@@ -531,6 +674,15 @@ class Workflow(unittest.TestCase):
             self.assertIn(part, text)
         self.assertNotIn("\n  schedule:", text)       # the schedule is the project's own workflow's
         self.assertNotIn("pull-requests", text)
+
+    def test_the_timers_token_is_optional_and_reaches_only_the_step_that_starts_the_release(self):
+        text = (ROOT / ".github" / "workflows" / "release-timer.yml").read_text()
+        self.assertIn("    secrets:\n      timer_token:\n", text)
+        self.assertIn("        required: false\n\npermissions:", text)
+        self.assertEqual(text.count("secrets.timer_token"), 1)
+        self.assertIn("          FACTORY_TIMER_TOKEN: ${{ secrets.timer_token }}", text)
+        for part in ("one scheduled run in six", "7 to 9 hours apart", "cannot be kept by GitHub's schedule alone", "gh workflow run"):
+            self.assertIn(part, " ".join(text.replace("#", " ").split()))
 
 
 class Leftovers(unittest.TestCase):
@@ -556,8 +708,13 @@ class Leftovers(unittest.TestCase):
     def test_the_guide_says_to_move_both_pins_together_and_names_the_limits(self):
         text = " ".join((ROOT / "docs" / "BATCHING.md").read_text().split())
         for part in ("30 most recent runs", "waiting for an approval", "A person's start still goes", "move both pins together",
-                     "60 days", "workflow's own token", "Do not batch a line without the timer"):
+                     "60 days", "workflow's own token", "Do not batch a line without the timer",
+                     "would not be watched", "limited to this one repository", "Actions: read and write", "It expires.",
+                     "starts the release with the workflow's own token instead", "one scheduled run in six", "7 to 9 hours apart",
+                     "cannot be kept by GitHub's schedule alone", "gh workflow run <your timer workflow>", "A run started this way is an ordinary run",
+                     "Keep GitHub's schedule as a fallback only", "do not depend on any clock"):
             self.assertIn(part, text)
+        self.assertNotIn("hosted floor", text.lower())
 
 
 if __name__ == "__main__":

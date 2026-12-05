@@ -38,6 +38,15 @@ The issue it opens carries a mark of its own (waiting.timer_mark). It closes tha
 left to say about the line, so that a stale one does not stand for news that is over; and an issue of its own never
 silences it, as the gate's does. One the gate has written into (a hold) loses the mark, and is the gate's.
 
+A RELEASE NOBODY WATCHES IS NEVER STARTED. GitHub starts no workflow for a run that a workflow's own token started
+(`workflow_dispatch` alone excepted), so a release the timer starts with its workflow's own token is not followed by
+the line's watch where that runs in a workflow of its own (`watch` in the factory file). The timer starts releases
+with a token of its own when it is given one (FACTORY_TIMER_TOKEN, from the reusable workflow's `timer_token` secret:
+waiting.start_token), and then only with that one. Without it, on a line with a separate watch, it sends nothing and
+tells a person once, as above, that the batch is due and how to go on (waiting.unwatched, waiting.WAYS_FORWARD). A
+line whose watch is inside its release workflow, or that has none, is started as before. When the token is refused
+(it has expired, say), the timer tells a person; it never starts the release with the workflow's own token instead.
+
 The run fails (exit 1) whenever a line could not be looked at or its start was refused, so that it shows on GitHub.
 """
 from __future__ import annotations
@@ -48,7 +57,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-from . import batch, connector, decide, release, release_gate, waiting
+from . import batch, connector, decide, release, release_gate, review_gate, waiting
 
 TROUBLE_TICKS = 3                # ticks running on which what waits could not be worked out, before a person is told
 
@@ -145,6 +154,7 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
             continue
         news = sent = None
         late = stuck(found, now)
+        unseen = waiting.unwatched(found.get("watch") or line.get("watch"), env)
         tried = found.get("tried")
         if late:
             print(f"{name}: nothing sent, because {late}.")
@@ -166,6 +176,10 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
         elif not due(found):
             why = waiting.refusal(found) or "; ".join(r["text"] for r in found["merge_now"]["reasons"])
             print(f"{name}: nothing sent: {release.one(why)}.")
+        elif unseen:
+            why = "the batch is due, and the timer cannot start it: " + unseen
+            print(f"{name}: nothing sent: {release.one(why)}.")
+            news = (why, f"{waiting.WAYS_FORWARD}.")
         else:
             sent = True
         if news:
@@ -183,8 +197,9 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
                     print(f"{name}: its own issue could not be closed ({type(e).__name__}).", file=sys.stderr)
             continue
         workflow = found["workflow"]
+        token = waiting.start_token(env)          # only ever this one or, when there is none, the workflow's own
         try:
-            decide.send(gh, f"actions/workflows/{urllib.parse.quote(workflow, safe='')}/dispatches",
+            decide.send(review_gate.GitHub(gh.repo, token) if token else gh, f"actions/workflows/{urllib.parse.quote(workflow, safe='')}/dispatches",
                         {"ref": found["branch"], "inputs": {found["release_input"]: release.BATCH_TYPED}}, opener)
         except decide.NotKnown as e:
             print(f"{name}: {e}", file=sys.stderr)        # it may have started: the next tick sees it under way, or tried
@@ -194,7 +209,11 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
             print(f"{name}: not started. {e}", file=sys.stderr)
             failed = True
             try:
-                print(f"{name}: {tell(gh, cfg, name, str(e), 'check that the timer may start the release workflow (`actions: write`) and that the workflow takes the typed word. Until then, start the release by hand or ask for a batch.')}.")
+                todo = ("check that the timer's own token (the `timer_token` secret) has not expired and may start workflows in this repository (Actions: read and write), "
+                        "and that the release workflow takes the typed word. The timer never falls back to the workflow's own token. Until then, start the release by hand or ask for a batch."
+                        if token else "check that the timer may start the release workflow (`actions: write`) and that the workflow takes the typed word. "
+                        "Until then, start the release by hand or ask for a batch.")
+                print(f"{name}: {tell(gh, cfg, name, str(e), todo)}.")
             except Exception as e2:  # noqa: BLE001
                 print(f"{name}: a person could not be asked ({type(e2).__name__}).", file=sys.stderr)
             continue

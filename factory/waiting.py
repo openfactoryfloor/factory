@@ -17,6 +17,11 @@ still going, or when the first step of the release would only answer "wait" (out
 The access is GITHUB_TOKEN or GH_TOKEN, or, when neither is set, whatever `gh auth token` gives, as the connector
 takes it. It is never stored or printed.
 
+INSIDE A WORKFLOW (GITHUB_ACTIONS is "true") the access may be the workflow's own token, and GitHub starts no other
+workflow for a run that token starts: not the line's watch, where it runs in a workflow of its own. So there, on a
+line that names a `watch`, `batch` starts nothing unless FACTORY_TIMER_TOKEN holds a token that is not the
+workflow's own, and starts the release with that token (unwatched(), start_token()). The timer does the same.
+
 Titles and names are other people's words: each title is on a line of its own after `title: `, and a name starts
 `@`. Neither changes what is done here.
 """
@@ -30,7 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import batch, config, connector, events, release, release_gate, risk, status
+from . import batch, config, connector, events, release, release_gate, review_gate, risk, status
 
 # The rules for an agent, at the end of every answer, so that every agent reads the same ones (docs/BATCHING.md).
 RULES = [
@@ -49,6 +54,51 @@ def timer_mark(line_id: str) -> str:
     """The line the timer (timer.py) puts in a waiting issue it opened, just above the gate's own mark, so that its
     own can be told from a hold the gate opened. The gate, writing its reasons into the issue, removes it."""
     return f"<!-- factory-timer line={line_id} -->"
+
+
+TIMER_TOKEN = "FACTORY_TIMER_TOKEN"     # a token that is not a workflow's own, to start the release with (docs/BATCHING.md)
+
+
+def start_token(env: dict) -> str | None:
+    """The token to start the release workflow with that GitHub takes as an ordinary start, so that the workflows
+    that follow a release run (the watch among them) start too; or None, when there is none and the start would be
+    made with the access the reading is done with, which may be a workflow's own token.
+
+    Never guessed from the token's shape. Only FACTORY_TIMER_TOKEN says so: a variable nothing sets but the timer's
+    `timer_token` secret or a person on purpose. Inside a workflow it is not believed when it is the very token the
+    reading is done with (the workflow's own, given twice). Empty or missing is "cannot tell": None."""
+    given = (env.get(TIMER_TOKEN) or "").strip()
+    if not given:
+        return None
+    if env.get("GITHUB_ACTIONS") == "true" and given in {(env.get(n) or "").strip() for n in ("GITHUB_TOKEN", "GH_TOKEN")}:
+        return None
+    return given
+
+
+def unwatched(watch: str | None, env: dict, inside: bool = True) -> str | None:
+    """Why a start now would be a release nobody watches, or None. Only on a line whose watch runs in a workflow of
+    its own (`watch` in the factory file, here the file at the releasing branch's tip or on the default branch,
+    whichever names one): GitHub starts no workflow for a run that a workflow's own token started, `workflow_dispatch`
+    alone excepted. `inside` is whether the access may be a workflow's own: always for the timer; for `batch`, only
+    inside a workflow."""
+    if not watch or not inside or start_token(env):
+        return None
+    return (f"a release started with a workflow's own token would not be watched: GitHub starts no other workflow for a run that token "
+            f"starts, and this line's watch runs in a workflow of its own ({watch})")
+
+
+def watch_of(found: dict, cfg: dict, line_id: str) -> str | None:
+    """The line's separate watch workflow, as the factory file at the releasing branch's tip (what `report` read)
+    or on the default branch names it: either is enough."""
+    try:
+        here = next((ln for ln in release_gate.lines(cfg) if ln["id"] == line_id), None)
+    except release_gate.GateError:
+        here = None
+    return found.get("watch") or (here or {}).get("watch")
+
+
+WAYS_FORWARD = ("give the timer a token that may start workflows (the `timer_token` secret, or FACTORY_TIMER_TOKEN to a command: "
+                "docs/BATCHING.md, \"A token for the timer\"), or start the release with `batch` from an agent or a person under their own access, which is watched")
 
 
 def _when(at: datetime.datetime | None) -> str | None:
@@ -91,7 +141,7 @@ def report(gh, cfg: dict, line_id: str, now: datetime.datetime | None = None) ->
     path = ".github/workflows/" + line["workflow"]
     judged = bool((cfg.get("review") or {}).get("judge"))
     out = {"repository": gh.repo, "line": line_id, "branch": branch, "head": head, "as_of": _when(now), "workflow": line["workflow"],
-           "release_input": line["release_input"], "settings": line["batch"], "last_release": None, "changes": [], "waiting": None,
+           "watch": line.get("watch"), "release_input": line["release_input"], "settings": line["batch"], "last_release": None, "changes": [], "waiting": None,
            "oldest_waited_hours": None, "hours": None, "under_way": None, "under_way_since": None, "merge_now": None, "batch_now": None, "gate": None,
            "tried": None, "waiting_issue": None, "timer_issue": None, "went_wrong": None, "trouble": None, "note": status.THEIRS, "rules": RULES}
     facts = {"trouble": None, "waiting": None, "oldest": None, "level": None, "runs_since": None, "under_way": None}
@@ -313,12 +363,15 @@ def main(command: str, line_id: str, as_json: bool, env: dict, run=subprocess.ru
         return 0
     print(render(found))
     why = refusal(found)
-    if why:
-        print(f"Not started: {why}.", file=sys.stderr)
+    inside = env.get("GITHUB_ACTIONS") == "true"         # the access may then be the workflow's own token
+    unseen = None if why else unwatched(watch_of(found, cfg, line_id), env, inside)
+    if why or unseen:
+        print(f"Not started: {why}." if why else f"Not started: {unseen}. To start it, {WAYS_FORWARD}.", file=sys.stderr)
         return 1
     workflow = found["workflow"]
+    token = start_token(env) if inside else None
     try:
-        decide.send(gh, f"actions/workflows/{urllib.parse.quote(workflow, safe='')}/dispatches",
+        decide.send(review_gate.GitHub(gh.repo, token) if token else gh, f"actions/workflows/{urllib.parse.quote(workflow, safe='')}/dispatches",
                     {"ref": found["branch"], "inputs": {found["release_input"]: release.BATCH_TYPED}}, opener)
     except decide.NotKnown as e:
         print(str(e), file=sys.stderr)           # it may have been started: say only what is known

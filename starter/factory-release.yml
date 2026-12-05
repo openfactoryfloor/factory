@@ -2,13 +2,14 @@ name: release
 
 # Starter release workflow for Open Factory Floor's release half (docs/SETUP_RELEASE.md).
 # Copy to `.github/workflows/release.yml`. Replace every CHANGE, and the placeholder after `@`, after `factory_ref:`
-# and after `ref:` (three places, the same value) with the full 40-character commit id of the Open Factory Floor
+# and after `ref:` (five places, the same value) with the full 40-character commit id of the Open Factory Floor
 # version you chose: never a tag or a branch name.
 #
 # The factory decides and records. It does not release anything: the `staging` and `production` jobs are YOURS.
 #
 #   one live environment   delete the `staging` job and the line `needs: staging` under `gate`
 #   a test copy as well     keep `staging`, and make it fail when the test copy is not well
+#   no watch of its own     delete the `start-watch` job (keep it when the line names `watch:` in factory.yml)
 
 on:
   push:
@@ -91,3 +92,23 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: .factory
         run: python3 -m factory.release failed --line CHANGE-line-id
+
+  # THE FACTORY'S, for a line whose watch runs in a workflow of its own (`watch:` in factory.yml, docs/WATCH.md).
+  # Starts that watch on this release, however the release was started (a merge, a person, the batching timer), and
+  # if it cannot, ends the run red and opens the issue that holds the line. Its job that starts workflows has
+  # `actions: write` and nothing else; your production job keeps its own permissions and starts nothing.
+  # Keep the `if:` exactly as it is. Without it, GitHub skips this job whenever ANY earlier job was skipped (an
+  # optional step, a second gate), even though production succeeded; a skipped job does not fail the run, so the
+  # release would count as done with nothing watching it. With it, the job runs whenever production succeeded.
+  start-watch:
+    needs: production
+    if: ${{ !cancelled() && needs.production.result == 'success' }}
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+    uses: openfactoryfloor/factory/.github/workflows/release-watch-start.yml@COMMIT
+    with:
+      factory_ref: COMMIT
+      line: CHANGE-line-id
+      watch: release-watch.yml      # the watch workflow's file name, as `watch:` names it in factory.yml

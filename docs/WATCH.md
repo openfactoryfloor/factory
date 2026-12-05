@@ -109,43 +109,72 @@ The issue says what happened, whether the release was undone, whether the live s
 
 ## A workflow of its own
 
-Run as a job of the release workflow, the watch keeps the run open until it ends. Run in a workflow of its own, started when the release workflow finishes, it does not: the release run finishes when the release does, the next merge's tests and staging start at once, and only the next *release* waits for the watch to end. This is also the place for a watch that needs a stronger cloud role than the rest of the release.
+Run as a job of the release workflow, the watch keeps the run open until it ends. Run in a workflow of its own, it does not: the release run finishes when the release does, the next merge's tests and staging start at once, and only the next *release* waits for the watch to end. This is also the place for a watch that needs a stronger cloud role than the rest of the release.
 
-**1. The watch workflow.** It starts on every finished run of the release workflow, and the watch itself works out whether that run released anything:
+**The release starts its own watch.** The last job of the release workflow, after production has succeeded, starts the watch workflow on the releasing branch and hands it the release run's id. So every release is watched, however it was started: by a merge, by a person, or by [the batching timer](BATCHING.md) with its workflow's own token. (GitHub starts no `workflow_run` workflow for a run that a workflow's own token started; a `workflow_dispatch` start is the exception GitHub documents, and is what the release uses. No extra credential is needed.)
+
+**1. The release workflow's last job.** In `starter/factory-release.yml` it is already there, as `start-watch`:
+
+```yaml
+  start-watch:
+    needs: production
+    if: ${{ !cancelled() && needs.production.result == 'success' }}      # exactly this: see below
+    permissions: {actions: write, contents: read, issues: write}
+    uses: openfactoryfloor/factory/.github/workflows/release-watch-start.yml@<commit>
+    with:
+      factory_ref: <commit>
+      line: api
+      watch: release-watch.yml
+```
+
+**Keep its `if:` exactly as it is.** Without one, GitHub skips the job whenever any job before production was skipped (a second gate that is not used, an optional step), even though production succeeded; a skipped job does not turn the run red, so the release would count as done with nothing watching it and nobody told. The condition runs it whenever production succeeded, and not in a run that was cancelled. Its job that starts the watch has `actions: write` and nothing else, runs no code but the request, and holds none of production's credentials; production gains nothing. **If the watch cannot be started** (the watch workflow does not take `workflow_dispatch`, its name is wrong, GitHub refused), the run ends red, so it is not counted as a release, and the issue `watch-failed` is opened, which holds the line's unattended releases until a person closes it. A release nobody watches never looks finished and well.
+
+**2. The watch workflow.** It starts only when started (`workflow_dispatch`), and is named by the release run it watches:
 
 ```yaml
 name: release-watch
+run-name: watch after release run ${{ inputs.release_run }}      # exactly this: it is how two watches of one release are told apart
 on:
-  workflow_run:
-    workflows: ["release"]                # the release workflow's name
-    types: [completed]
-concurrency:
-  group: release-watch-${{ github.event.workflow_run.id }}
-  cancel-in-progress: false
+  workflow_dispatch:
+    inputs:
+      release_run: {description: The id of the release run to watch, required: true, type: string}
 permissions: {contents: read, issues: write, actions: read}
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 70
     steps:
-      - uses: actions/checkout@<commit>                     # the default branch's scripts: no `ref:`
+      - uses: actions/checkout@<commit>                     # the releasing branch's scripts: no `ref:`
       - uses: actions/checkout@<commit>
         with: {repository: openfactoryfloor/factory, ref: <commit>, path: .factory, persist-credentials: false}
       - run: python3 -m pip install --require-hashes --only-binary :all: -r .factory/requirements.txt
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: .factory
-          RELEASE_RUN: ${{ github.event.workflow_run.id }}
+          RELEASE_RUN: ${{ inputs.release_run }}
         run: python3 -m factory.watch --line api --release-run "$RELEASE_RUN" --minutes 30 --counts "scripts/live_counts.sh" --undo "scripts/undo_release.sh"
 ```
 
-**2. The factory file.** Name both workflows on the line, so the gate knows there is a watch to wait for and the record knows where to read how it ended:
+**3. The factory file.** Name both workflows on the line, so the gate knows there is a watch to wait for and the record knows where to read how it ended:
 
 ```yaml
   - id: api
     workflow: release.yml
     watch: release-watch.yml
 ```
+
+**What a started watch refuses.** Anyone who can write to the repository, and any workflow's own token that may start workflows, can start the watch workflow too, with any run id typed in. So before it looks at anything, the watch proves from GitHub's own account what it was given, and does nothing unless all of it holds:
+
+- the id is a plain run id (digits, as GitHub gives them). Otherwise it ends at once, red;
+- the watch was started on the releasing branch, and the factory file names this workflow as the line's `watch`. Started elsewhere it ends green; not named, red;
+- the run has finished (the watch waits up to ten minutes for it: the release starts its watch from its own last job), and is a release of this line, by the same reading the gate uses to find the last release: this repository, the line's release workflow, the releasing branch, started by a merge or by hand, succeeded, and the gate said go in it. A run that is not ends the watch green, as before: there is nothing to watch. One that had not finished after ten minutes ends it red;
+- it is the line's newest release: no other release of the line finished that was started later. Otherwise green: the newer release has its watch;
+- it finished no more than 60 minutes ago. Otherwise red: a watch started now would judge a stretch it never saw, and could undo a release long settled;
+- no other watch is already on it (below). Otherwise green.
+
+A watch that refuses undoes nothing, opens and comments on no issue, and leaves no notice for the record. Red means "a release may be going unwatched": look at it. Green means there was plainly nothing for it to do.
+
+**One watch for one release.** Each watch run is named `watch after release run <id>`. A watch stands down, green, when another run of the same watch workflow names the same release run and is numbered before it, was started from the releasing branch by `workflow_dispatch` (or by `workflow_run`), was made after the release run began (a watch of an earlier attempt does not count), and has not finished, or finished well or not after the release did (one cancelled, or that ended before the release did, watched nothing to the end). A run so named is a watch of that release whoever started it: it runs the workflow file on the releasing branch, which a pull request had to bring in, and it proves the rest before watching. So a second start of the same release, by a person, a retried request, or a workflow that still also starts on `workflow_run`, does not watch twice or undo twice.
 
 What `--release-run` does:
 
@@ -165,10 +194,33 @@ What the gate does, for a line that names `watch`:
 What to know:
 
 - **The release run has succeeded before the watch ends,** so a release the watch undoes still counts as the last release when the gate next works out what has changed. What keeps the undone change from going out again unattended is the watch's issue, which holds the line until a person closes it: fix or revert on the branch first, as the issue says.
-- **The watch runs the default branch's copy of its workflow and scripts,** whatever branch the release ran on. Do not download anything a run produced and execute it.
+- **The watch runs the releasing branch's copy of its workflow and scripts,** the branch the release ran on. (A watch started by `workflow_run`, before 0.91.0, runs the default branch's.) Do not download anything a run produced and execute it.
 - **A change to the watch workflow holds the next release,** as a change to any workflow file does (it holds even if the gate's `not_in_release` names it).
-- **A release started with a workflow's own token is not watched.** GitHub starts no workflow, this one included, for a run that a workflow's own token started. So where any line released by the same release workflow names `watch`, the [batch timer](BATCHING.md#a-token-for-the-timer) starts that workflow only with a token of its own (`timer_token`); without one it starts nothing and tells a person. A merge, a person's start and an agent's `batch` under its person's own login are watched.
+- **On the wiring before 0.91.0, a release started with a workflow's own token is not watched.** GitHub starts no `workflow_run` workflow for a run that a workflow's own token started. So where any line released by the same release workflow names a `watch` that its release does not start itself, the [batch timer](BATCHING.md#a-token-for-the-timer) starts that workflow only with a token of its own (`timer_token`); without one it starts nothing and tells a person. On the wiring from 0.91.0 the release starts its own watch, by the `workflow_dispatch` exception, so the timer's own token is enough. A merge, a person's start and an agent's `batch` under its person's own login are watched either way.
 - **If the watch's run cannot read the release it is for,** it fails and says that nothing is being watched. Nothing is undone and no issue is opened: the red run is how a person sees it.
+- **The gate waits for any watch.** It waits while any run of the watch workflow is unfinished, which a watch someone else started counts as too: such a start can only make the next release wait, or hold.
+- **Nothing in the factory checks afterwards that a release was watched.** The way to know is the release run itself: its last job, `start-watch / factory-release-watch-start`, is green, and one run of the watch workflow is named `watch after release run <that run's id>`. A `start-watch` that shows as skipped, or is not there, means that release went out with no watch. The moment to look is when either workflow file changes: a change to the release workflow or to the watch workflow holds the next release for a person, so the wiring is never changed without a person seeing it. **The release that person then starts by hand runs on the changed wiring**: look at its `start-watch / factory-release-watch-start` job and at its watch run before walking away. And without a token of its own, the batching timer (and `batch` run inside a workflow) starts a release workflow only when every line it releases that names a separate `watch` is recognised at the releasing branch's tip (`watch.release_starts_watch`): the line's watch workflow takes `workflow_dispatch` with a `release_run` input and has the `run-name` that names it by that input, and the release workflow has a job calling `release-watch-start.yml` for that line and that watch, needing `production`, with exactly the condition above. If any such line is not recognised, or its files cannot be read, it starts nothing and tells a person.
+- **A run cancelled after production** is not a release (it did not succeed), so the next gate judges what it carried again; but nothing starts its watch and no issue is opened. Cancel a release run only before production, or look at the live system yourself.
+- **A cloud role the watch assumes must trust the releasing branch.** The watch now runs from the releasing branch, started by `workflow_dispatch`, where before it ran from the default branch, started by `workflow_run`. If the role's trust names a branch (an OIDC subject such as `repo:OWNER/REPO:ref:refs/heads/main`) it must be the releasing branch's; if it names the event, it must allow `workflow_dispatch`. Let it trust only that branch: anyone who can write can start the watch on another branch with a workflow file of their own, and that run must not get the role.
+- **A watch started some other way is not a new way to undo.** Without the checks above, anyone who could start the watch could have it watch an old release and undo it during an unrelated fault. With them, the most a hostile start can do is watch the newest release within its first hour, which the release's own watch is already doing: the later of the two stands down.
+
+## Before 0.91.0: started by `workflow_run`
+
+Until version 0.91.0 the watch workflow started on `workflow_run`, when the release workflow finished. **GitHub does not start a `workflow_run` workflow for a run that a workflow's own token started**, so a release started by the batching timer (or by any other workflow's own token) went out, passed, and was never watched, and nothing said so. A release started by a merge or by a person was watched.
+
+A watch on that wiring keeps working exactly as before for releases started by a merge or by a person: it is started by GitHub, asks nothing of the checks above (none of them could be forged there), and watches whatever finished run it was handed that was a release. It stands down only if a watch the release itself started is already on the same release.
+
+**To move**, in one pull request, with both commit ids moved to 0.91.0 or later:
+
+1. In the release workflow, add the `start-watch` job above, after `production`, naming the line and the watch workflow's file name, with its `if:` exactly as shown. Without it GitHub skips the job whenever any earlier job was skipped, and the release goes out unwatched with the run still green.
+2. In the watch workflow, replace the `workflow_run:` trigger (its `workflows:` and `types:` lines) with the `workflow_dispatch:` trigger and its `release_run` input, add the `run-name:` line exactly as above, and set `RELEASE_RUN` from `${{ inputs.release_run }}`.
+3. Remove the watch workflow's `concurrency:` group, which was keyed on the `workflow_run` event: two watches of one release are now told apart by the watch itself.
+4. Raise the watch job's `timeout-minutes` by ten: the watch may wait up to ten minutes for the release run to finish.
+5. Check that the line names `watch:` in the factory file, and that its gate has `open_action: watch-failed`.
+6. After it merges, make one small release and look at its run: its last job, `start-watch / factory-release-watch-start`, succeeded, and one run of the watch workflow, named `watch after release run <that run's id>`, is watching it. **A `start-watch` that shows as skipped is the failure to look for**: a green release run with no watch run named for it means the wiring is wrong, and that release is not watched. Nothing in the factory checks this afterwards: look now, and again whenever either workflow file changes (such a change holds the next release for a person). **The release a person then starts by hand runs on the changed wiring**: look at its `start-watch / factory-release-watch-start` job and at its watch run before walking away.
+7. If the watch assumes a cloud role, move the role's trust to the releasing branch and `workflow_dispatch` (above) in the same pull request; otherwise the first watch cannot reach the live system and ends "could not tell".
+
+**Move the two files in one pull request.** Half moved one way, it is safe: a release workflow with the new job and a watch workflow that does not take `workflow_dispatch` cannot start the watch, so the release ends red and the issue holds the line (the old watch still watches releases started by a merge or a person). A watch workflow that takes both triggers gets two runs for a merge's release; the `workflow_run` one stands down. **Half moved the other way, it is not:** a watch workflow moved to `workflow_dispatch` alone, with a release workflow that has no `start-watch` job, is started by nothing, and the release goes out green and unwatched. That order must never land alone. Nothing afterwards says so: the release run is green, and only the missing watch run shows it.
 
 ## What is not built
 

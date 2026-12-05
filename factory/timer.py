@@ -44,9 +44,12 @@ a watch that runs in a workflow of its own (`watch` in the factory file), on thi
 release workflow releases: a start of the workflow is a start for each of them. The timer starts releases with a token
 of its own when it is given one (FACTORY_TIMER_TOKEN, from the reusable workflow's `timer_token` secret:
 waiting.start_token), and then only with that one. Without it, when any line the workflow releases has a separate
-watch (waiting.watches), it sends nothing and tells a person once, in the issue of the line that was due, naming the
-line whose watch is the reason (waiting.unwatched, waiting.WAYS_FORWARD). Where no line of the workflow has a
-separate watch, it starts as before. When the token is refused
+watch that its release does not start itself (waiting.watches, waiting.started_by_release), it sends nothing and tells
+a person once, in the issue of the line that was due, naming the line whose watch is the reason (waiting.unwatched,
+waiting.WAYS_FORWARD). A line whose release starts its own watch (from 0.91.0: watch.release_starts_watch, read at the
+releasing branch's tip only on a tick when the refusal would otherwise apply, each file once a tick) is watched with
+the workflow's own token too. Where no line of the workflow has a separate watch, or every one is started by its
+release, it starts with the workflow's own token. When the token is refused
 (it has expired, say), the timer tells a person; it never starts the release with the workflow's own token instead.
 
 The run fails (exit 1) whenever a line could not be looked at or its start was refused, so that it shows on GitHub.
@@ -143,6 +146,7 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
         print(f"Line {only} does not batch, or is not in the factory file: nothing to do." if only else "No line batches: nothing to do.")
         return 0
     failed, troubled = False, []
+    files: dict = {}             # the release and watch workflows, read once this tick (waiting.unwatched)
     for line in lines:
         name = line["id"]
         try:
@@ -156,7 +160,6 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
             continue
         news = sent = None
         late = stuck(found, now)
-        unseen = waiting.unwatched(found, waiting.watches(found, cfg), env)      # any line the workflow releases, not only this one
         tried = found.get("tried")
         if late:
             print(f"{name}: nothing sent, because {late}.")
@@ -178,7 +181,7 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
         elif not due(found):
             why = waiting.refusal(found) or "; ".join(r["text"] for r in found["merge_now"]["reasons"])
             print(f"{name}: nothing sent: {release.one(why)}.")
-        elif unseen:
+        elif unseen := waiting.unwatched(found, waiting.watches(found, cfg), env, True, gh, files):     # any line the workflow releases; files read only here
             # The reason, kept short, is the issue's first line; the lines and watches it names follow in full. They are
             # line ids and workflow file names, which the factory file allows to carry no mark, mention or link.
             why = "the batch is due, and a release the timer started with the workflow's own token would not be watched"

@@ -1,22 +1,27 @@
 name: release-watch
+run-name: watch after release run ${{ inputs.release_run }}      # keep exactly: a watch knows another on the same release by it
 
 # Starter watch for after a release, in a workflow of its own (docs/WATCH.md, "A workflow of its own").
 # Copy to `.github/workflows/release-watch.yml`. Replace every CHANGE, and the placeholder after `ref:` under
 # `repository: openfactoryfloor/factory` with the same full commit id as in release.yml. Name this file on the
 # line in factory.yml: `watch: release-watch.yml`.
 #
+# The release workflow starts this one itself, from its `start-watch` job, handing it the release run's id: so every
+# release is watched, however it was started. Anyone who can write to the repository can start it by hand too, with
+# any run id; the watch then proves from GitHub that the run is this line's newest, recent, finished release, and that
+# no other watch is on it, before it looks at anything. Otherwise it does nothing.
+#
 # The factory decides when to look, whether things have got worse, runs your undo once, and tells a person.
 # The two scripts are YOURS (starter/scripts/): what "well" means for your live system, and how to put back what
 # was there before.
 
 on:
-  workflow_run:
-    workflows: ["release"]          # the `name:` at the top of your release workflow
-    types: [completed]
-
-concurrency:
-  group: release-watch-${{ github.event.workflow_run.id }}
-  cancel-in-progress: false
+  workflow_dispatch:
+    inputs:
+      release_run:
+        description: The id of the release run to watch. The release workflow gives it; for any other run the watch does nothing.
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -24,13 +29,13 @@ permissions:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 60             # --minutes, plus the undo's time, plus ten
+    timeout-minutes: 70             # --minutes, plus the undo's time, plus ten, plus ten for the release run to finish
     permissions:
       contents: read
       issues: write
       actions: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4. Your scripts, from the default branch: no `ref:`
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4. Your scripts, from the releasing branch: no `ref:`
         with:
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
@@ -47,7 +52,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: .factory
-          RELEASE_RUN: ${{ github.event.workflow_run.id }}
+          RELEASE_RUN: ${{ inputs.release_run }}
         run: >
           python3 -m factory.watch --line CHANGE-line-id --release-run "$RELEASE_RUN" --minutes 30
           --check "bash scripts/live_check.sh" --undo "bash scripts/undo_release.sh"

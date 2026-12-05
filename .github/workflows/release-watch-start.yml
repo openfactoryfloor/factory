@@ -1,0 +1,126 @@
+name: release-watch-start
+
+# For a line whose watch runs in a workflow of its own (`watch:` in factory.yml, docs/WATCH.md): starts that watch on
+# the release this run has just made, and tells a person when it cannot. Call it last in your release workflow, after
+# production:
+#
+#   jobs:
+#     ...
+#     production: ...
+#     start-watch:
+#       needs: production
+#       if: ${{ !cancelled() && needs.production.result == 'success' }}     # exactly this
+#       permissions: {actions: write, contents: read, issues: write}
+#       uses: openfactoryfloor/factory/.github/workflows/release-watch-start.yml@<commit>
+#       with:
+#         factory_ref: <the same commit>
+#         line: api
+#         watch: release-watch.yml
+#
+# WHY THE RELEASE STARTS ITS OWN WATCH. GitHub starts no `workflow_run` workflow (nor any other workflow started by
+# an event) for a run that a workflow's own token started, so a release the batching timer started was never followed
+# by a watch that waited for `workflow_run`. A workflow's own token may start a `workflow_dispatch` run: that is
+# GitHub's documented exception. So every release is watched however it was started, with no extra credential.
+#
+# THE `if:` ABOVE IS NEEDED. With GitHub's default condition the calling job is skipped whenever ANY job before
+# production was skipped (a second gate, an optional step), production's success notwithstanding. A skipped job
+# does not fail the run, so the release would count as done, unwatched, and nothing here would run to say so.
+# Nothing in the factory checks afterwards that a release was watched: see docs/WATCH.md for how to look.
+#
+# IF THE WATCH CANNOT BE STARTED the run ends red, so it is not counted as a release, and the went-wrong issue
+# (`watch-failed`, the watch's own kind) is opened, which holds the line's unattended releases until a person closes
+# it. A release nobody watches must never look finished and well.
+#
+# Two jobs, so that the one that can start workflows can do nothing else (`actions: write` alone, no checkout, no
+# code but the request), and the one that writes the issue cannot start workflows. Neither holds your production
+# credentials. Do not give any job of your own a name ending `factory-release-watch-start`.
+
+on:
+  workflow_call:
+    inputs:
+      line:
+        description: The id of the line in factory.yml that this workflow releases.
+        type: string
+        required: true
+      watch:
+        description: The file name of the line's watch workflow, as `watch:` names it in factory.yml (release-watch.yml).
+        type: string
+        required: true
+      factory_ref:
+        description: The version of Open Factory Floor to run. Use the same ref as in `uses:`.
+        type: string
+        default: main
+
+permissions:
+  actions: write
+  contents: read
+  issues: write
+
+jobs:
+  start:
+    name: factory-release-watch-start
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # The watch is started on the releasing branch (the branch this run released from), handed this run's id. The
+      # watch believes neither: it reads this run from GitHub and proves it is the line's newest release first.
+      - name: Start the watch on this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WATCH: ${{ inputs.watch }}
+        run: |
+          set -eu
+          case "$WATCH" in
+            *[!A-Za-z0-9._-]*|'') echo "The watch must be a workflow's file name, such as release-watch.yml."; exit 1 ;;
+          esac
+          case "$WATCH" in
+            *.yml|*.yaml) ;;
+            *) echo "The watch must be a workflow's file name, such as release-watch.yml."; exit 1 ;;
+          esac
+          case "$GITHUB_REF" in
+            refs/heads/*) BRANCH="${GITHUB_REF#refs/heads/}" ;;
+            *) echo "This run is not on a branch, so there is no releasing branch to start the watch on."; exit 1 ;;
+          esac
+          case "$BRANCH" in
+            *[!A-Za-z0-9._/-]*|'') echo "The releasing branch's name has characters this does not send."; exit 1 ;;
+          esac
+          case "$GITHUB_RUN_ID" in
+            *[!0-9]*|'') echo "This run's id is not a number."; exit 1 ;;
+          esac
+          curl --fail-with-body --silent --show-error --max-time 30 --retry 3 --retry-delay 5 --retry-all-errors \
+            -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/$WATCH/dispatches" \
+            -d "{\"ref\": \"$BRANCH\", \"inputs\": {\"release_run\": \"$GITHUB_RUN_ID\"}}"
+          echo "Started $WATCH on $BRANCH, to watch run $GITHUB_RUN_ID."
+
+  # Runs only when the watch could not be started (or its job was cancelled or timed out): opens the went-wrong issue
+  # that holds the line. The start job's own failure has already made the run red, so the run is not counted as a
+  # release; this job adds no failure of its own unless the issue cannot be written.
+  not-started:
+    name: factory-release-watch-not-started
+    needs: start
+    if: always() && needs.start.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: openfactoryfloor/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install the one dependency, by hash, as a prebuilt wheel only
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Tell a person that this release is not being watched
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LINE: ${{ inputs.line }}
+        run: python3 -m factory.release failed --line "$LINE" --kind watch-failed

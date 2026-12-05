@@ -240,12 +240,15 @@ def watch_ended(gh, jobs: list, line_id: str, of_run: bool = False):
 def watches_apart(gh, line: dict, branch: str, limit: int) -> dict:
     """For a line whose watch runs in a workflow of its own: {release run id: (what the watch concluded, when, the
     watch run's page)} for the watches that ended badly, from the notices on that workflow's failed runs. Only
-    runs GitHub started because another workflow finished are read: those run the default branch's copy of the
-    file, and carry the default branch's name whatever branch the release was on."""
-    listed = gh.get(f"actions/workflows/{line['watch']}/runs?event=workflow_run&status=failure&per_page={limit}")
+    runs that run a copy of the file a pull request had to bring in are read: those the release workflow started
+    on the releasing branch (`workflow_dispatch`, since 0.91.0), and those GitHub started because the release
+    workflow finished (`workflow_run`, before), which run the default branch's copy whatever branch the release was
+    on. A started watch writes the release run's id into its notice only after proving that run is the release."""
+    listed = gh.get(f"actions/workflows/{line['watch']}/runs?status=failure&per_page={limit}")
     found: dict = {}
     for run in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or []:
-        if not isinstance(run, dict) or run.get("event") != "workflow_run" or run.get("conclusion") != "failure" or type(run.get("id")) is not int:
+        if not isinstance(run, dict) or run.get("conclusion") != "failure" or type(run.get("id")) is not int \
+                or not (run.get("event") == "workflow_run" or (run.get("event") == "workflow_dispatch" and run.get("head_branch") == branch)):
             continue
         jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs") or [] if isinstance(j, dict)]
         said = watch_ended(gh, jobs, line["id"], True)

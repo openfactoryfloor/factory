@@ -212,7 +212,9 @@ class Whole(unittest.TestCase):
             seen.update(watch.EXTRA)
             return look(command, timeout)
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "500", "GITHUB_STEP_SUMMARY": os.path.join(tmp, "sum")}
+            # Started by GitHub when the release workflow finished: the wiring before 0.91.0, which works as it did.
+            env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "500", "GITHUB_STEP_SUMMARY": os.path.join(tmp, "sum"),
+                   "GITHUB_EVENT_NAME": "workflow_run"}
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), mock.patch.dict(watch.EXTRA, clear=True):
                 code = watch.main(["--line", "api", "--check", "check-live", "--undo", "undo-it", "--release-run", "77", *more], env, looking, clock, clock.sleep, gh)
@@ -291,7 +293,7 @@ class RecordHub(tre.Hub):
 
     def get(self, path):
         if path.startswith("actions/workflows/release-watch.yml/runs?"):
-            assert "event=workflow_run" in path and "status=failure" in path, path
+            assert "status=failure" in path and "event=" not in path, path
             return {"workflow_runs": self.watches}
         if path.startswith("actions/runs/") and int(path.split("/")[2]) in self.watch_jobs:
             return {"jobs": self.watch_jobs[int(path.split("/")[2])]}
@@ -317,7 +319,8 @@ class Record(unittest.TestCase):
             found, _ = self.events([tre.run(1, tre.A)], {1: [tre.gate(1), tre.go(1)]}, [watch_run(50)], {50: text})
             self.assertEqual((found[-1]["type"], found[-1]["station"], found[-1]["reason"]["code"]), ("station.finished", station, code))
         for watches, text in (([watch_run(50)], "line=other outcome=undone run=1001"), ([watch_run(50)], "line=api outcome=undone run=2222"),
-                              ([watch_run(50)], "line=api outcome=undone"), ([watch_run(50, event="workflow_dispatch")], "line=api outcome=undone run=1001"),
+                              ([watch_run(50)], "line=api outcome=undone"), ([watch_run(50, event="workflow_dispatch", branch="other")], "line=api outcome=undone run=1001"),
+                              ([watch_run(50, event="push")], "line=api outcome=undone run=1001"),
 ([watch_run(50, conclusion="success")], "line=api outcome=undone run=1001")):
             found, _ = self.events([tre.run(1, tre.A)], {1: [tre.gate(1), tre.go(1)]}, watches, {50: text})
             self.assertEqual([e["type"] for e in found], ["shipment.started", "shipment.landed"], (watches, text))

@@ -19,8 +19,9 @@ takes it. It is never stored or printed.
 
 INSIDE A WORKFLOW (GITHUB_ACTIONS is "true") the access may be the workflow's own token, and GitHub starts no other
 workflow for a run that token starts: not a line's watch, where it runs in a workflow of its own. So there, when any
-line the release workflow releases names a `watch` (watches()), `batch` starts nothing unless FACTORY_TIMER_TOKEN holds a token that is not the
-workflow's own, and starts the release with that token (unwatched(), start_token()). The timer does the same.
+line the release workflow releases names a `watch` that its release does not start itself (watches(), started_by_release()),
+`batch` starts nothing unless FACTORY_TIMER_TOKEN holds a token that is not the workflow's own, and starts the release
+with that token (unwatched(), start_token()). The timer does the same.
 
 Titles and names are other people's words: each title is on a line of its own after `title: `, and a name starts
 `@`. Neither changes what is done here.
@@ -104,23 +105,62 @@ def watches(found: dict, cfg: dict) -> list[dict]:
     return seen + [w for w in more if w not in seen]
 
 
-def unwatched(found: dict, watched: list[dict], env: dict, inside: bool = True) -> str | None:
+class Remembered:
+    """Reads files through `gh` once each: what a tick reads of the release and watch workflows is read once a tick."""
+
+    def __init__(self, gh, files: dict | None = None):
+        self.gh, self.files = gh, {} if files is None else files
+
+    def raw_file(self, path: str, ref: str) -> str:
+        key = (path, ref)
+        if key not in self.files:
+            try:
+                self.files[key] = self.gh.raw_file(path, ref)
+            except Exception as e:  # noqa: BLE001  remembered too, so that a failed read is not asked again this tick
+                self.files[key] = e
+        said = self.files[key]
+        if isinstance(said, Exception):
+            raise said
+        return said
+
+
+def started_by_release(gh, found: dict, w: dict, files: dict | None = None) -> bool:
+    """Does line `w["line"]`'s release start its watch itself (docs/WATCH.md, from 0.91.0), so that a release started
+    with a workflow's own token is watched all the same? watch.release_starts_watch, at the releasing branch's tip, for
+    the release workflow the start would be made on. Without `gh`, or whatever cannot be read: no."""
+    if gh is None:
+        return False
+    from . import watch
+    return watch.release_starts_watch(Remembered(gh, files), {"id": w["line"], "workflow": found.get("workflow"), "watch": w["watch"]}, found.get("branch") or "")
+
+
+def unwatched(found: dict, watched: list[dict], env: dict, inside: bool = True, gh=None, files: dict | None = None) -> str | None:
     """Why a start now would be a release nobody watches, or None: a start of the release workflow made with a
-    workflow's own token, while any line that workflow releases has its watch in a workflow of its own. GitHub starts
-    no workflow for a run that a workflow's own token started, `workflow_dispatch` alone excepted. `inside` is whether
-    the access may be a workflow's own: always for the timer; for `batch`, only inside a workflow."""
+    workflow's own token, while any line that workflow releases has its watch in a workflow of its own that its
+    release does not start itself. GitHub starts no workflow for a run that a workflow's own token started,
+    `workflow_dispatch` alone excepted; a release on the wiring from 0.91.0 starts its own watch by that one exception.
+    `inside` is whether the access may be a workflow's own: always for the timer; for `batch`, only inside a workflow.
+
+    Every watched line must be shown to start its own watch (`started_by_release`, with `gh`) before a start with the
+    workflow's own token is let through; one that is not, or cannot be told, refuses as before. The files are read only
+    here, when the refusal would otherwise apply, and once each for `files` (a tick's)."""
     if not watched or not inside or start_token(env):
         return None
-    which = "; ".join(f"line {w['line']}{' (this line)' if w['line'] == found.get('line') else ''}, whose watch runs in a workflow of its own ({w['watch']})"
-                      for w in watched)
+    watched = [w for w in watched if not started_by_release(gh, found, w, files)]
+    if not watched:
+        return None
+    which = "; ".join(f"line {w['line']}{' (this line)' if w['line'] == found.get('line') else ''}, whose watch runs in a workflow of its own ({w['watch']}) "
+                      "that its release does not start itself" for w in watched)
     return (f"a release started with a workflow's own token would not be watched: GitHub starts no other workflow for a run that token "
             f"starts, and a start of {found.get('workflow')} is a start for every line it releases, among them {which}")
 
 
+MOVE = ("or move each line named to the wiring in which the release starts its own watch, after which the workflow's own token is enough "
+        "(docs/WATCH.md, \"A workflow of its own\")")
 WAYS_FORWARD = ("give the timer a token that may start workflows (the `timer_token` secret, or FACTORY_TIMER_TOKEN to a command: "
-                "docs/BATCHING.md, \"A token for the timer\"), or start the release with `batch` from an agent or a person under their own access, which is watched")
+                "docs/BATCHING.md, \"A token for the timer\"); or start the release with `batch` from an agent or a person under their own access, which is watched; " + MOVE)
 BATCH_WAYS_FORWARD = ("run `batch` from your own machine, under your own access, which is watched; or give this workflow a token that is not its "
-                      "own, in FACTORY_TIMER_TOKEN (docs/BATCHING.md, \"A token for the timer\")")
+                      "own, in FACTORY_TIMER_TOKEN (docs/BATCHING.md, \"A token for the timer\"); " + MOVE)
 
 
 def _when(at: datetime.datetime | None) -> str | None:
@@ -386,7 +426,7 @@ def main(command: str, line_id: str, as_json: bool, env: dict, run=subprocess.ru
     print(render(found))
     why = refusal(found)
     inside = env.get("GITHUB_ACTIONS") == "true"         # the access may then be the workflow's own token
-    unseen = None if why else unwatched(found, watches(found, cfg), env, inside)
+    unseen = None if why else unwatched(found, watches(found, cfg), env, inside, gh)
     if why or unseen:
         print(f"Not started: {why}." if why else f"Not started: {unseen}. To start it, {BATCH_WAYS_FORWARD}.", file=sys.stderr)
         return 1

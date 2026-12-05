@@ -827,6 +827,9 @@ def released(env: dict, line_id: str) -> int:
     return 0
 
 
+WATCH_NOT_STARTED = "watch-failed"      # the kind `failed` is given when the release could not start its watch: the watch's own (watch.KIND)
+
+
 def failed(env: dict, line_id: str, kind: str) -> int:
     if not release_gate.KIND.fullmatch(kind):
         raise ValueError("a kind is lower-case letters, digits and -")
@@ -838,13 +841,16 @@ def failed(env: dict, line_id: str, kind: str) -> int:
               "will tell people but will NOT hold the line.", file=sys.stderr)
     found = find_issue(gh, mark, wrong_title(line_id))
     if found:
-        post(gh, f"issues/{found['number']}/comments", {"body": f"It happened again: the release of `{head[:7]}` did not finish either ({run_url})."})
+        post(gh, f"issues/{found['number']}/comments", {"body": f"It happened again: the release of `{head[:7]}` " + ("went out unwatched: its watch could not be started" if kind == WATCH_NOT_STARTED else "did not finish either") + f" ({run_url})."})
         print(f"Issue #{found['number']} is already open for this; added a comment.")
         return 0
+    todo = (f"the release of `{head[:7]}` went out, but its watch could not be started ({run_url}), so nothing is watching it and nothing will undo it. "
+            "Look at the live system yourself, and at why the watch could not be started (its workflow must take `workflow_dispatch`: docs/WATCH.md), then close this issue."
+            if kind == WATCH_NOT_STARTED else
+            f"find out what state the release of `{head[:7]}` left things in ({run_url}), put it right, then close this issue.")
     body = "\n".join([f"**What is stopped:** every unattended release of line `{line_id}`, while this issue is open.",
                       "**If you do nothing:** nothing more is released on this line without a person starting it.",
-                      f"**What to do:** find out what state the release of `{head[:7]}` left things in ({run_url}), put it right, then close this issue.",
-                      "", mark, ""])
+                      f"**What to do:** {todo}", "", mark, ""])
     number = open_issue(gh, cfg, wrong_title(line_id), body, WRONG_LABEL)
     print(f"Opened issue #{number}.")
     return 0

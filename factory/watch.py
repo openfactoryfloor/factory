@@ -51,12 +51,20 @@ and name the script. The check's and the undo's output goes to the run's log and
 names of the parts that rose and their numbers, and nothing more: anyone who can read the repository's issues can
 read it.
 
+IN A WORKFLOW OF ITS OWN (`--release-run`), the release workflow starts the watch itself when production has
+succeeded (`workflow_dispatch`, from the factory's release-watch-start workflow), so that every release is watched
+however it was started: GitHub starts no `workflow_run` workflow for a run that a workflow's own token started. Since
+anyone who can write may start it too, with any run id, such a watch first proves what it was given (`prove`), and of
+two watches on one release the later stands down (`watched_already`). A watch started by `workflow_run` (the wiring
+before 0.91.0) works as before.
+
 IT DOES NOT FIX THE BRANCH. After an undo the branch still holds the change that went wrong, and the next release
 would send it out again. The issue says so, and holds the line until a person closes it.
 """
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -65,8 +73,9 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.parse
 
-from . import release, release_gate
+from . import config, release, release_gate
 
 KIND = "watch-failed"
 NOTICE = "factory-watch"         # the title of the notice the watch leaves on its job; events.py reads it back
@@ -235,11 +244,11 @@ def by_attempt(jobs: list) -> list[list]:
     return list(attempts.values())
 
 
-def the_release(gh, line: dict, branch: str, run_id: str, job: str) -> dict | None:
+def the_release(gh, line: dict, branch: str, run_id: str, job: str, run: dict | None = None) -> dict | None:
     """The release that run `run_id` made on this line: its commit, its number, when it went out, its page. None
     when that run released nothing on the line (a hold, a failed test, another branch), which is most runs' story.
-    A failure to read raises."""
-    run = gh.get(f"actions/runs/{run_id}")
+    A failure to read raises. `run` is GitHub's account of the run when it has just been read."""
+    run = run if run is not None else gh.get(f"actions/runs/{run_id}")
     if (not isinstance(run, dict) or type(run.get("id")) is not int or type(run.get("run_number")) is not int
             or run.get("path") != ".github/workflows/" + line["workflow"] or run.get("head_branch") != branch
             or run.get("event") not in ("push", "workflow_dispatch") or run.get("status") != "completed"
@@ -258,6 +267,155 @@ def released_since(gh, line: dict, branch: str, number: int, job: str) -> bool:
     raises; the caller then undoes, since a release known to be wrong is the surer harm."""
     later = [r for r in release_runs(gh, line) if r["run_number"] > number and r.get("head_branch") == branch and r.get("event") in ("push", "workflow_dispatch")]
     return any(let_go(gh, r, line, job, False) is not None for r in sorted(later, key=lambda r: r["run_number"])[-LATER_RUNS:])
+
+
+# --- when the release workflow starts the watch itself (`workflow_dispatch`, docs/WATCH.md) ---
+#
+# Anyone who can write to the repository, and any workflow's own token, can start a workflow that takes
+# `workflow_dispatch`, with any run id typed in. So a watch started that way believes nothing it was given until it
+# has proved it from GitHub's own account: the run is a finished release of this line (as the gate reads one), on the
+# releasing branch, the line's newest, and recent; and no other watch is already on it. Anything else ends the watch
+# before it looks at, undoes, or writes anything.
+
+PLAIN_RUN = re.compile(r"[1-9][0-9]{0,19}")      # a run's id as GitHub gives it: digits, no leading nought
+RUN_NAME = "watch after release run "            # the watch workflow's `run-name:`, then the release run's id
+NAMED = re.compile(re.escape(RUN_NAME) + r"([1-9][0-9]{0,19})")
+FINISH_WAIT = 600                # seconds a started watch waits for the release run that started it to finish
+FINISH_POLL = 15                 # seconds between asking
+RECENT = 60                      # minutes: a release that finished longer ago than this is not watched when asked for now
+STARTER = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/\.github/workflows/release-watch-start\.yml@\S{1,100}")
+
+
+def stamp(value) -> str | None:
+    return value[:19] if isinstance(value, str) and release.STAMP.match(value) else None
+
+
+def finished(gh, run_id: str, clock, sleep) -> dict | None:
+    """GitHub's account of run `run_id` once it has finished; None if it has not finished after FINISH_WAIT seconds.
+    The release workflow starts the watch from its last job, so the run is still going when the watch begins."""
+    end = clock() + FINISH_WAIT
+    while True:
+        run = gh.get(f"actions/runs/{run_id}")
+        if not isinstance(run, dict):
+            raise ValueError("the release run could not be read")
+        if run.get("status") == "completed":
+            return run
+        if clock() >= end:
+            return None
+        sleep(FINISH_POLL)
+
+
+def released_after(gh, line: dict, branch: str, run: dict, job: str) -> bool:
+    """Has the line a finished release started later than `run`? Later as the gate reads "last": started later
+    (a re-run of an old release is a release again), then numbered later. Every later run in GitHub's list is read,
+    newest first, until a release is found: a newer release may have any number of runs after it that released
+    nothing. When `run` itself is not in the list (more runs since it than one page holds), whether it is the newest
+    cannot be told, and this raises, as does a failure to read: the watch then does nothing, red."""
+    runs = release_runs(gh, line)
+    if not any(r["id"] == run["id"] for r in runs):
+        raise ValueError("there have been too many runs of the release workflow since this release to tell whether it is the newest")
+    key = lambda r: (str(r.get("run_started_at") or r.get("created_at") or ""), r["run_number"])      # noqa: E731
+    later = [r for r in runs if r["id"] != run["id"] and key(r) > key(run) and r.get("status") == "completed"
+             and r.get("head_branch") == branch and r.get("event") in ("push", "workflow_dispatch")]
+    # Without a releasing job named, only a run that succeeded can be a release (release.was_release): the others
+    # cost no reading.
+    later = [r for r in later if job or r.get("conclusion") == "success"]
+    return any(let_go(gh, r, line, job, True) is not None for r in sorted(later, key=key, reverse=True))
+
+
+def watched_already(gh, line: dict, branch: str, run: dict, own: str, required: bool) -> dict | None:
+    """Another run of this watch workflow that is watching, or has watched, the release made by `run`; None when
+    there is none. `own` is this watch's run id.
+
+    Each watch run carries the release run's id in its name (RUN_NAME, from the workflow's `run-name:`). Only runs
+    of the line's own watch workflow that GitHub started from the releasing branch (`workflow_dispatch`) or from the
+    default branch (`workflow_run`) are believed: both run the file a pull request had to bring in. Such a run whose
+    name carries a run id IS a watch of that run, whoever started it, since its code proves the rest before watching.
+    It counts when it was made after this attempt of the release began (an older attempt's watch does not), is
+    numbered before this one (so of two, exactly one stands down), and either has not finished or finished, well or
+    not, after the release did (one that ended before then never watched it; one cancelled watched nothing to the
+    end). With `required`, this run's own name must carry the release run's id: otherwise raises."""
+    listed = gh.get(f"actions/workflows/{line['watch']}/runs?per_page=100")
+    runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
+    if not isinstance(runs, list) or not all(isinstance(r, dict) and type(r.get("id")) is int and type(r.get("run_number")) is int for r in runs):
+        raise ValueError("GitHub's list of the watch's runs could not be read")
+    mine = [r for r in runs if str(r["id"]) == own]
+    if len(mine) != 1:
+        raise ValueError("this watch's own run is not in GitHub's list of the watch workflow's runs")
+    if required and mine[0].get("display_title") != RUN_NAME + str(run["id"]):
+        raise ValueError(f"this watch's run is not named `{RUN_NAME}<the release run>`, so another watch of the same release could not be told: "
+                         "give the watch workflow the starter's `run-name:` line")
+    began, ended = stamp(run.get("run_started_at") or run.get("created_at")), stamp(run.get("updated_at"))
+    if not began or not ended:
+        raise ValueError("when the release run began and ended could not be read")
+    for other in sorted(runs, key=lambda r: r["run_number"]):
+        said = NAMED.fullmatch(str(other.get("display_title") or ""))
+        if other is mine[0] or not said or said.group(1) != str(run["id"]) or other["run_number"] >= mine[0]["run_number"]:
+            continue
+        if not (other.get("event") == "workflow_run" or (other.get("event") == "workflow_dispatch" and other.get("head_branch") == branch)):
+            continue
+        made = stamp(other.get("created_at"))
+        if not made or made < began:
+            continue
+        if other.get("status") == "completed" and (other.get("conclusion") not in ("success", "failure") or (stamp(other.get("updated_at")) or "") < ended):
+            continue
+        return other
+    return None
+
+
+START_IF = "!cancelled() && needs.production.result == 'success'"     # the start-watch job's condition: see starts_if
+
+
+def starts_if(value) -> bool:
+    """Is this the start-watch job's condition, and no other? With GitHub's default condition the job is skipped
+    whenever any job before production was skipped (a second gate, an optional step), production's success
+    notwithstanding, and a skipped job leaves the run green: a release then goes out with no watch and no word. This
+    condition runs it whenever production succeeded, and not in a run that was cancelled. Spaces and the `${{ }}`
+    around it do not matter; anything else does."""
+    if not isinstance(value, str):
+        return False
+    said = " ".join(value.split())
+    if said.startswith("${{") and said.endswith("}}"):
+        said = " ".join(said[3:-2].split())
+    return said == START_IF
+
+
+def dispatchable(watcher) -> bool:
+    """Does this watch workflow (its file, read as YAML) take `workflow_dispatch` with a `release_run` input?"""
+    on = watcher.get("on", watcher.get(True)) if isinstance(watcher, dict) else None       # YAML 1.1 reads the key `on` as true
+    dispatch = on.get("workflow_dispatch") if isinstance(on, dict) else None
+    inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    return isinstance(inputs, dict) and "release_run" in inputs
+
+
+def release_starts_watch(gh, line: dict, branch: str) -> bool:
+    """Does this line's release start its own watch? True only when, at the head of the releasing branch, the line's
+    watch workflow (`watch` in the factory file) can be started by `workflow_dispatch` with a `release_run` input and
+    is named by run (`run-name:` with `inputs.release_run`), AND the line's release workflow has a job that calls the
+    factory's release-watch-start workflow for this line and this watch, needs `production`, and has exactly the
+    condition `starts_if` accepts (no `if:` at all is the form GitHub skips: see there). Then a release is watched
+    however it was started, by a merge, a person, or a workflow's own token (the batching timer's).
+
+    Anything that cannot be read, or reads otherwise, is False: a caller deciding whether a release would go
+    unwatched must take "not known" as "unwatched"."""
+    try:
+        if not line.get("workflow") or not line.get("watch"):
+            return False
+        ref = urllib.parse.quote(branch, safe="")
+        watcher = config.read_yaml(gh.raw_file(".github/workflows/" + line["watch"], ref))
+        releaser = config.read_yaml(gh.raw_file(".github/workflows/" + line["workflow"], ref))
+        if not isinstance(watcher, dict) or not isinstance(releaser, dict):
+            return False
+        if not dispatchable(watcher) or "inputs.release_run" not in str(watcher.get("run-name") or ""):
+            return False
+        jobs = releaser.get("jobs")
+        return isinstance(jobs, dict) and any(
+            isinstance(job, dict) and STARTER.fullmatch(str(job.get("uses") or "")) and starts_if(job.get("if"))
+            and (job.get("needs") == "production" or (isinstance(job.get("needs"), list) and "production" in job["needs"]))
+            and isinstance(job.get("with"), dict) and job["with"].get("watch") == line["watch"] and job["with"].get("line") == line["id"]
+            for job in jobs.values())
+    except Exception:  # noqa: BLE001  not known is not "watched"
+        return False
 
 
 def title(line_id: str) -> str:
@@ -329,7 +487,44 @@ def tell(env: dict, line_id: str, body_for, again_for, gh=None, of: dict | None 
         return None
 
 
-def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock=time.monotonic, sleep=time.sleep, gh=None, count=read_counts) -> int:
+def prove(gh, env: dict, line: dict, branch: str, run_id: str, job: str, clock, sleep, now) -> tuple[dict | None, int, str]:
+    """For a watch the release workflow started (`workflow_dispatch`): (the release to watch, 0, "") once every
+    check has passed, or (None, exit code, why) when it must not watch. 0, green, when there is plainly nothing for
+    it to do (no release of this line, a later one, another watch already on it): a watch that anyone may start must
+    not turn the release red by being started for nothing. 1, red, when a release may be going unwatched (it had not
+    finished, it is too old to watch now, or what was needed could not be read); 2 for a set-up this cannot work in.
+    Nothing is undone and no issue is written on any of these: the red run is how a person sees it."""
+    own = release.workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo)
+    if not line.get("watch") or own != ".github/workflows/" + line["watch"]:
+        return None, 2, (f"line {line['id']} does not name this workflow as its `watch` in the factory file, so the gate would not wait for it. "
+                         "Name it there (docs/WATCH.md).")
+    if env.get("GITHUB_REF") != f"refs/heads/{branch}":
+        return None, 0, f"this watch was started on {release.one(env.get('GITHUB_REF') or 'no branch')}, not on the releasing branch {branch}: nothing is watched."
+    run = finished(gh, run_id, clock, sleep)
+    if run is None:
+        return None, 1, f"run {run_id} had not finished after {FINISH_WAIT // 60} minutes, so whether it released could not be told. NOTHING IS BEING WATCHED."
+    if (run.get("repository") or {}).get("full_name") != gh.repo:
+        return None, 0, f"run {run_id} is not a run of this repository: nothing to watch."
+    of = the_release(gh, line, branch, run_id, job, run)
+    if of is None:
+        return None, 0, f"run {run_id} released nothing on line {line['id']}: nothing to watch."
+    if released_after(gh, line, branch, run, job):
+        return None, 0, f"run {run_id} is not line {line['id']}'s newest release; the newer one has a watch of its own. Nothing is watched here."
+    ended = stamp(run.get("updated_at"))
+    if not ended:
+        return None, 1, "when the release run finished could not be read. NOTHING IS BEING WATCHED."
+    age = now() - datetime.datetime.strptime(ended, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+    if age > datetime.timedelta(minutes=RECENT):
+        return None, 1, (f"run {run_id} finished {int(age.total_seconds() // 60)} minutes ago, longer than the {RECENT} minutes in which a watch may start: "
+                         "a watch started now would count failures from a stretch it never saw, and could undo a release long settled. NOTHING IS BEING WATCHED.")
+    other = watched_already(gh, line, branch, run, env.get("GITHUB_RUN_ID") or "", True)
+    if other:
+        return None, 0, f"run {other['run_number']} of this watch is already watching run {run_id}. This one stands down."
+    return of, 0, ""
+
+
+def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock=time.monotonic, sleep=time.sleep, gh=None, count=read_counts,
+         now=lambda: datetime.datetime.now(datetime.timezone.utc)) -> int:
     parser = argparse.ArgumentParser(description="Watch the live system after a release; undo the release if it goes wrong.")
     parser.add_argument("--line", required=True)
     parser.add_argument("--check", default="", help="the project's command: exit 0 well, 10 not well, anything else could not tell")
@@ -344,7 +539,7 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
     parser.add_argument("--lost", type=int, default=3, help="looks in a row that could not tell, before the watch gives up")
     parser.add_argument("--check-seconds", type=int, default=120, help="how long one look may take")
     parser.add_argument("--undo-seconds", type=int, default=900, help="how long the undo may take")
-    parser.add_argument("--release-run", default="", help="when the watch runs in a workflow of its own: the id of the release workflow's run that has just finished")
+    parser.add_argument("--release-run", default=None, help="when the watch runs in a workflow of its own: the id of the release run to watch (given empty, nothing is watched)")
     parser.add_argument("--release-job", default="", help="with --release-run: the name of your job that does the releasing; the run is watched if that job succeeded")
     args = parser.parse_args(argv)
     env = dict(os.environ) if env is None else env
@@ -358,7 +553,7 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
               "--rate-floor under 1, --rate-multiple 1 or more).", file=sys.stderr)
         return 2
     of = line = branch = None
-    if not args.release_run:
+    if args.release_run is None:
         # A mistyped --line would otherwise be found only when the watch fails and its issue cannot be written.
         try:
             release.setup(env, args.line, gh=gh)
@@ -367,12 +562,16 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
             return 2
         except Exception as e:  # noqa: BLE001  not being able to read it now is no reason not to watch
             print(f"(the factory file could not be read before the watch: {type(e).__name__}; watching all the same)", flush=True)
-    if args.release_job and not args.release_run:
+    if args.release_job and args.release_run is None:
         print("--release-job goes with --release-run.", file=sys.stderr)
         return 2
-    if args.release_run:
-        if not release.RUN_ID.fullmatch(args.release_run) or len(args.release_job) > 200:
-            print("--release-run must be a run's id.", file=sys.stderr)
+    if args.release_run is not None:
+        # Started by the release workflow's own job, or by anyone else who may start a workflow by hand: everything
+        # is proved first (prove). Started by GitHub when the release workflow finished (the wiring before 0.91.0):
+        # as before, and it stands down if a watch the release started is already on the same release.
+        dispatched = env.get("GITHUB_EVENT_NAME") != "workflow_run"
+        if not (PLAIN_RUN if dispatched else release.RUN_ID).fullmatch(args.release_run) or len(args.release_job) > 200:
+            print("--release-run must be a run's id: digits only, as GitHub gives it.", file=sys.stderr)
             return 2
         try:
             try:
@@ -383,13 +582,29 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
             if not line.get("workflow"):
                 print(f"Line {args.line} must name its release `workflow` in the factory file for --release-run to be read.", file=sys.stderr)
                 return 2
-            of = the_release(gh, line, branch, args.release_run, args.release_job)
+            if dispatched:
+                of, code, why = prove(gh, env, line, branch, args.release_run, args.release_job, clock, sleep, now)
+                if of is None:
+                    print(why, file=sys.stderr if code else sys.stdout)
+                    return code
+            else:
+                released_by = gh.get(f"actions/runs/{args.release_run}")
+                of = the_release(gh, line, branch, args.release_run, args.release_job, released_by)
         except Exception as e:  # noqa: BLE001  nothing is known about the release, so nothing is watched: the run fails, which is how a person sees it
             print(f"The release to watch could not be read ({type(e).__name__}: {release.one(e)}). NOTHING IS BEING WATCHED.", file=sys.stderr)
             return 1
         if of is None:
             print(f"Run {args.release_run} released nothing on line {args.line}: nothing to watch.")
             return 0
+        if not dispatched and line.get("watch"):
+            try:
+                other = watched_already(gh, line, branch, released_by, env.get("GITHUB_RUN_ID") or "", False)
+            except Exception as e:  # noqa: BLE001  as before this check existed: watch
+                print(f"(whether another watch is on this release could not be found out: {type(e).__name__}; watching)", flush=True)
+                other = None
+            if other:
+                print(f"Run {other['run_number']} of this watch, started by the release itself, is already watching run {args.release_run}. This one stands down.")
+                return 0
         print(f"Watching the release of {of['head'][:7]} (run {of['number']} of {line['workflow']}), which went out at {of['at']}.", flush=True)
         EXTRA.update({"FACTORY_RELEASE_RUN": str(of["id"]), "FACTORY_RELEASE_HEAD": of["head"], "FACTORY_RELEASED_AT": of["at"]})
     risen: list[str] = []

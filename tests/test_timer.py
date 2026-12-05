@@ -779,6 +779,132 @@ class BatchInsideAWorkflow(unittest.TestCase):
         self.assertEqual(self.ask(LINED + "    batch: {}\n", {"GITHUB_ACTIONS": "true"})[0::2], (0, ["own"]))
 
 
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def wired(path, line="api"):
+    return (ROOT / path).read_text().replace("COMMIT", SHA).replace("CHANGE-line-id", line)
+
+
+NEW_WATCH = wired("starter/factory-release-watch.yml")                 # started by the release itself (0.91.0)
+OLD_WATCH = "name: release-watch\non:\n  workflow_run:\n    workflows: [release]\n    types: [completed]\njobs: {}\n"
+NEW_RELEASE = wired("starter/factory-release.yml")                     # with its start-watch job for line api
+
+
+def releasing_both(api_watch="release-watch.yml", docs_watch="docs-watch.yml"):
+    """The release starter with a start-watch job for each of two lines."""
+    text = NEW_RELEASE
+    start = text[text.index("  start-watch:\n"):]
+    return text + "\n" + start.replace("  start-watch:\n", "  start-watch-docs:\n").replace("line: api", "line: docs").replace(f"watch: {api_watch}", f"watch: {docs_watch}")
+
+
+class WiredHub(TimerHub):
+    """The workflow files at the releasing branch's tip, as `release_starts_watch` reads them, each read counted."""
+
+    def __init__(self, rules_text, workflows, **over):
+        super().__init__(rules_text, **over)
+        self.workflows, self.read = workflows, []
+
+    def raw_file(self, path, ref):
+        if path.startswith(".github/workflows/"):
+            self.read.append((path, ref))
+            said = self.workflows.get(path)
+            if said is None or isinstance(said, Exception):
+                raise said or http(404)
+            return said
+        return super().raw_file(path, ref)
+
+
+class NewWiring(Unwatched):
+    """From 0.91.0 a line's release can start its own watch (docs/WATCH.md), and a release started with the workflow's
+    own token is then watched. The timer lets such a start through only when EVERY watched line of the release workflow
+    is shown to be wired so; otherwise it refuses as before, naming the line and three ways forward."""
+
+    def wired_hub(self, rules_text, workflows):
+        gh = WiredHub(rules_text, workflows)
+        gh.compares[f"compare/{HEAD}...{HEAD}"] = {"status": "identical", "files": [], "commits": [], "total_commits": 0}
+        return gh
+
+    def test_a_watched_line_on_the_new_wiring_is_started_once_with_the_workflows_own_token(self):
+        gh = self.wired_hub(watched(), {".github/workflows/release-watch.yml": NEW_WATCH, ".github/workflows/deploy.yml": NEW_RELEASE})
+        opener, texts = self.ticking(gh, dict(ENV))
+        self.assertEqual([credential(r) for r in opener.requests], ["own"], texts)
+        self.assertEqual(json.loads(opener.requests[0].data), {"ref": "main", "inputs": {"release": "batch"}})
+        self.assertEqual(gh.sent, [])
+        # Read only on the tick that would otherwise refuse, each file once: the later ticks find the release run and send nothing.
+        self.assertEqual(sorted(gh.read), [(".github/workflows/deploy.yml", "main"), (".github/workflows/release-watch.yml", "main")])
+
+    def test_a_watched_line_on_the_old_wiring_is_not_started_and_a_person_is_told_the_three_ways_once(self):
+        gh = self.wired_hub(watched(), {".github/workflows/release-watch.yml": OLD_WATCH, ".github/workflows/deploy.yml": NEW_RELEASE})
+        opener, texts = self.ticking(gh, dict(ENV))
+        self.assert_told_once(gh, opener, texts)
+        words = " ".join(gh.sent[0][2]["body"].split())
+        self.assertIn("release-watch.yml) that its release does not start itself", words)
+        self.assertIn("move each line named to the wiring in which the release starts its own watch", words)
+        self.assertIn("docs/WATCH.md", words)
+
+    def test_a_release_workflow_without_the_start_watch_job_or_its_condition_is_not_started(self):
+        for release_text in (NEW_RELEASE[:NEW_RELEASE.index("  # THE FACTORY'S, for a line whose watch")],
+                             NEW_RELEASE.replace("    if: ${{ !cancelled() && needs.production.result == 'success' }}\n", "")):
+            gh = self.wired_hub(watched(), {".github/workflows/release-watch.yml": NEW_WATCH, ".github/workflows/deploy.yml": release_text})
+            opener, texts = self.ticking(gh, dict(ENV))
+            self.assert_told_once(gh, opener, texts)
+
+    def test_what_cannot_be_read_is_not_started(self):
+        for workflows in ({".github/workflows/release-watch.yml": NEW_WATCH}, {".github/workflows/deploy.yml": NEW_RELEASE},
+                          {".github/workflows/release-watch.yml": http(500), ".github/workflows/deploy.yml": NEW_RELEASE},
+                          {".github/workflows/release-watch.yml": NEW_WATCH, ".github/workflows/deploy.yml": "jobs: [\n"}):
+            gh = self.wired_hub(watched(), workflows)
+            opener, texts = self.ticking(gh, dict(ENV))
+            self.assert_told_once(gh, opener, texts)
+
+    def test_two_lines_sharing_the_workflow_one_on_each_wiring_are_not_started(self):
+        rules = shared(api_block="", docs=docs_line(watch="    watch: docs-watch.yml\n"))
+        # api on the new wiring; docs's watch still waits for workflow_run.
+        workflows = {".github/workflows/release-watch.yml": NEW_WATCH, ".github/workflows/docs-watch.yml": OLD_WATCH,
+                     ".github/workflows/deploy.yml": releasing_both()}
+        gh = self.wired_hub(rules, workflows)
+        gh.jobs[77] = BOTH_RELEASED
+        opener, texts = self.ticking(gh, dict(ENV))
+        self.assertEqual(opener.requests, [], texts)
+        (method, path, body), = gh.sent
+        words = " ".join(body["body"].split())
+        self.assertIn("line docs (this line), whose watch runs in a workflow of its own (docs-watch.yml) that its release does not start itself", words)
+        self.assertNotIn("line api,", words)                   # api's release starts its watch: not a reason
+        # Both on the new wiring: started, with the workflow's own token.
+        workflows[".github/workflows/docs-watch.yml"] = wired("starter/factory-release-watch.yml", "docs")
+        gh = self.wired_hub(rules, workflows)
+        gh.jobs[77] = BOTH_RELEASED
+        opener, texts = self.ticking(gh, dict(ENV), times=1)
+        self.assertEqual([credential(r) for r in opener.requests], ["own"], texts)
+        self.assertEqual(gh.sent, [])
+
+    def test_a_supplied_token_starts_with_that_token_whatever_the_wiring_and_reads_nothing(self):
+        for watch_text in (NEW_WATCH, OLD_WATCH):
+            gh = self.wired_hub(watched(), {".github/workflows/release-watch.yml": watch_text, ".github/workflows/deploy.yml": NEW_RELEASE})
+            opener, texts = self.ticking(gh, {**ENV, waiting.TIMER_TOKEN: GIVEN, "GITHUB_ACTIONS": "true"})
+            self.assertEqual([credential(r) for r in opener.requests], ["given"], texts)
+            self.assertEqual(gh.read, [])
+
+    def test_nothing_is_read_when_nothing_is_due(self):
+        gh = self.wired_hub(watched("    batch: {at_most: 5}\n"), {".github/workflows/release-watch.yml": NEW_WATCH, ".github/workflows/deploy.yml": NEW_RELEASE})
+        opener, texts = self.ticking(gh, dict(ENV), times=1)
+        self.assertEqual((opener.requests, gh.read), ([], []), texts)
+
+    def test_batch_inside_a_workflow_starts_a_line_on_the_new_wiring_and_refuses_one_on_the_old(self):
+        line = LINED.replace("    workflow: deploy.yml\n", WATCH_LINE) + "    batch: {}\n"
+        for watch_text, want in ((NEW_WATCH, (0, ["own"])), (OLD_WATCH, (1, []))):
+            gh = WiredHub(line, {".github/workflows/release-watch.yml": watch_text, ".github/workflows/deploy.yml": NEW_RELEASE})
+            out, err, opener = io.StringIO(), io.StringIO(), Opener()
+            with mock.patch("factory.connector.connect", return_value=(gh, config.parse(gh.rules))), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = waiting.main("batch", "api", False, {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t0ken", "GITHUB_ACTIONS": "true"},
+                                    opener=opener, now=at(NOW))
+            self.assertNotIn("t0ken", out.getvalue() + err.getvalue())
+            self.assertEqual((code, [credential(r) for r in opener.requests]), want, err.getvalue())
+            if code:
+                self.assertIn("move each line named to the wiring in which the release starts its own watch", " ".join(err.getvalue().split()))
+
+
 class Workflow(unittest.TestCase):
     def test_the_reusable_timer_asks_only_for_what_it_needs(self):
         text = (ROOT / ".github" / "workflows" / "release-timer.yml").read_text()

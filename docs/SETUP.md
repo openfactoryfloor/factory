@@ -38,13 +38,13 @@ Take the 40-character id on the line for the newest tag; if a second line for th
 
 Use a version later than v0.76.0: the gate workflow in step 6 starts in a way that earlier versions cannot be started in. (The starter files and the preview this guide uses arrived in v0.2.0, and the starter's `never_skip` line is read from v0.5.0.)
 
-Get a copy of Open Factory Floor at that version to work from, in a new directory outside the repository you are setting up. It needs **Python 3.12, 3.13 or 3.15**: its own tests run on GitHub's runners with 3.12, the app's container uses 3.13, and the tests pass on 3.13 and 3.15 on a Mac. 3.10, 3.11 and 3.14 can install its one dependency and may work, but nothing here tests them; 3.9 and older cannot install it. See which you have first:
+Get a copy of Open Factory Floor at that version to work from, in a new directory outside the repository you are setting up. It needs **Python 3.13, 3.14 or 3.15**: its tests pass on 3.13 and 3.15 on a Mac, and on whatever GitHub's runners carry (3.14 at the time of writing; each run of its tests prints the version), and the app's container uses 3.13. 3.10, 3.11 and 3.12 can install its one dependency and should work, but nothing here tests them; 3.9 and older cannot install it. Nor can an Intel Mac on macOS 10.13 or 10.14, whatever its Python: the dependency's oldest file for an Intel Mac is for macOS 10.15. See which Python you have first:
 
 ```
 python3 --version
 ```
 
-If it says 3.12, 3.13 or 3.15, carry on. If it says anything else, see whether a 3.13 is there beside it (`python3.13 --version`); if not, install one (on a Mac with Homebrew, `brew install python@3.13`; elsewhere, your system's packages or python.org), and write `python3.13` in place of `python3` in the third line below. Only that line: everything after it uses the environment it makes.
+If it says 3.13, 3.14 or 3.15, carry on. If it says anything else, see whether a 3.13 is there beside it (`python3.13 --version`); if not, install one (on a Mac with Homebrew, `brew install python@3.13`; elsewhere, your system's packages or python.org), and write `python3.13` in place of `python3` in the third line below. Only that line: everything after it uses the environment it makes.
 
 ```
 FACTORY=$(mktemp -d)
@@ -53,7 +53,7 @@ python3 -m venv "$FACTORY/.venv"
 "$FACTORY/.venv/bin/pip" install --require-hashes --only-binary :all: -r "$FACTORY/requirements.txt"
 ```
 
-Here `COMMIT` is the id you wrote down above. With a Python that is too old (the `/usr/bin/python3` that comes with a Mac's developer tools is 3.9), or newer than 3.15, the last line stops with `ERROR: Could not find a version that satisfies the requirement pyyaml==6.0.4` (and `No matching distribution found`): the pinned PyYAML has no ready-built file for it, and the install will not build one from source. Delete `$FACTORY/.venv` and make it again with 3.13.
+Here `COMMIT` is the id you wrote down above. With a Python that is too old (the `/usr/bin/python3` that comes with a Mac's developer tools is 3.9), or newer than 3.15, or on an Intel Mac older than macOS 10.15, the last line stops with `ERROR: Could not find a version that satisfies the requirement pyyaml==6.0.4` (and `No matching distribution found`): the pinned PyYAML has no ready-built file for it, and the install will not build one from source. Delete `$FACTORY/.venv` and make it again with 3.13.
 
 The later steps call this directory `$FACTORY`. If your shell does not keep variables from one command to the next, write the directory's path down and use it in place of `$FACTORY`; a later step that fails with "no such file or directory" on `.venv/bin/python` has lost it.
 

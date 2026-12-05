@@ -229,6 +229,40 @@ def render(r: dict) -> str:
     return "\n".join(status.fit(lines + ["", status.THEIRS])) + "\n"
 
 
+def summary(r: dict) -> dict:
+    """How the line's batch stands, in short, for the floor and the status report: what `report` worked out, never
+    worked out again. {"at_most", "no_longer_than", "waiting", "oldest_hours", "changes": [{number, commit, title, by,
+    waited_hours}], "why": a code, "words": one short line saying why it is not moving (or that it is about to),
+    "next_open"}. `why` is one of: waiting (for its batch), outside_hours, under_way, held (a person is asked),
+    failed (tried and failed: a person is asked), would_hold (due, and the gate would hold it), due, nothing,
+    unknown. The titles and names are other people's words, as in `report`."""
+    s = r.get("settings") or {}
+    out = {"at_most": s.get("at_most"), "no_longer_than": s.get("no_longer_than"), "waiting": r.get("waiting"), "oldest_hours": r.get("oldest_waited_hours"),
+           "changes": [{k: c.get(k) for k in ("number", "commit", "title", "by", "waited_hours")} for c in r.get("changes") or []],
+           "next_open": (r.get("hours") or {}).get("next_open")}
+    tried, merge = r.get("tried"), (r.get("merge_now") or {}).get("code")
+    if r.get("trouble"):
+        why, words = "unknown", "what waits could not be worked out"
+    elif not r.get("waiting"):
+        why, words = "nothing", "nothing waits"
+    elif r.get("under_way"):
+        why, words = "under_way", f"a release is under way (run {r['under_way']})"
+    elif r.get("went_wrong") or r.get("waiting_issue") or (tried and tried.get("held")):
+        why, words = "held", "held: a person is asked" + (f" (issue #{r['waiting_issue']})" if r.get("waiting_issue") else "")
+    elif tried:
+        why, words = "failed", "tried and failed: a person is asked"
+    elif merge == batch.OUTSIDE_HOURS:
+        when = out["next_open"]
+        why, words = "outside_hours", "outside release hours" + (f" until {when[:16].replace('T', ' ')} UTC" if when else "")
+    elif (r.get("merge_now") or {}).get("release") and (r.get("gate") or {}).get("says") == "holds":
+        why, words = "would_hold", "due, but the gate would hold it: a person is asked"
+    elif (r.get("merge_now") or {}).get("release"):
+        why, words = "due", "due: the next tick or merge sends it"
+    else:
+        why, words = "waiting", "waiting for its batch"
+    return {**out, "why": why, "words": words}
+
+
 def blocked(r: dict) -> str | None:
     """Why what waits must not be sent again by anything but a person, or None. Each is enough on its own: an issue
     for a release that went wrong is open; the gate's waiting issue is open; the work at this head was already tried

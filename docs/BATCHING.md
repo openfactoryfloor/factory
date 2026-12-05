@@ -4,7 +4,7 @@ Without batching, every merge to the releasing branch starts a whole release: th
 
 **Batching decides when a release starts. It never decides whether a release may go without a person.** Every change is still its own pull request, tested, reviewed and merged as before. Every release it starts goes to [the release gate](RELEASE_GATE.md), which judges everything since the last release, exactly as it always has.
 
-From version 0.85.0. The batch start, `waiting` and `batch`, and one release at a time on a line, from 0.86.0. The timer from 0.87.0.
+From version 0.85.0. The batch start, `waiting` and `batch`, and one release at a time on a line, from 0.86.0. The timer from 0.87.0. What you see on the floor and in the status report, from 0.88.0.
 
 **Do not batch a line without the timer.** Without it, a batch is looked at only when something starts a run, and work can wait for days with nobody told ([the timer](#the-timer)).
 
@@ -320,6 +320,24 @@ What to know:
 
 **With the timer wired and working, a batch waits with nobody told only if the timer is not running or is failing**, and a failing timer fails its runs. Do not batch a line without it.
 
-## What is not built yet
+## What you see
 
-- **The floor** showing a waiting batch. For now the reasons are in the run's summary, its notice, and `waiting`.
+**On the floor** ([the app](APP.md)), a line that batches shows what waits in the rack against its first station, as any line's rack does, labelled **merged, not yet released**: the changes in it are accepted and merged, and not yet out. Above that it says how the batch stands, how many of `at_most` wait and how long the oldest has waited of `no_longer_than` ("2 of 8 · oldest 2.5h of 4h"), and above that, in a few words, why it is not moving:
+
+| It says | Meaning |
+|---|---|
+| waiting for its batch | Nothing is due yet |
+| outside release hours: opens Mon 08:00 | Due, and waiting for `hours` to open (in your own time) |
+| a release is under way | An earlier release run of the line has not finished |
+| held: a person is asked | The gate held it, or an issue for a release that went wrong is open: a person is asked in an issue |
+| tried, failed: a person is asked | It was tried and did not finish, and the timer asked a person |
+| the gate would hold it | Due, and the gate would hold it: the timer asked a person instead of starting it |
+| due: it goes next | Due: the next tick of the timer or the next merge starts it |
+
+Each change in the rack is drawn as every change on the floor is: on its way, or amber with the hold's mark where a person is asked, or red with the cross where the release it was in failed. Clicking the rack opens its window: the same, in full, and the queue, each change with who made it and how long it has waited. Titles are other people's words, shown as text. The floor only shows: there is no button to start a batch. An agent asks for one by command; a person releases by hand, as always. A line that does not batch looks exactly as it did. While the history plays, the rack is drawn as it was then, without the batch's words.
+
+All of it comes from one reading of the line, done as `waiting` does it, kept with the rest of the floor's reading (five minutes). For one batching line a reading costs about nine more requests to GitHub, one more for each run of the release workflow since the last release and for each commit since it, and the open issues as the gate reads them when the line's gate has `open_action` rules. Opening the page or its windows asks nothing more.
+
+**In the status report** ([the status report](STATUS.md)), each line that batches says, under its releases, how many changes wait, how long the oldest has, why, and each one by number, with who made it and its title as other people's words. A release that was asked for as a batch says so ("asked for as a batch"), and, like every release, names every change it carried: everything merged since the release before.
+
+**In the record** ([events](EVENTS.md)), nothing new: a release asked for as a batch was already written with `reason.code` `release.batch` and `data.started` `batch`, and every release already names, in `carries`, the pull requests merged since the last one. A run that waited still writes no event; why it waited is in its notice and its summary, and `waiting` says why what waits now is waiting.

@@ -986,7 +986,7 @@ def history(report: dict) -> dict:
         for item in line.get("recent") or []:
             steps.append({"when": item["when"], "line": line["line"], "step": item["what"], "carries": item.get("carries") or [],
                           "by": person(item.get("by")) if item.get("by_hand") else None, "why": item.get("why"), "station": item.get("station"),
-                          **({"alone": True} if item.get("unattended") else {})})
+                          **({"alone": True} if item.get("unattended") else {}), **({"batch": True} if item.get("batch") else {})})
     steps.sort(key=lambda s: s["when"])
     return {"from": steps[0]["when"] if steps else report["as_of"], "to": report["as_of"], "days": report["days"], "steps": steps, "changes": changes,
             "kept": False}

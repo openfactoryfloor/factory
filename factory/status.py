@@ -454,6 +454,8 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
             item["by_hand"] = bool(started) and (started[-1].get("actor") or {}).get("kind") == "person"
             if started and (started[-1].get("reason") or {}).get("code") == "gate.unattended":
                 item["unattended"] = True                # let go with no person only because unattended mode was on
+            if started and (started[-1].get("data") or {}).get("started") == "batch":
+                item["batch"] = True                     # asked for as a batch (`batch` typed): the gate took it as a merge
             if item["by_hand"] and isinstance(started[-1]["actor"].get("id"), str):
                 item["by"] = one_line(started[-1]["actor"]["id"], 60)          # who started it, as GitHub names them
         item["shipment"] = e.get("shipment")
@@ -483,7 +485,27 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
         del line["before_last"]      # working notes, not part of the report
         for item in [line["now"], line["last_released"], *line["recent"]]:
             (item or {}).pop("shipment", None)
+    batches(gh, cfg, out, now)
     return list(out.values())
+
+
+def batches(gh, cfg: dict, out: dict, now: datetime.datetime) -> None:
+    """For each line that batches its releases: how its batch stands (waiting.summary), as `batch`. Read as `waiting`
+    reads it, once a reading (the app keeps a reading for five minutes): about nine requests to GitHub for the line,
+    one more for each run of its release workflow since the last release and for each commit since it, and the open
+    issues as the gate reads them when the line's gate has `open_action` rules (docs/BATCHING.md). What cannot be read is said as `{"error": words}`; a line that does not batch has no `batch`."""
+    from . import waiting            # (here: waiting reaches this module through the connector)
+    try:
+        batching = [ln["id"] for ln in release_gate.lines(cfg) if ln.get("batch") is not None and ln["id"] in out]
+    except release_gate.GateError:
+        return
+    for line_id in batching:
+        try:
+            out[line_id]["batch"] = waiting.summary(waiting.report(gh, cfg, line_id, now))
+        except waiting.Refused as e:
+            out[line_id]["batch"] = {"error": one_line(str(e), 200)}
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as e:
+            out[line_id]["batch"] = {"error": f"how the batch stands could not be read ({type(e).__name__})"}
 
 
 HOPPER_LISTED = 8                # items named for each hopper and for the bin; the count is always the whole
@@ -652,9 +674,22 @@ def render(report: dict) -> str:
             lines.append(f"  WENT WRONG {now_['ago']} ago ({numbers(now_['carries'])}): {now_['why']}.")
         if last:
             lines.append(f"  Last released {last['ago']} ago ({numbers(last['carries'])}{', started by hand' if last.get('by_hand') else ''}"
+                         f"{', asked for as a batch' if last.get('batch') else ''}"
                          f"{', with no person: unattended mode was on' if last.get('unattended') else ''}).")
         else:
             lines.append("  No release is in the runs that were read.")
+        batch = line.get("batch")
+        if batch and batch.get("error"):
+            lines.append(f"  Its batch could not be read: {batch['error']}")
+        elif batch and batch.get("waiting"):
+            lines.append(f"  BATCH: {batch['waiting']} of {batch['at_most']} merged and not yet released; the oldest has waited "
+                         f"{batch['oldest_hours'] or 0:.1f} of {batch['no_longer_than']} hours. {batch['words'][0].upper() + batch['words'][1:]}.")
+            for c in batch["changes"][:LISTED]:
+                what = f"#{c['number']}" if c.get("number") else str(c.get("commit") or "")[:7]
+                lines += [f"    {what}, waiting {c.get('waited_hours') or 0:.1f} hours" + (f", by {c['by']}" if c.get("by") else "") + "."] \
+                    + their_lines(TITLE, one_line(c.get("title") or "", TITLE_LIMIT))
+        elif batch:
+            lines.append("  Batch: nothing merged waits to be released.")
         words = {"failed": "went wrong and not undone", "stopped": "stopped before the gate"}
         counts = [f"{line[k]} {words.get(k, k)}" for k in ("released", "held", "undone", "failed", "stopped") if line[k]]
         lines.append(f"  In the last {days} day{'s' if days != 1 else ''}: " + (", ".join(counts) if counts else "nothing") + ".")

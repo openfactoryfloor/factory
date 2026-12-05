@@ -983,7 +983,7 @@ function build() {
     { const body = x0 + step / 2 - pw / 2, name = short(line.id, 16), from = Math.max(211, 150 + Math.max(54, name.length * 7.6 + 16) / 2 + 6),
         cols = Math.max(1, Math.min(4, Math.floor((body - 4 - from) / STEP))), top = y - 2 * (CH + 3) - 3;
       spots["wait:" + line.id] = {x: body - CW - 4, y: top + 3, cols, rows: 2, dx: -STEP, dy: CH + 3,
-        rack: {right: body + (stations.length ? 2 : 0), top, from: 190, to: body - 4, words: ["waiting for release", "waiting", ""], name: "the next release on line " + line.id, list: true}}; }
+        rack: {right: body + (stations.length ? 2 : 0), top, from: 190, to: body - 4, words: ["waiting for release", "waiting", ""], name: "the next release on line " + line.id, list: true, line: line.id}}; }
     const lamp = lampAt(liveX + 108, y - 14), live = S("g");
     lamps[line.id] = lamp;
     counts[line.id] = S("text", {class: "count", x: liveX + 61, y: y + BT + 22, "text-anchor": "middle"}, "");
@@ -1036,6 +1036,28 @@ function rawCrates(dim) {
   for (const i of (state && state.hoppers && state.hoppers.bin && state.hoppers.bin.items) || []) out.push({id: (i.change ? "c" : "r") + i.number, n: i.number, where: "bin", raw: !i.change, binned: true, dim, tone: "wait", data: i, open: () => i.change ? openStuck(i) : openRequest(i, "the bin")});
   return out;
 }
+function batchOf(id) {
+  // How the batch of a line that batches stands now (status.batches): null for a line that does not batch, or
+  // whose batch could not be read.
+  const l = state && (state.lines || []).find(x => x.line === id), b = l && l.batch;
+  return b && !b.error ? b : null;
+}
+const BATCH_WORDS = ["merged, not yet released", "not yet released", "not released"];
+function batchTally(b) {
+  // How the batch stands, longest first: how many of `at_most`, and how long the oldest has waited of `no_longer_than`.
+  const h = v => (Math.round((v || 0) * 10) / 10) + "h", tally = b.waiting + " of " + b.at_most;
+  return [tally + " · oldest " + h(b.oldest_hours) + " of " + b.no_longer_than + "h", tally + " · " + h(b.oldest_hours) + " of " + b.no_longer_than + "h", tally];
+}
+function batchWhy(b) {
+  // Why it is not moving (or that it is about to), in a few words: the server's reason (`why`), said shortly here,
+  // in full in the rack's window. When the release hours next open is said in the reader's own time.
+  const opens = b.next_open ? new Date(b.next_open).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"}) : null;
+  return ({waiting: ["waiting for its batch", "waiting for batch", "waiting"],
+    outside_hours: opens ? ["outside release hours: opens " + opens, "hours open " + opens, "opens " + opens] : ["outside release hours", "outside hours"],
+    under_way: ["a release is under way", "release under way", "under way"], held: ["held: a person is asked", "held for a person", "held"],
+    failed: ["tried, failed: a person is asked", "failed: person asked", "failed"], would_hold: ["the gate would hold it", "gate would hold", "would hold"],
+    due: ["due: it goes next", "due now", "due"], unknown: ["could not be worked out", "not known"]})[b.why] || [b.words];
+}
 function liveLayout() {
   // Now: from the state. Each crate has a place and a tone.
   const out = [], tested = (shape.front_door || []).some(st => st.kind === "checks");
@@ -1057,6 +1079,13 @@ function liveLayout() {
     const wrong = n && (n.what === "undone" || n.what === "failed") ? n.carries.slice(0, 3) : [];
     for (const k of wrong) out.push({id: "c" + k, n: k, where: "undone:" + l.line, tone: "stop", data: {number: k}, open: () => openMerged(k)});
     if (l.last_released) for (const k of l.last_released.carries.slice(-3)) if (!held.includes(k) && !wrong.includes(k)) out.push({id: "c" + k, n: k, where: "dock:" + l.line, tone: "go", data: {number: k}, open: () => openMerged(k)});
+    // A line that batches: what is merged and not yet released waits in its rack, as the server worked it out
+    // (waiting.py). Its tone is what it means, as everywhere on the floor: on its way, unless a person is asked
+    // (held, or due and the gate would hold it: amber, with the hold's mark) or the release it went in failed (red,
+    // with the cross). A change already drawn elsewhere (held at the gate) is not drawn twice.
+    const b = batchOf(l.line), batchTone = b ? ({held: "wait", would_hold: "wait", failed: "stop"})[b.why] || "" : "";
+    for (const c of (b && b.changes) || []) { const k = c.number; if (k == null || out.some(x => x.id === "c" + k)) continue;
+      out.push({id: "c" + k, n: k, where: "wait:" + l.line, tone: batchTone, data: {number: k}, open: () => openMerged(k)}); }
   }
   return out;
 }
@@ -1089,7 +1118,7 @@ function sentence(s) {
   if (s.alone && s.line && s.step === "released") return "A release on “" + s.line + "” went out with no person, because unattended mode is on" + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + ".";
   return s.change != null ? "#" + s.change + (title ? " “" + short(title, 48) + "”" : "") + " " + STEP_WORDS[s.step] + (s.step === "binned" && s.why ? " (" + short(s.why, 60) + ")" : "") + (s.by ? ", by " + s.by : "") + "."
     : "A release on “" + s.line + "” " + (s.step === "stopped" ? "was stopped" + where + ", before the gate: nothing was released" : s.step === "failed" ? "failed" + where + ": it waits for a person" : STEP_WORDS[s.step])
-      + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + (s.by ? ", started by " + s.by : "") + ".";
+      + (s.carries && s.carries.length ? ", carrying " + s.carries.map(x => "#" + x).join(", ") : "") + (s.by ? ", started by " + s.by : "") + (s.batch ? ", asked for as a batch" : "") + ".";
 }
 function carriers() {
   // Which line's release carried each change, anywhere in the recorded history. A change no release carried
@@ -1197,7 +1226,7 @@ function showRacks(racks) {
   // The racks with something waiting in them: an empty one is not drawn, and the floor is as it was. Each says what
   // it waits for in the room there is (nothing, where there is none), and opens what it belongs to: a station's
   // rack its window, which lists everything there; a line's rack the list of what waits in it.
-  const key = JSON.stringify(Object.keys(racks || {}).sort().map(name => [name, racks[name].map(c => c.id)]));
+  const key = JSON.stringify(Object.keys(racks || {}).sort().map(name => [name, racks[name].map(c => c.id), spots[name] && spots[name].rack && spots[name].rack.line ? batchOf(spots[name].rack.line) : null]));
   if (!rackLayer || key === shownRacks) return;
   shownRacks = key; rackLayer.replaceChildren();
   for (const name in racks || {}) {
@@ -1206,14 +1235,33 @@ function showRacks(racks) {
     const spot = spots[name], r = spot.rack, all = racks[name], n = Math.min(all.length, spot.cols * spot.rows), across = Math.min(n, spot.cols), down = Math.ceil(n / spot.cols);
     const width = across * (CW + 3) + 6, left = r.right - width, g = S("g", {class: "infeed"}), said = S("text", {class: "rack-text", y: r.top - 5, "text-anchor": "middle"});
     add(g, S("rect", {class: "rack", x: left, y: r.top, width, height: down * (CH + 3) + 3, rx: 4}), said);
-    const open = r.list ? () => drawer("Waiting for " + r.name, [["What it is", "Accepted work this line carries, waiting for the line's next release, which takes all of it."]], null,
+    // A line that batches: its rack says the work is merged and not yet released, and a line above that says how
+    // the batch stands and why it is not moving. A line that does not batch is drawn as it always was.
+    const b = r.list && at == null ? batchOf(r.line) : null, stood = b ? S("text", {class: "rack-text", y: r.top - 18, "text-anchor": "middle"}) : null,
+      why = b ? S("text", {class: "rack-text", y: r.top - 31, "text-anchor": "middle"}) : null;
+    if (b) g.append(stood, why);
+    const open = b ? () => openBatch(r.line, b, all) : r.list ? () => drawer("Waiting for " + r.name, [["What it is", "Accepted work this line carries, waiting for the line's next release, which takes all of it."]], null,
       {title: plural(all.length, "change") + " waiting", items: all.map(c => ({number: c.n, title: (state && (state.accepted || []).find(x => x.number === c.n) || (past && past.changes[c.n]) || {}).title, open: c.open}))}) : r.open;
-    rackLayer.append(hit(g, plural(all.length, "change") + " waiting for " + r.name, open));
+    rackLayer.append(hit(g, b ? plural(b.waiting, "change") + " merged, not yet released on line " + r.line + ": " + b.words : plural(all.length, "change") + " waiting for " + r.name, open));
     // Its words over it, in the room there is (nothing, where there is none), moved along only as far as they must be.
-    fitText(said, r.to - r.from, r.words);
-    const wide = said.textContent ? said.getComputedTextLength() : 0;
-    said.setAttribute("x", String(Math.max(r.from + wide / 2, Math.min(r.to - wide / 2, left + width / 2))));
+    for (const [t, ways] of [[said, b ? BATCH_WORDS : r.words], ...(b ? [[stood, batchTally(b)], [why, batchWhy(b)]] : [])]) {
+      fitText(t, r.to - r.from, ways);
+      const wide = t.textContent ? t.getComputedTextLength() : 0;
+      t.setAttribute("x", String(Math.max(r.from + wide / 2, Math.min(r.to - wide / 2, left + width / 2))));
+    }
   }
+}
+function openBatch(id, b, crates) {
+  // The rack of a line that batches: the work in it is merged, and not yet released; how the batch stands; and the
+  // queue, each change with who made it and how long it has waited. Titles are other people's words: text only.
+  const rows = [["What it is", "Accepted work this line carries. It is merged, and not yet released: the line releases in batches, and the next release takes all of it."],
+    ["The batch", b.waiting + " of " + plural(b.at_most, "change") + " waiting; the oldest has waited " + (Math.round((b.oldest_hours || 0) * 10) / 10) + " of " + b.no_longer_than + " hours."],
+    ["Why it is not moving", b.words.charAt(0).toUpperCase() + b.words.slice(1) + "."]];
+  if (b.next_open) rows.push(["Release hours", "They next open " + b.next_open.slice(0, 16).replace("T", " ") + " UTC."]);
+  rows.push(["Who starts it", "The factory: once enough wait, the oldest has waited long enough, or a risky change is in it, inside the release hours. An agent can ask for it by command; a person can release by hand."]);
+  drawer("Merged, not yet released: line " + id, rows, null, {title: plural(b.waiting, "change") + " waiting",
+    items: (b.changes || []).map(c => ({number: c.number != null ? c.number : String(c.commit || "").slice(0, 7), title: c.title,
+      waited: (Math.round((c.waited_hours || 0) * 10) / 10) + " hours" + (c.by ? ", by " + c.by : ""), open: c.number != null ? () => openMerged(c.number) : () => {}}))});
 }
 function showMore(more) {
   // The "+N" in the last place of whatever is holding more than it can draw.

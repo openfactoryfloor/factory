@@ -6,6 +6,8 @@ Each building (repository) has one `factory.yml` at its root. It says which prod
 
 A complete example is in [../examples/factory.yml](../examples/factory.yml).
 
+The file is plain YAML, read as data only. Anchors, aliases and merge keys (`<<`) work. When a merge key and the mapping both give a key, the mapping's own value wins. With `<<: [*a, *b]`, `*a` wins over `*b`. When a mapping has two `<<` keys, the later one wins. The factory works merge keys out itself, by these rules (the ones PyYAML 6.0.3 follows), so the file reads the same whichever PyYAML release is installed. A file whose merge keys bring in more than 100,000 values in all is not read. A few lines that merge the line before them twice ask for billions of values, and no real factory file comes near the limit. Nor is a file nested hundreds of levels deep.
+
 ## Top level
 
 ```yaml

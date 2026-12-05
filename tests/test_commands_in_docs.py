@@ -65,7 +65,7 @@ class CommandsOnYourMachine(unittest.TestCase):
 
     def test_the_setup_guide_says_which_python_and_what_the_failure_looks_like(self):
         setup = (ROOT / "docs/SETUP.md").read_text(encoding="utf-8")
-        for words in ("Python 3.12, 3.13 or 3.15", "python3 --version", "3.9 and older", "No matching distribution found",
+        for words in ("Python 3.13, 3.14 or 3.15", "3.14 at the time of writing", "python3 --version", "3.9 and older", "macOS 10.13 or 10.14", "No matching distribution found",
                       "Could not find a version that satisfies the requirement pyyaml==", "No module named 'yaml'"):
             self.assertIn(words, setup)
         pinned = re.search(r"^pyyaml==(\S+)", (ROOT / "requirements.txt").read_text(encoding="utf-8"), re.M).group(1)

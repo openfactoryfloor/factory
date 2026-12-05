@@ -33,6 +33,8 @@ What it costs. `python3 -m factory.cost` says what a project's factory cost to r
 
 Unattended mode. For a project that chooses it, one block in `factory.yml` takes people out of the loop: every station still runs and every change is still reviewed, but the automatic reviewer's pass counts at every level of risk and the release gate's holds for a person's judgement are lifted. It must be acknowledged in a fixed sentence, a person must review the change that turns it on, and while it is on every view of the factory says so. See [docs/UNATTENDED.md](docs/UNATTENDED.md).
 
+Batched releases. A line can let merged changes wait and go out together, in place of a release on every merge: once enough are waiting, once the oldest has waited long enough, or straight away for a risky one, and only in the hours you allow. It decides only when a release starts; the release gate still judges everything that goes. See [docs/BATCHING.md](docs/BATCHING.md).
+
 How the factory is getting on. One command says, in plain words, what is waiting for review, what was sent back and why, and what was accepted lately; an agent can run it to answer the question. See [docs/STATUS.md](docs/STATUS.md).
 
 Asking from an agent. A small connector (an MCP server that runs on your own machine and only reads) lets your agent answer "how's the factory getting on?", tell the story of one change, and say what was sent back and why. See [docs/CONNECTOR.md](docs/CONNECTOR.md).

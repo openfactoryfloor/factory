@@ -164,6 +164,7 @@ Like everything else here they are worked out from what GitHub already holds: th
 | In a run of the release workflow | Event |
 |---|---|
 | The gate held | `shipment.held`, with `reason.code` `gate.hold` |
+| The run waited for its batch, before the gate ([batched releases](BATCHING.md)) | No event: the gate never answered. The reason is in the run's summary and a notice titled `factory-release-start` |
 | The gate said nothing on the line needed releasing | No event. (Told by a step of the reusable workflow, `factory-nothing-to-release`, from version 0.14.0. A run made with an earlier version cannot be told from a release, and is written as one) |
 | The gate said go | `shipment.started`. `actor` is a person when the run was started by hand, otherwise `system` |
 | ...only because [unattended mode](UNATTENDED.md) is on | The same `shipment.started`, with `reason.code` `gate.unattended`. (Told by a step of the reusable workflow, `factory-released-unattended`, from version 0.84.0) |

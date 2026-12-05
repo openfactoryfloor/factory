@@ -1,0 +1,104 @@
+name: release-start
+
+# On a line that batches its releases (`batch:` in factory.yml, docs/BATCHING.md): should a release start now?
+# (factory/release.py `start`, factory/batch.py.) It answers only WHEN a release starts. What it starts goes to the
+# release gate like any other release, and the gate alone says whether it may go without a person.
+#
+# Call it first in your release workflow, before staging:
+#
+#   jobs:
+#     start:
+#       permissions: {contents: read, actions: read}
+#       uses: theaiengineers/factory/.github/workflows/release-start.yml@<commit>
+#       with:
+#         factory_ref: <the same commit>
+#         line: api
+#         typed: ${{ inputs.release }}
+#     staging:
+#       needs: start
+#       if: needs.start.outputs.staging != 'false'
+#       ...
+#     gate:
+#       needs: [start, staging]
+#       if: needs.start.outputs.release != 'false'     # only an explicit false skips: a missing answer goes to the gate
+#       uses: theaiengineers/factory/.github/workflows/release-gate.yml@<commit>
+#       ...
+#     production:
+#       needs: gate
+#       if: needs.gate.outputs.go == 'true'
+#       ...
+#
+# A run that ends at "wait" is never taken for a release: the gate's jobs do not run in it, and the step below that
+# runs only on "wait" rules it out besides. Do not give any job of your own a name ending
+# `factory-release-start (<line>)`.
+#
+# WHAT CANNOT BE WORKED OUT STARTS THE RELEASE, for the gate to judge (and hold for a person if it cannot tell). If
+# this job itself fails, staging and the gate are skipped and the run fails, which GitHub shows as any failed run.
+#
+# SAFETY. Nothing from the repository is checked out or run here except, when the factory file names one, the
+# repository's own judge, fetched from the commit being released and run with no token (docs/JUDGE.md). Pin both refs
+# to a full commit id.
+
+on:
+  workflow_call:
+    inputs:
+      line:
+        description: The id of the line in factory.yml that this workflow releases.
+        type: string
+        required: true
+      typed:
+        description: What the person starting the workflow typed. Only `release`, on the releasing branch, is a person's start.
+        type: string
+        default: ''
+      factory_ref:
+        description: The version of Open Factory Floor to run. Use the same ref as in `uses:`.
+        type: string
+        default: main
+    outputs:
+      staging:
+        description: "`true` to run the staging pass now."
+        value: ${{ jobs.start.outputs.staging }}
+      release:
+        description: "`true` to carry on to the release gate. `false` means wait: this run releases nothing."
+        value: ${{ jobs.start.outputs.release }}
+      reason:
+        description: The code of the main reason for the answer (docs/BATCHING.md).
+        value: ${{ jobs.start.outputs.reason }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  start:
+    name: factory-release-start (${{ inputs.line }})     # read by a later gate (release.py). Do not rename it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      staging: ${{ steps.start.outputs.staging }}
+      release: ${{ steps.start.outputs.release }}
+      reason: ${{ steps.start.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: theaiengineers/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install the one dependency, by hash, as a prebuilt wheel only
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Should a release start now?
+        id: start
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TYPED: ${{ inputs.typed }}
+          LINE: ${{ inputs.line }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          GITHUB_WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: python3 -m factory.release start --line "$LINE"
+      # Runs only when the answer is to wait. A later gate reads this step's name and whether it ran, and never takes
+      # an attempt in which it ran for a release (release.py, `waited`). Do not rename it.
+      - name: factory-release-waits
+        if: steps.start.outputs.release == 'false'
+        run: echo "Nothing is released in this run. It waits for its batch."

@@ -125,6 +125,7 @@ lines:
 | `workflow` | The file name, under `.github/workflows/`, of the workflow that releases the line (`release.yml`). Optional. With it, the line's releases appear in the record and the status report. The release gate must be version 0.14.0 or later: earlier ones refuse the key |
 | `watch` | The file name of the workflow [the watch](../docs/WATCH.md) runs in, when that is a workflow of its own and not a job of the release workflow (`release-watch.yml`). Optional, and only with `workflow`. With it, the gate waits for the previous release's watch before letting the next release go, and the record reads how each watch ended. Needs version 0.16.0 or later |
 | `release_input` | The name of the release workflow's input that a person types `release` into to start a release by hand (`confirm`, say). Optional, and only with `workflow`; `release` when left out, which is what the starter workflow calls it. [The app](../docs/APP.md) uses it when a person releases what the gate holds. A name of letters, digits, `-` and `_`. The release gate must be at version 0.64.0 or later: earlier ones refuse the key |
+| `batch` | Lets merged changes on the line wait and be released together, in place of a release on every merge. Optional; left out, every merge is released as before. `at_most` (changes, 1 to 50, default 8), `no_longer_than` (hours, 1 to 168, default 4), `alone` (`code` or `high`, default `high`), `staging` (`together` or `each`, default `together`) and `hours` (`days`, `from`, `to` and `timezone`, all needed; left out, any time). See below. The release gate must be at version 0.85.0 or later: earlier ones refuse the key |
 | `stations` | In order. A station is a name alone or a name with settings |
 
 ### The gate
@@ -146,6 +147,31 @@ A gate judges everything since the last shipment on its line, not only the newes
 `risk` holds for changes that feed this line. `changed` and `changed_release_path` hold wherever the path is, on the line or not. A change to this file, to the review standard, or to the judge and its files always holds, whatever `hold_when` says. A line with no gate is never released unattended. When nothing since the last shipment feeds the line and no rule holds, there is nothing to ship. A shipment a person starts by hand is not judged: starting it is the approval. Anything the gate cannot work out is a hold. The rules are in `factory/release_gate.py` ([the release gate](../docs/RELEASE_GATE.md)); `factory/release.py` gathers the facts and tells a person ([running the release gate](../docs/RELEASE.md)), and there a change to any workflow file always holds as well.
 
 A held shipment always raises an `action.needed` event naming what is held, why, and the one thing a person must do.
+
+### Batch
+
+```yaml
+    batch:
+      at_most: 8
+      no_longer_than: 4
+      alone: high
+      staging: together
+      hours:
+        days: [mon, tue, wed, thu, fri]
+        from: "08:00"
+        to: "18:00"
+        timezone: Europe/London
+```
+
+| Key | Meaning |
+|---|---|
+| `at_most` | A release starts once this many merged changes on the line are waiting. A whole number from 1 to 50. Default 8 |
+| `no_longer_than` | A release starts once the oldest waiting change has waited this many hours. A whole number from 1 to 168. Default 4 |
+| `alone` | A change at this level of risk or above is released straight away with whatever waits: `code` or `high`. Default `high` |
+| `staging` | `together`: staging runs with the release. `each`: every merge goes to staging, and the batch waits before going live. Default `together` |
+| `hours` | When a release may start: `days` (from `mon tue wed thu fri sat sun`, each once), `from` and `to` (times in quotes, `"08:00"`; `to` may be `"24:00"`; from `from` up to but not at `to`), `timezone` (a zone's name, such as `Europe/London`). All four are needed. A window that crosses midnight is refused. Left out, any time |
+
+`batch: {}` takes every default; `batch:` with nothing after it is refused. Batching decides only when a release starts: what starts goes to the gate, which judges everything since the last release as always. A person's start by hand goes straight on, whatever waits and whatever the hour; anything the first step cannot work out starts the release, for the gate to judge. The answer is in `factory/batch.py`; `python -m factory.release start` asks it in the release workflow ([batched releases](../docs/BATCHING.md)).
 
 ### Evaluate
 

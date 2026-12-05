@@ -44,6 +44,12 @@ class TimerHub(WaitHub):
             issue = {"number": 100 + len(self.issues), "title": body["title"], "body": body["body"], "user": {"login": "github-actions[bot]", "type": "Bot"}}
             self.issues.append(issue)
             return json.dumps(issue).encode()
+        if method == "POST" and path.endswith("/comments"):
+            return b"{}"
+        if method == "PATCH" and path.startswith("issues/"):
+            number = int(path.split("/")[1])
+            self.issues = [i for i in self.issues if i["number"] != number] if body.get("state") == "closed" else self.issues
+            return b"{}"
         raise AssertionError((method, path))
 
 
@@ -51,23 +57,73 @@ def batching(block="    batch: {}\n"):
     return LINED + block
 
 
-class Tick(unittest.TestCase):
+BOT = {"login": "github-actions[bot]", "type": "Bot"}
+
+
+def hold_issue(number=7):
+    """The gate's own waiting issue for line api, as the gate writes it after a hold."""
+    return {"number": number, "title": release.hold_title("api"), "body": "the gate's reasons\n\n" + release.hold_mark("api"), "user": BOT}
+
+
+def wrong_issue(number=9, kind="release-failed"):
+    return {"number": number, "title": release.wrong_title("api"), "body": "what went wrong\n\n" + release.wrong_mark("api", kind), "user": BOT}
+
+
+ANSWERED = {"name": "start / " + release.start_job("api"), "conclusion": "success", "steps": [{"name": release.WAIT_STEP, "conclusion": "skipped"}]}
+GATE_OK = {"name": "gate / " + release.GATE_JOB, "conclusion": "success"}
+OUTCOMES = {
+    # what the release run that a start began looks like once it has finished: (its jobs, how it ended, the issue it opens)
+    "held": ([ANSWERED, GATE_OK, {"name": "gate / " + release.GO_JOB + " (${{ inputs.line }})", "conclusion": "skipped"}, {"name": "production", "conclusion": "skipped"}],
+             "success", hold_issue),
+    "held, and its issue could not be written": ([ANSWERED, GATE_OK, {"name": "production", "conclusion": "skipped"}], "success", None),
+    "production failed": ([ANSWERED, GATE_OK, {"name": "gate / " + release.go_job("api"), "conclusion": "success"}, {"name": "production", "conclusion": "failure"}],
+                          "failure", wrong_issue),
+    "production failed, with no went-wrong issue": ([ANSWERED, GATE_OK, {"name": "gate / " + release.go_job("api"), "conclusion": "success"},
+                                                     {"name": "production", "conclusion": "failure"}], "failure", None),
+    "staging failed": ([ANSWERED, {"name": "staging", "conclusion": "failure"}, {"name": "gate", "conclusion": "skipped"}], "failure", None),
+    "cancelled": ([ANSWERED, {"name": "staging", "conclusion": "cancelled"}], "cancelled", None),
+    "released": ([ANSWERED] + GO, "success", None),
+}
+
+
+class Runner(Opener):
+    """Stands in for GitHub's opener: each start it is sent becomes a finished run of the release workflow at the
+    branch's head, ending as `outcome` says, and opening the issue the gate or the `failed` step would."""
+
+    def __init__(self, gh, outcome, at=HEAD):
+        super().__init__()
+        self.gh, self.outcome, self.at = gh, outcome, at
+
+    def __call__(self, req, timeout=None):
+        jobs, conclusion, issue = OUTCOMES[self.outcome]
+        number = max(r["run_number"] for r in self.gh.runs) + 1
+        self.gh.runs.insert(0, run_of(self.at, number, event="workflow_dispatch", conclusion=conclusion))
+        self.gh.jobs[number] = jobs
+        if issue and not any(i["number"] == issue()["number"] for i in self.gh.issues):
+            self.gh.issues.append(issue())
+        return super().__call__(req, timeout)
+
+
+class Ticking(unittest.TestCase):
     def tick(self, gh, only=None, now=NOW, opener=None):
         opener = opener or Opener()
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = timer.tick(gh, config.parse(gh.rules), ENV, only, at(now), opener)
         self.assertNotIn("t0ken", out.getvalue())
-        return code, out.getvalue(), opener
+        return code, out.getvalue().replace("\u200b", ""), opener
 
     def started(self, opener):
         return [(r.full_url.rsplit("/repos/example/shop/", 1)[1], json.loads(r.data)) for r in opener.requests]
+
+
+class Tick(Ticking):
 
     def test_each_reason_a_batch_is_due_sends_exactly_one_start(self):
         window = [run_of(LAST, 77)] + [run_of(LAST, n) for n in range(78, 158)]
         for case, gh in (("count", TimerHub(batching("    batch: {at_most: 2}\n"))),
                          ("age", TimerHub(batching("    batch: {no_longer_than: 1}\n"))),
-                         ("alone", TimerHub(batching(), files={C1: ["api/a.py"], C2: ["README.md"], HEAD: ["api/billing/charge.py"]})),
+                         ("alone", TimerHub(batching("    batch: {alone: code}\n"))),
                          ("window", TimerHub(batching(), runs=window, jobs={77: GO}))):
             code, text, opener = self.tick(gh)
             self.assertEqual((code, self.started(opener)), (0, [("actions/workflows/deploy.yml/dispatches", {"ref": "main", "inputs": {"release": "batch"}})]), (case, text))
@@ -163,12 +219,13 @@ class Tick(unittest.TestCase):
             if told:
                 self.assertIn(f"on {timer.TROUBLE_TICKS} ticks running", gh.sent[0][2]["body"])
 
-    def test_a_hold_already_open_for_the_line_is_left_as_it_is(self):
+    def test_with_the_gates_hold_open_no_start_is_sent_and_the_issue_is_left_as_it_is(self):
         gh = TimerHub(batching("    batch: {at_most: 2}\n"))
-        gh.issues = [{"number": 7, "title": release.hold_title("api"), "body": "the gate's reasons\n\n" + release.hold_mark("api"),
-                      "user": {"login": "github-actions[bot]", "type": "Bot"}}]
-        self.tick(gh, opener=Opener(fail=http(403)))
-        self.assertEqual(gh.sent, [])
+        gh.issues = [hold_issue()]
+        for _ in range(4):
+            code, text, opener = self.tick(gh)
+            self.assertEqual((code, opener.requests, gh.sent), (0, [], []), text)
+            self.assertIn("waiting for a person in issue #7", text)
 
     def test_the_command_reads_with_the_access_it_is_given_and_prints_no_token(self):
         gh = TimerHub(batching("    batch: {at_most: 2}\n"))
@@ -182,6 +239,124 @@ class Tick(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(release.main(["timer", "--line", "no such line!"], dict(ENV)), 2)
             self.assertEqual(release.main(["waiting"], dict(ENV)), 2)        # every other command still needs its line
+
+
+class NoStorm(Ticking):
+    """A held or failed release is not a release point, so the batch stays due. The timer tries the work at a head once."""
+
+    def ticks(self, gh, outcome, times=5):
+        runner = Runner(gh, outcome)
+        texts = []
+        for _ in range(times):
+            code, text, _ = self.tick(gh, opener=runner)
+            texts.append(text)
+        return runner, texts
+
+    def test_a_held_batch_is_tried_once(self):
+        for block in ("    batch: {at_most: 2}\n", "    batch: {no_longer_than: 1}\n"):          # due by count; due by age only
+            gh = TimerHub(batching(block))
+            runner, texts = self.ticks(gh, "held")
+            self.assertEqual(len(runner.requests), 1, (block, texts))
+            self.assertEqual(gh.sent, [], block)                         # the gate's own issue tells the person
+            self.assertIn("waiting for a person in issue #7", texts[-1])
+
+    def test_a_held_batch_whose_issue_could_not_be_written_is_still_tried_once(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        runner, texts = self.ticks(gh, "held, and its issue could not be written")
+        self.assertEqual(len(runner.requests), 1, texts)
+        self.assertIn("already tried, in run 78, and the gate held it", texts[-1])
+
+    def test_a_failed_production_is_tried_once(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        runner, texts = self.ticks(gh, "production failed")
+        self.assertEqual((len(runner.requests), gh.sent), (1, []), texts)
+        self.assertIn("went wrong is open on this line (release-failed)", texts[-1])
+
+    def test_work_that_failed_with_nothing_to_say_so_is_tried_once_and_a_person_is_told_once(self):
+        for outcome, words in (("staging failed", "did not finish"), ("production failed, with no went-wrong issue", "did not finish"),
+                               ("cancelled", "was cancelled")):
+            gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+            runner, texts = self.ticks(gh, outcome)
+            self.assertEqual(len(runner.requests), 1, (outcome, texts))
+            (method, path, body), = gh.sent
+            self.assertEqual((method, path), ("POST", "issues"), outcome)
+            self.assertIn(words, body["body"], outcome)
+            self.assertIn(waiting.timer_mark("api"), body["body"])
+            self.assertTrue(body["body"].rstrip().endswith(release.hold_mark("api")))
+
+    def test_an_open_went_wrong_issue_keeps_it_quiet(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        gh.issues = [wrong_issue()]
+        runner, texts = self.ticks(gh, "released")
+        self.assertEqual((runner.requests, gh.sent), ([], []), texts)
+
+    def test_a_new_merge_after_a_hold_gets_exactly_one_new_start(self):
+        # Run 78 was held at the head before (C2); a person closed its issue without releasing; HEAD was merged since.
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        jobs, conclusion, _ = OUTCOMES["held"]
+        gh.runs.insert(0, run_of(C2, 78, event="workflow_dispatch", conclusion=conclusion))
+        gh.jobs[78] = jobs
+        runner, texts = self.ticks(gh, "held, and its issue could not be written")
+        self.assertEqual(len(runner.requests), 1, texts)
+
+    def test_a_line_that_releases_keeps_working_tick_after_tick(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        gh.compares[f"compare/{HEAD}...{HEAD}"] = {"status": "identical", "files": [], "commits": [], "total_commits": 0}
+        runner, texts = self.ticks(gh, "released")
+        self.assertEqual((len(runner.requests), gh.sent), (1, []), texts)
+        self.assertIn("nothing waits on this line", texts[-1])
+
+    def test_an_attempt_that_cannot_be_read_sends_nothing_and_is_trouble(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"), timer_runs=("success",))
+        gh.runs.insert(0, run_of(HEAD, 78, event="workflow_dispatch"))
+        gh.jobs[78] = "not jobs"
+        code, text, opener = self.tick(gh)
+        self.assertEqual((code, opener.requests), (1, []), text)
+
+    def test_a_later_attempt_that_waited_does_not_hide_an_earlier_one_that_was_held(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        jobs, conclusion, _ = OUTCOMES["held, and its issue could not be written"]
+        gh.runs.insert(0, run_of(HEAD, 78, event="workflow_dispatch", conclusion=conclusion))
+        gh.runs.insert(0, run_of(HEAD, 79, event="workflow_dispatch"))
+        gh.jobs.update({78: jobs, 79: waited_jobs()})
+        self.assertEqual(self.tick(gh)[2].requests, [])
+
+    def test_several_attempts_of_one_run_are_read_by_the_newest(self):
+        # Attempt 1 was held; attempt 2 (re-run) waited. The newest attempt waited, so the run is passed over.
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        jobs, _, _ = OUTCOMES["held, and its issue could not be written"]
+        gh.runs.insert(0, run_of(HEAD, 78, event="workflow_dispatch", run_attempt=2))
+        gh.jobs[78] = [{**j, "run_attempt": 1} for j in jobs] + [{**j, "run_attempt": 2} for j in waited_jobs()]
+        self.assertEqual(len(self.tick(gh)[2].requests), 1)
+
+    def test_the_timers_own_issue_does_not_silence_it_and_is_closed_when_it_is_over(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        gh.issues = [{**hold_issue(12), "body": "a run was stuck\n\n" + waiting.timer_mark("api") + "\n" + release.hold_mark("api")}]
+        code, text, opener = self.tick(gh)
+        self.assertEqual(len(opener.requests), 1, text)
+        self.assertEqual([(m, p) for m, p, _ in gh.sent], [("POST", "issues/12/comments"), ("PATCH", "issues/12")])
+        self.assertEqual(gh.issues, [])
+
+    def test_the_timer_tells_once_when_the_batch_is_due_and_the_gate_would_hold_it(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"), files={C1: ["api/a.py"], C2: ["README.md"], HEAD: ["api/billing/charge.py"]})
+        runner, texts = self.ticks(gh, "held", times=4)
+        self.assertEqual(runner.requests, [], texts)
+        (method, path, body), = gh.sent
+        self.assertIn("the gate would hold it for a person, because: high risk: payments", body["body"])
+
+
+class BatchRefusesWhatWasTried(unittest.TestCase):
+    def test_batch_refuses_against_a_held_or_failed_line(self):
+        from test_batch_start import AskForABatch
+        for setup, words in ((lambda gh: gh.issues.append(hold_issue()), "waiting for a person in issue #7"),
+                             (lambda gh: gh.issues.append(wrong_issue()), "went wrong is open"),
+                             (lambda gh: (gh.runs.insert(0, run_of(HEAD, 78, event="workflow_dispatch", conclusion="failure")),
+                                          gh.jobs.__setitem__(78, OUTCOMES["staging failed"][0])), "already tried, in run 78")):
+            gh = WaitHub()
+            setup(gh)
+            code, out, err, opener = AskForABatch.run_command(self, "batch", gh)
+            self.assertEqual((code, opener.requests), (1, []), err)
+            self.assertIn(words, " ".join(err.split()))
 
 
 class Workflow(unittest.TestCase):

@@ -220,6 +220,9 @@ Titles and names are other people's words. Each title has a line of its own afte
 - what waits cannot be worked out (nobody could then say what the batch would send: a person should look);
 - nothing waits;
 - a run of the release workflow is still going on the branch ([one release at a time](#one-release-at-a-time));
+- an issue for a release that went wrong is open on the line, or the gate's waiting issue for it is open: a person is already asked, and decides;
+- the batch at the branch's present head was already tried and did not release (held, failed or cancelled): it is tried again only after a new merge, or by a person's start;
+- the gate would hold what waits (as far as `waiting` can tell): asking would only run staging and the gate again to be held. Tell the person you work with; they release it by hand if it should go;
 - the first step would only answer wait. That is outside `hours`, mostly: the answer says when they next open. It is refused here rather than left to the first step, so that the agent hears it straight away and no run is spent; the first step still keeps to `hours` whatever starts the workflow.
 
 On a line with no `batch` block, `batch` works too, and says that the line does not batch: what it starts is judged by the gate as a merge.
@@ -283,7 +286,20 @@ It is a workflow of its own, not a schedule on the release workflow, so that its
 
 - a release run of the line has been going for longer than `no_longer_than` (stuck waiting for an approval, say);
 - GitHub refused its start (the timer's workflow may not start the release workflow, say);
-- what waits could not be worked out on three ticks running (the timer's own two runs before this one failed too).
+- what waits could not be worked out on three ticks running (the timer's own two runs before this one failed too). Any failed run of the timer counts towards the three, whatever made it fail: a tick that failed for another reason (a refused start, say) brings the issue a tick early;
+- the work at the branch's head was tried and did not release, and nothing else says so: staging failed, or the run was cancelled, or production failed without the `failed` step's issue;
+- the batch is due, and the gate would hold it: the timer does not send a start only to be held, but asks a person instead.
+
+The issue it opens carries a mark of its own. It is not the gate's hold, so it does not keep the timer quiet, and the timer closes it itself, with a comment, at the first tick that finds nothing left to say about the line. When the gate later holds the line, it writes its own reasons into the issue, and the issue is then the gate's.
+
+**A held or failing line is tried once, then left to a person.** A held or failed release is not a release point, so the batch stays due; without a rule the timer would send it again at every tick, and each would run staging and the gate again. So the timer sends nothing, each of these enough on its own:
+
+- **the work at the head was already tried**: the newest finished run of the release workflow at the branch's present head, passing over runs that waited, tried to release the line (its first step answered release, or it has none) and was not a release. Held, failed before or after the gate, cancelled: all count. If that run cannot be read, nothing is sent, and the tick counts as one that could not work out what waits;
+- **an issue for a release that went wrong is open on the line**;
+- **the gate's waiting issue for the line is open** (its hold);
+- **the gate would hold what waits**, as far as `waiting` can tell.
+
+In each case a person is already asked, by the gate's hold, the went-wrong issue, or the timer's own issue (above). **A held batch moves again** when a person releases it by hand (typing `release`), which the gate does not judge; when a new merge moves the head, which its own run tries if the batch is due, and the timer tries once once no hold or went-wrong issue is open; or when a person answers the issue (closing a went-wrong issue once things are put right, say) and something new is merged. `batch` refuses in the same cases, and says which.
 
 When GitHub could not be reached while it was asking, whether the start was made is not known, and it says only that; the next tick finds the run under way, or asks again.
 

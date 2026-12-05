@@ -306,6 +306,11 @@ def open_actions(gh, line_id: str) -> list[str] | None:
     issues = gh.pages("issues?state=open", MAX_ISSUES)
     if len(issues) >= MAX_ISSUES:
         return None
+    return wrong_kinds(issues, line_id)
+
+
+def wrong_kinds(issues: list, line_id: str) -> list[str]:
+    """`open_actions`, from the open issues already read."""
     kinds = []
     for issue in issues:
         if isinstance(issue, dict) and "pull_request" not in issue:
@@ -460,6 +465,41 @@ def run_under_way(gh, line_id: str, branch: str, path: str, this_run: str | None
     return None
 
 
+def tried_at_head(gh, line_id: str, branch: str, path: str, head: str) -> dict | None:
+    """Was the work at `head` already tried, and not released? The newest finished run of this release workflow at
+    `head`, on the releasing branch, started by a merge or by hand, whose newest attempt did not end at "wait" (its
+    first step answered release, or it has no first step), when that run was not a release (`was_release`):
+    {"run": its number, "held": True when the gate ran in it and held, "conclusion": GitHub's}. None when there is no
+    such run, or the newest is a release. Runs that waited are passed over. A run cancelled, or failed before the gate
+    (staging, say), counts as tried. Raises when the runs or their jobs cannot be read.
+
+    The timer (timer.py) and `batch` send nothing more for work already tried: a held or failed release is not a
+    release point, so without this the same batch would stay due and be sent again and again."""
+    name = path.rsplit("/", 1)[1]
+    listed = gh.get(f"actions/workflows/{name}/runs?per_page=30")
+    runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
+    if not isinstance(runs, list) or not all(isinstance(r, dict) and type(r.get("id")) is int and type(r.get("run_number")) is int for r in runs):
+        raise ValueError("GitHub's list of runs could not be read")
+    for run in sorted(runs, key=lambda r: r["run_number"], reverse=True):
+        if run.get("status") != "completed" or run.get("head_sha") != head or run.get("head_branch") != branch \
+                or run.get("event") not in ("push", "workflow_dispatch"):
+            continue
+        jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") or {}).get("jobs")
+        if not isinstance(jobs, list) or not all(isinstance(j, dict) for j in jobs):
+            raise ValueError("a run's jobs could not be read")
+        attempt = run.get("run_attempt")
+        newest = [j for j in jobs if j.get("run_attempt") == attempt] if type(attempt) is int and any(j.get("run_attempt") == attempt for j in jobs) else jobs
+        if waited(newest, line_id):
+            continue
+        if was_release(run, jobs, gh.repo, branch, path, line_id):
+            return None
+        names = {j.get("name"): j.get("conclusion") for j in newest}
+        held = any(str(n).endswith(" / " + GATE_JOB) and c == "success" for n, c in names.items()) \
+            and not any(str(n).endswith(" / " + go_job(line_id)) and c == "success" for n, c in names.items())
+        return {"run": run["run_number"], "held": held, "conclusion": run.get("conclusion")}
+    return None
+
+
 def start_facts(gh, cfg: dict, line: dict, env: dict) -> dict:
     """The facts for `batch.answer`. Whatever cannot be worked out is said in `trouble`, and never guessed."""
     branch = (cfg.get("raw") or {}).get("branch") if isinstance((cfg.get("raw") or {}).get("branch"), str) else "main"
@@ -599,7 +639,12 @@ def find_issue(gh, mark: str, title: str) -> dict | None:
     """The gate's own open issue: written by the workflow's account, under exactly the title the gate gives it, with
     the mark as its body's last line. Other workflows write as the same account, and one of them might end an issue
     with words a visitor chose; it would not also give it this title."""
-    for issue in gh.pages("issues?state=open", MAX_ISSUES):
+    return find_in(gh.pages("issues?state=open", MAX_ISSUES), mark, title)
+
+
+def find_in(issues: list, mark: str, title: str) -> dict | None:
+    """`find_issue`, among the open issues already read."""
+    for issue in issues:
         user = issue.get("user") if isinstance(issue, dict) else None
         if isinstance(user, dict) and user.get("login") == OWN_ACCOUNT and user.get("type") == "Bot" and "pull_request" not in issue \
                 and issue.get("title") == title and (issue.get("body") or "").replace("\r", "").rstrip().split("\n")[-1] == mark:

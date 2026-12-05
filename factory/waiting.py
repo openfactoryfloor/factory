@@ -86,7 +86,7 @@ def report(gh, cfg: dict, line_id: str, now: datetime.datetime | None = None) ->
     judged = bool((cfg.get("review") or {}).get("judge"))
     out = {"repository": gh.repo, "line": line_id, "branch": branch, "head": head, "as_of": _when(now), "workflow": line["workflow"],
            "release_input": line["release_input"], "settings": line["batch"], "last_release": None, "changes": [], "waiting": None,
-           "oldest_waited_hours": None, "hours": None, "under_way": None, "merge_now": None, "batch_now": None, "gate": None,
+           "oldest_waited_hours": None, "hours": None, "under_way": None, "under_way_since": None, "merge_now": None, "batch_now": None, "gate": None,
            "trouble": None, "note": status.THEIRS, "rules": RULES}
     facts = {"trouble": None, "waiting": None, "oldest": None, "level": None, "runs_since": None, "under_way": None}
     try:
@@ -117,7 +117,9 @@ def report(gh, cfg: dict, line_id: str, now: datetime.datetime | None = None) ->
         facts["level"] = risk.NONE if judged else batch.placed_level(risk.classify(files, cfg), every, fed)
         out["waiting"] = len(waiting)
         out["oldest_waited_hours"] = out["changes"][0]["waited_hours"] if waiting else None
-        out["under_way"] = release.release_under_way(gh, line_id, branch, path, None)
+        going = release.run_under_way(gh, line_id, branch, path, None)
+        out["under_way"] = going["run_number"] if going else None
+        out["under_way_since"] = going.get("run_started_at") or going.get("created_at") if going else None
         out["gate"] = gate_view(gh, cfg, line, files, path)
     except Refused:
         raise
@@ -237,6 +239,9 @@ def main(command: str, line_id: str, as_json: bool, env: dict, run=subprocess.ru
     try:
         decide.send(gh, f"actions/workflows/{urllib.parse.quote(workflow, safe='')}/dispatches",
                     {"ref": found["branch"], "inputs": {found["release_input"]: release.BATCH_TYPED}}, opener)
+    except decide.NotKnown as e:
+        print(str(e), file=sys.stderr)           # it may have been started: say only what is known
+        return 1
     except decide.Refused as e:
         print(f"Not started: {e}", file=sys.stderr)
         return 1

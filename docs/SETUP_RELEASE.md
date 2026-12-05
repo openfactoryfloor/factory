@@ -73,6 +73,8 @@ Then write the two jobs that are yours:
 
 Both placeholders fail on purpose until you replace them, so a half-finished copy releases nothing and says so.
 
+If the line is to batch its releases, add its first step and [the timer](BATCHING.md#the-timer) as [batched releases](BATCHING.md) shows, after the line has made its first release without batching.
+
 ## Step 4. The live check
 
 Copy `starter/scripts/live_check.sh` to `scripts/live_check.sh` and write it: exit `0` when the live system is well, `10` when it is not, anything else when it could not tell. Ask only whether the system is well, never whether it is the release being watched ([why](YOUR_OWN_PARTS.md#the-live-check)). Run it by hand against the live system and see `0`; on a project that has never released, expect "not well" or "could not tell" now, and see `0` after the first release in step 6.

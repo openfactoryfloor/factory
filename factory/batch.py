@@ -180,7 +180,7 @@ def _decide(settings: dict | None, facts: dict, now: datetime.datetime) -> dict:
     waited = max(waited, 0.0)
     each = settings["staging"] == "each"
     under = facts.get("under_way")
-    if type(under) is int:
+    if type(under) is int and under > 0:        # a run's number; anything else is not a run, and is not waited for
         return _answer(each, False, [_reason(IN_PROGRESS, f"run {under} of the release workflow is releasing this line now: what waits goes with the next release")])
 
     due = []

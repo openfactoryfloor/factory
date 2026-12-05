@@ -1,0 +1,224 @@
+"""The timer for lines that batch (docs/BATCHING.md, "The timer"): one batch start per due line per tick, nothing on a
+guess, and a person told where what waits cannot move by itself."""
+import contextlib
+import io
+import json
+import pathlib
+import unittest
+import urllib.error
+from unittest import mock
+
+from factory import batch, config, release, timer, waiting
+from test_batch import GO, LAST, C1, C2, HEAD, at, run_of
+from test_batch_start import LINED, Opener, WaitHub, start_job_of, waited_jobs
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+NOW = "2026-12-04T10:00:00Z"                  # a Friday, 10:00 in London
+ENV = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t0ken", "GITHUB_WORKFLOW_REF": "example/shop/.github/workflows/timer.yml@refs/heads/main",
+       "GITHUB_RUN_ID": "500"}
+HOURS = '      hours: {days: [mon, tue, wed, thu, fri], from: "08:00", to: "18:00", timezone: Europe/London}\n'
+
+
+def http(code):
+    return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+
+
+class TimerHub(WaitHub):
+    """GitHub as the timer sees it: the release workflow's runs, the timer's own earlier runs, and the issues."""
+
+    def __init__(self, rules_text, timer_runs=("failure", "failure"), **over):
+        super().__init__(rules_text, **over)
+        self.timer_runs = timer_runs
+
+    def get(self, path):
+        if path.startswith("actions/workflows/timer.yml/runs?"):
+            self.asked.append(path)
+            if isinstance(self.timer_runs, Exception):
+                raise self.timer_runs
+            return {"workflow_runs": [{"id": 500, "conclusion": None}] + [{"id": 400 + i, "conclusion": c} for i, c in enumerate(self.timer_runs)]}
+        return super().get(path)
+
+    def _request(self, method, path, body=None, accept=None):
+        self.sent.append((method, path, body))
+        if (method, path) == ("POST", "issues"):
+            issue = {"number": 100 + len(self.issues), "title": body["title"], "body": body["body"], "user": {"login": "github-actions[bot]", "type": "Bot"}}
+            self.issues.append(issue)
+            return json.dumps(issue).encode()
+        raise AssertionError((method, path))
+
+
+def batching(block="    batch: {}\n"):
+    return LINED + block
+
+
+class Tick(unittest.TestCase):
+    def tick(self, gh, only=None, now=NOW, opener=None):
+        opener = opener or Opener()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = timer.tick(gh, config.parse(gh.rules), ENV, only, at(now), opener)
+        self.assertNotIn("t0ken", out.getvalue())
+        return code, out.getvalue(), opener
+
+    def started(self, opener):
+        return [(r.full_url.rsplit("/repos/example/shop/", 1)[1], json.loads(r.data)) for r in opener.requests]
+
+    def test_each_reason_a_batch_is_due_sends_exactly_one_start(self):
+        window = [run_of(LAST, 77)] + [run_of(LAST, n) for n in range(78, 158)]
+        for case, gh in (("count", TimerHub(batching("    batch: {at_most: 2}\n"))),
+                         ("age", TimerHub(batching("    batch: {no_longer_than: 1}\n"))),
+                         ("alone", TimerHub(batching(), files={C1: ["api/a.py"], C2: ["README.md"], HEAD: ["api/billing/charge.py"]})),
+                         ("window", TimerHub(batching(), runs=window, jobs={77: GO}))):
+            code, text, opener = self.tick(gh)
+            self.assertEqual((code, self.started(opener)), (0, [("actions/workflows/deploy.yml/dispatches", {"ref": "main", "inputs": {"release": "batch"}})]), (case, text))
+            self.assertIn("asked for a batch release of 2 waiting changes", text, case)
+            self.assertEqual(gh.sent, [], case)
+
+    def test_nothing_is_sent_when_nothing_is_due(self):
+        hours = "    batch:\n      at_most: 2\n" + HOURS
+        going = [run_of(HEAD, 78, when="2026-12-04T09:30:00Z", status="in_progress", conclusion=None), run_of(LAST, 77)]
+        for case, gh, now in (("not due", TimerHub(batching()), NOW),
+                              ("outside the hours", TimerHub(batching(hours)), "2026-12-04T19:00:00Z"),
+                              ("a release under way", TimerHub(batching("    batch: {at_most: 2}\n"), runs=going, jobs={77: GO, 78: start_job_of(True)}), NOW),
+                              ("nothing waiting", TimerHub(batching("    batch: {at_most: 1}\n"), files={C1: ["web/a.py"], C2: ["README.md"], HEAD: ["web/b.py"]}), NOW)):
+            code, text, opener = self.tick(gh, now=now)
+            self.assertEqual((code, opener.requests, gh.sent), (0, [], []), (case, text))
+            self.assertIn("nothing sent", text, case)
+
+    def test_when_the_hours_open_the_next_tick_sends_what_is_due(self):
+        gh = TimerHub(batching("    batch:\n      at_most: 2\n" + HOURS))
+        self.assertEqual(self.tick(gh, now="2026-12-07T07:59:00Z")[2].requests, [])           # Monday, before eight
+        self.assertEqual(len(self.tick(gh, now="2026-12-07T08:00:00Z")[2].requests), 1)
+
+    def test_what_cannot_be_worked_out_sends_nothing_and_fails_the_run(self):
+        for case, gh in (("the runs cannot be read", TimerHub(batching("    batch: {at_most: 1}\n"), runs=http(502), timer_runs=("success",))),
+                         ("no workflow", TimerHub(LINED.replace("    workflow: deploy.yml\n", "") + "    batch: {at_most: 1}\n", timer_runs=("success",))),
+                         ("no release in view", TimerHub(batching("    batch: {at_most: 1}\n"), jobs={77: []}, timer_runs=("success",)))):
+            code, text, opener = self.tick(gh)
+            self.assertEqual((code, opener.requests, gh.sent), (1, [], []), (case, text))
+
+    def test_a_line_without_the_block_is_never_touched(self):
+        gh = TimerHub(LINED)
+        code, text, opener = self.tick(gh)
+        self.assertEqual((code, opener.requests, gh.asked, gh.sent), (0, [], [], []))
+        self.assertIn("No line batches", text)
+        code, text, opener = self.tick(TimerHub(LINED), only="api")
+        self.assertEqual((code, opener.requests), (0, []))
+        self.assertIn("does not batch", text)
+
+    def test_two_lines_each_get_their_own_answer(self):
+        two = LINED.replace("lines:\n", "lines:\n  - id: docs\n    feeds: [README.md]\n    workflow: deploy.yml\n    stations:\n      - gate:\n          unattended: true\n    batch: {}\n") \
+            + "    batch: {at_most: 2}\n"
+        both = [{"name": "gate / " + release.GATE_JOB, "conclusion": "success"}, {"name": "gate / " + release.go_job("api"), "conclusion": "success"},
+                {"name": "docs / " + release.GATE_JOB, "conclusion": "success"}, {"name": "docs / " + release.go_job("docs"), "conclusion": "success"}]
+        gh = TimerHub(two, jobs={77: both})
+        code, text, opener = self.tick(gh)
+        self.assertEqual((code, len(opener.requests)), (0, 1), text)
+        self.assertIn("api: asked for a batch release", text)
+        self.assertIn("docs: nothing sent", text)
+        # One line named: only that one.
+        code, text, opener = self.tick(TimerHub(two, jobs={77: both}), only="docs")
+        self.assertEqual((code, opener.requests), (0, []))
+        self.assertNotIn("api:", text)
+
+    def test_a_refusal_from_github_is_not_tried_again_and_a_person_is_told_once(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        code, text, opener = self.tick(gh, opener=Opener(fail=http(403)))
+        self.assertEqual((code, len(opener.requests)), (1, 1))
+        (method, path, body), = gh.sent
+        self.assertEqual((method, path, body["title"], body["labels"]), ("POST", "issues", release.hold_title("api"), [release.HOLD_LABEL]))
+        self.assertTrue(body["body"].rstrip().endswith(release.hold_mark("api")))
+        self.assertIn("GitHub refused", body["body"])
+        # The next tick refused again: the issue is open, and is not written again.
+        code, text, opener = self.tick(gh, opener=Opener(fail=http(403)))
+        self.assertEqual((code, len(opener.requests), len(gh.sent)), (1, 1, 1))
+        self.assertIn("already open", text)
+
+    def test_when_github_cannot_be_reached_it_says_only_what_is_known(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        code, text, opener = self.tick(gh, opener=Opener(fail=urllib.error.URLError("down")))
+        self.assertEqual((code, len(opener.requests), gh.sent), (1, 1, []))
+        self.assertIn("it is not known whether this was done", text)
+        self.assertNotIn("not started", text.lower())
+
+    def test_a_release_run_going_for_longer_than_a_change_may_wait_asks_a_person(self):
+        old = [run_of(HEAD, 78, when="2026-12-04T05:00:00Z", status="in_progress", conclusion=None), run_of(LAST, 77)]
+        gh = TimerHub(batching("    batch: {at_most: 2, no_longer_than: 4}\n"), runs=old, jobs={77: GO, 78: start_job_of(True)})
+        code, text, opener = self.tick(gh)
+        self.assertEqual((code, opener.requests), (0, []))
+        (method, path, body), = gh.sent
+        self.assertIn("run 78 of the release workflow has been going for 5.0 hours", body["body"])
+        # Under the limit, nobody is asked.
+        recent = [run_of(HEAD, 78, when="2026-12-04T07:00:00Z", status="in_progress", conclusion=None), run_of(LAST, 77)]
+        gh = TimerHub(batching("    batch: {at_most: 2, no_longer_than: 4}\n"), runs=recent, jobs={77: GO, 78: start_job_of(True)})
+        self.assertEqual(self.tick(gh)[2].requests + gh.sent, [])
+
+    def test_a_person_is_told_when_what_waits_cannot_be_worked_out_on_several_ticks_running(self):
+        for previous, told in ((("failure", "failure"), True), (("failure", "success"), False), (("success", "failure"), False),
+                               (("failure",), False), (http(502), True)):
+            gh = TimerHub(batching("    batch: {at_most: 1}\n"), runs=http(502), timer_runs=previous)
+            code, text, opener = self.tick(gh)
+            self.assertEqual((code, opener.requests), (1, []), previous)
+            self.assertEqual(len(gh.sent), 1 if told else 0, (previous, text))
+            if told:
+                self.assertIn(f"on {timer.TROUBLE_TICKS} ticks running", gh.sent[0][2]["body"])
+
+    def test_a_hold_already_open_for_the_line_is_left_as_it_is(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        gh.issues = [{"number": 7, "title": release.hold_title("api"), "body": "the gate's reasons\n\n" + release.hold_mark("api"),
+                      "user": {"login": "github-actions[bot]", "type": "Bot"}}]
+        self.tick(gh, opener=Opener(fail=http(403)))
+        self.assertEqual(gh.sent, [])
+
+    def test_the_command_reads_with_the_access_it_is_given_and_prints_no_token(self):
+        gh = TimerHub(batching("    batch: {at_most: 2}\n"))
+        out = io.StringIO()
+        with mock.patch("factory.connector.connect", return_value=(gh, config.parse(gh.rules))), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+                mock.patch("factory.timer.tick", wraps=timer.tick) as ticked:
+            code = release.main(["timer"], dict(ENV))
+        self.assertEqual(ticked.call_args.args[3], None)
+        self.assertNotIn("t0ken", out.getvalue())
+        self.assertIn(code, (0, 1))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(release.main(["timer", "--line", "no such line!"], dict(ENV)), 2)
+            self.assertEqual(release.main(["waiting"], dict(ENV)), 2)        # every other command still needs its line
+
+
+class Workflow(unittest.TestCase):
+    def test_the_reusable_timer_asks_only_for_what_it_needs(self):
+        text = (ROOT / ".github" / "workflows" / "release-timer.yml").read_text()
+        for part in ("workflow_call:", "  contents: read\n", "  actions: write", "  issues: write", "python3 -m factory.release timer"):
+            self.assertIn(part, text)
+        self.assertNotIn("\n  schedule:", text)       # the schedule is the project's own workflow's
+        self.assertNotIn("pull-requests", text)
+
+
+class Leftovers(unittest.TestCase):
+    def test_only_a_positive_whole_number_is_a_run_under_way(self):
+        from test_batch import merge, settings
+        for under in (0, -3, True, 2.0, "5", None):
+            facts = merge(waiting=8, **{"event": batch.ASKED})
+            facts["under_way"] = under
+            self.assertNotEqual(batch.answer(settings(), facts, at(NOW))["code"], batch.IN_PROGRESS, under)
+        facts = merge(waiting=8)
+        facts["under_way"] = 12
+        self.assertEqual(batch.answer(settings(), facts, at(NOW))["code"], batch.IN_PROGRESS)
+
+    def test_batch_says_only_what_is_known_when_github_cannot_be_reached(self):
+        from test_batch_start import AskForABatch
+        code, out, err, opener = AskForABatch.run_command(self, "batch", WaitHub(), opener=Opener(fail=urllib.error.URLError("down")))
+        self.assertEqual((code, len(opener.requests)), (1, 1))
+        self.assertIn("it is not known whether this was done", err)
+        self.assertNotIn("Not started", err)
+        code, out, err, opener = AskForABatch.run_command(self, "batch", WaitHub(), opener=Opener(fail=http(403)))
+        self.assertIn("Not started: GitHub refused", err)
+
+    def test_the_guide_says_to_move_both_pins_together_and_names_the_limits(self):
+        text = " ".join((ROOT / "docs" / "BATCHING.md").read_text().split())
+        for part in ("30 most recent runs", "waiting for an approval", "A person's start still goes", "move both pins together",
+                     "60 days", "workflow's own token", "Do not batch a line without the timer"):
+            self.assertIn(part, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

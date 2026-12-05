@@ -4,6 +4,7 @@
     python -m factory.release decide   --line api        (EVENT and TYPED are read from the environment)
     python -m factory.release waiting  --line api [--json]   (what waits on the line; reads only)
     python -m factory.release batch    --line api        (an agent asks for what waits to be released now)
+    python -m factory.release timer   [--line api]       (on a schedule: asks for a batch where one is due; timer.py)
     python -m factory.release released --line api
     python -m factory.release failed   --line api --kind release-failed
     python -m factory.release beside   --line api --run 123 --job "Promote to production"
@@ -422,7 +423,13 @@ UNFINISHED = ("queued", "in_progress", "waiting", "requested", "pending")
 
 
 def release_under_way(gh, line_id: str, branch: str, path: str, this_run: str | None) -> int | None:
-    """The number of a run of this release workflow, on the releasing branch, started by a merge or by hand, that has
+    """See `run_under_way`: its number alone."""
+    found = run_under_way(gh, line_id, branch, path, this_run)
+    return found["run_number"] if found else None
+
+
+def run_under_way(gh, line_id: str, branch: str, path: str, this_run: str | None) -> dict | None:
+    """GitHub's account of a run of this release workflow, on the releasing branch, started by a merge or by hand, that has
     not finished and is going on to release this line; None when there is none. Inside a run (`this_run`), only runs
     numbered before it are looked at, so that two runs can never each wait for the other: the earlier goes on. Such a
     run is going on to release when its first step answered "release" (its start job succeeded and the wait step did
@@ -449,7 +456,7 @@ def release_under_way(gh, line_id: str, branch: str, path: str, this_run: str | 
             continue
         answered = any(isinstance(j, dict) and str(j.get("name") or "").endswith(" / " + start_job(line_id)) and j.get("conclusion") == "success" for j in jobs)
         if answered or this_run is None:
-            return run["run_number"]
+            return run
     return None
 
 
@@ -860,18 +867,21 @@ def beside(env: dict, line_id: str, run_id: str, job: str, gh=None) -> int:
 
 def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     parser = argparse.ArgumentParser(description="The release gate: decide, and record what happened.")
-    parser.add_argument("command", choices=("start", "decide", "released", "failed", "beside", "waiting", "batch"))
+    parser.add_argument("command", choices=("start", "decide", "released", "failed", "beside", "waiting", "batch", "timer"))
     parser.add_argument("--json", action="store_true", help="waiting: write the answer as JSON")
-    parser.add_argument("--line", required=True)
+    parser.add_argument("--line", default=None, help="the line's id (timer: optional, every line that batches when left out)")
     parser.add_argument("--kind", default="release-failed")
     parser.add_argument("--run", default="", help="beside: the id of the finished run of your own release workflow")
     parser.add_argument("--job", default="", help="beside: the exact name of the job that releases")
     args = parser.parse_args(argv)
     env = dict(os.environ) if env is None else env
-    if not release_gate.LINE_ID.fullmatch(args.line):
+    if not (args.command == "timer" and args.line in (None, "")) and not release_gate.LINE_ID.fullmatch(args.line or ""):
         print("--line must be a line's id.", file=sys.stderr)
         return 2
     try:
+        if args.command == "timer":
+            from . import timer
+            return timer.main(args.line or None, env)
         if args.command in ("waiting", "batch"):
             from . import waiting
             return waiting.main(args.command, args.line, args.json, env)

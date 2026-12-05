@@ -39,7 +39,7 @@ docker run -p 8080:8080 \
 | `FACTORY_SESSIONS_KEY` | An AWS KMS key. With it, and `FACTORY_KEEP`, people [stay signed in across a restart](#staying-signed-in-across-a-restart). Optional, and it changes what is kept: read that section first. |
 | `FACTORY_STORE` | `dynamodb://TABLE`: a table that several copies share, so that they behave as one. Optional; it needs `FACTORY_KEEP` naming S3 and `FACTORY_SESSIONS_KEY`, and it changes what is kept more than either: read [Several copies, one store](SERVERLESS.md) first. |
 
-The container listens on port 8080. Point the proxy's health check at `/healthz`, which answers `ok` and nothing else. Without a container the same thing is `python3 -m factory.app --hosted https://floor.example.com --sign-in Iv23... --repo OWNER/REPO`.
+The container listens on port 8080. Point the proxy's health check at `/healthz`, which answers `ok` and nothing else. Without a container the same thing, from inside a copy of Open Factory Floor with its own Python environment (step 2 of the [setup guide](SETUP.md)), is `.venv/bin/python -m factory.app --hosted https://floor.example.com --sign-in Iv23... --repo OWNER/REPO`.
 
 ## On AWS, the same way every time
 

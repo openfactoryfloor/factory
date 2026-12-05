@@ -27,11 +27,12 @@ description: How to help with Open Factory Floor: report a problem, suggest a ch
 <p>This repository runs on itself. Its own <a href="{{repo:factory.yml}}" rel="noopener">factory.yml</a> and gate judge every pull request: the tests must pass, and a change that needs one gets an independent review against <a href="{{guide:review-standard}}">the review standard</a> before it can merge. If it is sent back, the review says why, and you can push a fix to the same pull request.</p>
 
 <h2 id="tests">Running the tests</h2>
-<p>The tests use Python's own <code>unittest</code> and one dependency, pinned by hash:</p>
+<p>The tests use Python's own <code>unittest</code> and one dependency, pinned by hash. Use Python 3.12 or 3.13 (3.15 cannot install the dependency yet), and keep the dependency in an environment of its own:</p>
 <div class="terminal">
 <p class="terminal-head">Terminal</p>
-<pre tabindex="0"><span class="t-work">$</span> python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
-<span class="t-work">$</span> python3 -m unittest discover -s tests</pre>
+<pre tabindex="0"><span class="t-work">$</span> python3 -m venv .venv
+<span class="t-work">$</span> .venv/bin/pip install --require-hashes --only-binary :all: -r requirements.txt
+<span class="t-work">$</span> .venv/bin/python -m unittest discover -s tests</pre>
 </div>
 
 <h2 id="these-sites">These sites</h2>

@@ -2,7 +2,7 @@
 
 How a factory describes itself, its state and its history, as plain data. [The app](APP.md) is built on it and on nothing else, and so can anything else be: a script, an agent, another page.
 
-Version 1, served by `python3 -m factory.app` on your own machine (`http://127.0.0.1:8787` unless you say otherwise). Every answer is JSON. It only reads, unless the server was started to allow deciding ([Deciding](#deciding)): then it has five requests that write.
+Version 1, served by `.venv/bin/python -m factory.app` on your own machine, from inside your copy of Open Factory Floor ([the app](APP.md) says how) (`http://127.0.0.1:8787` unless you say otherwise). Every answer is JSON. It only reads, unless the server was started to allow deciding ([Deciding](#deciding)): then it has five requests that write.
 
 ## The three questions
 
@@ -38,11 +38,11 @@ The factory's shape. `version` is 1; a reader should check it before drawing any
 | `lines_error`, `hoppers_error` | When that part of the factory file cannot be used: why, in Open Factory Floor's own words. The rest is still described |
 | `told_when_a_person_is_needed` | The accounts named for a hold |
 
-The same answer on its own: `python3 -m factory.describe`.
+The same answer on its own: `.venv/bin/python -m factory.describe`, from the same copy.
 
 ## State
 
-Everything the status report says, as data (`python3 -m factory.status --json` gives the same), plus `stands`: the words for each place an open change can stand, in order.
+Everything the status report says, as data (`.venv/bin/python -m factory.status --json` gives the same), plus `stands`: the words for each place an open change can stand, in order.
 
 | Key | What it is |
 |---|---|
@@ -138,7 +138,7 @@ What the factory cost to run over the last seven days, and how that has moved. T
 
 | Key | What it is |
 |---|---|
-| `report` | The [cost report](COST.md) as `python3 -m factory.cost --json` gives it, for seven days, in the quick way (`exact` is false), with `by_line` and `by_hopper` when the factory file has lines and hoppers. Null when none has been made yet. `workflows[].workflow` is a file's name, somebody else's word: show it as text |
+| `report` | The [cost report](COST.md) as `.venv/bin/python -m factory.cost --json` gives it, for seven days, in the quick way (`exact` is false), with `by_line` and `by_hopper` when the factory file has lines and hoppers. Null when none has been made yet. `workflows[].workflow` is a file's name, somebody else's word: show it as text |
 | `age_seconds`, `kept_seconds` | How old the report is, and how long one is handed out again (3600). Null age when there is no report |
 | `working` | True while a report is being worked out behind the scenes. Ask again a little later: the request itself waits up to twenty seconds for it, so asking again at once is fair |
 | `failed` | Why the last try at a newer report failed, in words fit to show, when there is an older report to show beside it. Otherwise null |

@@ -32,6 +32,29 @@ class Starters(unittest.TestCase):
         self.assertIn("\nexit 3\n", check)               # could not tell: never "well", never "not well"
         self.assertIn("\nexit 1\n", undo)
 
+    def test_replacing_the_commit_placeholder_everywhere_changes_only_the_pins(self):
+        # The guides say "replace COMMIT". A search and replace must change only the places that pin the version, and
+        # leave the instructions in the comments as they were, and no placeholder behind.
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        pins = ("uses: openfactoryfloor/factory/.github/workflows/", "factory_ref: ", "ref: ")
+        seen = 0
+        for path in sorted((ROOT / "starter").rglob("*")):
+            if not path.is_file():
+                continue
+            before = path.read_text(encoding="utf-8")
+            after = before.replace("COMMIT", sha)
+            self.assertNotIn("COMMIT", after, path.name)
+            for old, new in zip(before.splitlines(), after.splitlines()):
+                if old == new:
+                    continue
+                seen += 1
+                code = new.split(" #")[0].strip()
+                self.assertFalse(new.lstrip().startswith("#"), f"{path.name}: a comment says COMMIT: {old.strip()}")
+                self.assertTrue(code.endswith(sha) and any(p in code for p in pins), f"{path.name}: {old.strip()}")
+            if path.suffix == ".yml":
+                yaml.safe_load(after)
+        self.assertGreaterEqual(seen, 16)          # two in each of six starters, three in the release's, one in its watch's
+
     def test_the_release_guides_example_line_is_accepted(self):
         doc = (ROOT / "docs/SETUP_RELEASE.md").read_text(encoding="utf-8")
         snippet = doc[doc.index("```yaml\nlines:") + 8:]

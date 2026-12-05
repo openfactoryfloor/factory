@@ -197,9 +197,12 @@ In the record ([events](EVENTS.md)) a release started as a batch is the system's
 ## What waits, and asking for it
 
 ```
-GITHUB_REPOSITORY=OWNER/REPO python3 -m factory.release waiting --line api [--json]
-GITHUB_REPOSITORY=OWNER/REPO python3 -m factory.release batch   --line api
+cd "$FACTORY"
+GITHUB_REPOSITORY=OWNER/REPO .venv/bin/python -m factory.release waiting --line api [--json]
+GITHUB_REPOSITORY=OWNER/REPO .venv/bin/python -m factory.release batch   --line api
 ```
+
+`$FACTORY` is your copy of Open Factory Floor, made with its own Python environment as in step 2 of the [setup guide](SETUP.md); a plain `python3` stops with "No module named 'yaml'".
 
 They use your own access to GitHub: `GITHUB_TOKEN` or `GH_TOKEN`, or, when neither is set, what `gh auth token` gives, as [the connector](CONNECTOR.md) does. The token is never stored or printed.
 
@@ -250,7 +253,7 @@ An agent working in a project whose lines batch keeps to these. `waiting` and `b
 
 In plain words: a batch release sends everyone's waiting work, not only yours, so look at the whole queue and say what is in it before you ask. Ask when the person you work with says to, in whatever words. Ask when a piece of work or a testing session ends, even for a small batch; ask sooner when a waiting change mends something broken on live; and hold a little when you know another small change is about to follow. Never end a session with your own changes merged and not released without saying so.
 
-**Never type `release`.** It is a person's word. Typed by an agent, it would be taken as its person's own decision and let a release past a hold. Ask for a batch with `python3 -m factory.release batch`, which types `batch`.
+**Never type `release`.** It is a person's word. Typed by an agent, it would be taken as its person's own decision and let a release past a hold. Ask for a batch with `.venv/bin/python -m factory.release batch` (above), which types `batch`.
 
 You do not decide whether a release may go without a person. The factory keeps to `at_most`, `no_longer_than`, `alone` and `hours` whatever you think, and the gate decides the rest.
 

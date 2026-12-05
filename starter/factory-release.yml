@@ -1,8 +1,9 @@
 name: release
 
 # Starter release workflow for Open Factory Floor's release half (docs/SETUP_RELEASE.md).
-# Copy to `.github/workflows/release.yml`. Replace every CHANGE, and COMMIT (the same full 40-character commit id
-# of the Open Factory Floor version you chose, everywhere it appears; never a tag or a branch name).
+# Copy to `.github/workflows/release.yml`. Replace every CHANGE, and the placeholder after `@`, after `factory_ref:`
+# and after `ref:` (three places, the same value) with the full 40-character commit id of the Open Factory Floor
+# version you chose: never a tag or a branch name.
 #
 # The factory decides and records. It does not release anything: the `staging` and `production` jobs are YOURS.
 #

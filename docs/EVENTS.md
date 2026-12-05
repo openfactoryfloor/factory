@@ -14,12 +14,12 @@ That has three consequences worth knowing:
 
 ## Writing the record out
 
-From a clone of Open Factory Floor at the version you use, with its one dependency installed (as in step 2 of the [setup guide](SETUP.md)):
+From inside your copy of Open Factory Floor at the version you use (`$FACTORY`, made as in step 2 of the [setup guide](SETUP.md)), with the copy's own Python: a plain `python3` stops with "No module named 'yaml'".
 
 ```
 export GITHUB_REPOSITORY=OWNER/REPO
 export GITHUB_TOKEN=$(gh auth token)
-python3 -m factory.events export --limit 30 > events.jsonl
+cd "$FACTORY" && .venv/bin/python -m factory.events export --limit 30 > events.jsonl
 ```
 
 | Option | What it does |
@@ -109,7 +109,7 @@ The names in an event (a login, a station's name) come from GitHub and the facto
 ## Checking events
 
 ```
-python3 -m factory.events check < events.jsonl
+.venv/bin/python -m factory.events check < events.jsonl
 ```
 
 It reads events on standard input and says what is wrong with each line against the spec's required fields and closed lists, and whether an id was used for two different events. It ends with a count, and fails when there is any problem. It is for anything that writes events, not only this exporter. It does not check everything the spec says: not that a `shipment.started` names its actor or what `carries` holds, for instance, nor anything about what an event means. A time with a leap second (`:60`) is refused.
@@ -146,7 +146,7 @@ The status report says of an open change when its tests are failing on the prese
 
 ## Releases
 
-    python3 -m factory.events export --releases --limit 20
+    .venv/bin/python -m factory.events export --releases --limit 20
 
 writes the release events of every line whose entry in the factory file names the workflow that releases it:
 

@@ -1,10 +1,11 @@
 # Starter workflow for the hopper review. Copy it to `.github/workflows/factory-hopper-review.yml` in your repository.
 # What it does and what it costs: https://github.com/openfactoryfloor/factory/blob/main/docs/HOPPER_REVIEW.md
 #
-# Replace COMMIT, in BOTH places, with the full 40-character commit id of the Open Factory Floor version you are adopting
-# (v0.24.0 or later). It needs hoppers named in factory.yml, and one repository secret for the model:
-# CLAUDE_CODE_OAUTH_TOKEN (a Claude subscription, from `claude setup-token`) or ANTHROPIC_API_KEY. Keep the line
-# below that matches and delete the other. It asks the model once each time it runs.
+# Replace the placeholder after `@` and after `factory_ref:` (the same value, in BOTH places) with the full
+# 40-character commit id of the Open Factory Floor version you are adopting (v0.24.0 or later). It needs hoppers
+# named in factory.yml, and one repository secret for the model: CLAUDE_CODE_OAUTH_TOKEN (a Claude subscription,
+# from `claude setup-token`) or ANTHROPIC_API_KEY. Keep the line below that matches and delete the other.
+# It asks the model once each time it runs.
 
 name: factory-hopper-review
 

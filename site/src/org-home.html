@@ -94,11 +94,12 @@ description: Open Factory Floor runs a GitHub project as a factory line: every c
 </div>
 <div class="terminal on-panel">
 <p class="terminal-head">Terminal</p>
-<pre tabindex="0"><span class="t-dim"># the floor, on your own machine</span>
-<span class="t-work">$</span> python3 -m factory.app --repo OWNER/REPO
+<pre tabindex="0"><span class="t-dim"># the floor, on your own machine, from your copy of</span>
+<span class="t-dim"># Open Factory Floor (the setup guide makes it)</span>
+<span class="t-work">$</span> .venv/bin/python -m factory.app --repo OWNER/REPO
 
 <span class="t-dim"># what the factory cost over the last days</span>
-<span class="t-work">$</span> python3 -m factory.cost</pre>
+<span class="t-work">$</span> .venv/bin/python -m factory.cost</pre>
 </div>
 </div>
 </section>
@@ -112,7 +113,7 @@ description: Open Factory Floor runs a GitHub project as a factory line: every c
 </div>
 <div class="entries">
 <div class="entry"><h3 id="ready" class="label">Is it ready?</h3><p class="soft"><strong>Early, and usable.</strong> Every station the factory provides runs today, and each has been tried on throwaway projects and run beside one production system. None has had long real use yet, and the specifications are still drafts. It works with GitHub only, for now. This repository runs on itself: its own rules and gate judge every change to it.</p></div>
-<div class="entry"><h3 id="cost" class="label">What it costs</h3><p class="soft">The software is free, under the Apache 2.0 licence. It runs in your own repository on GitHub Actions, so it uses your Actions minutes. If you turn on the automatic reviewer, its model calls are paid from your own Claude subscription or API key. One command, <code>python3 -m factory.cost</code>, says what your factory cost over the last days, at list prices.</p></div>
+<div class="entry"><h3 id="cost" class="label">What it costs</h3><p class="soft">The software is free, under the Apache 2.0 licence. It runs in your own repository on GitHub Actions, so it uses your Actions minutes. If you turn on the automatic reviewer, its model calls are paid from your own Claude subscription or API key. One command, <code>.venv/bin/python -m factory.cost</code>, says what your factory cost over the last days, at list prices.</p></div>
 <div class="entry"><h3 id="hosted" class="label">Rather not run it yourself?</h3><p class="soft">Hosted floors are coming: your factory floor at your own address, signed in with GitHub, with nothing for you to run. <a href="{{com}}">Register your interest at openfactoryfloor.com</a>.</p></div>
 </div>
 </div>

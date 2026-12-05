@@ -38,7 +38,13 @@ Take the 40-character id on the line for the newest tag; if a second line for th
 
 Use a version later than v0.76.0: the gate workflow in step 6 starts in a way that earlier versions cannot be started in. (The starter files and the preview this guide uses arrived in v0.2.0, and the starter's `never_skip` line is read from v0.5.0.)
 
-Get a copy of Open Factory Floor at that version to work from, in a new directory outside the repository you are setting up:
+Get a copy of Open Factory Floor at that version to work from, in a new directory outside the repository you are setting up. It needs **Python 3.12 or 3.13**: those are what Open Factory Floor is run on (its own tests on GitHub's runners use 3.12, the app's container 3.13). 3.10, 3.11 and 3.14 can install its one dependency and may work, but nothing here tests them; 3.9 and older do not work, and 3.15 cannot install the dependency yet. See which you have first:
+
+```
+python3 --version
+```
+
+If it says 3.12 or 3.13, carry on. If it says anything else, see whether a 3.13 is there beside it (`python3.13 --version`); if not, install one (on a Mac with Homebrew, `brew install python@3.13`; elsewhere, your system's packages or python.org), and write `python3.13` in place of `python3` in the third line below. Only that line: everything after it uses the environment it makes.
 
 ```
 FACTORY=$(mktemp -d)
@@ -47,7 +53,11 @@ python3 -m venv "$FACTORY/.venv"
 "$FACTORY/.venv/bin/pip" install --require-hashes --only-binary :all: -r "$FACTORY/requirements.txt"
 ```
 
+Here `COMMIT` is the id you wrote down above. With a Python that is too new, the last line stops with `ERROR: Could not find a version that satisfies the requirement pyyaml==6.0.3` (and `No matching distribution found`): the pinned PyYAML has no ready-built file for it, and the install will not build one from source. Delete `$FACTORY/.venv` and make it again with 3.13.
+
 The later steps call this directory `$FACTORY`. If your shell does not keep variables from one command to the next, write the directory's path down and use it in place of `$FACTORY`; a later step that fails with "no such file or directory" on `.venv/bin/python` has lost it.
+
+**Every command that runs Open Factory Floor on your own machine** runs from inside this copy, with the environment's Python: `cd "$FACTORY" && .venv/bin/python -m factory...`, as step 4 does. A plain `python3 -m factory...` stops with "No module named 'yaml'", because the dependency is installed only in the environment. (Inside a workflow on GitHub it is different: the workflow installs the dependency itself, and runs `python3`.)
 
 ## Step 3. Write the rules
 
@@ -157,6 +167,14 @@ The gate needs a comment on the pull request, from an account that can write to 
 
   > Review pull request NUMBER in OWNER/REPO against docs/REVIEW_STANDARD.md in that repository. You did not write this change and you have been told nothing about it on purpose. Read the diff, follow the changed code through its callers, and run the tests that cover it. Post your result as a new comment in the form the standard gives, for the head commit as it is when you finish. If you find something blocking, record findings; do not fix it yourself.
 
+**Working alone?** Then the reviewer is a fresh agent, as above: one you start for this review that did not write the change, given the diff and the review standard and nothing of the author's reasoning. It posts its record from your account (the account that can write, which is also the author's, so the record says so, as the standard asks), and says it is an agent's: the record's first line ends `by=agent`, for the exact head commit, like this:
+
+```
+<!-- independent-review sha=0123456789abcdef0123456789abcdef01234567 verdict=pass by=agent -->
+```
+
+The [review standard](REVIEW_STANDARD.md) gives the rest of the record. That is the honest route, and rule 4 still holds: you never write a record for a review that did not happen, and never put `by=person` on an agent's. Know what it is: a process control you keep, not proof. The gate sees one account and a record; it cannot tell whether the agent was fresh, whether it saw the author's reasoning, or whether a review happened at all.
+
 A reviewer that posts through a GitHub App does not count, and neither does the workflow's own token, unless `factory.yml` names that account as its automatic reviewer. If author and reviewer share one login, the gate cannot tell them apart; the standard says so, and the owner should know it.
 
 Then add a short section to the file the repository's agents read at the start of their work. If the repository has no such file, create `AGENTS.md` at its root. Without it, an authoring agent does not know the line exists. Adapt this:
@@ -180,7 +198,13 @@ The order from here, since steps 8 and 9 take turns:
 - require these status checks: each test check from the readiness report, and `independent-review`;
 - do not let administrators bypass the rules. An administrator's merge that skips the gate is the one nobody will notice.
 
-Require `independent-review` by that exact name. A fork's pull request can add a workflow with a job of its own called `independent-review`, and a job's check carries the job's name. Branch protection lets you choose the source a required check must come from ("expected source" in the settings, the `app_id` of each required check in the API), and then refuses the merge when another source sets it. The gate writes its status with the workflow's own token, so pick the source GitHub offers for it once it has reported (GitHub's documents do not say which app such a status belongs to; it is shown as `github-actions`). That stops a status of that name written by any other app or by a person's token. It cannot stop a fork's job, which runs under GitHub Actions as well. GitHub's documents also do not say how a required name is counted when a failing status and a passing check of that name are on the same commit, beyond warning that one name used twice "can cause ambiguous status check results"; try it (below) before you rely on it. What does protect you is approving outside contributors' workflows before they run: the repository's Actions setting "Approval for running fork pull request workflows from contributors" set to "Require approval for all external contributors". A maintainer then sees a new or changed workflow in a fork's pull request before any of it runs. (The gate's status itself does not wait for that: the sweep sets it.) A pull request also shows a check called `factory-pull-request / changed`: that is the small workflow the gate starts after, and on a fork's pull request it is the fork's own. Do not require it. (A repository still on the old trigger shows `gate / gate` instead, the job that works the answer out, green whenever it reached an answer; do not require that either.)
+Require `independent-review` by that exact name. A fork's pull request can add a workflow with a job of its own called `independent-review`, and a job's check carries the job's name. Branch protection can tie a required check to the source it must come from ("expected source" in the settings, the `app_id` of each required check in the API), and then refuses the merge when another source sets it. The gate writes its status with the workflow's own token, which GitHub shows as `github-actions`. You may not need to choose it as a separate act: in a trial run of this guide, the request below, sent after the gate and the tests had reported (the order above), tied both checks to the GitHub Actions app by itself. Read back what it did, whichever way you made the change:
+
+```
+gh api repos/OWNER/REPO/branches/BRANCH/protection --jq '.required_status_checks.checks'
+```
+
+Each required check is listed with its `context` (the name) and its `app_id`, the source it is tied to; GitHub Actions is `15368`. If `independent-review` shows no app there, choose the source in the settings ("expected source", the one GitHub offers once the gate has reported). That stops a status of that name written by any other app or by a person's token. It cannot stop a fork's job, which runs under GitHub Actions as well. GitHub's documents also do not say how a required name is counted when a failing status and a passing check of that name are on the same commit, beyond warning that one name used twice "can cause ambiguous status check results"; try it (below) before you rely on it. What does protect you is approving outside contributors' workflows before they run: the repository's Actions setting "Approval for running fork pull request workflows from contributors" set to "Require approval for all external contributors". A maintainer then sees a new or changed workflow in a fork's pull request before any of it runs. (The gate's status itself does not wait for that: the sweep sets it.) A pull request also shows a check called `factory-pull-request / changed`: that is the small workflow the gate starts after, and on a fork's pull request it is the fork's own. Do not require it. (A repository still on the old trigger shows `gate / gate` instead, the job that works the answer out, green whenever it reached an answer; do not require that either.)
 
 GitHub's own "required approvals" can stay at zero. The independent review is recorded as a comment and enforced by the status, and where one account does all the work nobody could give a GitHub approval anyway. A team that already requires approvals can keep them; the two do not conflict.
 
@@ -214,9 +238,15 @@ Open three small pull requests and watch the `independent-review` status on each
 | A line of real code outside every risk area | Not passed: "No independent review recorded for" the commit. The summary on the run lists the code that changed |
 | A file inside a risk area | Not passed, naming the area. The summary gives the area, the file, the rule and why the area matters |
 
-The summary is on the workflow run's page: follow the "Details" link beside the status, or find the run with `gh run list --repo OWNER/REPO --workflow factory-gate.yml`, then `gh run view RUN --repo OWNER/REPO` and open the link it prints. The same text is printed in the job's log.
+The summary is on the workflow run's page: follow the "Details" link beside the status. From the command line, this prints the status and that link for one pull request:
 
-On one that is waiting, have the reviewer from step 7 do a real review and post the record. The status should turn to passed once the workflow has run again, which the comment starts. Then push another commit to it: the status should go back to not passed, saying the review is for the earlier commit.
+```
+gh pr checks NUMBER --repo OWNER/REPO --json name,state,description,link --jq '.[] | select(.name == "independent-review")'
+```
+
+Open the link, or give the run's number (the digits after `/runs/` in it) to `gh run view RUN --repo OWNER/REPO --log`. The same text is printed in the job's log. Do not try to pick the run out of `gh run list --workflow factory-gate.yml`: every gate run there has the same title, because it starts after another workflow, on a comment or on the schedule, and the pull request is not known until it has looked it up.
+
+On one that is waiting, have the reviewer from step 7 do a real review and post the record (working alone, a fresh agent, posting `by=agent`). The status should turn to passed once the workflow has run again, which the comment starts. Then push another commit to it: the status should go back to not passed, saying the review is for the earlier commit.
 
 **On a public repository, try a fork too**, from a second account, before you rely on the gate there. Each of these settles something only a real run can:
 
@@ -265,13 +295,15 @@ Web links and git remotes to the old address are redirected, so a clone or a `gi
 4. An administrator takes `independent-review` (or the name step 6 gave the gate) out of the required checks for this one merge, merges the pull request, and puts the check back at once. Take the check out; do not lift "do not let administrators bypass the rules" (`enforce_admins`) in its place, which would let an administrator skip the tests too. Through the API, where step 8 set the rules up through it:
 
    ```
+   gh api repos/OWNER/REPO/branches/BRANCH/protection --jq '.required_status_checks.checks'
    gh api -X DELETE repos/OWNER/REPO/branches/BRANCH/protection/required_status_checks/contexts -f 'contexts[]=independent-review'
    gh pr merge NUMBER --repo OWNER/REPO --merge
    gh api -X POST repos/OWNER/REPO/branches/BRANCH/protection/required_status_checks/contexts -f 'contexts[]=independent-review'
    gh api repos/OWNER/REPO/branches/BRANCH/protection
+   gh api repos/OWNER/REPO/branches/BRANCH/protection --jq '.required_status_checks.checks'
    ```
 
-   Where the rules were set in the repository's settings pages, or in a ruleset, untick the check there, merge, and tick it again. Either way, read the rules back (the last command) and see that `independent-review` is required again, and that `enforce_admins` is still on. Then see that the next pull request gets an `independent-review` status: on its next push, or at the next sweep, within about half an hour.
+   The first command notes the source (`app_id`) each required check is tied to now. Merge the way your repository allows: `--merge` above, or `--squash` or `--rebase` if its settings permit only those. Where the rules were set in the repository's settings pages, or in a ruleset, untick the check there, merge, and tick it again. Either way, read the rules back and see that `independent-review` is required again, that its `app_id` is what the first command showed (if not, choose that source again in the settings, "expected source"), and that `enforce_admins` is still on. Then see that the next pull request gets an `independent-review` status: on its next push, or at the next sweep, within about half an hour.
 5. This one merge has no review record. The factory's record (the [events export](EVENTS.md) and the record page) shows it merged without a review, and the leftovers step finds no review for it. That is the truthful record of it; do not post a review afterwards to make it look otherwise.
 
 A pin older than version 0.89.0 checks the factory out inside the workflow from `theaiengineers/factory`, and so keeps working only through GitHub's redirect. That redirect ends if a repository is ever created again under the old name, and a workflow given `factory_ref: main` or a tag would then fetch whatever sits there: one more reason step 6 pins both places by full commit id, which nothing at another address can stand in for.
@@ -280,7 +312,15 @@ A pin older than version 0.89.0 checks the factory out inside the workflow from 
 
 **Turning it off.** Remove `independent-review` from the required checks, then remove the workflows (`factory-gate.yml`, and `factory-pull-request.yml` once nothing else starts after it). Do it in that order, or merging is blocked in between. Both are the owner's decision.
 
-**Seeing what happened.** `python3 -m factory.events export` writes out the record of each change (opened, reviewed, sent back, merged) from what GitHub already holds; test results are not in it yet. See [the record of every step](EVENTS.md). For a short report in plain words of where every open change stands, `python3 -m factory.status`: see [how is the factory getting on?](STATUS.md).
+**Seeing what happened.** From your copy of Open Factory Floor (step 2), with the repository named and a token:
+
+```
+cd "$FACTORY" && export GITHUB_REPOSITORY=OWNER/REPO GITHUB_TOKEN=$(gh auth token)
+.venv/bin/python -m factory.events export > events.jsonl
+.venv/bin/python -m factory.status
+```
+
+The first writes out the record of each change (opened, reviewed, sent back, merged) from what GitHub already holds: see [the record of every step](EVENTS.md). The second is a short report in plain words of where every open change stands: see [how is the factory getting on?](STATUS.md).
 
 ## What stage 1 does not do
 

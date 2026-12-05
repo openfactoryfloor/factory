@@ -16,7 +16,7 @@ The independent-review gate. It reads the risk rules from your `factory.yml`, wo
 
 This repository runs on itself: its own [factory.yml](factory.yml) and gate judge its pull requests.
 
-The record as a page. `python -m factory.page --out record.html` writes the factory's record as one self-contained page a person can read: every change as a row, its journey as a run of marks, each send-back with the review's own plain-words summary. See [docs/RECORD_PAGE.md](docs/RECORD_PAGE.md).
+The record as a page. `.venv/bin/python -m factory.page --out record.html` writes the factory's record as one self-contained page a person can read: every change as a row, its journey as a run of marks, each send-back with the review's own plain-words summary. See [docs/RECORD_PAGE.md](docs/RECORD_PAGE.md).
 The release gate's rules. `factory/release_gate.py` answers, for one line, whether what has been merged since the last release may go out without a person. `factory/release.py` and the reusable workflow `release-gate.yml` put it to work in a repository's own release workflow: they gather the facts from GitHub, write `go`, and open the one issue that tells a person about a hold. A repository that already decides its own releases can run the gate beside them first, reporting only (`release-gate-beside.yml`). See [docs/RELEASE_GATE.md](docs/RELEASE_GATE.md) and [docs/RELEASE.md](docs/RELEASE.md).
 
 The watch after a release. `factory/watch.py` keeps asking a project's own check whether the live system is well, runs the project's own undo if it is not, tells a person and holds later releases. See [docs/WATCH.md](docs/WATCH.md).
@@ -29,9 +29,9 @@ The record of every step. One command writes out what happened to each change (o
 
 Hoppers and the bin. Where requests wait before they become a change, and where work lands when the line could not sort it, named in `factory.yml` and reported, each hopper with its own rule for whether work may start without a person. A [hopper review](docs/HOPPER_REVIEW.md) has a model suggest what to do next, and [the builder](docs/BUILDER.md) picks up an item its hopper lets start and opens a pull request for the line to judge. See [docs/HOPPERS.md](docs/HOPPERS.md).
 
-Seeing the factory. `python3 -m factory.app` opens a page on your own machine that draws the factory as a factory: hoppers as funnels, a conveyor through the tests and the review, a return belt for work sent back, a barrier gate on each release line, the bin, and each change as a crate. It shows today's work and replays the last week's history. It looks and changes nothing, and is built on an API by which the factory describes itself and its state. See [docs/APP.md](docs/APP.md) and [docs/API.md](docs/API.md).
+Seeing the factory. `.venv/bin/python -m factory.app` opens a page on your own machine that draws the factory as a factory: hoppers as funnels, a conveyor through the tests and the review, a return belt for work sent back, a barrier gate on each release line, the bin, and each change as a crate. It shows today's work and replays the last week's history. It looks and changes nothing, and is built on an API by which the factory describes itself and its state. See [docs/APP.md](docs/APP.md) and [docs/API.md](docs/API.md).
 
-What it costs. `python3 -m factory.cost` says what a project's factory cost to run over the last days: the machine minutes of every workflow, and what the model calls spent, at list prices. See [docs/COST.md](docs/COST.md).
+What it costs. `.venv/bin/python -m factory.cost` says what a project's factory cost to run over the last days: the machine minutes of every workflow, and what the model calls spent, at list prices. See [docs/COST.md](docs/COST.md).
 
 Unattended mode. For a project that chooses it, one block in `factory.yml` takes people out of the loop: every station still runs and every change is still reviewed, but the automatic reviewer's pass counts at every level of risk and the release gate's holds for a person's judgement are lifted. It must be acknowledged in a fixed sentence, a person must review the change that turns it on, and while it is on every view of the factory says so. See [docs/UNATTENDED.md](docs/UNATTENDED.md).
 
@@ -47,10 +47,18 @@ Most people will set this up with an agent. Two guides are written for that, and
 
 1. [Readiness check](docs/READINESS.md): what a repository needs before a factory can run on it, most of which is the project's own (its tests above all). It reads, changes nothing, and ends in a report saying which stage the repository can reach today.
 2. [The parts that are yours](docs/YOUR_OWN_PARTS.md): what a project builds itself (its tests, its trial run, its release, the check and the undo), how the factory meets each, and how little is needed to start.
-3. [Setup guide](docs/SETUP.md): stage 1, step by step, with the three decisions that belong to the owner marked. Starter files are in [starter/](starter/), and `python3 -m factory.preview` shows what a set of rules would have said about changes that have already merged.
+3. [Setup guide](docs/SETUP.md): stage 1, step by step, with the three decisions that belong to the owner marked. Starter files are in [starter/](starter/), and `.venv/bin/python -m factory.preview` shows what a set of rules would have said about changes that have already merged.
 4. [Setup guide: the release half](docs/SETUP_RELEASE.md): the release decision, the release, the watch and the record, for a project with one live environment or with a test copy as well. Starter workflows and scripts are in [starter/](starter/).
 
-To run the tests: `python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt`, then `python3 -m unittest discover -s tests`.
+Every `.venv/bin/python -m factory...` command on this page runs from the top of a clone of this repository, with Python 3.12 or 3.13 (3.15 cannot install the one dependency yet: [setup guide, step 2](docs/SETUP.md#step-2-pick-the-open-factory-floor-version)) and the dependency in an environment of its own:
+
+```
+python3 -m venv .venv
+.venv/bin/pip install --require-hashes --only-binary :all: -r requirements.txt
+.venv/bin/python -m unittest discover -s tests
+```
+
+The last line runs the tests. A plain `python3 -m factory...` stops with "No module named 'yaml'": use `.venv/bin/python`, as above.
 
 ## The idea in one picture
 

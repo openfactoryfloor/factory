@@ -83,6 +83,32 @@ With no merged pull request yet, this lists nothing. Read the workflow files ins
 - Ready: every recent pull request carries at least one check that runs the project's tests, and the workflow starts on `pull_request`, not only on a push to the default branch. Write down the exact check names. They are needed in setup.
 - Gap: no checks; or checks that only build, format or lint; or tests that run only after merge; or tests that some pull requests skip because of a path filter, when the skipped paths contain code.
 
+A project with tests but no workflow that runs them can close this gap with one small file, by pull request, before setup. This is the shape Open Factory Floor's own [`.github/workflows/tests.yml`](../.github/workflows/tests.yml) has; put the project's own test command in the last line, and anything it needs installed in a step before it:
+
+```yaml
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          persist-credentials: false
+      - run: THE TEST COMMAND
+```
+
+Its check is called `tests`, after the job: that is the name setup makes required. Once it has run on a pull request and passed on the default branch, grade A3 again.
+
 ### A4. The default branch can be protected, and someone is there to do it
 
 Stage 1 is only real once the tests and the review are required to merge. That is a repository setting an administrator makes.

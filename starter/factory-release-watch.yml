@@ -1,8 +1,9 @@
 name: release-watch
 
 # Starter watch for after a release, in a workflow of its own (docs/WATCH.md, "A workflow of its own").
-# Copy to `.github/workflows/release-watch.yml`. Replace every CHANGE and COMMIT (the same full commit id as in
-# release.yml). Name this file on the line in factory.yml: `watch: release-watch.yml`.
+# Copy to `.github/workflows/release-watch.yml`. Replace every CHANGE, and the placeholder after `ref:` under
+# `repository: openfactoryfloor/factory` with the same full commit id as in release.yml. Name this file on the
+# line in factory.yml: `watch: release-watch.yml`.
 #
 # The factory decides when to look, whether things have got worse, runs your undo once, and tells a person.
 # The two scripts are YOURS (starter/scripts/): what "well" means for your live system, and how to put back what

@@ -3,10 +3,13 @@
 One command says what a project's factory cost over the last days: the machine minutes its workflows used, and what its calls to a model spent. It only reads, and keeps nothing. [The app shows the same report](#in-the-app), and keeps a short history of it.
 
 ```
-GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=$(gh auth token) python3 -m factory.cost
-GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=$(gh auth token) python3 -m factory.cost --days 30 --exact
-GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=$(gh auth token) python3 -m factory.cost --no-lines-or-hoppers
+cd "$FACTORY"
+GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=$(gh auth token) .venv/bin/python -m factory.cost
+GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=$(gh auth token) .venv/bin/python -m factory.cost --days 30 --exact
+GITHUB_REPOSITORY=owner/repo GITHUB_TOKEN=$(gh auth token) .venv/bin/python -m factory.cost --no-lines-or-hoppers
 ```
+
+`$FACTORY` is your copy of Open Factory Floor, made with its own Python environment as in step 2 of the [setup guide](SETUP.md); a plain `python3` stops with "No module named 'yaml'".
 
 ```
 What the factory at owner/repo cost to run, last 7 days

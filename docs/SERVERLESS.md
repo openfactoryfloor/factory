@@ -20,8 +20,10 @@ The first half of this page is the store, which any hosted copy can be given. Th
 
 ## Turning it on
 
+From inside a copy of Open Factory Floor with its own Python environment (step 2 of the [setup guide](SETUP.md)):
+
 ```
-python3 -m factory.app --hosted https://floor.example.com --sign-in Iv23... --repo OWNER/REPO \
+.venv/bin/python -m factory.app --hosted https://floor.example.com --sign-in Iv23... --repo OWNER/REPO \
     --keep s3://BUCKET/PREFIX --keep-sign-ins KEY --store dynamodb://TABLE
 ```
 

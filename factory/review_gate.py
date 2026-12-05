@@ -54,8 +54,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import yaml
-
 from . import config, from_run, judge, risk
 
 API = "https://api.github.com"
@@ -489,8 +487,8 @@ def head_rules(gh, pr: dict, files: list[dict], cfg: dict):
             return UNKNOWN           # not given, and the list does not say it was taken away: cannot tell
         raise
     try:
-        head = yaml.safe_load(text)
-    except (yaml.YAMLError, ValueError):
+        head = config.read_yaml(text)
+    except config.ConfigError:
         return UNKNOWN
     return head if isinstance(head, dict) else UNKNOWN
 

@@ -246,19 +246,104 @@ def batch(value, where: str) -> dict | None:
 
 REVIEW_KEYS = ("station", "uses", "standard", "skip_when_only", "never_skip", "automatic", "judge")
 
+# Reading the file as YAML. Every reader of a factory file comes through `read_yaml`, so that the file says the same
+# thing whichever release of PyYAML is installed. Two releases differ in one place, merge keys (`<<`): 6.0.4 changed
+# which value wins, and its answer depends on how long the key is. So merge keys are worked out here, not by PyYAML,
+# by the rule 6.0.3 follows, which is how every factory file has been read so far (spec/factory-file.md):
+#   - the mapping's own keys win over any merged one, wherever the `<<` stands among them;
+#   - `<<: [*a, *b]` merges each in turn, and the earlier one wins;
+#   - two `<<` keys in one mapping: the later one wins;
+#   - a merged mapping that has merges of its own is worked out first;
+#   - keys keep the order 6.0.3 gives: merged keys first (for a list, the last mapping's first), then the own keys;
+#   - a `<<` whose value is not a mapping, or a list of mappings, is an error, as it is in 6.0.3.
+# The one difference from 6.0.3: a file whose merges bring in more than MOST_MERGED values is not read. Each `<<`
+# copies what it merges, so a few lines of `<<: [*a, *a]` repeated can ask for billions; 6.0.3 runs until it is
+# stopped. No honest factory file comes near it.
+MERGE_TAG, VALUE_TAG, STR_TAG = "tag:yaml.org,2002:merge", "tag:yaml.org,2002:value", "tag:yaml.org,2002:str"
+MOST_MERGED = 100_000
+
+
+class _TooMuchMerged(Exception):
+    pass
+
+
+class _Reader(yaml.SafeLoader):
+    """PyYAML's safe reader (plain data only, never code), with merge keys worked out by the rule above."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.merged = 0
+
+    def _bring_in(self, pairs: list, into: list) -> None:
+        self.merged += len(pairs)
+        if self.merged > MOST_MERGED:
+            raise _TooMuchMerged()
+        into.extend(pairs)
+
+    def flatten_mapping(self, node):
+        # Called by PyYAML's construct_mapping, in 6.0.3 and 6.0.4 alike, before a mapping is built. The node is
+        # changed in place, as PyYAML does: the `<<` keys are taken out and what they bring in is put in front, so a
+        # mapping reached again through an alias is not worked out twice.
+        brought = []
+        i = 0
+        while i < len(node.value):
+            key, value = node.value[i]
+            if key.tag != MERGE_TAG:
+                if key.tag == VALUE_TAG:          # a bare `=` as a key is the string "="
+                    key.tag = STR_TAG
+                i += 1
+                continue
+            del node.value[i]
+            if isinstance(value, yaml.MappingNode):
+                self.flatten_mapping(value)
+                self._bring_in(value.value, brought)
+            elif isinstance(value, yaml.SequenceNode):
+                each = []
+                for one in value.value:
+                    if not isinstance(one, yaml.MappingNode):
+                        raise yaml.constructor.ConstructorError(
+                            "while constructing a mapping", node.start_mark,
+                            f"expected a mapping for merging, but found {one.id}", one.start_mark)
+                    self.flatten_mapping(one)
+                    each.append(one.value)
+                for pairs in reversed(each):       # the last first, so that the earlier, set later, wins
+                    self._bring_in(pairs, brought)
+            else:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark,
+                    f"expected a mapping or list of mappings for merging, but found {value.id}", value.start_mark)
+        if brought:
+            node.value = brought + node.value
+
+
+def read_yaml(text: str):
+    """A factory file's text as plain data, read the same whichever PyYAML release is installed (see above).
+    ConfigError, in one plain sentence, when it cannot be read."""
+    reader = None
+    try:
+        reader = _Reader(text)                    # (this already reads the text, and can refuse a character in it)
+        return reader.get_single_data()
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{FILE} is not valid YAML: {str(e).splitlines()[0]}") from e
+    except _TooMuchMerged as e:
+        raise ConfigError(f"{FILE} cannot be read: its merge keys (`<<`) bring in more than {MOST_MERGED:,} values, "
+                          "far more than any factory file needs") from e
+    except RecursionError as e:
+        raise ConfigError(f"{FILE} cannot be read: it is nested too deeply") from e
+    except ValueError as e:
+        # PyYAML lets a plain ValueError out for a value it cannot build: an unquoted value shaped like a date that
+        # is not a real day, or a number too long to convert.
+        raise ConfigError(f"{FILE} is not valid YAML: it has a value that cannot be read ({str(e).splitlines()[0][:120]})") from e
+    finally:
+        if reader is not None:
+            reader.dispose()
+
 
 def parse(text: str) -> dict:
     """The factory file as {"review": the independent-review station or None, "risk": [...], "merge": how the app
     merges or None, "unattended": the `dangerously_unattended` acknowledgement or None (docs/UNATTENDED.md),
     "raw": everything}."""
-    try:
-        raw = yaml.safe_load(text)
-    except yaml.YAMLError as e:
-        raise ConfigError(f"{FILE} is not valid YAML: {str(e).splitlines()[0]}") from e
-    except ValueError as e:
-        # PyYAML lets a plain ValueError out for a value it cannot build: an unquoted value shaped like a date that
-        # is not a real day, or a number too long to convert.
-        raise ConfigError(f"{FILE} is not valid YAML: it has a value that cannot be read ({str(e).splitlines()[0][:120]})") from e
+    raw = read_yaml(text)
     if not isinstance(raw, dict):
         raise ConfigError(f"{FILE} must be a mapping")
     if not str(raw.get("spec", "")).startswith(SPEC_PREFIX):

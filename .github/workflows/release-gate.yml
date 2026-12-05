@@ -47,7 +47,7 @@ on:
         type: string
         required: true
       typed:
-        description: What the person starting the workflow typed. Only `release`, on the releasing branch, is a person's start.
+        description: What was typed when the workflow was started by hand. `release`, on the releasing branch, by an account that is not a bot, is a person's start. `batch`, on the releasing branch, by any account, is a batch start, which the gate takes exactly as a merge (docs/BATCHING.md).
         type: string
         default: ''
       factory_ref:
@@ -134,3 +134,9 @@ jobs:
       - name: factory-released-unattended
         if: needs.gate.outputs.go == 'true' && needs.gate.outputs.unattended == 'true'
         run: echo "::warning::Released without a person, because unattended mode is on (docs/UNATTENDED.md)."
+      # Runs only when this release was asked for as a batch (`batch` typed): the gate took it as a merge. The record
+      # (factory/events.py) reads this step's name and whether it ran, so that such a run is not written down as a
+      # person's start by hand. Do not rename it.
+      - name: factory-started-as-batch
+        if: github.event_name == 'workflow_dispatch' && inputs.typed == 'batch'
+        run: echo "Asked for as a batch; the gate took it as a merge."

@@ -167,6 +167,7 @@ Like everything else here they are worked out from what GitHub already holds: th
 | The run waited for its batch, before the gate ([batched releases](BATCHING.md)) | No event: the gate never answered. The reason is in the run's summary and a notice titled `factory-release-start` |
 | The gate said nothing on the line needed releasing | No event. (Told by a step of the reusable workflow, `factory-nothing-to-release`, from version 0.14.0. A run made with an earlier version cannot be told from a release, and is written as one) |
 | The gate said go | `shipment.started`. `actor` is a person when the run was started by hand, otherwise `system` |
+| ...on a batch start (`batch` typed, [batched releases](BATCHING.md)) | The same `shipment.started`, with `actor` `system` as for a merge (never a person), `reason.code` `release.batch` and `data.started` `batch`. (Told by a step of the reusable workflow, `factory-started-as-batch`, from version 0.86.0) |
 | ...only because [unattended mode](UNATTENDED.md) is on | The same `shipment.started`, with `reason.code` `gate.unattended`. (Told by a step of the reusable workflow, `factory-released-unattended`, from version 0.84.0) |
 | ...and the whole run then succeeded | `shipment.landed`, at the time the run ended |
 | ...and [the watch](WATCH.md) undid the release | `shipment.rolled_back`, `reason.code` `watch.undone` |

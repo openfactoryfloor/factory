@@ -2,6 +2,8 @@
 
     python -m factory.release start    --line api        (on a line that batches: should a release start now?)
     python -m factory.release decide   --line api        (EVENT and TYPED are read from the environment)
+    python -m factory.release waiting  --line api [--json]   (what waits on the line; reads only)
+    python -m factory.release batch    --line api        (an agent asks for what waits to be released now)
     python -m factory.release released --line api
     python -m factory.release failed   --line api --kind release-failed
     python -m factory.release beside   --line api --run 123 --job "Promote to production"
@@ -31,7 +33,9 @@ WHAT IS TRUSTED
 - The factory file and the judge are read from the commit being released. That commit is on the releasing branch,
   so they have been through review; and a change to either always holds (release_gate.py).
 - A person's start is `workflow_dispatch` on the releasing branch with the word `release` typed, by an account
-  that is not a bot. A workflow's own token, or an app, starting the workflow is not a person. (An agent using a
+  that is not a bot. A BATCH START is the same with the word `batch` typed, by any account: it asks only that what
+  waits be released now (docs/BATCHING.md), and the gate takes it EXACTLY as a merge (`started_by` gives `merge`
+  for it): every hold applies, a hold asks a person in the waiting issue, and it is never a person's start. A workflow's own token, or an app, starting the workflow is not a person. (An agent using a
   person's own token cannot be told from that person: that is for the repository to rule on, not this program.)
 - The issues are anyone's to open. An open issue carrying a went-wrong mark for the line holds it, whoever wrote
   it; that errs on the side of holding. But the gate treats as ITS OWN only an issue the workflow's own account
@@ -70,6 +74,7 @@ import urllib.parse
 from . import batch, config, judge, release_gate, risk
 
 TYPED = "release"                # what a person types to start a release by hand
+BATCH_TYPED = "batch"            # what an agent (or anyone) types to ask that what waits on a line goes now
 COMPARE_FILES = 300              # GitHub's comparison lists at most this many files
 MAX_ISSUES = 1000
 BESIDE_RUNS = 100                # how many earlier runs `beside` looks back through for the last release
@@ -107,8 +112,18 @@ WRONG = re.compile(r"<!-- factory-release-went-wrong line=([A-Za-z0-9_-]{1,40}) 
 # --- the facts ---
 
 def started_by(event: str, typed: str, ref: str, branch: str, actor: str = "") -> str:
-    """`person`, `merge`, or the event's own name (which the rules do not know, and hold)."""
+    """`person`, `merge`, or the event's own name (which the rules do not know, and hold). A batch start is `merge`:
+    to the gate it is a merge in every way, so nothing that lets a person's start past a hold can apply to it."""
+    kind = start_kind(event, typed, ref, branch, actor)
+    return release_gate.MERGE if kind == batch.ASKED else kind
+
+
+def start_kind(event: str, typed: str, ref: str, branch: str, actor: str = "") -> str:
+    """As `started_by`, but a batch start is told apart from a merge (`batch.ASKED`). Only the first step of a
+    release (`start`) uses it: it is the one place where a batch start differs from a merge (it is due because asked)."""
     on_branch = ref == f"refs/heads/{branch}"
+    if event == "workflow_dispatch" and typed == BATCH_TYPED and on_branch:
+        return batch.ASKED
     human = bool(PERSON.fullmatch(actor or ""))      # a bot's login ends in [bot]; an empty or odd one is nobody's
     if event == "workflow_dispatch" and typed == TYPED and on_branch and human:
         return release_gate.PERSON
@@ -219,7 +234,7 @@ def last_release(gh, line_id: str, branch: str, path: str | None, this_run: str)
     return found[0] if found else None
 
 
-def last_release_and_since(gh, line_id: str, branch: str, path: str | None, this_run: str) -> tuple[str, int] | None:
+def last_release_and_since(gh, line_id: str, branch: str, path: str | None, this_run: str | None) -> tuple[str, int] | None:
     """The commit of the most recently started other run of this workflow that was a release on this line, or None
     when there is none among the workflow's MAX_RUNS most recent runs (of any kind, on any branch) (a person then releases once by hand, which makes
     one). A failure to read raises, and so does a run missing from GitHub's list: the caller holds.
@@ -230,8 +245,11 @@ def last_release_and_since(gh, line_id: str, branch: str, path: str | None, this
     a run has been deleted, and the last release is then not known.
 
     With the commit, how many runs in GitHub's list are numbered after that release's run (this one among them): how
-    close it is to falling out of the MAX_RUNS looked through (batch.WINDOW)."""
-    if not path or not RUN_ID.fullmatch(this_run or ""):
+    close it is to falling out of the MAX_RUNS looked through (batch.WINDOW).
+
+    `this_run` None is a question asked from outside any run (`waiting`, `batch`): no run of its own need be in the
+    list, and every run in view is looked at. Inside a run it is that run's id, and an empty or odd one gives None."""
+    if not path or (this_run is not None and not RUN_ID.fullmatch(this_run)):
         return None                  # which workflow this is, or which run, is not known: nothing can be compared
     name = path.rsplit("/", 1)[1]
     listed = gh.get(f"actions/workflows/{name}/runs?per_page={MAX_RUNS + 1}")
@@ -239,8 +257,10 @@ def last_release_and_since(gh, line_id: str, branch: str, path: str | None, this
     if not isinstance(runs, list) or not all(isinstance(r, dict) and type(r.get("id")) is int and type(r.get("run_number")) is int for r in runs):
         raise ValueError("GitHub's list of runs could not be read")
     mine = [r for r in runs if str(r["id"]) == this_run]
-    if len(mine) != 1:
+    if this_run is not None and len(mine) != 1:
         raise ValueError("this run is not in GitHub's list of the workflow's runs")
+    if not runs:
+        return None
     # Every other run in view, LATER ones too: when two merges come close together the earlier run's gate may be the
     # second to decide, and must see that the later one has released (the rules then hold: that release is not in
     # this commit's history). Without that an older commit would be released over a newer one.
@@ -359,11 +379,19 @@ def when_made(commit) -> datetime.datetime:
 
 
 def merged_since(gh, line: dict, last: str, head: str, compared: dict, enough: int) -> tuple[int, datetime.datetime | None]:
-    """(how many changes merged since `last` feed this line, when the oldest of them was merged). A change is one
+    """(how many changes merged since `last` feed this line, when the oldest of them was merged). See
+    `merged_changes`; counting stops at `enough`, when the batch is due anyway."""
+    found = merged_changes(gh, line, last, head, compared, enough)
+    return len(found), found[0]["at"] if found else None
+
+
+def merged_changes(gh, line: dict, last: str, head: str, compared: dict, enough: int | None = None) -> list[dict]:
+    """The changes merged since `last` that feed this line, the oldest first: [{"sha", "at", "files", "commit"}],
+    `commit` being GitHub's account of it as the comparison gave it. A change is one
     commit on the branch's own line of history (each one's first parent, from `head` back to `last`): a pull request
     merged by any of GitHub's three ways, or a push. Whether it feeds the line is read from GitHub's comparison of it
-    with its first parent, so each change costs one request; counting stops at `enough`, when the batch is due
-    anyway. Raises when the history cannot be followed in full, or a change's files cannot be read in full."""
+    with its first parent, so each change costs one request; with `enough`, the reading stops once that many are
+    found. Raises when the history cannot be followed in full, or a change's files cannot be read in full."""
     commits = compared.get("commits")
     if not isinstance(commits, list) or compared.get("total_commits") != len(commits) or len(commits) >= MAX_COMMITS:
         raise ValueError("the commits since the last release could not be listed in full")
@@ -376,7 +404,7 @@ def merged_since(gh, line: dict, last: str, head: str, compared: dict, enough: i
             raise ValueError("the branch's history could not be followed back to the last release")
         chain.append((commit, parents[0].get("sha")))
         at = parents[0].get("sha")
-    count, oldest = 0, None
+    found = []
     for commit, parent in reversed(chain):          # the oldest first
         if not isinstance(parent, str) or not release_gate.SHA.fullmatch(parent):
             raise ValueError("the branch's history could not be followed back to the last release")
@@ -384,21 +412,55 @@ def merged_since(gh, line: dict, last: str, head: str, compared: dict, enough: i
         if ancestor is not True or files is None or cut or not all(release_gate.names(f) for f in files):
             raise ValueError(f"what the change {commit['sha'][:7]} changed could not be worked out in full")
         if any(risk.first_match(n, line["feeds"]) for f in files for n in release_gate.names(f)):
-            count += 1
-            oldest = oldest or when_made(commit)
-            if count >= enough:
+            found.append({"sha": commit["sha"], "at": when_made(commit), "files": files, "commit": commit})
+            if enough is not None and len(found) >= enough:
                 break
-    return count, oldest
+    return found
+
+
+UNFINISHED = ("queued", "in_progress", "waiting", "requested", "pending")
+
+
+def release_under_way(gh, line_id: str, branch: str, path: str, this_run: str | None) -> int | None:
+    """The number of a run of this release workflow, on the releasing branch, started by a merge or by hand, that has
+    not finished and is going on to release this line; None when there is none. Inside a run (`this_run`), only runs
+    numbered before it are looked at, so that two runs can never each wait for the other: the earlier goes on. Such a
+    run is going on to release when its first step answered "release" (its start job succeeded and the wait step did
+    not run); one whose answer is not yet known is not counted, so that what cannot be told goes on to the gate.
+    From outside any run (`this_run` None) every unfinished run that has not waited counts. Raises if the runs or
+    their jobs cannot be read."""
+    name = path.rsplit("/", 1)[1]
+    listed = gh.get(f"actions/workflows/{name}/runs?per_page=30")
+    runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
+    if not isinstance(runs, list) or not all(isinstance(r, dict) and type(r.get("id")) is int and type(r.get("run_number")) is int for r in runs):
+        raise ValueError("GitHub's list of runs could not be read")
+    if this_run is not None:
+        mine = [r for r in runs if str(r["id"]) == this_run]
+        if len(mine) != 1:
+            raise ValueError("this run is not in GitHub's list of the workflow's runs")
+        runs = [r for r in runs if r["run_number"] < mine[0]["run_number"]]
+    for run in sorted(runs, key=lambda r: r["run_number"]):
+        if run.get("status") not in UNFINISHED or run.get("head_branch") != branch or run.get("event") not in ("push", "workflow_dispatch"):
+            continue
+        jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs")
+        if not isinstance(jobs, list):
+            raise ValueError("a run's jobs could not be read")
+        if waited(jobs, line_id):
+            continue
+        answered = any(isinstance(j, dict) and str(j.get("name") or "").endswith(" / " + start_job(line_id)) and j.get("conclusion") == "success" for j in jobs)
+        if answered or this_run is None:
+            return run["run_number"]
+    return None
 
 
 def start_facts(gh, cfg: dict, line: dict, env: dict) -> dict:
     """The facts for `batch.answer`. Whatever cannot be worked out is said in `trouble`, and never guessed."""
     branch = (cfg.get("raw") or {}).get("branch") if isinstance((cfg.get("raw") or {}).get("branch"), str) else "main"
     head = env.get("GITHUB_SHA") or ""
-    event = started_by(env.get("EVENT") or "", env.get("TYPED") or "", env.get("GITHUB_REF") or "", branch,
+    event = start_kind(env.get("EVENT") or "", env.get("TYPED") or "", env.get("GITHUB_REF") or "", branch,
                        env.get("GITHUB_TRIGGERING_ACTOR") or env.get("GITHUB_ACTOR") or "")
-    facts = {"event": event, "trouble": None, "waiting": None, "oldest": None, "level": None, "runs_since": None}
-    if event != release_gate.MERGE or line.get("batch") is None:
+    facts = {"event": event, "trouble": None, "waiting": None, "oldest": None, "level": None, "runs_since": None, "under_way": None}
+    if event not in (release_gate.MERGE, batch.ASKED) or line.get("batch") is None:
         return facts                 # nothing more is needed for the answer
     try:
         path = workflow_path(env.get("GITHUB_WORKFLOW_REF") or "", gh.repo)
@@ -426,6 +488,11 @@ def start_facts(gh, cfg: dict, line: dict, env: dict) -> dict:
     except Exception as e:  # noqa: BLE001  not being able to find out is said, and starts the release
         said = f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else one(e) if isinstance(e, ValueError) else type(e).__name__
         facts["trouble"] = f"what waits on this line could not be worked out: {said}"
+        return facts
+    try:
+        facts["under_way"] = release_under_way(gh, line["id"], branch, path, env.get("GITHUB_RUN_ID") or "")
+    except Exception:  # noqa: BLE001  not known: not counted, so the release goes on to the gate, which judges it
+        facts["under_way"] = None
     return facts
 
 
@@ -577,6 +644,7 @@ def setup(env: dict, line_id: str, head: str | None = None, gh=None):
 
 
 UNATTENDED_STEP = "factory-released-unattended"     # the go job's step that runs only when unattended mode let a release go
+BATCH_STEP = "factory-started-as-batch"           # the go job's step that runs only when the release was asked for as a batch
 
 
 def write_output(env: dict, go: bool, outcome: str, unattended: bool = False) -> None:
@@ -792,7 +860,8 @@ def beside(env: dict, line_id: str, run_id: str, job: str, gh=None) -> int:
 
 def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     parser = argparse.ArgumentParser(description="The release gate: decide, and record what happened.")
-    parser.add_argument("command", choices=("start", "decide", "released", "failed", "beside"))
+    parser.add_argument("command", choices=("start", "decide", "released", "failed", "beside", "waiting", "batch"))
+    parser.add_argument("--json", action="store_true", help="waiting: write the answer as JSON")
     parser.add_argument("--line", required=True)
     parser.add_argument("--kind", default="release-failed")
     parser.add_argument("--run", default="", help="beside: the id of the finished run of your own release workflow")
@@ -803,6 +872,9 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
         print("--line must be a line's id.", file=sys.stderr)
         return 2
     try:
+        if args.command in ("waiting", "batch"):
+            from . import waiting
+            return waiting.main(args.command, args.line, args.json, env)
         if args.command == "start":
             return start(env, args.line)
         if args.command == "decide":

@@ -102,6 +102,7 @@ DECISIONS = (
 
 
 UNATTENDED_RELEASE = "Released without a person: unattended mode is on, and without it the gate would have held this for one"
+BATCH_RELEASE = "Asked for as a batch: what was waiting on the line went together, and the gate judged it as a merge"
 
 SHARED = re.compile(r"#(\d+) into [^:]*: ")
 
@@ -298,6 +299,10 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
         nothing = bool(go) and any(isinstance(s, dict) and s.get("name") == release.NOTHING_STEP and s.get("conclusion") == "success" for s in go[0].get("steps") or [])
         return jobs, gate, go, nothing
 
+    def as_batch(go) -> bool:
+        """Was this release asked for as a batch (`batch` typed)? (release.BATCH_STEP ran.)"""
+        return bool(go) and any(isinstance(s, dict) and s.get("name") == release.BATCH_STEP and s.get("conclusion") == "success" for s in go[0].get("steps") or [])
+
     def alone(go) -> bool:
         """Did the gate let this release go only because unattended mode was on? (release.UNATTENDED_STEP ran.)"""
         return bool(go) and any(isinstance(s, dict) and s.get("name") == release.UNATTENDED_STEP and s.get("conclusion") == "success" for s in go[0].get("steps") or [])
@@ -347,11 +352,17 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
             out.add_line("shipment.held", gate[0].get("completed_at"), line["id"], (run["id"], "held"), **common,
                          reason={"code": "gate.hold", "text": "The release gate held this for a person"})
             continue
-        by_hand = run.get("event") == "workflow_dispatch"
+        # A start by hand is a person's, unless it was a batch start (release.BATCH_STEP ran): the gate took that as a
+        # merge, and so does the record. A batch start can be made by any account, so who made it is not named here.
+        asked = run.get("event") == "workflow_dispatch" and as_batch(go)
+        by_hand = run.get("event") == "workflow_dispatch" and not asked
         who = (run.get("triggering_actor") or run.get("actor") or {}).get("login") if by_hand else None
-        out.add_line("shipment.started", go[0].get("completed_at"), line["id"], (run["id"], "started"), shipment=shipment, **common,
+        why = {"code": "gate.unattended", "text": UNATTENDED_RELEASE} if not by_hand and alone(go) else \
+            {"code": "release.batch", "text": BATCH_RELEASE} if asked else None
+        out.add_line("shipment.started", go[0].get("completed_at"), line["id"], (run["id"], "started"), shipment=shipment,
+                     **{**common, "data": {**where, "started": "batch"} if asked else where},
                      actor={"kind": "person", **({"id": who} if who else {})} if by_hand else {"kind": "system"},
-                     **({"reason": {"code": "gate.unattended", "text": UNATTENDED_RELEASE}} if not by_hand and alone(go) else {}))
+                     **({"reason": why} if why else {}))
         watched = apart.get(str(run["id"]))            # a watch in a workflow of its own, which ended badly
         if run.get("conclusion") == "success":
             out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link, data=where)

@@ -1,0 +1,246 @@
+"""What waits on a line that batches its releases, and asking for it to go now (docs/BATCHING.md).
+
+    GITHUB_REPOSITORY=OWNER/REPO python3 -m factory.release waiting --line api [--json]
+    GITHUB_REPOSITORY=OWNER/REPO python3 -m factory.release batch   --line api
+
+`waiting` reads, and changes nothing. For the line it lists each merged change waiting since the last release that
+feeds it, the totals against the line's `batch` settings, whether a release is due now and why, and whether the gate
+would hold it as far as the rules about what changed can say; what can only be told when the gate runs is left to
+the gate. The connector (connector.py) gives the same answer.
+
+`batch` shows the same, then asks for what waits to be released now: it starts the line's release workflow on the
+releasing branch with `batch` typed, with the caller's own access to GitHub, once. The gate takes that start exactly
+as a merge (release.started_by). It refuses, and starts nothing, when the factory file cannot be read, when the line
+names no workflow, when what waits cannot be worked out, when nothing waits, when a run of the release workflow is
+still going, or when the first step of the release would only answer "wait" (outside the release hours, say).
+
+The access is GITHUB_TOKEN or GH_TOKEN, or, when neither is set, whatever `gh auth token` gives, as the connector
+takes it. It is never stored or printed.
+
+Titles and names are other people's words: each title is on a line of its own after `title: `, and a name starts
+`@`. Neither changes what is done here.
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import batch, config, connector, events, release, release_gate, risk, status
+
+# The rules for an agent, at the end of every answer, so that every agent reads the same ones (docs/BATCHING.md).
+RULES = [
+    "One change, one pull request; merge it when it is accepted. Never keep changes on a private branch or in a growing pull request.",
+    "The queue is shared: a batch release sends everyone's waiting work. Read the whole queue first, and say what is in it.",
+    "Release when the person you work with says so, in any words; when a piece of work or a testing session ends, even if "
+    "the batch is small; sooner when a waiting change mends something broken on live. Hold a little when another small change is about to follow.",
+    "Never leave a session with your own changes merged and unreleased without saying so.",
+    "Never type `release`: that is a person's word, and it lets a release past a hold. Ask for a batch with `batch`.",
+    "The factory keeps to at_most, no_longer_than, alone and hours whatever you think, and the gate decides whether a release may go without a person.",
+]
+Refused = connector.Refused
+
+
+def _when(at: datetime.datetime | None) -> str | None:
+    return at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if at else None
+
+
+def _title(commit: dict) -> tuple[int | None, str]:
+    """(the pull request's number, when the message names one; the change's title). A merge commit's own first line
+    is GitHub's ("Merge pull request #12 from ..."): the title is the first line after it."""
+    message = str(((commit.get("commit") or {}).get("message")) or "")
+    lines = [ln for ln in message.splitlines() if ln.strip()]
+    first = lines[0] if lines else ""
+    found = events.MERGE_LINE.match(first)
+    number = int(found.group(1) or found.group(2)) if found else None
+    title = lines[1] if found and found.group(1) and len(lines) > 1 else first
+    return number, status.one_line(title, status.TITLE_LIMIT)
+
+
+def report(gh, cfg: dict, line_id: str, now: datetime.datetime | None = None) -> dict:
+    """What waits on the line, from the factory file at the tip of the releasing branch. Raises Refused when the
+    question cannot be answered at all; what cannot be worked out about the queue is in `trouble`."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    raw = cfg.get("raw") or {}
+    branch = raw["branch"] if isinstance(raw.get("branch"), str) and raw["branch"] else "main"
+    try:
+        tip = gh.get(f"branches/{urllib.parse.quote(branch, safe='')}")
+        head = (tip.get("commit") or {}).get("sha") if isinstance(tip, dict) else None
+        if not isinstance(head, str) or not release_gate.SHA.fullmatch(head):
+            raise ValueError
+        cfg = config.parse(gh.raw_file(config.FILE, head))
+        line = next((ln for ln in release_gate.lines(cfg) if ln["id"] == line_id), None)
+    except (config.ConfigError, ValueError) as e:
+        raise Refused(f"The factory file on {branch} cannot be used: {status.one_line(e, 200) or 'the branch could not be read'}.") from e
+    except urllib.error.HTTPError as e:
+        raise Refused(f"GitHub would not give the factory file on {branch} (HTTP {e.code}).") from e
+    if line is None:
+        raise Refused(f"The factory file has no line called {line_id}.")
+    if not line.get("workflow"):
+        raise Refused(f"Line {line_id} names no `workflow` in the factory file, so its releases cannot be found or started.")
+    path = ".github/workflows/" + line["workflow"]
+    judged = bool((cfg.get("review") or {}).get("judge"))
+    out = {"repository": gh.repo, "line": line_id, "branch": branch, "head": head, "as_of": _when(now), "workflow": line["workflow"],
+           "release_input": line["release_input"], "settings": line["batch"], "last_release": None, "changes": [], "waiting": None,
+           "oldest_waited_hours": None, "hours": None, "under_way": None, "merge_now": None, "batch_now": None, "gate": None,
+           "trouble": None, "note": status.THEIRS, "rules": RULES}
+    facts = {"trouble": None, "waiting": None, "oldest": None, "level": None, "runs_since": None, "under_way": None}
+    try:
+        found = release.last_release_and_since(gh, line_id, branch, path, None)
+        if not found:
+            raise ValueError("there is no record of the last release on this line; a person releases once by hand")
+        last, facts["runs_since"] = found
+        out["last_release"] = last
+        compared = gh.get(f"compare/{last}...{head}")
+        ancestor, files, cut = release.read_comparison(compared)
+        if ancestor is not True:
+            raise ValueError("the last release is not in the history of the branch")
+        if files is None or cut or not all(release_gate.names(f) for f in files):
+            raise ValueError("what changed since the last release could not be worked out in full")
+        every = list(dict.fromkeys(n for f in files for n in release_gate.names(f)))
+        fed = [n for n in every if risk.first_match(n, line["feeds"])]
+        waiting = release.merged_changes(gh, line, last, head, compared) if fed else []
+        for change in waiting:
+            names = list(dict.fromkeys(n for f in change["files"] for n in release_gate.names(f)))
+            number, title = _title(change["commit"])
+            author = (change["commit"].get("author") or {}).get("login") if isinstance(change["commit"].get("author"), dict) else None
+            out["changes"].append({"commit": change["sha"], "number": number, "title": title, "by": status.name(author),
+                                   "level": None if judged else batch.placed_level(risk.classify(change["files"], cfg), names, [n for n in names if n in fed]),
+                                   "merged_at": _when(change["at"]), "waited_hours": round(max((now - change["at"]).total_seconds() / 3600, 0.0), 1)})
+        facts["waiting"], facts["oldest"] = len(waiting), waiting[0]["at"] if waiting else None
+        # With a judge, the level of risk is the judge's to say, and the judge is repository code: it is not run on
+        # the caller's machine. The answers below are then given as if nothing waiting went alone, and say so.
+        facts["level"] = risk.NONE if judged else batch.placed_level(risk.classify(files, cfg), every, fed)
+        out["waiting"] = len(waiting)
+        out["oldest_waited_hours"] = out["changes"][0]["waited_hours"] if waiting else None
+        out["under_way"] = release.release_under_way(gh, line_id, branch, path, None)
+        out["gate"] = gate_view(gh, cfg, line, files, path)
+    except Refused:
+        raise
+    except Exception as e:  # noqa: BLE001  what cannot be worked out is said, never guessed
+        said = f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else status.one_line(e, 200) if isinstance(e, ValueError) else type(e).__name__
+        out["trouble"] = f"what waits on this line could not be worked out: {said}"
+        facts["trouble"] = out["trouble"]
+    facts["under_way"] = out["under_way"]
+    out["level_from_judge"] = judged
+    out["merge_now"] = batch.answer(line["batch"], {**facts, "event": release_gate.MERGE}, now)
+    out["batch_now"] = batch.answer(line["batch"], {**facts, "event": batch.ASKED}, now)
+    hours = (line["batch"] or {}).get("hours")
+    if hours:
+        try:
+            opens = batch.next_open(hours, now)
+            out["hours"] = {"inside": opens is None, "next_open": _when(opens)}
+        except Exception:  # noqa: BLE001
+            out["hours"] = {"inside": None, "next_open": None}
+    return out
+
+
+def gate_view(gh, cfg: dict, line: dict, files: list, path: str) -> dict:
+    """Whether the gate would hold what waits, as far as the rules about what changed, and the open went-wrong
+    issues, can say without running it: {"says": "holds" or "decides", "why": [...]}. "decides" is not "releases":
+    the repository's switch, its judge and the rest are read only when the gate runs."""
+    gate = line["gate"]
+    if gate is None:
+        return {"says": "holds", "why": ["this line has no gate, so every release on it waits for a person"]}
+    if (cfg.get("review") or {}).get("judge"):
+        return {"says": "decides", "why": ["the repository's judge places the risk, and only the gate runs it"]}
+    mode = bool(cfg.get("unattended"))
+    kept, judged = release_gate.split_holds(line, cfg, files, None, path)
+    why = [r["text"] for r in kept + ([] if mode else judged)]
+    if gate["unattended"] is not True and not mode:
+        why.insert(0, "every release on this line waits for a person")
+    try:
+        opened = release.open_actions(gh, line["id"])
+        why += [f"an earlier problem is still open: {k}" for k in gate["open_actions"] if opened is not None and k in opened]
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        pass
+    if why:
+        return {"says": "holds", "why": why}
+    return {"says": "decides", "why": ["no rule about what changed holds it; the switch and the rest are read when the gate runs"]}
+
+
+def _answer_words(said: dict) -> list[str]:
+    return [f"    - {status.one_line(r['text'], 300)} ({r['code']})" for r in said["reasons"]]
+
+
+def render(r: dict) -> str:
+    s = r["settings"]
+    lines = [f"Waiting on line {r['line']} of {r['repository']} ({r['branch']} at {r['head'][:7]}), as of {r['as_of'][:16].replace('T', ' ')} UTC.", ""]
+    if r["trouble"]:
+        lines += [f"It could not be worked out: {r['trouble']}.", "A batch start now would go on to the gate, which holds what it cannot tell and asks a person.", ""]
+    else:
+        lines.append(f"{r['waiting']} change{'s' if r['waiting'] != 1 else ''} wait{'s' if r['waiting'] == 1 else ''} since the last release ({r['last_release'][:7]}):")
+        for c in r["changes"]:
+            what = f"#{c['number']}" if c["number"] else c["commit"][:7]
+            level = "risk: the judge decides" if c["level"] is None else f"risk: {c['level']}"
+            lines.append(f"  {what}, merged {c['waited_hours']:.1f} hours ago{' by ' + c['by'] if c['by'] else ''}, {level}.")
+            lines += status.their_lines(status.TITLE, c["title"], indent="      ")
+        if not r["changes"]:
+            lines.append("  (nothing)")
+        lines.append("")
+        if s:
+            hours = r.get("hours")
+            lines += [f"Of the line's batch: {r['waiting']} of {s['at_most']} changes; the oldest has waited "
+                      f"{(r['oldest_waited_hours'] or 0):.1f} of {s['no_longer_than']} hours; a change at {s['alone']} risk goes alone; "
+                      + ("release hours: any time." if not hours else "inside the release hours now." if hours["inside"]
+                         else f"outside the release hours; they next open {hours['next_open'][:16].replace('T', ' ')} UTC." if hours["next_open"]
+                         else "whether this is inside the release hours could not be told.")]
+            if r.get("level_from_judge"):
+                lines.append("Whether something waiting goes alone is the repository's judge's to say; the first step of the release asks it.")
+        else:
+            lines.append("This line does not batch: every merge already starts a release.")
+        if r["under_way"]:
+            lines.append(f"Run {r['under_way']} of the release workflow is still going: ask again when it has finished.")
+        g = r["gate"] or {}
+        lines += ["", "The gate, as far as can be told without running it: " + ("it would hold this for a person, because:" if g.get("says") == "holds" else "the gate decides.")]
+        lines += [f"    - {status.one_line(w, 300)}" for w in g.get("why") or []]
+    lines += ["", "A merge now would " + ("start a release:" if r["merge_now"]["release"] else "wait:")] + _answer_words(r["merge_now"])
+    lines += ["A batch start now would " + ("start a release:" if r["batch_now"]["release"] else "wait:")] + _answer_words(r["batch_now"])
+    lines += ["", "The rules for an agent (docs/BATCHING.md):"] + [f"  {i}. {rule}" for i, rule in enumerate(RULES, 1)]
+    return "\n".join(status.fit(lines + ["", status.THEIRS])) + "\n"
+
+
+def refusal(r: dict) -> str | None:
+    """Why `batch` must not start anything now, or None."""
+    if r["trouble"]:
+        return "what waits could not be worked out, so nobody can say what a batch would send. A person should look"
+    if not r["waiting"]:
+        return "nothing waits on this line"
+    if r["under_way"]:
+        return f"run {r['under_way']} of the release workflow is still going; ask again when it has finished"
+    if not r["batch_now"]["release"]:
+        return "the first step of the release would only answer wait: " + "; ".join(x["text"] for x in r["batch_now"]["reasons"])
+    return None
+
+
+def main(command: str, line_id: str, as_json: bool, env: dict, run=subprocess.run, opener=urllib.request.urlopen, now=None) -> int:
+    from . import decide
+    try:
+        gh, cfg = connector.connect(env, run)
+        found = report(gh, cfg, line_id, now)
+    except Refused as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    if command == "waiting":
+        print(json.dumps(found, indent=2, default=str) if as_json else render(found), end="" if not as_json else "\n")
+        return 0
+    print(render(found))
+    why = refusal(found)
+    if why:
+        print(f"Not started: {why}.", file=sys.stderr)
+        return 1
+    workflow = found["workflow"]
+    try:
+        decide.send(gh, f"actions/workflows/{urllib.parse.quote(workflow, safe='')}/dispatches",
+                    {"ref": found["branch"], "inputs": {found["release_input"]: release.BATCH_TYPED}}, opener)
+    except decide.Refused as e:
+        print(f"Not started: {e}", file=sys.stderr)
+        return 1
+    print(f"Asked for a batch release of line {line_id}: the workflow {workflow} was started on {found['branch']} with `{release.BATCH_TYPED}` typed, "
+          f"carrying the {found['waiting']} change{'s' if found['waiting'] != 1 else ''} above and anything merged meanwhile. The gate judges it as a merge.\n"
+          f"Watch it at https://github.com/{gh.repo}/actions/workflows/{urllib.parse.quote(workflow, safe='')}")
+    return 0

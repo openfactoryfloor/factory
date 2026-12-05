@@ -232,14 +232,14 @@ def render(r: dict) -> str:
 def summary(r: dict) -> dict:
     """How the line's batch stands, in short, for the floor and the status report: what `report` worked out, never
     worked out again. {"at_most", "no_longer_than", "waiting", "oldest_hours", "changes": [{number, commit, title, by,
-    waited_hours}], "why": a code, "words": one short line saying why it is not moving (or that it is about to),
+    waited_hours}], "trouble": what could not be worked out or None, "why": a code, "words": one short line saying why it is not moving (or that it is about to),
     "next_open"}. `why` is one of: waiting (for its batch), outside_hours, under_way, held (a person is asked),
     failed (tried and failed: a person is asked), would_hold (due, and the gate would hold it), due, nothing,
     unknown. The titles and names are other people's words, as in `report`."""
     s = r.get("settings") or {}
     out = {"at_most": s.get("at_most"), "no_longer_than": s.get("no_longer_than"), "waiting": r.get("waiting"), "oldest_hours": r.get("oldest_waited_hours"),
            "changes": [{k: c.get(k) for k in ("number", "commit", "title", "by", "waited_hours")} for c in r.get("changes") or []],
-           "next_open": (r.get("hours") or {}).get("next_open")}
+           "next_open": (r.get("hours") or {}).get("next_open"), "trouble": r.get("trouble")}
     tried, merge = r.get("tried"), (r.get("merge_now") or {}).get("code")
     if r.get("trouble"):
         why, words = "unknown", "what waits could not be worked out"
@@ -257,7 +257,7 @@ def summary(r: dict) -> dict:
     elif (r.get("merge_now") or {}).get("release") and (r.get("gate") or {}).get("says") == "holds":
         why, words = "would_hold", "due, but the gate would hold it: a person is asked"
     elif (r.get("merge_now") or {}).get("release"):
-        why, words = "due", "due: the next tick or merge sends it"
+        why, words = "due", "due: the next start asks the gate"
     else:
         why, words = "waiting", "waiting for its batch"
     return {**out, "why": why, "words": words}

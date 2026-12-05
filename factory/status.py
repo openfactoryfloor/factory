@@ -417,7 +417,7 @@ def waiting(gh, cfg: dict, now: datetime.datetime, since: str, open_changes: lis
     return found
 
 
-def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime, keep: list | None = None) -> list[dict] | None:
+def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime, keep: list | None = None, batch: bool = True) -> list[dict] | None:
     """For each line that names its release workflow: where it stands now, and what happened in the window. None
     when the releases could not be read (the rest of the report does not depend on them); [] when no line names one."""
     try:
@@ -485,15 +485,20 @@ def release_lines(gh, cfg: dict, since: str, stamp: str, now: datetime.datetime,
         del line["before_last"]      # working notes, not part of the report
         for item in [line["now"], line["last_released"], *line["recent"]]:
             (item or {}).pop("shipment", None)
-    batches(gh, cfg, out, now)
+    if batch:                        # (the record page does not show batches, and does not pay for them)
+        batches(gh, cfg, out, now)
     return list(out.values())
 
 
 def batches(gh, cfg: dict, out: dict, now: datetime.datetime) -> None:
     """For each line that batches its releases: how its batch stands (waiting.summary), as `batch`. Read as `waiting`
-    reads it, once a reading (the app keeps a reading for five minutes): about nine requests to GitHub for the line,
-    one more for each run of its release workflow since the last release and for each commit since it, and the open
-    issues as the gate reads them when the line's gate has `open_action` rules (docs/BATCHING.md). What cannot be read is said as `{"error": words}`; a line that does not batch has no `batch`."""
+    reads it, once a reading (the app keeps a reading for five minutes). What it costs (docs/BATCHING.md, "What you
+    see"): finding the last release reads the jobs of every successful run of the line's release workflow on the
+    releasing branch among its 100 most recent runs, and on a line that batches every merge that waited is such a run,
+    so up to about 100 requests; then one for each commit since the last release, the newest runs twice with the jobs
+    of those at the branch's head or still going, the workflow's own open issues, and all open issues when the line's
+    gate has `open_action` rules. What cannot be read is said as `{"error": words}`, and costs only that line's batch:
+    the rest of the reading stands. A line that does not batch has no `batch`."""
     from . import waiting            # (here: waiting reaches this module through the connector)
     try:
         batching = [ln["id"] for ln in release_gate.lines(cfg) if ln.get("batch") is not None and ln["id"] in out]
@@ -504,7 +509,7 @@ def batches(gh, cfg: dict, out: dict, now: datetime.datetime) -> None:
             out[line_id]["batch"] = waiting.summary(waiting.report(gh, cfg, line_id, now))
         except waiting.Refused as e:
             out[line_id]["batch"] = {"error": one_line(str(e), 200)}
-        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as e:
+        except Exception as e:  # noqa: BLE001  a dropped connection, a low allowance (kept.LowAllowance), anything: this line's batch only
             out[line_id]["batch"] = {"error": f"how the batch stands could not be read ({type(e).__name__})"}
 
 
@@ -680,7 +685,10 @@ def render(report: dict) -> str:
             lines.append("  No release is in the runs that were read.")
         batch = line.get("batch")
         if batch and batch.get("error"):
-            lines.append(f"  Its batch could not be read: {batch['error']}")
+            lines.append(f"  BATCH: what waits could not be worked out: {batch['error']}")
+        elif batch and (batch.get("why") == "unknown" or batch.get("waiting") is None):
+            # Never "nothing waits" for "could not tell": an agent checking that its work is out must not be told it is.
+            lines.append("  BATCH: what waits could not be worked out" + (f": {one_line(batch['trouble'], 200)}" if batch.get("trouble") else "") + ".")
         elif batch and batch.get("waiting"):
             lines.append(f"  BATCH: {batch['waiting']} of {batch['at_most']} merged and not yet released; the oldest has waited "
                          f"{batch['oldest_hours'] or 0:.1f} of {batch['no_longer_than']} hours. {batch['words'][0].upper() + batch['words'][1:]}.")

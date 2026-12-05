@@ -40,11 +40,13 @@ silences it, as the gate's does. One the gate has written into (a hold) loses th
 
 A RELEASE NOBODY WATCHES IS NEVER STARTED. GitHub starts no workflow for a run that a workflow's own token started
 (`workflow_dispatch` alone excepted), so a release the timer starts with its workflow's own token is not followed by
-the line's watch where that runs in a workflow of its own (`watch` in the factory file). The timer starts releases
-with a token of its own when it is given one (FACTORY_TIMER_TOKEN, from the reusable workflow's `timer_token` secret:
-waiting.start_token), and then only with that one. Without it, on a line with a separate watch, it sends nothing and
-tells a person once, as above, that the batch is due and how to go on (waiting.unwatched, waiting.WAYS_FORWARD). A
-line whose watch is inside its release workflow, or that has none, is started as before. When the token is refused
+a watch that runs in a workflow of its own (`watch` in the factory file), on this line or on any other line the same
+release workflow releases: a start of the workflow is a start for each of them. The timer starts releases with a token
+of its own when it is given one (FACTORY_TIMER_TOKEN, from the reusable workflow's `timer_token` secret:
+waiting.start_token), and then only with that one. Without it, when any line the workflow releases has a separate
+watch (waiting.watches), it sends nothing and tells a person once, in the issue of the line that was due, naming the
+line whose watch is the reason (waiting.unwatched, waiting.WAYS_FORWARD). Where no line of the workflow has a
+separate watch, it starts as before. When the token is refused
 (it has expired, say), the timer tells a person; it never starts the release with the workflow's own token instead.
 
 The run fails (exit 1) whenever a line could not be looked at or its start was refused, so that it shows on GitHub.
@@ -154,7 +156,7 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
             continue
         news = sent = None
         late = stuck(found, now)
-        unseen = waiting.unwatched(found.get("watch") or line.get("watch"), env)
+        unseen = waiting.unwatched(found, waiting.watches(found, cfg), env)      # any line the workflow releases, not only this one
         tried = found.get("tried")
         if late:
             print(f"{name}: nothing sent, because {late}.")
@@ -177,9 +179,11 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
             why = waiting.refusal(found) or "; ".join(r["text"] for r in found["merge_now"]["reasons"])
             print(f"{name}: nothing sent: {release.one(why)}.")
         elif unseen:
-            why = "the batch is due, and the timer cannot start it: " + unseen
-            print(f"{name}: nothing sent: {release.one(why)}.")
-            news = (why, f"{waiting.WAYS_FORWARD}.")
+            # The reason, kept short, is the issue's first line; the lines and watches it names follow in full. They are
+            # line ids and workflow file names, which the factory file allows to carry no mark, mention or link.
+            why = "the batch is due, and a release the timer started with the workflow's own token would not be watched"
+            print(f"{name}: nothing sent: {unseen}.")
+            news = (why, f"why: {unseen}. To go on, {waiting.WAYS_FORWARD}.")
         else:
             sent = True
         if news:

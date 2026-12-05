@@ -637,6 +637,115 @@ class Unwatched(Ticking):
         self.assertEqual([credential(r) for r in opener.requests], ["given"], texts)
 
 
+def docs_line(workflow="deploy.yml", block="    batch: {at_most: 1}\n", watch=""):
+    """Line docs: fed by the README (one change waits), released by `workflow`."""
+    return (f"  - id: docs\n    feeds: [README.md]\n    workflow: {workflow}\n{watch}    stations:\n      - gate:\n          unattended: true\n{block}")
+
+
+def shared(api_block="    batch: {}\n", api_workflow="deploy.yml", api_watch=WATCH_LINE, docs=None):
+    """Lines docs and api in one factory file. api has two changes waiting and, as given, its watch in a workflow of its own."""
+    text = LINED.replace("lines:\n", "lines:\n" + (docs if docs is not None else docs_line()))
+    return text.replace("    workflow: deploy.yml\n    stations:\n      - gate:\n          unattended: true\n          hold_when",
+                        api_watch.replace("deploy.yml", api_workflow) + "    stations:\n      - gate:\n          unattended: true\n          hold_when") + api_block
+
+
+BOTH_RELEASED = [{"name": "gate / " + release.GATE_JOB, "conclusion": "success"}, {"name": "gate / " + release.go_job("api"), "conclusion": "success"},
+                 {"name": "docs / " + release.GATE_JOB, "conclusion": "success"}, {"name": "docs / " + release.go_job("docs"), "conclusion": "success"}]
+
+
+class SharedWorkflow(Unwatched):
+    """A start of a release workflow is a start for every line it releases: in that run each line's own first step and
+    gate decide. So a start is unwatched when ANY line of that workflow has its watch in a workflow of its own."""
+
+    def hub(self, rules_text):
+        gh = self.releasing(rules_text)
+        gh.jobs[77] = BOTH_RELEASED
+        return gh
+
+    def assert_docs_told_once(self, gh, opener, texts, watched="api"):
+        self.assertEqual(opener.requests, [], texts)
+        self.assertTrue(all(code == 0 for code, _ in texts), texts)
+        (method, path, body), = gh.sent
+        self.assertEqual((method, path, body["title"]), ("POST", "issues", release.hold_title("docs")))   # the issue of the line that was due
+        words = " ".join(body["body"].split())
+        for part in ("the batch is due", "would not be watched", "a start of deploy.yml is a start for every line it releases",
+                     f"line {watched}, whose watch runs in a workflow of its own (release-watch.yml)", "`timer_token`", "which is watched"):
+            self.assertIn(part, words)
+        self.assertIn(waiting.timer_mark("docs"), body["body"])
+        self.assertIn("docs: nothing sent", texts[0][1])
+
+    def test_the_reviewers_case_a_due_line_without_a_watch_beside_a_watched_line_that_is_not_due(self):
+        gh = self.hub(shared())
+        opener, texts = self.ticking(gh, dict(ENV))
+        self.assert_docs_told_once(gh, opener, texts)
+        self.assertIn("api: nothing sent", texts[0][1])           # api is not due: nothing about it
+        # Given a token, the same tick starts it, with that token only.
+        gh = self.hub(shared())
+        opener, texts = self.ticking(gh, {**ENV, waiting.TIMER_TOKEN: GIVEN, "GITHUB_ACTIONS": "true"})
+        self.assertEqual([credential(r) for r in opener.requests], ["given"], texts)
+
+    def test_a_watched_line_that_does_not_batch_at_all_counts_too(self):
+        gh = self.hub(shared(api_block=""))
+        opener, texts = self.ticking(gh, dict(ENV))
+        self.assert_docs_told_once(gh, opener, texts)
+        self.assertNotIn("api:", " ".join(t for _, t in texts))  # a line that does not batch is never ticked
+
+    def test_the_same_workflow_spelt_another_way_counts(self):
+        for spelling in ("Deploy.yml", "DEPLOY.yml"):
+            gh = self.hub(shared(api_block="", api_workflow=spelling))
+            opener, texts = self.ticking(gh, dict(ENV))
+            with self.subTest(spelling):
+                self.assert_docs_told_once(gh, opener, texts)
+        self.assertTrue(waiting.same_workflow(".github/workflows/deploy.yml", "deploy.yml"))
+        self.assertTrue(waiting.same_workflow("./Deploy.yml", "deploy.yml"))
+        self.assertFalse(waiting.same_workflow(None, "deploy.yml"))
+        self.assertFalse(waiting.same_workflow("", ""))
+        self.assertFalse(waiting.same_workflow("deploy.yaml", "deploy.yml"))      # another file
+
+    def test_a_watched_line_on_another_workflow_does_not_count(self):
+        gh = self.hub(shared(api_block="", api_workflow="site.yml"))
+        opener, texts = self.ticking(gh, dict(ENV), times=1)        # one tick: the fake's finished run is api's release, not docs'
+        self.assertIn("docs: asked for a batch release", texts[0][1])
+        self.assertEqual([credential(r) for r in opener.requests], ["own"], texts)
+        self.assertEqual(gh.sent, [])
+
+    def test_three_lines_name_every_watched_one(self):
+        third = "  - id: web\n    feeds: [web/**]\n    workflow: deploy.yml\n    watch: web-watch.yml\n    stations:\n      - gate:\n          unattended: true\n"
+        gh = self.hub(shared(api_block="", docs=docs_line() + third))
+        opener, texts = self.ticking(gh, dict(ENV))
+        self.assertEqual(opener.requests, [], texts)
+        (method, path, body), = gh.sent
+        words = " ".join(body["body"].split())
+        self.assertIn("line web, whose watch runs in a workflow of its own (web-watch.yml)", words)
+        self.assertIn("line api, whose watch runs in a workflow of its own (release-watch.yml)", words)
+
+    def test_a_watched_line_in_only_one_reading_of_the_factory_file_counts(self):
+        # Added at the releasing branch's tip only; and named only on the default branch.
+        for tip, default in ((shared(api_block=""), shared(api_block="", api_watch="    workflow: deploy.yml\n")),
+                             (shared(api_block="", api_watch="    workflow: deploy.yml\n"), shared(api_block=""))):
+            gh = self.hub(tip)
+            opener, texts = self.ticking(gh, dict(ENV), cfg_text=default)
+            self.assert_docs_told_once(gh, opener, texts)
+
+    def test_two_due_lines_each_get_one_issue_and_never_more(self):
+        gh = self.hub(shared(api_block="    batch: {at_most: 2}\n"))
+        opener, texts = self.ticking(gh, dict(ENV), times=5)
+        self.assertEqual(opener.requests, [], texts)
+        self.assertEqual(sorted(b["title"] for _, _, b in gh.sent), sorted([release.hold_title("docs"), release.hold_title("api")]))
+
+    def test_batch_inside_a_workflow_refuses_for_the_other_lines_watch(self):
+        gh = WaitHub(shared(api_block="", docs=docs_line(block="    batch: {}\n")))
+        gh.jobs[77] = BOTH_RELEASED
+        out, err, opener = io.StringIO(), io.StringIO(), Opener()
+        with mock.patch("factory.connector.connect", return_value=(gh, config.parse(gh.rules))), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = waiting.main("batch", "docs", False, {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t0ken", "GITHUB_ACTIONS": "true"},
+                                opener=opener, now=at(NOW))
+        said = " ".join(err.getvalue().split())
+        self.assertEqual((code, opener.requests), (1, []), said)
+        self.assertIn("line api, whose watch runs in a workflow of its own (release-watch.yml)", said)
+        self.assertIn("run `batch` from your own machine", said)
+
+
 class BatchInsideAWorkflow(unittest.TestCase):
     """`batch` uses a person's or an agent's own access, and is unchanged on their machine. Inside a workflow its
     access may be the workflow's own token, so there it refuses on a line with a separate watch, in the timer's words."""
@@ -660,8 +769,11 @@ class BatchInsideAWorkflow(unittest.TestCase):
         line = LINED.replace("    workflow: deploy.yml\n", WATCH_LINE) + "    batch: {}\n"
         code, err, sent = self.ask(line, {"GITHUB_ACTIONS": "true"})
         self.assertEqual((code, sent), (1, []))
-        self.assertIn("Not started: " + waiting.unwatched("release-watch.yml", {}), err)
-        self.assertIn(" ".join(waiting.WAYS_FORWARD.split()), err)
+        self.assertIn("would not be watched", err)
+        self.assertIn("line api (this line), whose watch runs in a workflow of its own (release-watch.yml)", err)
+        self.assertIn(" ".join(waiting.BATCH_WAYS_FORWARD.split()), err)
+        self.assertIn("run `batch` from your own machine", err)
+        self.assertNotIn("from an agent or a person", err)      # not the advice that was just refused
         self.assertEqual(self.ask(line, {"GITHUB_ACTIONS": "true", waiting.TIMER_TOKEN: "t0ken"})[0::2], (1, []))
         self.assertEqual(self.ask(line, {"GITHUB_ACTIONS": "true", waiting.TIMER_TOKEN: GIVEN})[0::2], (0, ["given"]))
         self.assertEqual(self.ask(LINED + "    batch: {}\n", {"GITHUB_ACTIONS": "true"})[0::2], (0, ["own"]))

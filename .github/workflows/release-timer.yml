@@ -26,10 +26,13 @@ name: release-timer
 # WHO STARTS THE RELEASE. Without `timer_token`, the timer starts releases with the workflow's own token. GitHub lets
 # that token start a `workflow_dispatch` run (the documented exception to "a workflow's token starts no
 # workflows"), but starts no workflow for the run it started: not a watch that runs on `workflow_run` (a line's
-# `watch: <file>`, docs/WATCH.md), nor anything else hung on the release workflow finishing. So on a line with a
-# separate watch the timer then starts nothing, and tells a person once in the line's waiting issue. With
+# `watch: <file>`, docs/WATCH.md), nor anything else hung on the release workflow finishing. So when any line the
+# release workflow releases has a separate watch, the timer then starts nothing, and tells a person once in the
+# waiting issue of the line that is due. Never pass the workflow's own token as `timer_token`: it is treated as
+# none. With
 # `timer_token` (a fine-grained token limited to this repository, Actions read and write: docs/BATCHING.md, "A token
-# for the timer") it starts every release with that token alone; those runs are ordinary, and the watch follows. If
+# for the timer") it starts every release with that token alone; GitHub documents such runs as ordinary, so the watch
+# should follow (prove it on a trial repository first). If
 # GitHub refuses that token (it has expired, say), a person is told; the workflow's own token is never used instead.
 #
 # GITHUB'S SCHEDULE IS NOT A CLOCK. On one quiet public repository a timer every 30 minutes had not run once more
@@ -58,7 +61,8 @@ on:
         description: >-
           Optional. A token the timer starts the release workflow with, so that the release is an ordinary run and
           the line's watch follows it: a fine-grained personal access token limited to this repository, with Actions
-          read and write. Without it, a line with a separate watch is never started by the timer; a person is told.
+          read and write. Without it, a release workflow any of whose lines has a separate watch is never started by
+          the timer; a person is told. Never the workflow's own token: that is treated as none.
           Only the step that starts the release receives it.
         required: false
 

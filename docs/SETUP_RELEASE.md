@@ -70,7 +70,7 @@ Use Open Factory Floor version 0.21.0 or later for everything in this guide (the
 
 ## Step 3. The release workflow
 
-Copy `starter/factory-release.yml` to `.github/workflows/release.yml`. Replace `COMMIT` everywhere with the full commit id of the Open Factory Floor version (it is in three places: after `@`, after `factory_ref:` and after `ref:`; the comments never use the word, so a search and replace changes only those), and `CHANGE-line-id` with the line's `id`.
+Copy `starter/factory-release.yml` to `.github/workflows/release.yml`. Replace `COMMIT` everywhere with the full commit id of the Open Factory Floor version (it is in five places: after `@` and after `factory_ref:` twice each, and after `ref:`; the comments never use the word, so a search and replace changes only those), and `CHANGE-line-id` with the line's `id`.
 
 Then write the two jobs that are yours:
 
@@ -87,7 +87,9 @@ Copy `starter/scripts/live_check.sh` to `scripts/live_check.sh` and write it: ex
 
 ## Step 5. The undo, and the watch
 
-Copy `starter/scripts/undo_release.sh` to `scripts/undo_release.sh` and write it. Copy `starter/factory-release-watch.yml` to `.github/workflows/release-watch.yml` and replace `COMMIT` (once, after `ref:`) and `CHANGE-line-id`.
+Copy `starter/scripts/undo_release.sh` to `scripts/undo_release.sh` and write it. Copy `starter/factory-release-watch.yml` to `.github/workflows/release-watch.yml` and replace `COMMIT` (once, after `ref:`) and `CHANGE-line-id`. Keep its `run-name:` line exactly as it is.
+
+The release workflow starts the watch itself: its last job, `start-watch`, already in the release starter, starts this workflow after production succeeds and hands it the release run's id. Keep that job, with no `if:`, and its `watch:` naming this file. If the watch cannot be started, the release run ends red and an issue holds the line. Anyone who can write may also start the watch by hand; it then watches only the line's newest release, and only within an hour of it ([what it refuses](WATCH.md#a-workflow-of-its-own)).
 
 If the two scripts need to reach the live system, the watch workflow needs the same access your release has. Where that is a secret or a cloud role, **the owner adds it**; where it is a permission on the job, you add it and the review sees it. If your release is done by a workflow's own steps and not by a command, read [the undo](YOUR_OWN_PARTS.md#the-undo): the undo is then a second workflow, and the watch's job needs `actions: write`.
 
@@ -103,7 +105,7 @@ After it merges, its own run **holds**: every release on this line waits for a p
 
 The held run itself shows green: a hold is an answer, not a failure. The issue, and the skipped `production` job, are how you see it.
 
-**The owner releases once by hand**: Actions, the release workflow, "Run workflow" on the releasing branch, type `release` (or `gh workflow run release.yml --ref main -f release=release`). That run is the first release on record; the issue closes when it succeeds. Then the watch starts by itself and runs for its 30 minutes.
+**The owner releases once by hand**: Actions, the release workflow, "Run workflow" on the releasing branch, type `release` (or `gh workflow run release.yml --ref main -f release=release`). That run is the first release on record; the issue closes when it succeeds. Its last job, `start-watch`, starts the watch, which runs for its 30 minutes: in the watch workflow's runs, one named `watch after release run <that run's id>`.
 
 While `unattended` is `false`, every merge to the releasing branch is held, a change to prose included, and each adds a comment to the same waiting issue. A release by hand sends out everything merged so far and closes it.
 

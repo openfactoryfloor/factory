@@ -53,7 +53,7 @@ class Starters(unittest.TestCase):
                 self.assertTrue(code.endswith(sha) and any(p in code for p in pins), f"{path.name}: {old.strip()}")
             if path.suffix == ".yml":
                 yaml.safe_load(after)
-        self.assertGreaterEqual(seen, 16)          # two in each of six starters, three in the release's, one in its watch's
+        self.assertGreaterEqual(seen, 16)          # two in each of six starters, five in the release's, one in its watch's
 
     def test_the_release_guides_example_line_is_accepted(self):
         doc = (ROOT / "docs/SETUP_RELEASE.md").read_text(encoding="utf-8")

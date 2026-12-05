@@ -170,6 +170,8 @@ If the factory file names nobody, or GitHub will not accept the names or the lab
 
 A line that names `watch:` in the factory file has its watch in a separate workflow ([the watch](WATCH.md), "A workflow of its own"). For such a line the gate, having found that a merge may be released unattended, waits until the watch after the previous release has ended, then asks everything again. It waits up to `watch_wait_minutes` (75 unless said, on the `with:` of the gate's workflow), then holds. The gate's job may therefore run for that long.
 
+Since version 0.91.0 the release workflow starts that watch itself, from its last job (`start-watch`, which calls `release-watch-start.yml`), so a release is watched however it was started, the batching timer's included. If the watch cannot be started, the run ends red (and so is not a release) and the issue `watch-failed` holds the line. The gate's wait is the same for a watch started that way as for one started by `workflow_run`: it ties no watch run to a release run, and waits while any run of the watch workflow is unfinished.
+
 ## Beside a release process you already have
 
 If your repository already decides its own releases, you can watch what this gate would have said for a while before relying on it. Nothing changes in your release process, and the gate decides nothing.
@@ -190,6 +192,7 @@ What to know about it:
 - **It writes nothing.** No issue is opened for a hold, no status is set, and its token can only read.
 - **The last release is taken from your own runs**: the newest earlier run of the same workflow, on the releasing branch, in which the releasing job succeeded. This is a simpler reading than the gate's own, and it is good enough for comparing. Nothing is released on the strength of it. It looks back through 30 earlier runs.
 - **Some runs are not compared**: a run a person started by hand (that is the person's decision), a run that did not succeed (your own gate may never have been reached), and a run with no single job of the name you gave.
+- **It starts on `workflow_run`, so it does not run at all for a release run that a workflow's own token started** (GitHub starts no such workflow for those). It compares only runs a merge started, and a merge's run is started by GitHub, so nothing it would compare is missed. It only reports, so it is left that way; a release process of your own that a workflow starts with its own token is simply not compared.
 - **The gate's own went-wrong issues are the only ones it knows.** If your process holds releases on issues of its own, or waits while an earlier release is watched, this gate cannot see that, and will say "release" where yours held. Expect those differences.
 - **Differences are the point.** Each one is either a rule to add to the factory file, a rule of yours you no longer want, or a place where the two processes mean different things by the line.
 

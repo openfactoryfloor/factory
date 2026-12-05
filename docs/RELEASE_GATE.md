@@ -50,7 +50,7 @@ In this order; the first that applies is the answer (step 7 apart, which says wh
 
 0. The facts are not a mapping, or the settings are not what the factory's own reader gives: hold. (This comes before everything, a person's start included.)
 1. **A person started this release by hand: release.** Starting it is the approval, and nothing below is looked at. The caller must be sure it was a person.
-2. Started by anything but a merge or a person: hold.
+2. Started by anything but a merge or a person: hold. A batch start (`batch` typed on the releasing branch, [batched releases](BATCHING.md)) reaches the rules as a merge, and is judged as one in every step below; it is never a person's start.
 3. The repository's switch for unattended releases is off, or cannot be read: hold.
 4. The line has no gate, or its gate says `unattended: false`: hold.
 5. No record of the last release on this line: hold. (The first release on a line is always started by hand.)

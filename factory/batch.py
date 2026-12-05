@@ -23,7 +23,17 @@ The answer for each kind of start:
     no `batch` block on the line     release now, as every merge always has
     a person's start by hand         release now, whatever is waiting and whatever the hour: that is the person's call
     a merge                          release now if the batch is due and it is inside the release hours; else wait
+    a batch start (`batch` typed)    as a merge, and due because it was asked; still only inside the release hours,
+                                     and only when something waits
     anything else                    carry on as before: the gate holds what is neither a merge nor a person's start
+
+To the gate a batch start IS a merge (release.started_by): every hold applies, a hold asks a person, and it is never
+a person's start. Here alone is it told apart, and only to make it due.
+
+On a line that batches, a merge or a batch start also waits while an earlier run of the release workflow is going
+on to release the line (`batch.in_progress`): what waits goes with the next release, and one release follows
+another. A run whose answer is not yet known is not counted (release.release_under_way), so what cannot be told
+goes on to the gate.
 
 A batch is due when as many changes wait as `at_most` says, when the oldest has waited `no_longer_than` hours, when
 something waiting is at the `alone` level of risk, or when so many runs of the release workflow have passed since the
@@ -49,6 +59,10 @@ DUE_ALONE = "batch.due.alone"          # something waiting is at the `alone` lev
 DUE_WINDOW = "batch.due.window"        # the last release would soon be out of the gate's view
 OUTSIDE_HOURS = "batch.outside_hours"  # due, but outside the release hours: it waits for them
 UNKNOWN = "batch.unknown"              # something could not be worked out: released, for the gate to judge
+DUE_ASKED = "batch.due.asked"          # a batch start asked for what waits to go now
+IN_PROGRESS = "batch.in_progress"      # an earlier run is releasing the line now: what waits goes with the next
+
+ASKED = "batch"                        # the kind of start (release.start_kind) when `batch` was typed
 
 # The release gate looks through the release workflow's 99 most recent runs for the last release (release.MAX_RUNS).
 # A batch that waits adds runs; once this many have passed since the last release, a release is due whatever else
@@ -84,6 +98,23 @@ def in_hours(hours: dict | None, now: datetime.datetime) -> bool:
     local = now.astimezone(zoneinfo.ZoneInfo(hours["timezone"]))
     minute = local.hour * 60 + local.minute
     return config.DAYS[local.weekday()] in hours["days"] and hours["from"] <= minute < hours["to"]
+
+
+def next_open(hours: dict | None, now: datetime.datetime) -> datetime.datetime | None:
+    """When the release hours next open after `now`, in their own zone; None when there are no hours (any time) or
+    it is inside them now. Raises if the time or the zone cannot be read."""
+    if hours is None or in_hours(hours, now):
+        return None
+    zone = zoneinfo.ZoneInfo(hours["timezone"])
+    local = now.astimezone(zone)
+    for ahead in range(0, 8):
+        day = local.date() + datetime.timedelta(days=ahead)
+        if config.DAYS[day.weekday()] not in hours["days"]:
+            continue
+        opens = datetime.datetime(day.year, day.month, day.day, hours["from"] // 60, hours["from"] % 60, tzinfo=zone)
+        if opens > now:
+            return opens
+    return None
 
 
 def placed_level(tier, names_changed: list[str], fed: list[str]) -> str | None:
@@ -131,9 +162,8 @@ def _decide(settings: dict | None, facts: dict, now: datetime.datetime) -> dict:
     event = facts["event"]
     if event == release_gate.PERSON:
         return _answer(True, True, [_reason(PERSON, "a person started this release by hand: everything waiting goes now, whatever the hour")])
-    if event != release_gate.MERGE:
-        # As before batching: the gate holds a start that is neither a merge nor a person's. (A later kind of start,
-        # one that asks for the batch to go now, would be a merge whose batch is due: `due` below, then the hours.)
+    if event not in (release_gate.MERGE, ASKED):
+        # As before batching: the gate holds a start that is neither a merge nor a person's.
         return _answer(True, True, [_reason(NOT_MERGE, "this was neither a merge nor a person's start; it is left to the release gate")])
     if facts.get("trouble") is not None:
         return unknown(str(facts["trouble"]))
@@ -148,8 +178,14 @@ def _decide(settings: dict | None, facts: dict, now: datetime.datetime) -> dict:
     if waited < -SKEW.total_seconds() / 3600:
         return unknown("the oldest waiting change is dated in the future")
     waited = max(waited, 0.0)
+    each = settings["staging"] == "each"
+    under = facts.get("under_way")
+    if type(under) is int:
+        return _answer(each, False, [_reason(IN_PROGRESS, f"run {under} of the release workflow is releasing this line now: what waits goes with the next release")])
 
     due = []
+    if event == ASKED and waiting:
+        due.append(_reason(DUE_ASKED, f"a batch start asked for the {waiting} waiting change{'s' if waiting != 1 else ''} to go now"))
     if waiting >= settings["at_most"]:
         due.append(_reason(DUE_COUNT, f"{waiting} changes wait, and a release starts at {settings['at_most']}"))
     if waiting and waited >= settings["no_longer_than"]:
@@ -159,7 +195,6 @@ def _decide(settings: dict | None, facts: dict, now: datetime.datetime) -> dict:
     if since >= WINDOW:
         due.append(_reason(DUE_WINDOW, f"the release workflow has run {since} times since the last release, and the release gate looks back through only {GATE_RUNS}"))
 
-    each = settings["staging"] == "each"
     if due:
         try:
             inside = in_hours(settings["hours"], now)
@@ -169,6 +204,6 @@ def _decide(settings: dict | None, facts: dict, now: datetime.datetime) -> dict:
             return _answer(True, True, due)
         return _answer(each, False, [_reason(OUTSIDE_HOURS, "the batch is due, but this is outside the release hours: it waits for them")] + due)
     if not waiting:
-        return _answer(each, False, [_reason(NOTHING_WAITING, "nothing merged since the last release is on this line, so nothing waits to be released")])
+        return _answer(each, False, [_reason(NOTHING_WAITING, ("a batch start asked, but " if event == ASKED else "") + "nothing merged since the last release is on this line, so nothing waits to be released")])
     return _answer(each, False, [_reason(WAITING, f"waiting for its batch: {waiting} change{'s' if waiting != 1 else ''} wait{'' if waiting != 1 else 's'} "
                                                   f"(a release starts at {settings['at_most']}), the oldest for {waited:.1f} hours (at most {settings['no_longer_than']})")])

@@ -38,6 +38,20 @@ The issue it opens carries a mark of its own (waiting.timer_mark). It closes tha
 left to say about the line, so that a stale one does not stand for news that is over; and an issue of its own never
 silences it, as the gate's does. One the gate has written into (a hold) loses the mark, and is the gate's.
 
+A RELEASE NOBODY WATCHES IS NEVER STARTED. GitHub starts no workflow for a run that a workflow's own token started
+(`workflow_dispatch` alone excepted), so a release the timer starts with its workflow's own token is not followed by
+a watch that runs in a workflow of its own (`watch` in the factory file), on this line or on any other line the same
+release workflow releases: a start of the workflow is a start for each of them. The timer starts releases with a token
+of its own when it is given one (FACTORY_TIMER_TOKEN, from the reusable workflow's `timer_token` secret:
+waiting.start_token), and then only with that one. Without it, when any line the workflow releases has a separate
+watch that its release does not start itself (waiting.watches, waiting.started_by_release), it sends nothing and tells
+a person once, in the issue of the line that was due, naming the line whose watch is the reason (waiting.unwatched,
+waiting.WAYS_FORWARD). A line whose release starts its own watch (from 0.91.0: watch.release_starts_watch, read at the
+releasing branch's tip only on a tick when the refusal would otherwise apply, each file once a tick) is watched with
+the workflow's own token too. Where no line of the workflow has a separate watch, or every one is started by its
+release, it starts with the workflow's own token. When the token is refused
+(it has expired, say), the timer tells a person; it never starts the release with the workflow's own token instead.
+
 The run fails (exit 1) whenever a line could not be looked at or its start was refused, so that it shows on GitHub.
 """
 from __future__ import annotations
@@ -48,7 +62,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-from . import batch, connector, decide, release, release_gate, waiting
+from . import batch, connector, decide, release, release_gate, review_gate, waiting
 
 TROUBLE_TICKS = 3                # ticks running on which what waits could not be worked out, before a person is told
 
@@ -132,6 +146,7 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
         print(f"Line {only} does not batch, or is not in the factory file: nothing to do." if only else "No line batches: nothing to do.")
         return 0
     failed, troubled = False, []
+    files: dict = {}             # the release and watch workflows, read once this tick (waiting.unwatched)
     for line in lines:
         name = line["id"]
         try:
@@ -166,6 +181,12 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
         elif not due(found):
             why = waiting.refusal(found) or "; ".join(r["text"] for r in found["merge_now"]["reasons"])
             print(f"{name}: nothing sent: {release.one(why)}.")
+        elif unseen := waiting.unwatched(found, waiting.watches(found, cfg), env, True, gh, files):     # any line the workflow releases; files read only here
+            # The reason, kept short, is the issue's first line; the lines and watches it names follow in full. They are
+            # line ids and workflow file names, which the factory file allows to carry no mark, mention or link.
+            why = "the batch is due, and a release the timer started with the workflow's own token would not be watched"
+            print(f"{name}: nothing sent: {unseen}.")
+            news = (why, f"why: {unseen}. To go on, {waiting.WAYS_FORWARD}.")
         else:
             sent = True
         if news:
@@ -183,8 +204,9 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
                     print(f"{name}: its own issue could not be closed ({type(e).__name__}).", file=sys.stderr)
             continue
         workflow = found["workflow"]
+        token = waiting.start_token(env)          # only ever this one or, when there is none, the workflow's own
         try:
-            decide.send(gh, f"actions/workflows/{urllib.parse.quote(workflow, safe='')}/dispatches",
+            decide.send(review_gate.GitHub(gh.repo, token) if token else gh, f"actions/workflows/{urllib.parse.quote(workflow, safe='')}/dispatches",
                         {"ref": found["branch"], "inputs": {found["release_input"]: release.BATCH_TYPED}}, opener)
         except decide.NotKnown as e:
             print(f"{name}: {e}", file=sys.stderr)        # it may have started: the next tick sees it under way, or tried
@@ -194,7 +216,11 @@ def tick(gh, cfg: dict, env: dict, only: str | None = None, now: datetime.dateti
             print(f"{name}: not started. {e}", file=sys.stderr)
             failed = True
             try:
-                print(f"{name}: {tell(gh, cfg, name, str(e), 'check that the timer may start the release workflow (`actions: write`) and that the workflow takes the typed word. Until then, start the release by hand or ask for a batch.')}.")
+                todo = ("check that the timer's own token (the `timer_token` secret) has not expired and may start workflows in this repository (Actions: read and write), "
+                        "and that the release workflow takes the typed word. The timer never falls back to the workflow's own token. Until then, start the release by hand or ask for a batch."
+                        if token else "check that the timer may start the release workflow (`actions: write`) and that the workflow takes the typed word. "
+                        "Until then, start the release by hand or ask for a batch.")
+                print(f"{name}: {tell(gh, cfg, name, str(e), todo)}.")
             except Exception as e2:  # noqa: BLE001
                 print(f"{name}: a person could not be asked ({type(e2).__name__}).", file=sys.stderr)
             continue

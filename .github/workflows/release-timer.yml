@@ -20,9 +20,28 @@ name: release-timer
 #       uses: openfactoryfloor/factory/.github/workflows/release-timer.yml@<commit>
 #       with:
 #         factory_ref: <the same commit>
+#       secrets:
+#         timer_token: ${{ secrets.FACTORY_TIMER_TOKEN }}   # optional; needed on a line whose separate watch is on the old wiring
 #
-# It relies on GitHub letting a workflow's own token start a `workflow_dispatch` run: the documented exception to
-# "a workflow's token starts no workflows". Prove it on a trial repository before relying on it.
+# WHO STARTS THE RELEASE. Without `timer_token`, the timer starts releases with the workflow's own token. GitHub lets
+# that token start a `workflow_dispatch` run (the documented exception to "a workflow's token starts no
+# workflows"), but starts no workflow for the run it started: not a watch that runs on `workflow_run` (a line's
+# `watch: <file>`, docs/WATCH.md), nor anything else hung on the release workflow finishing. So when any line the
+# release workflow releases has a separate watch that its release does not start itself (the wiring before 0.91.0),
+# the timer then starts nothing, and tells a person once in the waiting issue of the line that is due. A line whose
+# release starts its own watch (docs/WATCH.md, from 0.91.0) is watched with the workflow's own token. Never pass the workflow's own token as `timer_token`: it is treated as
+# none. With
+# `timer_token` (a fine-grained token limited to this repository, Actions read and write: docs/BATCHING.md, "A token
+# for the timer") it starts every release with that token alone; GitHub documents such runs as ordinary, so the watch
+# should follow (prove it on a trial repository first). If
+# GitHub refuses that token (it has expired, say), a person is told; the workflow's own token is never used instead.
+#
+# GITHUB'S SCHEDULE IS NOT A CLOCK. On one quiet public repository a timer every 30 minutes had not run once more
+# than six hours after it was added, and a half-hourly schedule ran four times in two days, 7 to 9 hours apart. On
+# another repository, after it changed organisation, about one scheduled run in six happened, each up to an hour
+# late. So `no_longer_than` cannot be kept by GitHub's schedule alone. Start this workflow from a clock of your own
+# (anything that can run `gh workflow run <this timer workflow>`, or call the same API, with a token limited to the
+# repository, Actions read and write); a run started that way is an ordinary run. Keep the schedule as a fallback.
 #
 # SAFETY. Nothing from the repository is checked out or run here. The factory file is read from the releasing
 # branch. Pin both refs to a full commit id.
@@ -38,6 +57,15 @@ on:
         description: The version of Open Factory Floor to run. Use the same ref as in `uses:`.
         type: string
         default: main
+    secrets:
+      timer_token:
+        description: >-
+          Optional. A token the timer starts the release workflow with, so that the release is an ordinary run and
+          the line's watch follows it: a fine-grained personal access token limited to this repository, with Actions
+          read and write. Without it, a release workflow any of whose lines has a separate watch that its release does not
+          start itself is never started by the timer; a person is told. Never the workflow's own token: that is treated as none.
+          Only the step that starts the release receives it.
+        required: false
 
 permissions:
   contents: read
@@ -61,6 +89,7 @@ jobs:
       - name: Is a batch due on any line?
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_TIMER_TOKEN: ${{ secrets.timer_token }}     # empty when not given: then the workflow's own token is assumed
           GITHUB_WORKFLOW_REF: ${{ github.workflow_ref }}
           LINE: ${{ inputs.line }}
         run: |

@@ -149,11 +149,13 @@ h1.display { margin: 0; font-size: clamp(40px, 6.6vw, 88px); line-height: .98; l
 .entries { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .entries.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 0 48px; }
 .entries.four { grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); }
+.entries.pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); max-width: 920px; }
 .entry { border-top: 1px solid var(--rule-strong); padding: 20px 0 28px; }
 .entry h3 { margin: 0 0 8px; font-size: 20px; line-height: 1.3; letter-spacing: -.01em; }
 .entry h3.label { font-size: 12.5px; font-weight: 400; letter-spacing: .06em; line-height: 1.4; margin: 0 0 8px; color: var(--dim); }
 .entry p:last-child { margin-bottom: 0; }
 .entry.narrow { max-width: 30em; margin-top: 40px; }
+.after-entries { max-width: 40em; margin: 12px 0 0; }
 
 /* The stations: one icon each, in brass, over a hairline. No panel and no belt behind them. */
 .stations { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 56px 32px; }

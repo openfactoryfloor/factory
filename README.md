@@ -52,6 +52,8 @@ Most people will set this up with an agent. Two guides are written for that, and
 3. [Setup guide](docs/SETUP.md): stage 1, step by step, with the three decisions that belong to the owner marked. Starter files are in [starter/](starter/), and `.venv/bin/python -m factory.preview` shows what a set of rules would have said about changes that have already merged.
 4. [Setup guide: the release half](docs/SETUP_RELEASE.md): the release decision, the release, the watch and the record, for a project with one live environment or with a test copy as well. Starter workflows and scripts are in [starter/](starter/).
 
+A project whose product is documents (policies, articles, guides) rather than software can run them down the same line: [documents](docs/DOCUMENTS.md) says the three things to set, the most important being to keep Markdown that is the product reviewed.
+
 Every `.venv/bin/python -m factory...` command on this page runs from the top of a clone of this repository, with Python 3.13, 3.14 or 3.15 (which Python, and what an older one shows: [setup guide, step 2](docs/SETUP.md#step-2-pick-the-open-factory-floor-version)) and the dependency in an environment of its own:
 
 ```

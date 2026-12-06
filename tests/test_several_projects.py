@@ -63,6 +63,7 @@ class World:
 
     def __init__(self, test, projects=(SHOP, SITE, TILL), let_in="write"):
         self.rights, self.asked, self.read, self.now, self.wall = {}, [], [], [0.0], [0.0]
+        self.unset = set()           # projects with no factory file on their default branch
         world = self
 
         class Hub:
@@ -70,6 +71,8 @@ class World:
                 self.repo, self.token = repo, token
 
             def _request(self, method, path, body=None, accept=None):
+                if self.repo in world.unset:
+                    raise urllib.error.HTTPError("u", 404, "Not Found", {}, None)
                 return b"version: 1\n"
 
             def get(self, path):
@@ -209,6 +212,15 @@ class AsTheSessionGoesOn(unittest.TestCase):
             self.assertEqual(app.act(self.mine, f"/api/v1/projects/{TILL}/{what}", {}, b"{}"), unknown, what)
             self.assertEqual(app.act(self.mine, f"/api/v1/projects/example/nothing/{what}", {}, b"{}"), unknown, what)
         self.assertEqual(ids(self.answer("projects")[1]["projects"]), [SHOP, SITE])
+
+    def test_a_project_with_no_factory_file_is_said_to_be_not_set_up_only_to_somebody_let_in_to_it(self):
+        self.world.unset.update({SHOP, TILL})            # neither is set up: they are let in to the shop, and not to the till
+        unknown = self.answer("projects/example/nothing/describe")
+        for what in ("describe", "state"):
+            code, said = self.answer(f"projects/{SHOP}/{what}")
+            self.assertEqual((code, said.get("not_set_up"), said.get("guide")), (503, True, app.SETUP_GUIDE), what)
+            self.assertEqual(self.answer(f"projects/{TILL}/{what}"), unknown, what)         # word for word what a project the server never heard of is answered
+        self.assertEqual(ids(self.answer("projects")[1]["projects"]), [SHOP, SITE])      # being let in is unchanged by it
 
     def test_asking_about_a_project_they_were_never_let_in_to_asks_github_nothing(self):
         asked, read = len(self.world.asked), len(self.world.read)

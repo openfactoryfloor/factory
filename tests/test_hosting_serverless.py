@@ -1898,6 +1898,16 @@ class TheImage(unittest.TestCase):
         self.assertTrue(callable(on_lambda.handler))
 
 
+class SetupGuide(unittest.TestCase):
+    def test_a_setup_guide_put_on_a_function_by_hand_is_kept_and_sent_back_by_every_change(self):
+        cloud = Cloud(images=("0.83.0-lambda",)).function(version="0.83.0", GITHUB_REPOSITORIES="example/shop,example/till", FACTORY_SETUP_GUIDE="https://example.com/setup/")
+        self.assertIn("FACTORY_SETUP_GUIDE", tool.SETTINGS)
+        for argv in (("--decide", "on"), ("--theme", "control-room")):
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual(code, 0, said)
+            self.assertEqual(env_of(cloud)["FACTORY_SETUP_GUIDE"], "https://example.com/setup/", argv)
+
+
 class Themes(unittest.TestCase):
     """The floor's own theme on Lambda: one of the settings this tool holds, so every other change sends it back."""
     def test_a_theme_is_set_and_taken_away_in_the_settings_sent_back_whole(self):

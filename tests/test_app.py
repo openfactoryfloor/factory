@@ -1,10 +1,13 @@
 """The factory describes itself, and the local API and app hand that on: read only, one project, this machine."""
+import contextlib
 import json
+import os
 import pathlib
 import re
 import unittest
 import urllib.error
 import io
+from unittest import mock
 
 from factory import app, config, describe
 from test_events import RULES
@@ -191,6 +194,107 @@ class Kept(unittest.TestCase):
         self.assertIn("cannot be read", str(said.exception))
 
 
+class Unset:
+    """GitHub for one project: `files` is what the factory file read answers ("missing" for GitHub's 404, else its
+    text), `repo` what a question about the repository answers ("gone" for a 404), and any other question is a 404."""
+
+    def __init__(self, files="missing", repo="readable"):
+        self.files, self.repo, self.asked = files, repo, []
+
+    def __call__(self, name, token):
+        return self
+
+    def _request(self, method, path, body=None, accept=None):
+        self.asked.append(path)
+        if path == f"contents/{config.FILE}" and self.files != "missing":
+            return self.files.encode()
+        if path == "" and self.repo == "readable":
+            return b'{"permissions": {"push": true, "pull": true}}'
+        raise urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b""))
+
+    def get(self, path):
+        return json.loads(self._request("GET", path))
+
+
+class NotSetUpYet(unittest.TestCase):
+    OLD = f"No {config.FILE} on the default branch, or the repository cannot be read with this access."
+
+    def ask(self, gh, what="describe", guide=None):
+        projects = app.Projects({"example/shop": "t"}, hub=gh, whoami=lambda: None)
+        return app.answer(projects, f"/api/v1/projects/example/shop/{what}", {}, *([guide] if guide else []))
+
+    def test_a_project_that_can_be_read_and_has_no_factory_file_is_said_to_be_not_set_up_with_the_guide(self):
+        for what in ("describe", "state"):
+            code, body = self.ask(Unset(), what)
+            self.assertEqual(code, 503, what)
+            self.assertEqual(body, {"error": f"No {config.FILE} on the default branch: this project is not set up yet.", "not_set_up": True,
+                                    "guide": "https://openfactoryfloor.org/guides/setup/"}, what)
+        self.assertEqual(self.ask(Unset(), guide="https://example.com/setup/")[1]["guide"], "https://example.com/setup/")      # whoever runs the floor may name their own
+        self.assertNotIn("reading", self.ask(Unset())[1])
+        self.assertIsInstance(app.NotSetUp("x"), app.CannotAnswer)
+
+    def test_a_repository_this_access_cannot_read_is_said_as_it_always_was(self):
+        gh = Unset(repo="gone")
+        self.assertEqual(self.ask(gh), (503, {"error": self.OLD}))
+        self.assertEqual(gh.asked, [f"contents/{config.FILE}", ""])
+
+    def test_another_404_inside_a_reading_is_never_taken_for_a_project_that_is_not_set_up(self):
+        code, body = self.ask(Unset(files=RULED + LINES), "state")           # the factory file is there; the reading's own questions are not found
+        self.assertEqual((code, "not_set_up" in body, "guide" in body), (503, False, False))
+        self.assertEqual(body["error"], self.OLD)
+        projects = app.Projects({"example/shop": "t"}, hub=Unset(), whoami=lambda: None)
+
+        def work():
+            raise urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b""))
+        with self.assertRaises(app.CannotAnswer) as said:
+            projects._ask("example/shop", "report", work)
+        self.assertNotIsInstance(said.exception, app.NotSetUp)
+        self.assertEqual(str(said.exception), self.OLD)
+
+    def test_a_factory_file_that_is_there_and_cannot_be_used_is_still_said_to_be_that(self):
+        code, body = self.ask(Unset(files="version: 1\nlines: [\n"))
+        self.assertEqual(code, 503)
+        self.assertTrue(body["error"].startswith("The factory file cannot be used: "))
+        self.assertNotIn("not_set_up", body)
+
+    def test_access_says_the_same_as_it_did_when_there_is_no_factory_file(self):
+        projects = app.Projects({"example/shop": "t"}, hub=Unset(), whoami=lambda: None)
+        said = projects.access("example/shop")
+        self.assertEqual((said["standing"], said["merge_kind"] is not None), ("write", True))
+
+    def test_the_setup_guide_is_an_https_address_and_nothing_else(self):
+        self.assertEqual(app.setup_guide(""), "https://openfactoryfloor.org/guides/setup/")
+        for good in ("https://example.com/setup/", "https://docs.example.co.uk:8443/guides/setup?from=floor#start"):
+            self.assertEqual(app.setup_guide(good), good)
+        for bad in ("http://example.com/setup/", "javascript:alert(1)", "https://", "https:///setup", "//example.com/setup", "example.com/setup",
+                    "https://user:pass@example.com/", "https://user@example.com/", "https://example.com/a b", "https://example.com/\tx", "https://example.com/\nx",
+                    "https://example.com/\x7f", "https://example.com\\@evil.example/", "https://exämple.com/", "https://example.com:port/", "https://example.com/" + "a" * 500,
+                    "data:text/html,hi"):
+            with self.assertRaises(ValueError, msg=bad):
+                app.setup_guide(bad)
+
+
+class Setting(unittest.TestCase):
+    def build(self, *argv, **env):
+        out, err, handed = io.StringIO(), io.StringIO(), []
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "t-123", **env}, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            made = app.build(["--repo", "example/shop", *argv])
+            if made != 2:
+                with mock.patch.object(app, "handler", lambda projects, page, *a, **k: handed.append(k)), mock.patch.object(app, "Projects", lambda *a, **k: None):
+                    made.handler()
+        return made, err.getvalue(), handed
+
+    def test_the_setup_guide_comes_from_the_flag_or_the_setting_and_a_bad_one_stops_the_start(self):
+        self.assertEqual(self.build()[2], [{}])                                       # unset: the handler is made as it always was, and its default is the project's guide
+        self.assertEqual(self.build(FACTORY_SETUP_GUIDE="https://example.com/setup/")[2], [{"guide": "https://example.com/setup/"}])
+        self.assertEqual(self.build("--setup-guide", "https://example.com/a/", FACTORY_SETUP_GUIDE="https://example.com/b/")[2], [{"guide": "https://example.com/a/"}])
+        for bad in ("http://example.com/setup/", "https://user:pw@example.com/", "https://example.com/a b"):
+            made, said, handed = self.build(FACTORY_SETUP_GUIDE=bad)
+            self.assertEqual((made, handed), (2, []), bad)
+            self.assertIn("Nothing was started.", said)
+            self.assertNotIn("pw@", said)                                              # what was given is not said back
+
+
 class WhoIsLooking(unittest.TestCase):
     def test_what_github_lets_them_do_is_said_and_nothing_more_is_allowed_yet(self):
         class Repo:
@@ -283,6 +387,23 @@ class Page(unittest.TestCase):
         """The page's text from one marker up to another: one function, or one rule."""
         page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
         return page[page.index(start):page.index(end, page.index(start) + len(start))]
+
+    def test_a_project_that_is_not_set_up_is_shown_a_card_with_the_guide_and_never_the_bare_error(self):
+        page = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
+        self.assertIn("no.notSetUp = body.not_set_up === true; no.guide = body.guide;", page)
+        self.assertIn("else if (e.notSetUp) notSetUp(e.guide);", page)                    # in place of the error's words
+        card = self.part('<section id="notsetup"', "</section>")
+        self.assertIn("This project is not set up yet", card)
+        self.assertIn("<code>factory.yml</code> on this project's default branch", card)
+        self.assertIn("The floor shows only projects that have one.", card)
+        shown = self.part("function notSetUp(", "function noFloor(")
+        self.assertIn('guide.startsWith("https://")', shown)                              # the server's address, used only when it is an https one
+        self.assertIn('el("a", null, "Read the setup guide")', shown)
+        self.assertIn('a.rel = "noopener noreferrer"', shown)
+        self.assertNotIn("onclick", card + shown)
+        self.assertIn("#notsetup a { color: var(--accent); text-decoration: underline;", page)      # a link is underlined in every theme: not told by colour alone
+        self.assertIn("@media (max-width: 600px) { #notsetup {", page)
+        self.assertIn('if (!unset.hidden) { unset.hidden = true; document.getElementById("stage").hidden = false; }', self.part("async function read(", "async function lookForNewer("))
 
     def test_a_long_change_number_is_never_set_smaller_than_a_four_digit_one_and_a_crate_says_its_number_in_full(self):
         crate = self.part("function crateFor(", "const MARKS")

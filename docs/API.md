@@ -159,6 +159,8 @@ What the factory cost to run over the last seven days, and how that has moved. T
 | 404 | Nothing at that address, or a project this server does not answer for. On a server people sign in to, a project the asker is not let in to answers this too, word for word |
 | 503 | A fair question that could not be answered now: GitHub refused or could not be reached, or the factory file cannot be used. `error` says which, in words safe to show. On a server people sign in to, this is also the answer about a project the asker has been let in to when GitHub refuses their token and could not be asked to renew it |
 
+**A project that is not set up yet.** When the repository can be read with the asker's access and has no factory file on its default branch, `describe` and `state` answer 503 with `error` in words, `not_set_up: true`, and `guide`, the address of the setup guide (the server's `--setup-guide` or `FACTORY_SETUP_GUIDE`, by default `https://openfactoryfloor.org/guides/setup/`). A "not found" from GitHub about anything else, or about a repository the access cannot read, is said as it always was, without `not_set_up`. On a server people sign in to, this is only ever said about a project the asker has been let in to: about any other the answer is still 404, word for word. On a server that leaves its readings to be done later, `describe` says it at once; a `state` asked for first is answered `reading: true`, and then with `error` alone.
+
 ## Built to be hosted
 
 It runs on your own machine, or [hosted for a team](HOSTING.md), for one project or several. Four rules are kept so that running it as a service for many projects adds to this and does not replace it.

@@ -83,6 +83,9 @@ ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]
 LET_IN = {"write": ("admin", "write"), "read": ("admin", "write", "read")}      # whom a hosted server lets in, by their standing on the project
 MAX_PROJECTS = 50                # how many projects one hosted server answers for at most: the door asks GitHub about each, for each person
 REFUSED_SECONDS = 60             # how long a "no" (or no answer) about one project is not asked of GitHub again for one person
+# Where the page sends somebody whose project has no factory file yet: the setup guide. Whoever runs a floor may
+# name their own (--setup-guide, or FACTORY_SETUP_GUIDE): an https address, refused at start if it is not one.
+SETUP_GUIDE = "https://openfactoryfloor.org/guides/setup/"
 
 
 SHARED = ipaddress.ip_network("100.64.0.0/10")
@@ -178,6 +181,11 @@ class NotYet(CannotAnswer):
     answer says so to the page). Only a server that leaves its readings to be done later says this (shared.py)."""
 
 
+class NotSetUp(CannotAnswer):
+    """The project can be read, and has no factory file on its default branch: it is not set up yet (`not_set_up`
+    in the answer says so to the page, with the setup guide). Only ever said after the door has let somebody in."""
+
+
 class SignedOut(Exception):
     """GitHub says no to this person on every project here, so their sign-in was ended. The message is safe to show."""
 
@@ -192,6 +200,24 @@ def who(headers) -> dict:
     person and what they may do (`may`: look, and later the things a person with deciding access may do). Every
     route asks it, so a route added later cannot forget to."""
     return {"login": None, "where": "local", "may": [LOOK]}
+
+
+def setup_guide(address: str) -> str:
+    """The setup guide's address as given (FACTORY_SETUP_GUIDE), or ValueError: https, a name, no user name or
+    password in it, nothing but printable ASCII (no spaces, no unseen characters, no backslash), at most 500
+    characters. The default when nothing is given."""
+    if not address:
+        return SETUP_GUIDE
+    if len(address) > 500 or not all(0x21 <= ord(c) <= 0x7e and c != "\\" for c in address):
+        raise ValueError(address)
+    try:
+        found = urllib.parse.urlsplit(address)
+        found.port                                       # (a port that is not a number is refused here)
+    except ValueError:
+        raise ValueError(address) from None
+    if found.scheme != "https" or not found.hostname or "@" in found.netloc:
+        raise ValueError(address)
+    return address
 
 
 def github_login(token: str, opener=urllib.request.urlopen) -> dict | None:
@@ -339,9 +365,26 @@ class Projects:
     def _config(self, project: str) -> dict:
         gh = self.hubs[project]
         try:
-            return config.parse(gh._request("GET", f"contents/{config.FILE}", accept="application/vnd.github.raw+json").decode("utf-8", "replace"))
+            text = gh._request("GET", f"contents/{config.FILE}", accept="application/vnd.github.raw+json")
+        except urllib.error.HTTPError as e:
+            # GitHub says "not found" both for a file that is not there and for a repository this access cannot
+            # read. Only when the repository itself can be read is it the file that is missing: the project is
+            # not set up yet. Otherwise, or when that cannot be asked, it is said as it always was (`_ask`).
+            if e.code == 404 and self._readable(gh):
+                raise NotSetUp(f"No {config.FILE} on the default branch: this project is not set up yet.") from e
+            raise
+        try:
+            return config.parse(text.decode("utf-8", "replace"))
         except config.ConfigError as e:
             raise CannotAnswer(f"The factory file cannot be used: {e}") from e
+
+    @staticmethod
+    def _readable(gh) -> bool:
+        """Can this access read the repository itself? One small question (usually answered from what is kept)."""
+        try:
+            return isinstance(gh.get(""), dict)
+        except Exception:  # noqa: BLE001  not known is not a yes
+            return False
 
     def _ask(self, project: str, what: str, work) -> dict:
         if project not in self.hubs:
@@ -997,8 +1040,9 @@ def history(report: dict) -> dict:
             "kept": False}
 
 
-def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
-    """(status, body) for a GET of an API path. Every route asks who is asking first."""
+def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE) -> tuple[int, dict]:
+    """(status, body) for a GET of an API path. Every route asks who is asking first. `guide`: the setup guide's
+    address, handed to the page when a project is not set up yet (NotSetUp)."""
     asker = who(headers)
     if LOOK not in asker["may"]:
         return 403, {"error": "You may not look at this."}
@@ -1034,7 +1078,9 @@ def answer(projects: Projects, path: str, headers) -> tuple[int, dict]:
         return 401, {"error": str(e), "sign_in": True, "ended": "no_access"}
     except CannotAnswer as e:
         # (`progress`: how far the reading that is being made has got, where the server says: shared.Progress.)
-        return 503, {"error": str(e), **({"reading": True, **({"progress": e.progress} if getattr(e, "progress", None) else {})} if isinstance(e, NotYet) else {})}
+        # (`not_set_up`: the project has no factory file yet, and `guide` is where to read how to set it up.)
+        return 503, {"error": str(e), **({"reading": True, **({"progress": e.progress} if getattr(e, "progress", None) else {})} if isinstance(e, NotYet) else {}),
+                     **({"not_set_up": True, **({"guide": guide} if guide else {})} if isinstance(e, NotSetUp) else {})}
     return 200, body
 
 
@@ -1616,10 +1662,12 @@ def said_page(title: str, words: list[str], ways=AGAIN, go: str = "") -> bytes:
                             script=f"<script>location.replace({json.dumps(go)});</script>" if go else "").encode("utf-8")
 
 
-def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None, site: Site | None = None, callers: Callers | None = None, proxied: bool = True):
+def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None, site: Site | None = None, callers: Callers | None = None, proxied: bool = True,
+            guide: str = SETUP_GUIDE):
     """The request handler. `proxied`: there may be a proxy of ours in front, whose X-Forwarded-For says who is
     calling when the connection comes from where such a proxy is (`caller`). False where whoever hands the request
-    over states the caller's address itself (AWS Lambda, on_lambda.py): then no header is ever believed about it."""
+    over states the caller's address itself (AWS Lambda, on_lambda.py): then no header is ever believed about it.
+    `guide`: the setup guide the page points to for a project that is not set up yet (`setup_guide`)."""
     site = site or Site()
     callers = callers or (Callers() if site.hosted else None)
     one_click = bool(signins is not None and signins.one_click and site.hosted)
@@ -1769,7 +1817,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                                             "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(None), "factory_version": __version__, "read_only": True})
                 return self._json(401, {"error": "Sign in with GitHub to see this.", "sign_in": True})
             try:
-                code, body = answer(mine, self.path, self.headers)
+                code, body = answer(mine, self.path, self.headers, guide)
                 if signins is not None and where.rstrip("/") == "/api/v1/me":
                     body = {**body, "where": "sign-in", "sign_in": True, "signed_in": True, "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(self._sid())}
             except Exception as e:  # noqa: BLE001  whatever went wrong, the page is told in words
@@ -1960,6 +2008,8 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                         "KMS key; without it everything is as it always was, in this one copy's memory (docs/SERVERLESS.md)")
     parser.add_argument("--theme", metavar="NAME", default=os.environ.get("FACTORY_THEME") or themes.DEFAULT, help="the floor's own theme, its colours and fonts, for everybody who "
                         "has not chosen another for themselves on the page (default: classic). A theme changes how the floor looks, never what it means (docs/THEMES.md)")
+    parser.add_argument("--setup-guide", metavar="URL", default=os.environ.get("FACTORY_SETUP_GUIDE", ""), help="the https address of the setup guide the page points to "
+                        f"when a project has no factory file yet (default: {SETUP_GUIDE})")
     parser.add_argument("--bind", metavar="IP", default="", help="with --hosted: the address to listen on (default: every address). Without --hosted the app listens on 127.0.0.1 only.")
     args = parser.parse_args(argv)
     args.sign_in = args.sign_in or os.environ.get("FACTORY_SIGN_IN", "")
@@ -1974,6 +2024,12 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         return 2
     if args.let_in not in LET_IN:
         print("FACTORY_LET_IN is `write` or `read`.", file=sys.stderr)
+        return 2
+    try:
+        args.setup_guide = setup_guide(args.setup_guide)
+    except ValueError:
+        print("--setup-guide (or FACTORY_SETUP_GUIDE) takes the https address of a setup guide, such as https://example.com/setup/: a name after https://, "
+              "no user name or password, plain ASCII with no spaces, at most 500 characters. Nothing was started.", file=sys.stderr)
         return 2
     try:
         site = Site(args.hosted)
@@ -2114,7 +2170,9 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
 
     def make():
         page = themes.page_for(PAGE.read_bytes(), args.theme)      # classic: the page byte for byte; another: the one place that names the floor's theme
-        how = {} if proxied else {"proxied": False}
+        # (The setup guide is handed on only when it is not the usual one: the handler's own default is that.)
+        guide = {"guide": args.setup_guide} if args.setup_guide != SETUP_GUIDE else {}
+        how = {**({} if proxied else {"proxied": False}), **guide}
         if table is not None:
             signins = shared.SignIns(args.sign_in, project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide, let_in=args.let_in,
                                      secret=secret, places=places, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True), **(sharing or {}))
@@ -2123,7 +2181,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             signins = SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "", history=history, secret=secret,
                               address="https://" + site.host if site.hosted else "", staying=staying)
             return handler(None, page, signins, site, **how), signins
-        return handler(Projects({project: token}, deciding=args.decide), page), None
+        return handler(Projects({project: token}, deciding=args.decide), page, **guide), None
     return Built(args, site, projects, bool(secret), table is not None, make, later)
 
 

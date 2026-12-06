@@ -12,6 +12,9 @@ intake:
     uses: independent-review
     standard: docs/REVIEW_STANDARD.md
     skip_when_only: ["**/*.md", examples/**, LICENSE]
+    # Markdown, but published: the guides and the README are the pages of the project's two sites, so a change to
+    # them is reviewed like any other (docs/DOCUMENTS.md).
+    never_skip: [docs/**, README.md]
     automatic:
       account: github-actions[bot]
       passes: [code]

@@ -5,7 +5,7 @@ Open Factory Floor has two small websites, both built from this repository and s
 - **openfactoryfloor.org** is the open-source home: what the factory is, how it works, how to set it up yourself for free, every guide in this `docs/` folder (each made into a page, so there is one copy to keep right), and how to contribute.
 - **openfactoryfloor.com** is the commercial side. For now it is one page saying hosted floors are coming, with a form to register interest, and a page saying exactly what happens to what is typed in it.
 
-Both are plain HTML, one small stylesheet, two fonts (Geist and Geist Mono, with their licence), six station icons and, on the .com only, one small script for the form. Nothing is loaded from anybody else's servers, and there are no cookies and no trackers. How they look, and the rules for changing that, are in [the look of the sites](DESIGN.md).
+Both are plain HTML, one small stylesheet, two fonts (Geist and Geist Mono, with their licence), six station icons, a picture of the floor on each home page and, on the .com only, one small script for the form. Nothing is loaded from anybody else's servers, and there are no cookies and no trackers. How they look, and the rules for changing that, are in [the look of the sites](DESIGN.md).
 
 ## What is where
 
@@ -15,6 +15,8 @@ Both are plain HTML, one small stylesheet, two fonts (Geist and Geist Mono, with
 | [`site/src/`](../site/src) | The words of each page (`org-*.html`, `com-*.html`), the stylesheet, the icon and the form's script |
 | [`site/src/fonts/`](../site/src/fonts) | The two fonts, Geist and Geist Mono, and their licence (`OFL.txt`, published beside them as `/fonts/OFL.txt`) |
 | [`site/src/art/`](../site/src/art) | The six station icons, one file each, from the Phosphor set (its MIT licence notice is beside them): [replacing one](DESIGN.md#replacing-a-station-icon) is replacing its file |
+| [`site/src/pictures/`](../site/src/pictures) | The pictures of the floor: screenshots of the factory app in its Transit theme, light and dark, drawing a made-up factory ([below](#the-pictures-of-the-floor)) |
+| [`site/pictures.py`](../site/pictures.py) | Makes those pictures again |
 | [`site/markup.py`](../site/markup.py) | Turns the guides' Markdown into HTML |
 | [`hosting/contact/handler.py`](../hosting/contact/handler.py) | The form's backend: a small AWS Lambda function that sends one email through Amazon SES |
 | [`hosting/aws_site.py`](../hosting/aws_site.py) | Makes, publishes and removes the sites and the form's backend on AWS |
@@ -33,6 +35,18 @@ Then open `http://127.0.0.1:8800/`. For the .com, serve `site/out/com` on anothe
 The builder stops, and says why, at a link that leads nowhere: to a guide that is not there, to a heading a guide does not have, to a file that is not in the repository, or between pages of the sites. A link from one guide to another becomes a link to that guide's page; a link to any other file becomes a link to it on GitHub. `docs/EARLY_REVIEW_HISTORY.md` is a record, not a guide, and is left off. The same files in always give the same bytes out.
 
 A new guide in `docs/` becomes a page by itself. It is listed on the guides page under the heading it is given in `GROUPS` in `site/build.py`, or under "More" until it is given one.
+
+## The pictures of the floor
+
+Each home page shows a real screenshot of the factory app's floor in its [Transit theme](APP.md#the-transit-floor): the .org the light one, in the section about the floor, and the .com the dark one, as what a hosted floor looks like. The project, its changes and everyone in them are made up (`your-org/web-app`), and each caption says so. They are two PNGs in `site/src/pictures/`, made at twice the size they are shown so they stay sharp on high-density screens; each page shows one with `{{picture:NAME}}` and links it full size with `{{full:NAME}}`, and the words that say what each shows are in `PICTURES` in `site/build.py`. The builder refuses a picture it does not know, one of odd width or height, and a PNG that carries anything beside the picture itself (words, dates, places, other data).
+
+When the drawing changes, make them again, from your copy of the repository with its environment (the setup guide makes it):
+
+```
+.venv/bin/python site/pictures.py
+```
+
+It serves the app's own page, as the app puts the Transit theme on it, on `127.0.0.1` (port 8805, or `--port`), answering its questions with the made-up factory written in the script, and has Google Chrome or Chromium (found by itself, or `--chrome PATH`), with no window and a profile it throws away, photograph the map and the playback bar at 1440 wide, once light and once dark, with motion stilled. It fetches nothing from anywhere else. Look at both files, check each is still under about 300 KB, change the words in `PICTURES` if the pictures now show something else, and commit them.
 
 ## How they are published
 
@@ -57,7 +71,7 @@ If the workflow is refused with "Not authorized to perform sts:AssumeRoleWithWeb
 
 `publisher` prints the repository variables to set (none is secret): `SITE_REGION`, and for each site `SITE_ORG_ROLE`, `SITE_ORG_BUCKET`, `SITE_ORG_DISTRIBUTION` (and the same with `COM`). From then on every push to `main` that changes `docs/`, `site/` or `README.md` builds both sites, runs their tests, and publishes each site whose variables are set. It can also be run by hand from the Actions tab. It never runs on a pull request.
 
-To publish from your own machine instead: `python3 site/build.py`, then `python3 hosting/aws_site.py publish org --from site/out/org`. Only the files that changed are sent. Given `--bucket`, it writes only to the site's own bucket (`factory-site-NAME-ACCOUNT`, tagged as that site's), and refuses any other before anything is written or removed. Files whose names carry a fingerprint (the stylesheet, the script, the fonts and the station icons) may be cached for a year; everything else for five minutes.
+To publish from your own machine instead: `python3 site/build.py`, then `python3 hosting/aws_site.py publish org --from site/out/org`. Only the files that changed are sent. Given `--bucket`, it writes only to the site's own bucket (`factory-site-NAME-ACCOUNT`, tagged as that site's), and refuses any other before anything is written or removed. Files whose names carry a fingerprint (the stylesheet, the script, the fonts, the station icons and the pictures of the floor) may be cached for a year; everything else for five minutes.
 
 ## The interest form
 

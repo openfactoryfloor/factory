@@ -1913,7 +1913,7 @@ class Themes(unittest.TestCase):
         self.assertIn("already so, left alone", said)
 
     def test_a_theme_is_refused_before_anything_is_touched_when_it_is_unknown_or_the_floor_too_old(self):
-        for argv, words in ((("update", "shop", "--theme", "nosuch"), "There is no theme called 'nosuch'. The themes are: classic, control-room."),
+        for argv, words in ((("update", "shop", "--theme", "nosuch"), "There is no theme called 'nosuch'. The themes are: classic, control-room, transit."),
                             (("update", "shop", "--theme", "control-room"), "shop would run version 0.57.0, which does not have the theme control-room: it first came with 0.83.0."),
                             (("update", "--all", "--theme", "control-room"), "would run version 0.57.0"),
                             (("update", "shop", "--theme", "control-room", "--version", "0.56.0"), "would run version 0.56.0")):

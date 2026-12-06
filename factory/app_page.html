@@ -30,14 +30,39 @@
     --plate: #343d49; --plate-ink: #e8ecf1; --accent: #a9c4de; --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
     --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color-scheme: dark;
   }
+  :root[data-theme="transit"] {
+    --floor: #f4f4f1; --card: #ffffff; --ink: #16181d; --soft: #565b66; --rule: #d6d7d2; --steel: #8d939b; --steel-dark: #565b66; --steel-light: #d6d7d2;
+    --belt: #3d424b; --belt-mark: #8d939b; --on-steel: #16181d; --crate: #ffffff; --crate-edge: #16181d; --crate-ink: #16181d; --crate-state-ink: #16181d;
+    --go: #16977f; --wait: #f5a300; --stop: #c2334d; --go-ink: #0f7a66; --wait-ink: #7a4e00; --stop-ink: #9c2540; --idle: #8d939b; --mark-ink: #ffffff;
+    --plate: #16181d; --plate-ink: #ffffff; --accent: #2456c9; --tr-panel: #fbfbf9; --tr-line-main: #2456c9; --tr-line-1: #08795d; --tr-line-2: #b8431a;
+    --tr-line-3: #6a46c1; --tr-line-4: #0b6e8a; --tr-line-5: #a02f7c; --tr-line-6: #5c6b12; --tr-line-ink: #ffffff; --tr-quiet-line: #8d939b;
+    --tr-flow: #ffffff; --tr-rework-dot: #f7c6cf; --tr-bin: #565b66; --tr-bin-ink: #ffffff; --tr-board: #16181d; --tr-board-ink: #ffffff;
+    --tr-board-soft: #c5c9d1; --tr-board-person: #f5a300; --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root[data-theme="transit"] {
+      --floor: #121418; --card: #1c1f25; --ink: #eceef2; --soft: #a9afba; --rule: #30353e; --steel: #6b717b; --steel-dark: #4a4f58; --steel-light: #a9afba;
+      --belt: #30353e; --belt-mark: #8d939b; --on-steel: #121418; --crate: #c5c9d1; --crate-edge: #6b717b; --crate-ink: #121418; --crate-state-ink: #eceef2;
+      --go: #3ec7a6; --wait: #f5a300; --stop: #ef5f79; --go-ink: #5fd3b6; --wait-ink: #f7b733; --stop-ink: #ff8a9c; --idle: #6b717b; --mark-ink: #121418;
+      --plate: #eceef2; --plate-ink: #121418; --accent: #8fb0ff; --tr-panel: #181b20; --tr-line-main: #6d9bff; --tr-line-1: #33b98f; --tr-line-2: #e9814f;
+      --tr-line-3: #ad94ff; --tr-line-4: #45b8d6; --tr-line-5: #e77cc4; --tr-line-6: #b3c454; --tr-line-ink: #0e1013; --tr-quiet-line: #6b717b;
+      --tr-flow: #121418; --tr-rework-dot: #7a3443; --tr-bin: #a9afba; --tr-bin-ink: #121418; --tr-board: #0a0b0d; --tr-board-ink: #ffffff;
+      --tr-board-soft: #b9bec8; --tr-board-person: #f5a300; --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      --sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color-scheme: dark;
+    }
+  }
 </style>
 <script>
 "use strict";
-const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room", "label": "Control room"}], THEME_KEY = "factory.theme";
+const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {"name": "control-room", "label": "Control room", "drawing": "factory"}, {"name": "transit", "label": "Transit", "drawing": "transit"}], THEME_KEY = "factory.theme";
 // A person's own theme, kept in this browser alone and never sent anywhere, put on before anything is drawn. Only
 // the name of a theme the app ships is taken; anything else in the browser's storage, or none, leaves the floor's own.
 (() => { let mine = null; try { mine = localStorage.getItem(THEME_KEY); } catch (e) { /* a browser that keeps nothing */ }
-  if (THEMES.some(t => t.name === mine)) document.documentElement.setAttribute("data-theme", mine); })();
+  if (THEMES.some(t => t.name === mine)) document.documentElement.setAttribute("data-theme", mine);
+  // The drawing the theme put on names: one the page itself carries, the factory for any other.
+  const on = THEMES.find(t => t.name === document.documentElement.getAttribute("data-theme"));
+  document.documentElement.setAttribute("data-drawing", on ? on.drawing : THEMES[0].drawing); })();
 </script>
 <!-- THEMES END -->
 <style>
@@ -173,6 +198,92 @@ const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room"
   footer { color: var(--soft); font-size: 12px; padding: 4px 22px 16px; }
   .look { white-space: nowrap; margin-left: 6px; } .look select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 2px 6px; margin-left: 4px; }
   select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* The fonts the Transit drawing is set in, shipped with the app and served by it (factory/fonts, each beside its licence): nothing is fetched from anywhere else. A browser that cannot load them keeps the system faces its theme names after them. */
+  @font-face { font-family: "Inter"; src: url("/fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+  @font-face { font-family: "IBM Plex Mono"; src: url("/fonts/IBMPlexMono-Variable.woff2") format("woff2"); font-weight: 100 700; font-style: normal; font-display: swap; }
+  /* The Transit drawing (a theme that names it puts on data-drawing="transit"). Its colours are its theme's tokens. */
+  #scrubbox { display: contents; } #from, #to, #marks, #showing { font: 500 13px var(--mono); color: var(--soft); }
+  [data-drawing="transit"] body { font-feature-settings: "cv11"; }
+  [data-drawing="transit"] header { align-items: center; min-height: 72px; padding: 12px 64px; gap: 8px 16px; border-bottom: 1px solid var(--rule); }
+  [data-drawing="transit"] header .project { color: var(--soft); font-weight: 500; }
+  [data-drawing="transit"] .meta { gap: 16px; flex-wrap: wrap; justify-content: flex-end; }
+  [data-drawing="transit"] .meta button { min-height: 44px; padding: 0 16px; border-radius: 8px; font-weight: 500; }
+  [data-drawing="transit"] #showing { color: var(--ink); font: 600 13px var(--sans); } .tr-mono { font-family: var(--mono); }
+  [data-drawing="transit"] .unattended { background: var(--tr-board); color: var(--tr-board-ink); border-bottom: 3px solid var(--tr-board-soft); padding: 10px 64px; }
+  [data-drawing="transit"] .unattended strong { color: var(--tr-board-ink); }
+  [data-drawing="transit"] .notice { margin: 10px 64px 0; background: var(--card); border: 1px solid var(--rule); } [data-drawing="transit"] .notice.stop { border-left: 4px solid var(--ink); font-weight: 500; }
+  [data-drawing="transit"] #wins .win .warn, [data-drawing="transit"] #wins .win .warn.stop { background: var(--floor); border: 1px solid var(--rule); }
+  [data-drawing="transit"] #stage { padding: 0; }
+  .tr-wrap { overflow-x: auto; overflow-y: hidden; }
+  .tr-map { position: relative; margin: 0; }
+  .tr-svg { position: absolute; left: 0; top: 0; overflow: visible; }
+  .tr-line { fill: none; stroke: var(--tr-line-main); stroke-width: 10; stroke-linecap: round; stroke-linejoin: round; } .tr-line.tr-quiet { stroke: var(--tr-quiet-line); stroke-width: 8; }
+  .tr-flow { fill: none; stroke: var(--tr-flow); stroke-width: 4; stroke-linecap: round; stroke-dasharray: 1 15; pointer-events: none; }
+  .tr-loop { fill: none; stroke: var(--stop); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 6 10; }
+  @media (prefers-reduced-motion: no-preference) { .tr-flow, .tr-loop { animation: tr-flow .8s linear infinite; } @keyframes tr-flow { to { stroke-dashoffset: -16; } } }
+  .tr-ring circle { fill: var(--card); stroke: var(--ink); stroke-width: 4; } .tr-ring text { fill: var(--ink); font: 600 12px var(--mono); }
+  .tr-pill { fill: var(--card); stroke: var(--ink); stroke-width: 4; }
+  .tr-gate { fill: var(--card); stroke: var(--ink); stroke-width: 3; transition: fill .3s; } .tr-gate.tr-held { fill: var(--wait); }
+  .tr-none-end { fill: var(--card); stroke: var(--tr-quiet-line); stroke-width: 4; }
+  .tr-end circle:last-child { stroke: var(--card) !important; stroke-width: 3; }
+  .tr-funnel { fill: var(--plate); } .tr-funnel-n { fill: var(--plate-ink); font: 600 14px var(--mono); }
+  .tr-bin { fill: var(--tr-bin); } .tr-bin-n { fill: var(--tr-bin-ink); font: 600 13px var(--mono); }
+  .tr-dot { cursor: pointer; transition: opacity .3s linear; } .tr-dot circle { fill: var(--card); stroke: var(--ink); stroke-width: 3; }
+  .tr-dot.tr-person circle { fill: var(--wait); } .tr-dot.tr-back circle { fill: var(--tr-rework-dot); } .tr-dot.tr-draft circle { stroke-dasharray: 2.5 2; }
+  .tr-dot:focus { outline: none; } .tr-dot:focus-visible circle, .tr-dot:hover circle { stroke: var(--accent); stroke-width: 4; }
+  .tr-more { pointer-events: none; } .tr-more rect { fill: var(--plate); } .tr-more text { fill: var(--plate-ink); font: 600 10.5px var(--mono); }
+  @media (prefers-reduced-motion: reduce) { .tr-dot, .tr-gate { transition: none; } }
+  .tr-zone { position: absolute; font: 600 11px var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--soft); white-space: nowrap; }
+  .tr-label { position: absolute; display: flex; flex-direction: column; align-items: center; text-align: center; margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--soft); font: 12px/16px var(--sans); cursor: pointer; }
+  .tr-label:hover b { text-decoration: underline; } .tr-label:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tr-label b { font-size: 14px; line-height: 18px; font-weight: 600; color: var(--ink); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tr-label .tr-note { max-width: 100%; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
+  .tr-label .tr-wait { font: 500 12px/16px var(--mono); max-width: 100%; overflow-wrap: anywhere; } .tr-label .tr-hold { color: var(--wait-ink); font-weight: 600; }
+  .tr-label.tr-term .tr-wait { font: 12px/16px var(--sans); }
+  .tr-label.tr-right { align-items: flex-end; text-align: right; } .tr-label.tr-left { align-items: flex-start; text-align: left; }
+  .tr-hop { gap: 0; } .tr-hop .tr-note { font-size: 11px; line-height: 14px; -webkit-line-clamp: 1; line-clamp: 1; white-space: nowrap; display: block; text-overflow: ellipsis; }
+  .tr-loop-label { color: var(--stop-ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+  .tr-tag { align-items: flex-start; text-align: left; gap: 2px; } .tr-tag-low { justify-content: flex-end; }
+  .tr-tag-top { display: flex; gap: 6px; align-items: baseline; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tr-tag .tr-tag-name { flex: none; font: 600 11px/16px var(--sans); letter-spacing: .05em; text-transform: uppercase; color: var(--tr-line-ink); border-radius: 4px; padding: 1px 7px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  .tr-tag code, .tr-batch { font: 500 12px var(--mono); } .tr-feeds { overflow: hidden; text-overflow: ellipsis; } .tr-batch { color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .tr-tip { position: absolute; z-index: 5; pointer-events: none; background: var(--plate); color: var(--plate-ink); font: 500 12px/16px var(--sans); padding: 4px 8px; border-radius: 6px; max-width: 260px; }
+  .tr-note-box { color: var(--ink); align-items: flex-start; text-align: left; cursor: default; }
+  /* The playback bar, under the map: the page's own history bar, laid out as a clock and a slider. */
+  [data-drawing="transit"] #history { position: static; margin: 4px 64px 0; border: 1px solid var(--rule); border-radius: 12px; padding: 10px 16px; gap: 4px 16px; }
+  [data-drawing="transit"] #play { order: 1; min-height: 44px; min-width: 88px; border: 0; border-radius: 8px; background: var(--plate); color: var(--plate-ink); font-weight: 600; }
+  [data-drawing="transit"] #when { order: 2; font: 600 18px var(--mono); min-width: 0; }
+  [data-drawing="transit"] #from { order: 3; } [data-drawing="transit"] #scrubbox { order: 4; display: block; position: relative; flex: 1 1 240px; min-width: 160px; height: 60px; }
+  [data-drawing="transit"] #to { order: 5; } [data-drawing="transit"] #live { order: 6; min-height: 44px; padding: 0 16px; border-radius: 8px; font-weight: 500; }
+  [data-drawing="transit"] #scrub { width: 100%; height: 40px; margin: 0; accent-color: var(--tr-line-main); }
+  [data-drawing="transit"] #history::before { content: ""; order: 7; flex-basis: 100%; height: 0; }      /* the step in words, and stepping, on a row of their own */
+  [data-drawing="transit"] #what { order: 8; flex: 1 1 300px; font-size: 13px; color: var(--soft); min-height: 0; }
+  [data-drawing="transit"] #back { order: 9; } [data-drawing="transit"] #fwd { order: 10; } [data-drawing="transit"] .speed { order: 11; } [data-drawing="transit"] #followbox { display: none; }
+  #marks { position: absolute; left: 0; right: 0; top: 38px; height: 22px; }
+  .tr-tick { position: absolute; top: -12px; width: 2px; height: 8px; margin-left: -1px; background: var(--soft); border-radius: 1px; }
+  .tr-tick.tr-hold { background: var(--wait); } .tr-tick.tr-rework { background: var(--stop); }
+  .tr-mark { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; background: none; border: 0; padding: 1px 3px; font: 500 11px var(--sans); color: var(--soft); }
+  .tr-mark.tr-hold { color: var(--wait-ink); } .tr-mark.tr-rework { color: var(--stop-ink); } .tr-mark:hover { text-decoration: underline; }
+  /* Under the bar: the "needs a person" board, and the key. */
+  #transit-below { display: grid; grid-template-columns: minmax(0, 540px) minmax(0, 1fr); gap: 16px 40px; margin: 12px 64px 8px; } #transit-below[hidden] { display: none; }
+  .tr-board { background: var(--tr-board); color: var(--tr-board-soft); border-radius: 12px; padding: 16px 24px; }
+  .tr-board-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; } .tr-board h2 { font: 600 16px var(--sans); color: var(--tr-board-ink); margin: 0; }
+  .tr-badge { background: var(--wait); color: var(--tr-board); font: 600 13px var(--mono); border-radius: 6px; padding: 2px 8px; }
+  .tr-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; font-size: 13px; line-height: 17px; }
+  .tr-rows li { display: flex; gap: 16px; justify-content: space-between; } .tr-rows .tr-row-n { font: 500 13px var(--mono); text-align: right; overflow-wrap: anywhere; }
+  .tr-rows li.tr-on { color: var(--tr-board-person); font-weight: 600; }
+  .tr-board-note { margin: 12px 0 0; font-size: 12.5px; color: var(--tr-board-soft); }
+  .tr-key { background: var(--tr-panel); border: 1px solid var(--rule); border-radius: 12px; padding: 16px 24px; color: var(--ink); font-size: 13px; }
+  .tr-key h2 { font: 600 16px var(--sans); margin: 0 0 10px; } .tr-key-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px 32px; }
+  .tr-key-grid div { display: flex; align-items: center; gap: 12px; } .tr-sw { width: 28px; height: 28px; flex: none; margin: 0; }
+  .tr-dot-k { fill: var(--card); stroke: var(--ink); stroke-width: 3; } .tr-dot-k.tr-person { fill: var(--wait); } .tr-dot-k.tr-back { fill: var(--tr-rework-dot); } .tr-dot-k.tr-draft { stroke-dasharray: 2.5 2; }
+  .tr-sw.tr-ring circle { stroke-width: 3; } .tr-loop-k { stroke: var(--stop); stroke-width: 3; stroke-dasharray: 6 4; fill: none; }
+  .tr-line-k { stroke: var(--tr-line-main); stroke-width: 10; stroke-linecap: round; } .tr-flow-k { stroke: var(--tr-flow); stroke-width: 4; stroke-dasharray: 1 7; stroke-linecap: round; }
+  .tr-end-k circle:first-child { fill: var(--tr-line-1); } .tr-end-k circle:last-child { fill: var(--tr-line-1); stroke: var(--card); stroke-width: 3; }
+  @media (max-width: 900px) {
+    #transit-below { grid-template-columns: minmax(0, 1fr); margin: 12px 16px 8px; } [data-drawing="transit"] #history { margin: 4px 16px 0; }
+    [data-drawing="transit"] header { padding: 10px 16px; } [data-drawing="transit"] .notice { margin: 10px 16px 0; } [data-drawing="transit"] .unattended { padding: 8px 16px; }
+  }
 </style>
 </head>
 <body>
@@ -180,7 +291,7 @@ const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room"
 <header>
   <h1>Open Factory Floor</h1>
   <span class="project" id="project"></span><select class="project" id="floors" hidden aria-label="Which factory floor" title="The factory floors open to you here. Choose one to go to it."></select>
-  <span class="meta"><span id="who"></span><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button></span>
+  <span class="meta"><span id="who"></span><span id="showing" hidden></span><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button></span>
 </header>
 <div id="notices"></div>
 <section id="signin" hidden>
@@ -212,12 +323,13 @@ const THEMES = [{"name": "classic", "label": "Classic"}, {"name": "control-room"
 <div id="history" hidden>
   <button id="play" type="button">▶ Play the history</button>
   <label class="speed">Speed <select id="speed"><option value="0.5">slow</option><option value="1" selected>normal</option><option value="2.5">fast</option><option value="6">very fast</option></select></label>
-  <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Move through the history">
+  <span id="from" hidden></span><span id="scrubbox"><input id="scrub" type="range" min="0" max="0" value="0" aria-label="Move through the history"><span id="marks" hidden></span></span><span id="to" hidden></span>
   <span id="when"></span>
   <label class="speed" id="followbox" hidden><input type="checkbox" id="followit" checked> follow the action</label>
   <button id="back" type="button">‹ one step back</button><button id="fwd" type="button">one step on ›</button><button id="live" type="button">Back to now</button>
   <div id="what"></div>
 </div>
+<section id="transit-below" hidden></section>
 <section id="logbox" hidden><h2>The history, to read</h2><ol id="log"></ol></section>
 <div id="shade" hidden></div>
 <div id="wins"></div>
@@ -251,6 +363,9 @@ let fits = true, svg = null, crateLayer = null, outText = null, unsureText = nul
   pick.addEventListener("change", () => {
     const chosen = known(pick.value) ? pick.value : "";
     root.setAttribute("data-theme", chosen || floorTheme);
+    const now = THEMES.find(t => t.name === (chosen || floorTheme)), was = root.getAttribute("data-drawing");
+    root.setAttribute("data-drawing", now ? now.drawing : THEMES[0].drawing);
+    if (root.getAttribute("data-drawing") !== was) drawingChanged();      // another drawing of the same floor
     try { if (chosen) localStorage.setItem(THEME_KEY, chosen); else localStorage.removeItem(THEME_KEY); } catch (e) { /* kept for as long as the page is open */ }
   });
 })();
@@ -763,6 +878,7 @@ function sayUnattended() {
     : "";
 }
 function build() {
+  if (drawingIs("transit")) return transitBuild();      // the other drawing the page carries: the same floor, as a transit map
   sayUnattended();
   // The building, from the factory's shape alone, laid out to the width there is. Where crates may stand is
   // remembered in `spots`, and the belts' geometry in `G`, which is what a crate's journey is routed along.
@@ -1647,6 +1763,7 @@ function words() {
   if (svg) svg.classList.toggle("paused", !!then && !playing);
 }
 function snap(moving) {
+  if (drawingIs("transit")) return transitSnap(moving);
   // Set the floor down as it was at `at`, or as it is now, with nothing moving. (`moving`, now: each crate rides
   // from where it stands to where it belongs; that is how a newer reading is taken up, `takeUp`.)
   running++;
@@ -1667,6 +1784,7 @@ function tallies(waited) {
   for (const key in tally) tally[key].textContent = waited ? String(waited[key] || 0) : tally[key]._now == null ? "" : String(tally[key]._now);
 }
 async function play() {
+  if (drawingIs("transit")) return transitPlay();
   if (reading || !past || !past.steps.length) return;
   if (at == null || at >= past.steps.length - 1) { at = -1; running++; refit(null); arrange(rawCrates(true), false, running); setGates({}); tallies({}); doneCount(0, {}, 0); }
   playing = true; const run = ++running;
@@ -1727,6 +1845,681 @@ function writeLog() {
   document.getElementById("logbox").hidden = !past.steps.length;
 }
 
+/* ── the Transit drawing ────────────────────────────────────────────────────── */
+// A second drawing of the same floor: a transit map (docs/APP.md, "The Transit floor"). A theme that names it
+// (themes.json, "drawing": "transit") puts it on; every other theme has the factory. It is the page's own code, as
+// the factory is: nothing of it comes from a theme, a setting, an address or a browser's storage.
+// It reads the floor through the same functions as the factory (liveLayout and pastLayout: where each change stands,
+// now or at a step of the history; nowTallies: what the hoppers and the bin hold now), so the two drawings cannot
+// disagree about a fact or a count. It lays them out as lines, stations and dots, and nothing else. Everything that
+// is not the drawing (the header, the windows and what may be decided in them, the cost, the history to read, the
+// notices, the unattended band) is the page's own and the same in every drawing.
+const drawingIs = name => document.documentElement.getAttribute("data-drawing") === name;
+// Its sizes and timings, in one place: pixels and milliseconds. Its colours are the theme's (themes.json).
+const TRANSIT = {line: 10, thin: 8, corner: 43, ring: 28, ringEdge: 4, gateW: 14, gateH: 36, pillH: 44, dot: 12, dotEdge: 3, firstQueue: 24, queueStep: 14,
+  hopperW: 72, hopperH: 56, hopperStep: 104, binW: 48, binH: 40, minSpacing: 85, spacing: 150, mainMin: 116, row: 156, legStep: 14, side: 64,
+  labelH: 66, tagH: 20, firstGap: 130, flowCycle: 800, flowGap: 16, moveMs: 600, fadeMs: 300, stepMs: 600};
+const TR_COLOURS = 6;                                        // release lines take tr-line-1 to tr-line-6 in order, and round again
+
+// A line as the map draws it: straight runs and quarter turns, how long it is, and where any distance along it falls.
+// Pure: no page, no reading.
+function trPath(x, y) {
+  const p = {parts: [], length: 0, x, y, x0: x, y0: y};
+  p.to = (x1, y1) => { const len = Math.hypot(x1 - p.x, y1 - p.y); if (len > 0.01) { p.parts.push({k: "L", x0: p.x, y0: p.y, x1, y1, at: p.length, len}); p.length += len; } p.x = x1; p.y = y1; return p; };
+  p.arc = (cx, cy, r, a0, a1) => { const len = r * Math.abs(a1 - a0); p.parts.push({k: "A", cx, cy, r, a0, a1, at: p.length, len}); p.length += len; p.x = cx + r * Math.cos(a1); p.y = cy + r * Math.sin(a1); return p; };
+  p.at = d => {
+    d = Math.max(0, Math.min(p.length, d));
+    for (const s of p.parts) if (d <= s.at + s.len + 1e-9) {
+      const f = s.len ? (d - s.at) / s.len : 1;
+      if (s.k === "L") return {x: s.x0 + (s.x1 - s.x0) * f, y: s.y0 + (s.y1 - s.y0) * f};
+      const a = s.a0 + (s.a1 - s.a0) * f; return {x: s.cx + s.r * Math.cos(a), y: s.cy + s.r * Math.sin(a)};
+    }
+    return {x: p.x, y: p.y};
+  };
+  p.atX = x1 => { for (const s of p.parts) if (s.k === "L" && Math.abs(s.y0 - s.y1) < 0.01 && x1 >= Math.min(s.x0, s.x1) - 0.01 && x1 <= Math.max(s.x0, s.x1) + 0.01) return s.at + Math.abs(x1 - s.x0); return null; };
+  p.d = () => "M" + p.x0.toFixed(1) + " " + p.y0.toFixed(1) + p.parts.map(s => s.k === "L" ? " L" + s.x1.toFixed(1) + " " + s.y1.toFixed(1)
+    : " A" + s.r + " " + s.r + " 0 0 " + (s.a1 > s.a0 ? 1 : 0) + " " + (s.cx + s.r * Math.cos(s.a1)).toFixed(1) + " " + (s.cy + s.r * Math.sin(s.a1)).toFixed(1)).join("");
+  return p;
+}
+// Words a label is cut to, at a width, by a rough measure of the letters (the page wraps and clips them too): the
+// plan uses it to keep each label in its own box, and the tests use it to check that no two boxes meet.
+const trWide = (text, px) => String(text).length * px;
+function transitPlan(shape, wide, T) {
+  // Where everything on the map stands, from the factory's shape and the width there is, and from nothing else.
+  // The same shape and width always give the same plan. Every label has a box, and no box meets another or a line.
+  T = T || TRANSIT;
+  const lines = shape.lines || [], door = shape.front_door || [], up = Math.ceil(lines.length / 2), down = Math.floor(lines.length / 2);
+  const tested = door.some(s => s.kind === "checks"), reviewed = door.some(s => s.kind === "review");
+  const hops = [...(shape.hoppers || []).map(h => ({id: h.id, name: h.id, place: "hopper|" + h.id, person: h.pick_up !== "agent"})), {id: null, name: "Pull requests", place: "prs", person: false}];
+  const bundle = (Math.max(up, down, 1) - 1) * T.legStep, pw = T.ring + bundle, top = 40, funnelTop = top + 56, spout = funnelTop + T.hopperH;
+  // The main line, low enough for the hoppers above its start and for every release line drawn above it.
+  const M = Math.max(spout + 90, top + 28 + up * T.row);
+  const main = [{key: "built", name: "Built here", note: "by people and agents"}];
+  if (tested) main.push({key: "tests", name: "Tests", note: "automated tests"});
+  if (reviewed) main.push({key: "review", name: "Review", note: "independent review"});
+  const hx = hops.map((h, i) => T.side + T.hopperW / 2 + i * T.hopperStep), builtX = hx[hx.length - 1] + 70;
+  // The release lines lay their stations from the right, all ending at one place; the longest at no less than the
+  // least spacing. The main line keeps its comfortable spacing unless that would leave them too little room.
+  const longest = Math.max(0, ...lines.map(l => (l.stations || []).length));
+  const reach = ms => builtX + Math.max(main.length, 2) * ms + bundle + Math.max(bundle / 2 + T.firstGap + longest * T.minSpacing + 64, 380);
+  const ms = reach(T.spacing) <= wide ? T.spacing : Math.max(T.mainMin, T.spacing - (reach(T.spacing) - wide) / main.length);
+  const W = Math.ceil(Math.max(wide, reach(ms))), mergeX = builtX + Math.max(main.length, 2) * ms + bundle, terminusX = W - 66, sendX = builtX + Math.max(1, main.length - 1) * ms;      // with no station to send work back, the loop still comes round to where it is rebuilt
+  main.forEach((s, i) => { s.x = builtX + i * ms; });
+  const plan = {W, M, top, ms, mergeX, pw, bundle, terminusX, main, hops, tested, reviewed, rows: [], boxes: [], paths: {}, anchors: {}, spout, funnelTop, sendX};
+  const box = (kind, x, y, w, h, extra) => { const b = {kind, x, y, w, h, ...extra}; plan.boxes.push(b); return b; };
+  // The main line: down from the first hopper's spout, round the corner, and along to the interchange.
+  const r0 = 30, mainPath = trPath(hx[0], spout).to(hx[0], M - r0).arc(hx[0] + r0, M - r0, r0, Math.PI, Math.PI / 2).to(mergeX, M);
+  plan.paths.main = mainPath;
+  hops.forEach((h, i) => { h.x = hx[i]; if (i) plan.paths["hop:" + i] = trPath(hx[i], spout).to(hx[i], M); h.path = i ? "hop:" + i : "main"; h.joins = mainPath.atX(hx[i]) ?? 0;
+    box("hopper-name", hx[i] - (T.hopperStep - 6) / 2, top + 16, T.hopperStep - 6, 34, {of: h.place}); });
+  box("zone", T.side, top - 12, 200, 14);
+  main.forEach((s, i) => { s.d = mainPath.atX(s.x); box("station", s.x - Math.min(130, ms - 4) / 2, M + 22, Math.min(130, ms - 4), T.labelH, {of: s.key}); plan.anchors[s.key] = {path: "main", d: s.d, first: T.firstQueue, floor: i ? main[i - 1].d + 22 : mainPath.atX(builtX - 40)}; });
+  const lastMain = main[main.length - 1];
+  plan.anchors.merge = {path: "main", d: mainPath.atX(mergeX), first: pw / 2 + 10, floor: lastMain.d + 22};
+  // The interchange's name, above and to the left of it: lines leave it above and below.
+  const mergeRight = mergeX - pw / 2 - 8, mergeW = Math.max(60, Math.min(100, mergeRight - (sendX + 10)));
+  plan.mergeLabel = box("merge", mergeRight - mergeW, M - 64, mergeW, 52);
+  // The rework loop: back over the main line, from the last station that can send work back, to where it is rebuilt.
+  const loopTop = M - 62, rl = 20;
+  plan.paths.loop = trPath(sendX, M - 16).to(sendX, loopTop + rl).arc(sendX - rl, loopTop + rl, rl, 0, -Math.PI / 2).to(builtX + rl, loopTop).arc(builtX + rl, loopTop + rl, rl, -Math.PI / 2, -Math.PI).to(builtX, M - 16);
+  plan.loopLabel = box("loop", builtX + 10, loopTop - 24, Math.max(40, sendX - builtX - 20), 16);
+  plan.anchors.loop = {path: "loop", d: plan.paths.loop.length - 4, first: 12, floor: 10};
+  // The bin: a chute down off the main line before the interchange, clear of the lines that leave it below.
+  const chuteX = Math.min(mergeX - pw / 2 - 14, Math.max(lastMain.x + Math.min(130, ms - 4) / 2 + 8, Math.min(mergeX - 75, mergeX - bundle / 2 - 52))), binTop = M + 22 + T.labelH + 24;
+  plan.bin = {x: chuteX, top: binTop, show: !!shape.bin};
+  if (shape.bin) { plan.paths.chute = trPath(chuteX, M + 5).to(chuteX, binTop + 6); plan.chuteJoins = mainPath.atX(chuteX); box("bin", chuteX - 40, binTop + T.binH + 6, 80, 34); }
+  // "No release": a short grey stub out of the interchange, and its terminus.
+  const noneX = mergeX + pw / 2 + 106;
+  plan.paths.none = trPath(mergeX + pw / 2, M).to(noneX, M);
+  plan.none = {x: noneX};
+  box("none", noneX + 18, M - 16, 190, 48);
+  // Each release line on a row of its own: the first above the main line, the next below, and so outwards.
+  lines.forEach((line, i) => {
+    const above = i % 2 === 0, k = Math.floor(i / 2) + 1, y = above ? M - k * T.row : M + k * T.row, n = above ? up : down;
+    const legX = mergeX + ((n - 1) / 2 - (k - 1)) * T.legStep, stations = line.stations || [], ns = stations.length;
+    const firstMin = mergeX + bundle / 2 + T.firstGap, s = ns ? Math.max(T.minSpacing, Math.min(T.spacing, (terminusX - firstMin) / ns)) : 0;
+    const path = trPath(legX, M + (above ? -1 : 1) * (T.pillH / 2 - 4)).to(legX, y + (above ? T.corner : -T.corner))
+      .arc(legX + T.corner, y + (above ? T.corner : -T.corner), T.corner, Math.PI, above ? Math.PI * 1.5 : Math.PI / 2).to(terminusX, y);
+    const id = "line:" + i, w = Math.min(130, (ns ? s : 150) - 8), row = {line, i, id, y, above, legX, s, colour: "tr-line-" + (i % TR_COLOURS + 1), stations: [], gate: -1};
+    plan.paths[id] = path;
+    stations.forEach((st, j) => {
+      const x = terminusX - (ns - j) * s, gate = st.kind === "gate";
+      row.stations.push({id: st.id, x, d: path.atX(x), gate, key: id + ":" + j});
+      if (gate && row.gate < 0) row.gate = j;
+      box(gate ? "gate" : "station", x - w / 2, y + 22, w, T.labelH, {of: id + ":" + j});
+    });
+    row.terminus = {x: terminusX, d: path.atX(terminusX)};
+    box("terminus", terminusX - w / 2, y + 22, w, T.labelH, {of: id});
+    // Its tag, near where it leaves the interchange, between it and the line nearer the main one; two lines high
+    // for a line that batches (what its batch is waiting for is said there).
+    const tagX = mergeX + bundle / 2 + 24, tagH = T.tagH * 2 - 2;
+    row.tag = box("tag", tagX, above ? y + 22 + T.labelH + 6 : y - 20 - tagH, Math.min(W - 20 - tagX, 560), tagH, {of: id});
+    const floorOf = j => j > 0 ? row.stations[j - 1].d + 22 : 14;
+    row.stations.forEach((st, j) => { plan.anchors[st.key] = {path: id, d: st.d, first: T.firstQueue, floor: floorOf(j)}; });
+    plan.anchors[id + ":end"] = {path: id, d: row.terminus.d, first: T.firstQueue, floor: floorOf(ns)};
+    plan.rows.push(row);
+  });
+  const lowest = Math.max(M + 22 + T.labelH, shape.bin ? binTop + T.binH + 40 : 0, ...plan.rows.map(r => r.y + 22 + T.labelH));
+  plan.H = Math.ceil(lowest + 24);
+  return plan;
+}
+// Where a change stands, as the factory's layouts name it (liveLayout, pastLayout), on the map: in a station (a ring
+// counts it), in a queue on a line behind the station it waits for, or at an end it has reached (the bin, a
+// terminus, "no release"). Pure: the plan and the name of the place, nothing else.
+function trPlace(where, plan) {
+  const ring = key => ({kind: "ring", anchor: key}), queue = (anchor, tone, group) => ({kind: "queue", anchor, tone: tone || "", group: group || 0});
+  const row = id => plan.rows.find(r => r.line.id === id), main = key => plan.main.some(s => s.key === key);
+  const atDoor = which => main(which) ? ring(which) : main("tests") ? ring("tests") : main("review") ? ring("review") : queue("merge", "", 2);
+  if (!where) return null;
+  if (where === "in:tests") return atDoor("tests");
+  if (where === "in:review") return atDoor("review");
+  if (where === "back") return queue("loop", "back");
+  if (where === "hold:review") return main("review") ? queue("review", "person") : main("tests") ? queue("tests", "person") : queue("merge", "person", 1);
+  if (where === "ready") return queue("merge", "person");
+  if (where === "bin") return plan.bin.show ? {kind: "end", end: "bin"} : null;
+  if (where === "out") return {kind: "end", end: "none"};
+  if (where.startsWith("hopper:")) return null;              // a request: counted on its hopper, not drawn as a change
+  const [kind, id, k] = where.startsWith("in:gate:") ? ["in:gate", where.slice(8)] : where.startsWith("in:st:") ? ["in:st", ...where.slice(6).split(/:(?=\d+$)/)] : [where.split(":")[0], where.slice(where.indexOf(":") + 1)];
+  const r = row(id);
+  if (!r) return null;
+  const end = r.id + ":end", first = r.stations.length ? r.stations[0].key : end;
+  const holds = r.gate >= 0 ? r.stations[r.gate].key : r.stations.length ? r.stations[r.stations.length - 1].key : end;      // a line with no gate is held before its last station
+  if (kind === "gate" || kind === "in:gate") return queue(holds, "person");
+  if (kind === "wait") return queue(first, "");
+  if (kind === "undone") return queue(end, "person");
+  if (kind === "dock") return {kind: "end", end: r.id};
+  if (kind === "in:st") return r.stations[Number(k)] ? ring(r.stations[Number(k)].key) : queue(first, "");
+  return null;
+}
+// What the map shows at the moment shown, worked out from the factory's own reading of it (`facts`, from
+// transitFacts): the number in each ring, the dots queued behind each station, what each hopper, the bin and each
+// terminus says, and the "needs a person" board. Pure: no page. A change is counted where the factory drawing puts
+// its crate, and nowhere else.
+function transitCounts(plan, facts, shapeNow) {
+  const rings = {}, queues = {}, at = {}, board = [], lines = shapeNow.lines || [];
+  for (const s of plan.main) rings[s.key] = 0;
+  for (const r of plan.rows) for (const st of r.stations) rings[st.key] = 0;
+  const by = {};
+  for (const c of facts.crates) {
+    const place = trPlace(c.where, plan);
+    (by[c.where] = by[c.where] || []).push(c);
+    if (!place) continue;
+    at[c.id] = place;
+    if (place.kind === "ring") rings[place.anchor] = (rings[place.anchor] || 0) + 1;
+    if (place.kind === "queue") {
+      // A change on a line that batches waits for a person when its batch is held, would be held, or failed.
+      const tone = place.tone || (c.tone === "wait" || c.tone === "stop" ? "person" : "");
+      (queues[place.anchor] = queues[place.anchor] || []).push({c, tone, group: place.group, age: facts.age ? facts.age(c) : 0});
+    }
+  }
+  // Oldest nearest the station: a group nearer than the next, and in each, the one that came first.
+  for (const a in queues) queues[a].sort((p, q) => p.group - q.group || p.age - q.age);
+  const n = where => (by[where] || []).length, ids = list => list.map(c => c.commit ? String(c.n) : "#" + c.n);
+  const w = facts.waited || {};
+  const funnels = {};
+  for (const h of plan.hops) funnels[h.place] = w[h.place] == null ? null : w[h.place];
+  // Needs a person: every place on this floor where one can be needed, each with how many and which.
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  for (const h of plan.hops) if (h.person && h.id != null) {
+    const here = (by["hopper:" + h.id] || []).filter(c => !(c.data && c.data.start === true));
+    board.push({key: "hopper|" + h.id, label: cap(h.name) + " · waiting for a go-ahead", n: here.length, ids: ids(here), person: true});
+  }
+  board.push({key: "review", label: (plan.reviewed ? "Review" : "Front door") + " · needs a person's review", n: n("hold:review"), ids: ids(by["hold:review"] || []), person: true});
+  board.push({key: "merge", label: "Merge · waiting for a person to merge", n: n("ready"), ids: ids(by.ready || []), person: true});
+  for (const r of plan.rows) {
+    const id = r.line.id, held = by["gate:" + id] || [], since = facts.heldFor ? facts.heldFor(id) : null;
+    board.push({key: "gate|" + id, label: cap(id) + (r.gate >= 0 ? " gate · held for release" : " · held for a person"), n: held.length,
+      ids: ids(held).map((x, i) => i === held.length - 1 && since ? x + " held " + since : x), person: true});
+    const asked = (by["wait:" + id] || []).filter(c => c.tone === "wait" || c.tone === "stop");
+    if (asked.length) board.push({key: "batch|" + id, label: cap(id) + " batch · a person is asked", n: asked.length, ids: ids(asked), person: true});
+    const now = facts.lines ? facts.lines.find(l => l.line === id) : null;
+    if (now && Array.isArray(now.stopped_by) && now.stopped_by.length) board.push({key: "alert|" + id, label: cap(id) + " · an open alert stops it", n: now.stopped_by.length, ids: now.stopped_by.map(x => "#" + x.number), person: true});
+  }
+  board.push({key: "back", label: "Sent back · going round again", n: n("back"), ids: ids(by.back || []), person: false});
+  const undone = plan.rows.flatMap(r => by["undone:" + r.line.id] || []);
+  board.push({key: "undone", label: "Undone after release", n: undone.length, ids: ids(undone), person: true});
+  const total = board.filter(b => b.person).reduce((sum, b) => sum + b.n, 0);
+  const gateHeld = {};
+  for (const r of plan.rows) gateHeld[r.line.id] = n("gate:" + r.line.id) > 0;
+  return {rings, queues, at, funnels, bin: w.bin == null ? null : w.bin, completed: facts.completed, done: facts.done, unsure: facts.unsure, loop: n("back"),
+    board, total, gateHeld, by: Object.fromEntries(Object.entries(by).map(([k, v]) => [k, v.length]))};
+}
+// The moment shown, read the way the factory drawing reads it. Now: liveLayout, the reading's own numbers on the
+// hoppers and the bin (nowTallies), and what the whole kept history has released. Then (a step of the history):
+// pastLayout at that step, as the factory sets it down. Before the first step (`at` = -1, when play starts):
+// nothing, as the factory starts from nothing.
+function transitFacts() {
+  const before = at === -1, then = !before && at != null && past && past.steps.length, laid = then ? pastLayout(at) : null;
+  const sums = laid || (!before && past && past.steps.length ? pastLayout(past.steps.length - 1) : null);
+  const index = then ? at : null, touched = new Map();
+  if (then) past.steps.forEach((s, i) => { if (i > at) return; if (s.change != null) touched.set("c" + s.change, i); for (const k of s.carries || []) touched.set("c" + k, i); });
+  // Oldest first: now, by how long each has waited where it is; then, by the step that last moved it.
+  const age = c => then ? (touched.has(c.id) ? touched.get(c.id) : -1) : c.data && c.data.since ? Date.parse(c.data.since) || 0 : c.data && c.data.waited_hours != null ? -c.data.waited_hours : 0;
+  const heldFor = id => {
+    if (then) { for (let i = at; i >= 0; i--) { const s = past.steps[i]; if (s.line === id && s.step === "held") return trSpan(Date.parse(past.steps[at].when) - Date.parse(s.when)); if (s.line === id) return null; } return null; }
+    const l = state && (state.lines || []).find(x => x.line === id); return l && l.now && l.now.what === "held" ? l.now.ago : null;
+  };
+  return {then: !!then, before, index, step: then ? past.steps[at] : null, crates: before ? [] : laid ? laid.crates : liveLayout(), waited: before ? {} : laid ? laid.waited : nowTallies(),
+    completed: before ? {} : sums ? sums.completed : past ? {} : null, done: before ? 0 : sums ? sums.done : null, unsure: before ? 0 : sums ? sums.unsure : 0,
+    gates: laid ? laid.gates : null, lines: then || before ? null : state ? state.lines || [] : null, age, heldFor};
+}
+// The numbers on the hoppers, the pull-request hopper and the bin now: the reading's own, as the factory drawing
+// writes them on its funnels and its skip (build: `waiting ? waiting.length : null`, `(state.open || []).length`,
+// `bin.items.length`). By the same names the history uses for them then (pastLayout's `waited`).
+function nowTallies() {
+  const out = {prs: state ? (state.open || []).length : null}, bin = state && state.hoppers ? state.hoppers.bin : null;
+  for (const h of (shape && shape.hoppers) || []) { const now = state && state.hoppers && state.hoppers.hoppers ? state.hoppers.hoppers.find(f => f.id === h.id) : null; out["hopper|" + h.id] = now ? now.waiting.length : null; }
+  out.bin = bin ? bin.items.length : null;
+  return out;
+}
+const trSpan = ms => { const m = Math.round(ms / 60000); return m < 1 ? "under a minute" : m < 60 ? m + " min" : m < 60 * 36 ? (Math.round(m / 6) / 10) + " hours" : Math.round(m / 1440) + " days"; };
+// A line's stations by name, as the factory names them, for the history's "stopped at a station" (pastLayout reads
+// G.stations): the same as build() writes, word for word.
+const trStations = line => line.stations.map((st, k) => ({id: st.id, spot: st.kind === "gate" && st.gate ? "in:gate:" + line.id : "in:st:" + line.id + ":" + k, gate: st.kind === "gate" && !!st.gate}));
+
+/* ── the Transit drawing, on the page ──────────────────────────────────────── */
+let tr = null;                                               // the map as it is drawn: its plan and its parts
+function transitBuild() {
+  sayUnattended();
+  const stage = document.getElementById("stage"), below = document.getElementById("transit-below"), plan = transitPlan(shape, Math.max(320, Math.round(stage.clientWidth || 1200)));
+  document.getElementById("key").hidden = true;
+  // The factory drawing's own parts are not on the page: its functions that read them find nothing to do.
+  svg = null; crateLayer = null; rackLayer = null; moreLayer = null; crates = new Map(); where = new Map(); spots = {}; lamps = {}; counts = {}; arms = {}; tally = {}; quietSaid = {}; fitted = [];
+  G = {stations: {}};
+  for (const line of shape.lines) G.stations[line.id] = trStations(line);
+  for (const line of shape.lines) { const st = line.stations.find(s => s.kind === "gate" && s.gate); if (st) gates[line.id] = {line, st}; }
+  const map = el("div", "tr-map"), wrap = add(el("div", "tr-wrap"), map), T = TRANSIT;
+  map.style.width = plan.W + "px"; map.style.height = plan.H + "px";
+  const m = S("svg", {class: "tr-svg", width: plan.W, height: plan.H, viewBox: `0 0 ${plan.W} ${plan.H}`, "aria-hidden": "true"});
+  m.style.width = plan.W + "px"; m.style.height = plan.H + "px";
+  const lineLayer = S("g"), flowLayer = S("g"), markLayer = S("g"), dotLayer = S("g", {class: "tr-dots"});
+  const stroke = (p, cls) => S("path", {d: p.d(), class: cls});
+  // The lines, each in its colour, and over each the small dots that run the way work moves.
+  for (const [i, h] of plan.hops.entries()) if (i) lineLayer.append(stroke(plan.paths["hop:" + i], "tr-line tr-main"));
+  lineLayer.append(stroke(plan.paths.main, "tr-line tr-main"), stroke(plan.paths.none, "tr-line tr-quiet"));
+  if (plan.bin.show) lineLayer.append(stroke(plan.paths.chute, "tr-line tr-quiet"));
+  for (const r of plan.rows) { const p = stroke(plan.paths[r.id], "tr-line"); p.style.stroke = "var(--" + r.colour + ")"; lineLayer.append(p); }
+  for (const name in plan.paths) if (name !== "loop") flowLayer.append(stroke(plan.paths[name], "tr-flow"));
+  flowLayer.append(stroke(plan.paths.loop, "tr-loop"));
+  m.append(lineLayer, flowLayer, markLayer, dotLayer);
+  tr = {plan, map, m, markLayer, dotLayer, rings: {}, gates: {}, labels: {}, dots: new Map(), tip: null, funnels: {}, shown: null};
+  // Hoppers: a funnel each, with what waits in it, and a short line from its spout onto the main line.
+  const say = (x, y, w, cls, kids, label, open, place) => {
+    // A label on the map, under or beside what it names: a real button when it opens a window, plain words otherwise.
+    const b = el(open ? "button" : "div", "tr-label " + cls); if (open) { b.type = "button"; b.addEventListener("click", () => { deeper = false; nextPlace = place || null; open(); nextPlace = null; }); }
+    b.style.left = x + "px"; b.style.top = y + "px"; b.style.width = w + "px"; add(b, ...kids); if (label) b.setAttribute("aria-label", label); map.append(b); return b;
+  };
+  add(map, Object.assign(el("div", "tr-zone", "What comes in"), {}));
+  map.lastChild.style.left = T.side + "px"; map.lastChild.style.top = (plan.top - 12) + "px";
+  for (const h of plan.hops) {
+    const x = h.x, y = plan.funnelTop, w = T.hopperW, hh = T.hopperH;
+    markLayer.append(S("polygon", {class: "tr-funnel", points: `${x - w / 2},${y} ${x + w / 2},${y} ${x + w * .12},${y + hh * .7} ${x + w * .12},${y + hh} ${x - w * .12},${y + hh} ${x - w * .12},${y + hh * .7}`}));
+    const count = S("text", {class: "tr-funnel-n", x, y: y + 19, "text-anchor": "middle"}, "");
+    markLayer.append(count); tr.funnels[h.place] = count;
+    const words = h.id == null ? "finished work" : h.person ? "needs a go-ahead" : "starts by itself";
+    tr.labels[h.place] = say(x - (T.hopperStep - 6) / 2, plan.top + 16, T.hopperStep - 6, "tr-hop", [el("b", null, h.name), el("span", "tr-note", words)], null,
+      () => trOpenHopper(h), h.place);
+  }
+  // The main line's stations, its interchange, "no release", the bin and the rework loop.
+  for (const s of plan.main) {
+    const g = S("g", {class: "tr-ring"}); add(g, S("circle", {cx: s.x, cy: plan.M, r: (T.ring - T.ringEdge) / 2}), tr.rings[s.key] = S("text", {x: s.x, y: plan.M + 4.5, "text-anchor": "middle"}, ""));
+    markLayer.append(g);
+    const w = Math.min(130, plan.ms - 4);
+    tr.labels[s.key] = say(s.x - w / 2, plan.M + 22, w, "tr-st", [el("b", null, s.name), el("span", "tr-note", s.note), el("span", "tr-wait")], null, () => trOpenMain(s.key), s.key);
+  }
+  markLayer.append(S("rect", {class: "tr-pill", x: plan.mergeX - plan.pw / 2 + T.ringEdge / 2, y: plan.M - T.pillH / 2 + T.ringEdge / 2, width: plan.pw - T.ringEdge, height: T.pillH - T.ringEdge, rx: 12}));
+  tr.labels.merge = say(plan.mergeLabel.x, plan.mergeLabel.y, plan.mergeLabel.w, "tr-st tr-right", [el("b", null, "Merge"), el("span", "tr-note", "accepted"), el("span", "tr-wait")], null, () => trOpenMain("merge"), "merge");
+  markLayer.append(S("circle", {class: "tr-none-end", cx: plan.none.x, cy: plan.M, r: 5}));
+  tr.labels.none = say(plan.none.x + 18, plan.M - 16, 190, "tr-st tr-left", [el("b", null, "No release"), el("span", "tr-note", "nothing to ship"), el("span", "tr-wait")], null, () => trOpenMain("done"), "done");
+  if (plan.bin.show) {
+    const x = plan.bin.x, y = plan.bin.top, w = T.binW, h = T.binH;
+    markLayer.append(S("polygon", {class: "tr-bin", points: `${x - w / 2},${y} ${x + w / 2},${y} ${x + w / 2 - w * .16},${y + h} ${x - w / 2 + w * .16},${y + h}`}));
+    tr.binN = S("text", {class: "tr-bin-n", x, y: y + 23, "text-anchor": "middle"}, ""); markLayer.append(tr.binN);
+    tr.labels.bin = say(x - 40, y + h + 6, 80, "tr-st", [el("b", null, "Bin"), el("span", "tr-note", "dropped")], null, () => trOpenBin(), "bin");
+  }
+  tr.labels.loop = say(plan.loopLabel.x, plan.loopLabel.y, plan.loopLabel.w, "tr-loop-label", [], null, () => trOpenMain("built"), "built");
+  // The release lines: a tag where each leaves the interchange, its stations, its gate, and its terminus.
+  for (const r of plan.rows) {
+    const line = r.line, tag = r.tag, name = el("b", "tr-tag-name", line.id);
+    name.style.background = "var(--" + r.colour + ")";
+    const feeds = el("span", "tr-feeds"), batch = el("span", "tr-batch");
+    feeds.append("takes changes to ", el("code", null, short(line.feeds.slice(0, 3).join(", ") + (line.feeds.length > 3 ? ", +" + (line.feeds.length - 3) : ""), 60)));
+    tr.labels[r.id + ":tag"] = say(tag.x, tag.y, tag.w, "tr-tag" + (r.above ? "" : " tr-tag-low"), [add(el("span", "tr-tag-top"), name, feeds), batch], null, () => trOpenLine(line), "completed|" + line.id);
+    r.stations.forEach((st, j) => {
+      const w = Math.min(130, r.s - 8), x = st.x, y = r.y, def = line.stations[j];
+      if (st.gate) {
+        const bar = S("rect", {class: "tr-gate", x: x - T.gateW / 2 + 1.5, y: y - T.gateH / 2 + 1.5, width: T.gateW - 3, height: T.gateH - 3, rx: 3});
+        markLayer.append(bar); tr.gates[line.id] = bar;
+        tr.labels[st.key] = say(x - w / 2, y + 22, w, "tr-st", [el("b", null, "Gate"), el("span", "tr-note", def.gate && def.gate.unattended ? "releases by itself" : "a person releases"), el("span", "tr-wait")], null,
+          () => def.gate ? openGate(line, def) : trOpenStation(line, def), def.gate ? "gate|" + line.id : "station|" + line.id + "|" + def.id);
+      } else {
+        const g = S("g", {class: "tr-ring"}); add(g, S("circle", {cx: x, cy: y, r: (T.ring - T.ringEdge) / 2}), tr.rings[st.key] = S("text", {x, y: y + 4.5, "text-anchor": "middle"}, ""));
+        markLayer.append(g);
+        tr.labels[st.key] = say(x - w / 2, y + 22, w, "tr-st", [el("b", null, short(def.id, 18)), el("span", "tr-note", WHAT[def.id.toLowerCase()] || ""), el("span", "tr-wait")], null, () => trOpenStation(line, def), "station|" + line.id + "|" + def.id);
+      }
+    });
+    const t = S("g", {class: "tr-end"}), tx = r.terminus.x;
+    add(t, S("circle", {cx: tx, cy: r.y, r: 13}), S("circle", {cx: tx, cy: r.y, r: 7.5}));
+    t.style.fill = "var(--" + r.colour + ")"; t.style.stroke = "var(--" + r.colour + ")";
+    markLayer.append(t);
+    const w = Math.min(130, (r.stations.length ? r.s : 150) - 8);
+    tr.labels[r.id] = say(tx - w / 2, r.y + 22, w, "tr-st tr-term", [el("b", null, "Live"), el("span", "tr-note tr-done"), el("span", "tr-wait")], null, () => trOpenLine(line), "completed|" + line.id);
+  }
+  if (shape.lines_error) say(plan.mergeX + 40, plan.M + 40, 420, "tr-note-box", [el("span", null, "The factory file's lines cannot be used: " + short(shape.lines_error, 150))]);
+  map.prepend(m);
+  tr.tip = el("div", "tr-tip"); tr.tip.setAttribute("role", "tooltip"); tr.tip.id = "tr-tip"; tr.tip.hidden = true; map.append(tr.tip);
+  stage.replaceChildren(wrap);
+  // Under the playback bar: who is needed, and the key.
+  tr.board = el("section", "tr-board"); tr.board.setAttribute("aria-label", "Needs a person");
+  below.replaceChildren(tr.board, trKey());
+  below.hidden = false;
+  document.getElementById("followbox").hidden = true;
+}
+function trKey() {
+  // The key: each mark on the map, drawn as the map draws it, with what it means.
+  const box = el("section", "tr-key"), sw = (cls, d) => { const s = S("svg", {class: "tr-sw " + cls, viewBox: "0 0 28 28", "aria-hidden": "true"}); s.append(...d); return s; };
+  box.setAttribute("aria-label", "Key"); box.append(el("h2", null, "Key"));
+  const rows = [[sw("", [S("polygon", {class: "tr-funnel", points: "2,4 26,4 17,15 17,24 11,24 11,15"})]), "Hopper: requests waiting to start"],
+    [sw("", [S("circle", {class: "tr-dot-k", cx: 14, cy: 14, r: 4.5})]), "One change, queued or on the move"],
+    [sw("tr-ring", [S("circle", {cx: 14, cy: 14, r: 11}), S("text", {x: 14, y: 18.5, "text-anchor": "middle"}, "3")]), "Changes at a station: being tested or reviewed"],
+    [sw("", [S("circle", {class: "tr-dot-k tr-person", cx: 14, cy: 14, r: 4.5})]), "Amber: waiting for a person, and nothing else"],
+    [sw("", [S("rect", {class: "tr-gate", x: 9, y: 3, width: 10, height: 22, rx: 3})]), "Gate: a person releases (amber while it holds)"],
+    [sw("", [S("path", {class: "tr-loop-k", d: "M2 14 H26"})]), "Rework loop: sent back to whoever built it"],
+    [sw("", [S("circle", {class: "tr-dot-k tr-back", cx: 14, cy: 14, r: 4.5})]), "A change going round the rework loop"],
+    [sw("", [S("circle", {class: "tr-dot-k tr-draft", cx: 14, cy: 14, r: 4.5})]), "A draft"],
+    [sw("", [S("polygon", {class: "tr-bin", points: "4,6 24,6 21,24 7,24"})]), "Bin: dropped changes land here"],
+    [sw("tr-end-k", [S("circle", {cx: 14, cy: 14, r: 11}), S("circle", {cx: 14, cy: 14, r: 6})]), "Terminus: released, with how many"],
+    [sw("", [S("path", {class: "tr-line-k", d: "M2 14 H26"}), S("path", {class: "tr-flow-k", d: "M2 14 H26"})]), "Moving dots on a line show its direction"]];
+  const grid = el("div", "tr-key-grid");
+  for (const [s, words] of rows) grid.append(add(el("div"), s, el("span", null, words)));
+  box.append(grid);
+  return box;
+}
+// The windows the map's places open: the same windows, with the same words, as the factory drawing's own.
+function trOpenMain(key) {
+  const door = (shape.front_door || []), st = door.find(s => s.kind === (key === "tests" ? "checks" : "review")), reviewed = door.some(s => s.kind === "review");
+  if (key === "built") return drawer("Built here", [["What it is", "Where a request becomes a change: a person, or their agent, or the factory's builder writes it and opens a pull request."],
+    ["Sent back", "A change that fails its tests or its review comes round the rework loop to here, and waits until a new version is pushed."]], null, {title: "Sent back, waiting to be reworked", items: placedAt("back").map(c => ({...c, open: () => openChange(c)}))}, null, "built");
+  if (key === "tests" && st) return drawer("Tests (“" + st.id + "”)", [["What it does", "Runs the project's checks on every change."], ["Must pass", st.requires], ["A change that fails", "Goes round the rework loop, back to whoever built it."]],
+    null, {title: "Here now", items: placedAt("tests").concat(!reviewed ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))}, null, "tests");
+  if (key === "review" && st) return drawer("Review (“" + st.id + "”)", [["What it does", "A reviewer who did not write the change reads it."], ["Automatic reviewer", st.automatic_reviewer ? "Yes. Its pass counts for: " + st.automatic_passes.join(", ") + ". A higher-risk change still needs a person." : "No: a person or their agent records each review."],
+    ["Skipped for", st.skipped_when_only && st.skipped_when_only.length ? "Changes that touch only: " + st.skipped_when_only.slice(0, 8).join(", ") : null], ["Sent back", "Goes round the rework loop."]],
+    null, {title: "Here now", items: placedAt("review").concat(placedAt("hold:review")).map(c => ({...c, open: () => openChange(c)}))}, null, "review");
+  if (key === "merge") return drawer("Merge", [["What it is", "Where a change that has passed is accepted onto the branch. From here it rides to the line that releases it, or it is done."],
+    ["Waiting before it", "Changes that have passed their tests and their review, and are waiting for a person to merge them. The factory does not merge by itself."]], null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))}, null, "merge");
+  if (key === "done") return drawer("Done: no release needed", [["What it is", "A change that was accepted and that no release line carries: a document, a test, a setting. It is finished the moment it is accepted."],
+    ["The count under it", "The changes the kept history shows needed no release: no release carried them, and every line that was releasing when they were accepted has decided a release since, without them."],
+    ["“More, release not known”", "Changes no kept release carried, where the history cannot say why: accepted before a line's releases were first on record, or with no release decided since."]], null, null, null, "done");
+}
+function trOpenHopper(h) {
+  if (h.id == null) return drawer("Hopper: pull requests", [["What it is", "The front door for finished work: a change that a person, their agent, or the factory's builder has written and opened as a pull request."], ["The number on it", "Pull requests that are open now."]], null,
+    {title: "Open now", items: ((state && state.open) || []).map(c => ({...c, open: () => openChange(c)}))}, null, "prs");
+  const def = (shape.hoppers || []).find(x => x.id === h.id) || {}, now = state && state.hoppers && state.hoppers.hoppers ? state.hoppers.hoppers.find(f => f.id === h.id) : null, waiting = now ? now.waiting : null;
+  drawer("Hopper: " + h.id, [["What it is", "Where requests wait before anybody works on them (the label “" + def.label + "”)."],
+    ["Who may start work", h.person ? "Each waits for a person to give the go-ahead." : "An agent may start on these by itself."], ["Also", def.takes_leftovers ? "A review's leftover points land here." : null]], null,
+    {title: waiting ? plural(waiting.length, "request") + " waiting" : "Waiting", items: (waiting || []).map(w => ({...w, open: () => openRequest(w, h.id)}))}, null, h.place);
+}
+function trOpenBin() {
+  const bin = state && state.hoppers ? state.hoppers.bin : null;
+  drawer("The bin", [["What it is", "Where work lands when the line could not sort it. Each item waits for a person to decide. What a person put here, a person can take out again; what the factory put here leaves when its cause is dealt with."]], null,
+    {title: bin ? plural(bin.items.length, "item") + " waiting for a person" : "Waiting", items: ((bin && bin.items) || []).map(i => ({...i, open: () => i.change ? openStuck(i) : openRequest(i, "the bin")}))}, null, "bin");
+}
+function trOpenStation(line, st) { drawer("Station: " + st.id, [["Line", line.id], ["What it is", "A step of this line's own. The project decides what happens here."]], null, null, null, "station|" + line.id + "|" + st.id); }
+function trOpenLine(line) {
+  const now = state && state.lines ? state.lines.find(l => l.line === line.id) : null, b = batchOf(line.id);
+  if (b) return openBatch(line.id, b);
+  drawer("Line “" + line.id + "”: completed", [["Fed by", line.feeds.slice(0, 12)], ["Right now", lineNow(line.id)], ["Last released", now && now.last_released ? now.last_released.ago + " ago" + (now.last_released.by_hand ? ", started by a person" : "") + (now.last_released.carries.length ? ", carrying " + now.last_released.carries.map(x => "#" + x).join(", ") : "") : null],
+    ["In the last " + (state ? state.days : 7) + " days", now ? plural(now.released, "release") + ", " + now.held + " held, " + now.undone + " undone, " + now.failed + " failed" : null],
+    ["Watched afterwards", line.watch ? "Yes, by " + line.watch : "No watch is named for this line."]], now && now.now ? now.now.url : null, null, null, "completed|" + line.id);
+}
+// A dot's place on the map: a distance along one of its lines.
+function trSpot(place, k, plan) {
+  if (!place) return null;
+  if (place.kind === "ring") { const [path, d] = trAnchorAt(place.anchor, plan); return {path, d, hidden: true}; }
+  if (place.kind === "end") {
+    if (place.end === "bin") return {path: "chute", d: plan.paths.chute.length, hidden: true};
+    if (place.end === "none") return {path: "none", d: plan.paths.none.length, hidden: true};
+    const r = plan.rows.find(x => x.id === place.end); return {path: r.id, d: r.terminus.d, hidden: true};
+  }
+  const a = plan.anchors[place.anchor];
+  if (place.anchor === "loop") return {path: "loop", d: Math.max(a.floor, a.d - a.first - k * TRANSIT.queueStep)};
+  return {path: a.path, d: a.d - a.first - k * TRANSIT.queueStep};
+}
+function trAnchorAt(key, plan) { const a = plan.anchors[key]; return [a.path, a.d]; }
+const trRoom = (anchor, plan) => { const a = plan.anchors[anchor]; if (!a) return 0; if (anchor === "loop") return Math.max(1, Math.floor((a.d - a.first - a.floor) / TRANSIT.queueStep) + 1); return Math.max(1, Math.floor((a.d - a.first - a.floor) / TRANSIT.queueStep) + 1); };
+// The way a dot rides from one place to another: along the lines, round their corners, up and over the rework loop
+// and down the bin's chute; never across the map. Legs of [line, from, to].
+function trRoute(a, b, plan) {
+  if (!a || !b) return null;
+  const P = plan.paths, mainLen = P.main.length, sendD = P.main.atX(plan.sendX) ?? mainLen, builtD = plan.main[0].d;
+  if (a.path === b.path && (b.d >= a.d - 0.5 || a.path !== "main" || a.d <= sendD + 1)) return [[a.path, a.d, b.d]];
+  const legs = [];
+  let m;
+  if (a.path === "main") m = a.d;
+  else if (a.path.startsWith("hop:")) { legs.push([a.path, a.d, P[a.path].length]); m = plan.hops[Number(a.path.slice(4))].joins; }
+  else if (a.path === "loop") { legs.push(["loop", a.d, P.loop.length]); m = builtD; }
+  else return null;                                        // off a branch there is no way back but to set it down
+  if (b.path === "main" && b.d >= m - 0.5) legs.push(["main", m, b.d]);
+  else if (b.path === "main") legs.push(["main", m, Math.max(m, sendD)], ["loop", 0, P.loop.length], ["main", builtD, b.d]);      // backwards: round the loop
+  else if (b.path === "loop") legs.push(["main", m, sendD], ["loop", 0, b.d]);
+  else if (b.path === "chute") legs.push(["main", m, plan.chuteJoins], ["chute", 0, b.d]);
+  else if (b.path === "none" || b.path.startsWith("line:")) legs.push(["main", m, mainLen], [b.path, 0, b.d]);
+  else return null;
+  return legs.filter(l => Math.abs(l[2] - l[1]) > 0.5 || l === legs[legs.length - 1]);
+}
+function trGlide(dot, legs, run, then) {
+  // Along the legs at a steady pace; with reduced motion, there at once. Resolves when it arrives or the run is over.
+  const plan = tr.plan, put = (p, d) => { const at_ = plan.paths[p].at(d); dot.g.setAttribute("transform", `translate(${at_.x.toFixed(1)} ${at_.y.toFixed(1)})`); dot.path = p; dot.d = d; };
+  const last = legs[legs.length - 1];
+  if (run !== running) return Promise.resolve();
+  const total = legs.reduce((s, l) => s + Math.abs(l[2] - l[1]), 0);
+  if (reduced || total < 1) { put(last[0], last[2]); if (then) then(); return Promise.resolve(); }
+  const ms = Math.min(3 * TRANSIT.moveMs, Math.max(TRANSIT.moveMs, total * 1.4)) / speed, t0 = performance.now();
+  return new Promise(done => {
+    const frame = now => {
+      if (run !== running) return done();
+      let far = Math.min(1, (now - t0) / ms) * total, i = 0;
+      while (i < legs.length - 1 && far > Math.abs(legs[i][2] - legs[i][1])) far -= Math.abs(legs[i][2] - legs[i++][1]);
+      const l = legs[i]; put(l[0], l[1] + Math.sign(l[2] - l[1]) * Math.min(far, Math.abs(l[2] - l[1])));
+      if (now - t0 < ms) requestAnimationFrame(frame); else { put(last[0], last[2]); if (then) then(); done(); }
+    };
+    requestAnimationFrame(frame);
+  });
+}
+function trDot(c) {
+  // One change, as a dot: a button that says which, and opens the same window the factory drawing's crate opens.
+  let dot = tr.dots.get(c.id);
+  if (!dot) {
+    const g = S("g", {class: "tr-dot", tabindex: "0", role: "button"});
+    g.append(S("circle", {r: (TRANSIT.dot - TRANSIT.dotEdge) / 2}));
+    dot = {g, c}; tr.dots.set(c.id, dot); tr.dotLayer.append(g);
+    const show = () => trTip(dot), hide = () => { if (tr.tip) tr.tip.hidden = true; };
+    g.addEventListener("pointerenter", show); g.addEventListener("focus", show); g.addEventListener("pointerleave", hide); g.addEventListener("blur", hide);
+    g.addEventListener("click", () => { deeper = false; dot.c.open(); });
+    g.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); deeper = false; dot.c.open(); } });
+  }
+  dot.c = c;
+  return dot;
+}
+const TR_SAID = {"in:tests": "being tested", "in:review": "at the review", back: "sent back, going round the rework loop", "hold:review": "needs a person's review", ready: "passed, waiting for a person to merge",
+  bin: "in the bin", out: "accepted, needing no release"};
+function trWhere(c) {
+  const w = c.where, id = w.includes(":") ? w.slice(w.indexOf(":") + 1) : "";
+  if (TR_SAID[w]) return TR_SAID[w];
+  if (w.startsWith("gate:")) return "held for a person on line " + id;
+  if (w.startsWith("wait:")) return c.tone === "wait" || c.tone === "stop" ? "merged, not yet released on line " + id + ": a person is asked" : "merged, waiting for the next release on line " + id;
+  if (w.startsWith("undone:")) return "undone after release on line " + id + ": needs a person";
+  if (w.startsWith("dock:")) return "released on line " + id;
+  if (w.startsWith("in:st:")) return "stopped at a station of line " + w.slice(6).replace(/:\d+$/, "");
+  return "";
+}
+function trName(c) { return (c.commit ? "Commit " + c.n : "Change #" + c.n) + (c.draft ? " (a draft)" : ""); }
+function trTip(dot) {
+  const tip = tr.tip, at_ = tr.plan.paths[dot.path] ? tr.plan.paths[dot.path].at(dot.d) : null;
+  if (!tip || !at_ || dot.g.style.opacity === "0") return;
+  tip.textContent = trName(dot.c) + ": " + trWhere(dot.c);
+  tip.hidden = false; tip.style.left = Math.max(4, Math.min(tr.plan.W - 260, at_.x - 12)) + "px"; tip.style.top = (at_.y - 40) + "px";
+}
+function transitShow(moving, run, step) {
+  // Set the map down as the moment shown has it. With `moving`, each dot rides from where it stands to where it now
+  // belongs, along the lines; a change taken into a station fades into it, and the station's count goes up when it
+  // arrives. Resolves when every ride is over.
+  if (!tr) return Promise.resolve();
+  const plan = tr.plan, facts = transitFacts(), got = transitCounts(plan, facts, shape), rides = [], seen = new Set();
+  const spotOf = new Map();
+  for (const anchor in got.queues) {
+    const list = got.queues[anchor], room = trRoom(anchor, plan), shown = list.length > room ? room - 1 : list.length;
+    list.forEach((q, k) => spotOf.set(q.c.id, k < shown ? {...trSpot(got.at[q.c.id], k, plan), tone: q.tone} : {...trSpot(got.at[q.c.id], Math.max(0, shown - 1), plan), hidden: true, tone: q.tone}));
+    if (list.length > room) spotOf.set("+" + anchor, {...trSpot({kind: "queue", anchor}, shown, plan), more: list.length - shown});
+  }
+  for (const c of facts.crates) { const place = got.at[c.id]; if (place && place.kind !== "queue") spotOf.set(c.id, trSpot(place, 0, plan)); }
+  const settle = () => trLabels(got, facts);
+  for (const c of facts.crates) {
+    const to = spotOf.get(c.id);
+    if (!to) continue;
+    seen.add(c.id);
+    const known = tr.dots.has(c.id), dot = trDot(c), cls = "tr-dot" + (to.tone === "person" ? " tr-person" : to.tone === "back" ? " tr-back" : "") + (c.draft ? " tr-draft" : "");
+    dot.g.setAttribute("class", cls);
+    dot.g.setAttribute("aria-label", trName(c) + ": " + trWhere(c) + ". Open it.");
+    dot.g.setAttribute("tabindex", to.hidden ? "-1" : "0");
+    dot.g.setAttribute("aria-hidden", to.hidden ? "true" : "false");
+    const fade = () => { dot.g.style.opacity = to.hidden ? "0" : ""; };
+    if (moving && !reduced && known && (dot.path !== to.path || Math.abs(dot.d - to.d) > 0.5)) {
+      const legs = trRoute({path: dot.path, d: dot.d}, to, plan);
+      dot.g.style.opacity = "";
+      if (legs) rides.push(trGlide(dot, legs, run, fade)); else { trGlide(dot, [[to.path, to.d, to.d]], run); fade(); }
+    } else if (moving && !reduced && !known && !to.hidden && step && step.change === c.n && step.step === "opened") {
+      // A new change drops out of the hopper it came from onto the main line, and rides to where it waits.
+      const made = past && past.changes[c.n] && past.changes[c.n].item, from = plan.hops.findIndex(h => h.id != null && !h.person), i = made && from >= 0 ? from : plan.hops.length - 1;
+      const start = {path: i ? "hop:" + i : "main", d: 0};
+      trGlide(dot, [[start.path, 0, 0]], run); dot.g.style.opacity = "";
+      rides.push(trGlide(dot, trRoute(start, to, plan) || [[to.path, to.d, to.d]], run, fade));
+    } else {
+      trGlide(dot, [[to.path, to.d, to.d]], run);
+      if (!known && moving && !reduced) { dot.g.style.opacity = "0"; requestAnimationFrame(() => fade()); } else fade();
+    }
+  }
+  for (const [id, dot] of tr.dots) if (!seen.has(id)) {
+    // Gone from the floor: released (it rides on to its terminus), or closed. It fades where it ends.
+    tr.dots.delete(id);
+    const out = () => { dot.g.style.opacity = "0"; setTimeout(() => dot.g.remove(), TRANSIT.fadeMs + 40); };
+    const r = step && step.line && (step.carries || []).includes(dot.c.n) ? plan.rows.find(x => x.line.id === step.line) : null;
+    const legs = r && moving && !reduced ? trRoute({path: dot.path, d: dot.d}, {path: r.id, d: r.terminus.d}, plan) : null;
+    if (legs) rides.push(trGlide(dot, legs, run, out)); else out();
+  }
+  // "+N" where a queue holds more than its line has room for.
+  for (const g of [...tr.dotLayer.querySelectorAll(".tr-more")]) g.remove();
+  for (const [key, s] of spotOf) if (key.startsWith("+")) {
+    const p = plan.paths[s.path].at(s.d), g = S("g", {class: "tr-more", transform: `translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})`});
+    const text = "+" + s.more, w = 10 + text.length * 7;
+    add(g, S("rect", {x: -w / 2, y: -8, width: w, height: 16, rx: 8}), S("text", {x: 0, y: 4, "text-anchor": "middle"}, text), S("title", null, s.more + " more here"));
+    tr.dotLayer.append(g);
+  }
+  tr.shown = got;
+  // The counts: at once when nothing moves; when the dots ride, as they arrive.
+  if (!rides.length || !moving || reduced) { settle(); return Promise.resolve(); }
+  trLabels(got, facts, true);
+  return Promise.all(rides).then(() => { if (run === running) settle(); });
+}
+function trLabels(got, facts, early) {
+  // Every number and word on the map, and the board, for the moment shown. `early`: while the dots ride, only what
+  // does not wait for them (a ring's count goes up when its change arrives).
+  const plan = tr.plan, T = TRANSIT, set = (e, text) => { if (e && e.textContent !== text) e.textContent = text; };
+  const waitWords = (n, person, words) => n ? n + " " + (words || "waiting") : "";
+  if (!early) for (const key in tr.rings) { const n = got.rings[key] || 0; set(tr.rings[key], n > 99 ? "99+" : n ? String(n) : ""); }
+  for (const h of plan.hops) { set(tr.funnels[h.place], got.funnels[h.place] == null ? "" : String(got.funnels[h.place])); tr.labels[h.place].querySelector(".tr-note").classList.toggle("tr-hold", h.person && h.id != null && !!got.funnels[h.place]); }
+  if (tr.binN && !early) set(tr.binN, got.bin == null ? "" : String(got.bin));
+  const q = anchor => (got.queues[anchor] || []), persons = anchor => q(anchor).filter(x => x.tone === "person").length;
+  const line3 = (key, text, person) => { const l = tr.labels[key], s = l && l.querySelector(".tr-wait"); if (!s) return; set(s, text); s.classList.toggle("tr-hold", !!person && !!text); };
+  for (const s of plan.main) if (s.key !== "built") line3(s.key, waitWords(persons(s.key), true, persons(s.key) === 1 ? "needs a person" : "need a person"), true);
+  line3("built", waitWords(got.loop, false, "sent back"), false);
+  line3("merge", waitWords(persons("merge"), true, "to merge"), true);
+  line3("none", got.done == null ? "" : got.done + " needed no release" + (got.unsure ? " · " + got.unsure + " more, release not known" : ""), false);
+  set(tr.labels.loop, "Rework loop · " + got.loop + " sent back");
+  for (const r of plan.rows) {
+    const line = r.line, first = r.stations.length ? r.stations[0].key : r.id + ":end", b = facts.then || facts.before ? null : batchOf(line.id), unread = facts.then || facts.before ? null : batchUnread(line.id);
+    const waiting = q(first).filter(x => x.c.where === "wait:" + line.id);
+    const tag = tr.labels[r.id + ":tag"].querySelector(".tr-batch");
+    set(tag, b ? "batch: " + batchTally(b)[0] + " · " + batchWhy(b)[0] : unread ? "batch could not be read: merged work may wait" : "");
+    r.stations.forEach((st, j) => {
+      if (st.gate) { const held = got.gateHeld[line.id]; tr.gates[line.id].classList.toggle("tr-held", held); line3(st.key, held ? "held for a person" : "", true); return; }
+      const parts = [];
+      if (st.key === first && waiting.length) parts.push(waiting.length + (b ? " not yet released" : " waiting"));
+      if (r.gate < 0 && j === r.stations.length - 1 && got.gateHeld[line.id]) parts.push("held for a person");
+      line3(st.key, parts.join(" · "), parts.some(p => p.startsWith("held")) || waiting.some(x => x.tone === "person"));
+      if (!early && (got.rings[st.key] || 0) && (facts.crates.some(c => c.where === "in:st:" + line.id + ":" + j))) line3(st.key, "stopped here", false);
+    });
+    const done = got.completed ? (got.completed[line.id] || 0) + " completed" : "", undone = q(r.id + ":end").filter(x => x.c.where === "undone:" + line.id).length;
+    set(tr.labels[r.id].querySelector(".tr-done"), done);
+    let note = undone ? undone + " undone: needs a person" : "";
+    if (!note && !r.stations.length && waiting.length) note = waiting.length + " waiting";
+    if (!note && r.gate < 0 && !r.stations.length && got.gateHeld[line.id]) note = "held for a person";
+    if (!note && !facts.then && !facts.before) { const now = state && (state.lines || []).find(l => l.line === line.id);
+      note = !state ? "still reading" : !line.workflow ? "releases not followed" : !now ? "releases not read" : Array.isArray(now.stopped_by) && now.stopped_by.length ? "an open alert stops it" : now.last_released ? "last release " + now.last_released.ago + " ago" : ""; }
+    line3(r.id, note, undone > 0 || /alert/.test(note));
+    // What each place says to a screen reader: its name and its counts.
+    r.stations.forEach((st, j) => { const l = tr.labels[st.key]; if (l) l.setAttribute("aria-label", (st.gate ? "The gate on line " + line.id : "Station " + st.id + " on line " + line.id) + ": " + [plural(got.rings[st.key] || 0, "change") + " here", ...l.querySelector(".tr-wait").textContent ? [l.querySelector(".tr-wait").textContent] : []].join(", ") + ". Open it."); });
+    tr.labels[r.id].setAttribute("aria-label", "Line " + line.id + ", live: " + (done || "not known") + (note ? ", " + note : "") + ". Open it.");
+    tr.labels[r.id + ":tag"].setAttribute("aria-label", "Release line " + line.id + ", takes changes to " + line.feeds.slice(0, 6).join(", ") + (tag.textContent ? ", " + tag.textContent : "") + ". Open it.");
+  }
+  for (const s of plan.main) { const l = tr.labels[s.key]; l.setAttribute("aria-label", s.name + ": " + plural(got.rings[s.key] || 0, "change") + " here" + (l.querySelector(".tr-wait").textContent ? ", " + l.querySelector(".tr-wait").textContent : "") + ". Open it."); }
+  tr.labels.merge.setAttribute("aria-label", "Merge: " + plural(persons("merge"), "change") + " waiting for a person to merge. Open it.");
+  for (const h of plan.hops) tr.labels[h.place].setAttribute("aria-label", "Hopper " + h.name + ": " + (got.funnels[h.place] == null ? "not read yet" : plural(got.funnels[h.place], h.id == null ? "pull request" : "request") + (h.id == null ? " open" : " waiting")) + ", " + (h.id == null ? "finished work" : h.person ? "each waits for a person's go-ahead" : "work may start by itself") + ". Open it.");
+  if (tr.labels.bin) tr.labels.bin.setAttribute("aria-label", "The bin: " + (got.bin == null ? "not read yet" : plural(got.bin, "item")) + ". Open it.");
+  tr.labels.loop.setAttribute("aria-label", "Rework loop: " + plural(got.loop, "change") + " sent back, going round again. Open where they are rebuilt.");
+  trBoard(got, facts);
+}
+function trBoard(got, facts) {
+  // Needs a person: every place on this floor where a person can be needed, how many and which; the total in amber.
+  const box = tr.board; if (!box) return;
+  const head = add(el("div", "tr-board-head"), el("h2", null, "Needs a person"), el("span", "tr-badge", String(got.total)));
+  head.lastChild.setAttribute("aria-label", plural(got.total, "place") + " waiting for a person");
+  const list = el("ul", "tr-rows");
+  for (const row of got.board) {
+    const li = el("li", row.person && row.n ? "tr-on" : null), more = row.ids.length > 3 ? " +" + (row.ids.length - 3) : "";
+    add(li, el("span", "tr-row-name", row.label), el("span", "tr-row-n", row.n ? row.ids.slice(0, 3).join(", ") + more || String(row.n) : "0"));
+    if (row.n && !row.ids.length) li.lastChild.textContent = String(row.n);
+    li.setAttribute("aria-label", row.label + ": " + (row.n ? row.n + (row.ids.length ? ", " + row.ids.join(", ") : "") : "none"));
+    list.append(li);
+  }
+  const parts = [head, list];
+  if (shape.unattended) parts.push(el("p", "tr-board-note", "Unattended mode is on: nothing waits for a person. Changes are merged and released with no person checking them."));
+  if (facts.then) parts.push(el("p", "tr-board-note", "As it stood at the moment shown."));
+  box.replaceChildren(...parts);
+}
+// Playback, on the history the page already keeps: the same steps, the same slider and the same buttons as the
+// factory drawing's, laid out as a bar with a clock. The notable steps are marked on the slider.
+function transitWords() {
+  if (!tr) return;
+  const then = at != null && at >= 0 && past && past.steps.length, play = document.getElementById("play"), live = document.getElementById("live");
+  const hm = t => new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}), when = document.getElementById("when");
+  play.textContent = playing ? "Pause" : "Play"; live.textContent = "Now";
+  const shown = then ? past.steps[at].when : state ? state.as_of : null;
+  when.textContent = shown ? hm(shown) : "";
+  const from = document.getElementById("from"), to = document.getElementById("to");
+  from.hidden = to.hidden = !past || !past.steps.length;
+  if (past && past.steps.length) { from.textContent = hm(past.steps[0].when); to.textContent = hm(state ? state.as_of : past.steps[past.steps.length - 1].when); }
+  const showing = document.getElementById("showing"), asof = document.getElementById("asof");
+  showing.hidden = !then; asof.hidden = !!then;
+  if (then) { showing.replaceChildren("showing ", el("span", "tr-mono", hm(past.steps[at].when)), " · not live"); showing.title = "This is the floor as it was then. “Now” goes back to the present."; }
+  trMarks();
+}
+let trMarked = "";
+function trMarks() {
+  // The notable steps of the history on the slider: held for a person, sent back, binned, undone or failed. Each
+  // labelled one is a button that jumps there; the rest are ticks, and every step can be reached from the history below.
+  const box = document.getElementById("marks"), n = past ? past.steps.length : 0, key = n + "|" + (past && n ? past.steps[n - 1].when : "");
+  box.hidden = !n;
+  if (!n || key === trMarked) return;
+  trMarked = key; box.replaceChildren();
+  const notable = {held: "held", sent_back: "sent back", tests_failed: "failed tests", binned: "binned", undone: "undone", failed: "failed"};
+  let lastRight = Infinity;
+  const marks = past.steps.map((s, i) => [s, i]).filter(([s]) => notable[s.step]);
+  for (const [s, i] of marks.reverse()) {
+    const f = n > 1 ? i / (n - 1) : 1, who = s.change != null ? "#" + s.change : s.request != null ? "#" + s.request : (s.carries || []).length ? "#" + s.carries[0] + (s.carries.length > 1 ? " +" + (s.carries.length - 1) : "") : s.line || "", words = who + " " + notable[s.step];
+    const tick = el("span", "tr-tick" + (s.step === "held" ? " tr-hold" : s.step === "sent_back" || s.step === "tests_failed" ? " tr-rework" : ""));
+    tick.style.left = "calc(8px + (100% - 16px) * " + f.toFixed(4) + ")"; tick.setAttribute("aria-hidden", "true"); box.append(tick);
+    const right = f, wide = words.length * 6.4 + 12, total = box.getBoundingClientRect().width || 600;
+    if ((lastRight - f) * total > wide) {
+      const b = el("button", "tr-mark" + (s.step === "held" ? " tr-hold" : s.step === "sent_back" || s.step === "tests_failed" ? " tr-rework" : ""), words); b.type = "button";
+      b.style.left = "calc(8px + (100% - 16px) * " + f.toFixed(4) + ")"; b.title = sentence(s); b.setAttribute("aria-label", "Go to " + words + ", " + new Date(s.when).toLocaleString());
+      b.addEventListener("click", () => jump(i)); box.append(b); lastRight = right;
+    }
+  }
+}
+function transitSnap(moving) {
+  // The map set down as the moment shown has it (`moving`: a newer reading taken up, each dot rides to its place).
+  running++;
+  words(); transitWords();
+  return transitShow(moving === true && !(at != null && past && past.steps.length), running, null);
+}
+async function transitPlay() {
+  if (reading || !past || !past.steps.length) return;
+  if (at == null || at >= past.steps.length - 1) { at = -1; running++; await transitShow(false, running, null); }
+  playing = true; const run = ++running;
+  while (playing && run === running && at < past.steps.length - 1) {
+    at++;
+    words(); transitWords();
+    await transitShow(true, run, past.steps[at]);
+    if (run === running) await sleep((reduced ? 900 : TRANSIT.stepMs) / speed);
+  }
+  if (run === running) { playing = false; words(); transitWords(); }
+}
+function drawingChanged() {
+  // A person chose a theme with another drawing: the floor is drawn again in it, and set down where it was.
+  if (!shape) return;
+  const was = playing; pause(); running++;
+  const below = document.getElementById("transit-below"), transit = drawingIs("transit");
+  if (!transit) {
+    below.hidden = true; below.replaceChildren(); tr = null;
+    document.getElementById("live").textContent = "Back to now"; document.getElementById("showing").hidden = true; document.getElementById("asof").hidden = false;
+    for (const id of ["from", "to", "marks"]) document.getElementById(id).hidden = true;
+  }
+  trMarked = "";
+  build(); snap();
+  if (was && past && at != null && at < past.steps.length - 1) play();
+}
+
 // Which floor. A server people sign in to may answer for several projects, and shows each person the ones GitHub
 // lets them in to. The one being looked at is named in the address (#OWNER/REPO), so a link opens the right floor,
 // and the last one chosen is remembered in this browser. Going to another floor loads the page afresh: nothing
@@ -1769,7 +2562,7 @@ async function closedToMe() { try { return !(await api("projects")).projects.som
 function leaveFloor() { if (recall() === project) remember(""); briefly("factory.left", "1"); history.replaceState(null, "", location.pathname + location.search); location.reload(); }
 function hideFloor() {
   notice(""); document.getElementById("unattended").hidden = true;
-  for (const id of ["stage", "key", "history", "logbox"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
+  for (const id of ["stage", "key", "history", "logbox", "transit-below"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
   document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = "";
 }
 function noFloor() {
@@ -1822,6 +2615,7 @@ function takeUp(fresh, again, words, stopTone) {
   // each then rides to where the new reading has it, as crates do between steps of the history. Nothing jumps,
   // and the floor stays where it is on the screen whatever the words above it do. (Not when the lines that are
   // folded have changed, or the person has asked for less motion: then it is set down as it now is.)
+  if (drawingIs("transit")) { running++; state = fresh; past = again; build(); if (words !== undefined) notice(words, stopTone); stamp(); writeLog(); return snap(true); }
   const stood = new Map(where), folds = foldsBuilt, box = svg ? svg.getAttribute("viewBox") : null;
   running++;
   keeping(() => svg ? partY("main") : 0, () => { state = fresh; past = again; build(); if (words !== undefined) notice(words, stopTone); stamp(); writeLog(); });

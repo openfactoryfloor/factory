@@ -32,6 +32,34 @@
     "sans": "Reading: titles, sentences, counts.",
     "mono": "Labels and facts: plates, numbers on crates, times."
   },
+  "drawings": {
+    "factory": {
+      "about": "The floor drawn as a factory: hoppers, belts, stations, holding bays and crates. A theme that names no drawing has this one."
+    },
+    "transit": {
+      "about": "The floor drawn as a transit map: lines, stations, an interchange, gates, termini, and each change a dot. Its colours say which line is which; amber says a person is needed and nothing else; red is the rework loop and nothing else. It uses the tokens above for the page and these besides.",
+      "tokens": {
+        "tr-panel": "The key's panel.",
+        "tr-line-main": "The main line, from the hoppers to the merge.",
+        "tr-line-1": "The first release line, and the seventh.",
+        "tr-line-2": "The second release line, and the eighth.",
+        "tr-line-3": "The third release line.",
+        "tr-line-4": "The fourth release line.",
+        "tr-line-5": "The fifth release line.",
+        "tr-line-6": "The sixth release line.",
+        "tr-line-ink": "Words on a line's colour: a line's tag.",
+        "tr-quiet-line": "Lines that carry nothing of their own: “no release”, the bin's chute.",
+        "tr-flow": "The small dots that run along every line, the way work moves.",
+        "tr-rework-dot": "A change going round the rework loop.",
+        "tr-bin": "The bin.",
+        "tr-bin-ink": "The number on the bin.",
+        "tr-board": "The “needs a person” board.",
+        "tr-board-ink": "Words that matter on the board.",
+        "tr-board-soft": "Quieter words on the board.",
+        "tr-board-person": "Words on the board where a person is needed. Amber, readable on the board."
+      }
+    }
+  },
   "themes": [
     {
       "name": "classic",
@@ -75,6 +103,39 @@
         "go": "#3dd68c", "wait": "#ffb224", "stop": "#ff8a90", "idle": "#5a6673", "mark-ink": "#0a0c0f",
         "go-ink": "#3dd68c", "wait-ink": "#ffb224", "stop-ink": "#ff8a90",
         "plate": "#343d49", "plate-ink": "#e8ecf1", "accent": "#a9c4de"
+      }
+    },
+    {
+      "name": "transit",
+      "label": "Transit",
+      "since": "0.92.0",
+      "drawing": "transit",
+      "fonts": {
+        "mono": ["IBM Plex Mono", "ui-monospace", "SF Mono", "Menlo", "Consolas", "monospace"],
+        "sans": ["Inter", "system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"]
+      },
+      "light": {
+        "floor": "#f4f4f1", "card": "#ffffff", "ink": "#16181d", "soft": "#565b66", "rule": "#d6d7d2",
+        "steel": "#8d939b", "steel-dark": "#565b66", "steel-light": "#d6d7d2", "belt": "#3d424b", "belt-mark": "#8d939b", "on-steel": "#16181d",
+        "crate": "#ffffff", "crate-edge": "#16181d", "crate-ink": "#16181d", "crate-state-ink": "#16181d",
+        "go": "#16977f", "wait": "#f5a300", "stop": "#c2334d", "idle": "#8d939b", "mark-ink": "#ffffff",
+        "go-ink": "#0f7a66", "wait-ink": "#7a4e00", "stop-ink": "#9c2540",
+        "plate": "#16181d", "plate-ink": "#ffffff", "accent": "#2456c9",
+        "tr-panel": "#fbfbf9", "tr-line-main": "#2456c9", "tr-line-1": "#08795d", "tr-line-2": "#b8431a", "tr-line-3": "#6a46c1", "tr-line-4": "#0b6e8a",
+        "tr-line-5": "#a02f7c", "tr-line-6": "#5c6b12", "tr-line-ink": "#ffffff", "tr-quiet-line": "#8d939b", "tr-flow": "#ffffff", "tr-rework-dot": "#f7c6cf",
+        "tr-bin": "#565b66", "tr-bin-ink": "#ffffff", "tr-board": "#16181d", "tr-board-ink": "#ffffff", "tr-board-soft": "#c5c9d1", "tr-board-person": "#f5a300"
+      },
+      "dark": {
+        "scheme": "dark",
+        "floor": "#121418", "card": "#1c1f25", "ink": "#eceef2", "soft": "#a9afba", "rule": "#30353e",
+        "steel": "#6b717b", "steel-dark": "#4a4f58", "steel-light": "#a9afba", "belt": "#30353e", "belt-mark": "#8d939b", "on-steel": "#121418",
+        "crate": "#c5c9d1", "crate-edge": "#6b717b", "crate-ink": "#121418", "crate-state-ink": "#eceef2",
+        "go": "#3ec7a6", "wait": "#f5a300", "stop": "#ef5f79", "idle": "#6b717b", "mark-ink": "#121418",
+        "go-ink": "#5fd3b6", "wait-ink": "#f7b733", "stop-ink": "#ff8a9c",
+        "plate": "#eceef2", "plate-ink": "#121418", "accent": "#8fb0ff",
+        "tr-panel": "#181b20", "tr-line-main": "#6d9bff", "tr-line-1": "#33b98f", "tr-line-2": "#e9814f", "tr-line-3": "#ad94ff", "tr-line-4": "#45b8d6",
+        "tr-line-5": "#e77cc4", "tr-line-6": "#b3c454", "tr-line-ink": "#0e1013", "tr-quiet-line": "#6b717b", "tr-flow": "#121418", "tr-rework-dot": "#7a3443",
+        "tr-bin": "#a9afba", "tr-bin-ink": "#121418", "tr-board": "#0a0b0d", "tr-board-ink": "#ffffff", "tr-board-soft": "#b9bec8", "tr-board-person": "#f5a300"
       }
     }
   ]

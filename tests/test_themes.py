@@ -90,7 +90,10 @@ SIGHT = {"protanopia": ((0.152286, 1.052583, -0.204868), (0.114503, 0.786281, 0.
 APART = {("classic", "protanopia"): {("go", "wait"): 85.2, ("go", "stop"): 74.6, ("wait", "stop"): 104.4},
          ("classic", "deuteranopia"): {("go", "wait"): 89.7, ("go", "stop"): 48.5, ("wait", "stop"): 72.6},
          ("control-room", "protanopia"): {("go", "wait"): 136.3, ("go", "stop"): 64.2, ("wait", "stop"): 152.0},
-         ("control-room", "deuteranopia"): {("go", "wait"): 107.4, ("go", "stop"): 4.5, ("wait", "stop"): 105.6}}
+         ("control-room", "deuteranopia"): {("go", "wait"): 107.4, ("go", "stop"): 4.5, ("wait", "stop"): 105.6},
+         # Transit (0.92.0), the least of its light and dark sets as it came: its amber and its red, kept well apart.
+         ("transit", "protanopia"): {("go", "wait"): 137.0, ("go", "stop"): 91.3, ("wait", "stop"): 143.8},
+         ("transit", "deuteranopia"): {("go", "wait"): 151.5, ("go", "stop"): 54.5, ("wait", "stop"): 117.1}}
 
 
 def seen_with(colour, sight):
@@ -283,7 +286,7 @@ class Started(unittest.TestCase):
             made, said = self.build(*argv, **env)
             self.assertEqual(made, 2)
             self.assertIn("There is no theme called", said)
-            self.assertIn("The themes are: classic, control-room. Nothing was started.", said)
+            self.assertIn("The themes are: classic, control-room, transit. Nothing was started.", said)
 
     def test_the_floors_theme_comes_from_the_flag_or_the_setting_and_classic_otherwise(self):
         page = pathlib.Path(app.PAGE).read_bytes()

@@ -1,6 +1,6 @@
 path: /
 title: Open Factory Floor
-description: The open-source software factory for GitHub: every change, by a person or an AI agent, passes your tests, an independent review, a release gate and a watch.
+description: The open-source software factory for GitHub: your tests and, where your rules ask, an independent review for every change, then an optional release gate and watch.
 ---
 <section class="hero home" aria-labelledby="hero-title">
 <div class="wrap">
@@ -8,12 +8,12 @@ description: The open-source software factory for GitHub: every change, by a per
 <h1 id="hero-title" class="display">The open-source software factory for GitHub.</h1>
 <div class="hero-top">
 <div class="hero-words">
-<p class="lead">Every change, written by a person or an AI agent, goes down one line: your own tests, a review by someone who did not write it, a release gate that decides whether it may go out without a person, and a watch that can undo a bad release. Every step is recorded, and you can watch it run.</p>
+<p class="lead">Every change, written by a person or an AI agent, goes down one line: your own tests and, where your rules ask for one, an independent review. With the optional release half, a release gate decides whether it may go out without a person, and a watch can undo a bad release. Every step is recorded, and you can watch it run.</p>
 <div class="buttons"><a class="button primary" href="/get-started/">Get started</a><a class="button" href="{{repo}}" rel="noopener">View on GitHub</a></div>
 </div>
 <ul class="reasons" aria-label="Why it is a good factory">
 <li>Nothing skips the line.</li>
-<li>The reviewer is never the author.</li>
+<li>Your rules require a reviewer who is not the author.</li>
 <li>Your rules decide what releases without a person.</li>
 <li>The watch can undo a bad release.</li>
 <li>It runs in your own repository, on GitHub Actions.</li>
@@ -50,7 +50,7 @@ description: The open-source software factory for GitHub: every change, by a per
 <ul class="stations">
 <li>{{art:hopper}}<div class="entry-words"><p class="label">01 · Hoppers</p><h3>Where work waits to start</h3><p class="soft">Bugs, ideas, support. Each hopper has its own rule for whether work may start without a person: open, and an agent may start; closed, it waits for a person. An optional builder can pick an item up and open a pull request.</p></div></li>
 <li>{{art:tests}}<div class="entry-words"><p class="label">02 · Your tests</p><h3>The checks you already run</h3><p class="soft">Whatever your project runs on GitHub Actions today. The line waits for them to pass on every change.</p></div></li>
-<li>{{art:review}}<div class="entry-words"><p class="label">03 · Independent review</p><h3>Never the author</h3><p class="soft">A person, or the optional automatic reviewer, a model using your own Claude subscription or API key. A gate on the pull request passes only when a review has passed for its exact head commit.</p></div></li>
+<li>{{art:review}}<div class="entry-words"><p class="label">03 · Independent review</p><h3>A second look before merging</h3><p class="soft">The review standard asks for a reviewer who did not write the change: a person, or the optional automatic reviewer, a model using your own Claude subscription or API key. Where your rules ask for a review, a gate on the pull request passes only when one has passed for its exact head commit.</p></div></li>
 <li>{{art:gate}}<div class="entry-words"><p class="label">04 · Release gate</p><h3>May this go out without a person?</h3><p class="soft">After merging, the gate answers that for each release line, by rules you wrote down. Risky changes, changes to the rules, and anything after a release that went wrong find it shut, and wait for someone.</p></div></li>
 <li>{{art:watch}}<div class="entry-words"><p class="label">05 · The watch</p><h3>Is the live system well?</h3><p class="soft">After a release it keeps asking your own check. If the answer is no, it runs your own undo once, tells a person, and holds later releases.</p></div></li>
 <li>{{art:record}}<div class="entry-words"><p class="label">06 · The record</p><h3>Every step, kept</h3><p class="soft">Opened, tested, reviewed, sent back, merged, released, held or undone. Written out from what GitHub already holds.</p></div></li>

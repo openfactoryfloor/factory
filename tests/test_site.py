@@ -528,6 +528,17 @@ class Documents(unittest.TestCase):
         self.assertNotIn("made the same way", text)
         self.assertIn("only a partial case", text)
 
+    def test_this_repository_reviews_its_own_guides_as_the_guide_says(self):
+        """The guide says a change only to a guide's text is reviewed here; that is true only while this repository's
+        own factory.yml keeps the published Markdown out of the skip list."""
+        from factory import config, risk
+        text = (ROOT / "docs" / "DOCUMENTS.md").read_text()
+        self.assertIn("this repository lists its guides and its README under `never_skip`", text)
+        cfg = config.parse((ROOT / "factory.yml").read_text())
+        for path in ("docs/SETUP.md", "docs/DOCUMENTS.md", "README.md"):
+            self.assertNotEqual(risk.classify([{"filename": path}], cfg)["review"], risk.NONE, f"{path} is published, so a change to it is reviewed")
+        self.assertEqual(risk.classify([{"filename": "examples/README.md"}], cfg)["review"], risk.NONE, "what is not published is still skipped")
+
     def test_the_skip_list_the_guide_quotes_is_the_starters(self):
         quoted = re.findall(r"^ *skip_when_only: .*$", (ROOT / "docs" / "DOCUMENTS.md").read_text(), flags=re.M)
         starter = re.findall(r"^ *skip_when_only: .*$", (ROOT / "starter" / "factory.yml").read_text(), flags=re.M)

@@ -84,13 +84,19 @@ description: Open Factory Floor runs a GitHub project as a factory line: every c
 </section>
 
 <section class="ruled-section panel-ground" id="floor" aria-labelledby="see">
-<div class="wrap block split">
-<div>
+<div class="wrap block">
 <p class="eyebrow signal">The floor</p>
 <h2 id="see" class="section-title">One command opens your factory.</h2>
-<p class="soft">The factory app draws your project as a working floor: what is waiting, what is being tested or reviewed, what was sent back, and what is waiting to go out. It shows today's work and replays the last week.</p>
+<figure class="shot">
+<p class="shot-head" aria-hidden="true"><span>your-org/web-app</span><span>Transit · light</span></p>
+{{picture:transit-light}}
+<figcaption>The factory app's floor in its Transit look, for a made-up project. Work comes in at the top left and runs along the main line to the merge; each line that leaves the merge is a release line. A dot with two bars waits for a person, and the dashed loop carries work sent back to be redone. <a href="{{full:transit-light}}">See it full size</a>.</figcaption>
+</figure>
+<div class="split floor-words">
+<div>
+<p class="soft">The factory app draws your project as a working floor: what is waiting, what is being tested or reviewed, what was sent back, and what is waiting to go out. It shows today's work and replays the last week, drawn as a factory or, as above, as a transit map.</p>
 <p class="soft">It looks, and changes nothing, unless you start it to allow deciding. Beside it: a status report in plain words, a cost report, a page of the whole record, and a small connector so your own agent can answer "how is the factory getting on?".</p>
-<p><a href="{{guide:app}}">How to open the app</a></p>
+<p><a href="{{guide:app}}">How to open the app</a> · <a href="{{guide:themes}}">Its themes</a></p>
 </div>
 <div class="terminal on-panel">
 <p class="terminal-head">Terminal</p>
@@ -100,6 +106,7 @@ description: Open Factory Floor runs a GitHub project as a factory line: every c
 
 <span class="t-dim"># what the factory cost over the last days</span>
 <span class="t-work">$</span> .venv/bin/python -m factory.cost</pre>
+</div>
 </div>
 </div>
 </section>

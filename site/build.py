@@ -68,6 +68,23 @@ ART = {
 }
 ART_NOTICES = {"LICENSE-phosphor.txt"}
 
+# The pictures of the floor: real screenshots of the factory app, in its Transit theme, drawing a made-up factory. Each
+# is one PNG in site/src/pictures/, named here with the words that say what it shows. They are made at twice the size
+# they are shown, for sharp screens, by site/pictures.py (docs/SITES.md says how to make them again), and a page shows
+# one with {{picture:NAME}}.
+PICTURES = {
+    "transit-light": ("The factory app's floor for a made-up project, drawn as a transit map in light colours. Three funnels hold what "
+                      "comes in: ideas, which need a go-ahead, bugs and pull requests. The main line runs from Built here through the "
+                      "tests and the review, where one change waits for a person, to the merge; one change is going round the dashed "
+                      "rework loop and one has dropped into the bin. Three release lines leave the merge: docs, api, whose gate holds a "
+                      "release for a person, and website. Under the map, the bar for replaying the morning's steps."),
+    "transit-dark": ("The factory app's floor for a made-up project, drawn as a transit map in dark colours. Funnels of incoming work "
+                     "feed the main line, which runs through the tests and the review, with one change on the dashed rework loop and "
+                     "one in the bin, to the merge. Three release lines leave it: docs, api, whose gate holds a release for a person, "
+                     "and website. Under the map, the bar for replaying the morning's steps."),
+}
+PICTURE_SCALE = 2                                        # each is drawn at twice the size the page shows it
+
 # The typefaces, Geist and Geist Mono (github.com/vercel/geist-font), served from each site itself. Their licence, the
 # SIL Open Font License, travels with them: it is kept beside them in site/src/fonts/ and published beside them on
 # both sites as /fonts/OFL.txt. The stylesheet names each font as url("fonts/NAME.woff2"); the build writes in the
@@ -354,13 +371,53 @@ def art_files() -> dict[str, tuple[str, bytes, int, int]]:
     return found
 
 
-class Filler:
-    """Fills the {{…}} places in a page's words: the station pictures, links to guides and files (checked as they
-    are written), the guides' list and the form."""
+PNG_PLAIN = {"IHDR", "PLTE", "IDAT", "IEND", "tRNS", "sRGB", "gAMA", "cHRM", "pHYs"}     # a PNG's parts that are only the picture
 
-    def __init__(self, guides: Guides, art: dict | None = None):
+
+def png_chunks(data: bytes) -> list[str]:
+    """The kinds of the parts a PNG is made of, in order (its own words, dates or other data are parts too)."""
+    kinds, at = [], 8
+    while at + 8 <= len(data):
+        size = struct.unpack(">I", data[at:at + 4])[0]
+        kinds.append(data[at + 4:at + 8].decode("latin-1"))
+        at += 12 + size
+    return kinds
+
+
+def picture_files() -> dict[str, tuple[str, bytes, int, int]]:
+    """{name: (its file on the site, its bytes, width and height on the page)} for each picture of the floor in
+    site/src/pictures/."""
+    folder, found = SRC / "pictures", {}
+    for file in sorted(folder.iterdir()) if folder.is_dir() else []:
+        if file.name.startswith("."):
+            continue
+        if file.stem not in PICTURES or file.suffix != ".png":
+            raise Broken(f"site/src/pictures/{file.name} is not a picture the builder knows: each is a PNG named in PICTURES in site/build.py.")
+        data = file.read_bytes()
+        if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+            raise Broken(f"site/src/pictures/{file.name} is not a PNG.")
+        width, height = struct.unpack(">II", data[16:24])
+        carried = set(png_chunks(data)) - PNG_PLAIN
+        if carried:
+            raise Broken(f"site/src/pictures/{file.name} carries {', '.join(sorted(carried))}, which a picture on the sites may not: "
+                         "only the picture itself, never words, places or other data beside it.")
+        if width % PICTURE_SCALE or height % PICTURE_SCALE:
+            raise Broken(f"site/src/pictures/{file.name} is {width} by {height}: it is shown at half that, so each must be even.")
+        found[file.stem] = (f"pictures/{file.stem}.{fingerprint(data)}.png", data, width // PICTURE_SCALE, height // PICTURE_SCALE)
+    missing = sorted(set(PICTURES) - set(found))
+    if missing:
+        raise Broken(f"site/src/pictures/ has no picture called {', '.join(missing)}.")
+    return found
+
+
+class Filler:
+    """Fills the {{…}} places in a page's words: the station pictures, the pictures of the floor, links to guides and
+    files (checked as they are written), the guides' list and the form."""
+
+    def __init__(self, guides: Guides, art: dict | None = None, pictures: dict | None = None):
         self.guides = guides
         self.art = art_files() if art is None else art
+        self.pictures = picture_files() if pictures is None else pictures
 
     def __call__(self, name: str, body: str) -> str:
         def fill(m):
@@ -370,6 +427,14 @@ class Filler:
                     raise Broken(f"site/src/{name}: there is no station picture called {arg}.")
                 file, _, width, height = self.art[arg]
                 return (f'<img class="art" src="/{file}" alt="{html.escape(ART[arg], quote=True)}" width="{width}" height="{height}" '
+                        'loading="lazy" decoding="async">')
+            if what in ("picture", "full"):                      # a picture of the floor; or its address, to see it full size
+                if arg not in self.pictures:
+                    raise Broken(f"site/src/{name}: there is no picture of the floor called {arg}.")
+                file, _, width, height = self.pictures[arg]
+                if what == "full":
+                    return "/" + file
+                return (f'<img class="picture" src="/{file}" alt="{html.escape(PICTURES[arg], quote=True)}" width="{width}" height="{height}" '
                         'loading="lazy" decoding="async">')
             if what == "guide":
                 slug, _, anchor = arg.partition("#")
@@ -511,6 +576,9 @@ def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
             for drawn in PLACE.finditer(body):
                 if drawn.group(1) == "art":
                     file, data, _, _ = filler.art[drawn.group(2)]
+                    files[file] = data
+                if drawn.group(1) in ("picture", "full"):
+                    file, data, _, _ = filler.pictures[drawn.group(2)]
                     files[file] = data
             index = meta.get("index", "yes") != "no"
             script = js if "{{form}}" in body else None

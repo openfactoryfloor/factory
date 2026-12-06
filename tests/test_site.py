@@ -3,6 +3,7 @@ Nothing here reaches the network: the sites are built into a temporary directory
 import hashlib
 import html
 import importlib.util
+import json
 import pathlib
 import re
 import sys
@@ -290,6 +291,22 @@ class Built(unittest.TestCase):
         for font in ("--font-sans:", "--font-mono:"):
             self.assertIn(font, css)
 
+    def test_mono_text_has_no_ligatures(self):
+        # Geist Mono's ligatures swallow the space before "--" (a command's "app --repo" showed as "app--repo").
+        css = (ROOT / "site" / "src" / "style.css").read_text()
+        rules = [(m.start(), m.group(1).split("*/")[-1].strip(), m.group(2)) for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", css)]
+        plain = [r for r in rules if "font-variant-ligatures: none" in r[2]]
+        self.assertEqual(len(plain), 1)
+        at, named, _ = plain[0]
+        named = {s.strip() for s in named.split(",")}
+        mono = [r for r in rules if "var(--font-mono)" in r[2]]
+        self.assertGreater(len(mono), 5)
+        for start, selectors, _ in mono:
+            self.assertLess(start, at, f"{selectors}: set before the rule that turns ligatures off")
+            for one in selectors.split(","):
+                self.assertIn(one.strip(), named, f"{one.strip()} sets the mono font but keeps its ligatures")
+        self.assertNotIn("font-variant", "".join(r[2] for r in rules if r[0] > at))
+
     def test_every_form_field_has_a_label(self):
         com = built()["com"]["index.html"].decode()
         for ident in re.findall(r'<(?:input|textarea)[^>]*\sid="([^"]+)"', com):
@@ -300,6 +317,89 @@ class Built(unittest.TestCase):
             files = built()[site]
             self.assertEqual(files["robots.txt"].decode(), f"User-agent: *\nAllow: /\n\nSitemap: {base}/sitemap.xml\n")
             self.assertNotIn("404", files["sitemap.xml"].decode())
+
+
+class Pictures(unittest.TestCase):
+    """The pictures of the floor: real screenshots of the app's Transit floor, of a made-up factory (site/pictures.py)."""
+
+    def png(self, width, height, *kinds):
+        chunk = lambda kind, body=b"": len(body).to_bytes(4, "big") + kind + body + bytes(4)      # noqa: E731
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", width.to_bytes(4, "big") + height.to_bytes(4, "big") + b"\x08\x06\x00\x00\x00")
+                + b"".join(chunk(k, b"x") for k in kinds) + chunk(b"IDAT", b"x") + chunk(b"IEND"))
+
+    def test_each_home_shows_one_at_half_its_size_saying_what_it_shows_and_links_it_full_size(self):
+        for site, name in (("org", "transit-light"), ("com", "transit-dark")):
+            home = built()[site]["index.html"].decode()
+            found = re.findall(r'<img class="picture" src="/(pictures/[a-z-]+\.[0-9a-f]{10}\.png)" alt="([^"]+)" width="(\d+)" height="(\d+)"', home)
+            self.assertEqual(len(found), 1, site)
+            file, alt, width, height = found[0]
+            self.assertTrue(file.startswith(f"pictures/{name}."), site)
+            data = built()[site][file]
+            self.assertEqual(data, (ROOT / "site" / "src" / "pictures" / f"{name}.png").read_bytes())
+            self.assertEqual(build.png_chunks(data)[0], "IHDR")
+            self.assertEqual((int(width) * 2, int(height) * 2), build.picture_size("x.png", data), "drawn at twice the size it is shown")
+            self.assertEqual(html.unescape(alt), build.PICTURES[name])
+            self.assertIn(f'<a href="/{file}">See it full size</a>', home)
+            caption = re.search(r"<figcaption>(.*?)</figcaption>", home[home.index(file):], flags=re.S).group(1)
+            self.assertIn("made-up" if site == "org" else "made up", caption)
+            self.assertEqual([n for n in built()[site] if n.startswith("pictures/")], [file], "a site carries only the picture it shows")
+
+    def test_the_pictures_are_plain_small_and_each_is_named(self):
+        folder = ROOT / "site" / "src" / "pictures"
+        self.assertEqual(sorted(p.stem for p in folder.iterdir()), sorted(build.PICTURES))
+        for file in folder.iterdir():
+            data = file.read_bytes()
+            self.assertEqual(file.suffix, ".png")
+            self.assertLess(len(data), 320_000, f"{file.name}: keep each picture small")
+            self.assertLessEqual(set(build.png_chunks(data)), build.PNG_PLAIN, file.name)
+            self.assertIsNone(EMAIL.search(data.decode("latin-1")), file.name)
+
+    def test_a_picture_that_is_not_plain_or_not_known_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(build, "SRC", pathlib.Path(folder)):
+            pictures = pathlib.Path(folder) / "pictures"
+            pictures.mkdir()
+            for name in build.PICTURES:
+                (pictures / f"{name}.png").write_bytes(self.png(2832, 1438))
+            self.assertEqual({k: v[2:] for k, v in build.picture_files().items()}, {k: (1416, 719) for k in build.PICTURES})
+            for bad, words in ((self.png(2832, 1438, b"tEXt"), "carries tEXt"), (self.png(2832, 1437), "each must be even"),
+                               (b"GIF89a" + bytes(30), "is not a PNG"), (self.png(2832, 1438, b"eXIf", b"iTXt"), "carries eXIf, iTXt")):
+                (pictures / "transit-light.png").write_bytes(bad)
+                with self.assertRaises(build.Broken) as said:
+                    build.picture_files()
+                self.assertIn(words, str(said.exception))
+            (pictures / "transit-light.png").write_bytes(self.png(2832, 1438))
+            (pictures / "elsewhere.png").write_bytes(self.png(2, 2))
+            with self.assertRaises(build.Broken):                 # one the builder does not know
+                build.picture_files()
+            (pictures / "elsewhere.png").unlink()
+            (pictures / "transit-dark.png").unlink()
+            with self.assertRaises(build.Broken):                 # one missing
+                build.picture_files()
+        guides = build.Guides()
+        filler = build.Filler(guides, art={}, pictures={"transit-light": ("pictures/transit-light.0123456789.png", b"", 10, 5)})
+        self.assertIn('src="/pictures/transit-light.0123456789.png"', filler("x.html", "{{picture:transit-light}}"))
+        self.assertEqual(filler("x.html", "{{full:transit-light}}"), "/pictures/transit-light.0123456789.png")
+        for place in ("{{picture:nowhere}}", "{{full:nowhere}}"):
+            with self.assertRaises(build.Broken):
+                filler("x.html", place)
+
+    def test_the_made_up_factory_names_nobody(self):
+        spec = importlib.util.spec_from_file_location("site_pictures", ROOT / "site" / "pictures.py")
+        pictures = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pictures)
+        answers = pictures.floor()
+        self.assertEqual(answers["projects"], {"projects": [{"id": "your-org/web-app"}]})
+        shape = answers["projects/your-org/web-app/describe"]
+        self.assertEqual([line["id"] for line in shape["lines"]], ["api", "website", "docs"])
+        said = json.dumps(answers)
+        self.assertIsNone(EMAIL.search(said))
+        logins = set(re.findall(r'"(?:login|author|by)": "@?([^"]+)"', said))
+        self.assertEqual(logins - {"the automatic reviewer"}, {"your-name"})
+        self.assertEqual(set(re.findall(r"github\.com/([^/]+/[^/]+)/", said)), {"your-org/web-app"})
+        state = answers["projects/your-org/web-app/state"]
+        self.assertEqual({c["stands"] for c in state["open"]}, {"quiet", "waiting", "person", "sent_back", "ready"})
+        self.assertEqual([l["now"]["what"] for l in state["lines"] if l["now"]], ["held"])
+        self.assertIn(b"color-scheme:dark", pictures.frame("dark"))
 
 
 class Form(unittest.TestCase):

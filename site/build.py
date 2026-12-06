@@ -46,7 +46,7 @@ LEFT_OUT = {"EARLY_REVIEW_HISTORY.md"}                   # kept in the repositor
 # How the guides are grouped on the index, in order. A guide in docs/ that is named nowhere here is still built,
 # and listed under "More": a new guide is never left off the site.
 GROUPS = [
-    ("Start here", ["overview", "readiness", "your-own-parts", "setup", "setup-release"]),
+    ("Start here", ["overview", "readiness", "your-own-parts", "setup", "setup-release", "documents"]),
     ("On the line", ["review-standard", "automatic-reviewer", "judge", "release-gate", "release", "batching", "watch", "unattended"]),
     ("Before the line", ["hoppers", "hopper-review", "builder"]),
     ("Seeing how it is going", ["app", "themes", "status", "record-page", "events", "cost", "connector", "api"]),

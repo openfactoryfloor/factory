@@ -500,6 +500,47 @@ class ForAgents(unittest.TestCase):
         self.assertIn(f"{build.ORG}/llms.txt", top)
 
 
+class Documents(unittest.TestCase):
+    """The guide to running documents down the line (docs/DOCUMENTS.md), and the .org home's section that points to it."""
+
+    def setUp(self):
+        self.org, self.com = built()["org"], built()["com"]
+
+    def test_the_guide_is_a_page_listed_under_start_here_with_a_markdown_version(self):
+        self.assertIn("guides/documents/index.html", self.org)
+        self.assertIn("guides/documents.md", self.org)
+        self.assertEqual(self.org["guides/documents.md"].decode().split("\n")[0], "# Documents: policies, articles and other work that is not code")
+        self.assertIn("documents", dict(build.GROUPS)["Start here"])
+        llms = self.org["llms.txt"].decode()
+        start = llms.split("\n## Start here\n")[1].split("\n## ")[0]
+        self.assertIn(f"]({build.ORG}/guides/documents.md): ", start)
+        full = self.org["llms-full.txt"].decode()
+        self.assertIn(f"Markdown: {build.ORG}/guides/documents.md\nIn the repository: docs/DOCUMENTS.md\n", full)
+
+    def test_the_guide_says_the_setting_that_matters_most_and_what_was_not_tried(self):
+        text = (ROOT / "docs" / "DOCUMENTS.md").read_text()
+        self.assertIn("never_skip", text)
+        self.assertIn('skip_when_only: ["**/*.md"]', text)
+        for words in ("The automatic reviewer was not tried", "Undoing a bad document release was not tried", "not been tried",
+                      "It does not check your documents"):
+            self.assertIn(words, text)
+        self.assertIn("(DOCUMENTS.md)", (ROOT / "docs" / "SETUP.md").read_text(), "the setup guide warns where it introduces the skip list")
+
+    def test_the_org_home_has_a_section_on_documents_that_links_to_the_guide(self):
+        home = self.org["index.html"].decode()
+        section = re.search(r'<section class="ruled-section" id="documents".*?</section>', home, flags=re.S).group(0)
+        self.assertIn('href="/guides/documents/"', section)
+        self.assertIn("never_skip", section)
+        self.assertEqual(len(re.findall(r'<li class="entry">', section)), 3, "the three uses that have been run")
+        self.assertIn("Not yet tried", section)
+        hero = re.search(r'<section class="hero home".*?</section>', home, flags=re.S).group(0)
+        self.assertNotIn("documents", hero.lower(), "the opening stays as it is")
+        self.assertLess(home.index('id="how"'), home.index('id="documents"'))
+        self.assertLess(home.index('id="documents"'), home.index('id="floor"'))
+        self.assertIn(f"]({build.ORG}/guides/documents.md)", self.org["index.md"].decode())
+        self.assertNotIn("documents", self.com["index.html"].decode().lower(), "the .com is unchanged")
+
+
 class Pictures(unittest.TestCase):
     """The pictures of the floor: real screenshots of the app's Transit floor, of a made-up factory (site/pictures.py)."""
 

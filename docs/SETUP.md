@@ -67,12 +67,13 @@ Copy `starter/factory.yml` from your copy of Open Factory Floor to the root of t
 
 **The risky areas.** For each: a name, the paths, and a `why`. The `why` is shown to the reviewer on every high-risk change, so write what goes wrong for a real person, not what the code is ("moves money; a mistake charges real customers", not "billing module"). If the repository already has rules, as code, that say more than a path can (an edit to one function of a large file, a migration that only adds), it can name them as its judge and keep one set of rules: see [a repository's own judge](JUDGE.md). Fewer, sharper areas are better than many. If everything is high risk, nothing is. A small repository may have only one, usually its workflows; that is a fine answer. Rewrite the `why` of every example you keep so that it is true of this repository.
 
-**The paths a review may skip.** A change that touches only these needs no review at all. Start with prose (`"**/*.md"`) and stop there unless the owner asks for more. Four things to tell them before they add any:
+**The paths a review may skip.** A change that touches only these needs no review at all. Start with prose (`"**/*.md"`) and stop there unless the owner asks for more. Five things to tell them before they add any:
 
 - A skipped path is skipped even inside a risky area.
 - Skipping tests means a change can delete a test, or loosen what it asserts, with nobody looking.
 - Generated files are safe to skip only if something else checks they match their source.
 - Skipping all prose would also skip the file that tells agents how to work here (`AGENTS.md`, `CLAUDE.md`), so that file could change with no review. Naming it as a risky area does not help, because a skipped path is skipped first. The starter therefore lists those files under `never_skip`, which keeps them reviewed whatever the skip list says. Set it to the file this repository's agents actually read (the one step 7 adds to), and add any other prose that steers the work, such as a runbook. It needs v0.5.0 or later: an earlier gate ignores the key without saying so.
+- If what the project publishes is itself documents kept as Markdown (policies, articles, guides), `"**/*.md"` skips the review of all of it. List those folders under `never_skip` too: see [documents](DOCUMENTS.md).
 
 Two files are always high risk whatever the lists say: `factory.yml` itself and the review standard it names.
 

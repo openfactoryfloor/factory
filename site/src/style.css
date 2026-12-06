@@ -32,7 +32,6 @@
   --pass: #3DD68C;           /* green: passed, open, well */
   --pass-ground: #0C1A13;
   --back: #FF8A90;           /* red: sent back, refused, failed */
-  --back-line: #B4545B;      /* the rework loop's dashes */
   --back-ground: #1C0F11;
   /* Pictures and the line panel */
   --brass: #C8A15A;
@@ -83,7 +82,6 @@ h1.display { margin: 0; font-size: clamp(40px, 6.6vw, 88px); line-height: .98; l
 .soft { color: var(--soft); }
 .big { font-size: 18px; }
 .intro { max-width: 40em; margin: 0 0 56px; }
-.caption { margin-top: 0; margin-bottom: 0; padding-top: 16px; font-size: 14px; color: var(--quiet); }
 
 /* Buttons: one primary per view, in amber; the rest quiet. Each at least 44px tall. */
 .buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin: 36px 0 0; }
@@ -100,7 +98,6 @@ h1.display { margin: 0; font-size: clamp(40px, 6.6vw, 88px); line-height: .98; l
 .mk.back { border-color: var(--back); }
 .lamp { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--quiet); vertical-align: 0; }
 .lamp.pass { background: var(--pass); } .lamp.work { background: var(--work); } .lamp.back { background: var(--back); }
-.bar { display: inline-block; flex: none; width: 4px; height: 18px; background: var(--pass); }
 .t-text { color: var(--text); } .t-dim { color: var(--dim); } .t-work { color: var(--work); } .t-pass { color: var(--pass); } .t-back { color: var(--back); }
 
 /* The top */
@@ -123,34 +120,15 @@ h1.display { margin: 0; font-size: clamp(40px, 6.6vw, 88px); line-height: .98; l
 .hero { background-color: var(--floor); background-image: radial-gradient(var(--dot) 1px, transparent 1px); background-size: 28px 28px; border-bottom: 1px solid var(--rule-faint); padding-top: clamp(56px, 8vw, 104px); }
 .hero-top { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 48px 80px; }
 .hero-words { flex: 999 1 560px; min-width: 0; }
-.facts { flex: 1 1 300px; min-width: 0; margin: 0; font-family: var(--font-mono); font-size: 13px; background: var(--floor); border-top: 1px solid var(--rule-strong); }
-.facts div { display: flex; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--rule-faint); }
-.facts dt { flex: none; width: 84px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
-.facts dd { margin: 0; min-width: 0; }
-
-/* The line: an instrument panel. It scrolls inside its own box on a narrow screen. */
-.line { margin-top: clamp(48px, 7vw, 80px); border: 1px solid var(--rule); border-bottom: 0; border-radius: 12px 12px 0 0; background: var(--panel); overflow: hidden; }
-.line-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; padding: 14px 22px; border-bottom: 1px solid var(--rule-faint); font: 12.5px/1.4 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--quiet); }
-.line-head .lamp { width: 8px; height: 8px; margin-right: 4px; }
-.line-scroll, .line-log { overflow-x: auto; }
-.line-grid { min-width: 1080px; padding: 34px 22px 30px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); font: 12.5px/1.55 var(--font-mono); }
-.loop { grid-column: 2 / 5; margin: 0 70px; height: 30px; border: 1.5px dashed var(--back-line); border-bottom: 0; border-radius: 10px 10px 0 0; display: flex; justify-content: center; }
-.loop span { white-space: nowrap; margin-top: -10px; height: 20px; padding: 0 10px; background: var(--panel); color: var(--back); letter-spacing: .04em; }
-.loop-rest { grid-column: 5 / 8; }
-.st { padding: 10px 12px 0; }
-.st-name { margin: 0 0 10px; color: var(--dim); letter-spacing: .06em; text-transform: uppercase; }
-.st.working .st-name { color: var(--work); }
-.st-box { height: 96px; border: 1.5px solid #3A4450; border-bottom: 0; border-radius: 6px 6px 0 0; padding: 12px; display: flex; flex-direction: column; justify-content: space-between; }
-.st.working .st-box { border-color: var(--work); }
-.marks { display: flex; align-items: center; gap: 8px; }
-.marks .mk + .mk { margin-left: -2px; }
-.st-say { color: var(--quiet); }
-.belt { grid-column: 1 / 8; height: 14px; border-top: 1.5px solid var(--steel); border-bottom: 1.5px solid var(--steel); }
-.belt svg { display: block; }
-.bay { padding: 14px 12px 0; }
-.bay span { display: block; border: 1.5px dashed #3A4450; border-radius: 4px; padding: 8px 10px; color: var(--dim); }
-.line-log { border-top: 1px solid var(--rule-faint); padding: 16px 22px 20px; }
-.line-log pre { margin: 0; font-size: 13px; line-height: 1.9; color: var(--quiet); }
+/* The .org's opening: the name of the thing across the page, the words and why it is a good one side by side, then
+   the floor running, as wide as the page and close enough to the top to be seen on arrival. */
+.hero.home { padding-top: clamp(36px, 3.4vw, 48px); }
+.home .eyebrow { margin-bottom: 20px; }
+.home .hero-top { margin-top: clamp(20px, 2.4vw, 32px); align-items: flex-start; gap: 32px 64px; }
+.home .lead { margin-top: 0; }
+.reasons { flex: 1 1 420px; min-width: 0; list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule-strong); font-size: 16px; line-height: 1.45; color: var(--text); }
+.reasons li { padding: 10px 0; border-bottom: 1px solid var(--rule-faint); }
+.shot.hero-floor { margin: clamp(32px, 3vw, 40px) 0 0; padding-bottom: clamp(40px, 6vw, 72px); }
 
 /* Sections */
 .block { padding-top: var(--space); padding-bottom: var(--space); }
@@ -202,7 +180,6 @@ h1.display { margin: 0; font-size: clamp(40px, 6.6vw, 88px); line-height: .98; l
 .shot figcaption { margin: 16px 0 0; max-width: 52em; font-size: 14px; color: var(--quiet); }
 .shot figcaption a { color: var(--quiet); }
 .shot figcaption a:hover { color: var(--work); }
-.floor-words { margin-top: clamp(48px, 6vw, 72px); }
 .hero-shot { padding-top: clamp(40px, 6vw, 64px); padding-bottom: clamp(56px, 8vw, 96px); }
 
 /* Terminal: a panel with a name and commands. */
@@ -353,4 +330,4 @@ footer.bottom p { margin: 0; }
 /* Mono text keeps every character as itself. Geist Mono's ligatures would swallow the space before two hyphens
    ("factory.app --repo" shows as "factory.app--repo") and draw "-->" as an arrow. Last in the file, so that no `font`
    shorthand above can turn them back on; every rule that sets the mono font is named here (tests/test_site.py). */
-code, pre, kbd, .eyebrow, .label, .tag, .facts, .line-head, .line-grid, .shot-head, .terminal-head, .steps > li::before, .fold summary, th { font-variant-ligatures: none; }
+code, pre, kbd, .eyebrow, .label, .tag, .shot-head, .terminal-head, .steps > li::before, .fold summary, th { font-variant-ligatures: none; }

@@ -1,56 +1,31 @@
 path: /
 title: Open Factory Floor
-description: Open Factory Floor runs a GitHub project as a factory line: every change passes your tests, an independent review and a release gate, and every step is recorded and drawn. Free and open source.
+description: The open-source software factory for GitHub: every change, by a person or an AI agent, passes your tests, an independent review, a release gate and a watch.
 ---
-<section class="hero" aria-labelledby="hero-title">
+<section class="hero home" aria-labelledby="hero-title">
 <div class="wrap">
+<p class="eyebrow">Free and open source · Apache 2.0</p>
+<h1 id="hero-title" class="display">The open-source software factory for GitHub.</h1>
 <div class="hero-top">
 <div class="hero-words">
-<p class="eyebrow">Open source · for GitHub projects</p>
-<h1 id="hero-title" class="display">Every change goes down the same line.</h1>
-<p class="lead">Open Factory Floor runs a GitHub project as a production line. Each pull request passes your own tests and a review by someone who did not write it. After it merges, a release gate decides whether it may go out without a person, and a watch afterwards can undo it. Every step is recorded, and you can watch it happen.</p>
+<p class="lead">Every change, written by a person or an AI agent, goes down one line: your own tests, a review by someone who did not write it, a release gate that decides whether it may go out without a person, and a watch that can undo a bad release. Every step is recorded, and you can watch it run.</p>
 <div class="buttons"><a class="button primary" href="/get-started/">Get started</a><a class="button" href="{{repo}}" rel="noopener">View on GitHub</a></div>
 </div>
-<dl class="facts">
-<div><dt>Runs on</dt><dd>GitHub Actions, in your own repository</dd></div>
-<div><dt>Reviewer</dt><dd>A person, or a model on your own Claude subscription or key</dd></div>
-<div><dt>Floor</dt><dd>On your own machine, or on your own server for a team</dd></div>
-<div><dt>Licence</dt><dd>Apache 2.0</dd></div>
-</dl>
+<ul class="reasons" aria-label="Why it is a good factory">
+<li>Nothing skips the line.</li>
+<li>The reviewer is never the author.</li>
+<li>Your rules decide what releases without a person.</li>
+<li>The watch can undo a bad release.</li>
+<li>It runs in your own repository, on GitHub Actions.</li>
+</ul>
 </div>
-
-<div class="line" id="line">
-<div class="line-head"><span>Line 01 · owner/repo · main</span><span><span class="lamp pass" aria-hidden="true"></span> Running</span></div>
-<div class="line-scroll" tabindex="0" role="group" aria-label="An example line. On a narrow screen it scrolls sideways.">
-<div class="line-grid">
-<div class="loop"><span>rework loop · sent back with reasons</span></div>
-<div class="loop-rest"></div>
-<div class="st"><p class="st-name">01 Hoppers</p><div class="st-box"><span class="marks"><span class="mk wait" aria-hidden="true"></span><span class="mk wait" aria-hidden="true"></span><span class="mk wait" aria-hidden="true"></span></span><span class="st-say">3 waiting</span></div></div>
-<div class="st"><p class="st-name">02 Built here</p><div class="st-box"><span class="marks"><span class="mk back" aria-hidden="true"></span><span class="t-back">#104</span></span><span class="st-say">1 sent back</span></div></div>
-<div class="st"><p class="st-name">03 Your tests</p><div class="st-box"><span class="marks"><span class="mk wait" aria-hidden="true"></span><span>#108</span></span><span class="st-say">running</span></div></div>
-<div class="st working"><p class="st-name">04 Review</p><div class="st-box"><span class="marks"><span class="mk work" aria-hidden="true"></span><span class="t-work">#107</span></span><span class="st-say">in review</span></div></div>
-<div class="st"><p class="st-name">05 Merge</p><div class="st-box"><span class="marks"><span class="mk pass" aria-hidden="true"></span><span class="t-pass">#106</span></span><span class="st-say">passed</span></div></div>
-<div class="st"><p class="st-name">06 Release gate</p><div class="st-box"><span class="marks"><span class="bar" aria-hidden="true"></span><span class="t-pass">open</span></span><span class="st-say">no person needed</span></div></div>
-<div class="st"><p class="st-name">07 The watch</p><div class="st-box"><span class="marks"><span class="lamp pass" aria-hidden="true"></span><span>v1.4.0</span></span><span class="st-say">live system well</span></div></div>
-<div class="belt" aria-hidden="true"><svg width="100%" height="11" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="belt-ticks" width="22" height="11" patternUnits="userSpaceOnUse"><path d="M21.5 0V11" stroke="#343D49" stroke-width="1"/></pattern></defs><rect width="100%" height="11" fill="url(#belt-ticks)"/></svg></div>
-<div></div>
-<div class="bay"><span>bay · waiting for rework</span></div>
-<div></div>
-<div class="bay"><span>bay · needs a person</span></div>
-<div></div>
-<div class="bay"><span>bay · held for a person</span></div>
-<div></div>
-</div>
-</div>
-<div class="line-log" tabindex="0" role="group" aria-label="What happened to each change on the example line">
-<pre><span class="t-text">#107</span>  tests <span class="t-pass">pass</span> → review <span class="t-work">in progress</span>   <span class="t-dim">independent-review sha=d50cfcc</span>
-<span class="t-text">#106</span>  tests <span class="t-pass">pass</span> → review <span class="t-pass">pass</span> → merge <span class="t-work">waiting for a person</span>
-<span class="t-text">#104</span>  tests <span class="t-pass">pass</span> → review <span class="t-back">sent back</span>   <span class="t-dim">2 findings, in plain words</span></pre>
-</div>
-</div>
+<figure class="shot hero-floor">
+<p class="shot-head" aria-hidden="true"><span>The factory app · your-org/web-app</span><span>Transit · light</span></p>
+{{clip:transit-light}}
+<figcaption><span class="for-clip">A recording of the factory app replaying a made-up project's morning at speed, then coming back to now.</span><span class="for-still">The factory app's floor for a made-up project.</span> Work comes in at the top left and runs along the main line to the merge; each line leaving the merge is a release line. A dot with two bars waits for a person; the dashed loop carries work sent back to be redone. <a href="{{full:transit-light}}">See it full size</a>.</figcaption>
+</figure>
 </div>
 </section>
-<p class="wrap caption">An example line, drawn the way the factory app shows yours.</p>
 
 <section class="wrap block" aria-labelledby="why">
 <h2 id="why" class="statement">Writing is fast now. <span class="dim">Checking is the work.</span></h2>
@@ -87,14 +62,9 @@ description: Open Factory Floor runs a GitHub project as a factory line: every c
 <div class="wrap block">
 <p class="eyebrow signal">The floor</p>
 <h2 id="see" class="section-title">One command opens your factory.</h2>
-<figure class="shot">
-<p class="shot-head" aria-hidden="true"><span>your-org/web-app</span><span>Transit · light</span></p>
-{{clip:transit-light}}
-<figcaption><span class="for-clip">A recording of the factory app's floor in its Transit look, replaying a made-up project's morning at speed and then coming back to now.</span><span class="for-still">The factory app's floor in its Transit look, for a made-up project.</span> Work comes in at the top left and runs along the main line to the merge; each line that leaves the merge is a release line. A dot with two bars waits for a person, and the dashed loop carries work sent back to be redone. <a href="{{full:transit-light}}">See it full size</a>.</figcaption>
-</figure>
-<div class="split floor-words">
+<div class="split">
 <div>
-<p class="soft">The factory app draws your project as a working floor: what is waiting, what is being tested or reviewed, what was sent back, and what is waiting to go out. It shows today's work and replays the last week, drawn as a factory or, as above, as a transit map.</p>
+<p class="soft">The factory app draws your project as a working floor: what is waiting, what is being tested or reviewed, what was sent back, and what is waiting to go out. It shows today's work and replays the last week, drawn as a factory or, as at the top of this page, as a transit map.</p>
 <p class="soft">It looks, and changes nothing, unless you start it to allow deciding. Beside it: a status report in plain words, a cost report, a page of the whole record, and a small connector so your own agent can answer "how is the factory getting on?".</p>
 <p><a href="{{guide:app}}">How to open the app</a> · <a href="{{guide:themes}}">Its themes</a></p>
 </div>

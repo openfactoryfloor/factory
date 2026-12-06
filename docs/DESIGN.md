@@ -8,7 +8,7 @@ Everything here is in one stylesheet, [`site/src/style.css`](../site/src/style.c
 
 1. **Show the real thing.** Pictures are the product: the line, a change, a record. Nothing is drawn only to decorate.
 2. **Colour is a signal.** Amber, green and red each mean one state, everywhere. If nothing needs saying, there is no colour.
-3. **Lines, not boxes.** Structure comes from hairlines and space. Panels are kept for things that are instruments: the line, a terminal, a form.
+3. **Lines, not boxes.** Structure comes from hairlines and space. Panels are kept for things that are instruments: the floor, a terminal, a form.
 4. **Plain words.** Short sentences, honest about what is early. The mono face is for labels and facts, never for effect.
 
 ## Colours
@@ -30,7 +30,7 @@ Dark only. There is one look, and the pages say `color-scheme: dark`. Each colou
 | `--pass` | `#3DD68C` | Green: passed, open, well |
 | `--back` | `#FF8A90` | Red: sent back, refused, failed |
 | `--brass` | `#C8A15A` | Pictures only: the station icons, baked into their files |
-| `--steel` | `#5A6673` | The belt in the line panel, the edge of a form field, and the underline of a link |
+| `--steel` | `#5A6673` | The edge of a form field, and the underline of a link |
 
 A few more tones are named in the stylesheet for one job each (the ground behind code in a sentence, the ground and edge of a note, the dot grid). Every text colour is at least 4.5 to 1 against the ground it sits on; the dim label colour passes on the floor and on a panel, and nowhere lighter.
 
@@ -52,14 +52,14 @@ They are set once as two custom properties: `--font-sans` (Geist, then the reade
 - The page is at most 1240 px wide, with a gutter of 32 px on a wide screen and 16 px on a narrow one.
 - Sections are separated by a hairline and generous space (64 to 112 px), not by boxes or backgrounds. A section that is itself an instrument (the floor, the form) may sit on the panel colour.
 - A guide is three columns on a wide screen: the menu of guides, the article (at most 720 px), and "on this page". Narrower, "on this page" folds into the top of the article; narrower still, the menu folds too, above the article.
-- Nothing makes the page scroll sideways, down to 360 px. A wide table, a long line of code or the line panel scrolls inside its own box.
-- Every link, button and field can be reached by keyboard and shows an amber outline when it is. Every button, form field, link in the header and footer, and link in a guide's menu or contents is at least 44 px tall; a link inside a sentence is as tall as its line. Nothing moves, so there is nothing for "reduce motion" to stop; the stylesheet still switches any animation off when it is asked.
+- Nothing makes the page scroll sideways, down to 360 px. A wide table or a long line of code scrolls inside its own box.
+- Every link, button and field can be reached by keyboard and shows an amber outline when it is. Every button, form field, link in the header and footer, and link in a guide's menu or contents is at least 44 px tall; a link inside a sentence is as tall as its line. The one thing that moves is the clip of the floor at the top of the .org home; whoever asks for less motion ("reduce motion") is shown its still instead, and the stylesheet switches any animation off when it is asked.
 
 ## Components
 
 - **Buttons.** The primary action is amber with dark words. A page has one primary action, though it may be offered twice when both lead to the same place (the .com has it in the header and in the opening). Every other button is quiet: an outline and the text colour.
 - **A ruled entry.** A hairline above, then a label, a title and a few words. Used for lists of things: what you need, ways to help, what you would get, the guides.
-- **A panel.** The panel ground, a thin edge and small rounded corners. Kept for instruments: the line, the hosted floor example, terminals, the form.
+- **A panel.** The panel ground, a thin edge and small rounded corners. Kept for instruments: the floor (the clip and the pictures, each in a frame with its name above), terminals, the form.
 - **A terminal.** A panel with the name "Terminal" in a label and commands in the mono face, each prompt in amber. Code from a guide is a plain panel, since it is not always a command.
 - **A note.** A dark amber ground and edge with a small amber square: something to notice before going on. In a guide, a quoted block (`>`) is drawn as a note.
 - **A table.** No outer box: labels in mono capitals over a strong rule, rows divided by faint ones, the first column in the text colour. It scrolls in its own box when it is too wide.
@@ -70,7 +70,7 @@ They are set once as two custom properties: `--font-sans` (Geist, then the reade
   - passed: filled green;
   - sent back: a red outline.
 
-  A round lamp is used for something live (the watch, a running line), and a short green bar for a gate that is open.
+  A round lamp is used for something live (the hosted floor example's address).
 
 ## Pictures
 
@@ -101,27 +101,26 @@ Each icon is one file in [`site/src/art/`](../site/src/art): `hopper`, `tests`, 
 
 Each icon is published with a fingerprint in its name, so a new one is seen at once and an old one can be cached for a year.
 
-### Drawing the line
+### The floor at the top of the .org
 
-The example line on the .org home is the one drawing left on the sites: stations as housings over one shared belt, as the factory app draws a project. Its rules:
+The .org home opens with the real thing: the factory app's floor, recorded running (the clip, below), as wide as the page and under the opening words, so that whoever arrives sees the product working before reading further. It replaced a line drawn for the site. The sites draw no pictures of the product of their own now: what they show of the floor is the app's own drawing, of a made-up project, and says so. Should a drawing ever be needed again:
 
-- **Draw** each station as a housing over the shared belt, flat and front-on, like a schematic. A change is a small square, with its number where there is room.
-- **Use** one line weight, square corners on work, and round shapes only for lamps. Colour comes in only as a state: amber in work, green passed, red sent back.
-- **Never** draw crates with planks, chimneys, robots, hard hats, hazard stripes or faces. A glow is allowed only on a lit lamp or beam.
-- **Never** use colour without a state, gradients, or a picture that shows nothing true about the product. The line is an example, and its caption says so.
+- **Draw** flat and front-on, like a schematic, with one line weight, square corners on work, and round shapes only for lamps.
+- **Never** draw crates with planks, chimneys, robots, hard hats, hazard stripes or faces, use colour without a state or gradients, or show anything not true of the product.
+- **Never** say anything by colour alone: every state shown in colour is in words too.
 
 ## The app's Control room theme
 
 The factory app's floor has a theme called Control room, in these colours, for whoever runs a floor or chooses it for themselves. The app keeps its own rules for themes, and its own list of colours, in [Themes](THEMES.md): a theme changes how the floor looks, never what it means.
 
-The app also has a theme of its own, Transit, light and dark following the device, which draws the floor as a transit map and is set in Inter and IBM Plex Mono. Those two fonts are the app's own files, served by the app itself, never fetched from elsewhere, as the sites' Geist is; [Themes](THEMES.md#fonts) says where they came from and how they are pinned. The sites keep the Control Room look and their station icons. They also carry pictures of the floor in its Transit look, light and dark: real screenshots of the app drawing a made-up project, made by [`site/pictures.py`](../site/pictures.py) ([how](SITES.md#the-pictures-of-the-floor)). On the .org the light one is also its poster: whoever has not asked for less motion sees, in its place, a short, silent, looping recording of the app replaying that project's morning, made by [`site/clip.py`](../site/clip.py) ([how](SITES.md#the-clip-of-the-floor)). Whoever has asked for less motion sees the still, and the clip is never fetched for them. It is the one moving thing on the sites; it has no controls, and starts again by itself every fifteen seconds or so.
+The app also has a theme of its own, Transit, light and dark following the device, which draws the floor as a transit map and is set in Inter and IBM Plex Mono. Those two fonts are the app's own files, served by the app itself, never fetched from elsewhere, as the sites' Geist is; [Themes](THEMES.md#fonts) says where they came from and how they are pinned. The sites keep the Control Room look and their station icons. They also carry pictures of the floor in its Transit look, light and dark: real screenshots of the app drawing a made-up project, made by [`site/pictures.py`](../site/pictures.py) ([how](SITES.md#the-pictures-of-the-floor)). On the .org the light one is also its poster, at the top of the home page: whoever has not asked for less motion sees, in its place, a short, silent, looping recording of the app replaying that project's morning, made by [`site/clip.py`](../site/clip.py) ([how](SITES.md#the-clip-of-the-floor)). Whoever has asked for less motion sees the still, and the clip is never fetched for them. It is the one moving thing on the sites; it has no controls, and starts again by itself every fifteen seconds or so.
 
 ## Nothing from elsewhere
 
 The sites load nothing from any other site: no fonts, scripts, images or stylesheets. Their Content-Security-Policy (`hosting/aws_site.py`) lets a page load only its own stylesheet, its own script, its own images and its own fonts (`font-src 'self'`), and refuses any style or script written into the page. So:
 
 - every style lives in `site/src/style.css`, as a class; a page never carries a `style` attribute or a `<style>` block;
-- a picture written into a page (the brand mark, the belt) uses only SVG attributes such as `fill` and `stroke`, never `style`;
+- a picture written into a page (the brand mark) uses only SVG attributes such as `fill` and `stroke`, never `style`;
 - the fonts are the sites' own files, named in the stylesheet's `@font-face` rules, never a link to a font service.
 
 This keeps the pages fast, keeps them working when another site is down, and means nobody else learns who reads them.

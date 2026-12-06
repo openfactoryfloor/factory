@@ -468,6 +468,32 @@ class Clips(unittest.TestCase):
         self.assertNotIn("<video", com["index.html"].decode())
         self.assertEqual([n for n in com if n.startswith("clips/")], [])
 
+    def test_the_org_opens_with_what_it_is_and_the_floor_running(self):
+        home = built()["org"]["index.html"].decode()
+        hero = re.search(r'<section class="hero home".*?</section>', home, flags=re.S).group(0)
+        title = re.search(r'<h1 id="hero-title" class="display">(.*?)</h1>', hero).group(1)
+        self.assertIn("software factory", title, "the opening names the thing")
+        self.assertIn("GitHub", title)
+        self.assertIn("software factory", re.search(r'<meta name="description" content="([^"]+)"', home).group(1))
+        self.assertEqual(home.count("<video"), 1, "the floor is shown running once, at the top")
+        self.assertIn("<video", hero)
+        self.assertIn('class="picture still"', hero)
+        self.assertLess(hero.index("</h1>"), hero.index("<video"))
+        reasons = re.findall(r"<li>([^<]+)</li>", re.search(r'<ul class="reasons"[^>]*>(.*?)</ul>', hero, flags=re.S).group(1))
+        self.assertTrue(3 <= len(reasons) <= 5, "a few reasons, short enough to scan")
+        for reason in reasons:
+            self.assertLessEqual(len(reason), 60, reason)
+        self.assertEqual(len(re.findall(r'class="button[ "]', hero)), 2)
+        # The drawn example line is gone, and nothing in the opening says anything by colour alone.
+        self.assertNotRegex(home, r'class="(line|line-grid|belt|bay|st-box)"')
+        self.assertNotRegex(hero, r'class="(mk|lamp|bar)\b')
+        css = (ROOT / "site" / "src" / "style.css").read_text()
+        for gone in (".line-grid", ".belt", ".bay", ".st-box", ".loop ", ".caption", "--back-line"):
+            self.assertNotIn(gone, css)
+        floor = re.search(r'<section[^>]*id="floor".*?</section>', home, flags=re.S).group(0)
+        self.assertNotRegex(floor, r"<(video|img)\b", "the floor's section explains it; the opening shows it")
+        self.assertIn("factory.app", floor)
+
     def test_whoever_asks_for_less_motion_gets_the_still_and_nothing_plays(self):
         css = (ROOT / "site" / "src" / "style.css").read_text()
         self.assertIn(".picture.clip, .for-clip { display: none; }", css)                 # by default: the still

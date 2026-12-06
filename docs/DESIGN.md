@@ -114,6 +114,8 @@ The example line on the .org home is the one drawing left on the sites: stations
 
 The factory app's floor has a theme called Control room, in these colours, for whoever runs a floor or chooses it for themselves. The app keeps its own rules for themes, and its own list of colours, in [Themes](THEMES.md): a theme changes how the floor looks, never what it means.
 
+The app also has a light theme of its own, Transit, which draws the floor as a transit map and is set in Inter and IBM Plex Mono. Those two fonts are the app's own files, served by the app itself, never fetched from elsewhere, as the sites' Geist is; [Themes](THEMES.md#fonts) says where they came from and how they are pinned. The sites keep the Control Room look and their pictures.
+
 ## Nothing from elsewhere
 
 The sites load nothing from any other site: no fonts, scripts, images or stylesheets. Their Content-Security-Policy (`hosting/aws_site.py`) lets a page load only its own stylesheet, its own script, its own images and its own fonts (`font-src 'self'`), and refuses any style or script written into the page. So:

@@ -93,16 +93,46 @@ The building is drawn at once, from the factory file. The floor is shown at once
 
 **A theme changes how the floor looks, never what it means.** It is a set of colours and fonts, and nothing else. Green still means passed or open, amber still means waiting for a person, red still means sent back or failing, in every theme; each theme has its own shade of each, never the same shade for two of them. The tick, the cross and the hold that go with them are drawn in every theme alike: a theme cannot take them away. Every word, every number on a crate, and everything you can click stay the same.
 
-The app ships two:
+The app ships three:
 
 - **Classic**, the look the floor has always had: light on a light device and dark on a dark one, following the device.
 - **Control room**, dark on every device, in the colours of the Open Factory Floor sites.
+- **Transit** (from 0.92.0), the floor drawn as a transit map ([below](#the-transit-floor)), light or dark following the device, set in Inter and IBM Plex Mono, which the app ships and serves itself. Its colours say which line is which, amber says a person is needed and nothing else, and red is the rework loop and nothing else; every fact and every count is the same as on the factory drawing.
 
 **The floor's own theme** is chosen by whoever runs it: `--theme control-room` (or the setting `FACTORY_THEME=control-room`). Without it a floor is Classic. A name the app does not ship is refused when the app starts, in words, and nothing is started.
 
 **Your own theme.** At the foot of the page, "Theme" lists the themes and "Floor default". What you choose there is kept in this browser only, under one name in its storage (`factory.theme`). It is never sent to the server, it changes nothing for anybody else, and it is put on before the floor is drawn, so the page does not flash the other theme first. Choose "Floor default" to go back to the floor's own. A browser that keeps nothing, or that holds a name the app does not ship, shows the floor's own.
 
 How a theme is made, and the rules every theme is held to, are in [Themes](THEMES.md).
+
+## The Transit floor
+
+The Transit theme draws the same floor as a transit map. It reads the same reading and the same history, through the same functions, as the factory drawing: what it says, and every number on it, is what the factory drawing says for the same moment. Everything around the map (the header and its buttons, signing in, the windows, what may be decided in them, the cost, the history to read, the notices, the unattended band) is the page's own.
+
+| On the map | What it is |
+|---|---|
+| Funnels at the top left, "What comes in" | The hoppers, with how many requests wait in each, and the pull-request hopper with how many pull requests are open. Under each name: "starts by itself" (an agent may start on these), or "needs a go-ahead" (each waits for a person), in amber while any waits. A short line drops from each spout onto the main line |
+| The blue line | The main line: from the hoppers through "Built here", the tests and the review, to the merge. The small light dots running along every line show which way work moves, round the rework loop and down the bin's chute too |
+| A ring on a line | A station. The number in it is how many changes are there now (being tested, being reviewed, or stopped there by a release run); an empty ring has none. Its name is under it, what it does under that, and how many wait for it |
+| A dot | One change. It waits on the line behind the station it is waiting for, the oldest nearest the station; past the number that fit, the last place says how many more ("+12"). Point at it, or reach it with Tab, and it says which change and where it stands; click it, or press Enter, for the same window the factory's crate opens. A dashed dot is a draft |
+| An amber dot | A change waiting for a person: for a person's review (before the review), passed and waiting for a person to merge (before the merge), held at a gate (just before the gate's bar), in a batch whose release a person is asked about, or undone after release (just before the line's terminus). Nothing else on the map is amber |
+| The tall pill | The interchange: the merge, where accepted work leaves for its release line. "N to merge" under its name counts the amber dots before it |
+| The dashed red loop over the main line | The rework loop, from the station that sends work back to "Built here". A change sent back, or whose tests failed, waits on it as a tinted dot; its words say how many are going round. Red is used for nothing else |
+| The chute and the bin | Work bound for the bin drops down the chute; the number on the bin is what waits in it, the same number the factory's skip shows |
+| "No release" | The short grey stub out of the interchange: accepted work no release line carries. Under it, how many the kept history shows needed no release, and how many more it cannot say |
+| A coloured line out of the interchange | A release line, each in the next colour, the first above the main line, the next below, and so on outwards. Its tag, where it leaves the interchange, says its name and what it takes; for a line that batches, a second line says how the batch stands and why it is not moving ("batch: 2 of 8 · oldest 2.5h of 4h · waiting for its batch"), or that it could not be read. Under its first station, how many accepted changes wait for its next release ("not yet released" on a line that batches) |
+| A bar across a line | The gate, where a person releases. Amber while it holds a release, with the held change as an amber dot before it and "held for a person" under it. Click it for the gate's window, from which a person allowed to may release. A line with no gate still has its releases held for a person: they wait before its last station |
+| A filled dot at a line's end | Its terminus, "Live": how many changes it has completed (a change two lines carry is counted on the line that released it first, as in the factory's "completed"), and what the reading knows of it: "last release 3 hours ago", "an open alert stops it" (amber), "releases not followed", "releases not read". A release undone after it went out waits as an amber dot just before it, "1 undone: needs a person" |
+
+Under the map:
+
+- **The playback bar**: Play and Pause, the clock (the time of the moment shown), the history's first and last times either side of the slider, and Now. It is the same history, the same slider and the same steps as the factory drawing's bar. The steps worth finding are marked under the slider (held for a person in amber, sent back or failing tests in red, binned, undone, failed); a labelled one is a button that goes to it. On a second row: what the step was, in words, one step back or on, and the speed. While the map shows the past, the top of the page says "showing 09:33 · not live" in place of when the reading was made, and Now is the way back. A change that moves glides along its lines, round their corners, up and over the rework loop and down the chute; one taken into a station fades into it, and the station's number goes up when it arrives.
+- **Needs a person**: every place on this floor where a person can be needed, how many and which: each hopper that waits for a go-ahead, the review, the merge, each line's gate (or its hold, on a line with no gate), a batch a person is asked about, a line an open alert stops, and what was undone after release; with "sent back · going round again" listed too, though it needs nobody. Rows where a person is needed now are amber, and their total is in the amber badge. In unattended mode it says that nothing waits for a person.
+- **The key**: each mark, drawn as the map draws it.
+
+The map is laid out from the factory file: any number of stations and of release lines. Stations on a line are spaced comfortably, closer on a line that names many, never closer than the least spacing: past that, and in a narrow window, the map scrolls sideways rather than shrink its words. No label sits on a line or on another label (tested at widths from 360 to 1900, with up to twelve lines and twenty stations). With reduced motion asked for, nothing runs along the lines and changes are set down rather than glided.
+
+What the Transit map does not draw that the factory does, and why: requests are counted on their hoppers rather than drawn one by one; there are no lamps, since a station's state is in its number, its words and the board; and quiet lines are not folded, since a quiet line is already one thin line with its terminus saying what the reading knows of it.
 
 ## A change that clashes
 

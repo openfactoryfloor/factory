@@ -7,6 +7,8 @@ import io
 import json
 import pathlib
 import shlex
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -518,7 +520,7 @@ class Create(unittest.TestCase):
         for rule in ("default-src 'none'", "script-src 'self'", "style-src 'self'", "frame-ancestors 'none'", "form-action 'none'", "base-uri 'none'", "connect-src 'self';"):
             self.assertIn(rule, csp)
         self.assertNotIn("lambda-url", csp)
-        self.assertEqual(csp, "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; manifest-src 'self'; "
+        self.assertEqual(csp, "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; manifest-src 'self'; "
                               "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests")
         self.assertNotIn("unsafe", csp)
         (fn,) = cloud.functions.values()
@@ -629,6 +631,50 @@ class Create(unittest.TestCase):
                 self.assertIn(" ".join(words[:2]), ALLOWED)
 
 
+    def test_only_a_site_that_plays_a_clip_may_load_media_and_only_its_own(self):
+        org, com = tool.csp("org"), tool.csp("com")
+        self.assertEqual(tool.PLAYS_CLIPS, {"org"})
+        self.assertIn("media-src 'self';", org)
+        self.assertNotIn("media-src", com)
+        self.assertEqual(org.replace("media-src 'self'; ", ""), com, "nothing else differs, and nothing else is loosened")
+        for rule in ("default-src 'none'", "img-src 'self'", "script-src 'self'", "connect-src 'self'"):
+            self.assertIn(rule, com)
+        for site in ("org", "com", "anything"):
+            self.assertNotIn("*", tool.csp(site))
+            self.assertNotIn("http", tool.csp(site).replace("upgrade-insecure-requests", ""))
+        self.assertEqual(tool.headers_policy("com")["SecurityHeadersConfig"]["ContentSecurityPolicy"]["ContentSecurityPolicy"], com)
+
+    def test_create_again_rewrites_the_headers_of_a_site_made_before_clips(self):
+        # A site made before the .org played a clip has the policy without media-src; `create` run again puts it right
+        # in place, and that is the one step publishing cannot do (docs/SITES.md).
+        cloud = Cloud()
+        made(cloud)
+        (pid,) = cloud.policies
+        old = tool.csp("org").replace("media-src 'self'; ", "")
+        cloud.policies[pid]["SecurityHeadersConfig"]["ContentSecurityPolicy"]["ContentSecurityPolicy"] = old
+        code, out, err = run(cloud, *CREATE)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Rewrote the site's response headers as this tool makes them.", out)
+        self.assertEqual(cloud.policies[pid]["SecurityHeadersConfig"]["ContentSecurityPolicy"]["ContentSecurityPolicy"], tool.csp("org"))
+        before = len([a for a in cloud.did if a[:2] == ["cloudfront", "update-response-headers-policy"]])
+        code, out, err = run(cloud, *CREATE)
+        self.assertNotIn("Rewrote", out)                                  # as it should be: left alone
+        self.assertEqual(len([a for a in cloud.did if a[:2] == ["cloudfront", "update-response-headers-policy"]]), before)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node to run the CloudFront function")
+    def test_the_function_leaves_a_clip_alone(self):
+        # A clip's address ends in a file's name: the function neither adds index.html nor redirects it, and passes the
+        # request (with any Range header, which CloudFront and S3 answer themselves) on as it came.
+        code = tool.function_code("openfactoryfloor.org") + """
+const out = handler({request: {uri: process.argv[process.argv.length - 1], querystring: {}, headers: {host: {value: 'openfactoryfloor.org'}, range: {value: 'bytes=0-'}}}});
+console.log(JSON.stringify(out));"""
+        for uri in ("/clips/transit-light.0123456789.mp4", "/clips/transit-light.0123456789.webm"):
+            got = json.loads(subprocess.run(["node", "-e", code, "--", uri], capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1])
+            self.assertEqual(got["uri"], uri)
+            self.assertEqual(got["headers"]["range"]["value"], "bytes=0-")
+            self.assertNotIn("statusCode", got)
+
+
 class Publish(unittest.TestCase):
     def site(self, files):
         where = tempfile.TemporaryDirectory()
@@ -644,7 +690,8 @@ class Publish(unittest.TestCase):
         made(cloud)
         (did,) = cloud.dists
         root = self.site({"index.html": b"<h1>home</h1>", "404.html": b"lost", "style.0123456789.css": b"body{}", "guides/setup/index.html": b"setup",
-                          "favicon.svg": b"<svg/>", "sitemap.xml": b"<x/>", "robots.txt": b"ok"})
+                          "favicon.svg": b"<svg/>", "sitemap.xml": b"<x/>", "robots.txt": b"ok",
+                          "clips/transit-light.0123456789.mp4": b"mp4", "clips/transit-light.0123456789.webm": b"webm"})
         code, out, err = run(cloud, "publish", "org", "--from", str(root))
         self.assertEqual(code, 0, err)
         held = cloud.objects[BUCKET]
@@ -653,8 +700,11 @@ class Publish(unittest.TestCase):
         self.assertEqual(held["style.0123456789.css"]["cache"], tool.LONG)
         self.assertEqual(held["style.0123456789.css"]["type"], "text/css; charset=utf-8")
         self.assertEqual(held["favicon.svg"]["type"], "image/svg+xml")
+        for clip, kind in (("clips/transit-light.0123456789.mp4", "video/mp4"), ("clips/transit-light.0123456789.webm", "video/webm")):
+            self.assertEqual(held[clip]["type"], kind)
+            self.assertEqual(held[clip]["cache"], tool.LONG)               # fingerprinted: a year, and never asked again
         puts = [a[a.index("--key") + 1] for a in cloud.did if a[:2] == ["s3api", "put-object"]]
-        self.assertEqual(puts[0], "style.0123456789.css")              # what pages name goes first...
+        self.assertEqual(set(puts[:3]), {"style.0123456789.css", "clips/transit-light.0123456789.mp4", "clips/transit-light.0123456789.webm"})   # what pages name goes first...
         self.assertTrue(all(k.endswith(".html") for k in puts[-3:]))     # ...and the pages last
         self.assertEqual(sum(1 for a in cloud.did if a[:2] == ["cloudfront", "create-invalidation"]), 1)
         # Again, with one page changed and one gone: only that is sent, and the other removed.

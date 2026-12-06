@@ -85,6 +85,21 @@ PICTURES = {
 }
 PICTURE_SCALE = 2                                        # each is drawn at twice the size the page shows it
 
+# The clips of the floor: short, silent, looping recordings of the factory app replaying the made-up factory's
+# history, made by site/clip.py. Each is named here with the words that say what it shows, and is shown in place of
+# the picture of the same name, which is its poster and what is shown instead to whoever asks for less motion. Each is
+# an MP4 (H.264, which every browser plays) in site/src/clips/, and may have a WebM (AV1 or VP9) beside it, offered
+# first because it is smaller. A page shows one with {{clip:NAME}}.
+CLIPS = {
+    "transit-light": ("A recording of the factory app's floor for a made-up project, drawn as a transit map in light colours, replaying "
+                      "the project's morning at speed. Changes ride along the main line through the tests and the review; one is sent "
+                      "back and goes round the dashed rework loop; one is held at the website line's gate for a person and then let "
+                      "through; releases ride out to Live on the docs and website lines. The replay ends on the floor as it is now."),
+}
+CLIP_KINDS = {".webm": "video/webm", ".mp4": "video/mp4"}     # in the order a page offers them; what hosting/aws_site.py knows how to serve
+MOTION = "(prefers-reduced-motion: no-preference)"         # who is shown a clip: whoever has not asked for less motion
+CLIP_MOST = 1_000_000                                    # bytes: a clip bigger than this is not one a page should make every visitor fetch
+
 # The typefaces, Geist and Geist Mono (github.com/vercel/geist-font), served from each site itself. Their licence, the
 # SIL Open Font License, travels with them: it is kept beside them in site/src/fonts/ and published beside them on
 # both sites as /fonts/OFL.txt. The stylesheet names each font as url("fonts/NAME.woff2"); the build writes in the
@@ -410,14 +425,225 @@ def picture_files() -> dict[str, tuple[str, bytes, int, int]]:
     return found
 
 
-class Filler:
-    """Fills the {{…}} places in a page's words: the station pictures, the pictures of the floor, links to guides and
-    files (checked as they are written), the guides' list and the form."""
+def mp4_boxes(data: bytes, start: int = 0, end: int | None = None) -> list[tuple[str, int, int]]:
+    """The boxes an MP4 is made of, between `start` and `end`: [(kind, where its body starts, where it ends)]."""
+    end, out, at = len(data) if end is None else end, [], start
+    while at < end:
+        if at + 8 > end:
+            raise ValueError("a box is cut short")
+        size, kind, body = struct.unpack(">I", data[at:at + 4])[0], data[at + 4:at + 8].decode("latin-1"), at + 8
+        if size == 1:
+            if at + 16 > end:
+                raise ValueError("a box is cut short")
+            size, body = struct.unpack(">Q", data[at + 8:at + 16])[0], at + 16
+        elif size == 0:
+            size = end - at
+        if size < body - at or at + size > end:
+            raise ValueError(f"the box {kind!r} says a size it does not have")
+        out.append((kind, body, at + size))
+        at += size
+    return out
 
-    def __init__(self, guides: Guides, art: dict | None = None, pictures: dict | None = None):
+
+MP4_INSIDE = {"moov", "trak", "mdia", "minf", "stbl", "dinf", "edts", "udta", "meta", "ilst"}      # boxes that are made of boxes
+
+
+def mp4_facts(data: bytes) -> dict:
+    """What an MP4 is, read from its boxes: its width and height, its codec, and every reason it is not a plain clip
+    for the sites ("why"): not an MP4, its index after its pictures, a track that is not a picture (sound), words or
+    dates about how it was made. Raises ValueError if it cannot be read as an MP4 at all."""
+    if data[4:8] != b"ftyp":
+        raise ValueError("it does not start as an MP4 does (an ftyp box)")
+    top, why, facts = mp4_boxes(data), [], {"tracks": [], "width": None, "height": None, "codec": None, "codecs": None}
+    kinds = [k for k, _, _ in top]
+    for kind in kinds:
+        if kind not in ("ftyp", "moov", "mdat", "free", "skip"):
+            why.append(f"a {kind!r} box (only ftyp, moov and mdat belong)")
+    if kinds.count("moov") != 1 or "mdat" not in kinds:
+        raise ValueError("it has no single index (moov) and pictures (mdat)")
+    if kinds.index("moov") > kinds.index("mdat"):
+        why.append("its index after its pictures (make it with -movflags +faststart, so it can start before it has all arrived)")
+
+    def walk(start, end, path):
+        for kind, body, stop in mp4_boxes(data, start, end):
+            here = path + [kind]
+            if kind in ("udta", "meta"):
+                why.append(f"a {kind!r} box in {'/'.join(path)} (words about the file: tags, names, the tool that made it)")
+                continue
+            if kind in ("mvhd", "tkhd", "mdhd"):
+                v = data[body]
+                made, changed = struct.unpack(">QQ" if v == 1 else ">II", data[body + 4:body + (20 if v == 1 else 12)])
+                if made or changed:
+                    why.append(f"a date in its {kind!r} box (when it was made)")
+            if kind == "trak":
+                facts["tracks"].append(None)
+            if kind == "hdlr" and path[-1] == "mdia":
+                facts["tracks"][-1] = data[body + 8:body + 12].decode("latin-1")
+            if kind == "stsd" and path[-1] == "stbl" and facts["codec"] is None:
+                entry = body + 8
+                facts["codec"] = data[entry + 4:entry + 8].decode("latin-1")
+                facts["width"], facts["height"] = struct.unpack(">HH", data[entry + 32:entry + 36])
+                entry_end = entry + struct.unpack(">I", data[entry:entry + 4])[0]
+                for inner, ibody, _ in mp4_boxes(data, entry + 86, entry_end) if facts["codec"] == "avc1" else ():
+                    if inner == "avcC":                        # its profile, what it keeps to, and its level: what a browser asks before it fetches
+                        facts["codecs"] = "avc1." + data[ibody + 1:ibody + 4].hex()
+            if kind in MP4_INSIDE:
+                walk(body + (4 if kind == "meta" else 0), stop, here)
+    moov = next((b, s) for k, b, s in top if k == "moov")
+    walk(moov[0], moov[1], ["moov"])
+    sounds = [t for t in facts["tracks"] if t != "vide"]
+    if sounds:
+        why.append(f"a track that is not pictures ({', '.join(repr(t) for t in sounds)}): a clip has no sound")
+    if len(facts["tracks"]) != 1:
+        why.append(f"{len(facts['tracks'])} tracks (a clip has one)")
+    if facts["codec"] != "avc1":
+        why.append(f"pictures in {facts['codec']!r}, not H.264 (avc1), which every browser plays")
+    if b"x264 - core" in data:
+        why.append("x264's own message of its version and settings (remove it with -bsf:v filter_units=remove_types=6)")
+    facts["why"] = why
+    return facts
+
+
+def ebml(data: bytes, at: int) -> tuple[int, int, int]:
+    """One element of a WebM (Matroska's EBML): (its id, where its body starts, where it ends)."""
+    def number(at, keep_marker):
+        first = data[at]
+        length = next((i + 1 for i in range(8) if first & (0x80 >> i)), None)
+        if length is None or at + length > len(data):
+            raise ValueError("an element is cut short")
+        value = first if keep_marker else first & (0xFF >> length)
+        for b in data[at + 1:at + length]:
+            value = (value << 8) | b
+        return value, at + length, length
+    ident, at, _ = number(at, True)
+    size, body, length = number(at, False)
+    if size == (1 << (7 * length)) - 1:
+        raise ValueError("an element of unknown size (a live stream, not a file)")
+    if body + size > len(data):
+        raise ValueError("an element says a size it does not have")
+    return ident, body, body + size
+
+
+def ebml_children(data: bytes, start: int, end: int):
+    at = start
+    while at < end:
+        ident, body, stop = ebml(data, at)
+        yield ident, body, stop
+        at = stop
+
+
+WEBM_CODECS = {"V_AV1", "V_VP9"}
+
+
+def webm_facts(data: bytes) -> dict:
+    """What a WebM is, read from its elements: as mp4_facts, for a WebM (Matroska) file."""
+    if data[:4] != b"\x1a\x45\xdf\xa3":
+        raise ValueError("it does not start as a WebM does (an EBML header)")
+    ident, body, stop = ebml(data, 0)
+    doctype = next((data[b:s] for i, b, s in ebml_children(data, body, stop) if i == 0x4282), b"")
+    if doctype != b"webm":
+        raise ValueError(f"it is a {doctype.decode('latin-1') or 'nameless'} file, not a WebM")
+    ident, seg, seg_end = ebml(data, stop)
+    if ident != 0x18538067:
+        raise ValueError("it has no segment")
+    why, facts = [], {"tracks": [], "width": None, "height": None, "codec": None, "codecs": None}
+    for ident, body, end in ebml_children(data, seg, seg_end):
+        if ident == 0x1549A966:                                     # Info
+            for i, b, s in ebml_children(data, body, end):
+                if i == 0x4461:
+                    why.append("a date in its Info (when it was made)")
+                if i == 0x7BA9:
+                    why.append("a title in its Info")
+        elif ident == 0x1654AE6B:                                   # Tracks
+            for i, b, s in ebml_children(data, body, end):
+                if i != 0xAE:
+                    continue
+                track = {c: (b2, s2) for c, b2, s2 in ebml_children(data, b, s)}
+                kind = int.from_bytes(data[slice(*track[0x83])], "big") if 0x83 in track else None
+                facts["tracks"].append("vide" if kind == 1 else f"type {kind}")
+                if 0x86 in track and facts["codec"] is None:
+                    facts["codec"] = data[slice(*track[0x86])].decode("latin-1")
+                    private = data[slice(*track[0x63A2])] if 0x63A2 in track else b""
+                    if facts["codec"] == "V_AV1" and len(private) >= 3:     # av1C: profile, level, tier and depth
+                        profile, level, tier = private[1] >> 5, private[1] & 31, "H" if private[2] & 0x80 else "M"
+                        depth = 12 if private[2] & 0x20 else 10 if private[2] & 0x40 else 8
+                        facts["codecs"] = f"av01.{profile}.{level:02d}{tier}.{depth:02d}"
+                    elif facts["codec"] == "V_VP9":
+                        facts["codecs"] = "vp9"
+                if 0x536E in track:
+                    why.append("a name on its track")
+                if 0xE0 in track:
+                    video = {c: data[b2:s2] for c, b2, s2 in ebml_children(data, *track[0xE0])}
+                    facts["width"], facts["height"] = (int.from_bytes(video.get(k, b""), "big") or None for k in (0xB0, 0xBA))
+        elif ident == 0x1254C367:                                   # Tags: only how long it lasts, which ffmpeg always writes
+            names = set()
+            for i, b, s in ebml_children(data, body, end):
+                for i2, b2, s2 in ebml_children(data, b, s) if i == 0x7373 else ():
+                    for i3, b3, s3 in ebml_children(data, b2, s2) if i2 == 0x67C8 else ():
+                        if i3 == 0x45A3:
+                            names.add(data[b3:s3].decode("latin-1"))
+                        elif i3 == 0x67C8:
+                            names.add("a nested tag")
+            others = sorted(names - {"DURATION"})
+            if others:
+                why.append(f"tags ({', '.join(others)}): words about the file")
+        elif ident in (0x1043A770, 0x1941A469):
+            why.append("chapters or attachments")
+    sounds = [t for t in facts["tracks"] if t != "vide"]
+    if sounds:
+        why.append(f"a track that is not pictures ({', '.join(sounds)}): a clip has no sound")
+    if len(facts["tracks"]) != 1:
+        why.append(f"{len(facts['tracks'])} tracks (a clip has one)")
+    if facts["codec"] not in WEBM_CODECS:
+        why.append(f"pictures in {facts['codec']!r}, not AV1 or VP9")
+    facts["why"] = why
+    return facts
+
+
+def clip_files(pictures: dict | None = None) -> dict[str, list[tuple[str, bytes, str]]]:
+    """{name: [(its file on the site, its bytes, its type with its codecs), …]} for each clip in site/src/clips/, in the order a page
+    offers them. Each is checked to be what its name says and nothing more, and the same shape as its poster."""
+    folder, found = SRC / "clips", {}
+    pictures = picture_files() if pictures is None else pictures
+    for file in sorted(folder.iterdir()) if folder.is_dir() else []:
+        if file.name.startswith("."):
+            continue
+        where = f"site/src/clips/{file.name}"
+        if file.stem not in CLIPS or file.suffix not in CLIP_KINDS:
+            raise Broken(f"{where} is not a clip the builder knows: each is named in CLIPS in site/build.py, as .mp4 (and, if you like, .webm).")
+        data = file.read_bytes()
+        if len(data) > CLIP_MOST:
+            raise Broken(f"{where} is {len(data):,} bytes: a clip may be at most {CLIP_MOST:,}. Make it smaller (site/clip.py says how it is made).")
+        try:
+            facts = (mp4_facts if file.suffix == ".mp4" else webm_facts)(data)
+        except ValueError as e:
+            raise Broken(f"{where} is not a{'n MP4' if file.suffix == '.mp4' else ' WebM'}: {e}.")
+        if facts["why"]:
+            raise Broken(f"{where} has {'; '.join(facts['why'])}. A clip on the sites is pictures only.")
+        if file.stem not in pictures:
+            raise Broken(f"{where} has no picture of the same name in site/src/pictures/ to be its poster.")
+        _, _, width, height = pictures[file.stem]
+        if not facts["width"] or facts["width"] * height != facts["height"] * width:
+            raise Broken(f"{where} is {facts['width']} by {facts['height']}, not the shape of its poster ({width} by {height}): the page would jump.")
+        if not facts["codecs"]:
+            raise Broken(f"{where} does not say its codec's profile and level, which a browser asks before it fetches a clip.")
+        kind = f'{CLIP_KINDS[file.suffix]}; codecs="{facts["codecs"]}"'
+        found.setdefault(file.stem, {})[file.suffix] = (f"clips/{file.stem}.{fingerprint(data)}{file.suffix}", data, kind)
+    for name in CLIPS:
+        if ".mp4" not in found.get(name, {}):
+            raise Broken(f"site/src/clips/ has no {name}.mp4: every clip has an MP4, which every browser plays.")
+    return {name: [kinds[k] for k in CLIP_KINDS if k in kinds] for name, kinds in found.items()}
+
+
+class Filler:
+    """Fills the {{…}} places in a page's words: the station pictures, the pictures of the floor and their clips, links
+    to guides and files (checked as they are written), the guides' list and the form."""
+
+    def __init__(self, guides: Guides, art: dict | None = None, pictures: dict | None = None, clips: dict | None = None):
         self.guides = guides
         self.art = art_files() if art is None else art
         self.pictures = picture_files() if pictures is None else pictures
+        self.clips = clip_files(self.pictures) if clips is None else clips
 
     def __call__(self, name: str, body: str) -> str:
         def fill(m):
@@ -436,6 +662,10 @@ class Filler:
                     return "/" + file
                 return (f'<img class="picture" src="/{file}" alt="{html.escape(PICTURES[arg], quote=True)}" width="{width}" height="{height}" '
                         'loading="lazy" decoding="async">')
+            if what == "clip":                                 # a clip of the floor, and its picture for whoever asks for less motion
+                if arg not in self.clips or arg not in self.pictures:
+                    raise Broken(f"site/src/{name}: there is no clip of the floor called {arg}.")
+                return self.clip(arg)
             if what == "guide":
                 slug, _, anchor = arg.partition("#")
                 source = next((s for s, g in self.guides.slugs.items() if g == slug), None)
@@ -459,6 +689,17 @@ class Filler:
                 return self.form()
             raise Broken(f"site/src/{name}: {{{{{what}}}}} is not something the builder fills.")
         return PLACE.sub(fill, body)
+
+    def clip(self, arg: str) -> str:
+        """The clip, playing by itself, silent and round and round, with its picture as its poster; and the picture
+        alone after it. The stylesheet shows the clip only to whoever has not asked for less motion, and the picture
+        to everybody else. Each source is only for them too (`media`), so where the clip is not shown it is never
+        fetched; `preload="none"` says the same to a browser that does not know `media` on a source. No script."""
+        poster, _, width, height = self.pictures[arg]
+        sources = "".join(f'<source src="/{file}" type="{html.escape(kind, quote=True)}" media="{MOTION}">' for file, _, kind in self.clips[arg])
+        return (f'<video class="picture clip" width="{width}" height="{height}" poster="/{poster}" autoplay muted loop playsinline preload="none" '
+                f'disablepictureinpicture disableremoteplayback aria-label="{html.escape(CLIPS[arg], quote=True)}">{sources}</video>\n'
+                + self("x", f"{{{{picture:{arg}}}}}").replace('class="picture"', 'class="picture still"', 1))
 
     def listing(self) -> str:
         out = []
@@ -577,9 +818,12 @@ def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
                 if drawn.group(1) == "art":
                     file, data, _, _ = filler.art[drawn.group(2)]
                     files[file] = data
-                if drawn.group(1) in ("picture", "full"):
+                if drawn.group(1) in ("picture", "full", "clip"):
                     file, data, _, _ = filler.pictures[drawn.group(2)]
                     files[file] = data
+                if drawn.group(1) == "clip":
+                    for file, data, _ in filler.clips[drawn.group(2)]:
+                        files[file] = data
             index = meta.get("index", "yes") != "no"
             script = js if "{{form}}" in body else None
             if script:
@@ -609,7 +853,7 @@ def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
     return sites
 
 
-HREF = re.compile(r'(?:href|src)="([^"]*)"')
+HREF = re.compile(r'(?:href|src|poster)="([^"]*)"')
 IDS = re.compile(r'\sid="([^"]+)"')
 
 

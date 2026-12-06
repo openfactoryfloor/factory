@@ -2,7 +2,7 @@
 
 How openfactoryfloor.org and openfactoryfloor.com look, and the rules for changing them. The look is called Control Room: the sites should feel like the control room of a modern plant, calm, exact and dark, with colour used only to say what state something is in.
 
-Everything here is in one stylesheet, [`site/src/style.css`](../site/src/style.css), the six station icons in [`site/src/art/`](../site/src/art), and the pictures of the floor in [`site/src/pictures/`](../site/src/pictures). [The two sites](SITES.md) says how they are built and published.
+Everything here is in one stylesheet, [`site/src/style.css`](../site/src/style.css), the six station icons in [`site/src/art/`](../site/src/art), the pictures of the floor in [`site/src/pictures/`](../site/src/pictures), and the clip of it in [`site/src/clips/`](../site/src/clips). [The two sites](SITES.md) says how they are built and published.
 
 ## Four principles
 
@@ -114,7 +114,7 @@ The example line on the .org home is the one drawing left on the sites: stations
 
 The factory app's floor has a theme called Control room, in these colours, for whoever runs a floor or chooses it for themselves. The app keeps its own rules for themes, and its own list of colours, in [Themes](THEMES.md): a theme changes how the floor looks, never what it means.
 
-The app also has a theme of its own, Transit, light and dark following the device, which draws the floor as a transit map and is set in Inter and IBM Plex Mono. Those two fonts are the app's own files, served by the app itself, never fetched from elsewhere, as the sites' Geist is; [Themes](THEMES.md#fonts) says where they came from and how they are pinned. The sites keep the Control Room look and their station icons. They also carry pictures of the floor in its Transit look, light and dark: real screenshots of the app drawing a made-up project, made by [`site/pictures.py`](../site/pictures.py) ([how](SITES.md#the-pictures-of-the-floor)).
+The app also has a theme of its own, Transit, light and dark following the device, which draws the floor as a transit map and is set in Inter and IBM Plex Mono. Those two fonts are the app's own files, served by the app itself, never fetched from elsewhere, as the sites' Geist is; [Themes](THEMES.md#fonts) says where they came from and how they are pinned. The sites keep the Control Room look and their station icons. They also carry pictures of the floor in its Transit look, light and dark: real screenshots of the app drawing a made-up project, made by [`site/pictures.py`](../site/pictures.py) ([how](SITES.md#the-pictures-of-the-floor)). On the .org the light one is also its poster: whoever has not asked for less motion sees, in its place, a short, silent, looping recording of the app replaying that project's morning, made by [`site/clip.py`](../site/clip.py) ([how](SITES.md#the-clip-of-the-floor)). Whoever has asked for less motion sees the still, and the clip is never fetched for them. It is the one moving thing on the sites; it has no controls, and starts again by itself every fifteen seconds or so.
 
 ## Nothing from elsewhere
 

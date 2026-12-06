@@ -151,13 +151,18 @@ FRAME = ('<!doctype html><meta charset="utf-8"><style>html,body{{margin:0;overfl
          'iframe{{display:block;border:0;width:{width}px;height:{height}px;margin:-{top}px 0 0 -{left}px;color-scheme:{scheme}}}</style><iframe src="/floor"></iframe>')
 
 
-def frame(scheme: str) -> bytes:
+def frame(scheme: str, spare: int = 0) -> bytes:
+    """The frame for one colour scheme; `spare` makes the page that much taller below the part kept (site/clip.py
+    moves the page in its frame, and needs the room)."""
     floor = next(t for t in themes.load()["themes"] if t["name"] == "transit")[scheme]["floor"]
-    return FRAME.format(floor=floor, width=WIDTH, height=TOP + HEIGHT, top=TOP, left=LEFT, scheme=scheme).encode()
+    return FRAME.format(floor=floor, width=WIDTH, height=TOP + HEIGHT + spare, top=TOP, left=LEFT, scheme=scheme).encode()
 
 
-def serve(port: int) -> http.server.ThreadingHTTPServer:
-    page, answers = themes.page_for(app.PAGE.read_bytes(), "transit"), floor()
+def serve(port: int, answers: dict | None = None, page: bytes | None = None, spare: int = 0) -> http.server.ThreadingHTTPServer:
+    """Serve the frame, the app's page in the Transit theme (or `page`) and the made-up factory's answers (or
+    `answers`: site/clip.py serves its own, and asks for `spare` room in the frame) on 127.0.0.1."""
+    page = themes.page_for(app.PAGE.read_bytes(), "transit") if page is None else page
+    answers = floor() if answers is None else answers
 
     class Answer(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -174,7 +179,7 @@ def serve(port: int) -> http.server.ThreadingHTTPServer:
         def do_GET(self):
             path = self.path.split("?")[0]
             if path in ("/frame/light", "/frame/dark"):
-                return self.send("text/html; charset=utf-8", frame(path[7:]))
+                return self.send("text/html; charset=utf-8", frame(path[7:], spare))
             if path == "/floor":
                 return self.send("text/html; charset=utf-8", page)
             if path.startswith("/fonts/") and path[7:] in app.FONT_FILES:

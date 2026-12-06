@@ -127,7 +127,7 @@ ASKS = {
 }
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
          ".xml": "application/xml", ".txt": "text/plain; charset=utf-8", ".json": "application/json", ".png": "image/png", ".ico": "image/x-icon",
-         ".woff2": "font/woff2", ".webmanifest": "application/manifest+json"}
+         ".woff2": "font/woff2", ".webmanifest": "application/manifest+json", ".mp4": "video/mp4", ".webm": "video/webm"}
 FINGERPRINTED = re.compile(r"\.[0-9a-f]{10}\.[a-z0-9]+$")
 LONG, SHORT = "public, max-age=31536000, immutable", "public, max-age=300"
 BUCKET_RULE = {"ID": "old-copies", "Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 30},
@@ -224,11 +224,18 @@ def names(domain: str, www: bool) -> list[str]:
 
 # The rules the sites are served with.
 
-def csp() -> str:
+# The sites whose pages play a clip of their own (site/build.py's {{clip:…}}: the .org home's recording of the floor).
+# Only they may load media, and only their own.
+PLAYS_CLIPS = {"org"}
+
+
+def csp(name: str) -> str:
     """The Content-Security-Policy: what the built sites really load (site/build.py), and nothing else. Their own
-    stylesheet, script, pictures and fonts; no inline script or style; nothing framed, nothing framing them; no form posted
-    anywhere (the form sends by script, to its own site's /api/contact)."""
-    return ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; manifest-src 'self'; "
+    stylesheet, script, pictures and fonts, and, on a site that plays a clip, their own clips; no inline script or
+    style; nothing framed, nothing framing them; no form posted anywhere (the form sends by script, to its own site's
+    /api/contact)."""
+    media = "media-src 'self'; " if name in PLAYS_CLIPS else ""
+    return ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; " + media + "font-src 'self'; manifest-src 'self'; "
             "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests")
 
 
@@ -239,7 +246,7 @@ def headers_policy(name: str) -> dict:
                 "ContentTypeOptions": {"Override": True},
                 "FrameOptions": {"Override": True, "FrameOption": "DENY"},
                 "ReferrerPolicy": {"Override": True, "ReferrerPolicy": "strict-origin-when-cross-origin"},
-                "ContentSecurityPolicy": {"Override": True, "ContentSecurityPolicy": csp()}},
+                "ContentSecurityPolicy": {"Override": True, "ContentSecurityPolicy": csp(name)}},
             "CustomHeadersConfig": {"Quantity": 2, "Items": [
                 {"Header": "Permissions-Policy", "Value": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()", "Override": True},
                 {"Header": "Cross-Origin-Opener-Policy", "Value": "same-origin", "Override": True}]}}

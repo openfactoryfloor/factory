@@ -280,7 +280,7 @@ class Looks(unittest.TestCase):
         from test_themes import contrast
         for variant in ("light", "dark"):
             c = themes.load()["themes"][2][variant]
-            for words, ground in (("ink", "floor"), ("soft", "floor"), ("soft", "tr-panel"), ("ink", "tr-panel"), ("wait-ink", "floor"), ("stop-ink", "floor"), ("tr-board", "wait"),
+            for words, ground in (("ink", "floor"), ("soft", "floor"), ("soft", "tr-panel"), ("ink", "tr-panel"), ("wait-ink", "floor"), ("stop-ink", "floor"), ("tr-board", "wait"), ("tr-board", "tr-board-soft"),
                                   ("plate-ink", "plate"), ("tr-bin-ink", "tr-bin"), ("tr-board-ink", "tr-board"), ("tr-board-soft", "tr-board"), ("tr-board-person", "tr-board"),
                                   *[("tr-line-ink", f"tr-line-{i}") for i in range(1, 7)], ("ink", "card"), ("soft", "card")):
                 self.assertGreaterEqual(contrast(c[words], c[ground]), 4.5, (variant, words, ground))

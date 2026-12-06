@@ -265,10 +265,10 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .tr-mark { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; background: none; border: 0; padding: 1px 3px; font: 500 11px var(--sans); color: var(--soft); }
   .tr-mark.tr-hold { color: var(--wait-ink); } .tr-mark.tr-rework { color: var(--stop-ink); } .tr-mark:hover { text-decoration: underline; }
   /* Under the bar: the "needs a person" board, and the key. */
-  #transit-below { display: grid; grid-template-columns: minmax(0, 540px) minmax(0, 1fr); gap: 16px 40px; margin: 12px 64px 8px; } #transit-below[hidden] { display: none; }
+  #transit-below { display: grid; grid-template-columns: minmax(0, 540px) minmax(0, 1fr); align-items: start; gap: 16px 40px; margin: 12px 64px 8px; } #transit-below[hidden] { display: none; }
   .tr-board { background: var(--tr-board); color: var(--tr-board-soft); border-radius: 12px; padding: 16px 24px; }
   .tr-board-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; } .tr-board h2 { font: 600 16px var(--sans); color: var(--tr-board-ink); margin: 0; }
-  .tr-badge { background: var(--wait); color: var(--tr-board); font: 600 13px var(--mono); border-radius: 6px; padding: 2px 8px; }
+  .tr-badge.tr-none { background: var(--tr-board-soft); } .tr-badge { background: var(--wait); color: var(--tr-board); font: 600 13px var(--mono); border-radius: 6px; padding: 2px 8px; }
   .tr-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; font-size: 13px; line-height: 17px; }
   .tr-rows li { display: flex; gap: 16px; justify-content: space-between; } .tr-rows .tr-row-n { font: 500 13px var(--mono); text-align: right; overflow-wrap: anywhere; }
   .tr-rows li.tr-on { color: var(--tr-board-person); font-weight: 600; }
@@ -1901,7 +1901,7 @@ function transitPlan(shape, wide, T) {
   // The release lines lay their stations from the right, all ending at one place; the longest at no less than the
   // least spacing. The main line keeps its comfortable spacing unless that would leave them too little room.
   const longest = Math.max(0, ...lines.map(l => (l.stations || []).length));
-  const reach = ms => builtX + Math.max(main.length, 2) * ms + bundle + Math.max(bundle / 2 + T.firstGap + longest * T.minSpacing + 64, 380);
+  const reach = ms => builtX + Math.max(main.length, 2) * ms + bundle + Math.max(bundle / 2 + T.firstGap + longest * T.minSpacing + 64, 420);
   const ms = reach(T.spacing) <= wide ? T.spacing : Math.max(T.mainMin, T.spacing - (reach(T.spacing) - wide) / main.length);
   const W = Math.ceil(Math.max(wide, reach(ms))), mergeX = builtX + Math.max(main.length, 2) * ms + bundle, terminusX = W - 66, sendX = builtX + Math.max(1, main.length - 1) * ms;      // with no station to send work back, the loop still comes round to where it is rebuilt
   main.forEach((s, i) => { s.x = builtX + i * ms; });
@@ -1913,9 +1913,9 @@ function transitPlan(shape, wide, T) {
   hops.forEach((h, i) => { h.x = hx[i]; if (i) plan.paths["hop:" + i] = trPath(hx[i], spout).to(hx[i], M); h.path = i ? "hop:" + i : "main"; h.joins = mainPath.atX(hx[i]) ?? 0;
     box("hopper-name", hx[i] - (T.hopperStep - 6) / 2, top + 16, T.hopperStep - 6, 34, {of: h.place}); });
   box("zone", T.side, top - 12, 200, 14);
-  main.forEach((s, i) => { s.d = mainPath.atX(s.x); box("station", s.x - Math.min(130, ms - 4) / 2, M + 22, Math.min(130, ms - 4), T.labelH, {of: s.key}); plan.anchors[s.key] = {path: "main", d: s.d, first: T.firstQueue, floor: i ? main[i - 1].d + 22 : mainPath.atX(builtX - 40)}; });
+  main.forEach((s, i) => { s.d = mainPath.atX(s.x); box("station", s.x - Math.min(130, ms - 4) / 2, M + 22, Math.min(130, ms - 4), T.labelH, {of: s.key}); plan.anchors[s.key] = {path: "main", d: s.d, first: T.firstQueue, floor: i ? main[i - 1].d + 34 : mainPath.atX(builtX - 40)}; });
   const lastMain = main[main.length - 1];
-  plan.anchors.merge = {path: "main", d: mainPath.atX(mergeX), first: pw / 2 + 10, floor: lastMain.d + 22};
+  plan.anchors.merge = {path: "main", d: mainPath.atX(mergeX), first: pw / 2 + 10, floor: lastMain.d + 34};
   // The interchange's name, above and to the left of it: lines leave it above and below.
   const mergeRight = mergeX - pw / 2 - 8, mergeW = Math.max(60, Math.min(100, mergeRight - (sendX + 10)));
   plan.mergeLabel = box("merge", mergeRight - mergeW, M - 64, mergeW, 52);
@@ -1933,6 +1933,7 @@ function transitPlan(shape, wide, T) {
   plan.paths.none = trPath(mergeX + pw / 2, M).to(noneX, M);
   plan.none = {x: noneX};
   box("none", noneX + 18, M - 16, 190, 48);
+  if (!lines.length) plan.noLines = box("no-lines", noneX + 18, M + 40, 260, 16);
   // Each release line on a row of its own: the first above the main line, the next below, and so outwards.
   lines.forEach((line, i) => {
     const above = i % 2 === 0, k = Math.floor(i / 2) + 1, y = above ? M - k * T.row : M + k * T.row, n = above ? up : down;
@@ -1954,7 +1955,7 @@ function transitPlan(shape, wide, T) {
     // for a line that batches (what its batch is waiting for is said there).
     const tagX = mergeX + bundle / 2 + 24, tagH = T.tagH * 2 - 2;
     row.tag = box("tag", tagX, above ? y + 22 + T.labelH + 6 : y - 20 - tagH, Math.min(W - 20 - tagX, 560), tagH, {of: id});
-    const floorOf = j => j > 0 ? row.stations[j - 1].d + 22 : 14;
+    const floorOf = j => j > 0 ? row.stations[j - 1].d + 34 : 22;      // clear of the station before, and of a "+N" in the last place
     row.stations.forEach((st, j) => { plan.anchors[st.key] = {path: id, d: st.d, first: T.firstQueue, floor: floorOf(j)}; });
     plan.anchors[id + ":end"] = {path: id, d: row.terminus.d, first: T.firstQueue, floor: floorOf(ns)};
     plan.rows.push(row);
@@ -2019,21 +2020,20 @@ function transitCounts(plan, facts, shapeNow) {
   const funnels = {};
   for (const h of plan.hops) funnels[h.place] = w[h.place] == null ? null : w[h.place];
   // Needs a person: every place on this floor where one can be needed, each with how many and which.
-  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
   for (const h of plan.hops) if (h.person && h.id != null) {
     const here = (by["hopper:" + h.id] || []).filter(c => !(c.data && c.data.start === true));
-    board.push({key: "hopper|" + h.id, label: cap(h.name) + " · waiting for a go-ahead", n: here.length, ids: ids(here), person: true});
+    board.push({key: "hopper|" + h.id, label: h.name + " · waiting for a go-ahead", n: here.length, ids: ids(here), person: true});
   }
   board.push({key: "review", label: (plan.reviewed ? "Review" : "Front door") + " · needs a person's review", n: n("hold:review"), ids: ids(by["hold:review"] || []), person: true});
   board.push({key: "merge", label: "Merge · waiting for a person to merge", n: n("ready"), ids: ids(by.ready || []), person: true});
   for (const r of plan.rows) {
     const id = r.line.id, held = by["gate:" + id] || [], since = facts.heldFor ? facts.heldFor(id) : null;
-    board.push({key: "gate|" + id, label: cap(id) + (r.gate >= 0 ? " gate · held for release" : " · held for a person"), n: held.length,
+    board.push({key: "gate|" + id, label: id + (r.gate >= 0 ? " gate · held for release" : " · held for a person"), n: held.length,
       ids: ids(held).map((x, i) => i === held.length - 1 && since ? x + " held " + since : x), person: true});
     const asked = (by["wait:" + id] || []).filter(c => c.tone === "wait" || c.tone === "stop");
-    if (asked.length) board.push({key: "batch|" + id, label: cap(id) + " batch · a person is asked", n: asked.length, ids: ids(asked), person: true});
+    if (asked.length) board.push({key: "batch|" + id, label: id + " batch · a person is asked", n: asked.length, ids: ids(asked), person: true});
     const now = facts.lines ? facts.lines.find(l => l.line === id) : null;
-    if (now && Array.isArray(now.stopped_by) && now.stopped_by.length) board.push({key: "alert|" + id, label: cap(id) + " · an open alert stops it", n: now.stopped_by.length, ids: now.stopped_by.map(x => "#" + x.number), person: true});
+    if (now && Array.isArray(now.stopped_by) && now.stopped_by.length) board.push({key: "alert|" + id, label: id + " · an open alert stops it", n: now.stopped_by.length, ids: now.stopped_by.map(x => "#" + x.number), person: true});
   }
   board.push({key: "back", label: "Sent back · going round again", n: n("back"), ids: ids(by.back || []), person: false});
   const undone = plan.rows.flatMap(r => by["undone:" + r.line.id] || []);
@@ -2165,10 +2165,12 @@ function transitBuild() {
     const w = Math.min(130, (r.stations.length ? r.s : 150) - 8);
     tr.labels[r.id] = say(tx - w / 2, r.y + 22, w, "tr-st tr-term", [el("b", null, "Live"), el("span", "tr-note tr-done"), el("span", "tr-wait")], null, () => trOpenLine(line), "completed|" + line.id);
   }
+  if (plan.noLines && !shape.lines_error) say(plan.noLines.x, plan.noLines.y, plan.noLines.w, "tr-note-box", [el("span", null, "This factory names no release lines yet.")]);
   if (shape.lines_error) say(plan.mergeX + 40, plan.M + 40, 420, "tr-note-box", [el("span", null, "The factory file's lines cannot be used: " + short(shape.lines_error, 150))]);
   map.prepend(m);
   tr.tip = el("div", "tr-tip"); tr.tip.setAttribute("role", "tooltip"); tr.tip.id = "tr-tip"; tr.tip.hidden = true; map.append(tr.tip);
   stage.replaceChildren(wrap);
+  trMarked = "";                                             // the marks on the slider are fitted again to its new width
   // Under the playback bar: who is needed, and the key.
   tr.board = el("section", "tr-board"); tr.board.setAttribute("aria-label", "Needs a person");
   below.replaceChildren(tr.board, trKey());
@@ -2432,7 +2434,7 @@ function trLabels(got, facts, early) {
 function trBoard(got, facts) {
   // Needs a person: every place on this floor where a person can be needed, how many and which; the total in amber.
   const box = tr.board; if (!box) return;
-  const head = add(el("div", "tr-board-head"), el("h2", null, "Needs a person"), el("span", "tr-badge", String(got.total)));
+  const head = add(el("div", "tr-board-head"), el("h2", null, "Needs a person"), el("span", "tr-badge" + (got.total ? "" : " tr-none"), String(got.total)));
   head.lastChild.setAttribute("aria-label", plural(got.total, "place") + " waiting for a person");
   const list = el("ul", "tr-rows");
   for (const row of got.board) {
@@ -2473,17 +2475,17 @@ function trMarks() {
   if (!n || key === trMarked) return;
   trMarked = key; box.replaceChildren();
   const notable = {held: "held", sent_back: "sent back", tests_failed: "failed tests", binned: "binned", undone: "undone", failed: "failed"};
-  let lastRight = Infinity;
+  let lastRight = Infinity, lastWide = 0;
   const marks = past.steps.map((s, i) => [s, i]).filter(([s]) => notable[s.step]);
   for (const [s, i] of marks.reverse()) {
     const f = n > 1 ? i / (n - 1) : 1, who = s.change != null ? "#" + s.change : s.request != null ? "#" + s.request : (s.carries || []).length ? "#" + s.carries[0] + (s.carries.length > 1 ? " +" + (s.carries.length - 1) : "") : s.line || "", words = who + " " + notable[s.step];
     const tick = el("span", "tr-tick" + (s.step === "held" ? " tr-hold" : s.step === "sent_back" || s.step === "tests_failed" ? " tr-rework" : ""));
     tick.style.left = "calc(8px + (100% - 16px) * " + f.toFixed(4) + ")"; tick.setAttribute("aria-hidden", "true"); box.append(tick);
     const right = f, wide = words.length * 6.4 + 12, total = box.getBoundingClientRect().width || 600;
-    if ((lastRight - f) * total > wide) {
+    if ((lastRight - f) * total > (wide + lastWide) / 2 + 8) {
       const b = el("button", "tr-mark" + (s.step === "held" ? " tr-hold" : s.step === "sent_back" || s.step === "tests_failed" ? " tr-rework" : ""), words); b.type = "button";
       b.style.left = "calc(8px + (100% - 16px) * " + f.toFixed(4) + ")"; b.title = sentence(s); b.setAttribute("aria-label", "Go to " + words + ", " + new Date(s.when).toLocaleString());
-      b.addEventListener("click", () => jump(i)); box.append(b); lastRight = right;
+      b.addEventListener("click", () => jump(i)); box.append(b); lastRight = right; lastWide = wide;
     }
   }
 }

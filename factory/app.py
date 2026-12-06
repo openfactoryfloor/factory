@@ -62,6 +62,11 @@ from . import history as kept_history
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
 ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history|access|cost)")
 PAGE = pathlib.Path(__file__).with_name("app_page.html")
+# The fonts the page's Transit drawing is set in, shipped with the app (factory/fonts, each beside its licence) and
+# served by it at /fonts/NAME: these names and no others, so that no other file can ever be asked for this way. The
+# page loads nothing from anywhere else; a font that is missing is a 404, and the page falls back to the system's.
+FONTS = pathlib.Path(__file__).with_name("fonts")
+FONT_FILES = ("InterVariable.woff2", "IBMPlexMono-Variable.woff2")
 KEPT_SECONDS = 300               # how long an answer worked out from GitHub is handed out again. A reading of a busy
                                  # project is several hundred requests, and a person has 5,000 an hour for everything
 COST_SECONDS = 3600              # how long a cost report is handed out again: it is several hundred questions to GitHub, sometimes far more
@@ -1656,11 +1661,11 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             self._cookie, self._lasts = cookie, lasts
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
 
-        def _send(self, code: int, kind: str, body: bytes, more: tuple = ()) -> None:
+        def _send(self, code: int, kind: str, body: bytes, more: tuple = (), cache: str = "no-store") -> None:
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             self.send_header("X-Content-Type-Options", "nosniff")
             if getattr(self, "_cookie", None) is not None:      # a session's name: not for the page's script, and only for this site
                 # Hosted, a signed-in session's cookie lasts as long as the session has left and no longer (`lasts`,
@@ -1676,7 +1681,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             if site.hosted:                              # this address is only ever https
                 self.send_header("Strict-Transport-Security", "max-age=31536000")
             # The page runs its own script and styles and fetches only from this server.
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(body)
 
@@ -1741,6 +1746,16 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             where, _, query = self.path.partition("?")
             if where in ("/", "/index.html"):
                 return self._send(200, "text/html; charset=utf-8", page)
+            if where.startswith("/fonts/"):
+                # One of the app's own fonts, by its exact name: they are public, and the same for everybody.
+                name = where[len("/fonts/"):]
+                try:
+                    body = (FONTS / name).read_bytes() if name in FONT_FILES else None
+                except OSError:
+                    body = None
+                if body is None:
+                    return self._send(404, "text/plain; charset=utf-8", b"No such font here.\n")
+                return self._send(200, "font/woff2", body, cache="public, max-age=86400")
             if one_click and where in ("/signin/start", "/signin/callback"):
                 try:
                     return self._one_click(where, query)

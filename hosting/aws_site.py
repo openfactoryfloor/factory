@@ -126,7 +126,7 @@ ASKS = {
     "logs": ("describe-log-groups", "list-tags-for-resource", "create-log-group", "put-retention-policy"),
 }
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
-         ".xml": "application/xml", ".txt": "text/plain; charset=utf-8", ".json": "application/json", ".png": "image/png", ".ico": "image/x-icon",
+         ".xml": "application/xml", ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8", ".json": "application/json", ".png": "image/png", ".ico": "image/x-icon",
          ".woff2": "font/woff2", ".webmanifest": "application/manifest+json", ".mp4": "video/mp4", ".webm": "video/webm"}
 FINGERPRINTED = re.compile(r"\.[0-9a-f]{10}\.[a-z0-9]+$")
 LONG, SHORT = "public, max-age=31536000, immutable", "public, max-age=300"

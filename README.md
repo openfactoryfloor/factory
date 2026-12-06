@@ -6,6 +6,8 @@ AI agents can now write most of a change. What is still missing is the line the 
 
 Open Factory Floor is an open-source project created by [The AI Engineers](https://theaiengineers.co.uk) for the community. Guides are at [openfactoryfloor.org](https://openfactoryfloor.org), and hosted floors at [openfactoryfloor.com](https://openfactoryfloor.com).
 
+For AI agents: [openfactoryfloor.org/llms.txt](https://openfactoryfloor.org/llms.txt) says what this is and how to start, and links every guide in Markdown.
+
 **Status: early, and usable.** Every station Open Factory Floor itself provides now runs: the independent review check, the release decision, the watch afterwards with undo, and the record. They have been proven on throwaway projects and run beside one production system; none has long real use yet. The specs are still drafts.
 
 **The repository has moved.** On 5 December 2026 it moved from theaiengineers/factory to openfactoryfloor/factory. Web links and git remotes are redirected, but a workflow line `uses: theaiengineers/factory/...` is not: it no longer starts. A project set up before that date should follow [the setup guide's note on the move](docs/SETUP.md#keeping-it-running), which has the one command that fixes it and what to do if the gate has already stopped.

@@ -675,6 +675,21 @@ console.log(JSON.stringify(out));"""
             self.assertNotIn("statusCode", got)
 
 
+    @unittest.skipUnless(shutil.which("node"), "needs node to run the CloudFront function")
+    def test_the_function_leaves_the_markdown_and_llms_files_alone(self):
+        # /llms.txt and a page's Markdown version (/guides/setup.md) end in a file's name: served as they are, never
+        # sent to /guides/setup.md/ or given index.html. The page itself still is.
+        code = tool.function_code("openfactoryfloor.org") + """
+const out = handler({request: {uri: process.argv[process.argv.length - 1], querystring: {}, headers: {host: {value: 'openfactoryfloor.org'}}}});
+console.log(JSON.stringify(out));"""
+        for uri in ("/llms.txt", "/llms-full.txt", "/index.md", "/guides.md", "/guides/setup.md"):
+            got = json.loads(subprocess.run(["node", "-e", code, "--", uri], capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1])
+            self.assertEqual(got["uri"], uri)
+            self.assertNotIn("statusCode", got)
+        got = json.loads(subprocess.run(["node", "-e", code, "--", "/guides/setup"], capture_output=True, text=True, check=True).stdout.strip().splitlines()[-1])
+        self.assertEqual(got["statusCode"], 301)
+
+
 class Publish(unittest.TestCase):
     def site(self, files):
         where = tempfile.TemporaryDirectory()
@@ -690,7 +705,7 @@ class Publish(unittest.TestCase):
         made(cloud)
         (did,) = cloud.dists
         root = self.site({"index.html": b"<h1>home</h1>", "404.html": b"lost", "style.0123456789.css": b"body{}", "guides/setup/index.html": b"setup",
-                          "favicon.svg": b"<svg/>", "sitemap.xml": b"<x/>", "robots.txt": b"ok",
+                          "favicon.svg": b"<svg/>", "sitemap.xml": b"<x/>", "robots.txt": b"ok", "llms.txt": b"# x", "guides/setup.md": b"# Setup",
                           "clips/transit-light.0123456789.mp4": b"mp4", "clips/transit-light.0123456789.webm": b"webm"})
         code, out, err = run(cloud, "publish", "org", "--from", str(root))
         self.assertEqual(code, 0, err)
@@ -700,6 +715,11 @@ class Publish(unittest.TestCase):
         self.assertEqual(held["style.0123456789.css"]["cache"], tool.LONG)
         self.assertEqual(held["style.0123456789.css"]["type"], "text/css; charset=utf-8")
         self.assertEqual(held["favicon.svg"]["type"], "image/svg+xml")
+        # The files for agents are text, and named the same whatever they hold: cached as pages are, never for a year.
+        self.assertEqual(held["llms.txt"]["type"], "text/plain; charset=utf-8")
+        self.assertEqual(held["guides/setup.md"]["type"], "text/markdown; charset=utf-8")
+        for name in ("llms.txt", "guides/setup.md", "robots.txt"):
+            self.assertEqual(held[name]["cache"], tool.SHORT, name)
         for clip, kind in (("clips/transit-light.0123456789.mp4", "video/mp4"), ("clips/transit-light.0123456789.webm", "video/webm")):
             self.assertEqual(held[clip]["type"], kind)
             self.assertEqual(held[clip]["cache"], tool.LONG)               # fingerprinted: a year, and never asked again

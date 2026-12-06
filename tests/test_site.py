@@ -525,14 +525,28 @@ class Documents(unittest.TestCase):
                       "It does not check your documents"):
             self.assertIn(words, text)
         self.assertIn("(DOCUMENTS.md)", (ROOT / "docs" / "SETUP.md").read_text(), "the setup guide warns where it introduces the skip list")
+        self.assertNotIn("made the same way", text)
+        self.assertIn("only a partial case", text)
+
+    def test_the_skip_list_the_guide_quotes_is_the_starters(self):
+        quoted = re.findall(r"^ *skip_when_only: .*$", (ROOT / "docs" / "DOCUMENTS.md").read_text(), flags=re.M)
+        starter = re.findall(r"^ *skip_when_only: .*$", (ROOT / "starter" / "factory.yml").read_text(), flags=re.M)
+        self.assertEqual(len(starter), 1)
+        self.assertTrue(quoted)
+        for line in quoted:
+            self.assertEqual(line.strip(), starter[0].strip(), "the guide quotes the starter's skip list as it is")
+        self.assertIn(f"(`{starter[0].strip()}`)", (ROOT / "docs" / "DOCUMENTS.md").read_text())
 
     def test_the_org_home_has_a_section_on_documents_that_links_to_the_guide(self):
         home = self.org["index.html"].decode()
         section = re.search(r'<section class="ruled-section" id="documents".*?</section>', home, flags=re.S).group(0)
         self.assertIn('href="/guides/documents/"', section)
         self.assertIn("never_skip", section)
-        self.assertEqual(len(re.findall(r'<li class="entry">', section)), 3, "the three uses that have been run")
+        self.assertEqual(len(re.findall(r'<li class="entry">', section)), 2, "the two kinds run down a full line: policies and articles")
+        self.assertIn('class="entries cols pair"', section)
         self.assertIn("Not yet tried", section)
+        for gone in ("made this way", "Your website and guides"):
+            self.assertNotIn(gone, home, "this project's own sites are a partial case, said in the guide, not shown as proof")
         hero = re.search(r'<section class="hero home".*?</section>', home, flags=re.S).group(0)
         self.assertNotIn("documents", hero.lower(), "the opening stays as it is")
         self.assertLess(home.index('id="how"'), home.index('id="documents"'))

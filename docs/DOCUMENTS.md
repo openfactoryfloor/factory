@@ -73,13 +73,12 @@ On 6 December 2026, on Open Factory Floor v0.92.4, a trial project that publishe
 | A good article | Tests passed. The gate called it "code change, not high risk". The reviewer opened the source, checked every date and passed it. After merging it was released without a person, and the watch began |
 | A bad article (no sources, title too long, two house-style phrases, a misspelling, an insecure link, a link to nothing) | The tests failed with eight plain messages. It could not merge |
 
-This project's own two websites are made the same way: the tests build them and stop at any link that leads nowhere, and each site is published when a change merges. By this project's own rules a change only to a guide's Markdown is not reviewed; a change to the sites' pages is.
-
 ## What it does not do
 
 - **It does not check your documents.** The tests station catches exactly what your own checker checks. The trial's did not catch a review date that had already passed, or a banned phrase wrapped in emphasis.
 - **The automatic reviewer was not tried on documents.** The trial's reviews were done by fresh agents started by hand, and posted from the author's login. A review record is a process control, not proof that a review happened ([review standard](REVIEW_STANDARD.md#what-this-is-and-is-not)).
 - **Undoing a bad document release was not tried.**
+- **This project's own sites are only a partial case.** Both are built from this repository, and the tests build them and stop at a link that leads nowhere: to a guide that is not there, to a heading a guide does not have, to a file that is not in the repository, or between pages of the sites (links to other sites are not followed). A change to the sites' pages or code is reviewed. A change only to a guide's text is not, because this repository does not yet list its guides under `never_skip`. Each site is published when a change merges, with no release gate and no watch ([the two sites](SITES.md)).
 - **It fits badly** where the work is not kept as files in the repository (video, designs held in a design tool); where a release cannot be undone (a sent email, a print run: the watch can raise the alarm, not take it back); and where nothing can be checked automatically (the review and the record still help, but the tests station has nothing to do).
 
 Other work with the same shape has **not been tried**: instructions and prompts for AI agents, data and recurring reports, translations, training material, product catalogues and price lists.

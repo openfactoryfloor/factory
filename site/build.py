@@ -694,12 +694,13 @@ class Filler:
         """The clip, playing by itself, silent and round and round, with its picture as its poster; and the picture
         alone after it. The stylesheet shows the clip only to whoever has not asked for less motion, and the picture
         to everybody else. Each source is only for them too (`media`), so where the clip is not shown it is never
-        fetched; `preload="none"` says the same to a browser that does not know `media` on a source. No script."""
+        fetched; `preload="none"` says the same to a browser that does not know `media` on a source. No script. The
+        still is not left to load lazily: a clip opens a page, and the still is the same file as the poster."""
         poster, _, width, height = self.pictures[arg]
         sources = "".join(f'<source src="/{file}" type="{html.escape(kind, quote=True)}" media="{MOTION}">' for file, _, kind in self.clips[arg])
         return (f'<video class="picture clip" width="{width}" height="{height}" poster="/{poster}" autoplay muted loop playsinline preload="none" '
                 f'disablepictureinpicture disableremoteplayback aria-label="{html.escape(CLIPS[arg], quote=True)}">{sources}</video>\n'
-                + self("x", f"{{{{picture:{arg}}}}}").replace('class="picture"', 'class="picture still"', 1))
+                + self("x", f"{{{{picture:{arg}}}}}").replace('class="picture"', 'class="picture still"', 1).replace(' loading="lazy"', "", 1))
 
     def listing(self) -> str:
         out = []

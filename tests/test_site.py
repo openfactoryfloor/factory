@@ -330,7 +330,7 @@ class Pictures(unittest.TestCase):
     def test_each_home_shows_one_at_half_its_size_saying_what_it_shows_and_links_it_full_size(self):
         for site, name in (("org", "transit-light"), ("com", "transit-dark")):
             home = built()[site]["index.html"].decode()
-            found = re.findall(r'<img class="picture" src="/(pictures/[a-z-]+\.[0-9a-f]{10}\.png)" alt="([^"]+)" width="(\d+)" height="(\d+)"', home)
+            found = re.findall(r'<img class="picture(?: still)?" src="/(pictures/[a-z-]+\.[0-9a-f]{10}\.png)" alt="([^"]+)" width="(\d+)" height="(\d+)"', home)
             self.assertEqual(len(found), 1, site)
             file, alt, width, height = found[0]
             self.assertTrue(file.startswith(f"pictures/{name}."), site)
@@ -376,7 +376,7 @@ class Pictures(unittest.TestCase):
             with self.assertRaises(build.Broken):                 # one missing
                 build.picture_files()
         guides = build.Guides()
-        filler = build.Filler(guides, art={}, pictures={"transit-light": ("pictures/transit-light.0123456789.png", b"", 10, 5)})
+        filler = build.Filler(guides, art={}, pictures={"transit-light": ("pictures/transit-light.0123456789.png", b"", 10, 5)}, clips={})
         self.assertIn('src="/pictures/transit-light.0123456789.png"', filler("x.html", "{{picture:transit-light}}"))
         self.assertEqual(filler("x.html", "{{full:transit-light}}"), "/pictures/transit-light.0123456789.png")
         for place in ("{{picture:nowhere}}", "{{full:nowhere}}"):
@@ -401,6 +401,225 @@ class Pictures(unittest.TestCase):
         self.assertEqual([l["now"]["what"] for l in state["lines"] if l["now"]], ["held"])
         self.assertIn(b"color-scheme:dark", pictures.frame("dark"))
 
+
+def box(kind: bytes, body: bytes = b"") -> bytes:
+    return (8 + len(body)).to_bytes(4, "big") + kind + body
+
+
+def mp4(width=2832, height=1438, handler=b"vide", made=0, faststart=True, extra=b"", codec=b"avc1", tracks=1, pictures=bytes(64)):
+    """A small MP4 of the shape ffmpeg makes: an index (moov) of one track, and pictures (mdat)."""
+    timed = lambda: b"\0" * 4 + made.to_bytes(4, "big") + made.to_bytes(4, "big") + bytes(80)          # noqa: E731
+    entry_body = bytes(8) + bytes(16) + width.to_bytes(2, "big") + height.to_bytes(2, "big") + bytes(50) + box(b"avcC", b"\x01\x64\x00\x33\xff")
+    stsd = box(b"stsd", bytes(4) + (1).to_bytes(4, "big") + box(codec, entry_body))
+    trak = box(b"trak", box(b"tkhd", timed()) + box(b"mdia", box(b"mdhd", timed()) + box(b"hdlr", bytes(8) + handler + bytes(12) + b"\0")
+                                                         + box(b"minf", box(b"stbl", stsd))))
+    moov = box(b"moov", box(b"mvhd", timed()) + trak * tracks + extra)
+    ftyp, mdat = box(b"ftyp", b"isom" + bytes(4) + b"isomavc1"), box(b"mdat", pictures)
+    return ftyp + (moov + mdat if faststart else mdat + moov)
+
+
+def el(ident: int, body: bytes = b"") -> bytes:
+    size = len(body)
+    sized = bytes([0x80 | size]) if size < 127 else (0x4000 | size).to_bytes(2, "big") if size < 16383 else b"\x01" + size.to_bytes(7, "big")
+    return ident.to_bytes((ident.bit_length() + 7) // 8, "big") + sized + body
+
+
+def webm(kind=1, doctype=b"webm", info=b"", tags=(b"DURATION",), width=2832, height=1438, codec=b"V_AV1"):
+    """A small WebM of the shape ffmpeg makes: a header, then a segment of Info, Tracks and Tags (and no pictures)."""
+    track = el(0xAE, el(0x83, bytes([kind])) + el(0x86, codec) + el(0x63A2, b"\x81\x0c\x0c\x00")
+               + el(0xE0, el(0xB0, width.to_bytes(2, "big")) + el(0xBA, height.to_bytes(2, "big"))))
+    tagged = el(0x1254C367, b"".join(el(0x7373, el(0x67C8, el(0x45A3, t) + el(0x4487, b"x"))) for t in tags))
+    return el(0x1A45DFA3, el(0x4282, doctype)) + el(0x18538067, el(0x1549A966, el(0x4D80, b"Lavf") + el(0x5741, b"Lavf") + info)
+                                                    + el(0x1654AE6B, track) + tagged + el(0x1F43B675, bytes(32)))
+
+
+class Clips(unittest.TestCase):
+    """The clip of the floor on the .org: a recording of the app replaying the made-up factory (site/clip.py), shown
+    in place of its still to whoever has not asked for less motion, without a script."""
+
+    def test_the_org_home_plays_the_clip_over_its_still_and_the_com_does_not(self):
+        org, home = built()["org"], built()["org"]["index.html"].decode()
+        (video,) = re.findall(r"<video[^>]*>.*?</video>", home, flags=re.S)
+        tag = re.match(r"<video[^>]*>", video).group(0)
+        for word in (" autoplay", " muted", " loop", " playsinline", ' preload="none"', ' class="picture clip"'):
+            self.assertIn(word, tag)
+        self.assertNotIn("controls", tag)
+        poster = re.search(r'poster="/([^"]+)"', tag).group(1)
+        self.assertRegex(poster, r"^pictures/transit-light\.[0-9a-f]{10}\.png$")
+        self.assertEqual(org[poster], (ROOT / "site" / "src" / "pictures" / "transit-light.png").read_bytes())
+        self.assertEqual(html.unescape(re.search(r'aria-label="([^"]+)"', tag).group(1)), build.CLIPS["transit-light"])
+        still = re.search(r'<img class="picture still" src="/([^"]+)" alt="[^"]+" width="(\d+)" height="(\d+)"', home[home.index("</video>"):])
+        self.assertEqual(still.group(1), poster, "the still is the poster")
+        self.assertEqual(re.search(r'width="(\d+)" height="(\d+)"', tag).groups(), still.groups()[1:], "the same size: the page does not jump")
+        sources = re.findall(r'<source src="/([^"]+)" type="([^"]+)" media="([^"]+)">', video)
+        self.assertEqual([pathlib.PurePosixPath(f).suffix for f, _, _ in sources], [".webm", ".mp4"], "the smaller first, the one every browser plays last")
+        for file, kind, media in sources:
+            self.assertRegex(file, r"^clips/transit-light\.[0-9a-f]{10}\.(webm|mp4)$")
+            self.assertEqual(org[file], (ROOT / "site" / "src" / "clips" / ("transit-light" + pathlib.PurePosixPath(file).suffix)).read_bytes())
+            self.assertRegex(html.unescape(kind), r'^video/(webm|mp4); codecs="(av01\.0\.\d\dM\.08|avc1\.[0-9a-f]{6})"$')
+            self.assertEqual(media, "(prefers-reduced-motion: no-preference)", "fetched only where it is shown")
+        self.assertEqual(sorted(n for n in org if n.startswith("clips/")), sorted(f for f, _, _ in sources), "the .org carries only the clip it shows")
+        self.assertIn(f'<a href="/{poster}">See it full size</a>', home)
+        caption = re.search(r"<figcaption>(.*?)</figcaption>", home[home.index("</video>"):], flags=re.S).group(1)
+        self.assertIn('<span class="for-clip">A recording of the factory app', caption)
+        self.assertIn("made-up", re.search(r'<span class="for-clip">(.*?)</span>', caption).group(1))
+        self.assertIn("made-up", re.search(r'<span class="for-still">(.*?)</span>', caption).group(1))
+        com = built()["com"]
+        self.assertNotIn("<video", com["index.html"].decode())
+        self.assertEqual([n for n in com if n.startswith("clips/")], [])
+
+    def test_whoever_asks_for_less_motion_gets_the_still_and_nothing_plays(self):
+        css = (ROOT / "site" / "src" / "style.css").read_text()
+        self.assertIn(".picture.clip, .for-clip { display: none; }", css)                 # by default: the still
+        block = re.search(r"@media \(prefers-reduced-motion: no-preference\) \{(.*?)\n\}", css, flags=re.S).group(1)
+        self.assertIn(".picture.clip { display: block; }", block)
+        self.assertIn(".picture.clip + .picture, .for-still { display: none; }", block)
+        self.assertLess(css.index(".picture {"), css.index(".picture.clip, .for-clip"))
+        home = built()["org"]["index.html"].decode()
+        self.assertNotRegex(home, r"<script(?![^>]*\ssrc=)", "no script decides it")
+
+    def test_hosting_lets_exactly_the_sites_with_clips_load_media(self):
+        spec = importlib.util.spec_from_file_location("aws_site_for_clips", ROOT / "hosting" / "aws_site.py")
+        aws_site = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(aws_site)
+        with_clips = {site for site, files in built().items() if any(n.startswith("clips/") for n in files)}
+        self.assertEqual(with_clips, aws_site.PLAYS_CLIPS)
+        for kind, served in build.CLIP_KINDS.items():
+            self.assertEqual(aws_site.TYPES[kind], served)
+        for site, files in built().items():
+            for name in files:
+                if name.startswith("clips/"):
+                    self.assertRegex(name, aws_site.FINGERPRINTED, "a clip is cached for a year, so its name carries its fingerprint")
+
+    def test_the_clips_are_plain_small_and_each_is_named(self):
+        folder = ROOT / "site" / "src" / "clips"
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["transit-light.mp4", "transit-light.webm"])
+        for file in folder.iterdir():
+            data = file.read_bytes()
+            self.assertLess(len(data), build.CLIP_MOST, file.name)
+            facts = (build.mp4_facts if file.suffix == ".mp4" else build.webm_facts)(data)
+            self.assertEqual(facts["why"], [], file.name)
+            self.assertEqual((facts["width"], facts["height"]), (2832, 1438), "twice the size it is shown, as the still")
+            self.assertEqual(facts["tracks"], ["vide"], "pictures only: no sound")
+            self.assertIsNone(EMAIL.search(data.decode("latin-1")), file.name)
+            for word in (b"/Users/", b"/home/", b"x264 - core", b"Lavc", b"libx264", b"svt", b"ENCODER"):
+                self.assertNotIn(word, data, f"{file.name}: {word!r}")
+        self.assertEqual(build.mp4_facts((folder / "transit-light.mp4").read_bytes())["codecs"][:7], "avc1.64", "H.264 High")
+
+    def test_a_clip_that_is_not_plain_or_not_known_stops_the_build(self):
+        poster = {"transit-light": ("pictures/transit-light.0123456789.png", b"", 1416, 719)}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(build, "SRC", pathlib.Path(folder)):
+            clips = pathlib.Path(folder) / "clips"
+            clips.mkdir()
+            (clips / "transit-light.mp4").write_bytes(mp4())
+            (clips / "transit-light.webm").write_bytes(webm())
+            found = build.clip_files(poster)
+            self.assertEqual([(f.split(".")[-1], kind) for f, _, kind in found["transit-light"]],
+                             [("webm", 'video/webm; codecs="av01.0.12M.08"'), ("mp4", 'video/mp4; codecs="avc1.640033"')])
+            for name, bad, words in (
+                    ("transit-light.mp4", b"GIF89a" + bytes(40), "is not an MP4"),
+                    ("transit-light.mp4", box(b"free") + mp4()[24:], "is not an MP4"),
+                    ("transit-light.mp4", mp4(handler=b"soun"), "a track that is not pictures ('soun')"),
+                    ("transit-light.mp4", mp4(tracks=2), "2 tracks"),
+                    ("transit-light.mp4", mp4(extra=box(b"udta", box(b"\xa9too", b"Lavf"))), "a 'udta' box"),
+                    ("transit-light.mp4", mp4(extra=box(b"meta", bytes(4))), "a 'meta' box"),
+                    ("transit-light.mp4", mp4(made=3_850_000_000), "a date in its 'mvhd' box"),
+                    ("transit-light.mp4", mp4(faststart=False), "its index after its pictures"),
+                    ("transit-light.mp4", mp4(codec=b"hvc1"), "not H.264"),
+                    ("transit-light.mp4", mp4(pictures=b"\0\0\0\x01\x06\x05x264 - core 164 - H.264/MPEG-4 AVC codec"), "x264's own message"),
+                    ("transit-light.mp4", mp4(width=2832, height=1500), "the page would jump"),
+                    ("transit-light.mp4", mp4()[:-10], "is not an MP4"),
+                    ("transit-light.webm", mp4(), "is not a WebM"),
+                    ("transit-light.webm", webm(doctype=b"matroska"), "not a WebM"),
+                    ("transit-light.webm", webm(kind=2), "a track that is not pictures (type 2)"),
+                    ("transit-light.webm", webm(info=el(0x4461, bytes(8))), "a date in its Info"),
+                    ("transit-light.webm", webm(info=el(0x7BA9, b"a title")), "a title"),
+                    ("transit-light.webm", webm(tags=(b"DURATION", b"ENCODER")), "tags (ENCODER)"),
+                    ("transit-light.webm", webm(codec=b"V_MPEG4/ISO/AVC"), "not AV1 or VP9"),
+                    ("transit-light.webm", webm(height=1500), "the page would jump")):
+                good = (clips / name).read_bytes()
+                (clips / name).write_bytes(bad)
+                with self.assertRaises(build.Broken, msg=words) as said:
+                    build.clip_files(poster)
+                self.assertIn(words, str(said.exception))
+                (clips / name).write_bytes(good)
+            with mock.patch.object(build, "CLIP_MOST", 100):
+                with self.assertRaises(build.Broken) as said:
+                    build.clip_files(poster)
+                self.assertIn("a clip may be at most 100", str(said.exception))
+            (clips / "elsewhere.mp4").write_bytes(mp4())
+            with self.assertRaises(build.Broken):                 # one the builder does not know
+                build.clip_files(poster)
+            (clips / "elsewhere.mp4").unlink()
+            (clips / "transit-light.mov").write_bytes(mp4())
+            with self.assertRaises(build.Broken):                 # a kind the builder does not know
+                build.clip_files(poster)
+            (clips / "transit-light.mov").unlink()
+            with self.assertRaises(build.Broken) as said:         # no poster of its name
+                build.clip_files({})
+            self.assertIn("poster", str(said.exception))
+            (clips / "transit-light.mp4").unlink()
+            with self.assertRaises(build.Broken) as said:         # a WebM alone: every clip has an MP4
+                build.clip_files(poster)
+            self.assertIn("has no transit-light.mp4", str(said.exception))
+        filler = build.Filler(build.Guides(), art={}, pictures=poster, clips={})
+        with self.assertRaises(build.Broken):
+            filler("x.html", "{{clip:transit-light}}")
+        with self.assertRaises(build.Broken):
+            filler("x.html", "{{clip:nowhere}}")
+
+    def test_the_clips_history_names_nobody_and_tells_the_story(self):
+        clip = load_clip()
+        answers = clip.answers()
+        said = json.dumps(answers) + clip.CLOCK + clip.STEADY
+        self.assertIsNone(EMAIL.search(said))
+        self.assertEqual(set(re.findall(r'"(?:login|author|by)": "@?([^"]+)"', said)) - {"the automatic reviewer"}, {"your-name"})
+        self.assertEqual(set(re.findall(r"github\.com/([^/]+/[^/]+)/", said)), {"your-org/web-app"})
+        self.assertNotRegex(said, r"/Users/|/home/|https?://(?!github\.com/your-org/web-app/)")
+        steps = answers["projects/your-org/web-app/history"]["steps"]
+        self.assertEqual(steps, sorted(steps, key=lambda s: s["when"]))
+        replayed = [s for s in steps if s["when"] >= clip.at(clip.FROM)]
+        kinds = [(s.get("line"), s["step"]) for s in replayed]
+        held = next(i for i, k in enumerate(kinds) if k == ("website", "held"))
+        self.assertIn(("website", "released"), kinds[held:], "a change held at a gate for a person, then let through")
+        self.assertIn((None, "sent_back"), kinds)
+        self.assertIn((None, "new_version"), kinds[kinds.index((None, "sent_back")):], "and round the rework loop")
+        self.assertIn(("docs", "released"), kinds)
+        state = answers["projects/your-org/web-app/state"]
+        self.assertEqual(state, load_pictures().floor()["projects/your-org/web-app/state"], "the floor as it is now is the still's")
+        titles = answers["projects/your-org/web-app/history"]["changes"]
+        for s in replayed:
+            for n in [s.get("change")] + s.get("carries", []):
+                if n is not None:
+                    self.assertNotEqual(titles[str(n)]["title"], f"Change {n}", f"#{n} has a title of its own on the bar")
+
+    def test_the_clip_needs_ffmpeg_and_says_so_and_the_stills_do_not(self):
+        clip = load_clip()
+        with mock.patch.object(clip, "FFMPEGS", ("/nowhere/ffmpeg",)), mock.patch.object(clip.shutil, "which", return_value=None):
+            with self.assertRaises(SystemExit) as said:
+                clip.find_ffmpeg(None)
+        self.assertIn("needs ffmpeg", str(said.exception))
+        self.assertIn("site/pictures.py", str(said.exception))
+        self.assertNotIn("ffmpeg", (ROOT / "site" / "pictures.py").read_text())
+        self.assertEqual(clip.FLOW * clip.FPS % 1000, 0, "a whole number of frames to each round of the moving dots")
+        self.assertIn("-an", clip.PLAIN)
+        self.assertIn("+faststart", clip.MAKE[".mp4"])
+        self.assertIn("filter_units=remove_types=6", clip.MAKE[".mp4"])
+
+
+def load_pictures():
+    spec = importlib.util.spec_from_file_location("site_pictures", ROOT / "site" / "pictures.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_clip():
+    sys.path.insert(0, str(ROOT / "site"))
+    spec = importlib.util.spec_from_file_location("site_clip", ROOT / "site" / "clip.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 class Form(unittest.TestCase):
     def test_the_form_posts_to_its_own_site(self):

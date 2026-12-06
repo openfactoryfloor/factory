@@ -191,6 +191,14 @@ h1.display { margin: 0; font-size: clamp(40px, 6.6vw, 88px); line-height: .98; l
 .shot-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 24px; margin: 0; padding: 12px 18px; border: 1px solid var(--rule); border-bottom: 0; border-radius: 12px 12px 0 0; background: var(--floor); font: 12.5px/1.4 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--quiet); }
 .shot-head .lamp { width: 8px; height: 8px; margin-right: 8px; }
 .picture { display: block; width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 0 0 12px 12px; }
+/* A clip of the floor and its still: the clip for whoever has not asked for less motion, the still for everybody else,
+   and the caption's words for the one shown. Nothing hidden here is fetched (the clip's sources say the same). */
+.picture.clip, .for-clip { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .picture.clip { display: block; }
+  .picture.clip + .picture, .for-still { display: none; }
+  .for-clip { display: inline; }
+}
 .shot figcaption { margin: 16px 0 0; max-width: 52em; font-size: 14px; color: var(--quiet); }
 .shot figcaption a { color: var(--quiet); }
 .shot figcaption a:hover { color: var(--work); }

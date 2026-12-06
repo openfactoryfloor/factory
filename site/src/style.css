@@ -341,3 +341,8 @@ footer.bottom p { margin: 0; }
 .fold summary::-webkit-details-marker { display: none; }
 .fold summary::after { content: "+"; margin-left: auto; font-size: 16px; color: var(--quiet); }
 .fold[open] summary::after { content: "\2212"; }
+
+/* Mono text keeps every character as itself. Geist Mono's ligatures would swallow the space before two hyphens
+   ("factory.app --repo" shows as "factory.app--repo") and draw "-->" as an arrow. Last in the file, so that no `font`
+   shorthand above can turn them back on; every rule that sets the mono font is named here (tests/test_site.py). */
+code, pre, kbd, .eyebrow, .label, .tag, .facts, .line-head, .line-grid, .shot-head, .terminal-head, .steps > li::before, .fold summary, th { font-variant-ligatures: none; }

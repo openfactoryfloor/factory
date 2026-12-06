@@ -291,6 +291,22 @@ class Built(unittest.TestCase):
         for font in ("--font-sans:", "--font-mono:"):
             self.assertIn(font, css)
 
+    def test_mono_text_has_no_ligatures(self):
+        # Geist Mono's ligatures swallow the space before "--" (a command's "app --repo" showed as "app--repo").
+        css = (ROOT / "site" / "src" / "style.css").read_text()
+        rules = [(m.start(), m.group(1).split("*/")[-1].strip(), m.group(2)) for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", css)]
+        plain = [r for r in rules if "font-variant-ligatures: none" in r[2]]
+        self.assertEqual(len(plain), 1)
+        at, named, _ = plain[0]
+        named = {s.strip() for s in named.split(",")}
+        mono = [r for r in rules if "var(--font-mono)" in r[2]]
+        self.assertGreater(len(mono), 5)
+        for start, selectors, _ in mono:
+            self.assertLess(start, at, f"{selectors}: set before the rule that turns ligatures off")
+            for one in selectors.split(","):
+                self.assertIn(one.strip(), named, f"{one.strip()} sets the mono font but keeps its ligatures")
+        self.assertNotIn("font-variant", "".join(r[2] for r in rules if r[0] > at))
+
     def test_every_form_field_has_a_label(self):
         com = built()["com"]["index.html"].decode()
         for ident in re.findall(r'<(?:input|textarea)[^>]*\sid="([^"]+)"', com):

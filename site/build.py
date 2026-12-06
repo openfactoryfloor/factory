@@ -132,6 +132,14 @@ def fingerprint(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:10]
 
 
+def md_address(path: str) -> str:
+    """Where a page's Markdown version is: the page's address without its last slash, and .md (/guides/setup/ is
+    /guides/setup.md); the home page's is /index.md."""
+    if not path.endswith("/"):
+        raise Broken(f"The page {path} has no trailing slash, so it has no Markdown version.")
+    return "/index.md" if path == "/" else path.rstrip("/") + ".md"
+
+
 def short(words: str, most: int = 158) -> str:
     if len(words) <= most:
         return words
@@ -148,16 +156,39 @@ class Guides:
         self.texts = {s: (ROOT / s).read_text(encoding="utf-8") for s in self.sources}
         # First reading: the ids of every heading of every guide, so a link to a place on another page is checked.
         self.ids = {s: markup.Page(t, lambda url: url).ids for s, t in self.texts.items()}
-        self.pages = {}
+        self.pages, self.asked = {}, {}
         for source in self.sources:
             link = self.linker(source)
             self.pages[source] = markup.Page(self.texts[source], link)
 
     def linker(self, source: str):
+        asked = self.asked.setdefault(source, [])
+
         def link(url: str) -> str:
+            asked.append(url)
             return self.rewrite(source, url)
         link.home = ORG
         return link
+
+    def markdown(self, source: str) -> str:
+        """The guide's own text, every character as it is in the repository but the address of each link, which is
+        written as for its page (and checked the same way), only to the Markdown versions: a guide's to
+        ORG/guides/NAME.md, a place on a page to that file with the place's id, any other file to it on GitHub. Each
+        address is whole, so the text still works copied anywhere (as into llms-full.txt)."""
+        own = md_address(f"/guides/{self.slugs[source]}/")
+
+        def link(url: str) -> str:
+            to = self.rewrite(source, url)
+            if to.startswith("#"):
+                return ORG + own + to
+            if to.startswith("/guides/"):
+                path, _, anchor = to.partition("#")
+                return ORG + md_address(path) + (f"#{anchor}" if anchor else "")
+            return to
+        text, found = markup.relink(self.texts[source], link)
+        if found != self.asked[source]:
+            raise Broken(f"{source}: its Markdown version found the links {found!r}, not the ones its page has {self.asked[source]!r}.")
+        return text
 
     def rewrite(self, source: str, url: str) -> str:
         where = f"{source}: the link to {url!r}"
@@ -236,7 +267,7 @@ class Guides:
 
 # The pages around the words.
 
-def head(site: str, path: str, title: str, description: str, css: str, index: bool = True) -> str:
+def head(site: str, path: str, title: str, description: str, css: str, index: bool = True, markdown: str | None = None) -> str:
     base = ORG if site == "org" else COM
     full = title if title == NAME else f"{title} · {NAME}"
     url = base + path
@@ -253,6 +284,8 @@ def head(site: str, path: str, title: str, description: str, css: str, index: bo
         tags += [f'<link rel="canonical" href="{url}">']
     else:
         tags += ['<meta name="robots" content="noindex">']
+    if markdown:
+        tags += [f'<link rel="alternate" type="text/markdown" href="{base}{markdown}">']
     tags += [
         '<meta property="og:type" content="website">', f'<meta property="og:site_name" content="{NAME}">',
         f'<meta property="og:title" content="{html.escape(full, quote=True)}">',
@@ -288,7 +321,7 @@ def top(site: str, path: str) -> str:
 def bottom(site: str, script: str | None = None) -> str:
     if site == "org":
         links = [(COM + "/", "Rather have it hosted? openfactoryfloor.com"), (REPO, "Source on GitHub"), ("/guides/", "All the guides"),
-                 (f"{REPO}/blob/{BRANCH}/LICENSE", "Apache 2.0 licence")]
+                 (f"{REPO}/blob/{BRANCH}/LICENSE", "Apache 2.0 licence"), ("/llms.txt", "For AI agents: llms.txt")]
     else:
         links = [(ORG + "/", "It is open source: run it yourself for free at openfactoryfloor.org"), (REPO, "Source on GitHub"), ("/privacy/", "Privacy")]
     items = "".join(f'<li><a href="{href}"{" rel=" + chr(34) + "noopener" + chr(34) if href.startswith(REPO) else ""}>{words}</a></li>' for href, words in links)
@@ -297,8 +330,9 @@ def bottom(site: str, script: str | None = None) -> str:
             f'<p class="label quiet-note">No cookies, no trackers, nothing from anybody else\'s servers.</p></div></footer>{tail}\n</body>\n</html>\n')
 
 
-def page(site: str, path: str, title: str, description: str, body: str, css: str, index: bool = True, script: str | None = None) -> str:
-    return (head(site, path, title, description, css, index) + "\n<body>\n" + top(site, path)
+def page(site: str, path: str, title: str, description: str, body: str, css: str, index: bool = True, script: str | None = None,
+         markdown: str | None = None) -> str:
+    return (head(site, path, title, description, css, index, markdown) + "\n<body>\n" + top(site, path)
             + f'\n<main id="main" tabindex="-1">\n{body}\n</main>\n' + bottom(site, script))
 
 
@@ -708,7 +742,7 @@ class Filler:
             out.append(f'<section class="guide-group" aria-labelledby="{markup.slug(heading)}">'
                        f'<h2 id="{markup.slug(heading)}" class="label">{html.escape(heading)}</h2>\n<ul class="guides-list">')
             for s in sources:
-                out.append(f'<li><a href="/guides/{self.guides.slugs[s]}/"><strong>{html.escape(self.guides.title(s))}</strong>'
+                out.append(f'<li><a href="/guides/{self.guides.slugs[s]}/"><strong>{html.escape(self.guides.title(s))}</strong> '
                            f'<span>{html.escape(self.guides.describe(s))}</span></a></li>')
             out.append("</ul></section>")
         return "\n".join(out)
@@ -778,11 +812,138 @@ def guide_page(guides: Guides, source: str) -> tuple[str, str]:
 
 
 def file_for(path: str) -> str:
-    if path.endswith(".html") or path.endswith(".txt") or path.endswith(".xml") or path.endswith(".svg"):
+    if path.endswith((".html", ".txt", ".xml", ".svg", ".md")):
         return path.lstrip("/")
     if not path.endswith("/"):
         raise Broken(f"The page {path} has no trailing slash.")
     return (path.lstrip("/") + "index.html")
+
+
+# For AI agents: the Markdown versions of the .org's pages, llms.txt and llms-full.txt (llmstxt.org), and a short
+# llms.txt on the .com. Every guide and its one-line description come from the same place as the guides index
+# (Guides.grouped and Guides.describe); each hand-written page's from its own words and its description.
+
+PAGE_ORDER = ["/", "/get-started/", "/guides/", "/contribute/"]          # the .org's hand-written pages in llms.txt; any other after them
+
+SUMMARY = (f"{NAME} is a free, open-source software factory for GitHub repositories. Every change, written by a person or an AI agent, "
+           "goes down one line: the project's own tests and, where the rules in its factory.yml ask for one, an independent review before "
+           "it merges. An optional release half adds a release gate, which decides whether a release may go out without a person, and a "
+           "watch afterwards that can undo a bad release. Every step is recorded.")
+
+
+def page_markdown(name: str, path: str, body: str, with_md: set[str]) -> str:
+    """A hand-written page as Markdown, made from its own words as the site serves them (markup.Text). Its links are
+    whole addresses, to a page's Markdown version where it has one."""
+    def link(href: str) -> str:
+        if href.startswith("#"):
+            return ORG + md_address(path) + href
+        if href == ORG or href.startswith(ORG + "/"):
+            href = href[len(ORG):] or "/"
+        elif not href.startswith("/") or href.startswith("//"):
+            return href
+        target, _, anchor = href.partition("#")
+        return ORG + (md_address(target) if target in with_md else target) + (f"#{anchor}" if anchor else "")
+    try:
+        return markup.Text(body, link).markdown
+    except markup.Unwritable as e:
+        raise Broken(f"site/src/{name}: its Markdown version cannot be made: {e}.")
+
+
+def llms_txt(guides: Guides, metas: list[dict]) -> str:
+    """The .org's /llms.txt: what this is and how to start, then every guide (grouped as on the guides index) and every
+    page, each a link to its Markdown version with one line saying what it is."""
+    def md(path: str) -> str:
+        return ORG + md_address(path)
+    guide = {g: md(f"/guides/{g}/") for g in ("readiness", "setup", "setup-release", "your-own-parts")}
+    out = [f"# {NAME}", "", f"> {SUMMARY}", "",
+           f"It runs in your own repository on GitHub Actions, and works with GitHub only, for now. It is free and open source under the "
+           f"Apache 2.0 licence, and its source is at {REPO}. It is early, and usable: every station it provides runs today, and its "
+           "specifications are still drafts.", "",
+           "What it needs: a repository on GitHub that you own or can administer, with GitHub Actions switched on; tests that run on every "
+           "pull request; Python 3.13, 3.14 or 3.15 and the `gh` command line, signed in, on your own machine; and someone to review (a "
+           "person, an agent started by hand, or the optional automatic reviewer, which uses the project's own Claude subscription or API key).", "",
+           f"How to start: work through the [readiness check]({guide['readiness']}). It reads the repository, changes nothing, and ends in "
+           "a report saying which stage the repository can reach today and what to fix first. Then the "
+           f"[setup guide]({guide['setup']}) adds stage 1, all by pull request. Each guide marks the decisions that belong to the "
+           f"repository's owner, and says to stop and ask at each one. [The parts that are yours]({guide['your-own-parts']}) says what the "
+           f"project itself provides, and [the release half]({guide['setup-release']}) comes later, if you want it.", "",
+           "Every page of this site has a Markdown version at its address without the last slash, and `.md`: "
+           f"{ORG}/guides/setup/ is {md('/guides/setup/')}, and the home page is {md('/')}. Links in them lead to the "
+           "Markdown versions. The guides are the repository's own files (`docs/`, and `README.md` as the Overview), as they are on "
+           f"`{BRANCH}`. [llms-full.txt]({ORG}/llms-full.txt) is every guide below, in this order, in one file.", ""]
+    for heading, sources in guides.grouped():
+        out += [f"## {heading}", ""]
+        out += [f"- [{guides.title(s)}]({md('/guides/' + guides.slugs[s] + '/')}): {guides.describe(s)}" for s in sources]
+        out.append("")
+    ordered = sorted(metas, key=lambda m: (PAGE_ORDER.index(m["path"]) if m["path"] in PAGE_ORDER else len(PAGE_ORDER), m["path"]))
+    out += ["## Pages", ""]
+    out += [f"- [{'Home' if m['path'] == '/' else m['title']}]({md(m['path'])}): {m['description']}" for m in ordered]
+    out += ["", "## Optional", "",
+            f"- [Every guide in one file]({ORG}/llms-full.txt): the Markdown of every guide above, in the same order, each under its own address.",
+            f"- [Hosted floors]({COM}/llms.txt): hosted floors are coming at openfactoryfloor.com, for whoever would rather not run it themselves.", ""]
+    return "\n".join(out)
+
+
+def llms_full(guides: Guides) -> str:
+    """The .org's /llms-full.txt: every guide's Markdown version, joined, in the order of llms.txt, each after a short
+    block naming the guide, its group and its addresses."""
+    order = [(heading, s) for heading, sources in guides.grouped() for s in sources]
+    out = [f"# {NAME}: every guide", "",
+           f"> Every guide to {NAME}, in one file, in the order of {ORG}/llms.txt. Each is the same text as its Markdown version, "
+           f"and each starts after a line of dashes with its name and addresses. They are the repository's own files ({REPO}), as "
+           f"they are on `{BRANCH}`.", "", f"{SUMMARY}", ""]
+    for n, (heading, source) in enumerate(order, 1):
+        slug = guides.slugs[source]
+        out += ["-" * 72, "", f"Guide {n} of {len(order)}: {guides.title(source)} ({heading})", f"Page: {ORG}/guides/{slug}/",
+                f"Markdown: {ORG}{md_address(f'/guides/{slug}/')}", f"In the repository: {source}", "", guides.markdown(source).rstrip("\n"), ""]
+    return "\n".join(out)
+
+
+def com_llms_txt(metas: list[dict]) -> str:
+    """The .com's /llms.txt: what this site is, in a few lines, and the way to the .org's."""
+    pages = sorted(metas, key=lambda m: m["path"])
+    out = [f"# {NAME}: hosted floors", "",
+           f"> openfactoryfloor.com is where hosted floors of {NAME} are coming: a project's factory floor at its own address, signed "
+           "in with GitHub, with nothing to run yourself. For now it is a page with a form to register interest, and a page saying "
+           "what happens to what is typed in it.", "",
+           f"{NAME} itself is free and open source, and runs in your own GitHub repository on GitHub Actions. What it is, how to set "
+           "it up, and every guide are on the open-source site. The form is for a person to send, about their own project.", "",
+           "## The open-source project", "",
+           f"- [{NAME} for AI agents]({ORG}/llms.txt): what it is, how to start, and every guide, in Markdown.", "",
+           "## This site", ""]
+    out += [f"- [{'Hosted floors' if m['path'] == '/' else m['title']}]({COM}{m['path']}): {m['description']}" for m in pages]
+    return "\n".join(out) + "\n"
+
+
+MD_LINK = re.compile(r"\]\((https?://[^()\s]+)\)|<(https?://[^\s<>]+)>")
+
+
+def check_markdown(sites: dict[str, dict[str, bytes]], guides: Guides) -> None:
+    """Every link to the sites in every Markdown version and llms file leads to a file of the site, and to a place on
+    it when it names one: a guide's heading, or an id on the page a Markdown version stands for."""
+    bases = {"org": ORG, "com": COM}
+    ids = {md_address(f"/guides/{slug}/").lstrip("/"): guides.ids[source] for source, slug in guides.slugs.items()}
+    for site, files in sites.items():
+        for name, data in sorted(files.items()):
+            if not (name.endswith(".md") or name in ("llms.txt", "llms-full.txt")):
+                continue
+            for m in MD_LINK.finditer(data.decode()):
+                href = m.group(1) or m.group(2)
+                target = next((other for other, base in bases.items() if href == base or href.startswith(base + "/")), None)
+                if target is None:
+                    continue
+                path, _, anchor = (href[len(bases[target]):] or "/").partition("#")
+                found = resolve(sites[target], path)
+                if found is None:
+                    raise Broken(f"{site}/{name}: the link {href!r} leads to no file.")
+                if anchor:
+                    if found in ids:
+                        known = ids[found]
+                    else:
+                        page_of = found[:-len(".md")] + "/index.html" if found.endswith(".md") and found != "index.md" else "index.html" if found == "index.md" else found
+                        known = set(IDS.findall(sites[target].get(page_of, b"").decode()))
+                    if anchor not in known:
+                        raise Broken(f"{site}/{name}: the link {href!r} leads to no place called #{anchor}.")
 
 
 def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
@@ -803,6 +964,7 @@ def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
     filler = Filler(guides)
     sites: dict[str, dict[str, bytes]] = {"org": {}, "com": {}}
     listed: dict[str, list[str]] = {"org": [], "com": []}
+    hand: dict[str, list[tuple[str, dict, str]]] = {"org": [], "com": []}      # each indexed hand-written page: (its file in site/src, its meta, its HTML)
     for site in ("org", "com"):
         files = sites[site]
         files[css] = css_bytes
@@ -829,20 +991,34 @@ def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
             script = js if "{{form}}" in body else None
             if script:
                 files[js] = js_bytes
-            files[file_for(meta["path"])] = page(site, meta["path"], meta["title"], meta["description"], filled, css, index, script).encode()
+            markdown = md_address(meta["path"]) if index and site == "org" else None
+            files[file_for(meta["path"])] = page(site, meta["path"], meta["title"], meta["description"], filled, css, index, script, markdown).encode()
             if index:
                 listed[site].append(meta["path"])
+                hand[site].append((name, meta, filled))
     for source in guides.sources:
         path, main = guide_page(guides, source)
         files = sites["org"]
-        files[file_for(path)] = page("org", path, guides.title(source), guides.describe(source), main, css).encode()
+        files[file_for(path)] = page("org", path, guides.title(source), guides.describe(source), main, css, markdown=md_address(path)).encode()
         listed["org"].append(path)
+    # The Markdown versions of the .org's pages, and the files that tell an agent where they are (docs/SITES.md).
+    org = sites["org"]
+    with_md = set(listed["org"])
+    for name, meta, filled in hand["org"]:
+        org[file_for(md_address(meta["path"]))] = page_markdown(name, meta["path"], filled, with_md).encode()
+    for source in guides.sources:
+        org[file_for(md_address(f"/guides/{guides.slugs[source]}/"))] = guides.markdown(source).encode()
+    org["llms.txt"] = llms_txt(guides, [meta for _, meta, _ in hand["org"]]).encode()
+    org["llms-full.txt"] = llms_full(guides).encode()
+    sites["com"]["llms.txt"] = com_llms_txt([meta for _, meta, _ in hand["com"]]).encode()
     for site, base in (("org", ORG), ("com", COM)):
         files = sites[site]
         urls = "".join(f"  <url><loc>{base}{p}</loc></url>\n" for p in sorted(listed[site]))
         files["sitemap.xml"] = f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n'.encode()
         files["robots.txt"] = f"User-agent: *\nAllow: /\n\nSitemap: {base}/sitemap.xml\n".encode()
+    sites["org"]["robots.txt"] += f"\n# For AI agents: {ORG}/llms.txt\n".encode()
     check_links(sites)
+    check_markdown(sites, guides)
     for site, files in sites.items():
         where = out / site
         if where.exists():

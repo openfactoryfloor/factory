@@ -100,7 +100,7 @@ class Built(unittest.TestCase):
         self.assertNotIn('href="READINESS.md"', setup)
         self.assertIn(f'href="{build.REPO}/blob/main/spec/factory-file.md"', setup)
         for _, name, text in pages(built()):
-            self.assertNotRegex(text, r'href="(?!https://github\.com/)[^"]*\.md(#[^"]*)?"', name)
+            self.assertNotRegex(text, r'<a [^>]*href="(?!https://github\.com/)[^"]*\.md(#[^"]*)?"', name)     # a page's Markdown version is named only in its <head>
 
     def test_no_email_address_anywhere(self):
         for site, files in built().items():
@@ -315,8 +315,189 @@ class Built(unittest.TestCase):
     def test_robots_and_sitemap(self):
         for site, base in (("org", build.ORG), ("com", build.COM)):
             files = built()[site]
-            self.assertEqual(files["robots.txt"].decode(), f"User-agent: *\nAllow: /\n\nSitemap: {base}/sitemap.xml\n")
+            agents = f"\n# For AI agents: {base}/llms.txt\n" if site == "org" else ""
+            self.assertEqual(files["robots.txt"].decode(), f"User-agent: *\nAllow: /\n\nSitemap: {base}/sitemap.xml\n" + agents)
             self.assertNotIn("404", files["sitemap.xml"].decode())
+
+
+MD_LINK = re.compile(r"\]\(([^()\s]+)\)")
+
+
+class ForAgents(unittest.TestCase):
+    """llms.txt, llms-full.txt and a Markdown version of every .org page (docs/SITES.md, "For AI agents")."""
+
+    def setUp(self):
+        self.org, self.com = built()["org"], built()["com"]
+        self.guides = build.Guides()
+        self.order = [s for _, group in self.guides.grouped() for s in group]
+
+    def md_of(self, source):
+        return f"guides/{self.guides.slugs[source]}.md"
+
+    def test_llms_txt_says_what_it_is_and_how_to_start(self):
+        text = self.org["llms.txt"].decode()
+        lines = text.split("\n")
+        self.assertEqual(lines[0], "# Open Factory Floor")
+        self.assertTrue(lines[2].startswith("> Open Factory Floor is a free, open-source software factory for GitHub"))
+        top = text.split("\n## ")[0]
+        for words in ("GitHub Actions", build.REPO, f"({build.ORG}/guides/readiness.md)", f"({build.ORG}/guides/setup.md)",
+                      "changes nothing", "stop and ask", f"{build.ORG}/guides/setup.md", f"{build.ORG}/index.md", f"({build.ORG}/llms-full.txt)"):
+            self.assertIn(words, top)
+        self.assertEqual(text.count("\n# "), 0, "one H1")
+        self.assertNotRegex(text.lower(), r"guarantee|always safe|cannot fail|verif(y|ies) that the reviewer")
+
+    def test_llms_txt_lists_every_guide_once_grouped_as_the_index_with_its_own_description(self):
+        text = self.org["llms.txt"].decode()
+        listed = re.findall(r"^- \[([^\]]+)\]\(" + re.escape(build.ORG) + r"/guides/([a-z0-9-]+)\.md\): (.*)$", text, flags=re.M)
+        self.assertEqual([slug for _, slug, _ in listed], [self.guides.slugs[s] for s in self.order])
+        for (title, slug, words), source in zip(listed, self.order):
+            self.assertEqual(title, self.guides.title(source))
+            self.assertEqual(words, self.guides.describe(source))
+            self.assertIn(html.escape(words), self.org["guides/index.html"].decode())         # the same words as the guides index
+        headings = re.findall(r"^## (.+)$", text, flags=re.M)
+        self.assertEqual(headings, [h for h, _ in self.guides.grouped()] + ["Pages", "Optional"])
+        pages = re.findall(r"^- \[[^\]]+\]\(" + re.escape(build.ORG) + r"/([a-z-]+)\.md\)", text, flags=re.M)
+        self.assertEqual(pages, ["index", "get-started", "guides", "contribute"])
+
+    def test_a_new_guide_is_listed_by_itself(self):
+        with mock.patch.object(build, "GROUPS", [g for g in build.GROUPS if g[0] != "Hosting"]):
+            guides = build.Guides()
+            text = build.llms_txt(guides, [])
+        self.assertIn("\n## More\n", text)
+        self.assertIn(f"]({build.ORG}/guides/sites.md): ", text)
+
+    def test_every_link_in_the_llms_files_and_markdown_leads_to_a_published_file(self):
+        checked = 0
+        for site, files in built().items():
+            for name, data in files.items():
+                if not (name.endswith(".md") or name.startswith("llms")):
+                    continue
+                for href in MD_LINK.findall(data.decode()):
+                    for other, base in (("org", build.ORG), ("com", build.COM)):
+                        if href == base or href.startswith(base + "/"):
+                            path = (href[len(base):] or "/").partition("#")[0]
+                            self.assertIsNotNone(build.resolve(built()[other], path), f"{site}/{name}: {href}")
+                            checked += 1
+                    self.assertFalse(href.startswith(("/", "#", ".")) or href.endswith(".md") and "://" not in href, f"{site}/{name}: {href} is not a whole address")
+        self.assertGreater(checked, 500)
+
+    def test_a_markdown_link_that_leads_nowhere_stops_the_build(self):
+        guides = self.guides
+        for bad in (f"[x]({build.ORG}/guides/nowhere.md)", f"[x]({build.ORG}/guides/setup.md#no-such-step)", f"[x]({build.COM}/gone/)",
+                    f"<{build.ORG}/nothing.txt>"):
+            sites = {"org": {"llms.txt": bad.encode(), "guides/setup.md": b"", "index.html": b""}, "com": {"index.html": b""}}
+            with self.assertRaises(build.Broken, msg=bad):
+                build.check_markdown(sites, guides)
+        build.check_markdown({"org": {"llms.txt": f"[x]({build.ORG}/guides/setup.md#step-1-check-readiness)".encode(), "guides/setup.md": b""}, "com": {}}, guides)
+
+    def test_each_guides_markdown_is_its_own_text_with_only_the_link_addresses_changed(self):
+        for source in self.guides.sources:
+            published = self.org[self.md_of(source)].decode()
+            own = (ROOT / source).read_text(encoding="utf-8")
+            self.assertEqual(MD_LINK.sub("](…)", published), MD_LINK.sub("](…)", own), source)
+            same, found = markup.relink(own, lambda url: url)
+            self.assertEqual(same, own, source)
+            self.assertEqual(found, self.guides.asked[source], source)
+        setup = self.org["guides/setup.md"].decode()
+        self.assertIn(f"]({build.ORG}/guides/readiness.md)", setup)
+        self.assertIn(f"]({build.REPO}/blob/main/spec/factory-file.md)", setup)
+        self.assertNotIn("](READINESS.md)", setup)
+
+    def test_a_guide_whose_markdown_finds_other_links_than_its_page_stops_the_build(self):
+        with mock.patch.object(markup, "relink", lambda text, link: (text, [])):
+            with self.assertRaises(build.Broken):
+                self.guides.markdown("docs/SETUP.md")
+
+    def test_links_in_code_are_left_as_they_are(self):
+        text = "See [one](A.md) and `[not](B.md)`.\n\n```\n[not](C.md)\n```\n\n  ~~~\n  [not](D.md)\n  ~~~\n\nAnd \\[not](E.md) <https://x.example/a>"
+        out, found = markup.relink(text, lambda url: "X" + url)
+        self.assertEqual(found, ["A.md", "https://x.example/a"])
+        self.assertEqual(out, text.replace("(A.md)", "(XA.md)"))
+
+    def test_llms_full_is_every_guide_in_order_under_its_address(self):
+        full = self.org["llms-full.txt"].decode()
+        at = 0
+        for n, source in enumerate(self.order, 1):
+            slug = self.guides.slugs[source]
+            head = f"Guide {n} of {len(self.order)}: {self.guides.title(source)} ("
+            where = full.index(head, at)
+            block = full[where:]
+            self.assertIn(f"Page: {build.ORG}/guides/{slug}/\nMarkdown: {build.ORG}/guides/{slug}.md\nIn the repository: {source}\n\n", block)
+            body = self.org[self.md_of(source)].decode().rstrip("\n")
+            self.assertEqual(full.index(body, where), full.index("\n\n", full.index("In the repository:", where)) + 2)
+            at = where + len(body)
+        self.assertLess(len(self.org["llms-full.txt"]), 1_500_000, "llms-full.txt has grown past 1.5 MB: split it (docs/SITES.md)")
+
+    def test_every_page_names_its_markdown_version_and_it_is_there(self):
+        for site, name, text in pages(built()):
+            alternates = re.findall(r'<link rel="alternate" type="text/markdown" href="([^"]+)">', text)
+            if site == "com" or name == "404.html":
+                self.assertEqual(alternates, [], f"{site}/{name}")
+                continue
+            path = "/" + name[: -len("index.html")]
+            self.assertEqual(alternates, [build.ORG + build.md_address(path)], name)
+            self.assertIn(alternates[0][len(build.ORG) + 1:], self.org, name)
+        mds = sorted(n for n in self.org if n.endswith(".md"))
+        self.assertEqual(len(mds), len(self.guides.sources) + 4)
+        self.assertFalse(any(n.endswith(".md") for n in self.com))
+
+    def test_the_markdown_scheme(self):
+        self.assertEqual(build.md_address("/"), "/index.md")
+        self.assertEqual(build.md_address("/guides/"), "/guides.md")
+        self.assertEqual(build.md_address("/guides/setup/"), "/guides/setup.md")
+        with self.assertRaises(build.Broken):
+            build.md_address("/404.html")
+
+    def test_each_hand_written_pages_markdown_says_what_the_page_says(self):
+        for name, md in (("index.html", "index.md"), ("get-started/index.html", "get-started.md"), ("guides/index.html", "guides.md"),
+                         ("contribute/index.html", "contribute.md")):
+            page, text = self.org[name].decode(), self.org[md].decode()
+            main = page[page.index('<main id="main"'):page.index("</main>")]
+            h1 = markup.Text(re.search(r"<h1[^>]*>.*?</h1>", main, flags=re.S).group(0), lambda u: u).markdown.strip()
+            self.assertEqual(re.findall(r"^# .*$", re.sub(r"```.*?```", "", text, flags=re.S), flags=re.M), [h1], md)
+            for heading in re.findall(r"<h2[^>]*>(.*?)</h2>", main, flags=re.S):
+                self.assertIn("## " + re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", html.unescape(heading))).strip(), text, md)
+            for attrs, para in re.findall(r"<p((?: [^>]*)?)>(.*?)</p>", main, flags=re.S):
+                if 'aria-hidden="true"' in attrs:                      # for the eye only, as the Markdown version says
+                    continue
+                words = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", html.unescape(para))).strip()
+                plain = re.sub(r"\s+", " ", markup.plain(text))
+                if words:
+                    self.assertIn(words.split(". ")[0][:60], plain, f"{md}: {words[:60]}")
+            self.assertNotIn("<", re.sub(r"```.*?```|`[^`]*`|<https?://[^>]+>", "", text, flags=re.S), md)
+        self.assertRegex(self.org["guides.md"].decode(), r"\n- \[\*\*Setup guide: stage 1\*\* [^\n]+\]\(" + re.escape(build.ORG) + r"/guides/setup\.md\)\n")
+
+    def test_a_page_with_something_its_markdown_cannot_say_stops_the_build(self):
+        for body in ("<table><tr><td>x</td></tr></table>", "<p>open", "<div><p>x</div></p>"):
+            with self.assertRaises(build.Broken, msg=body):
+                build.page_markdown("org-x.html", "/x/", body, set())
+        self.assertEqual(markup.Text('<p>a <span aria-hidden="true">eye only</span><strong>b</strong></p><video></video>', str).markdown, "a **b**\n")
+
+    def test_the_footer_points_agents_at_llms_txt_on_the_org_only(self):
+        for site, name, text in pages(built()):
+            footer = text[text.index('<footer class="bottom">'):]
+            if site == "org":
+                self.assertIn('<a href="/llms.txt">For AI agents: llms.txt</a>', footer, name)
+            else:
+                self.assertNotIn("llms", footer, name)
+
+    def test_the_com_has_a_short_llms_txt_pointing_at_the_org(self):
+        text = self.com["llms.txt"].decode()
+        self.assertTrue(text.startswith("# Open Factory Floor: hosted floors\n\n> "))
+        self.assertIn(f"]({build.ORG}/llms.txt)", text)
+        self.assertLess(len(text), 2000)
+        self.assertNotRegex(text, r"[£$€]|\d+\s*(a|per) (month|year)|pric", "no prices on the .com")
+        self.assertNotIn("llms-full.txt", self.com)
+
+    def test_the_sitemap_lists_pages_only(self):
+        for files in built().values():
+            sitemap = files["sitemap.xml"].decode()
+            self.assertNotIn(".md<", sitemap)
+            self.assertNotIn("llms", sitemap)
+
+    def test_the_readme_points_agents_at_llms_txt(self):
+        top = (ROOT / "README.md").read_text().split("\n## ")[0]
+        self.assertIn(f"{build.ORG}/llms.txt", top)
 
 
 class Pictures(unittest.TestCase):

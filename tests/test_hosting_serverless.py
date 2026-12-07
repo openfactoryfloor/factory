@@ -1954,5 +1954,366 @@ class Themes(unittest.TestCase):
         self.assertIn("does not have the theme control-room: it first came with 0.83.0", said)
 
 
+# A FLOOR THAT SERVES THE PROJECTS KEPT AS RECORDS IN ITS STORE (`create --projects store`).
+STORED_IMAGES = ("0.98.0-lambda", "0.99.0-lambda", "0.100.0-lambda")
+STORE_CREATE = ("create", "shop", "--projects", "store", "--client-id", "Iv23abcdefgh", "--version", "0.99.0")
+STORED_WORDS = "the projects kept as records in its store"
+PATTERN = f"shop0made0up.lambda-url.{REGION}.on.aws|project/*"
+
+
+def stored(cloud, name="shop", version="0.99.0", **env):
+    """A finished floor of the records' kind, as `create --projects store` leaves one: the setting, and no repository."""
+    cloud.function(name, version=version, FACTORY_PROJECTS="store", **env)
+    del env_of(cloud, "factory-floor-" + name)["GITHUB_REPOSITORY"]
+    return cloud
+
+
+def like(pattern: str, value: str) -> bool:
+    """IAM's StringLike: `*` any run of characters (`/` and `|` among them), `?` any one, everything else itself, case and all."""
+    return re.fullmatch("".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern), value, re.S) is not None
+
+
+def written(cloud, name="shop"):
+    """`writer NAME`: (code, what went to standard output, what went to standard error and was said)."""
+    said, out, err = [], io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.dict(os.environ, {"AWS_REGION": REGION}):
+        code = tool.main(["writer", name], tool.Aws(run=cloud, say=said.append, sleep=lambda s: None))
+    return code, out.getvalue(), err.getvalue() + "\n".join(said)
+
+
+class ServingTheRecords(unittest.TestCase):
+    def test_a_floor_is_made_with_the_setting_and_no_repository_and_everything_else_as_for_any_floor(self):
+        cloud, fixed = Cloud(images=STORED_IMAGES), Cloud(images=STORED_IMAGES)
+        code, said = run(cloud, *STORE_CREATE, "--decide")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(run(fixed, "create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--version", "0.99.0", "--decide")[0], 0)
+        self.assertEqual(did(cloud), did(fixed))         # the same steps, in the same order
+        self.assertEqual(env_of(cloud), {"FACTORY_SIGN_IN": "Iv23abcdefgh", "FACTORY_KEEP": f"s3://{BUCKET}/shop", "FACTORY_SESSIONS_KEY": key_meta(1)["Arn"], "FACTORY_STORE": f"dynamodb://{TABLE}",
+                                         "FACTORY_DECIDE": "1", "FACTORY_PROJECTS": "store", "FACTORY_HOSTED": HERE})       # sign-in, store and address: all the app asks of such a floor
+        self.assertEqual(cloud.roles[ROLE], fixed.roles[ROLE])
+        self.assertFalse([d for d in cloud.did if any("example/" in str(part) or "GITHUB_REPOSITOR" in str(part) for part in d)])      # no repository in any name, tag, description or setting
+        for words in (f"It serves {STORED_WORDS}, and there are none yet: until a project has a record, it serves nothing", "install the GitHub App on its repository",
+                      "`gh api repos/OWNER/REPO --jq .id`", "give the repository its factory.yml, if it has none",
+                      f"AWS_REGION={REGION} .venv/bin/python -m factory.served --store dynamodb://{TABLE} --hosted {HERE} put OWNER/REPO --repo NUMBER --show always|public [--decide]",
+                      "`writer shop` prints a policy", f"Then open {HERE}/ and sign in.", "Deciding is on, on each project whose record says so (--decide).", f"The floor shop is at {HERE}/"):
+            self.assertIn(words, said)
+        self.assertNotIn("for .", said)
+        self.assertNotIn("App on  (", said)
+
+    def test_a_link_for_people_none_of_whose_projects_is_served_is_given_with_it(self):
+        cloud = Cloud(images=STORED_IMAGES)
+        code, said = run(cloud, *STORE_CREATE, "--not-served-link", "https://example.com/served/")
+        self.assertEqual(code, 0, said)
+        self.assertEqual((env_of(cloud)["FACTORY_PROJECTS"], env_of(cloud)["FACTORY_NOT_SERVED_LINK"]), ("store", "https://example.com/served/"))
+
+    def test_at_an_address_of_its_own_it_is_made_as_any_such_floor_is(self):
+        cloud, fixed = Cloud(images=STORED_IMAGES), Cloud(images=STORED_IMAGES)
+        code, said = run(cloud, *STORE_CREATE, "--address", ADDRESS, "--zone", ZONE)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(run(fixed, "create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--version", "0.99.0", "--address", ADDRESS, "--zone", ZONE)[0], 0)
+        self.assertEqual(did(cloud), did(fixed))
+        self.assertEqual((env_of(cloud)["FACTORY_PROJECTS"], env_of(cloud)["FACTORY_HOSTED"], "GITHUB_REPOSITORY" in env_of(cloud)), ("store", ADDRESS, False))
+        self.assertIn(f"--hosted {ADDRESS} put OWNER/REPO", said)
+        self.assertIn(f"The floor shop is at {ADDRESS}/", said)
+
+    def test_run_again_it_makes_nothing_and_changes_nothing(self):
+        cloud = Cloud(images=STORED_IMAGES)
+        run(cloud, *STORE_CREATE, "--not-served-link", "https://example.com/served/")
+        before, since = cloud.state(), len(cloud.did)
+        code, said = run(cloud, *STORE_CREATE, "--not-served-link", "https://example.com/other/")
+        self.assertEqual((code, cloud.state()), (0, before), said)
+        self.assertEqual([one for one in did(cloud, since) if not one.startswith(("iam put-role-policy", "lambda put-function-"))], [])
+        self.assertIn("shop is already there, so --not-served-link was not used", said)
+
+    def test_what_cannot_be_is_refused_before_aws_is_asked_anything(self):
+        for argv, words in (((*STORE_CREATE, "--repo", "example/shop"), "one of the two, not both. Nothing was made."),
+                            (("create", "shop", "--client-id", "Iv23abcdefgh", "--version", "0.99.0"), "one of the two, not both"),
+                            ((*CREATE, "--not-served-link", "https://example.com/served/"), "--not-served-link goes with --projects store"),
+                            ((*STORE_CREATE[:-1], "0.98.0"), "shop would run version 0.98.0, which does not serve the projects kept as records in its store: that came with 0.99.0"),
+                            ((*STORE_CREATE, "--not-served-link", "http://example.com/"), "--not-served-link takes the https address"),
+                            ((*STORE_CREATE, "--not-served-link", "https://user@example.com/"), "no user name or password"),
+                            ((*STORE_CREATE, "--not-served-link", "https://example.com/a page"), "plain ASCII with no spaces"),
+                            ((*STORE_CREATE, "--not-served-link", ""), "--not-served-link takes the https address"),
+                            (("create", "shop", "--projects", "list", "--client-id", "Iv23abcdefgh", "--version", "0.99.0"), "invalid choice")):
+            cloud = Cloud(images=STORED_IMAGES)
+            try:
+                code, said = run(cloud, *argv)
+            except SystemExit as e:                      # (argparse's own refusal, before anything)
+                code, said = e.code, "invalid choice"
+            self.assertEqual((code, cloud.asked), (2, []), argv)
+            self.assertIn(words, said, argv)
+
+    def test_a_floor_is_never_changed_from_one_kind_to_the_other_by_create(self):
+        cloud = Cloud(images=STORED_IMAGES).function(version="0.99.0")
+        code, said = run(cloud, *STORE_CREATE)
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("There is already a floor called shop, for example/shop. Nothing was changed: this tool does not change a floor from serving the projects given with --repo to "
+                      "serving the projects kept as records in its store, or back, in this version. A new floor, by another name, is the way.", said)
+        cloud = stored(Cloud(images=STORED_IMAGES))
+        code, said = run(cloud, "create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--version", "0.99.0")
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn(f"There is already a floor called shop, which serves {STORED_WORDS}. Nothing was changed", said)
+        self.assertIn(".venv/bin/python -m factory.served", said)
+        self.assertNotIn("for .", said)
+        code, said = run(cloud, "create", "shop", "--projects", "store", "--client-id", "Iv23otherapp1", "--version", "0.99.0")
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn(f"There is already a floor called shop, which serves {STORED_WORDS} with another GitHub App's client id. Choose another name.", said)
+
+    def test_a_plan_prints_the_very_commands_a_first_run_makes_and_asks_nothing(self):
+        for more in ((), ("--not-served-link", "https://example.com/served/"), ("--address", ADDRESS, "--zone", ZONE)):
+            said, err = [], io.StringIO()
+
+            def never(*a, **k):
+                raise AssertionError("--plan ran a command")
+            with contextlib.redirect_stderr(err), mock.patch.dict(os.environ, {"AWS_REGION": REGION}), mock.patch.object(tool.subprocess, "run", never):
+                code = tool.main([*STORE_CREATE, *more, "--plan"], tool.Aws(run=never, say=said.append, sleep=never))
+            self.assertEqual((code, err.getvalue()), (0, ""), more)
+            planned = [" ".join(line.split()[2:4]) for line in said if re.match(r"\s*\d+\. aws ", line)]
+            cloud = Cloud(images=STORED_IMAGES)
+            cloud.issue_after = 0                        # (the plan takes ACM to issue at once)
+            self.assertEqual(run(cloud, *STORE_CREATE, *more)[0], 0)
+            self.assertEqual(planned, [one for one in cloud.asked if one != "configure get"], more)
+            whole = "\n".join(said)
+            self.assertIn('"FACTORY_PROJECTS": "store"', whole)
+            self.assertNotIn("GITHUB_REPOSITOR", whole)
+            self.assertIn("python -m factory.served --store dynamodb://factory-floor-shop --hosted ", whole)
+            if more[:1] == ("--not-served-link",):
+                self.assertIn('"FACTORY_NOT_SERVED_LINK": "https://example.com/served/"', whole)
+
+
+class UpdatingAFloorServingTheRecords(unittest.TestCase):
+    def test_repo_is_refused_before_anything_is_changed_and_says_why_and_what_to_do(self):
+        for more in ((), ("--decide", "on", "--version", "0.100.0")):
+            cloud = stored(Cloud(images=STORED_IMAGES))
+            before = cloud.state()
+            code, said = run(cloud, "update", "shop", "--repo", "example/shop", *more)
+            self.assertEqual((code, cloud.did, cloud.state()), (2, [], before), more)
+            for words in ("shop serves the projects kept as records in its store (FACTORY_PROJECTS), so it is given no projects at start: --repo would put repositories beside that setting, "
+                          "and the floor would refuse to start. Nothing was changed.", ".venv/bin/python -m factory.served put|remove OWNER/REPO",
+                          "a new floor, by another name, made with --repo, is the way"):
+                self.assertIn(words, said)
+
+    def test_projects_store_is_refused_on_a_floor_given_its_projects_and_is_nothing_to_change_on_one_that_serves_the_records(self):
+        cloud = Cloud(images=STORED_IMAGES).function(version="0.99.0")
+        before = cloud.state()
+        code, said = run(cloud, "update", "shop", "--projects", "store")
+        self.assertEqual((code, cloud.did, cloud.state()), (2, [], before))
+        self.assertIn("shop serves the projects it was given (example/shop). Nothing was changed: this tool does not change a floor from serving the projects given with --repo "
+                      "to serving the projects kept as records in its store, or back, in this version. A new floor, by another name, made with --projects store, is the way.", said)
+        cloud = stored(Cloud(images=STORED_IMAGES))
+        code, said = run(cloud, "update", "shop", "--projects", "store")
+        self.assertEqual((code, cloud.did), (0, []))
+        self.assertIn("shop: already so, left alone.", said)
+        code, said = run(cloud, "update", "shop", "--repo", "example/shop", "--projects", "store")
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("not both", said)
+
+    def test_with_neither_the_floor_keeps_its_kind_and_its_link(self):
+        cloud = stored(Cloud(images=STORED_IMAGES), FACTORY_NOT_SERVED_LINK="https://example.com/served/")
+        before = dict(env_of(cloud))
+        for argv in (("--version", "0.100.0"), ("--decide", "on"), ("--theme", "control-room"), ("--secret", "floor/sign-in"), ("--shared-key",)):
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual(code, 0, f"{argv}: {said}")
+            self.assertEqual((env_of(cloud)["FACTORY_PROJECTS"], env_of(cloud)["FACTORY_NOT_SERVED_LINK"], "GITHUB_REPOSITORY" in env_of(cloud), "GITHUB_REPOSITORIES" in env_of(cloud)),
+                             ("store", before["FACTORY_NOT_SERVED_LINK"], False, False), argv)
+        code, said = run(cloud.function("till", version="0.99.0"), "update", "--all", "--version", "0.100.0")
+        self.assertEqual(code, 0, said)
+        self.assertEqual((env_of(cloud)["FACTORY_PROJECTS"], cloud.functions[FN]["Code"]["ImageUri"].rsplit(":", 1)[1]), ("store", "0.100.0-lambda"))
+
+    def test_the_link_is_set_changed_and_taken_away_on_such_a_floor_only(self):
+        cloud = stored(Cloud(images=STORED_IMAGES))
+        before = dict(env_of(cloud))
+        code, said = run(cloud, "update", "shop", "--not-served-link", "https://example.com/served/")
+        self.assertEqual((code, did(cloud)), (0, ["lambda update-function-configuration"]), said)
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_NOT_SERVED_LINK": "https://example.com/served/"})
+        self.assertIn("somebody none of whose projects is served is pointed to https://example.com/served/", said)
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--not-served-link", "https://example.com/served/")
+        self.assertEqual((code, cloud.did[since:]), (0, []))
+        self.assertIn("already so, left alone", said)
+        run(cloud, "update", "shop", "--not-served-link", "https://example.com/other/")
+        self.assertEqual(env_of(cloud)["FACTORY_NOT_SERVED_LINK"], "https://example.com/other/")
+        code, said = run(cloud, "update", "shop", "--not-served-link", "none")
+        self.assertEqual((code, env_of(cloud)), (0, before))
+        self.assertIn("somebody none of whose projects is served is given no link", said)
+        for setup, argv, words in ((lambda c: c.function(version="0.99.0"), ("update", "shop", "--not-served-link", "https://example.com/served/"),
+                                    "shop serves the projects it was given, and --not-served-link is only for a floor that serves the projects kept as records"),
+                                   (stored, ("update", "--all", "--not-served-link", "https://example.com/served/"), "never for --all"),
+                                   (stored, ("update", "shop", "--not-served-link", "https://example.com/a b"), "--not-served-link takes the https address"),
+                                   (stored, ("update", "shop", "--not-served-link", ""), "--not-served-link takes the https address")):
+            cloud = setup(Cloud(images=STORED_IMAGES))
+            before = cloud.state()
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did, cloud.state()), (2, [], before), argv)
+            self.assertIn(words, said, argv)
+
+    def test_a_version_that_does_not_serve_the_records_is_refused(self):
+        for argv in (("update", "shop", "--version", "0.98.0"), ("update", "--all", "--version", "0.98.0")):
+            cloud = stored(Cloud(images=STORED_IMAGES))
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did), (2, []), argv)
+            self.assertIn("shop would run version 0.98.0, which does not serve the projects kept as records in its store: that came with 0.99.0", said)
+
+
+class EveryCommandOnAFloorServingTheRecords(unittest.TestCase):
+    def test_list_says_it_serves_the_records(self):
+        cloud = stored(Cloud(images=STORED_IMAGES)).function("till")
+        code, said = run(cloud, "list")
+        lines = {line.split()[0]: " ".join(line.split()) for line in said.splitlines()}
+        self.assertEqual(lines["shop"], f"shop 0.99.0 running looks code own key {HERE} ({STORED_WORDS})")
+        self.assertEqual(lines["till"], f"till 0.74.0 running looks code own key https://till0made0up.lambda-url.{REGION}.on.aws (example/till)")
+        self.assertEqual(cloud.did, [])
+
+    def test_delete_takes_it_away_and_says_its_records_are_left_in_the_table(self):
+        cloud = stored(Cloud(images=STORED_IMAGES))
+        code, said = run(cloud, "delete", "shop")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(did(cloud), ["lambda delete-function-url-config", "lambda delete-function", *["iam delete-role-policy"] * 5, "iam delete-role"])
+        self.assertIn(f"It also holds the records of the projects this floor served, which do not lapse unless they were put with a lease: a floor made again by this name, at the address {HERE}, "
+                      "serves them again; at another address it does not see them.", said)
+        self.assertNotIn("records of the projects", run(Cloud().function(), "delete", "shop")[1])
+
+    def test_cost_is_worked_out_as_for_any_floor(self):
+        cloud = stored(Cloud(images=STORED_IMAGES))
+        cloud.metrics = {("AWS/Lambda", "Invocations"): [1000]}
+        code, said = run(cloud, "cost", "shop")
+        self.assertEqual((code, cloud.did), (0, []), said)
+        self.assertIn("shop: the last 7 days, at list prices", said)
+
+    def test_switch_takes_an_address_over_for_it_as_for_any_floor(self):
+        cloud = Cloud(images=STORED_IMAGES).always_on()
+        code, said = run(cloud, *STORE_CREATE, "--address", ADDRESS, "--zone", ZONE)
+        self.assertEqual(code, 0, said)
+        self.assertIn("NOT SWITCHED", said)
+        code, said = run(cloud, "switch", "shop", "--zone", ZONE)
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"Switched: {NAME} now leads to the floor shop on Lambda.", said)
+        self.assertEqual(env_of(cloud)["FACTORY_PROJECTS"], "store")
+
+    def test_create_with_the_same_words_carries_on_after_being_cut_short_at_any_step(self):
+        whole = Cloud(images=STORED_IMAGES)
+        run(whole, *STORE_CREATE)
+        for at in range(len(whole.did)):
+            cloud = Cloud(images=STORED_IMAGES)
+            cloud.stops_at = at
+            self.assertEqual(run(cloud, *STORE_CREATE)[0], 2, at)
+            code, said = run(cloud, *STORE_CREATE)
+            self.assertEqual((code, cloud.state()), (0, whole.state()), f"{at}: {said}")
+
+    def test_the_image_is_made_without_looking_at_any_floor(self):
+        code, said, ran, cloud = TheImage("test_the_lambda_image_is_built_for_arm64_from_the_tagged_commit_and_pushed_beside_the_other_under_its_own_name").build()
+        self.assertEqual(code, 0, said)
+        self.assertFalse([one for one in cloud.asked if one.startswith(("lambda ", "dynamodb ", "iam "))])      # it neither knows nor cares what kind of floor runs it
+
+    def test_a_function_that_holds_the_secret_itself_is_not_touched_by_any_command(self):
+        for argv in (("update", "shop", "--not-served-link", "https://example.com/served/"), ("writer", "shop"), STORE_CREATE):
+            cloud = stored(Cloud(images=STORED_IMAGES), FACTORY_SIGN_IN_SECRET="made-up-client-secret-0123456789abcdef")
+            if argv[0] == "writer":
+                code, out, said = written(cloud)
+                said += out
+            else:
+                code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did), (2, []), argv)
+            self.assertIn("This tool does not handle secrets", said)
+            self.assertNotIn("made-up-client-secret", said)
+
+
+class TheWriter(unittest.TestCase):
+    """`writer NAME`: the IAM policy that lets something else add and remove a floor's projects, and nothing more."""
+    def test_it_prints_the_document_alone_on_standard_output_and_makes_and_attaches_nothing(self):
+        cloud = stored(Cloud(images=STORED_IMAGES))
+        code, out, err = written(cloud)
+        self.assertEqual((code, cloud.did), (0, []), err)
+        self.assertEqual(json.loads(out), {"Version": "2012-10-17", "Statement": [{
+            "Sid": "AddAndRemoveProjects", "Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
+            "Resource": f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{TABLE}",
+            "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [PATTERN]}, "Null": {"dynamodb:LeadingKeys": "false"}}}]})
+        self.assertEqual(set(cloud.asked), {"sts get-caller-identity", "configure get", "lambda get-function"})      # asked, and only asked
+        for words in ("Nothing was made or attached", "Whoever holds it can add any project to the floor, and remove any", "it never lets anybody in whom GitHub would not",
+                      "It gives no leave to read sessions, or anything else in the table, to list or scan it, or to use the key"):
+            self.assertIn(words, err)
+        self.assertNotIn("Scan", out)
+        self.assertNotIn("Query", out)
+        self.assertNotIn("UpdateItem", out)
+        self.assertEqual(out.count(ACCOUNT), 1)          # in the table's ARN, where AWS needs it, and nowhere else
+
+    def test_it_is_refused_for_a_floor_given_its_projects_a_floor_not_finished_and_no_floor(self):
+        for cloud, words in ((Cloud().function(), "shop serves the projects it was given (example/shop), and reads no record"), (Cloud(), "No such floor: shop. Nothing was printed.")):
+            code, out, err = written(cloud)
+            self.assertEqual((code, out, cloud.did), (2, "", []))
+            self.assertIn(words, err)
+        cloud = Cloud(images=STORED_IMAGES).function(version="0.99.0", public=False, FACTORY_PROJECTS="store")
+        del env_of(cloud)["GITHUB_REPOSITORY"]
+        code, out, err = written(cloud)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("shop has no address yet", err)
+
+    def test_the_actions_are_exactly_what_the_served_command_asks_of_the_table(self):
+        import sys                                       # noqa: PLC0415
+        sys.path.insert(0, str(ROOT / "tests"))
+        import made_up_aws                               # noqa: PLC0415
+        from factory import served, store                # noqa: PLC0415
+        table = made_up_aws.Table(name=TABLE, region=REGION)
+        environ = {"FACTORY_STORE": f"dynamodb://{TABLE}", "FACTORY_HOSTED": HERE, "AWS_REGION": REGION}
+        make = lambda where, env, space="": store.Dynamo(store.named(where, env, space).table, REGION, space, access=lambda: made_up_aws.ACCESS, opener=table)      # noqa: E731
+        for argv in (("put", "Example/Shop", "--repo", "123456789", "--show", "public", "--decide", "--days", "30"), ("put", "example/till", "--repo", "42", "--show", "always"),
+                     ("show", "EXAMPLE/SHOP"), ("remove", "example/shop"), ("remove", "example/nothing"), ("show", "example/nothing")):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                served.main(list(argv), environ=environ, make=make)
+        self.assertEqual({"dynamodb:" + op for op, *_ in table.asked}, set(tool.RECORD_ACTIONS))      # each of the three is used, and nothing else is asked
+        names = {name for _, name, _, _ in table.asked}
+        self.assertEqual(names, {f"shop0made0up.lambda-url.{REGION}.on.aws|project/example/{p}" for p in ("shop", "till", "nothing")})
+        policy = tool.writer_policy(ACCOUNT, REGION, "shop", HERE)["Statement"][0]
+        for name in names:                               # every name the command really sends is let through
+            self.assertTrue(like(policy["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"][0], name), name)
+
+    def test_the_pattern_lets_through_this_floors_project_records_and_nothing_else(self):
+        from factory import app, served                  # noqa: PLC0415
+        pattern = tool.writer_policy(ACCOUNT, REGION, "shop", HERE)["Statement"][0]["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"][0]
+        host = app.Site(HERE).host                       # the space the floor and the command put before every name: the app's own reading of the address
+        self.assertEqual((pattern, host + "|" + served.PREFIX + "*"), (PATTERN, PATTERN))
+        for project in ("example/shop", "Example/Shop", "a.b/c-d", "-x/_y", "0/9", "session/x", "room/x", "house/x", "job/reading", "project/project"):
+            self.assertTrue(like(pattern, host + "|" + served.key(project)), project)
+        # Every other family of names the floor keeps (docs/SERVERLESS.md, "What is in the table, exactly"), and the plain ones.
+        others = ["house", "usual", "attempt/" + "a" * 64, "wrong/" + "b" * 64, "session/" + "c" * 64, "refused/" + "d" * 64, "caller/" + "e" * 64, "room/example/shop",
+                  "room/example/shop#123456789", "asked/example/shop/" + "f" * 64, "turns/example/shop", "asking/" + "a" * 64, "renewing/" + "b" * 64, "acting/example/shop",
+                  "job/reading/example/shop", "job/cost/example/shop#1", "made/example/shop", "begun/reading/example/shop/" + "c" * 64, "progress/example/shop",
+                  "projects/example/shop", "project", "Project/example/shop", "PROJECT/example/shop", " project/example/shop"]
+        for name in others:
+            self.assertFalse(like(pattern, host + "|" + name), name)
+        for name in (served.key("example/shop"), "other.example.com|project/example/shop", f"shop0made0up.lambda-url.{REGION}.on.aws.other.example.com|project/example/shop",
+                     f"x{host}|project/example/shop", f"{host}project/example/shop", f"{host}/project/example/shop"):
+            self.assertFalse(like(pattern, name), name)  # another floor's records, or this floor's without its address, are not
+        # A project's name cannot be made to look like another family: its record's name always begins `project/`, has
+        # exactly two `/`, and no name with `|`, a third `/`, or a start of its own is a project's at all.
+        for project in ("session/x", "room/x", "house/x", "usual/x", "job/reading"):
+            self.assertTrue(served.key(project).startswith(served.PREFIX) and served.key(project).count("/") == 2, project)
+        for crafted in ("a|b/c", "x/y|project/z", "../x", "a/b/c", "session", "/x", "x/", "", "project/"):
+            self.assertIsNone(served.key(crafted), crafted)
+
+    def test_the_conditions_hold_the_request_to_a_key_and_to_this_floors_records(self):
+        statement = tool.writer_policy(ACCOUNT, REGION, "shop", f"https://{NAME}")["Statement"][0]
+        self.assertEqual(statement["Condition"], {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [f"{NAME}|project/*"]}, "Null": {"dynamodb:LeadingKeys": "false"}})
+        self.assertEqual(set(statement), {"Sid", "Effect", "Action", "Resource", "Condition"})
+        self.assertEqual(statement["Resource"], f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{TABLE}")      # the table, not its indexes or streams (it has none)
+
+
+class TheLinkIsCheckedAsTheAppChecksIt(unittest.TestCase):
+    def test_the_tool_and_the_app_agree_on_every_address(self):
+        from factory import app                          # noqa: PLC0415
+        samples = ["https://example.com/served/", "https://example.com", "https://example.com:8443/x?y=1#z", "https://EXAMPLE.com/", "https://xn--bcher-kva.example/",
+                   "http://example.com/", "ftp://example.com/", "https://", "https:///x", "https://user@example.com/", "https://user:pw@example.com/", "https://example.com/a b",
+                   "https://example.com/\\x", "https://example.com/\tx", "https://example.com/\u00e9", "https://example.com:port/", "https://[::1]/", "https://[::1/", "example.com",
+                   "https://example.com/" + "a" * 480, "https://example.com/" + "a" * 481, "", "none", "https://a/", "https://example.com/%20", "https://ex ample.com/", "HTTPS://example.com/",
+                   "https://example.com\x7f", "https://example.com/~x", "https://@example.com/", "https://example.com:99999/"]
+        for address in samples:
+            try:
+                app.not_served_link(address)
+                app_says = bool(address)                 # ("" is no link at all to the app; to the tool it is no address)
+            except ValueError:
+                app_says = False
+            self.assertEqual(tool.link_fits(address), app_says, repr(address))
+
+
 if __name__ == "__main__":
     unittest.main()

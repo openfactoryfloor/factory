@@ -339,6 +339,8 @@ python3 hosting/aws_serverless.py switch shop --zone Z0123456789ABCDEFGHIJ [--pl
 python3 hosting/aws_serverless.py list
 python3 hosting/aws_serverless.py update shop --version 0.75.0        # or --all; --decide on|off; --repo …; --secret NAME|none; --theme NAME
 python3 hosting/aws_serverless.py update shop --shared-key            # or --own-key: which KMS key it locks with
+python3 hosting/aws_serverless.py create till --projects store --client-id Iv23... --version 0.100.0   # a floor that serves the projects kept as records: below
+python3 hosting/aws_serverless.py writer till                         # prints the policy that lets something else add and remove its projects
 python3 hosting/aws_serverless.py cost shop --days 7
 python3 hosting/aws_serverless.py delete shop
 ```
@@ -388,8 +390,8 @@ A function only has an address once it is there, and the app must be told its ad
 - `Duration` of an ordinary request (not a run of the jobs) in the hundreds of milliseconds, where `cost NAME` shows an average of tens: the processor is what is short. Try 512 and see whether `cost` comes out lower or higher: twice the memory is the same money only if the time halves.
 
 - **`--secret NAME`** is as for an always-on floor ([how the secret is put into Secrets Manager](HOSTING.md#one-click-sign-in-on-a-floor)), with one difference: the function is told the secret's *name* and reads it itself. The tool asks only whether the secret is there. The GitHub App's callback URL is the floor's address and `/signin/callback`, which `create` prints.
-- **`update`** changes the version, whether a named floor decides, its projects, its secret, or which key it locks with, and nothing else: every other setting is read from the function and sent back as it was. A secret's leave is given before the setting and taken away after it. Updating signs nobody out, since sessions are in the table: **except a change of key**, which signs everybody on that floor out once ([below](#one-key-for-every-floor)).
-- **`list`** shows each floor's version, whether it is running (`unfinished`: made, and not yet public; `behind`: at an address of its own, finished, and the name still leads elsewhere, [until `switch`](#switch); `asleep`: unused for weeks, and woken by the next request), whether it decides, how people sign in, whether it locks with the shared key or one of its own, its address and its projects; and then which floors share the one key.
+- **`update`** changes the version, whether a named floor decides, its projects, its secret, its theme, which key it locks with, or (on a floor that [serves the records](#making-such-a-floor-on-lambda)) its `--not-served-link`, and nothing else: every other setting is read from the function and sent back as it was. It never changes a floor from one kind to the other. A secret's leave is given before the setting and taken away after it. Updating signs nobody out, since sessions are in the table: **except a change of key**, which signs everybody on that floor out once ([below](#one-key-for-every-floor)).
+- **`list`** shows each floor's version, whether it is running (`unfinished`: made, and not yet public; `behind`: at an address of its own, finished, and the name still leads elsewhere, [until `switch`](#switch); `asleep`: unused for weeks, and woken by the next request), whether it decides, how people sign in, whether it locks with the shared key or one of its own, its address and its projects (or "the projects kept as records in its store"); and then which floors share the one key.
 - **`delete NAME`** removes the address, the function and the role. It **leaves, and says so**: the table, the floor's folder of the bucket, the key and the log group. They hold what was kept, and a key cannot be brought back. The shared key is left too, and when the floor taken away was the last that locked with it, that is said, with what the key goes on costing. Nothing is ever removed that this tool did not make.
 - **`cost NAME`** reads the function's own figures from CloudWatch (requests, time, how many were turned away, the table's read and write units, bytes of log, and for an address of its own the API's requests) and prints what they come to at list prices, for the days asked and as a month of the same. A shared key is one key: its dollar is divided among the floors that lock with it, and the line says among how many and which.
 
@@ -844,7 +846,7 @@ The command prints nothing of the AWS access it uses. It ends with 0 when it has
 
 ### Serving the records (`FACTORY_PROJECTS=store`)
 
-**The setting.** `FACTORY_PROJECTS=store`, or `--projects store`, has a floor serve the projects kept as records in its own store, in place of a list given at start. Any other value stops the floor from starting. It goes only with a hosted floor that people sign in to and that has a store (`FACTORY_HOSTED`, `FACTORY_SIGN_IN` and `FACTORY_STORE`, which needs `FACTORY_KEEP` naming S3 and `FACTORY_SESSIONS_KEY`), and never beside `GITHUB_REPOSITORY`, `GITHUB_REPOSITORIES` or `--repo`; a floor given any of those with it, or without any of these, does not start, and says why. So the kinds of server that can serve the records are the floor on AWS Lambda and an always-on hosted copy given `--store`. A copy on your own machine, and a hosted copy without a store, cannot. To turn it on: put the records first (below), then give the floor `FACTORY_PROJECTS=store` and take `GITHUB_REPOSITORY` and `GITHUB_REPOSITORIES` off it, together, and let it start again; its start says it serves "the projects kept as records in its store". To turn it off, do the reverse. Neither AWS tool sets the setting or takes the repositories off: it is done by hand. `aws_serverless.py update`, given no `--repo`, keeps the setting (and `FACTORY_NOT_SERVED_LINK`) and adds no repository; **`update --repo` on such a floor puts a repository back beside the setting, and the floor then refuses to start**. Neither tool's `create` can make such a floor (`--repo` is required): create it with one project, then change it by hand.
+**The setting.** `FACTORY_PROJECTS=store`, or `--projects store`, has a floor serve the projects kept as records in its own store, in place of a list given at start. Any other value stops the floor from starting. It goes only with a hosted floor that people sign in to and that has a store (`FACTORY_HOSTED`, `FACTORY_SIGN_IN` and `FACTORY_STORE`, which needs `FACTORY_KEEP` naming S3 and `FACTORY_SESSIONS_KEY`), and never beside `GITHUB_REPOSITORY`, `GITHUB_REPOSITORIES` or `--repo`; a floor given any of those with it, or without any of these, does not start, and says why. So the kinds of server that can serve the records are the floor on AWS Lambda and an always-on hosted copy given `--store`. A copy on your own machine, and a hosted copy without a store, cannot. On Lambda, [`hosting/aws_serverless.py create NAME --projects store`](#making-such-a-floor-on-lambda) makes such a floor from the first. A floor you run some other way is given the setting by hand: put the records first (below), then give the floor `FACTORY_PROJECTS=store` and take `GITHUB_REPOSITORY` and `GITHUB_REPOSITORIES` off it, together, and let it start again; its start says it serves "the projects kept as records in its store". To turn it off, do the reverse. Neither AWS tool changes a floor from one kind to the other: `aws_serverless.py` refuses `update --repo` on such a floor and `update --projects store` on a floor given its projects, and `aws_floor.py` (App Runner) refuses `update --repo` on a service whose settings say `FACTORY_PROJECTS`, each before anything is changed. The App Runner tool does not make such a floor at all.
 
 **Nothing is walked at start.** The floor reads the table once to see that it is there, and reads no record. It makes nothing for any project until somebody asks about that project: its room, its kept history and its cost report are made then, each project in a folder of its own under `FACTORY_KEEP` (`PLACE/owner/repo/NUMBER/`, the name in small letters and GitHub's number for the repository). Its start says it serves the projects kept as records in its store. A kept place that cannot be had for a project is said, when that project is first asked about, as "cannot answer just now".
 
@@ -878,7 +880,80 @@ The second step reads one record for each repository the person can reach (each 
 
 **What a copy keeps.** A copy keeps the rooms and kept places of 500 projects at most, letting go of the least recently used first; everything a room holds that matters (what is left to be done, leases, turns, what was asked for, the newest reading) is in the store, so a room let go is made again as it was. A room let go while one of its jobs is being done is no different: the job is done once, by the run that took it (another run, through a room made again, finds it taken), and both rooms answer from the one state in the store. A person's floors are as many as the door found for them, 50 at most.
 
-**Run only against made-up GitHub and AWS so far.** Every behaviour on this page for a floor serving the records is tested, in this project's tests, against a made-up GitHub and a made-up AWS, through the same start (`app.build`) a real floor uses. None of it has yet been run on a real floor. Untried: GitHub's answers to the two `/user` questions for a real GitHub App's token, how its pages and "not modified" behave there, and how long they take; how many reads of the table the second step costs a floor whose people can reach many repositories; whether 15 seconds is the right budget behind API Gateway's own limit of 30 seconds a request; and the AWS tools on a floor without repositories (only read, not run).
+**Two limits of this version.**
+
+- **The 50 are counted before GitHub is asked whether the person is let in.** The limit of 50 is on the projects the floor serves that the person can reach (the second step above), and it is applied before the third step asks GitHub what they may do on each. So somebody whose first 50, in GitHub's order, include projects they may not open (they can reach the repository, and GitHub does not let them in at the floor's `FACTORY_LET_IN` level) sees fewer than 50 of their own, and the ones after the first 50 that they could open are not shown. There is no way to the rest in this version: the listing says there are more, and a link to one of them is answered as for a project they are not let in to.
+- **A sign-out can rest on an answer up to five minutes old.** Before signing anybody out, the floor asks GitHub afresh which repositories they can reach; but an answer asked afresh is itself kept as the fresh one for five minutes, so a second sign-out check in that time uses it. Somebody who loses their last project here and, within those five minutes, gains another (a new record, or a repository newly opened to them) can be signed out on the older list. They sign in again, and the door then asks GitHub afresh and finds the new one.
+
+**Run only against made-up GitHub and AWS so far.** Every behaviour on this page for a floor serving the records is tested, in this project's tests, against a made-up GitHub and a made-up AWS, through the same start (`app.build`) a real floor uses. None of it has yet been run on a real floor. Untried: GitHub's answers to the two `/user` questions for a real GitHub App's token, how its pages and "not modified" behave there, and how long they take; how many reads of the table the second step costs a floor whose people can reach many repositories; whether 15 seconds is the right budget behind API Gateway's own limit of 30 seconds a request; and [making such a floor on Lambda](#making-such-a-floor-on-lambda) and the `writer` policy, which have been run only against a made-up AWS (no IAM has yet been asked to apply the policy).
+
+### Making such a floor on Lambda
+
+```
+python3 hosting/aws_serverless.py create shop --projects store --client-id Iv23... --version 0.100.0 --plan      # a dry look: asks AWS nothing
+python3 hosting/aws_serverless.py create shop --projects store --client-id Iv23... --version 0.100.0 \
+    [--not-served-link https://example.com/served/] [--decide] [--secret factory/shop-sign-in] [--own-key] [--address https://floor.example.com --zone Z0123456789ABCDEFGHIJ]
+python3 hosting/aws_serverless.py update shop --not-served-link https://example.com/other/      # or `--not-served-link none` to take it away
+python3 hosting/aws_serverless.py writer shop > shop-writer-policy.json
+```
+
+**`create NAME --projects store`**, in place of `--repo`. Exactly one of the two is given: both, or neither, is refused before AWS is asked anything. It needs version 0.99.0 or later (the first that serves the records; an earlier one is refused, also before anything is asked). The function is given `FACTORY_PROJECTS=store` and no `GITHUB_REPOSITORY` or `GITHUB_REPOSITORIES`; everything else is made exactly as for [any floor](#setting-one-up), in the same order and by the same names, and nothing the tool makes names a repository. Every floor this tool makes has its sign-in (`--client-id` is required), its store (with the bucket and the key a store needs) and is told its address, which is all the app asks of such a floor; until it is told its address it answers every request 503, as any floor does. `--plan` prints every command a first run would send, and asks AWS nothing. Run again with the same words it carries on and makes nothing twice; run with `--projects store` for a floor of that name that serves the projects it was given, or with `--repo` for one that serves the records, it is refused and nothing is changed: **changing a floor from one kind to the other is not offered in this version**, and a new floor, by another name, is the way. When it has finished it says how to add a project (below).
+
+**`--not-served-link URL`** (optional, only with `--projects store`) sets `FACTORY_NOT_SERVED_LINK`: the page linked from what somebody none of whose projects is served is told. The tool checks it by the app's own rule (as `FACTORY_SETUP_GUIDE` is checked: https, a name, no user name or password, printable ASCII with no spaces, at most 500 characters) before anything is asked, and the tests keep the two checks in step. `update NAME --not-served-link URL` sets or changes it, and `--not-served-link none` takes it away, on such a floor only; on a floor given its projects, and with `--all`, it is refused.
+
+**Every other command on such a floor:**
+
+| Command | What it does |
+|---|---|
+| `update --repo` | Refused before anything is changed: repositories beside the setting would stop the floor from starting. Add and remove its projects as records (below) |
+| `update --projects store` | On a floor given its projects: refused, as above. On a floor that serves the records: nothing to change |
+| `update` with neither | Keeps the floor as it is: `FACTORY_PROJECTS` and `FACTORY_NOT_SERVED_LINK` are kept, and no repository is added. `--version`, `--decide`, `--secret`, `--theme`, `--shared-key` and `--own-key` work as on any floor, but a version before 0.99.0 is refused |
+| `list` | Says "the projects kept as records in its store" where a floor given its projects lists them |
+| `delete` | As for any floor. It says that the table it leaves also holds the floor's records, which do not lapse unless they were put with a lease: a floor made again by this name, at the same address, serves them again; at another address it does not see them |
+| `switch`, `cost` | As for any floor |
+| `image` | Takes no floor: the same image serves both kinds |
+| `writer` | Below. Refused on a floor given its projects, which reads no record |
+
+**Giving something else leave to add and remove projects: `writer NAME`.** It prints, and only prints, an IAM policy: nothing is made or attached, and the tool's list of what it may ask of AWS is unchanged. It asks AWS for the account and for the function's settings (the floor's address), and the `aws` command for the region. The document alone goes to standard output, so it can be piped or saved; what it is goes to standard error. Give it, in IAM, to whatever is to add and remove the floor's projects (a role or a user of its own). For a floor called `shop` at its function URL it is:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AddAndRemoveProjects",
+      "Effect": "Allow",
+      "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
+      "Resource": "arn:aws:dynamodb:REGION:ACCOUNT:table/factory-floor-shop",
+      "Condition": {
+        "ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["ID.lambda-url.REGION.on.aws|project/*"]},
+        "Null": {"dynamodb:LeadingKeys": "false"}
+      }
+    }
+  ]
+}
+```
+
+- **The three actions are exactly what `factory.served` asks of the table**: `show` reads the record (`GetItem`), `put` writes it (`PutItem`), and `remove` reads it, to say whether there was one, and deletes it (`DeleteItem`). Nothing else: no `UpdateItem`, and never `Scan` or `Query`, so the holder cannot list the table.
+- **Only this floor's records.** Every name in the table begins with the floor's address (without `https://`) and `|`, and a record's name goes on with `project/` and the project's name in small letters (`ID.lambda-url.REGION.on.aws|project/example/shop`; for an address of its own, `floor.example.com|project/example/shop`). `dynamodb:LeadingKeys` is the partition key of the item asked for, and `ForAllValues:StringLike` with a trailing `*` holds it to names that begin so. `ForAllValues` is also true of a request that names no key at all, so the `Null` condition requires one. No other family of names the floor keeps (`session/`, `room/`, `job/`, `house`, …) begins with `project/`, and a project's name cannot be made to: it is two names with one `/` between, of letters, digits, `_`, `.` and `-` alone. The tests hold the pattern to the names the command really sends, and to every other family, which it does not match.
+- **What the holder can do.** Add any project to the floor and remove any. Adding a project can only offer it: GitHub still decides, person by person, who is let in to it, exactly as on any floor ([Who is let in](HOSTING.md#who-is-let-in)); a record never lets in anybody GitHub would not. Removing one stops it being served to everybody. It gives no leave to read sessions or anything else in the table, to list or scan it, to use the floor's key, or to touch the floor's function or its kept place.
+- **The account number** is in the table's ARN, where AWS needs it, and nowhere else. Nothing secret is printed.
+
+### Adding a project from start to finish
+
+On a floor that serves the records, for each project, in this order (the person who adds the project needs to be able to do each step on GitHub, or ask whoever can):
+
+1. **Install the floor's GitHub App on the repository** (the app's page on GitHub, Install). Until it is installed, the repository is not among those GitHub names for anybody (the door asks only for repositories where the app is installed), so it is not in anybody's list, and a link to it is answered "not found". Somebody for whom it would be the only project is told at sign-in that none of the projects they can reach is served here.
+2. **Find GitHub's number for the repository**: `gh api repos/OWNER/REPO --jq .id` (or `id` in what `https://api.github.com/repos/OWNER/REPO` answers, with access that may read it).
+3. **Put its record**, with AWS access that may write the table (the floor's own settings name the table and address: `create` prints this line with them filled in):
+   ```
+   AWS_REGION=REGION .venv/bin/python -m factory.served --store dynamodb://factory-floor-shop --hosted https://ID.lambda-url.REGION.on.aws \
+       put OWNER/REPO --repo NUMBER --show always [--decide]
+   ```
+   Until it has a record, the project is not served: it is not in the list, and a link to it is answered with the same "not found" as a project the floor has never heard of. After `put`, it is in the list of each person GitHub lets in to it: within a few seconds for somebody who signs in after, and for somebody already signed in once the door asks again on the copy they reach, within five minutes ([adding and removing](#serving-the-records-factory_projectsstore)).
+4. **Give the repository its factory file** (`factory.yml`, by the [setup guide](SETUP.md)). Without it the project is listed and can be opened, and shows the card "This project is not set up yet", which points to the setup guide (or the floor's own, `FACTORY_SETUP_GUIDE`). Once the file is merged, "Read again" shows its floor.
+
+`remove` takes a project away again; `show` says what its record says.
 
 ## What comes next
 

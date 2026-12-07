@@ -232,6 +232,11 @@ class KeptHub(review_gate.GitHub):
         a = self.allowance
         return bool(a) and a["remaining"] <= a["limit"] * FLOOR and a["resets"] > time.time()
 
+    def _url(self, path: str) -> str:
+        """Where a read is asked: under the project. An empty path asks about the repository itself. (reach.py's
+        hub asks under the signed-in person instead, and changes only this.)"""
+        return f"{review_gate.API}/repos/{self.repo}" + (f"/{path}" if path else "")
+
     def _request(self, method: str, path: str, body: dict | None = None, accept: str = "application/vnd.github+json") -> bytes:
         if method != "GET":
             return super()._request(method, path, body, accept)
@@ -244,8 +249,7 @@ class KeptHub(review_gate.GitHub):
         headers = {"Authorization": f"Bearer {self.token}", "Accept": accept, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory"}
         if held:
             headers["If-None-Match"] = held[0]
-        # An empty path asks about the repository itself.
-        req = urllib.request.Request(f"{review_gate.API}/repos/{self.repo}" + (f"/{path}" if path else ""), method="GET", headers=headers)
+        req = urllib.request.Request(self._url(path), method="GET", headers=headers)
         for attempt in range(1, review_gate.ATTEMPTS + 1):
             try:
                 with self.opener(req, timeout=60) as resp:

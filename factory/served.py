@@ -173,7 +173,14 @@ def shown(found: Entry | None, is_public) -> bool:
 def serves(found: Entry | None, repository) -> bool:
     """Both rules at once, given GitHub's description of the repository: its number is the entry's, and its
     visibility lets it be shown."""
-    return isinstance(repository, dict) and matches(found, repository.get("id")) and shown(found, public(repository))
+    return isinstance(repository, dict) and serves_as(found, repository.get("id"), public(repository))
+
+
+def serves_as(found: Entry | None, repository_id, is_public) -> bool:
+    """Both rules at once, given only the repository's number and whether it is public (`is_public` exactly True),
+    as worked out already from what GitHub said of it elsewhere (reach.py: a list of repositories, not one's own
+    description). The same rules as `serves`, which asks this."""
+    return matches(found, repository_id) and shown(found, is_public)
 
 
 def may_decide(found: Entry | None) -> bool:

@@ -835,6 +835,10 @@ export FACTORY_STORE=dynamodb://TABLE FACTORY_HOSTED=https://floor.example.com A
 
 There is no `list`. The store finds a record only by its name, and listing every record would mean reading the whole table. Keep your own list of what you have put.
 
+### Which projects to ask about
+
+A floor given a fixed list asks GitHub about every project on it for each person who signs in. A floor reading records cannot walk them, so it needs another way to know which projects to ask about. `factory/reach.py` is the building block for that, and **this version of the app does not use it yet**. With the person's own sign-in it asks GitHub `GET /user/installations`, then `GET /user/installations/{installation_id}/repositories` for each installation, 100 to a page, and lists the repositories GitHub says that person can reach where the floor's GitHub App is installed. That list is only a hint about what to ask: GitHub is still asked about each project with the person's own access, exactly as now, and a record can still only withhold one. It asks at most 5 pages of installations, 30 pages of repositories for each one and 100 pages in all, and keeps at most 3,000 repositories; when it stops at one of these limits it says so. Pages that have not changed since it last asked cost nothing against GitHub's hourly allowance. If GitHub cannot be asked, refuses, or the allowance is nearly used, it says it cannot tell, and never hands back part of the list as if it were the whole.
+
 The command prints nothing of the AWS access it uses. It ends with 0 when it has done what was asked (for `show`: a record the floor would use was shown), 3 when `show` finds no record the floor would use for that project (there is none, it has lapsed, or it cannot be used), 2 when what it was given cannot be used (nothing is written), and 1 when the store could not be asked or refused (after `put` or `remove`, run `show` to see what the table holds).
 
 ## What comes next

@@ -1,7 +1,8 @@
 """The projects GitHub says a signed-in person can reach where the floor's GitHub App is installed: a HINT for the door.
 
-A BUILDING BLOCK. Nothing in the app loads this module yet (tests/test_reach.py says so). A floor given a fixed list
-of projects asks GitHub about every one of them for each person (app.Floors._ask_all). A floor whose projects are
+A BUILDING BLOCK. Nothing in the app loads this module yet (tests/test_reach.py says so): a listed floor's door
+(app.Floors._reach) is written to use it, handed in as app.REACH, and this version starts no listed floor. A floor
+given a fixed list of projects asks GitHub about every one of them for each person (app.Floors._ask_all). A floor whose projects are
 records in the store (served.Listed) cannot do that: the store finds a record only by its name, so there is no list
 to walk. This gives such a floor the names to ask about: the repositories GitHub says this person may reach through
 the app's installations, asked with the person's own access.

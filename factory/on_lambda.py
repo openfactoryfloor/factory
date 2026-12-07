@@ -35,7 +35,9 @@ may run several copies at once. So:
     run, so nothing loops. A run that finds nothing to do, or finds another copy doing it (each job has a lease),
     ends at once. If Lambda could not be asked, the request is answered all the same: the job stays in the store
     and the page's next ask tries again. The event as copies before 0.97.0 sent it, {"factory": "jobs"}, naming
-    no project, is still taken: it walks every project served (only a fixed list can be walked).
+    no project, is still taken: it walks every project served (only a fixed list can be walked). A floor whose
+    projects are records in its store (app.listed) refuses it, out loud, and leaves every job where it is; and
+    when it cannot read its list just then, the named project's jobs stay where they are too.
   - No connection is trusted across a freeze (kept.thawed), and no clock but the wall's (`Steady`).
 
 AN EVENT THAT IS NEITHER a request (from either front) nor our own jobs event is refused and does nothing. A
@@ -63,7 +65,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import app, keep, kept, signin
+from . import app, keep, kept, served, signin
 
 JOBS = {"factory": "jobs"}       # our own event: do what was left to be done, and end. With "project" as well, for that project alone
 AGAIN_SECONDS = 15               # a copy that could not be built tries again no sooner than this
@@ -339,7 +341,8 @@ class Copy:
             handler = in_process(made.handler())
             self.handler, self.signins, self.chores, self.host = handler, made.signins, list(getattr(made, "later", ())), made.site.host
             self.told.clear()
-            self.say(f"The factory floor for {', '.join(app.every_one(made.serving))} answers at https://{made.site.host}/ on AWS Lambda. People sign in with GitHub "
+            served_here = "the projects kept as records in its store" if app.listed(made) else ", ".join(app.every_one(made.serving))      # (A WALK on the fixed list)
+            self.say(f"The factory floor for {served_here} answers at https://{made.site.host}/ on AWS Lambda. People sign in with GitHub "
                      f"({'one click' if made.one_click else 'a code to type'}). Readings and cost reports are left to be done by a run of this function of their own.")
             return True
         except BaseException as e:  # noqa: BLE001  whatever went wrong (argparse leaves by SystemExit), this copy answers nothing
@@ -394,7 +397,20 @@ class Copy:
                 return {"factory": "jobs", "done": 0, "ready": False}
             self.in_jobs = True
             try:
-                if project is not None and self.signins.serving.has(project) is None:
+                if project is None and app.listed(self.signins):
+                    # The event as copies before 0.97.0 sent it asks for a walk of every project served, and a listed
+                    # floor's records cannot be walked. Refused out loud, and never taken for "nothing to do": the
+                    # jobs are in the store, and a request that finds one waiting asks for a run that names it.
+                    self.say("A jobs event that names no project was refused: this floor's projects are records in its store, which cannot be walked. "
+                             "Nothing was done; whatever was left to be done is still in the store.")
+                    return {"factory": "jobs", "refused": "no project named"}
+                try:
+                    served_here = project is None or self.signins.serving.has(project) is not None
+                except served.Unavailable:
+                    # Whether it is served cannot be told just now: that is not "not served". The jobs stay where they are.
+                    self.say("The jobs for a project were not run: the list of projects this floor serves could not be read just now. They are still in the store.")
+                    return {"factory": "jobs", "done": 0}
+                if not served_here:
                     return {"factory": "jobs", "done": 0}       # not served here: nothing at all is done, not even this copy's own tidying; answered as an idle run is
                 while self.chores:                       # what was put off as the copy was built: once, here, where nobody waits for an answer
                     try:

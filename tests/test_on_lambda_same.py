@@ -525,5 +525,57 @@ class HostedWithASharedStore(Same):
         self.assertTrue(json.loads(first[4][3])["sign_ins_kept"])
 
 
+class HostedListed(Same):
+    """A floor whose projects are records in its store (tests/test_listed.py), with factory.reach handed in as the
+    version that switches it on will, and the made-up GitHub of that file."""
+
+    def make(self, proxied):
+        import test_listed as listing                    # noqa: PLC0415  (it loads this file: loaded here, once both are)
+        from factory import keep, kept, reach, served, shared      # noqa: PLC0415
+        world = rooms.World(self, copies=1)
+        self.stack.callback(self.doCleanups)
+        one, gh = world.copies[0], listing.GitHub()
+        sent = lambda gh, cfg, report, number, opener: {"did": "go-ahead", "request": number}      # noqa: E731  (nothing is sent anywhere: a floor's decision goes through the person's own opener to GitHub itself)
+        for patch in (mock.patch.object(kept, "KeptHub", gh.hub()), mock.patch.object(kept, "Keepalive", lambda: gh.user_opener), mock.patch.object(app.decide, "go_ahead", sent)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        serving = served.Listed(one.store, clock=lambda: world.now[0])
+        places = app.OnDemand(lambda name: (keep.under(one.place, name), "history.json", "cost.json"), serving, most=app.ROOMS_KEPT)
+        signins = shared.SignIns("Iv1.client", (), one.store, one.signins.key, SERVER, opener=world.gh, clock=lambda: world.now[0], let_in="write",
+                                 secret=rooms.signing.SECRET_MARK, places=places, start=lambda work: work(), deciding=True, serving=serving, listed=True, reaching=reach)
+        for name, decides in ((listing.SHOP, True), (listing.SITE_ID, False), (listing.TILL, True)):
+            one.store.put(served.key(name), served.record(name, gh.repos[name.lower()]["id"], "always", decides))
+        world.listed = gh
+        return app.handler(None, PAGE, signins, app.Site(SERVER), one.callers, proxied=proxied, not_served=listing.LINK), world
+
+    def test_a_listed_floor_answers_the_same_from_sign_in_to_sign_out(self):
+        own = (*JSON, ("Origin", SERVER))
+        projects = "/api/v1/projects/"
+
+        def sign_in(ask):
+            attempt, state = HostedWithOneClick.begun(ask("GET", "/signin/start"))
+            _, _, cookies, _ = ask("GET", "/signin/callback?" + urllib.parse.urlencode({"code": "the-code", "state": state}), cookies=(attempt,))
+            return next((one.split(";")[0] for one in cookies if one.startswith("__Host-factory_session=")), None)
+
+        def talk(ask, world):
+            ask("GET", "/api/v1/me")
+            mine = sign_in(ask)
+            for what in ("/api/v1/me", "/api/v1/projects", "example/shop/describe", "example/shop/access", "EXAMPLE/SHOP/access", "example/site/access", "example/shop/state",
+                         "example/shop/history", "example/till/state", "example/mine/state", "example/nothing/state", "Example/Nothing/state"):
+                ask("GET", what if what.startswith("/") else projects + what, cookies=(mine,))
+            ask("POST", projects + "example/site/go-ahead", own, b'{"request": 7}', cookies=(mine,))      # its record does not decide: refused as on a floor that only looks
+            ask("POST", projects + "example/shop/go-ahead", own, b'{"request": 7}', cookies=(mine,))
+            ask("POST", "/api/v1/sign-out", own, cookies=(mine,))
+            ask("GET", "/api/v1/projects", cookies=(mine,))
+            world.listed.reachable = ["example/mine"]     # somebody none of whose projects is served here
+            sign_in(ask)
+        first, asked = self.held(self.make, talk, hosted=True)
+        self.assertEqual(self.statuses(first), [200, 302, 200, 200, 200, 200, 200, 200, 200, 200, 200, 404, 404, 404, 404, 409, 200, 200, 401, 302, 403])
+        listing = json.loads(first[4][3])
+        self.assertEqual(([one["id"] for one in listing["projects"]], listing["more"]), (["example/shop", "Example/Site"], False))
+        self.assertEqual(len({first[n][3] for n in (11, 12, 13, 14)}), 1)          # every no, word for word
+        self.assertIn(b"How to have a project served here", first[-1][3])
+
+
 if __name__ == "__main__":
     unittest.main()

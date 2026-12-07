@@ -500,5 +500,193 @@ class AtOnce(unittest.TestCase):
         self.assertEqual([one["id"] for one in out[0]["projects"]], paged.names[:50])
 
 
+SIGNED_OUT = (401, {"error": app.NOT_SERVED, "sign_in": True, "ended": "not_served"})
+
+
+class NeverWhileHoldingAProject(unittest.TestCase):
+    """A sign-out on "none" rests on a walk of every candidate, each a definite no, with no yes for the person since
+    it began, begun within NONE_SECONDS, and nothing they were let in to still holding (since 0.101.0's review)."""
+
+    def lost(self, count=250, without=None):
+        """`count` candidates, all served but `without`, the person let in to the first alone; signed in, then the
+        first's record removed. -> (paged, cookie, the first page's answer)."""
+        served_at = [n for n in range(count) if n != without]
+        paged = Paged(self, count, served_at=served_at, let_in=(0,))
+        _, _, mine = paged.floor.sign_in()
+        paged.floor.remove(paged.names[0])
+        paged.floor.later(served.CACHE_SECONDS + 1)
+        first = paged.page(mine)
+        self.assertEqual((first[0], ids(first), first[1]["more"]), (200, [], True))      # a walk towards "none" begins
+        return paged, mine, first
+
+    def rest(self, paged, mine, first):
+        """Every page after the first, by `next`. -> the answers."""
+        said, out = first, []
+        while said[0] == 200 and said[1].get("more"):
+            said = paged.page(mine, said[1]["next"])
+            out.append(said)
+        return out
+
+    def test_a_project_opened_by_its_link_mid_walk_keeps_the_person_signed_in(self):
+        with mock.patch.object(app, "NONE_SECONDS", 10_000):                     # (the time rule out of the way: the yes alone stops it)
+            paged, mine, first = self.lost(without=40)
+            paged.floor.gh.rights[paged.names[40]] = tl.WRITE
+            paged.floor.put(paged.names[40])                                     # a record put for a repository GitHub lets them write
+            paged.floor.later(served.CACHE_SECONDS + 1)
+            self.assertEqual(paged.floor.about(mine, paged.names[40])[0], 200)
+            pages = self.rest(paged, mine, first)
+            self.assertNotIn(401, [said[0] for said in pages])
+            self.assertEqual(paged.page(mine)[0], 200)
+            self.assertIn(paged.names[40], ids(paged.page(mine)))
+            self.assertEqual(paged.floor.about(mine, paged.names[40])[0], 200)
+
+    def test_a_project_put_mid_walk_and_never_opened_keeps_the_person_signed_in(self):
+        paged, mine, first = self.lost(without=40)
+        paged.floor.gh.rights[paged.names[40]] = tl.WRITE
+        paged.floor.put(paged.names[40])                                         # the walk's first page said no for it: that no is stale now
+        paged.floor.later(served.CACHE_SECONDS + 1)
+        pages = self.rest(paged, mine, first)
+        self.assertNotIn(401, [said[0] for said in pages])
+        listed = paged.page(mine)
+        self.assertEqual((listed[0], paged.names[40] in ids(listed)), (200, True))
+
+    def test_holds_nothing_is_asked_before_any_sign_out(self):
+        paged = Paged(self, 40, let_in=(0,))
+        _, _, mine = paged.floor.sign_in()
+        floors = paged.floor.floors(mine)
+        self.assertEqual(paged.floor.about(mine, paged.names[0])[0], 200)        # a yes, kept
+        paged.floor.gh.rights[paged.names[0]] = tl.READ
+        held = floors.reached
+        self.assertFalse(floors._holds_nothing(held))                           # GitHub's yes is kept: they hold it
+        floors.refused[paged.names[0]] = (paged.floor.wall[0], False, app.REFUSED_SECONDS, False)
+        self.assertTrue(floors._holds_nothing(held))                            # a fresh no
+        del floors.refused[paged.names[0]]
+        paged.floor.remove(paged.names[0])
+        paged.floor.later(served.CACHE_SECONDS + 1)
+        self.assertTrue(floors._holds_nothing(held))                            # no longer served
+        mend = paged.floor.unreadable()
+        paged.floor.put(paged.names[0])
+        self.assertFalse(floors._holds_nothing(held))                           # cannot tell: holds
+        mend()
+
+
+class LegitimateSignOuts(unittest.TestCase):
+    def lost(self, count):
+        paged = Paged(self, count, let_in=(0,))
+        _, _, mine = paged.floor.sign_in()
+        paged.floor.remove(paged.names[0])
+        paged.floor.later(served.CACHE_SECONDS + 1)
+        return paged, mine
+
+    def test_250_all_no_in_order_signs_out_at_the_last_page(self):
+        paged, mine = self.lost(250)
+        said = paged.page(mine)
+        while said[0] == 200:
+            self.assertTrue(said[1]["more"])
+            said = paged.page(mine, said[1]["next"])
+        self.assertEqual(said, SIGNED_OUT)
+
+    def test_40_in_one_page_signs_out_at_once(self):
+        paged, mine = self.lost(40)
+        self.assertEqual(paged.page(mine), SIGNED_OUT)
+
+    def test_later_pages_asked_before_the_middle_one_sign_out_when_the_middle_one_is_walked(self):
+        paged, mine = self.lost(250)
+        first = paged.page(mine)
+        digest = first[1]["next"].split(".")[1]
+        second_at = int(first[1]["next"].split(".")[0])
+        third_at = second_at + app.PAGE_ASKED
+        last = paged.page(mine, f"{third_at}.{digest}")
+        self.assertEqual((last[0], ids(last), last[1]["more"]), (200, [], False))      # not yet: the middle has not been walked
+        self.assertEqual(paged.page(mine, first[1]["next"]), SIGNED_OUT)
+
+    def test_two_tabs_walking_the_same_list_sign_out_once_it_is_all_walked(self):
+        paged, mine = self.lost(250)
+        one, two = tl.together(lambda: paged.page(mine), lambda: paged.page(mine))
+        self.assertEqual((one[0], two[0], one[1]["next"]), (200, 200, two[1]["next"]))
+        a = paged.page(mine, one[1]["next"])                                     # the first tab, the second page
+        self.assertEqual(a[0], 200)
+        self.assertEqual(paged.page(mine, a[1]["next"]), SIGNED_OUT)            # the second tab, the last page
+
+
+class TheRulesHeld(unittest.TestCase):
+    def lost(self, count):
+        paged = Paged(self, count, let_in=(0,))
+        _, _, mine = paged.floor.sign_in()
+        paged.floor.remove(paged.names[0])
+        paged.floor.later(served.CACHE_SECONDS + 1)
+        return paged, mine
+
+    def test_a_walk_towards_none_lapses_after_none_seconds(self):
+        self.assertEqual(app.NONE_SECONDS, served.CACHE_SECONDS)
+        paged, mine = self.lost(250)
+        said, answers = paged.page(mine), []
+        while said[0] == 200 and said[1]["more"]:
+            paged.floor.later(app.NONE_SECONDS + 1)                               # each page longer after the first than the walk may take
+            said = paged.page(mine, said[1]["next"])
+            answers.append(said[0])
+        self.assertEqual(answers, [200, 200])                                     # never signed out on the old pages
+        said = paged.page(mine)                                                   # walked again, at once
+        while said[0] == 200:
+            said = paged.page(mine, said[1]["next"])
+        self.assertEqual(said, SIGNED_OUT)
+
+    def test_a_walk_towards_none_follows_githubs_list(self):
+        with mock.patch.object(app, "NONE_SECONDS", 10_000):
+            paged, mine = self.lost(250)
+            first = paged.page(mine)                                              # all no, on the first list
+            paged.floor.gh.reachable = [paged.names[0], *reversed(paged.names[1:])]      # the same repositories in another order: another list
+            paged.floor.later(app.KEPT_SECONDS + 1)
+            self.assertEqual(paged.page(mine, first[1]["next"])[0], 409)
+            fresh = paged.page(mine)
+            digest = fresh[1]["next"].split(".")[1]
+            self.assertNotEqual(digest, first[1]["next"].split(".")[1])
+            at = int(fresh[1]["next"].split(".")[0])
+            # Walk the new list's later pages: the old list's first page does not count towards them.
+            paged.floor.floors(mine).nos = None
+            second = paged.page(mine, f"{at}.{digest}")
+            self.assertEqual(second[0], 200)
+            third = paged.page(mine, second[1]["next"])
+            self.assertEqual((third[0], third[1]["more"]), (200, False))
+            self.assertEqual(paged.page(mine), SIGNED_OUT)                        # the new list's first page completes it
+
+    def test_never_signed_out_when_githubs_list_was_cut(self):
+        paged, mine = self.lost(3000)                                             # 30 full pages of one installation: GitHub's list cut
+        self.assertTrue(paged.floor.floors(mine).reached.cut)
+        said, codes = paged.page(mine), []
+        while said[0] == 200 and said[1]["more"]:
+            said = paged.page(mine, said[1]["next"])
+            codes.append(said[0])
+        self.assertNotIn(401, codes)
+        self.assertEqual(said[0], 503)
+        self.assertIn("GitHub named more than it looks at", said[1]["error"])
+        self.assertEqual(paged.page(mine)[0], 503)                                # asked again: the same, and still signed in
+        self.assertIsNotNone(paged.floor.floors(mine))
+
+    def test_a_sign_in_when_github_will_not_say_about_the_one_project_is_cannot_tell(self):
+        paged = Paged(self, 5, served_at=(2,), let_in=(2,))
+        paged.floor.gh.rights[paged.names[2]] = "down"
+        status, body, mine = paged.floor.sign_in()
+        self.assertEqual((status, mine), (503, None))
+        self.assertIn(b"GitHub would not say", body)
+        paged.floor.gh.rights[paged.names[2]] = tl.WRITE
+        self.assertEqual(paged.floor.sign_in()[0], 200)
+
+    def test_projects_no_longer_among_the_candidates_are_let_go_at_a_refresh(self):
+        paged = Paged(self, 120)
+        _, _, mine = paged.floor.sign_in()
+        self.assertEqual(paged.floor.about(mine, paged.names[70])[0], 200)
+        floors = paged.floor.floors(mine)
+        self.assertIn(paged.names[70], floors.known)
+        paged.floor.gh.reachable = [name for name in paged.names if name != paged.names[70]]
+        paged.floor.later(app.KEPT_SECONDS + 1)
+        paged.page(mine)
+        self.assertNotIn(paged.names[70], floors.known)
+        self.assertNotIn(paged.names[70], floors.floors)
+        was = paged.counts()
+        self.assertEqual(list(paged.floor.about(mine, paged.names[70])), NOT_HERE)
+        self.assertEqual(paged.counts(), was)                                     # nothing asked of GitHub or the store
+
+
 if __name__ == "__main__":
     unittest.main()

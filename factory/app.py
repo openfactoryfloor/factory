@@ -104,6 +104,7 @@ PAGE_PROJECTS = 50               # projects the person is let in to, found (app.
 PAGE_EXAMINED = 300              # repositories looked at: one read of the store's list for each (served.Listed keeps each five seconds)
 PAGE_ASKED = 100                 # projects asked about with the person's own access (`_let_in`: one question to GitHub each, unless kept)
 SIGN_IN_ROUNDS = 3               # at sign-in, pages walked at most to find ONE project the person is let in to (Floors._door_listed)
+NONE_SECONDS = 5                 # listed: a sign-out on "none" rests on a walk of every candidate begun at most this long before (served.CACHE_SECONDS: the list's own memory)
 FLOORS_KEPT = 200                # listed: a person's floors kept at most, the least recently used let go first (they are made again when wanted)
 CURSOR = re.compile(r"([1-9][0-9]{0,3})\.([0-9a-f]{12})")      # `next`: where the next page starts, and which list it is a place in (Floors._position)
 BAD_CURSOR = "That is not a place in the list of your projects. Ask for the list again from the start."
@@ -1074,11 +1075,13 @@ class Floors:
         # person's one hub for asking that, kept as long as these floors are, so that asking again is "not
         # modified". `nos`: (the Hint's digest, how many candidates from the first are each a definite no, since
         # when): the walk towards a definite "none here" (`_walk`). `walking`: one walk at a time for a person.
+        # `yeses`: how many times GitHub has let this person in to a project in this session (`_let_in`): any yes
+        # ends a walk towards "none" (`_walk`).
         self.listed = bool(listed)
         if self.listed and type(serving) is not served.Listed:
             raise ValueError("A listed floor serves the projects kept as records in its store (served.Listed).")
         self.reaching, self.user_hub, self.reached, self.reach_lock = None, None, None, threading.Lock()
-        self.nos, self.walking = None, threading.Lock()
+        self.nos, self.walking, self.yeses = None, threading.Lock(), 0
         # Asks of `reaching` begun, and whether one is under way (under `reach_count`); the number of the last if it
         # could not tell (None: it could), and why.
         self.reach_count, self.reach_asks, self.reach_going, self.reach_failed, self.reach_failed_why = threading.Lock(), 0, False, None, ""
@@ -1182,6 +1185,7 @@ class Floors:
             floor._still_let_in(project)
             self.refused.pop(project, None)
             self.known.add(project)
+            self.yeses += 1                              # (a walk towards "none" begun before this is over: `_walk`)
             return True
         except CannotAnswer as e:
             # GitHub's no is a standing that is not let in, or "no such project" for them. Anything else is no answer.
@@ -1338,8 +1342,8 @@ class Floors:
 
     def _walk(self, held: Hint, start: int) -> tuple[list, int, bool, bool]:
         """One page of the listed door, from candidate `start` of `held`: (the projects GitHub lets this person in
-        to, in GitHub's order, each under its record's name; where the next page begins; whether every candidate
-        from the first to there is known to be a definite no (`nos`); whether any could not be told). It stops at
+        to, in GitHub's order, each under its record's name; where the next page begins; whether EVERY candidate
+        is now known to be a definite no (`nos`, below); whether any could not be told). It stops at
         PAGE_PROJECTS let in, PAGE_EXAMINED looked at or PAGE_ASKED asked about, whichever comes first, and at the end of the
         candidates. Each served one is asked about in the order found, up to eight at once but never more than could
         still be wanted, so a page never asks beyond its bounds. CannotAnswer when the list cannot be read."""
@@ -1347,6 +1351,7 @@ class Floors:
         examined = asked = 0
         every_no, unsure, at = True, False, start
         with self.walking:                               # one walk at a time for a person: a second waits, and finds what the first asked kept
+            began, yeses = self.clock(), self.yeses
             def ask():
                 nonlocal asked, every_no, unsure
                 said = self._ask_each(list(waiting))
@@ -1373,15 +1378,44 @@ class Floors:
                         ask()
             if waiting:
                 ask()
-            # The walk towards a definite "none": how many candidates from the first are each a definite no, for this
-            # list, begun within KEPT_SECONDS. Only a page that begins within that run, and is all no, carries it on.
+            # The walk towards a definite "none" (`nos`): the stretches of candidates each found a definite no, for
+            # this list (its digest), by walks the first of which began at most NONE_SECONDS ago, with no yes for this
+            # person since it began (`yeses`). Only a page that is all no adds its stretch; any yes, a list that
+            # changed, or a walk begun too long ago, and the walk towards "none" begins again from nothing. So a
+            # sign-out rests on the store's answers for every candidate read within the list's own memory (a record
+            # put since was not there to be read), never on a yes it has not seen.
             now, nos = self.clock(), self.nos
-            if nos is None or nos[0] != held.digest or not 0 <= now - nos[2] < KEPT_SECONDS:
-                nos = (held.digest, 0, now)
-            if every_no and start <= nos[1]:
-                nos = (held.digest, max(nos[1], at), nos[2])
+            if nos is not None and (nos[0] != held.digest or nos[1] != yeses or not 0 <= now - nos[2] < NONE_SECONDS):
+                nos = None
+            if every_no and not unsure and self.yeses == yeses:
+                nos = (held.digest, yeses, nos[2] if nos is not None else began, sorted([*(nos[3] if nos is not None else []), (start, at)]))
             self.nos = nos
-            return yes, at, every_no and nos[1] >= len(candidates), unsure
+            covered = 0
+            for first, last in (nos[3] if nos is not None else []):
+                if first > covered:
+                    break
+                covered = max(covered, last)
+            none = every_no and nos is not None and covered >= len(candidates) and 0 <= now - nos[2] < NONE_SECONDS
+            return yes, at, none, unsure
+
+    def _holds_nothing(self, held: Hint) -> bool:
+        """(Listed, just before a sign-out on "none".) Does this person hold no project here: is every project GitHub
+        has let them in to in this session (`known`) now a definite no? A fresh no from GitHub (kept REFUSED_SECONDS)
+        is one; so is no longer being served by its record as GitHub's list describes it (one read of the store each,
+        the read a walk has just made being kept). Anything else, a yes kept or a list that cannot be read, holds."""
+        now = self.clock()
+        for name in list(self.known):
+            said = self.refused.get(name)
+            if said and said[1] is False and 0 <= now - said[0] < said[2]:
+                continue
+            at = held.index.get(name.lower())
+            try:
+                if at is None or self.reaching.served_entry(held.candidates[at], self._serving) is None:
+                    continue
+            except served.Unavailable:
+                return False
+            return False
+        return True
 
     def _position(self, held: Hint, after) -> int:
         """Where a page asked for with `after` (a `next` this person was given) begins. BadCursor for anything that
@@ -1419,7 +1453,7 @@ class Floors:
                     raise BadCursor(STALE_CURSOR, stale=True)
                 raise CannotAnswer("The repositories you can reach on GitHub changed while this floor was looking through them. Try again.")
         if not yes:
-            if none and not held.cut and now:
+            if none and not held.cut and now and self._holds_nothing(held):
                 self._none_here()
                 return {"projects": [], "more": False}   # (nobody to sign out: floors of the caller's own)
             if unsure:
@@ -1454,7 +1488,7 @@ class Floors:
                             return "unchecked"
                     return "not_allowed"
                 if at >= len(held.candidates):
-                    return "unchecked"                   # (not reached: a walk from the first that is all no is `none`)
+                    return "not_yet"                     # (all no, but not one walk within NONE_SECONDS: not a definite none)
             return "not_yet"
         except CannotAnswer:
             return "unchecked"
@@ -1611,7 +1645,7 @@ class Floors:
                 yes, _, none, _ = self._walk(held, 0)
             except CannotAnswer:
                 yes, none, held = [], False, None
-            if not yes and none and not held.cut:
+            if not yes and none and not held.cut and self._holds_nothing(held):
                 self._none_here()
         raise NotFound(project)
 

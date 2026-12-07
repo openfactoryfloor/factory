@@ -165,7 +165,12 @@ class Keepalive:
                 pass
         if (scheme, host) not in held:
             held[(scheme, host)] = (http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection)(host, timeout=timeout)
-        return held[(scheme, host)]
+        conn = held[(scheme, host)]
+        if getattr(conn, "timeout", timeout) != timeout:      # a connection kept from an earlier question waits only as long as THIS one may (reach.py's budget)
+            conn.timeout = timeout
+            if getattr(conn, "sock", None) is not None:
+                conn.sock.settimeout(timeout)
+        return conn
 
     def close(self) -> None:
         """Close this thread's connections."""

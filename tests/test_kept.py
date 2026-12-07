@@ -183,6 +183,16 @@ class Connections(unittest.TestCase):
         self.assertEqual(self.ask(opener, "/moved")[0], {"path": "/there"})      # a redirect is followed, as urlopen follows it
         self.assertEqual(self.ask(opener, "/after")[0], {"path": "/after"})      # and the kept connection still works
 
+    def test_a_kept_connection_waits_only_as_long_as_the_question_now_asked_may(self):
+        opener = kept.Keepalive()
+        self.addCleanup(opener.close)
+        self.ask(opener, "/a")
+        import urllib.request
+        with opener(urllib.request.Request(self.base + "/b"), timeout=1.5) as resp:
+            resp.read()
+        conn = next(iter(opener.local.held.values()))
+        self.assertEqual((conn.timeout, conn.sock.gettimeout(), self.seen["connections"]), (1.5, 1.5, 1))
+
     def test_a_connection_that_went_stale_is_replaced_and_the_question_asked_again(self):
         opener = kept.Keepalive()
         self.addCleanup(opener.close)

@@ -387,15 +387,75 @@ class Served(unittest.TestCase):
 
 
 class Loading(unittest.TestCase):
-    def test_nothing_that_runs_today_loads_it(self):
-        script = (f"import sys; sys.path.insert(0, {str(ROOT)!r})\n"
-                  "from factory import app, shared, on_lambda, served, kept\n"
-                  "print('factory.reach' in sys.modules)")
-        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60, env={"PATH": os.environ.get("PATH", "")})
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, "False"), done.stderr)
-        for path in (ROOT / "factory").glob("*.py"):
-            imports = [line for line in path.read_text().splitlines() if line.lstrip().startswith(("import ", "from ")) or "import_module" in line]
-            self.assertFalse([line for line in imports if re.search(r"\breach\b", line.split("#")[0])], path.name)
+    """factory.reach is loaded by `app.build` for a floor whose projects are records in its store, and by nothing
+    else: not by importing any part of the app that runs, not by any floor given a fixed list (on your own machine,
+    behind a shared store, or on AWS Lambda), and not by the server on your own machine. The one line in factory/
+    that loads it is in `build`."""
+
+    def run_alone(self, body: str) -> str:
+        """Run `body` in a fresh Python with nothing loaded, made-up AWS and GitHub only, and no network to reach.
+        -> the last line it printed."""
+        script = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); sys.path.insert(0, {str(ROOT / 'tests')!r})\n" + body)
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, env={"PATH": os.environ.get("PATH", "")})
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        return done.stdout.strip().splitlines()[-1]
+
+    def test_importing_what_runs_loads_none_of_it(self):
+        self.assertEqual(self.run_alone("from factory import app, shared, on_lambda, served, kept\nprint('factory.reach' in sys.modules)"), "False")
+
+    BUILT = (
+        "import os, io, contextlib, unittest\n"
+        "import test_on_lambda as lam\n"
+        "from factory import app\n"
+        "class T(unittest.TestCase):\n"
+        "    def runTest(self):\n"
+        "        world = lam.Function(self, **SETTINGS)\n"
+        "        copy = world.copy()\n"
+        "        assert copy.ready(), world.log()\n"
+        "        copy.signins.make('t')\n"
+        "        self.loaded = 'factory.reach' in sys.modules\n"
+        "t = T(); r = unittest.TestResult(); t.run(r)\n"
+        "assert not r.errors and not r.failures, r.errors + r.failures\n"
+        "print(t.loaded)\n")
+
+    def test_a_fixed_list_floor_on_lambda_loads_none_of_it_and_a_listed_one_does(self):
+        self.assertEqual(self.run_alone("SETTINGS = {}\n" + self.BUILT), "False")                                         # one project
+        self.assertEqual(self.run_alone("SETTINGS = {'GITHUB_REPOSITORY': None, 'GITHUB_REPOSITORIES': 'example/shop,example/site'}\n" + self.BUILT), "False")      # several
+        self.assertEqual(self.run_alone("SETTINGS = {'GITHUB_REPOSITORY': None, 'FACTORY_PROJECTS': 'store'}\n" + self.BUILT), "True")      # the only one that does
+
+    def test_a_fixed_list_floor_in_process_or_behind_a_shared_store_loads_none_of_it(self):
+        for argv in ("['--repo', 'example/shop']",                                                                   # your own machine
+                     "['--repo', 'example/shop', '--repo', 'example/site', '--hosted', 'https://floor.example.com', '--sign-in', 'Iv1.0123456789abcdef']"):      # hosted, in process
+            with self.subTest(argv=argv):
+                body = ("import io, contextlib\nfrom unittest import mock\nfrom factory import app\n"
+                        "with mock.patch.dict('os.environ', {'GITHUB_TOKEN': 'made-up'}, clear=True), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):\n"
+                        f"    built = app.build({argv})\n"
+                        "    assert not isinstance(built, int), built\n"
+                        "    built.handler()\n"
+                        "print('factory.reach' in sys.modules)")
+                self.assertEqual(self.run_alone(body), "False")
+        # Behind a shared store (shared.SignIns), with several projects: on Lambda's copy, above, is that very path.
+
+    def test_the_one_line_that_loads_it_is_in_build(self):
+        import ast
+        found = []
+        for path in sorted((ROOT / "factory").glob("*.py")):
+            tree = ast.parse(path.read_text(), str(path))
+            for node in ast.walk(tree):
+                names = [a.name for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else []
+                module = getattr(node, "module", None) or ""
+                if any(re.search(r"\breach\b", one) for one in [*names, module]):
+                    found.append((path.name, node))
+            for line in path.read_text().splitlines():                                  # (and nothing loads it by name another way)
+                self.assertFalse("import_module" in line and "reach" in line, (path.name, line))
+                self.assertFalse("__import__" in line and "reach" in line, (path.name, line))
+        self.assertEqual([name for name, _ in found], ["app.py"])
+        tree = ast.parse((ROOT / "factory" / "app.py").read_text())
+        build = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "build")
+        inside = [node for node in ast.walk(build) if isinstance(node, ast.ImportFrom) and node.lineno == found[0][1].lineno]
+        self.assertEqual(len(inside), 1, "the line that loads factory.reach is not inside app.build")
+        self.assertEqual((found[0][1].module, [a.name for a in found[0][1].names]), (None, ["reach"]))      # `from . import reach`
+        self.assertEqual(found[0][1].level, 1)
 
 
 if __name__ == "__main__":

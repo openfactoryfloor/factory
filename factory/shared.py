@@ -219,7 +219,7 @@ class SignIns(app.SignIns):
                     raise app.CannotAnswer(f"This project's history cannot be kept here: {e}") from e
                 room = Room(name, app.LET_IN[let_in], store, *where, clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {}),
                             **({"kept_as": kept_as} if kept_as else {}))
-                room.kick, room.later = (lambda: start(Kick(self, name))), self.later
+                room.kick, room.later = (lambda: start(Kick(self, room.project))), self.later      # (the name the Room has now: app.OnDemand)
                 return room
             # (A listed floor keeps ROOMS_KEPT Rooms at most on a copy, the least recently used let go first:
             # a shared Room may be, app.OnDemand says why.)
@@ -1856,7 +1856,9 @@ class Projects(app.Projects):
         """Do one job that was left to be done, as this person, and say in the store how it went. -> the reading
         or the report made, or None when it could not be. `job`: the job as it was left, on a copy that says how
         far a reading has got to those waiting for it (`Progress`)."""
-        project, room = self.room.project, self.room
+        # Asked under this floor's own name (it is one person's floor for one project): on a listed floor the Room's
+        # name follows the record's spelling, which may have changed since this floor was made (app.OnDemand).
+        project, room = next(iter(self.tokens), self.room.project), self.room
         if kind == "reading":
             why = report = None
             progress = Progress(room, self.session, self.standing in ("admin", "write"), job) if room.later and isinstance(job, dict) else None

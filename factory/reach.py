@@ -1,7 +1,7 @@
 """The projects GitHub says a signed-in person can reach where the floor's GitHub App is installed: a HINT for the door.
 
-A BUILDING BLOCK. Nothing in the app loads this module yet (tests/test_reach.py says so): a listed floor's door
-(app.Floors._reach) is written to use it, handed in as app.REACH, and this version starts no listed floor. A floor
+LOADED BY A LISTED FLOOR ALONE (FACTORY_PROJECTS=store): app.build loads it for such a floor and hands it to the
+floor's door (app.Floors._reach); nothing else in the app loads it (tests/test_reach.py says so). A floor
 given a fixed list of projects asks GitHub about every one of them for each person (app.Floors._ask_all). A floor whose projects are
 records in the store (served.Listed) cannot do that: the store finds a record only by its name, so there is no list
 to walk. This gives such a floor the names to ask about: the repositories GitHub says this person may reach through
@@ -17,9 +17,17 @@ ONLY A HINT. What this finds never lets anybody in to anything. The later wiring
 project and with the person's own access, exactly as the door does today; and what the floor serves can still only
 withhold (served.py). A repository missing from here is only not asked about.
 
-NEVER A GUESS. When GitHub cannot be asked, refuses, answers with something that cannot be read, or the hourly
-allowance is nearly used, this raises Unknown: never a part of the list as if it were the whole, and never an empty
-one (an empty list would later sign the person out). When a cap below is reached the answer says so (`more`).
+NEVER A GUESS. When GitHub cannot be asked, refuses, answers with something that cannot be read, the hourly
+allowance is nearly used, or the answer takes longer than MOST_SECONDS in all, this raises Unknown: never a part of
+the list as if it were the whole, and never an empty one (an empty list would later sign the person out). When a cap
+below is reached the answer says so (`more`).
+
+A BOUNDED WAIT. One call of `reachable` asks at most MOST_REQUESTS questions, and each may be sent up to three times
+(kept.KeptHub) with a timeout of a minute: unbounded, that is hours. So the call has a budget of its own,
+MOST_SECONDS from its start: every question is sent with at most what is left of it as its timeout, no question is
+sent and no pause before sending one again is begun once it is spent, and a call that runs past it is Unknown.
+(A socket's timeout is for each wait on it, not for the whole answer: an answer that keeps trickling in can still
+take a little longer. GitHub's own do not.)
 
 ASKED CONDITIONALLY. The person's hub is a kept.KeptHub asking under /user instead of under one project (UserHub),
 with everything else KeptHub does: an unchanged page is answered "not modified", which does not count against the
@@ -46,6 +54,7 @@ REPOSITORY_PAGES = 30            # pages of repositories asked at most for one i
 MOST = 3000                      # candidates found at most
 MOST_REQUESTS = 100              # requests to GitHub at most for one call of `reachable`, whatever the shapes
 MOST_SERVED = 50                 # candidates `candidates_served` keeps at most: app.MAX_PROJECTS (tests/test_reach.py keeps them equal)
+MOST_SECONDS = 15                # the longest one call of `reachable` may take, in all (above: A BOUNDED WAIT)
 
 Candidate = collections.namedtuple("Candidate", "name repo public")
 Candidate.__doc__ = """A repository GitHub says the person can reach: `name` OWNER/REPO exactly as GitHub gives it,
@@ -73,6 +82,11 @@ class Unknown(Exception):
 REFUSED_TOKEN = "GitHub did not accept the sign-in it was asked with, so which projects are open to you could not be asked."
 UNREACHED = "GitHub could not be reached to ask which projects are open to you. Try again shortly."
 UNREADABLE = "GitHub's answer about which projects are open to you could not be read. Try again shortly."
+TOO_LONG = "GitHub took too long to say which projects are open to you. Try again shortly."
+
+
+class OutOfTime(Exception):
+    """One call of `reachable` has used its budget (MOST_SECONDS): nothing more is sent."""
 
 
 def _refused(code: int) -> str:
@@ -85,10 +99,34 @@ class UserHub(kept.KeptHub):
     once and asked again, as for their projects). It keeps its answers in a store of its own, in memory alone, and
     takes none from outside (above: ONE PERSON'S OWN KEPT ANSWERS)."""
 
-    def __init__(self, token: str, *, opener=urllib.request.urlopen, sleep=time.sleep):
-        super().__init__("", token, kept.Store(), opener=opener, sleep=sleep)
+    def __init__(self, token: str, *, opener=urllib.request.urlopen, sleep=time.sleep, clock=time.monotonic):
+        super().__init__("", token, kept.Store(), opener=self._within(opener), sleep=self._pause(sleep))
         if self.store.path is not None:                  # (kept.Store() with no path is memory alone; never a file)
             raise RuntimeError("A UserHub's kept answers are kept in memory alone.")
+        self.clock, self.deadline = clock, None          # deadline: by `clock`, when the call of `reachable` under way must end (None: none under way)
+
+    def _left(self) -> float | None:
+        """What is left of the budget of the call under way, or None when there is none. OutOfTime when it is spent."""
+        if self.deadline is None:
+            return None
+        left = self.deadline - self.clock()
+        if left <= 0:
+            raise OutOfTime(TOO_LONG)
+        return left
+
+    def _within(self, opener):
+        def opened(req, timeout=60):
+            left = self._left()
+            return opener(req, timeout=timeout if left is None else min(timeout, left))
+        return opened
+
+    def _pause(self, sleep):
+        def paused(seconds):
+            left = self._left()
+            if left is not None and seconds >= left:
+                raise OutOfTime(TOO_LONG)                # a pause that would end past the budget is not begun
+            sleep(seconds)
+        return paused
 
     def _url(self, path: str) -> str:
         return f"{review_gate.API}/{path}"
@@ -122,13 +160,18 @@ def _installation(item) -> int | None:
 
 def reachable(hub) -> Reach:
     """The repositories GitHub says the person whose token `hub` holds (a UserHub) can reach through the app's
-    installations. Unknown when GitHub cannot be asked, refuses, cannot be read, or the allowance is nearly used."""
+    installations. Unknown when GitHub cannot be asked, refuses, cannot be read, the allowance is nearly used, or
+    the call takes longer than MOST_SECONDS (a UserHub's budget, above)."""
     asked = [0]
 
     def page(path: str, field: str) -> list:
         asked[0] += 1
         try:
+            if getattr(hub, "deadline", None) is not None:
+                hub._left()                              # nothing more is sent once the budget is spent
             said = hub.get(path)
+        except OutOfTime as e:
+            raise Unknown(TOO_LONG) from e
         except kept.LowAllowance as e:
             raise Unknown(str(e)) from e
         except urllib.error.HTTPError as e:
@@ -140,7 +183,20 @@ def reachable(hub) -> Reach:
         if not isinstance(said, dict) or not isinstance(said.get(field), list):
             raise Unknown(UNREADABLE)                    # (`total_count` is never read: the list is what counts)
         return said[field]
+    page.asked = asked
 
+    if isinstance(hub, UserHub):                         # (a hub of the caller's own has no budget to keep: the tests' alone)
+        hub.deadline = hub.clock() + MOST_SECONDS
+    try:
+        return _reachable(page)
+    finally:
+        if isinstance(hub, UserHub):
+            hub.deadline = None
+
+
+def _reachable(page) -> Reach:
+    """`reachable`, asking each page through `page`."""
+    asked = page.asked
     more = False
     installations: list[int] = []
     for number in range(1, INSTALLATION_PAGES + 1):

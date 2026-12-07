@@ -831,10 +831,11 @@ export FACTORY_STORE=dynamodb://TABLE FACTORY_HOSTED=https://floor.example.com A
 - **`put`** writes the record, in place of any that was there. `--repo` and `--show` must be given: there is no default for what the floor shows. Deciding is off unless `--decide` is given (`--no-decide` says so outright). Without `--days N` (1 to 3650) or `--until` (a date, `2027-01-31`, meaning the start of that day in UTC, or a time with its offset, `2027-01-31T12:00:00Z`), the record has no lease and stays until it is removed.
 - **`remove`** removes it, and says whether there was one.
 - **`show`** says in plain words what the record says, and when it lapses; or that there is none; or that there is one that cannot be used, and why.
+- **`--repo`** is the number as plain digits, `123456789`: no sign, no spaces and no leading zero.
 
 There is no `list`. The store finds a record only by its name, and listing every record would mean reading the whole table. Keep your own list of what you have put.
 
-The command prints nothing of the AWS access it uses. It ends with 0 when it has done what was asked, 2 when what it was given cannot be used (nothing is written), and 1 when the store could not be asked or refused (after `put` or `remove`, run `show` to see what the table holds).
+The command prints nothing of the AWS access it uses. It ends with 0 when it has done what was asked (for `show`: a record the floor would use was shown), 3 when `show` finds no record the floor would use for that project (there is none, it has lapsed, or it cannot be used), 2 when what it was given cannot be used (nothing is written), and 1 when the store could not be asked or refused (after `put` or `remove`, run `show` to see what the table holds).
 
 ## What comes next
 

@@ -317,7 +317,7 @@ class Copy:
             handler = in_process(made.handler())
             self.handler, self.signins, self.chores, self.host = handler, made.signins, list(getattr(made, "later", ())), made.site.host
             self.told.clear()
-            self.say(f"The factory floor for {', '.join(made.projects)} answers at https://{made.site.host}/ on AWS Lambda. People sign in with GitHub "
+            self.say(f"The factory floor for {', '.join(app.every_one(made.serving))} answers at https://{made.site.host}/ on AWS Lambda. People sign in with GitHub "
                      f"({'one click' if made.one_click else 'a code to type'}). Readings and cost reports are left to be done by a run of this function of their own.")
             return True
         except BaseException as e:  # noqa: BLE001  whatever went wrong (argparse leaves by SystemExit), this copy answers nothing

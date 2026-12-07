@@ -385,7 +385,7 @@ class TheCommand(unittest.TestCase):
         code, out, _ = self.run_it("remove", "example/shop")
         self.assertEqual((code, out.strip()), (0, "There was no record for example/shop: nothing to remove."))
         code, out, _ = self.run_it("show", "example/shop")
-        self.assertEqual((code, out.strip()), (0, "There is no record for example/shop: it is not served."))
+        self.assertEqual((code, out.strip()), (3, "There is no record for example/shop: it is not served."))
 
     def test_the_safe_defaults(self):
         code, _, err = self.run_it("put", "example/shop", "--repo", "42")
@@ -450,8 +450,36 @@ class TheCommand(unittest.TestCase):
     def test_a_record_that_cannot_be_used_is_said_to_be_so(self):
         self.store.put(served.key("example/shop"), {**GOOD, "format": 2})
         code, out, _ = self.run_it("show", "example/shop")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 3)
         self.assertIn("There is a record for example/shop, but it cannot be used, so it is not served: the record is of a format this version does not know.", out)
+
+    def test_show_ends_with_0_only_for_a_record_that_is_used_and_3_for_none(self):
+        self.assertEqual(self.run_it("show", "example/shop")[0], 3)                          # none
+        self.run_it("put", "example/shop", "--repo", "1", "--show", "always", "--days", "1")
+        self.assertEqual(self.run_it("show", "example/shop")[0], 0)                          # used
+        self.now[0] += 86_400
+        code, out, _ = self.run_it("show", "example/shop")
+        self.assertEqual(code, 3)                                                             # lapsed
+        self.store.put(served.key("example/shop"), {**GOOD, "show": "everybody"})
+        self.assertEqual(self.run_it("show", "example/shop")[0], 3)                          # there, and cannot be used
+        self.assertEqual(self.run_it("show", "example/shop/x")[0], 2)                        # not a project's name: as before
+
+    def test_what_it_says_of_a_record_reads_as_a_sentence_with_deciding_on_or_off(self):
+        found = served.Entry("example/till", 7, "always", True, None)
+        self.assertEqual(served.said(found), "example/till (GitHub's repository number 7) is served whatever its visibility, with the deciding buttons offered "
+                                             "where the floor itself allows deciding, until it is removed.")
+        self.assertEqual(served.said(found._replace(decide=False, show="public")), "example/till (GitHub's repository number 7) is served only while GitHub says it is "
+                                                                                    "public, with no deciding buttons, until it is removed.")
+
+    def test_the_repositorys_number_is_plain_digits_only(self):
+        for bad in (" 12 ", "12 ", " 12", "\uff11\uff12", "\u0661\u0662", "+12", "-12", "012", "00", "0", "1_000", "1e3", "12.0", "0x10", "", "9" * 19, "9" * 400):
+            code, out, err = self.run_it("put", "example/shop", "--repo", bad, "--show", "always")
+            self.assertEqual((code, out), (2, ""), repr(bad))
+            self.assertIn("--repo", err, repr(bad))
+            self.assertEqual(self.store.held, {}, repr(bad))
+        for good, number in (("12", 12), ("1", 1), (str(2 ** 63 - 1), 2 ** 63 - 1)):
+            self.assertEqual(self.run_it("put", "example/shop", "--repo", good, "--show", "always")[0], 0, good)
+            self.assertEqual(self.held().value["repo"], number)
 
     def test_a_store_that_cannot_be_asked_is_said_in_plain_words_without_aws(self):
         table = made_up_aws.Table()

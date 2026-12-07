@@ -183,8 +183,8 @@ class SignIns(app.SignIns):
     shared = True                    # said in /me: a restart leaves people signed in
 
     def __init__(self, client_id: str, project, store, key, address: str, deciding: bool = False, opener=signin.straight, clock=time.time, make=None, let_in: str = "",
-                 standing=None, secret: str = "", say=None, places=None, start=None, own_clock=None, later: bool = False):
-        super().__init__(client_id, project, deciding, opener, clock, make, let_in, standing, secret=secret, address=address)
+                 standing=None, secret: str = "", say=None, places=None, start=None, own_clock=None, later: bool = False, serving=None):
+        super().__init__(client_id, project, deciding, opener, clock, make, let_in, standing, secret=secret, address=address, serving=serving)
         self.store, self.key, self.server, self.say = store, key, address, say or (lambda text: None)
         # `own_clock`: the clock for what a copy only remembers for itself (how old a reading is, when the door last
         # said yes), where the usual one cannot be relied on. `later`: this copy never reads GitHub inside a
@@ -193,7 +193,8 @@ class SignIns(app.SignIns):
         # What the people let in to a project share is in the store too (`Room`, below). `places`: for each
         # project, (where its large things are kept, what its history is called there, what its cost report is).
         if places is not None and let_in:
-            self.rooms = {name: Room(name, app.LET_IN[let_in], store, *places[name], clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {})) for name in self.projects}
+            self.rooms = {name: Room(name, app.LET_IN[let_in], store, *places[name], clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {}))
+                          for name in app.every_one(self.serving)}      # A WALK: rooms made up front, one for each project served
             self.room = self.rooms.get(self.project)
             self.make = make or self._person
             # What is left to be done later is done by whichever copy next has the chance (`run_jobs`). Here that is
@@ -876,10 +877,10 @@ class SignIns(app.SignIns):
     def _person(self, token: str):
         """A signed-in person's floors: as app.SignIns makes them, each project's behind its shared Room."""
         own = {"clock": self.own_clock} if self.own_clock else {}
-        mine = app.Floors(token, **own)
+        mine = app.Floors(token, serving=self.serving, **own)
         hub = lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=app.Renewing(kept.Keepalive(), mine))      # noqa: E731
         mine.floors = {name: Projects({name: token}, deciding=self.deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(), room=self.rooms.get(name), **own)
-                       for name in self.projects}
+                       for name in app.every_one(self.serving)}      # A WALK: floors made up front, at sign-in
         return mine
 
     def run_jobs(self, only: str | None = None) -> int:
@@ -888,6 +889,9 @@ class SignIns(app.SignIns):
         and still let in; if they are not it is dropped, and the next person to ask leaves it again as
         themselves. Safe to call at any time, from any copy, as often as wanted: a lease lets one copy do each."""
         done = 0
+        # A WALK, over the rooms made up front (`__init__`, through app.every_one): the listed mode must replace it,
+        # since it will have no room for a project until somebody is let in to it. Whether the person who left a
+        # job may still see the project is asked as for any question (`_run_job`: Floors.floor).
         for project, room in self.rooms.items():
             if (only is not None and project != only) or not isinstance(room, Room):
                 continue

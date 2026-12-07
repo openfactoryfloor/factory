@@ -56,7 +56,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-from . import __version__, config, cost, decide, describe, keep, kept, kms, review_gate, signin, status, stay, themes
+from . import __version__, config, cost, decide, describe, keep, kept, kms, review_gate, served, signin, status, stay, themes
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
@@ -237,6 +237,18 @@ def github_login(token: str, opener=urllib.request.urlopen) -> dict | None:
 # (releasing what is held, giving a go-ahead) will be for those GitHub lets write: the app will act AS them, so
 # GitHub enforces it; this only says what to expect.
 STANDINGS = (("admin", "admin"), ("maintain", "write"), ("push", "write"), ("triage", "read"), ("pull", "read"))
+
+
+def every_one(serving) -> tuple:
+    """WALKING EVERY PROJECT THIS SERVER SERVES: the one way to, for the few places that must (each is marked "A
+    WALK" where it is done). Only the fixed list given at start (served.Fixed) can be walked. A list kept in the
+    store (served.Listed) cannot: the store finds a record only by its name. So anything else is refused here, out
+    loud (TypeError), and never walked as if it were empty: each walk is one that a server serving the listed
+    projects must put something of its own in place of. Whether ONE project is served is asked with
+    `serving.has(project)`, never by walking."""
+    if type(serving) is not served.Fixed:
+        raise TypeError("Only the fixed list of projects given at start can be walked; this walk has not been made for any other.")
+    return serving.names
 
 
 class Room:
@@ -821,8 +833,11 @@ class Floors:
     Nothing is shared between projects: each has its own `Room`. Without a door (signing in on your own machine)
     there is nothing to ask: the one project is the person's to look at with whatever access they have."""
 
-    def __init__(self, token: str, clock=time.monotonic, whoami=None):
+    def __init__(self, token: str, clock=time.monotonic, whoami=None, serving=None):
         self.token, self.clock, self.floors = token, clock, {}
+        # What this server serves (served.Fixed: the projects given at start), handed over by SignIns. Floors made
+        # without it (a maker of the caller's own, as in the tests) serve exactly the floors they were given.
+        self._serving = serving
         self.asking, self.me = threading.Lock(), None
         self._whoami = whoami or (lambda: github_login(self.token))
         self.refused = {}            # project: (when, False for GitHub's no or None for no answer, how long it is not asked again,
@@ -831,6 +846,10 @@ class Floors:
         self.renewer = None          # set by SignIns: the way to a renewed token when GitHub refuses this one (Renewing)
         self.unrenewed = None        # set by SignIns: says whether the token's renewal could not be asked of GitHub when last tried
         self.closer = None           # set by SignIns: ends the session, when GitHub says no to this person on every project
+
+    @property
+    def serving(self):
+        return self._serving if self._serving is not None else served.Fixed(self.floors)
 
     def whoami(self) -> dict | None:
         """Who the token is, asked of GitHub once for all the person's floors."""
@@ -845,6 +864,8 @@ class Floors:
         except Exception:  # noqa: BLE001  not knowing who is asking must not stop anybody looking
             return None
 
+    # (`deciding` and `renew` go over the floors made for this person, not over the list: right however the floors
+    # come to be made. Made on admission, `deciding` would say no until one is: the listed mode must see to that.)
     @property
     def deciding(self) -> bool:
         return any(getattr(floor, "deciding", False) for floor in self.floors.values())
@@ -897,14 +918,14 @@ class Floors:
         this person is no longer anybody this server is for: the session is ended (`closer`), and SignedOut says
         so. One project GitHub would not answer about is enough to leave them be: nobody is signed out on a blip."""
         now = self.clock()
-        said = [self.refused.get(name) for name in self.floors]
+        said = [self.refused.get(name) for name in every_one(self.serving)]      # A WALK: the listed mode must replace it
         if self.closer is None or not said or not all(one and one[1] is False and 0 <= now - one[0] < one[2] for one in said):
             return
         self.closer()
         raise SignedOut(NO_ACCESS)
 
     def _ask_all(self) -> dict:
-        names = list(self.floors)
+        names = list(every_one(self.serving))            # A WALK (the door, the listing): the listed mode must replace it
         if len(names) < 2:
             return {name: self._let_in(name) for name in names}
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:      # each project has a GitHub of its own to ask
@@ -951,9 +972,12 @@ class Floors:
     def floor(self, project: str) -> Projects:
         """The one project's `Projects`, for a question about it: only when this person is let in to it now.
         Every route for a project comes through here first (`answer`, `act`)."""
-        floor = self.floors.get(project)
-        if floor is None:
+        # THE ONE QUESTION, for a signed-in person's floors: does this server serve that project? Asked before
+        # anything else, and of nobody (the fixed list). A list kept in the store may raise served.Unavailable
+        # here: that is to be answered as CannotAnswer, at this line.
+        if self.serving.has(project) is None:
             raise NotFound(project)
+        floor = self.floors[project]
         if floor.room is None:
             return floor
         if project not in self.known:                    # never let in, as far as this session knows: nothing is asked
@@ -1163,12 +1187,17 @@ class SignIns:
     is kept anywhere but here, in memory."""
 
     def __init__(self, client_id: str, project, deciding: bool = False, opener=signin.straight, clock=time.time, make=None, let_in: str = "", standing=None, history=None,
-                 secret: str = "", address: str = "", staying=None):
+                 secret: str = "", address: str = "", staying=None, serving=None):
         # The clock is the wall's: a session's hours pass while the machine sleeps too.
         self.client_id, self.deciding, self.opener, self.clock = client_id, deciding, opener, clock
         # One project (a name) or several (a list of names). `project` is the first: where there is one, the only one.
         self.projects = [project] if isinstance(project, str) else list(project)
         project = self.project = self.projects[0]
+        # What this server serves: the same projects, as the one list every question is asked of (served.Fixed,
+        # made once at start by `build`, or here). Whether one project is served: `serving.has` (Floors.floor).
+        self.serving = serving if serving is not None else served.Fixed(self.projects)
+        if every_one(self.serving) != tuple(self.projects):
+            raise ValueError("The list of projects served is not the projects given.")
         # Whom to let in once GitHub says who they are: "" anybody who signs in (your own machine), "write" those
         # GitHub lets write to the project, "read" those it lets read it. Asked of GitHub with the person's own access.
         def asked(mine):
@@ -1183,14 +1212,14 @@ class SignIns:
         # (Room). One Room for each project, and nothing shared between two projects.
         # `history`: kept beyond this run (--keep). One project's, or {project: its own}.
         kept_ones = history if isinstance(history, dict) else {project: history}
-        self.rooms = {name: Room(LET_IN[let_in], kept_ones.get(name)) for name in self.projects} if let_in else {}
+        self.rooms = {name: Room(LET_IN[let_in], kept_ones.get(name)) for name in every_one(self.serving)} if let_in else {}      # A WALK: rooms made up front
         self.room = self.rooms.get(project)
 
         def person(token):
-            mine = Floors(token)
+            mine = Floors(token, serving=self.serving)
             hub = lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=Renewing(kept.Keepalive(), mine))      # noqa: E731
             mine.floors = {name: Projects({name: token}, deciding=deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(), room=self.rooms.get(name))
-                           for name in self.projects}
+                           for name in every_one(self.serving)}      # A WALK: floors made up front, at sign-in
             return mine
         self.make = make or person
         # One click: only for a server at an https address of its own, given the app's secret. The secret is held
@@ -1777,7 +1806,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 # next visit is one this server's own page began.
                 return self._said(200, "Signed in", ["Opening the factory floor…"], (("/", "Open the factory floor"),), go="/", cookie=sid, more=gone, lasts=signins.left(sid))
             if how == "not_allowed":
-                several = len(signins.projects) > 1
+                several = len(every_one(signins.serving)) > 1      # A WALK (how many): the listed mode must say this another way
                 return self._said(403, "This factory is not open to you",
                                   [f"GitHub knows you{' as @' + name if name else ''}, but does not say you may work on {'any project here' if several else 'this project'}, so this factory is not open to you.",
                                    "Nothing was signed in. Ask whoever runs the project for access. To come in as somebody else, change accounts on github.com first."], more=gone)
@@ -1929,7 +1958,9 @@ def main(argv: list[str] | None = None) -> int:
     made = build(argv)
     if not isinstance(made, Built):
         return made
-    args, site, projects, secret, project = made.args, made.site, made.projects, made.one_click, made.projects[0]
+    args, site, secret = made.args, made.site, made.one_click
+    projects = every_one(made.serving)                   # A WALK (what the start says): the listed mode must say this another way
+    project = projects[0]
     try:
         server = http.server.ThreadingHTTPServer((args.bind or ("0.0.0.0" if site.hosted else "127.0.0.1"), args.port), made.handler())
     except OSError:
@@ -1969,8 +2000,9 @@ class Built:
     request handler (and, where people sign in, their sign-ins: `signins`). `main` listens with it; on AWS Lambda
     nothing listens, and on_lambda.py hands it one request at a time."""
 
-    def __init__(self, args, site: Site, projects: list, one_click: bool, shared: bool, make, later=()):
+    def __init__(self, args, site: Site, projects: list, one_click: bool, shared: bool, make, later=(), serving=None):
         self.args, self.site, self.projects, self.one_click, self.shared, self._make, self.signins = args, site, projects, one_click, shared, make, None
+        self.serving = serving if serving is not None else served.Fixed(projects)      # what this server serves (build)
         self.later = list(later)     # tidying that need not be done before anybody is answered: for whoever runs this to do once, when it has the time
 
     def handler(self):
@@ -2119,6 +2151,10 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     if not token and not args.sign_in:
         print("No GitHub access found: sign in with `gh auth login`, or set GITHUB_TOKEN to a token that can read the repository.", file=sys.stderr)
         return 2
+    # What this server serves: the projects given at start, made once, here, and handed to everything that asks
+    # (SignIns, and through it each person's Floors). Each place below that goes over them all is A WALK, through
+    # `every_one`, that a server serving the listed projects must put something of its own in place of.
+    serving = served.Fixed(projects)
     history, staying, places, later = None, None, None, []
     if args.keep:
         try:
@@ -2132,7 +2168,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             # own folder, and the cost report beside it. Sessions are in the table, so nothing is kept of them here.
             try:
                 places = {project: (keeper, keep.name_for(project), project.replace("/", "__") + ".cost.json")} if len(projects) == 1 \
-                    else {name: (keep.under(keeper, name), keep.SHARED_NAME, "cost.json") for name in projects}
+                    else {name: (keep.under(keeper, name), keep.SHARED_NAME, "cost.json") for name in every_one(serving)}      # A WALK: each project's place, up front
                 table.get("usual")                       # asked once, before anything is listened on: is the table there, and may it be used?
             except keep.KeepError as e:
                 print(str(e), file=sys.stderr)
@@ -2153,7 +2189,8 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             print(f"The history is kept in {keeper}: " + ("what was kept has been read back." if history.reading else "nothing was kept there yet, or it could not be read."), flush=True)
         else:                                            # several: each in a folder of its own, and none can reach another's
             try:
-                history = {name: kept_history.History(keeper=keep.under(keeper, name), name=keep.SHARED_NAME, say=lambda text, name=name: said(f"{name}: {text}")) for name in projects}
+                history = {name: kept_history.History(keeper=keep.under(keeper, name), name=keep.SHARED_NAME, say=lambda text, name=name: said(f"{name}: {text}"))
+                           for name in every_one(serving)}      # A WALK: each project's history, read back up front
             except keep.KeepError as e:
                 print(str(e), file=sys.stderr)
                 return 2
@@ -2175,14 +2212,14 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         how = {**({} if proxied else {"proxied": False}), **guide}
         if table is not None:
             signins = shared.SignIns(args.sign_in, project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide, let_in=args.let_in,
-                                     secret=secret, places=places, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True), **(sharing or {}))
+                                     secret=secret, places=places, serving=serving, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True), **(sharing or {}))
             return handler(None, page, signins, site, shared.Callers(table), **how), signins
         if args.sign_in:
             signins = SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "", history=history, secret=secret,
-                              address="https://" + site.host if site.hosted else "", staying=staying)
+                              address="https://" + site.host if site.hosted else "", staying=staying, serving=serving)
             return handler(None, page, signins, site, **how), signins
         return handler(Projects({project: token}, deciding=args.decide), page, **guide), None
-    return Built(args, site, projects, bool(secret), table is not None, make, later)
+    return Built(args, site, projects, bool(secret), table is not None, make, later, serving=serving)
 
 
 if __name__ == "__main__":

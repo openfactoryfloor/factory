@@ -2315,5 +2315,57 @@ class TheLinkIsCheckedAsTheAppChecksIt(unittest.TestCase):
             self.assertEqual(tool.link_fits(address), app_says, repr(address))
 
 
+class AnImageWhoseVersionCannotBeRead(unittest.TestCase):
+    """A floor that serves the records, running an image tagged by hand (`dev-lambda`): this tool cannot tell what that
+    image serves, so it says so and changes nothing, unless --version moves it to a version it can read."""
+    WORDS = ("shop runs an image whose version this tool cannot read (its tag is not three numbers, such as 0.99.0), so it cannot tell whether that image serves "
+             "the projects kept as records in its store. Nothing was changed: give --version 0.99.0 or later")
+
+    def test_version_of_reads_three_numbers_and_nothing_else(self):
+        self.assertEqual((tool.version_of("0.100.0"), tool.version_of("1.2.3")), ((0, 100, 0), (1, 2, 3)))
+        for text in ("dev", "dev-lambda", "", None, "0.100", "0.100.0.1", "0.100.0-rc1", "v0.100.0", "0.1x.0"):
+            self.assertIsNone(tool.version_of(text), text)
+
+    def test_update_without_a_version_is_refused_in_plain_words(self):
+        for argv in (("update", "shop", "--decide", "on"), ("update", "shop", "--projects", "store"), ("update", "shop", "--not-served-link", "https://example.com/served/"),
+                     ("update", "--all", "--decide", "on")):
+            cloud = stored(Cloud(images=(*STORED_IMAGES, "dev-lambda")), version="dev")
+            before = cloud.state()
+            code, said = run(cloud, *argv)
+            if argv[1] == "--all":
+                self.assertIn("never for --all", said)
+                continue
+            self.assertEqual((code, cloud.did, cloud.state()), (2, [], before), argv)
+            self.assertIn(self.WORDS, said, argv)
+            self.assertNotIn("Traceback", said)
+
+    def test_update_with_a_version_moves_it(self):
+        cloud = stored(Cloud(images=(*STORED_IMAGES, "dev-lambda")), version="dev")
+        code, said = run(cloud, "update", "shop", "--version", "0.100.0")
+        self.assertEqual(code, 0, said)
+        self.assertTrue(cloud.functions["factory-floor-shop"]["Code"]["ImageUri"].endswith(":0.100.0-lambda"))
+        code, said = run(stored(Cloud(images=(*STORED_IMAGES, "dev-lambda")), version="dev"), "update", "shop", "--version", "0.98.0")
+        self.assertEqual(code, 2)
+        self.assertIn("shop would run version 0.98.0, which does not serve", said)
+
+    def test_a_floor_given_its_projects_is_not_asked_its_version(self):
+        cloud = Cloud(images=(*STORED_IMAGES, "dev-lambda")).function(version="dev")
+        code, said = run(cloud, "update", "shop", "--decide", "on")
+        self.assertEqual(code, 0, said)
+
+    def test_list_and_writer_say_nothing_of_its_version(self):
+        cloud = stored(Cloud(images=(*STORED_IMAGES, "dev-lambda")), version="dev")
+        self.assertEqual(run(cloud, "list")[0], 0)
+        self.assertEqual(written(cloud)[0], 0)
+
+
+class AWriterForAnAddressWithAPort(unittest.TestCase):
+    def test_it_is_refused_and_nothing_is_printed(self):
+        cloud = stored(Cloud(images=STORED_IMAGES), FACTORY_HOSTED="https://floor.example.com:8443")
+        code, out, said = written(cloud)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("'https://floor.example.com:8443' is not a floor's address. Nothing was printed.", said)
+
+
 if __name__ == "__main__":
     unittest.main()

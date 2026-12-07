@@ -361,5 +361,50 @@ class TheKeptPlaceOnACondition(unittest.TestCase):
             self.assertEqual(len(won), 1)
 
 
+class AnItemThatIsNotAValue(unittest.TestCase):
+    """`unusable`: the store answered, and what it holds under the name is not a value it keeps. It is the same
+    Unreachable, in the same words, marked, so every caller that does not read the mark does what it always did;
+    and only `get` marks it: the other reads are as they were."""
+
+    def setUp(self):
+        self.table = made_up_aws.Table()
+        self.dynamo = store.Dynamo(self.table.name, self.table.region, access=lambda: made_up_aws.ACCESS, opener=self.table, clock=lambda: T0)
+
+    def test_get_says_unusable_for_each_and_it_is_the_unreachable_it_always_was(self):
+        for item in ({"value": {"S": "{}"}}, {"value": {"N": "1"}, "version": {"S": "v"}}, {"value": {"S": "{"}, "version": {"S": "v"}},
+                     {"value": {"S": "[" * 100_000}, "version": {"S": "v"}}, {"value": {"S": "{}"}, "version": {"S": "v"}, "until": {"N": "soon"}},
+                     {"value": {"S": "{}"}, "version": {"S": "v"}, "until": {"S": "1"}}, {"value": {"S": "{}"}, "version": {"S": "v"}, "until": {"N": "9" * 100_000}}):
+            self.table.items["a/thing"] = {"name": {"S": "a/thing"}, **item}
+            with self.assertRaises(store.Unreachable) as said:
+                self.dynamo.get("a/thing")
+            self.assertIs(type(said.exception), store.Unreachable)                    # the very type, and words, it always was
+            self.assertEqual((str(said.exception), said.exception.throttled, said.exception.unusable), ("The store's answer could not be read.", False, True))
+
+    def test_not_being_asked_is_never_unusable(self):
+        for how in ("AccessDeniedException", "ResourceNotFoundException", "ThrottlingException", "InternalServerError", "SomethingNew", "down", "hang"):
+            self.table.how = how
+            quick = store.Dynamo(self.table.name, self.table.region, access=lambda: made_up_aws.ACCESS, opener=self.table, timeout=0.05)
+            with self.assertRaises(store.StoreError) as said:
+                quick.get("a/thing")
+            self.assertFalse(getattr(said.exception, "unusable", False), how)
+
+    def test_the_other_reads_are_as_they_were(self):
+        self.table.items["a/count"] = {"name": {"S": "a/count"}, "count": {"S": "x"}}
+        self.table.items["a/lease"] = {"name": {"S": "a/lease"}, "owner": {"S": "me"}, "until": {"S": "x"}}
+        for work in (lambda: self.dynamo.count("a/count", 0), lambda: self.dynamo.leased("a/lease")):
+            with self.assertRaises(store.Unreachable) as said:
+                work()
+            self.assertEqual((type(said.exception), said.exception.unusable), (store.Unreachable, False))
+
+    def test_in_memory_only_what_was_written_round_it(self):
+        held = store.Memory(clock=lambda: T0)
+        held.put("a/thing", {"a": 1})
+        self.assertEqual(held.get("a/thing").value, {"a": 1})
+        held.held["a/thing"]["value"] = "[" * 100_000
+        with self.assertRaises(store.Unreachable) as said:
+            held.get("a/thing")
+        self.assertTrue(said.exception.unusable)
+
+
 if __name__ == "__main__":
     unittest.main()

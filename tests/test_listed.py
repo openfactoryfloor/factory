@@ -1119,5 +1119,71 @@ class OnlyTheRoomItWasLeftIn(unittest.TestCase):
         self.assertNotIn(f"{lam.HOST}|room/{kept_as(SHOP, 999)}", {k for k, v in floor.world.table.items.items() if "reading" in json.dumps(v)})
 
 
+class ARecordThatCannotBeRead(unittest.TestCase):
+    """An item under a project's record name that is not a value at all (tests/test_served.py, `malformed`): the store
+    answered, so that project is not served, as if it had no record; everything else goes on. A store that cannot be
+    asked is still "cannot answer just now"."""
+    LINE = "The record project/example/shop cannot be used"
+
+    def test_each_kind_shuts_that_project_alone(self):
+        import test_served
+        floor = Floor(self)
+        _, _, mine = floor.sign_in()
+        other = floor.new_copy()
+        self.assertEqual(ids(floor.listing(mine)), [SHOP, SITE_ID])
+        for what, item in test_served.malformed(f"{lam.HOST}|project/example/shop"):
+            floor.world.table.items[f"{lam.HOST}|project/example/shop"] = item
+            floor.later(served.SAY_SECONDS + 1)                                   # (past the list's memory, and past the last time it was said)
+            began = time.monotonic()
+            for copy in (floor.copy, other):
+                self.assertEqual(list(floor.about(mine, SHOP, copy=copy)), NOT_HERE, what)
+                self.assertEqual(floor.about(mine, SITE_ID, copy=copy)[0], 200, what)
+                self.assertEqual(ids(floor.listing(mine, copy=copy)), [SITE_ID], what)
+            self.assertLess(time.monotonic() - began, 5, what)
+            status, _, again = floor.sign_in()                                  # somebody who can reach it signs in, and is let in to the rest
+            self.assertEqual((status, ids(floor.listing(again))), (200, [SITE_ID]), what)
+            self.assertEqual(floor.listing(mine)[0], 200, what)                    # and nobody was signed out
+            floor.put(SHOP)                                                       # put again: served again, as a record put back is
+            floor.later(app.KEPT_SECONDS + 1)
+            self.assertEqual(ids(floor.listing(mine)), [SHOP, SITE_ID], what)
+        self.assertNotIn(test_served.MARK, floor.world.log())
+        said = floor.world.log().count(self.LINE)
+        self.assertEqual(said, 2 * (len(test_served.malformed()) - 1))          # once on each copy each time (the huge one is a value, with a field this version does not know)
+
+    def test_a_flood_of_requests_says_it_once_on_each_copy(self):
+        import test_served
+        floor = Floor(self)
+        _, _, mine = floor.sign_in()
+        floor.world.table.items[f"{lam.HOST}|project/example/shop"] = test_served.malformed(f"{lam.HOST}|project/example/shop")[0][1]
+        for _ in range(40):
+            floor.later(served.CACHE_SECONDS + 1)
+            self.assertEqual(list(floor.about(mine, SHOP)), NOT_HERE)
+        self.assertEqual(floor.world.log().count(self.LINE), 1)
+
+    def test_a_store_that_cannot_be_asked_is_still_cannot_answer_and_signs_nobody_out(self):
+        import test_served
+        floor = Floor(self)
+        _, _, mine = floor.sign_in()
+        floor.world.table.items[f"{lam.HOST}|project/example/shop"] = test_served.malformed(f"{lam.HOST}|project/example/shop")[0][1]
+        floor.later(served.CACHE_SECONDS + 1)
+        self.assertEqual(ids(floor.listing(mine)), [SITE_ID])
+        mend = floor.unreadable()                                                 # now the list cannot be asked at all
+        for said in (floor.about(mine, SHOP), floor.about(mine, SITE_ID), floor.listing(mine)):
+            self.assertEqual(said[0], 503, said)
+        floor.later(app.KEPT_SECONDS + 1)
+        self.assertEqual(floor.listing(mine)[0], 503)
+        mend()
+        self.assertEqual(ids(floor.listing(mine)), [SITE_ID])
+
+    def test_the_only_project_a_person_had_is_as_good_as_removed(self):
+        import test_served
+        floor = Floor(self)
+        _, _, mine = floor.sign_in()
+        floor.remove(SITE_ID)
+        floor.world.table.items[f"{lam.HOST}|project/example/shop"] = test_served.malformed(f"{lam.HOST}|project/example/shop")[4][1]
+        floor.later(served.CACHE_SECONDS + 1)
+        self.assertEqual(floor.listing(mine)[0], 401)                            # a definite answer: the store answered for each
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,8 @@
     python3 -m factory.served show OWNER/REPO           (ends 0 for a record that is used, 3 for none that is)
 
 (The floor's store and address are given as the floor is given them: --store or FACTORY_STORE, --hosted or
-FACTORY_HOSTED. docs/SERVERLESS.md, "Projects kept as records in the store".)
+FACTORY_HOSTED. Its AWS access is taken as a floor takes it, or else from the `aws` command line you are signed in
+to: `command_access`, below. docs/SERVERLESS.md, "Projects kept as records in the store".)
 
 READ ONLY BY A LISTED FLOOR (FACTORY_PROJECTS=store: app.listed). Every other floor serves the projects it is given
 at start through `Fixed`. A listed floor asks `Listed.has` in one place for each question (app.Floors.floor,
@@ -44,8 +45,11 @@ the value says an ending, it must be the store's exactly, or the record is not u
 
 FAIL CLOSED. A record that is not there, has lapsed, is of another format, has a field missing, of the wrong kind,
 out of range or not known, or whose `id` is not the project it was found under, is not served: the same answer as
-no record at all. A store that cannot be asked, or refuses, is neither a yes nor a no: Unavailable, and the caller
-says it cannot answer just now.
+no record at all. So is an item the store holds under the record's name that is not a value at all (an attribute
+missing or of the wrong type, text that is not JSON, nesting too deep to read: store.Unreachable marked `unusable`):
+the store answered, and what it holds cannot be used. That one is said in the log, by the record's name and never
+its contents, at most once in SAY_SECONDS for each record on each copy. A store that cannot be asked, or refuses,
+is neither a yes nor a no: Unavailable, and the caller says it cannot answer just now.
 
 A SHORT MEMORY. Listed remembers each answer (a yes or a no, never a failure) for CACHE_SECONDS, never past the
 record's own ending, so that a floor does not ask the store on every request. A record removed, or put, is seen
@@ -56,6 +60,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
+import json
 import math
 import os
 import re
@@ -76,6 +81,8 @@ FIELDS = {"format", "id", "repo", "show", "decide"}
 LARGEST_NUMBER = 2 ** 63 - 1     # GitHub's numbers are far smaller; larger is not one of them
 CACHE_SECONDS = 5                # how long one copy of the floor goes on with an answer before it asks the store again
 CACHE_ROOM = 2000                # how many answers it remembers at most
+SAY_SECONDS = 300                # a record that cannot be used is said in the log at most once in this time, on each copy
+ASK_SECONDS = 30                 # the command: how long the `aws` command is given to hand over its access
 DAY = 86_400
 
 Entry = collections.namedtuple("Entry", "id repo show decide until")
@@ -206,9 +213,11 @@ class Listed:
     """One record per project in the store (`store`: store.Memory or store.Dynamo, under the floor's own address).
     It cannot list them: the store finds a record only by its name."""
 
-    def __init__(self, store, clock=time.time, seconds: float = CACHE_SECONDS, room: int = CACHE_ROOM):
+    def __init__(self, store, clock=time.time, seconds: float = CACHE_SECONDS, room: int = CACHE_ROOM, say=None):
         self.store, self.clock, self.seconds, self.room = store, clock, seconds, room
+        self.say = say or (lambda text: print(text, file=sys.stderr, flush=True))
         self.lock, self.held = threading.Lock(), {}      # key: (when asked, until when it may be used, Entry or None)
+        self.told = {}                                   # key: when this copy last said its record cannot be used
 
     def has(self, project: str) -> Entry | None:
         """The project's Entry, or None when it is not served. Unavailable when the store cannot say."""
@@ -223,8 +232,11 @@ class Listed:
         from . import store as stores                    # noqa: PLC0415  (above)
         try:
             item = self.store.get(name)
-        except stores.StoreError:
-            raise Unavailable("The list of projects this floor serves could not be read just now.") from None
+        except stores.StoreError as e:
+            if not getattr(e, "unusable", False):
+                raise Unavailable("The list of projects this floor serves could not be read just now.") from None
+            item = None                                  # the store answered: what it holds there is not a record. No record
+            self._unusable(name, now)
         found, _ = entry(project, item)
         if found is not None and found.until is not None and found.until <= now:
             found = None                                 # (the store says so too: this is the same rule, here)
@@ -236,6 +248,21 @@ class Listed:
                     self.held = {}
             self.held[name] = (now, ends, found)
         return found
+
+    def _unusable(self, name: str, now: float) -> None:
+        """Say, in one line and by its name alone, that a record cannot be used: at most once in SAY_SECONDS for
+        each record on this copy, so that however often it is asked about, the log is not flooded."""
+        with self.lock:
+            said = self.told.get(name)
+            if said is not None and said <= now < said + SAY_SECONDS:
+                return
+            if len(self.told) >= self.room:
+                self.told = {k: v for k, v in self.told.items() if v <= now < v + SAY_SECONDS}
+                if len(self.told) >= self.room:
+                    self.told = {}
+            self.told[name] = now
+        self.say(f"The record {name} cannot be used: what the store holds under that name is not a record this floor can read, so that project is not served "
+                 "until the record is put again or removed (python3 -m factory.served).")
 
 
 # THE COMMAND.
@@ -283,11 +310,85 @@ def _repo(text: str) -> int:
     return int(text)
 
 
-def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time) -> int:
-    """`make(where, environ, space)`: the store (store.named, unless the tests give another). Ends with 0 when it
-    did what was asked (for `show`: a record that is used was shown), 1 when the store could not be asked or refused,
-    2 when what it was given cannot be used, and 3 when `show` finds no record that is used for the project (none,
-    lapsed, or one that cannot be used)."""
+# THE COMMAND'S AWS ACCESS. A floor takes its access where a container is given it (keep.container_access: keys in
+# the environment, or the address AWS hands a running container), and so does the command, first. Run on a person's
+# own machine with neither, signed in to the `aws` command line with a named profile or single sign-on
+# (AWS_PROFILE), the command asks `aws` for the access it signs in with: one fixed command, no shell, with a timeout,
+# in the command's own environment (so AWS_PROFILE and AWS_REGION count as they do for `aws` itself). What it hands
+# over is held in memory alone, as the container's own is: never printed, logged or written, never put in the
+# environment or on a command line, and nothing `aws` says is repeated, since it could hold a secret. Only this
+# command does this: a running floor never asks `aws` for anything.
+
+AWS_COMMAND = ("aws", "configure", "export-credentials", "--format", "process")
+NO_AWS = ("No AWS access was given in the environment (AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY), and the AWS command line (aws) could not be run here to ask for "
+          "yours. Install the AWS CLI version 2, sign in with it (aws sso login, or aws configure), and run this again with AWS_PROFILE naming the profile that may write the table.")
+OLD_AWS = ("The AWS command line here (aws) is too old to hand on the access it signs in with: it does not know `aws configure export-credentials`. Update it to a recent "
+           "AWS CLI version 2, or give AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment, and run this again.")
+NO_LOGIN = ("The AWS command line (aws) has no AWS access to hand on: it is not signed in, its sign-in has lapsed, or AWS_PROFILE names no profile it knows. "
+            "Sign in (aws sso login, with AWS_PROFILE naming your profile), or set AWS_PROFILE to a profile that has access, and run this again. "
+            "(What aws said is not repeated here; `aws sts get-caller-identity` shows whether it is signed in.)")
+SLOW_AWS = (f"The AWS command line (aws) did not hand over its access within {ASK_SECONDS} seconds. Sign in again (aws sso login, with AWS_PROFILE naming your profile) "
+            "and run this again.")
+ODD_AWS = ("The AWS command line (aws) answered with something that is not AWS access this command can read. Check that aws is the AWS CLI version 2 and signed in "
+           "(aws sts get-caller-identity), and run this again.")
+
+
+def _ending(text):
+    """`Expiration` as `aws` writes it (2026-12-07T12:00:00+00:00, or with Z), as a time; ValueError otherwise."""
+    if not isinstance(text, str):
+        raise ValueError
+    when = datetime.datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    return when if when.tzinfo is not None else when.replace(tzinfo=datetime.timezone.utc)
+
+
+def from_aws_command(environ, run=None) -> dict:
+    """The access the `aws` command line signs in with: {"id", "secret", "token", "until"}, as keep.container_access
+    gives. keep.KeepError, in plain words that hold nothing `aws` said, when it cannot be had."""
+    import subprocess                                    # noqa: PLC0415  only the command runs anything: the floor never loads it here
+    from . import keep                                   # noqa: PLC0415  (above)
+    problem, answer, run = "", None, run or subprocess.run
+    try:
+        done = run(list(AWS_COMMAND), stdin=subprocess.DEVNULL, capture_output=True, timeout=ASK_SECONDS, env=dict(environ), check=False)
+    except FileNotFoundError:
+        problem = NO_AWS
+    except subprocess.TimeoutExpired:
+        problem = SLOW_AWS
+    except OSError:
+        problem = NO_AWS
+    else:
+        if done.returncode != 0:
+            # Only whether aws knows the command at all is looked for in what it said, and nothing of it is kept.
+            problem = OLD_AWS if b"invalid choice" in bytes(done.stderr or b"").lower() else NO_LOGIN
+        else:
+            try:
+                found = json.loads(done.stdout)
+                if not isinstance(found, dict) or found.get("Version", 1) != 1:
+                    raise ValueError
+                given = [found.get("AccessKeyId"), found.get("SecretAccessKey"), found.get("SessionToken") or ""]
+                if not all(isinstance(one, str) for one in given) or not given[0] or not given[1]:
+                    raise ValueError
+                answer = {"id": given[0], "secret": given[1], "token": given[2], "until": _ending(found["Expiration"]) if found.get("Expiration") else None}
+            except Exception:  # noqa: BLE001  whatever it was, nothing of it is repeated
+                problem = ODD_AWS
+        done = None
+    if answer is None:
+        raise keep.KeepError(problem or ODD_AWS)        # (raised here, outside the handlers: no error of aws's is carried along with it)
+    return answer
+
+
+def command_access(environ, run=None):
+    """The command's AWS access (keep.Access): the container's, where the environment gives it as a container is
+    given it (keys, or the container's own address), and otherwise the `aws` command line's (`from_aws_command`)."""
+    from . import keep                                   # noqa: PLC0415  (above)
+    return keep.Access(lambda: keep.container_access(environ) if keep.given_access(environ) else from_aws_command(environ, run))
+
+
+def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time, run=None) -> int:
+    """`make(where, environ, space)`: the store (store.named with `command_access`, unless the tests give another).
+    `run`: how the `aws` command is run (subprocess.run, unless the tests give another). Ends with 0 when it did
+    what was asked (for `show`: a record that is used was shown), 1 when its AWS access could not be had, or the
+    store could not be asked or refused, 2 when what it was given cannot be used, and 3 when `show` finds no record
+    that is used for the project (none, lapsed, or one that cannot be used)."""
     from . import store as stores                        # noqa: PLC0415  (above)
     environ = os.environ if environ is None else environ
     parser = argparse.ArgumentParser(prog="python3 -m factory.served",
@@ -318,30 +419,49 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
     if site is None or not site.hosted:
         print("--hosted (or FACTORY_HOSTED) takes the floor's address, such as https://floor.example.com: its records are kept under it.", file=sys.stderr)
         return 2
+    access = None if make is not None else command_access(environ, run)
     try:
-        table = (make or stores.named)(args.store, environ, space=site.host)
+        table = make(args.store, environ, space=site.host) if make is not None else stores.named(args.store, environ, space=site.host, access=access)
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
     name = key(args.project)
+    if args.step == "put":
+        try:
+            until = _until(args, clock())
+            value = record(args.project, args.repo, args.show, args.decide, until)
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+    if access is not None:
+        from . import keep                               # noqa: PLC0415  (above)
+        try:
+            access()                                     # asked once, here, and held (keep.Access): the store's requests use what is held
+        except keep.KeepError as e:
+            print(f"{e} Nothing was asked of the store, and nothing was changed.", file=sys.stderr)
+            return 1
     try:
         if args.step == "put":
-            try:
-                until = _until(args, clock())
-                value = record(args.project, args.repo, args.show, args.decide, until)
-            except ValueError as e:
-                print(str(e), file=sys.stderr)
-                return 2
             table.put(name, value, until=until)
             print(f"Put. {said(Entry(args.project, args.repo, args.show, args.decide, until))} A floor started with FACTORY_PROJECTS=store reads it: docs/SERVERLESS.md says how soon each copy does.")
             return 0
         if args.step == "remove":
-            there = table.get(name) is not None
+            try:
+                there = table.get(name) is not None
+            except stores.Unreachable as e:
+                if not e.unusable:
+                    raise
+                there = True                             # something is there that is not a record: removed all the same
             table.delete(name)
             print(f"Removed the record for {args.project}." if there else f"There was no record for {args.project}: nothing to remove.")
             return 0
-        item = table.get(name)
-        found, why = entry(args.project, item)
+        try:
+            item = table.get(name)
+            found, why = entry(args.project, item)
+        except stores.Unreachable as e:
+            if not e.unusable:
+                raise
+            item, found, why = True, None, "what the store holds under its name is not a record this version can read (`remove` takes it away)"
         if found is not None and found.until is not None and found.until <= clock():
             found, why = None, "the record has lapsed"
         if found is not None:

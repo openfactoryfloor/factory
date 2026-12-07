@@ -202,7 +202,7 @@ class SignIns(app.SignIns):
                 """THE MAKER of a project's Room on this copy, made the first time it is wanted (a person's floor
                 for it, or a job left for it), and wired to have what is left for it done later."""
                 room = Room(name, app.LET_IN[let_in], store, *places[name], clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {}))
-                room.kick, room.later = (lambda: start(lambda: self.run_jobs(name))), self.later
+                room.kick, room.later = (lambda: start(Kick(self, name))), self.later
                 return room
             self.rooms = app.OnDemand(room_for, self.serving)
             self.make = make or self._person
@@ -895,10 +895,12 @@ class SignIns(app.SignIns):
         and still let in; if they are not it is dropped, and the next person to ask leaves it again as
         themselves. Safe to call at any time, from any copy, as often as wanted: a lease lets one copy do each."""
         done = 0
-        # Without `only` (the jobs event names no project): A WALK over every project served, making each one's
-        # Room on demand, so that a copy that has made none yet still finds every job waiting. The listed mode must
-        # replace it: the jobs event must then say which projects have jobs. With `only` (a Room's own kick), that
-        # project alone, and nothing is walked. Whether the person who left a job may still see the project is
+        # With `only` (a Room's own kick, and on Lambda the jobs event that names its project): that project alone,
+        # and nothing is walked. Its Room is made on demand only if the server serves it (app.OnDemand asks
+        # `serving.has`), so a name it does not serve makes nothing and asks nothing. Without `only` (a jobs event
+        # that names no project, as copies before 0.97.0 sent): A WALK over every project served, making each one's
+        # Room on demand, so that a copy that has made none yet still finds every job waiting; a list that cannot be
+        # walked refuses it out loud (app.every_one). Whether the person who left a job may still see the project is
         # asked as for any question (`_run_job`: Floors.floor).
         for project in ((only,) if only is not None else app.every_one(self.serving)):
             room = self.rooms.get(project)
@@ -1025,6 +1027,18 @@ class SignIns(app.SignIns):
 # honestly that it is being done (`reading`, `working`), and the job is done by whichever copy next has the
 # chance: `SignIns.run_jobs()`. A copy that dies part-way through leaves a lease that lapses, and the job is still
 # there for the next.
+
+class Kick:
+    """What a Room's kick hands to whatever runs the jobs (SignIns' `start`): the work of running ONE project's
+    jobs, which says which project that is. A long-lived copy runs it in a thread; on Lambda it is not run here
+    at all, and the function is run once more with a jobs event that names `project` (on_lambda.py)."""
+
+    def __init__(self, signins, project: str):
+        self.signins, self.project = signins, project
+
+    def __call__(self) -> int:
+        return self.signins.run_jobs(self.project)
+
 
 class Held:
     """A lease held for as long as a piece of work takes. It is taken for LEASE seconds and taken again every

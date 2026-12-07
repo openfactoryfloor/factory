@@ -1,0 +1,139 @@
+"""THE SUITE NEVER LEAVES THIS MACHINE. Every test runs against made-up GitHub and AWS; none may open a connection to,
+or look up the name of, anything but this machine itself.
+
+Discovery (`python -m unittest discover -s tests`) imports the test modules in the order of their names, every one
+of them before any test runs, and this one's name comes first: so importing it puts the guard in place for the
+whole run. From then on, in this process:
+
+    socket.getaddrinfo            for a name or address that is not this machine's own
+    socket.socket.connect         to an address that is not this machine's own (a file's own socket is local)
+    socket.socket.connect_ex      the same
+
+raise OffTheMachine, and each attempt is written down (BLOCKED) with the test it happened in. An attempt is a
+failure even when the code that made it swallows the error: after each test, one that made any attempt has a
+failure added to it, naming what it tried to reach; and the last module the run imports
+(tests/test_zz_offline.py) fails if any attempt was made at all, in a test or out of one (a thread left running).
+
+Loopback (127.0.0.0/8, ::1, `localhost`) and the unspecified address stay allowed: some tests start a server on
+this machine and talk to it. A test run on its own (`python -m unittest tests.test_x`) without this module is not
+guarded, and neither is a process a test starts (`subprocess`): they are given no network to reach by the fixtures,
+and are not checked here."""
+import ipaddress
+import socket
+import sys
+import threading
+import unittest
+
+BLOCKED = []                     # (what was called, what it was asked to reach, the test it happened in, or None)
+LOCAL_NAMES = ("localhost", "localhost.localdomain", "")
+_lock, _now = threading.Lock(), [None]
+
+
+class OffTheMachine(OSError):
+    """A test tried to reach something that is not this machine."""
+
+
+def local(host) -> bool:
+    """Is this name or address this machine's own?"""
+    if host is None:
+        return True
+    if isinstance(host, (bytes, bytearray)):
+        host = bytes(host).decode("ascii", "replace")
+    host = str(host).strip().strip("[]").split("%")[0].lower()
+    if host in LOCAL_NAMES:
+        return True
+    try:
+        found = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    found = getattr(found, "ipv4_mapped", None) or found
+    return found.is_loopback or found.is_unspecified
+
+
+def _refuse(what: str, target) -> None:
+    with _lock:
+        BLOCKED.append((what, repr(target)[:200], _now[0]))
+    raise OffTheMachine(f"A test tried to reach {target!r} ({what}): the suite never leaves this machine.")
+
+
+_getaddrinfo, _connect, _connect_ex = socket.getaddrinfo, socket.socket.connect, socket.socket.connect_ex
+
+
+def getaddrinfo(host, *args, **kwargs):
+    if not local(host):
+        _refuse("getaddrinfo", host)
+    return _getaddrinfo(host, *args, **kwargs)
+
+
+def _target(sock, address):
+    """The host a socket's address names, or None for one that is local by its kind (a file's own socket)."""
+    if getattr(socket, "AF_UNIX", None) is not None and sock.family == socket.AF_UNIX:
+        return None
+    return address[0] if isinstance(address, tuple) and address else address
+
+
+def connect(self, address):
+    if not local(_target(self, address)):
+        _refuse("connect", address)
+    return _connect(self, address)
+
+
+def connect_ex(self, address):
+    if not local(_target(self, address)):
+        _refuse("connect_ex", address)
+    return _connect_ex(self, address)
+
+
+def install() -> None:
+    socket.getaddrinfo, socket.socket.connect, socket.socket.connect_ex = getaddrinfo, connect, connect_ex
+    if getattr(unittest.TestCase.run, "offline", False):
+        return
+    run = unittest.TestCase.run
+
+    def guarded(self, result=None):
+        with _lock:
+            before, _now[0] = len(BLOCKED), self.id()
+        try:
+            return run(self, result)
+        finally:
+            with _lock:
+                made, _now[0] = BLOCKED[before:], None
+            if made and result is not None:
+                try:
+                    raise AssertionError("This test tried to reach something off this machine (and the error may have been swallowed): "
+                                         + "; ".join(f"{what} {target}" for what, target, _ in made))
+                except AssertionError:
+                    result.addFailure(self, sys.exc_info())
+    guarded.offline = True
+    unittest.TestCase.run = guarded
+
+
+install()
+
+
+class TheGuard(unittest.TestCase):
+    def test_reaching_off_the_machine_is_refused_and_written_down(self):
+        before = len(BLOCKED)
+        try:
+            for attempt in (lambda: socket.create_connection(("192.0.2.1", 9), timeout=1), lambda: socket.getaddrinfo("api.github.com", 443),
+                            lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect_ex(("198.51.100.7", 80))):
+                with self.assertRaises(OffTheMachine):
+                    attempt()
+            self.assertEqual(len(BLOCKED), before + 3)
+        finally:
+            with _lock:
+                del BLOCKED[before:]                     # (this test's own attempts are the point of it)
+
+    def test_this_machine_is_allowed(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        try:
+            with socket.create_connection(server.getsockname(), timeout=2):
+                pass
+            self.assertTrue(all(local(one) for one in ("localhost", "127.0.0.1", "127.8.9.1", "::1", "[::1]", "0.0.0.0", None, "::ffff:127.0.0.1")))
+            self.assertFalse(any(local(one) for one in ("api.github.com", "192.0.2.1", "10.0.0.1", "::ffff:192.0.2.1", "localhost.example.com")))
+        finally:
+            server.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

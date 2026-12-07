@@ -244,8 +244,9 @@ class Tick(Ticking):
     def test_the_command_reads_with_the_access_it_is_given_and_prints_no_token(self):
         gh = TimerHub(batching("    batch: {at_most: 2}\n"))
         out = io.StringIO()
+        real, opener = timer.tick, Opener()          # (the release it starts goes to a made-up GitHub, never to the real one)
         with mock.patch("factory.connector.connect", return_value=(gh, config.parse(gh.rules))), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
-                mock.patch("factory.timer.tick", wraps=timer.tick) as ticked:
+                mock.patch("factory.timer.tick", side_effect=lambda gh, cfg, env, only, now, sent: real(gh, cfg, env, only, now, opener)) as ticked:
             code = release.main(["timer"], dict(ENV))
         self.assertEqual(ticked.call_args.args[3], None)
         self.assertNotIn("t0ken", out.getvalue())

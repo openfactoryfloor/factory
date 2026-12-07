@@ -2,14 +2,15 @@
 
     python3 -m factory.served put OWNER/REPO --repo NUMBER --show always|public [--decide] [--days N | --until DATE]
     python3 -m factory.served remove OWNER/REPO
-    python3 -m factory.served show OWNER/REPO
+    python3 -m factory.served show OWNER/REPO           (ends 0 for a record that is used, 3 for none that is)
 
 (The floor's store and address are given as the floor is given them: --store or FACTORY_STORE, --hosted or
 FACTORY_HOSTED. docs/SERVERLESS.md, "Projects kept as records in the store".)
 
-A BUILDING BLOCK. Nothing in the app reads this yet: a floor still serves the projects it is given at start
-(GITHUB_REPOSITORIES). The record, its rules and the command to keep it are here so that a later version can read
-them in one place (`Floors.floor`), as one call.
+A BUILDING BLOCK. Nothing in the app reads the records yet: a floor still serves the projects it is given at start
+(GITHUB_REPOSITORIES), and asks whether it serves one through `Fixed` alone, in one place for each kind of server
+(`Floors.floor`; app.every_one where every project is walked). The record, its rules and the command to keep it are
+here so that a later version can read them in that same place, as one call.
 
 ONLY EVER A NO. What a floor serves can only withhold a project, never reveal one: GitHub still decides who may see
 what, person by person, as it always has. A project is served only when everything below says yes; anything this
@@ -62,10 +63,11 @@ import sys
 import threading
 import time
 
-from . import store as stores
+# (store.py is loaded only where a store is used, Listed and the command: the app loads this module, and a server
+# that was given no table loads nothing of the store. tests/test_shared_start.py.)
 
 # The same pattern as app.PROJECT (tests/test_served.py keeps them equal). Repeated here so that app.py can load this
-# module later without either loading the other first.
+# module without either loading the other first.
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
 PREFIX = "project/"
 FORMAT = 1
@@ -211,6 +213,7 @@ class Listed:
             held = self.held.get(name)
             if held is not None and held[0] <= now < held[1]:
                 return held[2]                           # (the same record, whichever capitals it is asked in)
+        from . import store as stores                    # noqa: PLC0415  (above)
         try:
             item = self.store.get(name)
         except stores.StoreError:
@@ -261,13 +264,24 @@ def _when(seconds: int) -> str:
 def said(found: Entry) -> str:
     """An entry in plain words."""
     shows = "whatever its visibility" if found.show == "always" else "only while GitHub says it is public"
-    decides = "the deciding buttons may be offered (where the floor allows deciding)" if found.decide else "no deciding buttons"
+    decides = "the deciding buttons offered where the floor itself allows deciding" if found.decide else "no deciding buttons"
     ends = f"until {_when(found.until)}, unless it is put again before then" if found.until is not None else "until it is removed"
     return f"{found.id} (GitHub's repository number {found.repo}) is served {shows}, with {decides}, {ends}."
 
 
+def _repo(text: str) -> int:
+    """--repo: GitHub's number for a repository as plain digits, 0 to 9 alone, with no sign, space or leading zero."""
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", text) or not _number(int(text)):
+        raise argparse.ArgumentTypeError("GitHub's number for the repository is plain digits (0 to 9), a whole number above 0 with no sign, space or leading zero.")
+    return int(text)
+
+
 def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time) -> int:
-    """`make(where, environ, space)`: the store (store.named, unless the tests give another)."""
+    """`make(where, environ, space)`: the store (store.named, unless the tests give another). Ends with 0 when it
+    did what was asked (for `show`: a record that is used was shown), 1 when the store could not be asked or refused,
+    2 when what it was given cannot be used, and 3 when `show` finds no record that is used for the project (none,
+    lapsed, or one that cannot be used)."""
+    from . import store as stores                        # noqa: PLC0415  (above)
     environ = os.environ if environ is None else environ
     parser = argparse.ArgumentParser(prog="python3 -m factory.served",
                                      description="Keep the record of one project a hosted floor serves, in the floor's store. This version of the app does not read it yet.")
@@ -277,7 +291,7 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
     steps = parser.add_subparsers(dest="step", required=True)
     put = steps.add_parser("put", help="serve a project: write its record, in place of any there")
     put.add_argument("project", metavar="OWNER/REPO")
-    put.add_argument("--repo", type=int, required=True, metavar="NUMBER", help="GitHub's number for the repository (its `id`)")
+    put.add_argument("--repo", type=_repo, required=True, metavar="NUMBER", help="GitHub's number for the repository (its `id`)")
     put.add_argument("--show", choices=SHOW, required=True, help="always: whatever its visibility; public: only while it is public")
     put.add_argument("--decide", action=argparse.BooleanOptionalAction, default=False, help="whether the deciding buttons may be offered (default: no)")
     lease = put.add_mutually_exclusive_group()
@@ -325,11 +339,12 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
             found, why = None, "the record has lapsed"
         if found is not None:
             print(said(found))
-        elif item is None:
+            return 0
+        if item is None:
             print(f"There is no record for {args.project}: it is not served.")
         else:
             print(f"There is a record for {args.project}, but it cannot be used, so it is not served: {why}.")
-        return 0
+        return 3
     except stores.StoreError as e:
         print(f"The store: {e}" + (f" Whether it was changed is not known: `show {args.project}` says what it holds." if args.step != "show" else ""), file=sys.stderr)
         return 1

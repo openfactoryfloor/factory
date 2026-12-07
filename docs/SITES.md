@@ -5,7 +5,7 @@ Open Factory Floor has two small websites, both built from this repository and s
 - **openfactoryfloor.org** is the open-source home: what the factory is, how it works, how to set it up yourself for free, every guide in this `docs/` folder (each made into a page, so there is one copy to keep right), and how to contribute.
 - **openfactoryfloor.com** is the commercial side. For now it is one page saying hosted floors are coming, with a form to register interest, and a page saying exactly what happens to what is typed in it.
 
-Both are plain HTML, one small stylesheet, two fonts (Geist and Geist Mono, with their licence), six station icons, a picture of the floor on each home page (on the .org, a short silent clip of it too, for whoever has not asked for less motion) and, on the .com only, one small script for the form. Nothing is loaded from anybody else's servers, and there are no cookies and no trackers. How they look, and the rules for changing that, are in [the look of the sites](DESIGN.md).
+Both are plain HTML, one small stylesheet, two fonts (Geist and Geist Mono, with their licence), six station icons, a picture of the floor on each home page (on the .org, a short silent clip of it too, for whoever has not asked for less motion) and, on the .com only, one small script for the form. Nothing is loaded from anybody else's servers, and there are no cookies, no analytics scripts and no trackers in the pages. What is kept is CloudFront's log of each request, for about 90 days, once [the access logs](#the-access-logs) are switched on. How they look, and the rules for changing that, are in [the look of the sites](DESIGN.md).
 
 ## What is where
 
@@ -21,7 +21,7 @@ Both are plain HTML, one small stylesheet, two fonts (Geist and Geist Mono, with
 | [`site/clip.py`](../site/clip.py) | Makes the clip again (needs ffmpeg) |
 | [`site/markup.py`](../site/markup.py) | Turns the guides' Markdown into HTML |
 | [`hosting/contact/handler.py`](../hosting/contact/handler.py) | The form's backend: a small AWS Lambda function that sends one email through Amazon SES |
-| [`hosting/aws_site.py`](../hosting/aws_site.py) | Makes, publishes and removes the sites and the form's backend on AWS |
+| [`hosting/aws_site.py`](../hosting/aws_site.py) | Makes, publishes and removes the sites, their access logs and the form's backend on AWS |
 | [`.github/workflows/site.yml`](../.github/workflows/site.yml) | Builds, checks and publishes both sites when `main` changes |
 | [`tests/test_site.py`](../tests/test_site.py), [`tests/test_contact.py`](../tests/test_contact.py), [`tests/test_hosting_site.py`](../tests/test_hosting_site.py) | Their tests |
 
@@ -93,7 +93,7 @@ python3 hosting/aws_site.py publisher org --repo openfactoryfloor/factory
 python3 hosting/aws_site.py publisher com --repo openfactoryfloor/factory
 ```
 
-`create` makes a private bucket, a certificate proved by a DNS record in the Route 53 zone you name, a CloudFront distribution that alone may read the bucket, and the DNS records for the name and `www.`. It waits for the certificate (usually a few minutes); stopped anywhere, it carries on when run again. Add `--plan` to `create`, `publish`, `contact`, `recipient` or `publisher` to see every command a first run would send, without asking AWS anything.
+`create` makes a private bucket, a certificate proved by a DNS record in the Route 53 zone you name, a CloudFront distribution that alone may read the bucket, and the DNS records for the name and `www.`. It waits for the certificate (usually a few minutes); stopped anywhere, it carries on when run again. Add `--plan` to `create`, `publish`, `contact`, `recipient`, `publisher` or `logs` to see every command a first run would send, without asking AWS anything.
 
 The pages are served over HTTPS only (plain http is sent to https), TLS 1.2 or later, HTTP/2 and HTTP/3, compressed, with HSTS, `nosniff`, no framing, a referrer policy and a strict Content-Security-Policy that lets a page load only the site's own stylesheet, script, pictures and fonts, and on the .org its own clip (`media-src 'self'`, there alone). `/guides/setup/` is served from `guides/setup/index.html`, an address without its last slash is sent to the one with it, and `www.` is sent to the bare name.
 
@@ -141,6 +141,38 @@ What the function does:
 
 Its role may write its own log, update items in its own table of counters (`dynamodb:UpdateItem` on that one table), and send email from the domain's SES identity as `contact@` the site's domain (`ses:SendEmail` on `arn:aws:ses:REGION:ACCOUNT:identity/DOMAIN`, with the condition `ses:FromAddress`), and nothing else.
 
+## The access logs
+
+Each site can keep CloudFront's log of every request made to it, to see how much the sites are read, which pages, and which programs fetch them (search engines and AI agents among them), and to keep the sites working and spot abuse. It is switched on, once for each site, with:
+
+```
+python3 hosting/aws_site.py logs org
+python3 hosting/aws_site.py logs com
+```
+
+**On an existing site, in this order.** The .com's privacy page (`site/src/com-privacy.html`) says what is logged and for how long, and it must never say less than is kept. So the page's words go first: merge the change that brings them, and let the workflow publish it (or `publish com` by hand). Only then run `logs` for each site. For a little while the page says logs are kept before they are; never the other way round.
+
+**What is kept.** One line for each request, as a JSON object: CloudFront's standard fields, in its own order, all but one. That is the date and time, the edge location that served it, the visitor's IP address (and any `X-Forwarded-For` it came with) and port, the method, the host, the address asked for and its query string, the result and how CloudFront answered, the size of the request and the answer, the time taken, the page that linked there (`Referer`), the browser or program's own description of itself (`User-Agent`), the TLS version and cipher, the content type and range. The one left out is `cs(Cookie)`: the sites set no cookies, none is ever logged, and the distribution's own cookie logging stays off (`create` puts it back off if it is turned on by hand). The query string is logged because CloudFront logs it as part of the address; the sites take nothing personal in one (the form sends by `POST`, never in the address).
+
+**Where.** In a second private bucket for each site, `factory-site-NAME-logs-ACCOUNT`, in the same region as the site's own: no public access of any kind, encrypted (SSE-S3), ACLs off, nothing over plain http, tagged as the site's. The files are under `AWSLogs/ACCOUNT/CloudFront/DISTRIBUTION-ID/YYYY/MM/DD/HH/`. CloudFront delivers them through CloudWatch Logs' log delivery ("standard logging (v2)"): a delivery source for the distribution (`factory-site-NAME`), a delivery destination for the bucket (`factory-site-NAME-logs`) and a delivery joining them, all in us-east-1, where CloudFront's must be, whatever region the bucket is in. The older way, set in the distribution itself, needs the bucket's ACLs on; this way does not, and lets the tool choose the fields and the path.
+
+**For how long.** 90 days unless `--days N` says otherwise (1 to 400). Each log is due for removal that many days after it was written, and S3 removes it by itself: S3 counts from the midnight (UTC) after the day it was written, and its removal can lag, usually by up to a day or so, so "about 90 days" is what the privacy page says (any upload left unfinished is removed after a day). A later `logs` without `--days` keeps what was set. If you keep them for another length, change the privacy page first: a test holds the page's number to the tool's default, `LOG_DAYS` in `hosting/aws_site.py`, and `logs` reminds you when you choose another.
+
+**Who can read them.** Only whoever holds the account's own credentials. The bucket's policy lets CloudWatch Logs' delivery service add log files under `AWSLogs/ACCOUNT/`, for this account's deliveries only, and gives nobody leave to read. The publishing role is given nothing of the logs' bucket, and nothing else in this repository reads them.
+
+**Reading them**, with the account's credentials:
+
+```
+aws s3 ls s3://factory-site-org-logs-ACCOUNT/AWSLogs/ACCOUNT/CloudFront/ --recursive
+aws s3 cp s3://factory-site-org-logs-ACCOUNT/AWSLogs/ACCOUNT/CloudFront/DISTRIBUTION-ID/2026/12/07/ ./logs/ --recursive
+```
+
+A file whose name ends `.gz` is compressed: `gunzip` it, or read it with `zcat`. Each line is one request, so `grep` for a crawler's name finds its visits.
+
+**Turning them off.** `logs org --off` removes the delivery, its source and its destination: CloudFront keeps no new logs from then on (it may take a few minutes to stop). The logs already kept stay in the bucket until each lapses, or until `delete` removes the bucket with every log in it. `logs org` switches them on again.
+
+Run again, `logs` makes nothing new: it writes the bucket's settings again as this tool makes them, and puts the delivery's fields and path back if they were changed by hand (AWS says such a change takes effect within 12 hours). It stops, changing nothing, at a bucket, delivery source, destination or delivery of these names that is not its own. `list` says, for each site, whether its logs are on and for how long they are kept.
+
 ## What it costs
 
 In plain words, for two small sites like these:
@@ -149,6 +181,7 @@ In plain words, for two small sites like these:
 - **The certificates:** nothing. Certificates from AWS Certificate Manager used with CloudFront are free.
 - **DNS:** the Route 53 zone you already have. Lookups of alias records that point at CloudFront are not charged for.
 - **The form:** nothing while nobody uses it. A Lambda function and an on-demand DynamoDB table cost nothing standing still, and each message costs a tiny fraction of a penny in Lambda, DynamoDB and SES.
+- **The access logs:** pennies a month at this size: S3's charges for storing a few months of small log files and for the requests that write them, and whatever AWS charges for delivering them. CloudFront itself charges nothing for logging; AWS's guides differ on whether CloudWatch Logs charges for delivering to S3, so read its price page for "vended logs". Each log is removed after about 90 days, so what is stored does not grow past that.
 - **GitHub Actions:** a minute or two of a runner for each change to the guides.
 
 Check AWS's prices for your region; none of this is a quote.
@@ -159,8 +192,9 @@ Check AWS's prices for your region; none of this is a quote.
 |---|---|
 | A publish | Revert the change on `main` (the workflow publishes the reverted pages), or build an older commit and `publish` it by hand. The bucket also keeps older copies of every file for 30 days |
 | The workflow publishing | Delete the site's three repository variables: its step is then skipped. Or disable the workflow in the Actions tab |
+| The access logs | `logs NAME --off`: no new logs are kept. Those already kept stay until each lapses (about 90 days, or what `--days` set), or `delete` removes them with the site |
 | Who receives the form's messages | Run `recipient com` again with another address. To stop all mail, remove the `RECIPIENT` setting from the function in the Lambda console: the form then answers that it cannot take messages |
-| A whole site | `python3 hosting/aws_site.py delete org` says what it would remove, and removes nothing. `delete org --yes --zone ZONE_ID` removes the DNS records that point at it, the distribution (switched off first, which takes CloudFront a while: run it again if it says so), the CloudFront function, header policy and origin access control, the certificate, the bucket and every file in it, the form's function, role and table of counters, and the publishing role. It refuses unless every part is its own |
-| What `delete` leaves | The form's log group (`aws logs delete-log-group --log-group-name /aws/lambda/factory-site-NAME-contact`), the SES identity for the domain and its three DKIM records (other mail from the domain may rely on them: `aws sesv2 delete-email-identity --email-identity DOMAIN`), the DNS record that proved the domain for the certificate (a CNAME whose name starts with an underscore), and GitHub's OpenID Connect provider, which other roles in the account may trust |
+| A whole site | `python3 hosting/aws_site.py delete org` says what it would remove, and removes nothing. `delete org --yes --zone ZONE_ID` removes the DNS records that point at it, the distribution (switched off first, which takes CloudFront a while: run it again if it says so), the CloudFront function, header policy and origin access control, the certificate, the bucket and every file in it, the form's function, role and table of counters, the publishing role, the access logs' delivery (first, so no new logs arrive), and the logs' bucket with every log in it (copy any you want to keep first: once the bucket is gone they cannot be read again). Without `--yes` it says all this, the logs' bucket by name. It refuses unless every part is its own |
+| What `delete` leaves | The form's log group (`aws logs delete-log-group --log-group-name /aws/lambda/factory-site-NAME-contact`), the SES identity for the domain and its three DKIM records (other mail from the domain may rely on them: `aws sesv2 delete-email-identity --email-identity DOMAIN`), the DNS record that proved the domain for the certificate (a CNAME whose name starts with an underscore), and GitHub's OpenID Connect provider, which other roles in the account may trust. It leaves nothing of the access logs: their delivery, their bucket and every log in it go with the site |
 
 Everything the tool makes is named `factory-site-NAME…` and tagged `project=factory` and `factory-site=NAME` (or, where AWS allows no tags, says so in its description), so it can always be found and told apart from anything else in the account.

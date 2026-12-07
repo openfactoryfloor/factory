@@ -7,6 +7,7 @@ published and taken away the same way every time. See docs/SITES.md.
     python3 hosting/aws_site.py contact com --zone ZONEID [--per-hour 20] [--per-day 100] [--plan]
     python3 hosting/aws_site.py recipient com [--plan]          (reads the address from standard input)
     python3 hosting/aws_site.py publisher org --repo openfactoryfloor/factory [--subject-prefix PREFIX] [--make-provider] [--plan]
+    python3 hosting/aws_site.py logs org [--days 90] [--plan]      or      logs org --off [--plan]
     python3 hosting/aws_site.py list
     python3 hosting/aws_site.py delete org [--yes]
 
@@ -48,11 +49,23 @@ matches. If GitHub Actions is refused with "Not authorized to perform sts:Assume
 uses GitHub's subject that carries numeric ids: find it with `gh api repos/OWNER/REPO/actions/oidc/customization/sub`
 and pass its `sub_claim_prefix` (such as repo:OWNER@123/REPO@456) as `--subject-prefix`. This tool never asks GitHub.
 
-`delete NAME` says what it would remove and removes nothing; `delete NAME --yes [--zone ZONEID]` removes it all, in a
-safe order, and only if every part is this tool's own (with --zone, the A and AAAA records that point at it too). It leaves the log group, the DNS record that proved the certificate and
-GitHub's OIDC provider, and says so.
+`logs NAME [--days N]` keeps the site's access logs: a second PRIVATE bucket, `factory-site-NAME-logs-ACCOUNT` (no
+public access of any kind, encrypted, ACLs off, nothing over plain http, every log due for removal N days after it
+was written, which S3 does by itself, usually within a day or so of that: 90 unless --days says otherwise, at most 400; a later run without --days keeps what was set), and
+CloudFront's standard logging (v2) delivering to it through CloudWatch Logs' delivery (a delivery source for the
+distribution, a delivery destination for the bucket and a delivery joining them, all in us-east-1, where CloudFront's
+are). Each request's time, address asked for and query string, result, size, the visitor's IP address, the page that
+linked there and the browser or program's own description of itself are logged; cookies never are. Only whoever holds
+the account's own credentials can read them: the bucket's policy lets the log delivery service add files and nobody
+read them, and the publishing role is given nothing of it. `logs NAME --off` removes the delivery: no new logs are
+kept; those already kept stay until they lapse, or until `delete` removes the bucket.
 
-`--plan` (create, publish, contact, recipient, publisher) asks AWS nothing at all and changes nothing: it prints every `aws`
+`delete NAME` says what it would remove and removes nothing; `delete NAME --yes [--zone ZONEID]` removes it all, in a
+safe order, and only if every part is this tool's own (with --zone, the A and AAAA records that point at it too),
+the logs' delivery, their bucket and every log in it among them. It leaves the form's log group, the DNS record that
+proved the certificate and GitHub's OIDC provider, and says so.
+
+`--plan` (create, publish, contact, recipient, publisher, logs) asks AWS nothing at all and changes nothing: it prints every `aws`
 command a first run would send, in order, as an account in which nothing of the site is there yet would answer.
 """
 from __future__ import annotations
@@ -99,6 +112,20 @@ RUNTIME = "python3.13"
 PUBLIC = serverless.PUBLIC                               # the two leaves that make a function URL public, first the one that opens nothing by itself
 SES_LEAVE, LOG_LEAVE, SITE_LEAVE, COUNT_LEAVE = "send-as-contact", "write-own-log", "publish-own-site", "count-own-messages"
 PER_HOUR, PER_DAY = 20, 100                              # what the form may send, at most, unless `contact` is told otherwise
+# The access logs (`logs`). How long they are kept unless told otherwise: the .com's privacy page says this number,
+# and a test holds the two together.
+LOG_DAYS, LOG_DAYS_MOST = 90, 400
+LOG_REGION = "us-east-1"                                 # CloudFront's log delivery is set up here, wherever the bucket is
+# What is logged of each request: CloudFront's standard fields, in its own order, all but cs(Cookie). The sites set
+# no cookies, and none is ever logged. (The query string, cs-uri-query, is a standard field: the sites take nothing
+# personal in one.)
+LOG_FIELDS = ("date", "time", "x-edge-location", "sc-bytes", "c-ip", "cs-method", "cs(Host)", "cs-uri-stem", "sc-status", "cs(Referer)", "cs(User-Agent)",
+              "cs-uri-query", "x-edge-result-type", "x-edge-request-id", "x-host-header", "cs-protocol", "cs-bytes", "time-taken", "x-forwarded-for",
+              "ssl-protocol", "ssl-cipher", "x-edge-response-result-type", "cs-protocol-version", "fle-status", "fle-encrypted-fields", "c-port",
+              "time-to-first-byte", "x-edge-detailed-result-type", "sc-content-type", "sc-content-len", "sc-range-start", "sc-range-end")
+LOG_FORMAT = "json"                                      # one JSON object a line: no field can run into the next (AWS cannot change it once made)
+LOG_SUFFIX = "{DistributionId}/{yyyy}/{MM}/{dd}/{HH}"    # under AWSLogs/ACCOUNT/CloudFront/, which CloudFront puts first by itself
+LOG_PART = {"Key": "factory-site-part", "Value": "logs"}       # what tells the logs' bucket from a site's own
 # EVERYTHING this tool ever asks of AWS, service by service. A command that is not here is refused by the tool's
 # own hand before it is run, whatever is written further down. It cannot read an object, run a function, send an
 # email, or ask anything of a service that is not named. (Beside these it asks
@@ -107,7 +134,7 @@ ASKS = {
     "sts": ("get-caller-identity",),
     "s3api": ("head-bucket", "get-bucket-tagging", "create-bucket", "put-public-access-block", "put-bucket-encryption", "put-bucket-versioning",
               "put-bucket-lifecycle-configuration", "put-bucket-tagging", "put-bucket-policy", "list-objects-v2", "put-object", "delete-objects",
-              "list-object-versions", "delete-bucket"),
+              "list-object-versions", "delete-bucket", "get-bucket-lifecycle-configuration"),
     "cloudfront": ("list-distributions", "get-distribution", "get-distribution-config", "list-tags-for-resource", "create-distribution-with-tags",
                    "update-distribution", "delete-distribution", "create-invalidation",
                    "list-origin-access-controls", "get-origin-access-control", "create-origin-access-control", "delete-origin-access-control",
@@ -123,7 +150,9 @@ ASKS = {
                "delete-function-url-config", "delete-function"),
     "iam": ("get-role", "list-role-policies", "list-attached-role-policies", "create-role", "put-role-policy", "update-assume-role-policy",
             "delete-role-policy", "delete-role", "list-open-id-connect-providers", "create-open-id-connect-provider"),
-    "logs": ("describe-log-groups", "list-tags-for-resource", "create-log-group", "put-retention-policy"),
+    "logs": ("describe-log-groups", "list-tags-for-resource", "create-log-group", "put-retention-policy",
+             "get-delivery-source", "get-delivery-destination", "describe-deliveries", "put-delivery-source", "put-delivery-destination", "create-delivery",
+             "update-delivery-configuration", "delete-delivery", "delete-delivery-source", "delete-delivery-destination"),
 }
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
          ".xml": "application/xml", ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8", ".json": "application/json", ".png": "image/png", ".ico": "image/x-icon",
@@ -216,6 +245,30 @@ def publisher_name(name: str) -> str:
 
 def log_name(name: str) -> str:
     return "/aws/lambda/" + contact_name(name)
+
+
+def logs_bucket_name(name: str, account: str) -> str:
+    """The bucket the site's access logs are kept in."""
+    return f"{PREFIX}{name}-logs-{account}"
+
+
+def delivery_source_name(name: str) -> str:
+    return thing_name(name)
+
+
+def delivery_destination_name(name: str) -> str:
+    return f"{PREFIX}{name}-logs"
+
+
+def logs_tags(name: str) -> list[dict]:
+    return [*tags(name), LOG_PART]
+
+
+def logs_ours(found, name: str) -> bool:
+    """Tagged as this site's logs' bucket: the site's tags and the part's."""
+    if isinstance(found, dict):
+        found = [{"Key": k, "Value": v} for k, v in found.items()]
+    return ours(found, name) and any(isinstance(t, dict) and t.get("Key") == LOG_PART["Key"] and t.get("Value") == LOG_PART["Value"] for t in found or [])
 
 
 def names(domain: str, www: bool) -> list[str]:
@@ -336,7 +389,9 @@ def shape(config: dict) -> dict:
             "errors": sorted((e.get("ErrorCode"), e.get("ResponsePagePath"), str(e.get("ResponseCode"))) for e in (config.get("CustomErrorResponses") or {}).get("Items") or []),
             "cert": (cert.get("ACMCertificateArn"), cert.get("SSLSupportMethod"), cert.get("MinimumProtocolVersion")), "http": config.get("HttpVersion"),
             "ipv6": config.get("IsIPV6Enabled"), "enabled": config.get("Enabled"), "comment": config.get("Comment"), "waf": config.get("WebACLId") or "",
-            "behaviours": others}
+            "behaviours": others,
+            # The distribution's own (legacy) logging stays off, and cookies are never logged: `logs` delivers through CloudWatch Logs instead.
+            "logging": (bool((config.get("Logging") or {}).get("Enabled")), bool((config.get("Logging") or {}).get("IncludeCookies")))}
 
 
 # Finding what is there. Each answers what it found, or None, and stops everything at a thing of the site's name
@@ -1060,6 +1115,169 @@ def publisher(aws: Aws, name: str, repo: str, make_provider: bool, prefix: str |
     return 0
 
 
+# The access logs.
+
+def logs_rule(days: int) -> dict:
+    """Every log removed by S3 itself `days` after it was written (and any older copy a day after, should versioning
+    ever be switched on by hand); an upload left unfinished removed after a day."""
+    return {"ID": "lapse", "Status": "Enabled", "Filter": {}, "Expiration": {"Days": days}, "NoncurrentVersionExpiration": {"NoncurrentDays": 1},
+            "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}
+
+
+def logs_policy(bucket: str, account: str) -> dict:
+    """The logs' bucket's policy: CloudWatch Logs' delivery service may add log files under AWSLogs/ACCOUNT/, for this
+    account's delivery sources only, and nothing more (the statement AWS itself would write, in the words of "Logs
+    sent to Amazon S3", CloudWatch Logs User Guide). Nobody is given leave to read: that is for the account's own
+    credentials. And nothing over plain http."""
+    return {"Version": "2012-10-17", "Statement": [
+        {"Sid": "AWSLogDeliveryWrite", "Effect": "Allow", "Principal": {"Service": "delivery.logs.amazonaws.com"}, "Action": "s3:PutObject",
+         "Resource": f"arn:aws:s3:::{bucket}/AWSLogs/{account}/*",
+         "Condition": {"StringEquals": {"s3:x-amz-acl": "bucket-owner-full-control", "aws:SourceAccount": account},
+                       "ArnLike": {"aws:SourceArn": f"arn:aws:logs:{LOG_REGION}:{account}:delivery-source:*"}}},
+        {"Sid": "OnlyOverTLS", "Effect": "Deny", "Principal": "*", "Action": "s3:*", "Resource": [f"arn:aws:s3:::{bucket}", f"arn:aws:s3:::{bucket}/*"],
+         "Condition": {"Bool": {"aws:SecureTransport": "false"}}}]}
+
+
+def logs_bucket_state(aws: Aws, name: str, account: str) -> tuple[str, int | None]:
+    """(how the logs' bucket stands: "absent", "ours" or "unfinished", as for the site's bucket; how many days it
+    keeps a log, if it says)."""
+    bucket, owner = logs_bucket_name(name, account), ("--expected-bucket-owner", account)
+    if aws("s3api", "head-bucket", "--bucket", bucket, *owner, missing=("404", "Not Found", "NoSuchBucket")) is None:
+        return "absent", None
+    held = (aws("s3api", "get-bucket-tagging", "--bucket", bucket, *owner, missing=("NoSuchTagSet",)) or {}).get("TagSet") or []
+    if not logs_ours(held, name):
+        inside = aws("s3api", "list-object-versions", "--bucket", bucket, *owner, "--max-items", "1")
+        if held or inside.get("Versions") or inside.get("DeleteMarkers"):
+            raise NotOurs(f"There is already a bucket called {bucket} that this tool did not make for the site {name}'s logs (it is not tagged project=factory, "
+                          f"factory-site={name}, factory-site-part=logs). Nothing was changed.")
+        return "unfinished", None
+    rules = (aws("s3api", "get-bucket-lifecycle-configuration", "--bucket", bucket, *owner, missing=("NoSuchLifecycleConfiguration",)) or {}).get("Rules") or []
+    days = next(((r.get("Expiration") or {}).get("Days") for r in rules if r.get("ID") == "lapse" and r.get("Status") == "Enabled"), None)
+    return "ours", days
+
+
+def logs_delivery(aws: Aws, name: str, account: str, dist_arn: str | None = None) -> dict:
+    """The log delivery's three parts as they are: {"source", "destination", "deliveries"}. A part of their names
+    that is not this tool's, or that leads anywhere but this site's distribution (`dist_arn`, when the site has one)
+    and its logs' bucket, stops everything."""
+    where = ("--region", LOG_REGION)
+    source = aws("logs", "get-delivery-source", "--name", delivery_source_name(name), *where, missing=("ResourceNotFoundException",))
+    source = (source or {}).get("deliverySource") if source is not None else None
+    if source is not None and not ours(source.get("tags"), name):
+        raise NotOurs(f"There is already a log delivery source called {delivery_source_name(name)} (us-east-1) that this tool did not make. Nothing was changed.")
+    if source is not None and dist_arn and (source.get("resourceArns") or []) != [dist_arn]:
+        raise NotOurs(f"The log delivery source {delivery_source_name(name)} (us-east-1) is for another distribution, not the site {name}'s. Nothing was changed: "
+                      "look at it in the CloudFront console (Logging) or remove it by hand.")
+    destination = aws("logs", "get-delivery-destination", "--name", delivery_destination_name(name), *where, missing=("ResourceNotFoundException",))
+    destination = (destination or {}).get("deliveryDestination") if destination is not None else None
+    bucket_arn = f"arn:aws:s3:::{logs_bucket_name(name, account)}"
+    if destination is not None and (not ours(destination.get("tags"), name)
+                                    or ((destination.get("deliveryDestinationConfiguration") or {}).get("destinationResourceArn") or "").rstrip("/") != bucket_arn):
+        raise NotOurs(f"There is already a log delivery destination called {delivery_destination_name(name)} (us-east-1) that this tool did not make, "
+                      f"or that leads somewhere other than {logs_bucket_name(name, account)}. Nothing was changed.")
+    deliveries = []
+    if source is not None:
+        for one in aws("logs", "describe-deliveries", "--delivery-source-names", delivery_source_name(name), *where).get("deliveries") or []:
+            if one.get("deliverySourceName") != delivery_source_name(name):
+                continue
+            if not ours(one.get("tags"), name) or not destination or one.get("deliveryDestinationArn") != destination.get("arn"):
+                raise NotOurs(f"The site {name}'s log delivery source sends logs somewhere this tool did not set up (delivery {one.get('id')}). Nothing was changed.")
+            deliveries.append(one)
+    return {"source": source, "destination": destination, "deliveries": deliveries}
+
+
+def logs_differ(delivery: dict) -> bool:
+    """Whether a delivery of this tool's logs other fields, or to another path, than it now asks for."""
+    held = delivery.get("s3DeliveryConfiguration") or {}
+    return (tuple(delivery.get("recordFields") or ()) != LOG_FIELDS or not (held.get("suffixPath") or "").endswith(LOG_SUFFIX)
+            or bool(held.get("enableHiveCompatiblePath")))
+
+
+def logs_on(aws: Aws, name: str, days: int | None) -> int:
+    account, region = account_and_region(aws)
+    dist = find_distribution(aws, name)
+    if dist is None:
+        raise Stop(f"There is no site called {name} here yet: make it with `create {name} …` first.")
+    bucket, owner, where = logs_bucket_name(name, account), ("--expected-bucket-owner", account), ("--region", LOG_REGION)
+    # Asked first, only asked: anything of these names that is not this tool's stops everything here.
+    state, held_days = logs_bucket_state(aws, name, account)
+    parts = logs_delivery(aws, name, account, dist["arn"])
+    if parts["destination"] is not None and parts["destination"].get("outputFormat") not in (None, LOG_FORMAT):
+        raise Stop(f"The site {name}'s log delivery destination writes {parts['destination'].get('outputFormat')}, not {LOG_FORMAT}, and AWS cannot change that in place. "
+                   f"Nothing was changed: run `logs {name} --off`, then this again.")
+    keep = days or held_days or LOG_DAYS
+    # MADE FROM HERE ON. The bucket first, with its policy, so the delivery has somewhere to write from the start.
+    if state == "absent":
+        aws("s3api", "create-bucket", "--bucket", bucket, "--object-ownership", "BucketOwnerEnforced",
+            *(["--create-bucket-configuration", f"LocationConstraint={region}"] if region != "us-east-1" else []))
+    aws("s3api", "put-public-access-block", "--bucket", bucket, *owner, "--public-access-block-configuration",
+        "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true")
+    aws("s3api", "put-bucket-encryption", "--bucket", bucket, *owner, "--server-side-encryption-configuration",
+        json.dumps({"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": True}]}))
+    aws("s3api", "put-bucket-lifecycle-configuration", "--bucket", bucket, *owner, "--lifecycle-configuration", json.dumps({"Rules": [logs_rule(keep)]}))
+    aws("s3api", "put-bucket-policy", "--bucket", bucket, *owner, "--policy", json.dumps(logs_policy(bucket, account)))
+    if state != "ours":
+        aws("s3api", "put-bucket-tagging", "--bucket", bucket, *owner, "--tagging", json.dumps({"TagSet": logs_tags(name)}))
+        aws.say(f"Made the bucket {bucket} for the site's logs: private, encrypted, nobody may read it but the account's own credentials." if state == "absent"
+                else f"Finished the bucket {bucket}, which an earlier run made.")
+    elif held_days != keep:
+        aws.say(f"Logs are now kept about {keep} days" + (f" (they were kept about {held_days})." if held_days else "."))
+    marks = ",".join(f"{t['Key']}={t['Value']}" for t in tags(name))
+    if parts["source"] is None:
+        aws("logs", "put-delivery-source", "--name", delivery_source_name(name), "--resource-arn", dist["arn"], "--log-type", "ACCESS_LOGS", "--tags", marks, *where)
+    destination_arn = (parts["destination"] or {}).get("arn") or f"arn:aws:logs:{LOG_REGION}:{account}:delivery-destination:{delivery_destination_name(name)}"
+    if parts["destination"] is None:
+        aws("logs", "put-delivery-destination", "--name", delivery_destination_name(name), "--output-format", LOG_FORMAT,
+            "--delivery-destination-configuration", f"destinationResourceArn=arn:aws:s3:::{bucket}", "--tags", marks, *where)
+    where_to = json.dumps({"suffixPath": LOG_SUFFIX, "enableHiveCompatiblePath": False})
+    if not parts["deliveries"]:
+        aws("logs", "create-delivery", "--delivery-source-name", delivery_source_name(name), "--delivery-destination-arn", destination_arn,
+            "--record-fields", *LOG_FIELDS, "--s3-delivery-configuration", where_to, "--tags", marks, *where)
+        aws.say(f"CloudFront now delivers the site {name}'s access logs to {bucket}. The first arrive within a few minutes of the first visits.")
+    else:
+        for one in parts["deliveries"]:
+            if logs_differ(one):
+                aws("logs", "update-delivery-configuration", "--id", one["id"], "--record-fields", *LOG_FIELDS, "--s3-delivery-configuration", where_to, *where)
+                aws.say(f"Put the site {name}'s log delivery back to the fields and path this tool sets (AWS says changes take effect within 12 hours).")
+    aws.say(f"The site {name}'s access logs are on, kept about {keep} days in {bucket} (under AWSLogs/{account}/CloudFront/{dist['id']}/, by year, month, day and hour): "
+            f"each is due for removal {keep} days after it was written, and S3 removes it by itself, usually within a day or so of that. Each line is one request: its time, the address asked for and its query string, the result and size, the visitor's IP address, "
+            "the page that linked there and the browser or program's own description of itself. Never cookies.")
+    aws.say("Only the account's own credentials can read them; the publishing role cannot. To read them: "
+            f"aws s3 ls s3://{bucket}/AWSLogs/{account}/CloudFront/ --recursive   and   aws s3 cp s3://{bucket}/KEY .")
+    if keep != LOG_DAYS:
+        aws.say(f"The .com's privacy page says logs are kept about {LOG_DAYS} days. They are now kept about {keep}: change the page (site/src/com-privacy.html) to say so.")
+    aws.say(f"To stop keeping them: python3 hosting/aws_site.py logs {name} --off")
+    return 0
+
+
+def logs_off(aws: Aws, name: str) -> int:
+    account = aws.account()
+    state, held_days = logs_bucket_state(aws, name, account)
+    dist = find_distribution(aws, name)
+    parts = logs_delivery(aws, name, account, dist["arn"] if dist else None)
+    if logs_remove_delivery(aws, name, parts):
+        aws.say(f"The site {name}'s access logs are off: CloudFront delivers no new ones (it can take it a few minutes to stop).")
+    else:
+        aws.say(f"The site {name}'s access logs were already off. Nothing was changed.")
+    if state != "absent":
+        aws.say(f"The logs already kept stay in {logs_bucket_name(name, account)} until each lapses"
+                + (f" (each is due for removal {held_days} days after it was written)" if held_days else "") + f", or until `delete {name} --yes` removes the bucket and every log in it.")
+    return 0
+
+
+def logs_remove_delivery(aws: Aws, name: str, parts: dict) -> bool:
+    """The delivery first (logs stop), then its source and its destination, as AWS says to remove them. -> whether
+    there was anything to remove."""
+    where = ("--region", LOG_REGION)
+    for one in parts["deliveries"]:
+        aws("logs", "delete-delivery", "--id", one["id"], *where, missing=("ResourceNotFoundException",))
+    if parts["source"] is not None:
+        aws("logs", "delete-delivery-source", "--name", delivery_source_name(name), *where, missing=("ResourceNotFoundException",))
+    if parts["destination"] is not None:
+        aws("logs", "delete-delivery-destination", "--name", delivery_destination_name(name), *where, missing=("ResourceNotFoundException",))
+    return bool(parts["deliveries"] or parts["source"] is not None or parts["destination"] is not None)
+
+
 # Seeing and taking away.
 
 def survey(aws: Aws, name: str) -> dict:
@@ -1070,10 +1288,12 @@ def survey(aws: Aws, name: str) -> dict:
     domain = None
     if cert:
         domain = ((aws("acm", "describe-certificate", "--certificate-arn", cert, "--region", CERT_REGION).get("Certificate") or {}).get("DomainName"))
+    logs_bucket, logs_days = logs_bucket_state(aws, name, account)
     return {"account": account, "region": region, "bucket": bucket_state(aws, name, account), "distribution": dist, "cert": cert, "domain": domain,
             "oac": find_oac(aws, name), "function": find_function(aws, name), "policy": find_policy(aws, name),
             "contact": function_there(aws, name), "contact_role": role_there(aws, contact_name(name), name, (LOG_LEAVE, SES_LEAVE, COUNT_LEAVE)),
-            "table": table_there(aws, name) != "absent", "publisher": role_there(aws, publisher_name(name), name, (SITE_LEAVE,))}
+            "table": table_there(aws, name) != "absent", "publisher": role_there(aws, publisher_name(name), name, (SITE_LEAVE,)),
+            "logs_bucket": logs_bucket, "logs_days": logs_days, "logs": logs_delivery(aws, name, account, dist["arn"] if dist else None)}
 
 
 def show(aws: Aws) -> int:
@@ -1087,12 +1307,20 @@ def show(aws: Aws) -> int:
                 found.append((name, one))
     if not found:
         aws.say("No sites here yet.")
+    account = aws.account() if found else None
     for name, one in sorted(found, key=lambda f: f[0]):
         form = aws("lambda", "get-function-configuration", "--function-name", contact_name(name), missing=("ResourceNotFoundException",))
         aliases = ", ".join((one.get("Aliases") or {}).get("Items") or []) or "(no name yet)"
         has = bool((((form or {}).get("Environment") or {}).get("Variables") or {}).get("RECIPIENT"))      # only whether there is one: never who
+        try:
+            state, days = logs_bucket_state(aws, name, account)
+            logging = bool(logs_delivery(aws, name, account, one["ARN"])["deliveries"])
+            kept = f", kept about {days} days" if days else ""
+            logs = f"  logs: on{kept}" if logging else f"  logs: off (earlier ones kept{kept})" if state != "absent" else "  logs: off"
+        except NotOurs:
+            logs = "  logs: something of their names is not this tool's (`logs` says what)"
         aws.say(f"{name:<12} {aliases:<44} {one['Id']:<16} {one.get('Status', ''):<11} {'on' if one.get('Enabled') else 'OFF'}"
-                + (f"  form: yes, recipient: {'yes' if has else 'no'}" if form else "  form: no"))
+                + (f"  form: yes, recipient: {'yes' if has else 'no'}" if form else "  form: no") + logs)
     return 0
 
 
@@ -1103,14 +1331,22 @@ def delete(aws: Aws, name: str, yes: bool, zone: str | None = None, tries: int =
     held = [what for what, there in (("distribution", parts["distribution"]), ("certificate", parts["cert"]), ("bucket", parts["bucket"] != "absent"),
                                      ("origin access control", parts["oac"]), ("CloudFront function", parts["function"]), ("response-headers policy", parts["policy"]),
                                      ("form function", parts["contact"]), ("form role", parts["contact_role"]), ("form's table of counters", parts["table"]),
-                                     ("publisher role", parts["publisher"])) if there]
+                                     ("publisher role", parts["publisher"]),
+                                     ("access-log delivery", parts["logs"]["source"] is not None or parts["logs"]["destination"] is not None or parts["logs"]["deliveries"]),
+                                     ("access-log bucket", parts["logs_bucket"] != "absent")) if there]
+    logs_bucket = logs_bucket_name(name, account)
     if not held:
         raise Stop(f"There is no site called {name} here. Nothing was removed.")
     if not yes:
         aws.say(f"The site {name} has: {', '.join(held)}. Every part is this tool's own.")
         aws.say(f"`delete {name} --yes` removes them all: its DNS records, the distribution (switched off first, which takes CloudFront some minutes), the bucket and EVERY file in it "
-                "(every older copy too), the certificate, the form's function, role and table of counters, and the publisher role. Nothing was removed.")
+                "(every older copy too), the certificate, the form's function, role and table of counters, the publisher role"
+                + (f", the access logs' delivery, and their bucket {logs_bucket} with EVERY log in it (they cannot be read again once it is gone: "
+                   f"copy any you want to keep first, with aws s3 cp s3://{logs_bucket}/ . --recursive)" if parts["logs_bucket"] != "absent" else
+                   ", and the access logs' delivery" if "access-log delivery" in held else "") + ". Nothing was removed.")
         return 0
+    if logs_remove_delivery(aws, name, parts["logs"]):      # first: no new logs from here on
+        aws.say("Removed the access logs' delivery.")
     dist = parts["distribution"]
     if dist:
         # Its names first, so nothing points at a distribution that is going: only records that point at it.
@@ -1151,16 +1387,18 @@ def delete(aws: Aws, name: str, yes: bool, zone: str | None = None, tries: int =
         aws("cloudfront", "delete-origin-access-control", "--id", parts["oac"]["Id"], "--if-match", etag)
     if parts["cert"]:
         aws("acm", "delete-certificate", "--certificate-arn", parts["cert"], "--region", CERT_REGION)
-    if parts["bucket"] != "absent":
+    for there, one in ((parts["bucket"], bucket), (parts["logs_bucket"], logs_bucket)):
+        if there == "absent":
+            continue
         owner = ("--expected-bucket-owner", account)
         while True:
-            inside = aws("s3api", "list-object-versions", "--bucket", bucket, *owner, "--max-items", "1000")
+            inside = aws("s3api", "list-object-versions", "--bucket", one, *owner, "--max-items", "1000")
             objects = [{"Key": v["Key"], "VersionId": v["VersionId"]} for v in (inside.get("Versions") or []) + (inside.get("DeleteMarkers") or [])]
             if not objects:
                 break
-            aws("s3api", "delete-objects", "--bucket", bucket, *owner, "--delete", json.dumps({"Objects": objects, "Quiet": True}))
-        aws("s3api", "delete-bucket", "--bucket", bucket, *owner)
-        aws.say(f"Emptied and removed the bucket {bucket}.")
+            aws("s3api", "delete-objects", "--bucket", one, *owner, "--delete", json.dumps({"Objects": objects, "Quiet": True}))
+        aws("s3api", "delete-bucket", "--bucket", one, *owner)
+        aws.say(f"Emptied and removed the bucket {one}" + (", and every access log in it." if one == logs_bucket else "."))
     if parts["contact"]:
         fn = contact_name(name)
         if aws("lambda", "get-function-url-config", "--function-name", fn, missing=("ResourceNotFoundException",)) is not None:
@@ -1244,6 +1482,9 @@ class Pretend:
             })
         if self.form:
             answers["lambda get-function"] = {"Configuration": {"PackageType": "Zip"}, "Tags": {"project": "factory", "factory-site": name}}
+        answers["logs describe-deliveries"] = {"deliveries": []}
+        if "--bucket" in args and args[args.index("--bucket") + 1] == logs_bucket_name(name, self.ACCOUNT) and what in ("s3api head-bucket", "s3api get-bucket-tagging"):
+            return Ran(code=254, err="(--plan) 404 Not Found NoSuchBucket")      # the logs' bucket is not there yet, whatever else is
         if what == "acm describe-certificate":           # asked for the record that proves the domain, then issued
             proof = {"Name": f"_PROOF.{self.domain}.", "Type": "CNAME", "Value": "_PROOF.acm-validations.aws."}
             return Ran({"Certificate": {"Status": "PENDING_VALIDATION", "DomainValidationOptions": [{"ResourceRecord": proof}]}} if self.asked[what] == 1 else {"Certificate": {"Status": "ISSUED"}})
@@ -1322,6 +1563,11 @@ def main(argv: list[str] | None = None, aws: Aws | None = None, stdin=None) -> i
                      "when GitHub gives it a subject with numeric ids (repo:OWNER@ID/REPO@ID)")
     pub.add_argument("--make-provider", action="store_true", help="add GitHub Actions' OpenID Connect provider to the account if it has none")
     pub.add_argument("--plan", action="store_true", help="ask AWS nothing and change nothing")
+    kept = sub.add_parser("logs", help="keep a site's access logs, in a private bucket of their own, for a number of days; or, with --off, stop")
+    kept.add_argument("name")
+    kept.add_argument("--days", type=int, default=None, help=f"how many days each log is kept before S3 removes it (1 to {LOG_DAYS_MOST}; default {LOG_DAYS}, or what it was set to before)")
+    kept.add_argument("--off", action="store_true", help="stop keeping new logs (those already kept stay until they lapse, or until `delete` removes their bucket)")
+    kept.add_argument("--plan", action="store_true", help="ask AWS nothing and change nothing")
     gone = sub.add_parser("delete", help="say what a site has; with --yes, remove it all")
     gone.add_argument("name")
     gone.add_argument("--yes", action="store_true", help="remove it, bucket and files and all")
@@ -1371,6 +1617,14 @@ def main(argv: list[str] | None = None, aws: Aws | None = None, stdin=None) -> i
             if args.plan:
                 aws = planned(aws, site=True, name=args.name)
             return publisher(aws, args.name, args.repo, args.make_provider, prefix)
+        if args.what == "logs":
+            if args.off and args.days is not None:
+                raise Stop("--off stops the logs; --days says how long they are kept. Give one or the other.")
+            if args.days is not None and not 1 <= args.days <= LOG_DAYS_MOST:
+                raise Stop(f"--days is a whole number from 1 to {LOG_DAYS_MOST}.")
+            if args.plan:
+                aws = planned(aws, site=True, name=args.name)
+            return logs_off(aws, args.name) if args.off else logs_on(aws, args.name, args.days)
         return delete(aws, args.name, args.yes, args.zone or None)
     except Stop as e:
         print(str(e), file=sys.stderr)

@@ -406,7 +406,26 @@ class NoneHere(unittest.TestCase):
         self.assertIn('document.getElementById("floors-more").addEventListener("click", loadMore);', page)
         self.assertIn('if (now === "not_yet")', page)
         self.assertIn("What is shown is kept.", page)
+        # Followed by itself three times at most, then the person is asked (tried in a browser: see the commit).
+        self.assertIn("const FOLLOW_ON = 3;", page)
+        self.assertEqual(page.count("i < FOLLOW_ON"), 3)
+        self.assertNotIn("i < 40", page)
+        self.assertIn('<section id="looking" hidden aria-labelledby="looking-title">', page)
+        self.assertIn('<button id="looking-further" type="button">Look further</button>', page)
+        self.assertIn('document.getElementById("looking-further").addEventListener("click", lookFurther);', page)
+        # A busy button keeps the keyboard's focus: never `disabled` while it loads.
+        load_more = page[page.index("async function loadMore()"):page.index("async function startAgain()")]
+        further = page[page.index("async function lookFurther()"):page.index('document.getElementById("looking-further").addEventListener')]
+        for body in (load_more, further):
+            self.assertNotIn(".disabled", body)
+            self.assertIn("busy(button, true)", body)
+        self.assertIn('button:disabled, button[aria-disabled="true"] { opacity: .5; cursor: default; }', page)
+        # A 409 lists the projects again from the start; a link is asked about before empty pages are followed.
+        self.assertIn("if (e.restart) { await startAgain(); return; }", page)
+        self.assertLess(page.index("if (me && me.listed) await linkedFloor();"), page.index("for (let i = 0; !floors.length && floorsNext && i < FOLLOW_ON; i++) {      // (still looking"))
+        self.assertIn('[data-drawing="transit"] .meta button, [data-drawing="transit"] #floors-more { min-height: 44px;', page)
         self.assertNotIn("innerHTML", page[page.index("let floorsNext"):page.index("async function linkedFloor")])
+        self.assertNotIn("innerHTML", page[page.index("async function startAgain()"):page.index('document.getElementById("looking-further").addEventListener')])
 
 
 class RecordsMidPaging(unittest.TestCase):

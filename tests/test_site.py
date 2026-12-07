@@ -953,9 +953,13 @@ class Privacy(unittest.TestCase):
     def test_the_days_the_page_says_are_the_days_the_tool_keeps(self):
         days = self.tool().LOG_DAYS
         self.assertEqual({int(n) for n in re.findall(r"(\d+) days", self.page())}, {days}, "change the page and LOG_DAYS together")
-        self.assertIn(f"kept for {days} days and then deleted by itself", self.page())
+        # S3 removes a log once it is due (from the midnight after the day), and can lag: the page promises no exact day.
+        self.assertIn(f"kept for about {days} days: after {days} days it is due to be deleted, which the storage service does by itself, usually within a day or so", self.page())
         description = (ROOT / "site" / "src" / "com-privacy.html").read_text().split("---", 1)[0]
-        self.assertIn(f"for {days} days", description)
+        self.assertIn(f"for about {days} days", description)
+        llms = built()["com"]["llms.txt"].decode()
+        self.assertIn(f"for about {days} days", llms)
+        self.assertNotRegex(self.page() + description + llms, r"(?<!about )\b\d+ days and then|for \d+ days")
 
     def test_the_page_says_what_is_logged_and_never_that_nothing_is(self):
         page = self.page()
@@ -966,8 +970,36 @@ class Privacy(unittest.TestCase):
             self.assertNotIn(never, page)
         tool = self.tool()
         self.assertNotIn("cs(Cookie)", tool.LOG_FIELDS)
-        for logged in ("c-ip", "cs(User-Agent)", "cs(Referer)", "cs-uri-stem", "cs-uri-query", "sc-status", "date", "time"):
-            self.assertIn(logged, tool.LOG_FIELDS)
+
+    # Every field `logs` keeps, and the words on the page that say it is kept. A field added to LOG_FIELDS fails here
+    # until the page says it (and it is added below).
+    SAYS = {
+        "date": "the time", "time": "the time",
+        "cs-uri-stem": "the page asked for", "cs-uri-query": 'anything after a "?" in its address',
+        "cs(Host)": "the site name it was asked of", "x-host-header": "the site name it was asked of",
+        "cs-method": "how it was asked (the method and protocol)", "cs-protocol": "how it was asked (the method and protocol)",
+        "cs-protocol-version": "how it was asked (the method and protocol)",
+        "c-ip": "your IP address", "c-port": "the port your connection came from",
+        "x-forwarded-for": "an address passed on by a proxy, if you come through one",
+        "x-edge-location": "which of the delivery service's locations served the request (which says roughly what part of the world you are in)",
+        "ssl-protocol": "the kind of secure connection used", "ssl-cipher": "the kind of secure connection used",
+        "cs(User-Agent)": "the description your browser or program gives of itself",
+        "cs(Referer)": "the page that linked there",
+        "sc-status": "the result", "x-edge-result-type": "the result", "x-edge-response-result-type": "the result", "x-edge-detailed-result-type": "the result",
+        "sc-bytes": "such as its size", "cs-bytes": "such as its size", "sc-content-len": "such as its size",
+        "sc-range-start": "such as its size", "sc-range-end": "such as its size",
+        "time-taken": "how long it took", "time-to-first-byte": "how long it took",
+        "sc-content-type": "technical details of the delivery", "x-edge-request-id": "technical details of the delivery",
+        "fle-status": "technical details of the delivery", "fle-encrypted-fields": "technical details of the delivery",
+    }
+
+    def test_every_field_kept_is_said_on_the_page(self):
+        fields = self.tool().LOG_FIELDS
+        page = self.page()
+        logged = page[page.index("What is logged:"):page.index("Never cookies")]
+        self.assertEqual(sorted(set(fields) - set(self.SAYS)), [], "a field the page does not yet account for: say it on the page, then add it to SAYS")
+        for field in fields:
+            self.assertIn(self.SAYS[field], logged, field)
 
     def test_both_sites_link_to_it(self):
         for site, link in (("org", f'href="{build.COM}/privacy/"'), ("com", 'href="/privacy/"')):

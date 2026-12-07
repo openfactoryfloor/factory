@@ -1334,7 +1334,7 @@ class Logs(unittest.TestCase):
         self.assertEqual((tls["Effect"], tls["Condition"]), ("Deny", {"Bool": {"aws:SecureTransport": "false"}}))
         create = next(a for a in cloud.did if a[:2] == ["s3api", "create-bucket"] and LOGS in a)
         self.assertEqual(create[create.index("--object-ownership") + 1], "BucketOwnerEnforced")      # ACLs off
-        self.assertIn("kept 90 days", out)
+        self.assertIn("kept about 90 days", out)
         self.assertIn(f"aws s3 ls s3://{LOGS}/", out)
 
     def test_cloudfront_delivers_every_standard_field_but_cookies(self):
@@ -1430,6 +1430,47 @@ class Logs(unittest.TestCase):
                                                        "deliveryDestinationConfiguration": {"destinationResourceArn": "arn:aws:s3:::somewhere-else"}}
         self.refused(cloud, "somewhere other than")
 
+    def left_alone(self, cloud, words):
+        """`logs`, `logs --off` and `delete --yes` all stop, saying `words`, and change nothing at all."""
+        state = json.dumps([cloud.buckets, cloud.versions, cloud.sources, cloud.destinations, cloud.deliveries, cloud.dists, cloud.roles], sort_keys=True)
+        before = len(cloud.did)
+        for argv in (("logs", "org"), ("logs", "org", "--off"), ("delete", "org", "--yes", "--zone", ZONE)):
+            code, out, err = run(cloud, *argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(words, err, argv)
+        self.assertEqual(cloud.did[before:], [], "nothing is changed when something is refused")
+        self.assertEqual(state, json.dumps([cloud.buckets, cloud.versions, cloud.sources, cloud.destinations, cloud.deliveries, cloud.dists, cloud.roles], sort_keys=True))
+
+    def test_a_logs_bucket_that_is_not_this_sites_logs_is_left_alone(self):
+        for held in ([{"Key": "project", "Value": "factory"}, {"Key": "factory-site", "Value": "com"}, {"Key": "factory-site-part", "Value": "logs"}],      # another site's logs
+                     [],                                                                                                                                   # untagged, with logs in it
+                     OURS):                                                                                                                                # this site's, but not its logs'
+            cloud = Cloud()
+            made(cloud)
+            cloud.buckets[LOGS] = {"tags": held} if held else {}
+            cloud.versions[LOGS] = ["AWSLogs/somebody/one.log"]
+            self.left_alone(cloud, "did not make")
+            self.assertEqual(cloud.versions[LOGS], ["AWSLogs/somebody/one.log"])
+        cloud = Cloud()                                          # untagged and empty: an earlier run stopped before its tags, as for the site's own bucket, and finished
+        made(cloud)
+        cloud.buckets[LOGS] = {}
+        logged(cloud)
+        self.assertEqual(cloud.buckets[LOGS]["tags"], OURS + [{"Key": "factory-site-part", "Value": "logs"}])
+
+    def test_a_delivery_part_that_is_not_its_own_or_leads_elsewhere_stops_everything(self):
+        def source_untagged(c): c.sources["factory-site-org"]["tags"] = {}
+        def source_elsewhere(c): c.sources["factory-site-org"]["resourceArns"] = [f"arn:aws:cloudfront::{ACCOUNT}:distribution/ESOMEBODY"]
+        def destination_untagged(c): c.destinations["factory-site-org-logs"]["tags"] = {"project": "factory", "factory-site": "com"}
+        def destination_elsewhere(c): c.destinations["factory-site-org-logs"]["deliveryDestinationConfiguration"]["destinationResourceArn"] = "arn:aws:s3:::somebody-elses-bucket"
+        def delivery_untagged(c): next(iter(c.deliveries.values()))["tags"] = {}
+        def delivery_elsewhere(c): next(iter(c.deliveries.values()))["deliveryDestinationArn"] = f"arn:aws:logs:us-east-1:{ACCOUNT}:delivery-destination:somebody-elses"
+        for change, words in ((source_untagged, "delivery source"), (source_elsewhere, "another distribution"), (destination_untagged, "delivery destination"),
+                              (destination_elsewhere, "somewhere other than"), (delivery_untagged, "did not set up"), (delivery_elsewhere, "did not set up")):
+            cloud, _ = logged()
+            change(cloud)
+            with self.subTest(change.__name__):
+                self.left_alone(cloud, words)
+
     def test_no_site_no_logs(self):
         code, _, err = run(Cloud(), "logs", "org")
         self.assertEqual(code, 2)
@@ -1472,7 +1513,7 @@ class Logs(unittest.TestCase):
         cloud, out = logged(cloud)                                    # a later run without --days keeps what was set
         self.assertEqual(json.loads(cloud.buckets[LOGS]["lifecycle"])["Rules"][0]["Expiration"], {"Days": 30})
         cloud, out = logged(cloud, "--days", "90")
-        self.assertIn("now kept 90 days (they were kept 30)", out)
+        self.assertIn("now kept about 90 days (they were kept about 30)", out)
         self.assertNotIn("com-privacy", out)
 
     def test_the_publisher_is_given_nothing_of_the_logs(self):
@@ -1498,16 +1539,16 @@ class Logs(unittest.TestCase):
         for said in (out, err, listed, err2):
             self.assertNotIn(secret, said)
             self.assertNotIn(OWNER, said)
-        self.assertIn("logs: on, kept 90 days", listed)
+        self.assertIn("logs: on, kept about 90 days", listed)
 
     def test_list_says_whether_logs_are_on(self):
         cloud = Cloud()
         made(cloud)
         self.assertIn("logs: off", run(cloud, "list")[1])
         logged(cloud)
-        self.assertIn("logs: on, kept 90 days", run(cloud, "list")[1])
+        self.assertIn("logs: on, kept about 90 days", run(cloud, "list")[1])
         run(cloud, "logs", "org", "--off")
-        self.assertIn("logs: off (earlier ones kept, kept 90 days)", run(cloud, "list")[1])
+        self.assertIn("logs: off (earlier ones kept, kept about 90 days)", run(cloud, "list")[1])
 
     def test_delete_says_and_then_removes_the_logs_and_their_bucket(self):
         cloud, _ = logged()

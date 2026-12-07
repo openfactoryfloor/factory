@@ -50,8 +50,8 @@ uses GitHub's subject that carries numeric ids: find it with `gh api repos/OWNER
 and pass its `sub_claim_prefix` (such as repo:OWNER@123/REPO@456) as `--subject-prefix`. This tool never asks GitHub.
 
 `logs NAME [--days N]` keeps the site's access logs: a second PRIVATE bucket, `factory-site-NAME-logs-ACCOUNT` (no
-public access of any kind, encrypted, ACLs off, nothing over plain http, every log removed by S3 itself N days after
-it was written: 90 unless --days says otherwise, at most 400; a later run without --days keeps what was set), and
+public access of any kind, encrypted, ACLs off, nothing over plain http, every log due for removal N days after it
+was written, which S3 does by itself, usually within a day or so of that: 90 unless --days says otherwise, at most 400; a later run without --days keeps what was set), and
 CloudFront's standard logging (v2) delivering to it through CloudWatch Logs' delivery (a delivery source for the
 distribution, a delivery destination for the bucket and a delivery joining them, all in us-east-1, where CloudFront's
 are). Each request's time, address asked for and query string, result, size, the visitor's IP address, the page that
@@ -1156,14 +1156,18 @@ def logs_bucket_state(aws: Aws, name: str, account: str) -> tuple[str, int | Non
     return "ours", days
 
 
-def logs_delivery(aws: Aws, name: str, account: str) -> dict:
+def logs_delivery(aws: Aws, name: str, account: str, dist_arn: str | None = None) -> dict:
     """The log delivery's three parts as they are: {"source", "destination", "deliveries"}. A part of their names
-    that is not this tool's, or that leads anywhere but this site's distribution and its logs' bucket, stops everything."""
+    that is not this tool's, or that leads anywhere but this site's distribution (`dist_arn`, when the site has one)
+    and its logs' bucket, stops everything."""
     where = ("--region", LOG_REGION)
     source = aws("logs", "get-delivery-source", "--name", delivery_source_name(name), *where, missing=("ResourceNotFoundException",))
     source = (source or {}).get("deliverySource") if source is not None else None
     if source is not None and not ours(source.get("tags"), name):
         raise NotOurs(f"There is already a log delivery source called {delivery_source_name(name)} (us-east-1) that this tool did not make. Nothing was changed.")
+    if source is not None and dist_arn and (source.get("resourceArns") or []) != [dist_arn]:
+        raise NotOurs(f"The log delivery source {delivery_source_name(name)} (us-east-1) is for another distribution, not the site {name}'s. Nothing was changed: "
+                      "look at it in the CloudFront console (Logging) or remove it by hand.")
     destination = aws("logs", "get-delivery-destination", "--name", delivery_destination_name(name), *where, missing=("ResourceNotFoundException",))
     destination = (destination or {}).get("deliveryDestination") if destination is not None else None
     bucket_arn = f"arn:aws:s3:::{logs_bucket_name(name, account)}"
@@ -1197,10 +1201,7 @@ def logs_on(aws: Aws, name: str, days: int | None) -> int:
     bucket, owner, where = logs_bucket_name(name, account), ("--expected-bucket-owner", account), ("--region", LOG_REGION)
     # Asked first, only asked: anything of these names that is not this tool's stops everything here.
     state, held_days = logs_bucket_state(aws, name, account)
-    parts = logs_delivery(aws, name, account)
-    if parts["source"] is not None and dist["arn"] not in (parts["source"].get("resourceArns") or []):
-        raise NotOurs(f"The log delivery source {delivery_source_name(name)} is for another distribution, not the site {name}'s ({dist['id']}). Nothing was changed: "
-                      f"run `logs {name} --off`, then this again.")
+    parts = logs_delivery(aws, name, account, dist["arn"])
     if parts["destination"] is not None and parts["destination"].get("outputFormat") not in (None, LOG_FORMAT):
         raise Stop(f"The site {name}'s log delivery destination writes {parts['destination'].get('outputFormat')}, not {LOG_FORMAT}, and AWS cannot change that in place. "
                    f"Nothing was changed: run `logs {name} --off`, then this again.")
@@ -1220,7 +1221,7 @@ def logs_on(aws: Aws, name: str, days: int | None) -> int:
         aws.say(f"Made the bucket {bucket} for the site's logs: private, encrypted, nobody may read it but the account's own credentials." if state == "absent"
                 else f"Finished the bucket {bucket}, which an earlier run made.")
     elif held_days != keep:
-        aws.say(f"Logs are now kept {keep} days" + (f" (they were kept {held_days})." if held_days else "."))
+        aws.say(f"Logs are now kept about {keep} days" + (f" (they were kept about {held_days})." if held_days else "."))
     marks = ",".join(f"{t['Key']}={t['Value']}" for t in tags(name))
     if parts["source"] is None:
         aws("logs", "put-delivery-source", "--name", delivery_source_name(name), "--resource-arn", dist["arn"], "--log-type", "ACCESS_LOGS", "--tags", marks, *where)
@@ -1238,13 +1239,13 @@ def logs_on(aws: Aws, name: str, days: int | None) -> int:
             if logs_differ(one):
                 aws("logs", "update-delivery-configuration", "--id", one["id"], "--record-fields", *LOG_FIELDS, "--s3-delivery-configuration", where_to, *where)
                 aws.say(f"Put the site {name}'s log delivery back to the fields and path this tool sets (AWS says changes take effect within 12 hours).")
-    aws.say(f"The site {name}'s access logs are on, kept {keep} days in {bucket} (under AWSLogs/{account}/CloudFront/{dist['id']}/, by year, month, day and hour), "
-            "then removed by S3 itself. Each line is one request: its time, the address asked for and its query string, the result and size, the visitor's IP address, "
+    aws.say(f"The site {name}'s access logs are on, kept about {keep} days in {bucket} (under AWSLogs/{account}/CloudFront/{dist['id']}/, by year, month, day and hour): "
+            f"each is due for removal {keep} days after it was written, and S3 removes it by itself, usually within a day or so of that. Each line is one request: its time, the address asked for and its query string, the result and size, the visitor's IP address, "
             "the page that linked there and the browser or program's own description of itself. Never cookies.")
     aws.say("Only the account's own credentials can read them; the publishing role cannot. To read them: "
             f"aws s3 ls s3://{bucket}/AWSLogs/{account}/CloudFront/ --recursive   and   aws s3 cp s3://{bucket}/KEY .")
     if keep != LOG_DAYS:
-        aws.say(f"The .com's privacy page says logs are kept {LOG_DAYS} days. They are now kept {keep}: change the page (site/src/com-privacy.html) to say so.")
+        aws.say(f"The .com's privacy page says logs are kept about {LOG_DAYS} days. They are now kept about {keep}: change the page (site/src/com-privacy.html) to say so.")
     aws.say(f"To stop keeping them: python3 hosting/aws_site.py logs {name} --off")
     return 0
 
@@ -1252,14 +1253,15 @@ def logs_on(aws: Aws, name: str, days: int | None) -> int:
 def logs_off(aws: Aws, name: str) -> int:
     account = aws.account()
     state, held_days = logs_bucket_state(aws, name, account)
-    parts = logs_delivery(aws, name, account)
+    dist = find_distribution(aws, name)
+    parts = logs_delivery(aws, name, account, dist["arn"] if dist else None)
     if logs_remove_delivery(aws, name, parts):
         aws.say(f"The site {name}'s access logs are off: CloudFront delivers no new ones (it can take it a few minutes to stop).")
     else:
         aws.say(f"The site {name}'s access logs were already off. Nothing was changed.")
     if state != "absent":
         aws.say(f"The logs already kept stay in {logs_bucket_name(name, account)} until each lapses"
-                + (f" ({held_days} days after it was written)" if held_days else "") + f", or until `delete {name} --yes` removes the bucket and every log in it.")
+                + (f" (each is due for removal {held_days} days after it was written)" if held_days else "") + f", or until `delete {name} --yes` removes the bucket and every log in it.")
     return 0
 
 
@@ -1291,7 +1293,7 @@ def survey(aws: Aws, name: str) -> dict:
             "oac": find_oac(aws, name), "function": find_function(aws, name), "policy": find_policy(aws, name),
             "contact": function_there(aws, name), "contact_role": role_there(aws, contact_name(name), name, (LOG_LEAVE, SES_LEAVE, COUNT_LEAVE)),
             "table": table_there(aws, name) != "absent", "publisher": role_there(aws, publisher_name(name), name, (SITE_LEAVE,)),
-            "logs_bucket": logs_bucket, "logs_days": logs_days, "logs": logs_delivery(aws, name, account)}
+            "logs_bucket": logs_bucket, "logs_days": logs_days, "logs": logs_delivery(aws, name, account, dist["arn"] if dist else None)}
 
 
 def show(aws: Aws) -> int:
@@ -1312,8 +1314,8 @@ def show(aws: Aws) -> int:
         has = bool((((form or {}).get("Environment") or {}).get("Variables") or {}).get("RECIPIENT"))      # only whether there is one: never who
         try:
             state, days = logs_bucket_state(aws, name, account)
-            logging = bool(logs_delivery(aws, name, account)["deliveries"])
-            kept = f", kept {days} days" if days else ""
+            logging = bool(logs_delivery(aws, name, account, one["ARN"])["deliveries"])
+            kept = f", kept about {days} days" if days else ""
             logs = f"  logs: on{kept}" if logging else f"  logs: off (earlier ones kept{kept})" if state != "absent" else "  logs: off"
         except NotOurs:
             logs = "  logs: something of their names is not this tool's (`logs` says what)"

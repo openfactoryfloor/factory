@@ -299,7 +299,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <div id="unattended" class="unattended" role="alert" hidden><strong>Unattended mode is on</strong><span id="unattended-said"></span></div>
 <header>
   <h1>Open Factory Floor</h1>
-  <span class="project" id="project"></span><select class="project" id="floors" hidden aria-label="Which factory floor" title="The factory floors open to you here. Choose one to go to it."></select>
+  <span class="project" id="project"></span><select class="project" id="floors" hidden aria-label="Which factory floor" title="The factory floors open to you here. Choose one to go to it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span>
   <span class="meta"><span id="who"></span><span id="showing" hidden></span><span id="asof"></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button></span>
 </header>
 <div id="notices"></div>
@@ -356,7 +356,7 @@ const NS = "http://www.w3.org/2000/svg";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
 const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
-const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; no.reading = body.reading === true; no.progress = body.progress; no.notSetUp = body.not_set_up === true; no.guide = body.guide; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; if (no.signIn && body.ended === "not_served") endedWhy = "not_served"; throw no; } return body; };
+const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; no.reading = body.reading === true; no.progress = body.progress; no.notSetUp = body.not_set_up === true; no.guide = body.guide; no.restart = body.restart === true; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; if (no.signIn && body.ended === "not_served") endedWhy = "not_served"; throw no; } return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
 const BELT = 232, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
@@ -2711,19 +2711,70 @@ function chooseFloor() {
   const asked = named(), ids = floors.map(f => f.id);
   project = [asked, recall()].find(name => ids.includes(name)) || ids[0];
   if (asked && asked !== project) floorNote = "The floor that link names is not open to you here, or is not one this factory shows. This is " + project + ".";
-  const label = document.getElementById("project"), pick = document.getElementById("floors");
-  label.textContent = project;
+  listFloors();
   if (floors.length < 2) { if (asked && asked !== project) history.replaceState(null, "", location.pathname + location.search); return; }
-  label.hidden = true; pick.hidden = false;
-  pick.replaceChildren(...floors.map(f => { const o = el("option", null, f.id); o.value = f.id; o.selected = f.id === project; return o; }));
-  chooserWidth(pick);
   remember(project); history.replaceState(null, "", "#" + project);
 }
+function listFloors() {
+  // The floors loaded so far: one is named, two or more are a chooser. "Show more projects" is there while the
+  // server says there are more (`next`).
+  const label = document.getElementById("project"), pick = document.getElementById("floors");
+  label.textContent = project;
+  if (floors.length >= 2) {
+    label.hidden = true; pick.hidden = false;
+    pick.replaceChildren(...floors.map(f => { const o = el("option", null, f.id); o.value = f.id; o.selected = f.id === project; return o; }));
+    chooserWidth(pick);
+  }
+  document.getElementById("floors-more").hidden = !floorsNext;
+}
 document.getElementById("floors").addEventListener("change", e => goToFloor(e.target.value));
+// A FLOOR WHOSE PROJECTS ARE RECORDS IN ITS STORE lists them a page at a time, in GitHub's order: `more` says there
+// is a next page and `next` is what to ask for it with. A page may come back empty while the floor is still looking
+// through the repositories you can reach on GitHub; the next one is asked for then, a bounded number of times.
+let floorsNext = null;
+const nextOf = listed => listed && listed.more === true && typeof listed.next === "string" ? listed.next : null;
+const pageAfter = next => api("projects?after=" + encodeURIComponent(next));
+function sayMore(words) { const said = document.getElementById("floors-said"); said.textContent = words || ""; said.hidden = !words; }
+async function loadMore() {
+  const button = document.getElementById("floors-more");
+  if (!floorsNext || button.disabled) return;
+  button.disabled = true; sayMore("");
+  try {
+    for (let i = 0, got = 0; floorsNext && !got && i < 40; i++) {
+      const listed = await pageAfter(floorsNext), had = new Set(floors.map(f => f.id));
+      const fresh = (listed.projects || []).filter(f => !had.has(f.id));
+      floors = floors.concat(fresh); got = fresh.length; floorsNext = nextOf(listed);
+    }
+    listFloors();
+  } catch (e) {
+    if (e.signIn) { askToSignIn(); return; }
+    // What cannot be told just now is said, and what is shown is kept.
+    sayMore(e.restart ? "The repositories you can reach on GitHub have changed. Load the page again to list your projects from the start."
+      : "More of your projects could not be listed just now: " + String(e.message || e) + " What is shown is kept.");
+  } finally { button.disabled = false; document.getElementById("floors-more").hidden = !floorsNext; }
+}
+document.getElementById("floors-more").addEventListener("click", loadMore);
+async function linkedFloor() {
+  // A link to one of your projects that is not on the pages loaded yet is asked about on its own: the server checks
+  // it there and then, and answers "not found" for anything that is not open to you.
+  const asked = named() || recall();
+  if (!asked || floors.some(f => f.id.toLowerCase() === asked.toLowerCase())) return;
+  try {
+    const one = await api("projects/" + asked + "/access");
+    if (typeof one.project !== "string" || !FLOOR.test(one.project)) return;
+    floors = floors.concat([{id: one.project, standing: one.standing, archived: one.archived, may: one.may}]);
+    if (named() && one.project !== named()) history.replaceState(null, "", "#" + one.project);      // its record's own spelling
+    if (recall() === asked && one.project !== asked) remember(one.project);
+  } catch (e) { if (e.signIn) throw e; /* not open to you, or not just now: chooseFloor says so */ }
+}
 window.addEventListener("hashchange", () => { const name = named(); if (name && name !== project) location.reload(); });
 // The floor being looked at has stopped being open to this person (GitHub says so now), while they are still
 // signed in: the page starts afresh, on another floor of theirs if there is one.
-async function closedToMe() { try { return !(await api("projects")).projects.some(f => f.id === project); } catch (e) { return false; } }
+async function closedToMe() {
+  // (A floor whose projects are records in its store lists a page at a time: the project itself is asked about.)
+  if (me && me.listed) { try { await api("projects/" + project + "/access"); return false; } catch (e) { return !!e.gone; } }
+  try { return !(await api("projects")).projects.some(f => f.id === project); } catch (e) { return false; }
+}
 function leaveFloor() { if (recall() === project) remember(""); briefly("factory.left", "1"); history.replaceState(null, "", location.pathname + location.search); location.reload(); }
 function hideFloor() {
   notice(""); document.getElementById("unattended").hidden = true;
@@ -2826,12 +2877,17 @@ async function read(again) {
   if (!unset.hidden) { unset.hidden = true; document.getElementById("stage").hidden = false; }      // asked again: perhaps it has been set up since
   try {
     if (!project) {
-      const listed = await api("projects");
-      floors = listed.projects;
+      let listed = await api("projects");
+      floors = listed.projects; floorsNext = nextOf(listed);
+      for (let i = 0; !floors.length && floorsNext && i < 40; i++) {      // (still looking through the repositories you can reach: the next page)
+        notice("Looking through the repositories you can reach on GitHub for the projects open to you here…");
+        listed = await pageAfter(floorsNext); floors = listed.projects; floorsNext = nextOf(listed);
+      }
+      if (me && me.listed) await linkedFloor();
+      if (!floors.length && floorsNext) throw new Error("This floor has not yet found a project open to you among the repositories you can reach on GitHub. Load the page again to look further.");
       if (!floors.length) { const none = new Error("No project here is open to you."); none.noFloor = true; throw none; }
       chooseFloor();
       if (briefly("factory.left")) floorNote = floorNote || "The floor you were on is no longer open to you. This is " + project + ".";
-      if (listed.more === true) floorNote = (floorNote ? floorNote + " " : "") + "This floor shows at most 50 of your projects; the others cannot be opened here yet.";      // (a floor whose projects are records in its store asks about 50 at most, the first in GitHub's order: always the same ones)
     }
     if (!shape) { shape = await api("projects/" + project + "/describe"); build(); }
     if (!access) whoIsLooking();
@@ -2986,6 +3042,7 @@ document.getElementById("signin-go").addEventListener("click", async () => {
       if (now === "not_allowed" && me && me.listed) { said.textContent = "GitHub knows you. None of the projects you can reach on GitHub is served by this floor, so it is not open to you. Nothing was signed in."; servedLink(said); break; }
       if (now === "not_allowed") { said.textContent = "GitHub knows you, but does not say you may work on this project, so this factory is not open to you. Nothing was signed in. Ask whoever runs the project for access."; break; }
       if (now === "unchecked") { said.textContent = "GitHub would not say whether this factory is open to you, so nothing was signed in. Start again in a minute."; break; }
+      if (now === "not_yet") { said.textContent = "This floor looked through as many of the repositories you can reach on GitHub as it can while you sign in, and none of them is a project it serves that is open to you. Nothing was signed in."; servedLink(said); break; }
     }
   } catch (e) { said.textContent = String(e.message || e); document.getElementById("signin-code").hidden = false; }
   go.disabled = false; go.hidden = false; go.textContent = "Start again";

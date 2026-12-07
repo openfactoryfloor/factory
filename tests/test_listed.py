@@ -414,15 +414,22 @@ class TheDoor(unittest.TestCase):
 
     def test_the_door_is_asked_again_after_kept_seconds_and_finds_what_changed(self):
         floor, mine = self.floor, self.mine
-        floor.put(MINE)                                                           # served now, and the person can reach it: not before the door asks again
-        floor.later(6)
-        self.assertEqual(ids(floor.listing(mine)), [SHOP, SITE_ID])
-        self.assertEqual(floor.about(mine, MINE), (404, NOT_HERE[1]))
         was = floor.gh.installations()
-        floor.later(app.KEPT_SECONDS + 1)
-        self.assertEqual(ids(floor.listing(mine)), [SHOP, SITE_ID, MINE])
-        self.assertEqual(floor.gh.installations(), was + 1)
+        floor.put(MINE)                                                           # served now, and the person can reach it: each page reads the list
+        floor.later(6)
+        self.assertEqual(ids(floor.listing(mine)), [SHOP, SITE_ID, MINE])         # (since 0.101.0: within the list's own memory, five seconds)
         self.assertEqual(floor.about(mine, MINE)[0], 200)
+        floor.gh.add("example/new", 106)                                          # served, and GitHub newly lets the person reach it: not before the door asks again
+        floor.put("example/new")
+        floor.gh.reachable = [*floor.gh.reachable, "example/new"]
+        floor.later(6)
+        self.assertEqual(ids(floor.listing(mine)), [SHOP, SITE_ID, MINE])
+        self.assertEqual(floor.about(mine, "example/new"), (404, NOT_HERE[1]))    # not among the candidates GitHub named: nothing asked
+        self.assertEqual(floor.gh.installations(), was)
+        floor.later(app.KEPT_SECONDS + 1)
+        self.assertEqual(ids(floor.listing(mine)), [SHOP, SITE_ID, MINE, "example/new"])
+        self.assertEqual(floor.gh.installations(), was + 1)
+        self.assertEqual(floor.about(mine, "example/new")[0], 200)
         floor.listing(mine)
         self.assertEqual(floor.gh.installations(), was + 1)                       # kept: not asked again at the next listing
 
@@ -617,8 +624,9 @@ class CannotTell(unittest.TestCase):
         floor = Floor(self)
         _, _, mine = floor.sign_in()
         mend = floor.unreadable()
-        for said in (floor.about(mine, SHOP), floor.about(mine, NOTHING), floor.listing(mine)):
+        for said in (floor.about(mine, SHOP), floor.about(mine, MINE), floor.listing(mine)):      # (MINE: a candidate the floor would read the list for)
             self.assertEqual(said[0], 503, said)
+        self.assertEqual(list(floor.about(mine, NOTHING)), NOT_HERE)             # (since 0.101.0: not a candidate, so the list is not read for it)
         floor.later(app.KEPT_SECONDS + 1)                                         # the door asked afresh, and the list still cannot be read
         self.assertEqual(floor.listing(mine)[0], 503)
         mend()
@@ -738,8 +746,9 @@ class SigningOut(unittest.TestCase):
         page = pathlib.Path(app.PAGE).read_text()
         self.assertIn('body.ended === "not_served"', page)
         self.assertIn('"None of the projects you can reach on GitHub is served by this floor, so you have been signed out."', page)
-        self.assertIn(app.MORE, page)
-        self.assertEqual(app.MORE, "This floor shows at most 50 of your projects; the others cannot be opened here yet.")
+        self.assertIn(f'<button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">{app.MORE}</button>', page)
+        self.assertEqual(app.MORE, "Show more projects")
+        self.assertNotIn("at most 50", page)
         self.assertIn('if (now === "not_allowed" && me && me.listed)', page)
 
 
@@ -752,22 +761,25 @@ class More(unittest.TestCase):
         floor.gh.reachable = names
         return names
 
-    def test_fifty_are_asked_about_the_listing_says_there_are_more_and_a_deep_link_beyond_is_a_404(self):
+    def test_fifty_to_a_page_the_next_page_has_the_rest_and_a_deep_link_beyond_is_asked_about_on_its_own(self):
         floor = Floor(self, records=False)
         names = self.many(floor)
         status, _, mine = floor.sign_in()
         said = floor.listing(mine)
         self.assertEqual((status, said[0], ids(said), said[1]["more"]), (200, 200, names[:50], True))
         was = len(floor.gh.asked), len(floor.gh.user)
-        self.assertEqual(list(floor.about(mine, names[55])), NOT_HERE)           # (a): until the listing includes it; nothing asked of GitHub
-        self.assertEqual((len(floor.gh.asked), len(floor.gh.user)), was)
+        self.assertEqual(floor.about(mine, names[55])[0], 200)                   # (since 0.101.0: a candidate, asked about on its own)
+        self.assertEqual((len(floor.gh.asked), len(floor.gh.user)), (was[0] + 1, was[1]))
         self.assertEqual(floor.about(mine, names[49])[0], 200)
+        rest = floor.ask(mine, "/api/v1/projects?after=" + said[1]["next"])
+        self.assertEqual((rest[0], ids(rest), rest[1]["more"], "next" in rest[1]), (200, names[50:], False, False))
 
-    def test_none_let_in_among_the_fifty_with_more_signs_nobody_in_or_out(self):
+    def test_none_let_in_among_sixty_is_a_definite_none_and_the_door_says_so(self):
         floor = Floor(self, records=False)
         names = self.many(floor, right="gone")
         status, body, mine = floor.sign_in()
-        self.assertEqual((status, mine), (503, None))                             # not the "not open to you" page: it is not a definite answer
+        self.assertEqual((status, mine), (403, None))                             # (since 0.101.0: every one asked about, each a no)
+        self.assertIn(app.NOT_SERVED_HERE.encode(), body)
         for name in names[:50]:
             floor.gh.rights[name] = WRITE
         status, _, mine = floor.sign_in()
@@ -775,10 +787,8 @@ class More(unittest.TestCase):
         for name in names[:50]:
             floor.gh.rights[name] = "gone"
         floor.later(app.KEPT_SECONDS + 1)
-        self.assertEqual(floor.listing(mine)[0], 503)                             # and nobody signed out
-        floor.gh.rights[names[0]] = WRITE
-        floor.later(app.REFUSED_SECONDS + 1)
-        self.assertEqual(ids(floor.listing(mine)), [names[0]])
+        self.assertEqual(floor.listing(mine)[0], 401)                             # every one a no, GitHub asked afresh: signed out
+        self.assertEqual(floor.listing(mine)[0], 401)
 
 
 class Jobs(unittest.TestCase):
@@ -991,8 +1001,8 @@ class AskedOnceInAWhile(unittest.TestCase):
         self.assertEqual((reach.MOST_REQUESTS, review_gate.ATTEMPTS), (100, 3))
 
 
-class FiftyAtMost(unittest.TestCase):
-    def test_the_fifty_shown_are_githubs_first_fifty_served_and_the_same_at_every_refresh(self):
+class FiftyToAPage(unittest.TestCase):
+    def test_the_first_page_is_githubs_first_fifty_served_and_the_same_at_every_refresh(self):
         floor = Floor(self, records=False)
         names = [f"many/r{n:02d}" for n in range(70)]
         for n, name in enumerate(names):
@@ -1006,10 +1016,12 @@ class FiftyAtMost(unittest.TestCase):
         for _ in range(3):
             floor.later(app.KEPT_SECONDS + 1)
             again = floor.listing(mine)
-            self.assertEqual((ids(again), again[1]["more"]), (names[5:55], True))
-        self.assertEqual(list(floor.about(mine, names[60])), NOT_HERE)
+            self.assertEqual((ids(again), again[1]["more"], again[1]["next"]), (names[5:55], True, first[1]["next"]))
+        self.assertEqual(floor.about(mine, names[60])[0], 200)                   # (since 0.101.0: a deep link beyond the first page opens)
+        rest = floor.ask(mine, "/api/v1/projects?after=" + first[1]["next"])
+        self.assertEqual((ids(rest), rest[1]["more"]), (names[55:], False))
         page = pathlib.Path(app.PAGE).read_text()
-        self.assertIn('if (listed.more === true) floorNote = (floorNote ? floorNote + " " : "") + "This floor shows at most 50 of your projects; the others cannot be opened here yet.";', page)
+        self.assertIn('const pageAfter = next => api("projects?after=" + encodeURIComponent(next));', page)
 
 
 class EachProjectsOwnDeciding(unittest.TestCase):

@@ -53,7 +53,6 @@ INSTALLATION_PAGES = 5           # pages of installations asked at most (500 ins
 REPOSITORY_PAGES = 30            # pages of repositories asked at most for one installation (3,000 repositories)
 MOST = 3000                      # candidates found at most
 MOST_REQUESTS = 100              # requests to GitHub at most for one call of `reachable`, whatever the shapes
-MOST_SERVED = 50                 # candidates `candidates_served` keeps at most: app.MAX_PROJECTS (tests/test_reach.py keeps them equal)
 MOST_SECONDS = 15                # the longest one call of `reachable` may take, in all (above: A BOUNDED WAIT)
 
 Candidate = collections.namedtuple("Candidate", "name repo public")
@@ -63,10 +62,6 @@ Candidate.__doc__ = """A repository GitHub says the person can reach: `name` OWN
 Reach = collections.namedtuple("Reach", "candidates more")
 Reach.__doc__ = """What `reachable` found: `candidates`, in GitHub's order, each repository once; `more` True when a
 cap was reached, so there may be repositories it did not ask about."""
-
-Picked = collections.namedtuple("Picked", "candidates more")
-Picked.__doc__ = """What `candidates_served` kept: `candidates` the floor serves, MOST_SERVED at most; `more` True when
-some were cut, or the Reach it was given was itself cut."""
 
 
 class Unknown(Exception):
@@ -233,24 +228,13 @@ def _reachable(page) -> Reach:
     return Reach(tuple(candidates), more)
 
 
-def candidates_served(candidates, serving) -> Picked:
-    """Of the candidates (a Reach, or Candidates), those the floor serves (`serving`: served.Fixed or served.Listed):
-    an entry for the name, GitHub's number the entry's (a repository renamed away is not its successor), and a
-    visibility the entry lets be shown. Pure but for `serving.has`; its served.Unavailable is passed on, never taken
-    as "not served". Each name once, whatever its capitals (the first kept stands). MOST_SERVED at most."""
-    more = bool(getattr(candidates, "more", False))
-    picked: list[Candidate] = []
-    names: set[str] = set()
-    for one in getattr(candidates, "candidates", candidates):
-        if type(one) is not Candidate:
-            raise TypeError("Each candidate is a reach.Candidate.")
-        if one.name.lower() in names:
-            continue
-        if not served.serves_as(serving.has(one.name), one.repo, one.public):
-            continue
-        if len(picked) >= MOST_SERVED:
-            more = True
-            break
-        picked.append(one)
-        names.add(one.name.lower())
-    return Picked(tuple(picked), more)
+def served_entry(one, serving):
+    """The entry (served.Entry) under which the floor serves this candidate, or None: an entry for the name, GitHub's
+    number the entry's (a repository renamed away is not its successor), and a visibility the entry lets be shown, as
+    GitHub said in the list (`serving`: served.Fixed or served.Listed). Pure but for `serving.has`, which is asked once;
+    its served.Unavailable is passed on, never taken as "not served". Only a hint, as the candidate is: the door holds
+    the same rules once more to GitHub's own description of the repository (app.Floors._let_in)."""
+    if type(one) is not Candidate:
+        raise TypeError("A candidate is a reach.Candidate.")
+    found = serving.has(one.name)
+    return found if served.serves_as(found, one.repo, one.public) else None

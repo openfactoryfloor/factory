@@ -11,7 +11,7 @@ import unittest
 import urllib.error
 import urllib.parse
 
-from factory import app, kept, reach, served, store
+from factory import kept, reach, served, store
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOKEN = "made-up-user-token-0123456789"
@@ -167,9 +167,10 @@ class Asking(unittest.TestCase):
 
 class Caps(unittest.TestCase):
     def test_the_caps_are_these(self):
-        self.assertEqual((reach.PER_PAGE, reach.INSTALLATION_PAGES, reach.REPOSITORY_PAGES, reach.MOST, reach.MOST_REQUESTS, reach.MOST_SERVED),
-                         (100, 5, 30, 3000, 100, 50))
-        self.assertEqual(reach.MOST_SERVED, app.MAX_PROJECTS)
+        self.assertEqual((reach.PER_PAGE, reach.INSTALLATION_PAGES, reach.REPOSITORY_PAGES, reach.MOST, reach.MOST_REQUESTS),
+                         (100, 5, 30, 3000, 100))
+        # (Since 0.101.0 no cap of its own on the projects served: the door walks the candidates a page at a time.)
+        self.assertFalse(hasattr(reach, "MOST_SERVED") or hasattr(reach, "candidates_served"))
 
     def test_installations_stop_after_five_full_pages_and_say_there_may_be_more(self):
         side = MadeUpGitHub({n: [] for n in range(1, 601)})
@@ -326,8 +327,8 @@ class Served(unittest.TestCase):
     A, B, C = reach.Candidate("o/a", 1, True), reach.Candidate("o/b", 2, False), reach.Candidate("o/c", 3, True)
 
     def test_a_fixed_list_keeps_the_names_it_was_given_exactly(self):
-        picked = reach.candidates_served(reach.Reach((self.A, self.B, self.C), False), served.Fixed(["o/a", "o/b", "O/C"]))
-        self.assertEqual(picked, reach.Picked((self.A, self.B), False))
+        serving = served.Fixed(["o/a", "o/b", "O/C"])
+        self.assertEqual([reach.served_entry(one, serving) is not None for one in (self.A, self.B, self.C)], [True, True, False])
 
     def listed(self, records, clock=lambda: 1000.0):
         memory = store.Memory(clock=clock)
@@ -337,45 +338,39 @@ class Served(unittest.TestCase):
 
     def test_a_listed_floor_checks_the_number_and_shows_public_only_while_public(self):
         serving = self.listed({"O/A": (1, "always"), "o/b": (2, "public"), "o/c": (30, "always")})
-        picked = reach.candidates_served([self.A, self.B, self.C, reach.Candidate("o/d", 4, True)], serving)
-        # o/a: its record, whatever the capitals. o/b: private, and its record shows it only while public.
-        # o/c: GitHub's number is another repository's (renamed away, a newcomer at the old name). o/d: no record.
-        self.assertEqual(picked, reach.Picked((self.A,), False))
-        self.assertEqual(reach.candidates_served([self.B._replace(public=True)], serving).candidates, (self.B._replace(public=True),))
+        found = [reach.served_entry(one, serving) for one in (self.A, self.B, self.C, reach.Candidate("o/d", 4, True))]
+        # o/a: its record, whatever the capitals (the entry names it as the record does). o/b: private, and its record
+        # shows it only while public. o/c: GitHub's number is another repository's (renamed away, a newcomer at the
+        # old name). o/d: no record.
+        self.assertEqual([one.id if one else None for one in found], ["O/A", None, None, None])
+        self.assertEqual(reach.served_entry(self.B._replace(public=True), serving).id, "o/b")
 
     def test_a_list_that_cannot_be_read_is_passed_on_never_a_no(self):
         class Down:
             def has(self, project):
                 raise served.Unavailable("The list of projects this floor serves could not be read just now.")
         with self.assertRaises(served.Unavailable):
-            reach.candidates_served([self.A], Down())
+            reach.served_entry(self.A, Down())
 
         class Broken:
             def get(self, name):
                 raise store.StoreError("refused")
         with self.assertRaises(served.Unavailable):
-            reach.candidates_served([self.A], served.Listed(Broken()))
+            reach.served_entry(self.A, served.Listed(Broken()))
 
-    def test_at_most_fifty_and_more_said_and_a_cut_reach_stays_cut(self):
-        every = [reach.Candidate(f"o/r{n}", n, True) for n in range(1, 61)]
-        serving = served.Fixed([c.name for c in every])
-        picked = reach.candidates_served(every, serving)
-        self.assertEqual((len(picked.candidates), picked.more), (50, True))
-        self.assertEqual(reach.candidates_served(every[:50], serving), reach.Picked(tuple(every[:50]), False))
-        self.assertTrue(reach.candidates_served(reach.Reach(tuple(every[:2]), True), serving).more)
+    def test_one_read_of_the_list_for_each_candidate(self):
+        asked = []
 
-    def test_a_name_differing_only_in_capitals_is_kept_once_the_first(self):
-        upper = reach.Candidate("O/A", 7, True)
-        serving = served.Fixed(["o/a", "O/A"])
-        self.assertEqual(reach.candidates_served([self.A, upper], serving), reach.Picked((self.A,), False))
-        self.assertEqual(reach.candidates_served([upper, self.A], serving), reach.Picked((upper,), False))
-        # one that is not served does not stand in the way of a later one that is
-        listed = self.listed({"o/a": (1, "always")})
-        self.assertEqual(reach.candidates_served([upper, self.A], listed), reach.Picked((self.A,), False))
+        class Counting:
+            def has(self, project):
+                asked.append(project)
+                return served.Entry(project, 1, "always", False, None)
+        reach.served_entry(self.A, Counting())
+        self.assertEqual(asked, ["o/a"])
 
     def test_only_candidates(self):
         with self.assertRaises(TypeError):
-            reach.candidates_served([("o/a", 1, True)], served.Fixed(["o/a"]))
+            reach.served_entry(("o/a", 1, True), served.Fixed(["o/a"]))
 
     def test_serves_as_is_the_rule_serves_uses(self):
         for found in (None, served.Entry("o/a", 1, "always", False, None), served.Entry("o/a", 1, "public", False, None), served.Entry("o/a", None, "always", True, None)):

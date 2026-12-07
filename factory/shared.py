@@ -206,20 +206,24 @@ class SignIns(app.SignIns):
             def room_for(name):
                 """THE MAKER of a project's Room on this copy, made the first time it is wanted (a person's floor
                 for it, or a job left for it), and wired to have what is left for it done later. (On a listed floor
-                `name` is the record's own, and a kept place that cannot be had for it is "cannot answer just now"
-                for that project: nothing was walked at start to find that out sooner.)"""
+                it is handed the record's entry: the Room is for that one repository, kept under app.kept_name, and
+                so are its kept places; and a kept place that cannot be had for it is "cannot answer just now" for
+                that project: nothing was walked at start to find that out sooner.)"""
+                entry, kept_as = (name, app.kept_name(name)) if self.listed else (None, None)
+                name = entry.id if self.listed else name
                 try:
-                    where = places[name]
+                    where = (places.for_entry(entry) if isinstance(places, app.OnDemand) else places[name]) if self.listed else places[name]
                 except keep.KeepError as e:
                     if not self.listed:
                         raise
                     raise app.CannotAnswer(f"This project's history cannot be kept here: {e}") from e
-                room = Room(name, app.LET_IN[let_in], store, *where, clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {}))
+                room = Room(name, app.LET_IN[let_in], store, *where, clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {}),
+                            **({"kept_as": kept_as} if kept_as else {}))
                 room.kick, room.later = (lambda: start(Kick(self, name))), self.later
                 return room
             # (A listed floor keeps ROOMS_KEPT Rooms at most on a copy, the least recently used let go first:
             # a shared Room may be, app.OnDemand says why.)
-            self.rooms = app.OnDemand(room_for, self.serving, most=app.ROOMS_KEPT if self.listed else None)
+            self.rooms = app.OnDemand(room_for, self.serving, most=app.ROOMS_KEPT if self.listed else None, kept=self.listed)
             self.make = make or self._person
             self.up_front()                              # (app.SignIns.up_front: A WALK, each Room made as the copy starts)
         self.local, self.marks = {}, {}          # {a session's hash: what this copy remembers of it}; {hash: whose turn it is to bring it here}
@@ -965,7 +969,7 @@ class SignIns(app.SignIns):
         return done
 
     def _run_job(self, room, kind: str) -> int:
-        held = Held(self.store, f"job/{kind}/{room.project}")
+        held = Held(self.store, f"job/{kind}/{room.kept_as}")
         if not held.take():
             return 0                                     # another copy is doing it
         try:
@@ -981,13 +985,15 @@ class SignIns(app.SignIns):
                 return 0
             except Exception:  # noqa: BLE001  not let in any more, or it cannot be known
                 floor = None
+            if getattr(getattr(floor, "room", None), "kept_as", room.kept_as) != room.kept_as:
+                return 0                                 # (listed) the record is for another repository now: this job was left for the one before, and is never done for this one
             if floor is None or not hasattr(floor, "run"):
                 room.drop(kind)
                 return 0
             # Begun, and counted before it is: work that was begun JOB_TRIES times and never ended is not begun again.
             # (A copy cut off part-way leaves its lease to lapse and the job where it was; without this count a job
             # that can never end in the time a copy has would be begun for ever, each time as the person who asked.)
-            begun = self.store.count(f"begun/{kind}/{room.project}/{name_of(json.dumps(job, sort_keys=True))}", 1, until=self.clock() + 3600)
+            begun = self.store.count(f"begun/{kind}/{room.kept_as}/{name_of(json.dumps(job, sort_keys=True))}", 1, until=self.clock() + 3600)
             if begun > JOB_TRIES:
                 room.finish(kind, "This was begun several times and could not be finished in the time this server may work for. Try again later.", by=job.get("by"))
                 return 0
@@ -1146,7 +1152,7 @@ class Asked:
         self.room, self.mine = room, threading.local()
 
     def _key(self, mark) -> str:
-        return f"asked/{self.room.project}/{name_of(json.dumps(mark))}"
+        return f"asked/{self.room.kept_as}/{name_of(json.dumps(mark))}"
 
     def get(self, mark, default=None):
         room, key = self.room, self._key(mark)
@@ -1210,7 +1216,7 @@ class Turn:
         self.room, self.mine = room, threading.local()
 
     def __enter__(self):
-        held, ends = Held(self.room.store, "acting/" + self.room.project), time.monotonic() + ACT_WAIT
+        held, ends = Held(self.room.store, "acting/" + self.room.kept_as), time.monotonic() + ACT_WAIT
         while True:
             try:
                 if held.take():
@@ -1231,7 +1237,7 @@ class Turn:
         decide.Refused: nothing is sent, and the person presses again."""
         held = getattr(self.mine, "held", None)
         try:
-            still = held is not None and held.store.lease(held.key, held.owner, LEASE) and self.room.store.count("turns/" + self.room.project, 0) == self.mine.entered
+            still = held is not None and held.store.lease(held.key, held.owner, LEASE) and self.room.store.count("turns/" + self.room.kept_as, 0) == self.mine.entered
         except stores.StoreError:
             still = False
         if not still:
@@ -1253,12 +1259,12 @@ class Turns:
 
     def __getitem__(self, n):
         try:
-            return self.room.store.count("turns/" + self.room.project, 0)
+            return self.room.store.count("turns/" + self.room.kept_as, 0)
         except stores.StoreError:
             return float("nan")
 
     def __setitem__(self, n, value) -> None:
-        quietly(lambda: self.room.store.count("turns/" + self.room.project, 1))
+        quietly(lambda: self.room.store.count("turns/" + self.room.kept_as, 1))
 
 
 class _Text:
@@ -1440,10 +1446,14 @@ class History(kept_history.History):
 class Room(app.Room):
     """What the people let in to one project share, kept in the store and the kept place (above)."""
 
-    def __init__(self, project: str, allowed: tuple, store, place, history_name: str, cost_name: str, clock=time.time, own_clock=time.monotonic, say=None, lazy: bool = False):
+    def __init__(self, project: str, allowed: tuple, store, place, history_name: str, cost_name: str, clock=time.time, own_clock=time.monotonic, say=None, lazy: bool = False,
+                 kept_as: str | None = None):
         super().__init__(allowed, History(place, history_name, say, lazy=lazy))
         self.project, self.store, self.place, self.cost_name, self.clock, self.own_clock = project, store, place, cost_name, clock, own_clock
-        self.key, self.kick, self.woke = "room/" + project, (lambda: None), threading.Event()
+        # What everything the Room keeps in the store is kept under (`PROJECT` in the names above): the project's
+        # name on the fixed list; on a listed floor its name and its repository's number (app.kept_name).
+        self.kept_as = kept_as or project
+        self.key, self.kick, self.woke = "room/" + self.kept_as, (lambda: None), threading.Event()
         self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
         self.asked, self.acting, self.turns = Asked(self), Turn(self), Turns(self)
         self.cost_kept, self.cost_lock = (None, None), threading.Lock()      # (which version, the report): this copy's own copy of the cost report
@@ -1584,7 +1594,7 @@ class Progress:
             self.writes, self.wrote = self.writes + 1, time.monotonic()
             now = self.room.clock()
             said = {"by": self.by, "shared": self.everybodys, "job": self.job, "stage": self.stage, "done": self.done, "total": self.total, "at": now}
-        quietly(lambda: self.room.store.put("progress/" + self.room.project, said, until=now + 600))
+        quietly(lambda: self.room.store.put("progress/" + self.room.kept_as, said, until=now + 600))
 
     def _beat(self) -> None:
         while not self.over.wait(PROGRESS_BEAT):
@@ -1636,7 +1646,7 @@ class Projects(app.Projects):
 
     def _do(self, kind: str, work):
         """Do a piece of work only one copy should do at a time. NOT_MINE when another has it."""
-        held = Held(self.room.store, f"job/{kind}/{self.room.project}")
+        held = Held(self.room.store, f"job/{kind}/{self.room.kept_as}")
         try:
             if not held.take():
                 return NOT_MINE
@@ -1657,7 +1667,7 @@ class Projects(app.Projects):
                 room.history.catch_up()
             serial = None
             try:                                         # numbered as it is begun, by the store, for every copy alike (`later_of`)
-                serial = room.store.count("made/" + project, 1)
+                serial = room.store.count("made/" + room.kept_as, 1)
             except stores.StoreError:
                 pass
             report = app.status.gather(self.hubs[project], self._config(project), 7, keep_events=True, remembered=self._settled(project),
@@ -1771,7 +1781,7 @@ class Projects(app.Projects):
         if not room.later or not isinstance(job, dict):
             return {}
         try:
-            found = room.store.get("progress/" + room.project)
+            found = room.store.get("progress/" + room.kept_as)
             said = found.value if found is not None else None
             if not isinstance(said, dict) or said.get("job") != job.get("asked") or said.get("by") != job.get("by") or said.get("stage") not in STAGES:
                 return {}
@@ -1832,7 +1842,7 @@ class Projects(app.Projects):
         if not room.later:
             return room.kick()
         try:
-            if room.clock() - job["asked"] >= JOB_START and not room.store.leased(f"job/{kind}/{room.project}"):
+            if room.clock() - job["asked"] >= JOB_START and not room.store.leased(f"job/{kind}/{room.kept_as}"):
                 room.kick()
         except (stores.StoreError, KeyError, TypeError):
             pass

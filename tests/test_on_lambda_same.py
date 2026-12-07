@@ -542,7 +542,7 @@ class HostedListed(Same):
             patch.start()
             self.addCleanup(patch.stop)
         serving = served.Listed(one.store, clock=lambda: world.now[0])
-        places = app.OnDemand(lambda name: (keep.under(one.place, name), "history.json", "cost.json"), serving, most=app.ROOMS_KEPT)
+        places = app.OnDemand(lambda entry: (keep.under(one.place, entry.id).under((str(entry.repo),)), "history.json", "cost.json"), serving, most=app.ROOMS_KEPT, kept=True)
         signins = shared.SignIns("Iv1.client", (), one.store, one.signins.key, SERVER, opener=world.gh, clock=lambda: world.now[0], let_in="write",
                                  secret=rooms.signing.SECRET_MARK, places=places, start=lambda work: work(), deciding=True, serving=serving, listed=True, reaching=reach)
         for name, decides in ((listing.SHOP, True), (listing.SITE_ID, False), (listing.TILL, True)):

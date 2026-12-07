@@ -37,6 +37,11 @@ WRITE, READ = {"push": True, "pull": True}, {"pull": True}
 REPOS = {SHOP: (101, False), SITE: (102, True), TILL: (103, False), MINE: (104, False), UNSEEN: (105, False)}
 NOT_HERE = [404, {"error": "This server does not answer for that project."}]
 LINK = "https://example.com/served/"
+def kept_as(name, number=None):
+    """What a listed floor keeps a project's things under: its name in small letters, and its repository's number."""
+    return f"{name.lower()}#{number or REPOS[name.lower()][0]}"
+
+
 LOOK_ONLY = {"error": "This app was started to look only. Start it with --decide to decide from it."}
 
 
@@ -86,6 +91,8 @@ class GitHub:
                 right, repo = github.right(self.token, self.repo), github.repos.get(self.repo.lower())
                 if right == "gone" or repo is None:
                     raise urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+                if right == "down":
+                    raise OSError("GitHub could not be reached")
                 return {**repo, "visibility": "private" if repo["private"] else "public", "permissions": right}
         return Hub
 
@@ -201,8 +208,8 @@ class Floor:
     def floors(self, mine, copy=None):
         return (copy or self.copy).signins.projects_for(mine.split("=", 1)[1])
 
-    def jobs(self, project):
-        found = self.world.table.items.get(f"{lam.HOST}|room/{project}")
+    def jobs(self, project, number=None):
+        found = self.world.table.items.get(f"{lam.HOST}|room/{kept_as(project, number or self.gh.repos[project.lower()]['id'])}")
         return sorted(json.loads(found["value"]["S"]).get("jobs") or {}) if found else []
 
     def unreadable(self, copy=None):
@@ -366,8 +373,7 @@ class TheDoor(unittest.TestCase):
             answers.append(floor.press(self.mine, name))
             self.assertEqual((len(floor.gh.asked), len(floor.gh.user)), was, name)
         self.assertEqual({json.dumps(shown(one)) for one in answers}, {json.dumps(NOT_HERE)})
-        self.assertNotIn(MINE, floor.copy.signins.rooms)                          # and nothing was made for any of them
-        self.assertNotIn(UNSEEN, floor.copy.signins.rooms)
+        self.assertFalse([made for made in floor.copy.signins.rooms.made() if made.startswith((MINE, UNSEEN, NOTHING))])      # and nothing was made for any of them
 
     def test_each_spelling_of_a_project_reaches_its_one_floor_and_room(self):
         floor = self.floor
@@ -377,7 +383,7 @@ class TheDoor(unittest.TestCase):
         for spelling in (SITE, SITE_ID, "EXAMPLE/SITE"):
             status, said = floor.about(self.mine, spelling, "describe")
             self.assertEqual(status, 200, spelling)
-        self.assertEqual(sorted(floor.copy.signins.rooms.made()), sorted([SHOP, SITE_ID, TILL]))      # one each, under its record's own name
+        self.assertEqual(sorted(floor.copy.signins.rooms.made()), sorted([kept_as(SHOP), kept_as(SITE_ID), kept_as(TILL)]))      # one each, for its record's repository
         self.assertEqual(sorted(floor.floors(self.mine).floors), sorted([SHOP, SITE_ID, TILL]))
 
     def test_a_job_left_under_one_spelling_is_found_under_another_with_one_room(self):
@@ -387,7 +393,7 @@ class TheDoor(unittest.TestCase):
         self.assertEqual(floor.world.api.invoked[-1][1], named(SHOP))           # the run asked for names it by its record's name
         jobs = floor.new_copy()
         self.assertEqual(jobs(named("Example/Shop")), {"factory": "jobs", "done": 1})
-        self.assertEqual((floor.jobs(SHOP), sorted(jobs.signins.rooms.made()), len(floor.world.read)), ([], [SHOP], 1))
+        self.assertEqual((floor.jobs(SHOP), sorted(jobs.signins.rooms.made()), len(floor.world.read)), ([], [kept_as(SHOP)], 1))
         self.assertEqual(floor.about(self.mine, "Example/Shop", "state")[0], 200)
 
     def test_github_is_asked_with_the_persons_own_token_and_from_one_hub(self):
@@ -464,6 +470,101 @@ class TheRecordGoverns(unittest.TestCase):
         status, _, other = fresh.sign_in()
         self.assertEqual((status, ids(fresh.listing(other))), (200, [SITE_ID]))   # not even among those the door asks about
         self.assertEqual(list(fresh.about(other, SHOP)), NOT_HERE)
+
+
+class WhileGitHubIsDown(unittest.TestCase):
+    """Somebody GitHub said yes to a short while ago goes on being shown a project while GitHub cannot be reached (the
+    fixed list's grace). The record is still read on every question, and held to what GitHub said last."""
+
+    def setUp(self):
+        self.floor = Floor(self)
+        _, _, self.mine = self.floor.sign_in()
+        for project in (SHOP, SITE_ID):
+            self.assertEqual(self.floor.about(self.mine, project)[0], 200)     # (the door's yes: GitHub asked a moment ago)
+        self.floor.later(app.KEPT_SECONDS + 1)                                    # what GitHub said is old: it is asked again, and cannot be
+        self.floor.gh.rights.update({SHOP: "down", SITE: "down"})
+
+    def test_the_grace_holds_while_the_record_still_serves_it(self):
+        self.assertEqual((self.floor.about(self.mine, SHOP, "describe")[0], self.floor.about(self.mine, SITE_ID, "describe")[0]), (200, 200))
+
+    def test_a_record_removed_while_github_is_unreachable_shuts_the_project_within_the_lists_memory(self):
+        self.floor.remove(SHOP)
+        self.floor.later(served.CACHE_SECONDS + 1)
+        self.assertEqual(list(self.floor.about(self.mine, SHOP, "describe")), NOT_HERE)
+        self.assertEqual(self.floor.about(self.mine, SITE_ID, "describe")[0], 200)
+
+    def test_the_record_is_held_to_what_github_said_last_of_the_repository(self):
+        self.floor.put(SITE_ID, show="public", decide=False)                     # the site was private when GitHub last said
+        self.floor.later(served.CACHE_SECONDS + 1)
+        self.assertEqual(list(self.floor.about(self.mine, SITE_ID, "describe")), NOT_HERE)
+        self.assertEqual(self.floor.about(self.mine, SHOP, "describe")[0], 200)
+
+
+class SameNameAnotherRepository(unittest.TestCase):
+    """A record put again at a name for ANOTHER repository (another number: the old one renamed away and a new one
+    made at the name, with other people let in) starts with nothing: what is kept for a project is kept for its
+    repository (app.kept_name), and never handed to, or written by, the one that has the name after it."""
+
+    def test_the_newcomer_sees_nothing_of_what_was_kept_and_the_old_team_is_shut_out(self):
+        floor = Floor(self)
+        _, _, old = floor.sign_in()
+        old_token = floor.floors(old).token
+        floor.world.read_how = lambda gh: floor.world.telling("changes", 3, 9)    # (how far a reading has got: written to the store)
+        self.assertEqual(floor.about(old, SHOP, "state")[0], 503)
+        self.assertEqual(floor.copy(named(SHOP)), {"factory": "jobs", "done": 1})
+        status, reading = floor.about(old, SHOP, "state")
+        self.assertEqual(floor.about(old, SHOP, "cost")[0], 200)
+        self.assertEqual(floor.copy(named(SHOP)), {"factory": "jobs", "done": 1})
+        self.assertIsNotNone(floor.about(old, SHOP, "cost")[1]["report"])
+        self.assertEqual(floor.about(old, SHOP, "state?fresh=1")[0], 200)       # a newer reading left to be made, and not made yet
+        self.assertEqual((status, floor.jobs(SHOP)), (200, ["reading"]))
+        before = {key: dict(value) for key, value in floor.world.table.items.items() if "#101" in key}
+        self.assertTrue(any("|progress/example/shop#101" in key for key in before) and any("|made/example/shop#101" in key for key in before))
+        read = len(floor.world.read)
+        # The shop's name is now another repository's, and the old team may not see it.
+        floor.remove(SHOP)
+        floor.gh.repos[SHOP]["id"] = 999
+        floor.put(SHOP, number=999)
+        floor.gh.rights[(old_token, SHOP)] = "gone"
+        floor.later(served.CACHE_SECONDS + 1)
+        _, _, new = floor.sign_in()
+        self.assertIn(SHOP, ids(floor.listing(new)))
+        status, said = floor.about(new, SHOP, "state")
+        self.assertEqual((status, said.get("reading"), "as_of" in said), (503, True, False))      # nothing kept to show: a first reading, being made
+        self.assertEqual(floor.about(new, SHOP, "history")[0], 503)
+        cost = floor.about(new, SHOP, "cost")[1]
+        self.assertEqual((cost["report"], cost["history"]), (None, []))
+        self.assertNotIn("progress", said)
+        self.assertEqual(list(floor.about(old, SHOP)), NOT_HERE)                  # the old team: shut out
+        self.assertEqual(floor.copy(named(SHOP)), {"factory": "jobs", "done": 2})       # the newcomer's own reading and cost, and not the old team's job
+        self.assertEqual(floor.world.read[read:], [floor.floors(new).token])
+        self.assertEqual((floor.jobs(SHOP, 101), floor.jobs(SHOP, 999)), (["reading"], []))
+        status, said = floor.about(new, SHOP, "state")
+        self.assertEqual((status, said["as_of"] != reading["as_of"]), (200, True))
+        self.assertEqual({key: dict(value) for key, value in floor.world.table.items.items() if "#101" in key}, before)      # nothing kept for the old one was touched
+        kept_places = sorted(name for name in floor.world.s3.held if name.endswith("history.json"))
+        self.assertEqual([name.rsplit("/", 4)[1:] for name in kept_places], [["example", "shop", "101", "history.json"], ["example", "shop", "999", "history.json"]])
+        # The same repository put back at its name (its own number) is the same repository: it finds its own again.
+        floor.gh.repos[SHOP]["id"] = 101
+        floor.put(SHOP, number=101)
+        del floor.gh.rights[(old_token, SHOP)]
+        floor.later(served.CACHE_SECONDS + 1)
+        status, said = floor.about(old, SHOP, "state")
+        self.assertEqual((status, said["as_of"]), (200, reading["as_of"]))
+
+    def test_two_spellings_still_share_one_room_for_one_repository(self):
+        listed = served.Listed(store.Memory())
+        listed.store.put(served.key(SHOP), served.record("Example/Shop", 101, "always", False))
+        made = []
+        rooms = app.OnDemand(lambda entry: made.append(entry) or object(), listed, kept=True)
+        self.assertIs(rooms.get(SHOP), rooms.get("EXAMPLE/SHOP"))
+        self.assertEqual((list(rooms.made()), [one.id for one in made]), (["example/shop#101"], ["Example/Shop"]))
+        listed.store.put(served.key(SHOP), served.record("Example/Shop", 999, "always", False))
+        listed.held = {}
+        other = rooms.get(SHOP)
+        self.assertIsNot(other, rooms.get("example/shop#101") or made)          # (a kept name is never a project's name: nothing is had by it)
+        self.assertEqual(sorted(rooms.made()), ["example/shop#101", "example/shop#999"])
+        self.assertIsNone(rooms.get("example/shop#101"))
 
 
 class Deciding(unittest.TestCase):
@@ -682,14 +783,14 @@ class Jobs(unittest.TestCase):
         self.assertEqual(jobs(named(SHOP)), {"factory": "jobs", "done": 1})
         self.assertEqual(floor.gh.user[user:], [])                                # not which repositories the person can reach
         self.assertEqual({project for _, project in floor.gh.asked[asked:]}, {SHOP})
-        self.assertEqual(sorted(jobs.signins.rooms.made()), [SHOP])
+        self.assertEqual(sorted(jobs.signins.rooms.made()), [kept_as(SHOP)])
         self.assertEqual(jobs.signins.local, {})                                  # the session is not taken as met on that copy: its next request asks the whole door
 
     def test_a_job_left_on_a_copy_that_met_the_person_afterwards_is_theirs_and_is_done(self):
         floor = self.floor
         fresh = floor.new_copy()                                                  # it meets them at this request: the door is asked there, floors made after
         self.assertEqual(floor.about(self.mine, SITE_ID, "state", copy=fresh)[0], 503)
-        room = json.loads(floor.world.table.items[f"{lam.HOST}|room/{SITE_ID}"]["value"]["S"])
+        room = json.loads(floor.world.table.items[f"{lam.HOST}|room/{kept_as(SITE_ID)}"]["value"]["S"])
         self.assertEqual(room["jobs"]["reading"]["by"], shared.name_of(self.mine.split("=", 1)[1]))
         self.assertEqual(floor.new_copy()(named(SITE_ID)), {"factory": "jobs", "done": 1})
         self.assertEqual(floor.jobs(SITE_ID), [])
@@ -726,7 +827,7 @@ class Memory(unittest.TestCase):
         self.assertEqual(floor.jobs(SHOP), ["reading"])
         floor.about(mine, SITE_ID, "describe")
         floor.copy(named(TILL))                                                   # (its Room made by a run of the jobs on the same copy)
-        self.assertNotIn(SHOP, rooms.made())                                      # the shop's Room let go
+        self.assertNotIn(kept_as(SHOP), rooms.made())                                      # the shop's Room let go
         self.assertLessEqual(len(rooms), 2)
         self.assertEqual(floor.copy(named(SHOP)), {"factory": "jobs", "done": 1})      # made again, and its job found and done
         self.assertEqual((floor.jobs(SHOP), len(floor.world.read)), ([], 1))

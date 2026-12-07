@@ -276,6 +276,15 @@ def every_one(serving) -> tuple:
     return serving.names
 
 
+def kept_name(entry) -> str:
+    """(A listed floor.) What everything kept for a project is kept under, in the store and in memory: its name in
+    small letters and GitHub's number for the repository its record is for, `owner/repo#123456789`. `#` is in no
+    project's name (PROJECT) and is a plain character the store's names take, so this can never be another
+    project's name, and a repository that comes to have the name later (another number) never meets what was kept
+    for the one before. The same repository put back under the name (the same number) finds its own again."""
+    return f"{entry.id.lower()}#{entry.repo}"
+
+
 def listed(holder) -> bool:
     """IS THIS A FLOOR WHOSE PROJECTS ARE RECORDS IN ITS STORE? Asked of what was made for one (SignIns, Floors,
     Built: each says so itself, `listed`, and is then given served.Listed). Every place that walks the fixed list
@@ -308,10 +317,15 @@ class OnDemand:
     it (it is not closed, only no longer handed out), and anything it still writes goes to the store as before. An
     addition to the kept history that could not be kept, and was waiting for the next save, is lost with it: the
     history is a cache of GitHub's own account, and the next reading adds it again. (app.Room keeps the newest
-    reading and what was asked for in memory alone: it is never bounded.)"""
+    reading and what was asked for in memory alone: it is never bounded.)
 
-    def __init__(self, make, serving, most: int | None = None):
-        self._make, self._serving, self._most = make, serving, most
+    ONE REPOSITORY, ONE OF EACH (`kept`, a listed floor's): what is made is made for the project's record as it is
+    now, under `kept_name(entry)` (its name and GitHub's number for the repository), and `make` is handed the
+    entry. A record put again for another repository at the same name (another number) gets one of its own, made
+    afresh: never the one made for the repository that had the name before."""
+
+    def __init__(self, make, serving, most: int | None = None, kept: bool = False):
+        self._make, self._serving, self._most, self._kept = make, serving, most, bool(kept)
         self._lock, self._made, self._making = threading.Lock(), {}, {}      # made: {project: the one made}, oldest used first; making: {project: the lock its making is done under}
 
     def _used(self, project) -> None:
@@ -322,7 +336,7 @@ class OnDemand:
                 self._made[project] = found
 
     def get(self, project, default=None):
-        found = self._made.get(project)
+        found = None if self._kept else self._made.get(project)      # (listed: never by the name alone, which another repository may have had)
         if found is not None:
             if self._most is not None:
                 self._used(project)
@@ -330,7 +344,13 @@ class OnDemand:
         entry = self._serving.has(project) if isinstance(project, str) else None
         if entry is None:
             return default
-        project = entry.id                               # (the fixed list: the very name asked for)
+        return self.for_entry(entry)
+
+    def for_entry(self, entry):
+        """The one made for this entry (served.Entry, as `serving.has` gave it), made now if it is not yet. A listed
+        floor's Room asks its kept places for the very entry it was made for, so the two are for one repository."""
+        given = entry if self._kept else entry.id
+        project = kept_name(entry) if self._kept else entry.id      # (the fixed list: the very name asked for)
         found = self._made.get(project)
         if found is not None:
             if self._most is not None:
@@ -344,7 +364,7 @@ class OnDemand:
         with making:                                     # one making for a project; others wanting the same one wait for it
             found = self._made.get(project)
             if found is None:
-                found = self._make(project)
+                found = self._make(given)
                 with self._lock:
                     self._made[project] = found
                     self._making.pop(project, None)
@@ -1098,6 +1118,7 @@ class Floors:
         """Does GitHub let this person in to this project now? True, False, or None when it cannot be known."""
         if self.listed:
             try:
+                self._same_repository(project)
                 floor = self._floor(project)             # (its Room is made now if it is not yet: that reads the list, and may find it cannot)
             except (served.Unavailable, CannotAnswer):
                 return None                              # cannot tell: and not remembered
@@ -1130,6 +1151,19 @@ class Floors:
             verdict = None
         self.refused[project] = (self.clock(), verdict, wait, unasked)
         return verdict
+
+    def _same_repository(self, project: str) -> None:
+        """(Listed.) When the floor this person has for a project was made for another repository than the record is
+        for now (put again at the name with another number), it is let go, and what was said of it: the next one is
+        made afresh, for this repository, and GitHub is asked about it afresh. served.Unavailable passes."""
+        entry, floor = self._serving.has(project), self.floors.get(project)
+        kept_as = getattr(getattr(floor, "room", None), "kept_as", None)
+        if entry is None or kept_as is None or kept_as == kept_name(entry):
+            return
+        with self.making:
+            if self.floors.get(project) is floor:
+                del self.floors[project]
+        self.refused.pop(project, None)
 
     def _unrenewed(self) -> bool:
         try:
@@ -1200,8 +1234,10 @@ class Floors:
                 picked = reach.candidates_served(reach.reachable(hub), self._serving)
                 names = []
                 for one in picked.candidates:
-                    entry = self._serving.has(one.name)  # (the answer candidates_served had, from served.Listed's short memory: the record's own name)
-                    if served.serves_as(entry, one.repo, one.public) and entry.id not in names:
+                    # (candidates_served has held each to its record already: this is only the record's own name.
+                    # Its number and visibility are held to it again where GitHub is asked about the repository, `_let_in`.)
+                    entry = self._serving.has(one.name)
+                    if entry is not None and entry.id not in names:
                         names.append(entry.id)
             except reach.Unknown as e:
                 raise CannotAnswer(str(e)) from e
@@ -1353,6 +1389,7 @@ class Floors:
         if project not in self.known:                    # never let in, as far as this session knows (or not among what the door found):
             raise NotFound(project)                      # nothing is asked of GitHub, and nothing is made
         try:
+            self._same_repository(project)
             floor = self._floor(project)
         except served.Unavailable as e:
             raise CannotAnswer(str(e)) from e
@@ -1653,9 +1690,14 @@ class SignIns:
         kept_ones = history if isinstance(history, (dict, OnDemand)) else {project: history}
 
         def room_for(name):
-            """THE MAKER of a project's Room, here: everybody's in this copy who is let in to it."""
-            return Room(LET_IN[let_in], kept_ones.get(name))
-        self.rooms = OnDemand(room_for, self.serving) if let_in else {}
+            """THE MAKER of a project's Room, here: everybody's in this copy who is let in to it. (On a listed floor
+            it is handed the record's entry, and the Room is for that one repository: `kept_as`, OnDemand.)"""
+            if not self.listed:
+                return Room(LET_IN[let_in], kept_ones.get(name))
+            room = Room(LET_IN[let_in], kept_ones.get(name.id))
+            room.kept_as = kept_name(name)
+            return room
+        self.rooms = OnDemand(room_for, self.serving, kept=self.listed) if let_in else {}
 
         def person(token):
             """A signed-in person's floors: each project's made when first wanted (`Floors.maker`), with the token
@@ -2713,8 +2755,9 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             # (A listed floor: each project's in a folder of its own, as for several, made when its Room is first
             # made, ROOMS_KEPT at most at once. There is nothing to walk at start: a name the kept place cannot take
             # is said when that project is first asked about, as "cannot answer just now" (shared.SignIns).)
-            places = OnDemand((lambda name: (keeper, keep.name_for(name), name.replace("/", "__") + ".cost.json")) if len(projects) == 1
-                              else (lambda name: (keep.under(keeper, name), keep.SHARED_NAME, "cost.json")), serving, most=ROOMS_KEPT if by_records else None)
+            places = OnDemand((lambda entry: (keep.under(keeper, entry.id).under((str(entry.repo),)), keep.SHARED_NAME, "cost.json")) if by_records      # PLACE/owner/repo/NUMBER/
+                              else (lambda name: (keeper, keep.name_for(name), name.replace("/", "__") + ".cost.json")) if len(projects) == 1
+                              else (lambda name: (keep.under(keeper, name), keep.SHARED_NAME, "cost.json")), serving, most=ROOMS_KEPT if by_records else None, kept=by_records)
             try:
                 for name in () if by_records else every_one(serving):      # A WALK (fail at start: each project's place, made now); none on a listed floor
                     places[name]

@@ -191,17 +191,22 @@ class SignIns(app.SignIns):
         # request; every reading and cost report is left as a job (`Room.later`). Both are for AWS Lambda (on_lambda.py).
         self.own_clock, self.later = own_clock, bool(later)
         # What the people let in to a project share is in the store too (`Room`, below). `places`: for each
-        # project, (where its large things are kept, what its history is called there, what its cost report is).
+        # project, (where its large things are kept, what its history is called there, what its cost report is):
+        # a dict, or build's app.OnDemand.
         if places is not None and let_in:
-            self.rooms = {name: Room(name, app.LET_IN[let_in], store, *places[name], clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {}))
-                          for name in app.every_one(self.serving)}      # A WALK: rooms made up front, one for each project served
-            self.room = self.rooms.get(self.project)
-            self.make = make or self._person
             # What is left to be done later is done by whichever copy next has the chance (`run_jobs`). Here that is
             # a thread of this copy's; a later stage puts its own way of running `run_jobs` in its place (`start`).
             start = start or (lambda work: threading.Thread(target=work, daemon=True).start())
-            for name, room in self.rooms.items():
-                room.kick, room.later = (lambda name=name: start(lambda: self.run_jobs(name))), self.later
+
+            def room_for(name):
+                """THE MAKER of a project's Room on this copy, made the first time it is wanted (a person's floor
+                for it, or a job left for it), and wired to have what is left for it done later."""
+                room = Room(name, app.LET_IN[let_in], store, *places[name], clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {}))
+                room.kick, room.later = (lambda: start(lambda: self.run_jobs(name))), self.later
+                return room
+            self.rooms = app.OnDemand(room_for, self.serving)
+            self.make = make or self._person
+            self.up_front()                              # (app.SignIns.up_front: A WALK, each Room made as the copy starts)
         self.local, self.marks = {}, {}          # {a session's hash: what this copy remembers of it}; {hash: whose turn it is to bring it here}
         self.refusals, self.told = kms.Refusals(key, address, clock, stay.AGAIN_SECONDS), set()      # what KMS refused a moment ago (the key for everybody, or one record alone); what has been said in the log already
         self.usual_at = None
@@ -877,11 +882,12 @@ class SignIns(app.SignIns):
     def _person(self, token: str):
         """A signed-in person's floors: as app.SignIns makes them, each project's behind its shared Room."""
         own = {"clock": self.own_clock} if self.own_clock else {}
-        mine = app.Floors(token, serving=self.serving, **own)
+        mine = app.Floors(token, serving=self.serving, door=bool(self.let_in), deciding=self.deciding, **own)
         hub = lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=app.Renewing(kept.Keepalive(), mine))      # noqa: E731
-        mine.floors = {name: Projects({name: token}, deciding=self.deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(), room=self.rooms.get(name), **own)
-                       for name in app.every_one(self.serving)}      # A WALK: floors made up front, at sign-in
-        return mine
+        # Each project's floor made when first wanted (app.Floors.maker), with the token the person holds then.
+        mine.maker = lambda name: Projects({name: mine.token}, deciding=self.deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(),
+                                           room=self.rooms.get(name), **own)
+        return self.up_front(mine)                       # (app.SignIns.up_front: A WALK, each floor made as their floors are)
 
     def run_jobs(self, only: str | None = None) -> int:
         """Do whatever was left to be done (a reading, a cost report) that no copy is doing now. -> how many
@@ -889,11 +895,14 @@ class SignIns(app.SignIns):
         and still let in; if they are not it is dropped, and the next person to ask leaves it again as
         themselves. Safe to call at any time, from any copy, as often as wanted: a lease lets one copy do each."""
         done = 0
-        # A WALK, over the rooms made up front (`__init__`, through app.every_one): the listed mode must replace it,
-        # since it will have no room for a project until somebody is let in to it. Whether the person who left a
-        # job may still see the project is asked as for any question (`_run_job`: Floors.floor).
-        for project, room in self.rooms.items():
-            if (only is not None and project != only) or not isinstance(room, Room):
+        # Without `only` (the jobs event names no project): A WALK over every project served, making each one's
+        # Room on demand, so that a copy that has made none yet still finds every job waiting. The listed mode must
+        # replace it: the jobs event must then say which projects have jobs. With `only` (a Room's own kick), that
+        # project alone, and nothing is walked. Whether the person who left a job may still see the project is
+        # asked as for any question (`_run_job`: Floors.floor).
+        for project in ((only,) if only is not None else app.every_one(self.serving)):
+            room = self.rooms.get(project)
+            if not isinstance(room, Room):
                 continue
             for kind in ("reading", "cost"):
                 try:

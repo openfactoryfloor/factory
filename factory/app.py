@@ -251,6 +251,81 @@ def every_one(serving) -> tuple:
     return serving.names
 
 
+class OnDemand:
+    """One thing for each project a server serves (each project's `Room`; where its history and cost report are
+    kept), made by `make(project)` THE FIRST TIME it is wanted, and the same one handed out after. Nothing is made
+    for a project the server does not serve (`serving.has`): `get` gives None and `[]` raises KeyError, as a dict
+    without it would. Server-wide, and safe from any thread: two people wanting the same project's at the same
+    moment get one, made once. A slow making (a history read back from S3) holds up only those waiting for that
+    same project, never anybody else's.
+
+    Going over it (`items`, `values`, `for name in`) goes over WHAT HAS BEEN MADE SO FAR, never over the projects
+    served: walking those is app.every_one's alone. `name in` says whether it has been made, and makes nothing.
+
+    NOTHING IS LET GO yet: on the fixed list there is one of each for each project given at start. When the set
+    of projects can grow without end (served.Listed), a bound goes here: `made` kept in the order last used, and
+    past the bound the least recently used one let go. A Room let go must hold nothing that is not kept elsewhere
+    (shared.Room keeps everything in the store and the kept place, so it is made again as it was; app.Room keeps
+    the newest reading and what was asked for in memory, so it may be let go only when nobody's floor still holds
+    it and nothing asked for is still waiting), and every floor made with it is let go with it."""
+
+    def __init__(self, make, serving):
+        self._make, self._serving = make, serving
+        self._lock, self._made, self._making = threading.Lock(), {}, {}      # made: {project: the one made}; making: {project: the lock its making is done under}
+
+    def get(self, project, default=None):
+        found = self._made.get(project)
+        if found is not None:
+            return found
+        if not isinstance(project, str) or self._serving.has(project) is None:
+            return default
+        with self._lock:
+            found = self._made.get(project)
+            if found is not None:
+                return found
+            making = self._making.setdefault(project, threading.Lock())
+        with making:                                     # one making for a project; others wanting the same one wait for it
+            found = self._made.get(project)
+            if found is None:
+                found = self._make(project)
+                with self._lock:
+                    self._made[project] = found
+                    self._making.pop(project, None)
+        return found
+
+    def __getitem__(self, project):
+        found = self.get(project)
+        if found is None:
+            raise KeyError(project)
+        return found
+
+    def made(self) -> dict:
+        """What has been made so far, as a dict of its own (a copy: nothing is made by looking)."""
+        with self._lock:
+            return dict(self._made)
+
+    def __contains__(self, project) -> bool:
+        return project in self._made
+
+    def __iter__(self):
+        return iter(self.made())
+
+    def __len__(self) -> int:
+        return len(self._made)
+
+    def __bool__(self) -> bool:                          # (never taken for "there are none": there is one for every project served, made when wanted)
+        return True
+
+    def keys(self):
+        return self.made().keys()
+
+    def values(self):
+        return self.made().values()
+
+    def items(self):
+        return self.made().items()
+
+
 class Room:
     """What the people let in to one hosted project share: its kept history (with the last reading whole), and the
     newest reading anybody made. Every one of them may read the project (the door asked GitHub), so one person's
@@ -831,13 +906,24 @@ class Floors:
     door and the listing ask. So how long an answer takes says nothing either.
 
     Nothing is shared between projects: each has its own `Room`. Without a door (signing in on your own machine)
-    there is nothing to ask: the one project is the person's to look at with whatever access they have."""
+    there is nothing to ask: the one project is the person's to look at with whatever access they have.
 
-    def __init__(self, token: str, clock=time.monotonic, whoami=None, serving=None):
+    EACH FLOOR IS MADE WHEN FIRST WANTED, by `maker(project)` (handed over by SignIns): the door and the listing make
+    one for each project they ask about, and a question makes one only for a project served and, behind a door,
+    one this session has been let in to (`floor`). Making one asks nothing of GitHub or the store. `floors` holds
+    those made so far. Floors given whole, with no `maker` (a maker of the caller's own, as in the tests), are
+    looked up as they were given."""
+
+    def __init__(self, token: str, clock=time.monotonic, whoami=None, serving=None, maker=None, door: bool = False, deciding: bool = False):
         self.token, self.clock, self.floors = token, clock, {}
         # What this server serves (served.Fixed: the projects given at start), handed over by SignIns. Floors made
         # without it (a maker of the caller's own, as in the tests) serve exactly the floors they were given.
-        self._serving = serving
+        self._serving, self._given = serving, None
+        # `maker`: the one maker of this person's floor for a project. `door`: whether each floor it makes is behind
+        # a door (has a Room). `deciding`: whether each floor it makes may decide (the server's --decide). Both are
+        # what every floor `maker` makes would say, known without making one.
+        self.maker, self.door_shut, self.decides = maker, bool(door), bool(deciding)
+        self.making = threading.Lock()                   # one floor made at a time for a person (the door asks from several threads), and never across a renewal
         self.asking, self.me = threading.Lock(), None
         self._whoami = whoami or (lambda: github_login(self.token))
         self.refused = {}            # project: (when, False for GitHub's no or None for no answer, how long it is not asked again,
@@ -849,7 +935,25 @@ class Floors:
 
     @property
     def serving(self):
-        return self._serving if self._serving is not None else served.Fixed(self.floors)
+        if self._serving is not None:
+            return self._serving
+        # Floors given whole (no list handed over): the floors given are the list, made once for them and made
+        # again only if other floors are given in their place.
+        names = tuple(self.floors)
+        if self._given is None or self._given[0] != names:
+            self._given = (names, served.Fixed(names))
+        return self._given[1]
+
+    def _floor(self, project: str):
+        """The person's floor for a project this server serves: the one made already, or made now (`maker`), once."""
+        floor = self.floors.get(project)
+        if floor is not None or self.maker is None:
+            return floor if floor is not None else self.floors[project]      # (floors given whole: looked up, as they were given)
+        with self.making:
+            floor = self.floors.get(project)
+            if floor is None:
+                floor = self.floors[project] = self.maker(project)
+        return floor
 
     def whoami(self) -> dict | None:
         """Who the token is, asked of GitHub once for all the person's floors."""
@@ -864,20 +968,24 @@ class Floors:
         except Exception:  # noqa: BLE001  not knowing who is asking must not stop anybody looking
             return None
 
-    # (`deciding` and `renew` go over the floors made for this person, not over the list: right however the floors
-    # come to be made. Made on admission, `deciding` would say no until one is: the listed mode must see to that.)
+    # `deciding` and `renew` never walk the list. `deciding` (/me's read_only) is what any floor made for this
+    # person says, or what every floor the maker makes will say (`decides`, the server's own --decide): on the
+    # fixed list every floor used to be made at sign-in, each saying exactly that, so the answer is the one it
+    # always was, whether or not a floor has been made yet. `renew` hands the new token to the floors made so far,
+    # under the lock floors are made under: a floor made after takes the token held then (`maker`), the new one.
     @property
     def deciding(self) -> bool:
-        return any(getattr(floor, "deciding", False) for floor in self.floors.values())
+        return self.decides or any(getattr(floor, "deciding", False) for floor in self.floors.values())
 
     def renew(self, token: str) -> None:
-        self.token = token
-        for floor in self.floors.values():
-            floor.renew(token)
+        with self.making:
+            self.token = token
+            for floor in list(self.floors.values()):
+                floor.renew(token)
 
     def _let_in(self, project: str) -> bool | None:
         """Does GitHub let this person in to this project now? True, False, or None when it cannot be known."""
-        floor = self.floors[project]
+        floor = self._floor(project)
         if floor.room is None:
             return True
         held = self.refused.get(project)
@@ -956,7 +1064,7 @@ class Floors:
         shown (`Projects._still_let_in`), to look at only."""
         found = []
         for name in self.names():
-            floor = self.floors[name]
+            floor = self._floor(name)
             try:
                 allowed = floor.access(name)
             except CannotAnswer:
@@ -974,10 +1082,18 @@ class Floors:
         Every route for a project comes through here first (`answer`, `act`)."""
         # THE ONE QUESTION, for a signed-in person's floors: does this server serve that project? Asked before
         # anything else, and of nobody (the fixed list). A list kept in the store may raise served.Unavailable
-        # here: that is to be answered as CannotAnswer, at this line.
-        if self.serving.has(project) is None:
+        # here: that is to be answered as CannotAnswer, at this line. (Floors given whole, with no list handed
+        # over, are looked up as they were given, whatever their names.)
+        if (project not in self.floors) if self._serving is None else (self._serving.has(project) is None):
             raise NotFound(project)
-        floor = self.floors[project]
+        floor = self.floors.get(project)
+        if floor is None:
+            # Not made yet. Behind a door, a project this session has never been let in to is answered here, as
+            # below: nothing is asked of anybody, and nothing is made for it. Otherwise it is made now (`maker`),
+            # asking nothing either.
+            if self.door_shut and project not in self.known:
+                raise NotFound(project)
+            floor = self._floor(project)
         if floor.room is None:
             return floor
         if project not in self.known:                    # never let in, as far as this session knows: nothing is asked
@@ -1191,6 +1307,7 @@ class SignIns:
         # The clock is the wall's: a session's hours pass while the machine sleeps too.
         self.client_id, self.deciding, self.opener, self.clock = client_id, deciding, opener, clock
         # One project (a name) or several (a list of names). `project` is the first: where there is one, the only one.
+        # (THE FIRST PROJECT: `self.project` is a place the listed mode must replace, as are `room` and `asked`.)
         self.projects = [project] if isinstance(project, str) else list(project)
         project = self.project = self.projects[0]
         # What this server serves: the same projects, as the one list every question is asked of (served.Fixed,
@@ -1200,6 +1317,9 @@ class SignIns:
             raise ValueError("The list of projects served is not the projects given.")
         # Whom to let in once GitHub says who they are: "" anybody who signs in (your own machine), "write" those
         # GitHub lets write to the project, "read" those it lets read it. Asked of GitHub with the person's own access.
+        # (`asked` is the door for a maker of the caller's own that makes ONE project's floor, and asks about the
+        # first project given: THE FIRST PROJECT, a place the listed mode must replace. Floors ask project by
+        # project, `Floors.door`.)
         def asked(mine):
             try:
                 return mine.access(project)["standing"]
@@ -1209,18 +1329,24 @@ class SignIns:
                 raise
         self.let_in, self.standing, self.own_door = let_in, standing or asked, standing is None
         # Behind a door, everybody let in to a project may read it: they share its history and its newest reading
-        # (Room). One Room for each project, and nothing shared between two projects.
-        # `history`: kept beyond this run (--keep). One project's, or {project: its own}.
-        kept_ones = history if isinstance(history, dict) else {project: history}
-        self.rooms = {name: Room(LET_IN[let_in], kept_ones.get(name)) for name in every_one(self.serving)} if let_in else {}      # A WALK: rooms made up front
-        self.room = self.rooms.get(project)
+        # (Room). One Room for each project, and nothing shared between two projects: made the first time anybody's
+        # floor for the project is made (`OnDemand`, `room_for`), for everybody let in to it after.
+        # `history`: kept beyond this run (--keep). One project's (THE FIRST PROJECT's: where there is one, the only
+        # one), or each project's own: {project: its own}, or build's OnDemand, which makes it when first wanted.
+        kept_ones = history if isinstance(history, (dict, OnDemand)) else {project: history}
+
+        def room_for(name):
+            """THE MAKER of a project's Room, here: everybody's in this copy who is let in to it."""
+            return Room(LET_IN[let_in], kept_ones.get(name))
+        self.rooms = OnDemand(room_for, self.serving) if let_in else {}
 
         def person(token):
-            mine = Floors(token, serving=self.serving)
+            """A signed-in person's floors: each project's made when first wanted (`Floors.maker`), with the token
+            the person holds then, behind the project's Room."""
+            mine = Floors(token, serving=self.serving, door=bool(let_in), deciding=deciding)
             hub = lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=Renewing(kept.Keepalive(), mine))      # noqa: E731
-            mine.floors = {name: Projects({name: token}, deciding=deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(), room=self.rooms.get(name))
-                           for name in every_one(self.serving)}      # A WALK: floors made up front, at sign-in
-            return mine
+            mine.maker = lambda name: Projects({name: mine.token}, deciding=deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(), room=self.rooms.get(name))
+            return self.up_front(mine)
         self.make = make or person
         # One click: only for a server at an https address of its own, given the app's secret. The secret is held
         # where nothing prints it, and goes to GitHub's token address alone (signin.exchange, signin.renew).
@@ -1231,6 +1357,31 @@ class SignIns:
         # Sign-ins kept beyond this run (stay.Stay), or None: then nothing of a sign-in outlives it.
         self.staying, self.waking = staying, {}          # waking: {a session's hash: whose turn it is to bring it back, and when that last failed}
         self.usual = None            # (how many seconds the last session made here was to last, whether its token can be renewed): what a newcomer may expect
+        self.up_front()
+
+    # MADE UP FRONT, STILL, on the fixed list: each project's Room as the server starts, and each person's floor for
+    # every project as their floors are made. Both are made through the one maker of their kind (the Room's
+    # `OnDemand`, `Floors.maker`), which would make each of them when it is first wanted all the same: these two
+    # walks only make them sooner, as this server always did, because tests of this version still look at rooms
+    # and floors as made up front (tests/test_on_lambda.py and test_readings_forward.py move each Room's clock
+    # before anybody has wanted it; test_several_projects.py lists a person's floors as soon as they are made).
+    # Taken away, nothing a person sees changes (tests/test_lazy_floors.py measures it). Each is A WALK: the
+    # listed mode must take it away, with those tests, and nothing else need change for it.
+    def up_front(self, mine=None):
+        if mine is None:
+            if isinstance(self.rooms, OnDemand):
+                for name in every_one(self.serving):     # A WALK: each project's Room made as the server starts
+                    self.rooms.get(name)
+            return None
+        for name in every_one(self.serving):             # A WALK: each of a person's floors made as their floors are
+            mine._floor(name)
+        return mine
+
+    @property
+    def room(self):
+        """THE FIRST PROJECT's Room (where there is one project, its only one), made when first asked for; None
+        without a door. A place the listed mode must replace: it has no first project."""
+        return self.rooms.get(self.project)
 
     def _sweep(self) -> None:
         now = self.clock()
@@ -2166,9 +2317,15 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         if table is not None:
             # The copies share the history where it always was kept, each project's under its own name or in its
             # own folder, and the cost report beside it. Sessions are in the table, so nothing is kept of them here.
+            # THE MAKER of a project's places (where its history is kept, under what name, and its cost report),
+            # used when its Room is first made (shared.SignIns). Each project given at start is still made here,
+            # before anything is listened on: a name the kept place cannot take stops the server now, as it always
+            # did, not at somebody's first question.
+            places = OnDemand((lambda name: (keeper, keep.name_for(name), name.replace("/", "__") + ".cost.json")) if len(projects) == 1
+                              else (lambda name: (keep.under(keeper, name), keep.SHARED_NAME, "cost.json")), serving)
             try:
-                places = {project: (keeper, keep.name_for(project), project.replace("/", "__") + ".cost.json")} if len(projects) == 1 \
-                    else {name: (keep.under(keeper, name), keep.SHARED_NAME, "cost.json") for name in every_one(serving)}      # A WALK: each project's place, up front
+                for name in every_one(serving):          # A WALK (fail at start: each project's place, made now): the listed mode must replace it
+                    places[name]
                 table.get("usual")                       # asked once, before anything is listened on: is the table there, and may it be used?
             except keep.KeepError as e:
                 print(str(e), file=sys.stderr)
@@ -2188,9 +2345,14 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             history = kept_history.History(keeper=keeper, name=keep.name_for(project), say=said)
             print(f"The history is kept in {keeper}: " + ("what was kept has been read back." if history.reading else "nothing was kept there yet, or it could not be read."), flush=True)
         else:                                            # several: each in a folder of its own, and none can reach another's
+            # THE MAKER of a project's kept history, read back from the kept place, used when its Room is first
+            # made (SignIns). Each project given at start is still read back here, before anything is listened on:
+            # a name the kept place cannot take stops the server now, as it always did, and the start says how many
+            # were read back. So on the fixed list nobody's first question waits for one.
+            history = OnDemand(lambda name: kept_history.History(keeper=keep.under(keeper, name), name=keep.SHARED_NAME, say=lambda text: said(f"{name}: {text}")), serving)
             try:
-                history = {name: kept_history.History(keeper=keep.under(keeper, name), name=keep.SHARED_NAME, say=lambda text, name=name: said(f"{name}: {text}"))
-                           for name in every_one(serving)}      # A WALK: each project's history, read back up front
+                for name in every_one(serving):          # A WALK (fail at start, and what the start says): the listed mode must replace it
+                    history[name]
             except keep.KeepError as e:
                 print(str(e), file=sys.stderr)
                 return 2

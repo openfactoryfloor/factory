@@ -296,7 +296,7 @@ class Jobs(OnLambda):
         self.assertEqual((status, said), (503, {"error": shared.FIRST, "reading": True}))
         self.assertEqual(self.world.read, [])                                 # nothing was read from GitHub inside the request
         self.assertEqual(list(self.world.room()["jobs"]), ["reading"])
-        self.assertEqual(self.world.api.invoked, [("factory-floor-shop", {"factory": "jobs"}, on_lambda.INVOKE_TIMEOUT)])      # Lambda was asked once, for this function, before the answer went
+        self.assertEqual(self.world.api.invoked, [("factory-floor-shop", {"factory": "jobs", "project": SHOP}, on_lambda.INVOKE_TIMEOUT)])      # Lambda was asked once, for this function and this project, before the answer went
         self.assertEqual(self.get("history", self.mine)[:2], (503, {"error": shared.FIRST, "reading": True}))
         self.assertEqual(self.copy(on_lambda.JOBS), {"factory": "jobs", "done": 1})
         self.assertEqual(len(self.world.read), 1)

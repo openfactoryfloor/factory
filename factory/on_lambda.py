@@ -30,10 +30,12 @@ may run several copies at once. So:
   - What is left to be done later (a reading of GitHub, a cost report: shared.py's JOBS) is never done inside a
     request, not even the first reading of a project. When a request leaves a job, this copy asks Lambda, before
     it answers, to run THIS function once more without waiting for it (`Copy._invoke`), with a small event of our
-    own, {"factory": "jobs"}. That run does the jobs (`SignIns.run_jobs`) and ends. It never asks for another
+    own that names the project the job is for, {"factory": "jobs", "project": "OWNER/REPO"} (`jobs_asked`). That
+    run does that project's jobs (`SignIns.run_jobs(project)`) and ends. It never asks for another
     run, so nothing loops. A run that finds nothing to do, or finds another copy doing it (each job has a lease),
     ends at once. If Lambda could not be asked, the request is answered all the same: the job stays in the store
-    and the page's next ask tries again.
+    and the page's next ask tries again. The event as copies before 0.97.0 sent it, {"factory": "jobs"}, naming
+    no project, is still taken: it walks every project served (only a fixed list can be walked).
   - No connection is trusted across a freeze (kept.thawed), and no clock but the wall's (`Steady`).
 
 AN EVENT THAT IS NEITHER a request (from either front) nor our own jobs event is refused and does nothing. A
@@ -63,7 +65,7 @@ import urllib.request
 
 from . import app, keep, kept, signin
 
-JOBS = {"factory": "jobs"}       # our own event: do what was left to be done, and end
+JOBS = {"factory": "jobs"}       # our own event: do what was left to be done, and end. With "project" as well, for that project alone
 AGAIN_SECONDS = 15               # a copy that could not be built tries again no sooner than this
 INVOKE_TIMEOUT = 2               # seconds to ask Lambda to run the jobs. It answers in a few hundredths of one, and a request waits no longer on it:
                                  # an ask that is lost only delays the job, which is still in the store
@@ -265,16 +267,36 @@ def answer(handler, event: dict, own: str | None = None) -> dict:
     return as_result(through(handler, request, address))
 
 
-def invoke(function: str, region: str, access: dict, now, opener=signin.straight) -> None:
+def jobs_asked(event) -> tuple[bool, str | None]:
+    """Is this our own jobs event, and for which project? -> (True, "OWNER/REPO") for one that names its project;
+    (True, None) for one that names none, which is A WALK of every project served (as copies before 0.97.0 sent
+    it, and still taken: on a list that cannot be walked it fails out loud, in `run_jobs`); (False, None) for
+    anything else, which is refused as any event that is not ours is. Only the function should send it, but anybody
+    let invoke the function could send anything, so it is read as a stranger's: exactly these keys, and a project
+    that is a project's name and nothing else. What the name may do is no more than say where to look: a job is
+    done only where one was left, and only as the person who left it, if they are still let in (shared.py)."""
+    if type(event) is not dict or event.get("factory") != "jobs" or type(event.get("factory")) is not str:
+        return False, None
+    if event.keys() == {"factory"}:
+        return True, None
+    project = event.get("project")
+    if event.keys() == {"factory", "project"} and type(project) is str and app.PROJECT.fullmatch(project):
+        return True, project
+    return False, None
+
+
+def invoke(function: str, region: str, access: dict, now, opener=signin.straight, project: str | None = None) -> None:
     """THE REQUEST, whole: ask Lambda to run `function` once with our jobs event, without waiting for it (the
     Lambda API Reference: Invoke, invocation type Event, which answers 202 when it has taken the event).
 
         POST https://lambda.REGION.amazonaws.com/2015-03-31/functions/FUNCTION/invocations
         X-Amz-Invocation-Type: Event
-        {"factory": "jobs"}
+        {"factory": "jobs", "project": "OWNER/REPO"}
 
+    naming the project whose jobs it is to do (without `project`, {"factory": "jobs"}: every project served).
     The role needs `lambda:InvokeFunction` on this one function, its own, and no other."""
-    host, path, sent = f"lambda.{region}.amazonaws.com", f"/2015-03-31/functions/{function}/invocations", json.dumps(JOBS).encode()
+    sent = json.dumps({**JOBS, "project": project} if project is not None else JOBS).encode()
+    host, path = f"lambda.{region}.amazonaws.com", f"/2015-03-31/functions/{function}/invocations"
     headers = keep.sign("POST", host, path, {"content-type": "application/json", "x-amz-invocation-type": "Event"}, hashlib.sha256(sent).hexdigest(), region, access, now, service="lambda")
     with opener(urllib.request.Request(f"https://{host}{path}", data=sent, method="POST", headers=headers), timeout=INVOKE_TIMEOUT) as resp:
         if (getattr(resp, "status", None) or 0) != 202:
@@ -289,7 +311,7 @@ class Copy:
         self.environ, self.build, self.opener, self.clock = environ, build, opener, clock
         self.say = say or (lambda text: print(text, file=sys.stderr, flush=True))
         self.access = keep.Access(access)
-        self.handler, self.signins, self.tried, self.wanted, self.in_jobs, self.told, self.chores, self.host = None, None, None, False, False, set(), [], None
+        self.handler, self.signins, self.tried, self.wanted, self.in_jobs, self.told, self.chores, self.host = None, None, None, set(), False, set(), [], None
         # The app takes the client secret out of the environment as it reads it. Held here as well, in memory and
         # nowhere else, so that a copy that has to build itself a second time is built with the same sign-in.
         self._secret = environ.get("FACTORY_SIGN_IN_SECRET") or ""
@@ -331,11 +353,14 @@ class Copy:
 
     def _left(self, work) -> None:
         """Something was left in the store to be done later (shared.SignIns: where a long-lived copy would start
-        a thread). Noted, and Lambda is asked once, before this request's answer goes."""
-        self.wanted = True
+        a thread). Noted with the project it is for (shared.Kick), and Lambda is asked once for that project,
+        before this request's answer goes. (Work that names no project, which shared.py never hands over, is
+        asked for as the jobs event that names none.)"""
+        project = getattr(work, "project", None)
+        self.wanted.add(project if isinstance(project, str) and app.PROJECT.fullmatch(project) else None)
 
-    def _invoke(self) -> None:
-        """Ask Lambda to run this function once more, for the jobs. It never fails a request: if Lambda cannot be
+    def _invoke(self, project: str | None = None) -> None:
+        """Ask Lambda to run this function once more, for the jobs of `project`. It never fails a request: if Lambda cannot be
         asked the job is still in the store, and a later request that finds it waiting asks again. Asked once
         more when the first try failed at once without reaching Lambda; never after a try that was waited out,
         so a silent Lambda holds a request up for INVOKE_TIMEOUT seconds and no longer."""
@@ -345,7 +370,7 @@ class Copy:
         why = ""
         for _ in range(2):
             try:
-                invoke(function, region, self.access(), self.access.clock(), self.opener)
+                invoke(function, region, self.access(), self.access.clock(), self.opener, project)
                 self.told.discard("invoke")
                 return
             except urllib.error.HTTPError as e:
@@ -363,22 +388,27 @@ class Copy:
 
     def __call__(self, event, context=None) -> dict:
         kept.thawed()                                    # whatever was open before this copy was frozen is not used again
-        if event == JOBS:
+        ours, project = jobs_asked(event)
+        if ours:
             if not self.ready():
                 return {"factory": "jobs", "done": 0, "ready": False}
             self.in_jobs = True
             try:
+                if project is not None and self.signins.serving.has(project) is None:
+                    return {"factory": "jobs", "done": 0}       # not served here: nothing at all is done, not even this copy's own tidying; answered as an idle run is
                 while self.chores:                       # what was put off as the copy was built: once, here, where nobody waits for an answer
                     try:
                         self.chores.pop()()
                     except Exception:  # noqa: BLE001  tidying that failed is tidying another copy will do
                         pass
-                return {"factory": "jobs", "done": self.signins.run_jobs()}
+                # One project's jobs, where the event names it (its Room alone is made, if it is not yet); one with
+                # nothing waiting does nothing more than look, and is answered as any run with nothing to do is.
+                return {"factory": "jobs", "done": self.signins.run_jobs() if project is None else self.signins.run_jobs(project)}
             except Exception as e:  # noqa: BLE001  the jobs are still in the store
                 self.say(f"The jobs could not be run ({type(e).__name__}).")
                 return {"factory": "jobs", "done": 0}
             finally:
-                self.in_jobs = self.wanted = False       # a run of the jobs never asks for another
+                self.in_jobs, self.wanted = False, set()       # a run of the jobs never asks for another
         if not is_request(event):
             self.say("An event that is neither a request nor this function's own jobs event was refused.")
             return {"factory": "refused"}
@@ -389,15 +419,15 @@ class Copy:
             self._tell(f"front {wrong[0]}", "A request was refused before the app saw it: AWS says it was sent to another address than this floor's own, or came by a stage "
                                             "or a route other than $default. If this floor has an address of its own, its API's own address should be switched off (docs/SERVERLESS.md).")
             return said(*wrong)
-        self.wanted = False
+        self.wanted = set()
         try:
             found = answer(self.handler, event, self.host)
         except Exception as e:  # noqa: BLE001  the handler answers for everything it knows; this is what it does not
             self.say(f"A request could not be answered ({type(e).__name__}).")
             found = said(500, "Something went wrong here.")
-        if self.wanted:
-            self.wanted = False
-            self._invoke()
+        wanted, self.wanted = self.wanted, set()
+        for project in sorted(wanted, key=lambda name: (name is None, name or "")):      # one for each project a job was left for: in practice a request is about one
+            self._invoke(project)
         return found
 
 

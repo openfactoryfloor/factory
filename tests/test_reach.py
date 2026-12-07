@@ -76,8 +76,8 @@ class MadeUpGitHub:
         return Answer(body, {**headers, "x-ratelimit-remaining": str(self.remaining)})
 
 
-def hub(side, store_=None):
-    return reach.UserHub(TOKEN, store_ or kept.Store(), opener=side, sleep=lambda s: None)
+def hub(side):
+    return reach.UserHub(TOKEN, opener=side, sleep=lambda s: None)
 
 
 def many(first, count, owner="o"):
@@ -247,7 +247,7 @@ class Failing(unittest.TestCase):
                 raise urllib.error.HTTPError(req.full_url, 502, "bad", {}, io.BytesIO(b""))
             return original(req, timeout)
         with self.assertRaises(reach.Unknown):
-            reach.reachable(reach.UserHub(TOKEN, kept.Store(), opener=second_page_fails, sleep=lambda s: None))
+            reach.reachable(reach.UserHub(TOKEN, opener=second_page_fails, sleep=lambda s: None))
 
     def test_github_not_reached_is_unknown(self):
         for fault in (urllib.error.URLError("down"), TimeoutError("slow"), ConnectionResetError("gone")):
@@ -285,6 +285,41 @@ class Failing(unittest.TestCase):
         with self.assertRaises(ValueError):
             gh._request("POST", "user/installations", {})
         self.assertNotIn(TOKEN, repr(reach.reachable(gh)))
+
+
+class OwnStore(unittest.TestCase):
+    def test_a_hub_takes_no_store_from_outside(self):
+        for given in ((TOKEN, kept.Store()), (TOKEN, None)):
+            with self.assertRaises(TypeError):
+                reach.UserHub(*given, opener=MadeUpGitHub({}))
+        with self.assertRaises(TypeError):
+            reach.UserHub(TOKEN, store=kept.Store(), opener=MadeUpGitHub({}))
+
+    def test_its_store_is_in_memory_alone_and_saving_writes_nothing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            before = dict(os.environ)
+            os.environ["XDG_CACHE_HOME"] = home
+            try:
+                gh = hub(MadeUpGitHub({1: many(1, 3)}))
+                reach.reachable(gh)
+                self.assertIsNone(gh.store.path)
+                self.assertTrue(gh.store.kept)
+                gh.store.save()
+            finally:
+                os.environ.clear()
+                os.environ.update(before)
+            self.assertEqual(list(pathlib.Path(home).rglob("*")), [])
+
+    def test_two_hubs_never_share_kept_answers(self):
+        side = MadeUpGitHub({1: many(1, 3)})
+        first, second = hub(side), hub(side)
+        self.assertIsNot(first.store, second.store)
+        reach.reachable(first)
+        side.seen = []
+        reach.reachable(second)
+        self.assertEqual([tag for _, tag in side.seen], [None, None])          # nothing of the first's tags is sent
+        self.assertEqual(second.counts, {"asked": 2, "free": 0, "paid": 2})
 
 
 class Served(unittest.TestCase):
@@ -328,6 +363,15 @@ class Served(unittest.TestCase):
         self.assertEqual((len(picked.candidates), picked.more), (50, True))
         self.assertEqual(reach.candidates_served(every[:50], serving), reach.Picked(tuple(every[:50]), False))
         self.assertTrue(reach.candidates_served(reach.Reach(tuple(every[:2]), True), serving).more)
+
+    def test_a_name_differing_only_in_capitals_is_kept_once_the_first(self):
+        upper = reach.Candidate("O/A", 7, True)
+        serving = served.Fixed(["o/a", "O/A"])
+        self.assertEqual(reach.candidates_served([self.A, upper], serving), reach.Picked((self.A,), False))
+        self.assertEqual(reach.candidates_served([upper, self.A], serving), reach.Picked((upper,), False))
+        # one that is not served does not stand in the way of a later one that is
+        listed = self.listed({"o/a": (1, "always")})
+        self.assertEqual(reach.candidates_served([upper, self.A], listed), reach.Picked((self.A,), False))
 
     def test_only_candidates(self):
         with self.assertRaises(TypeError):

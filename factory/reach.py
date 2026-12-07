@@ -23,6 +23,11 @@ one (an empty list would later sign the person out). When a cap below is reached
 ASKED CONDITIONALLY. The person's hub is a kept.KeptHub asking under /user instead of under one project (UserHub),
 with everything else KeptHub does: an unchanged page is answered "not modified", which does not count against the
 allowance; nothing new is asked when the allowance is nearly used; the token is sent to GitHub and nowhere else.
+
+ONE PERSON'S OWN KEPT ANSWERS. What a UserHub keeps is one person's list, under names with nothing of the person in
+them. Handed another person's kept answers, a hub would send their tags with its own token, and a "not modified"
+would hand it the other person's list. So a UserHub takes no store from outside: it always makes its own, in memory,
+never on disk, and it lasts as long as the hub.
 """
 from __future__ import annotations
 
@@ -76,10 +81,13 @@ def _refused(code: int) -> str:
 class UserHub(kept.KeptHub):
     """A kept.KeptHub for one signed-in person that asks under GitHub's /user, not under a project. It only reads.
     `opener` is the person's own (in the app: app.Renewing around kept.Keepalive, so a refused token is renewed
-    once and asked again, as for their projects)."""
+    once and asked again, as for their projects). It keeps its answers in a store of its own, in memory alone, and
+    takes none from outside (above: ONE PERSON'S OWN KEPT ANSWERS)."""
 
-    def __init__(self, token: str, store: kept.Store | None = None, opener=urllib.request.urlopen, sleep=time.sleep):
-        super().__init__("", token, store, opener=opener, sleep=sleep)
+    def __init__(self, token: str, *, opener=urllib.request.urlopen, sleep=time.sleep):
+        super().__init__("", token, kept.Store(), opener=opener, sleep=sleep)
+        if self.store.path is not None:                  # (kept.Store() with no path is memory alone; never a file)
+            raise RuntimeError("A UserHub's kept answers are kept in memory alone.")
 
     def _url(self, path: str) -> str:
         return f"{review_gate.API}/{path}"
@@ -172,16 +180,20 @@ def candidates_served(candidates, serving) -> Picked:
     """Of the candidates (a Reach, or Candidates), those the floor serves (`serving`: served.Fixed or served.Listed):
     an entry for the name, GitHub's number the entry's (a repository renamed away is not its successor), and a
     visibility the entry lets be shown. Pure but for `serving.has`; its served.Unavailable is passed on, never taken
-    as "not served". MOST_SERVED at most."""
+    as "not served". Each name once, whatever its capitals (the first kept stands). MOST_SERVED at most."""
     more = bool(getattr(candidates, "more", False))
     picked: list[Candidate] = []
+    names: set[str] = set()
     for one in getattr(candidates, "candidates", candidates):
         if type(one) is not Candidate:
             raise TypeError("Each candidate is a reach.Candidate.")
+        if one.name.lower() in names:
+            continue
         if not served.serves_as(serving.has(one.name), one.repo, one.public):
             continue
         if len(picked) >= MOST_SERVED:
             more = True
             break
         picked.append(one)
+        names.add(one.name.lower())
     return Picked(tuple(picked), more)

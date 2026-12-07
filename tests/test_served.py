@@ -4,9 +4,11 @@ closed. DynamoDB is made up (made_up_aws.py)."""
 import contextlib
 import io
 import json
+import os
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -498,6 +500,255 @@ class TheCommand(unittest.TestCase):
         self.run_it("put", "Example/Shop", "--repo", "42", "--show", "always", "--decide", "--days", "7")
         found = served.Listed(self.store, clock=lambda: self.now[0]).has("example/shop")
         self.assertEqual(found, served.Entry("Example/Shop", 42, "always", True, int(T0) + 7 * 86_400))
+
+
+# A RECORD THAT IS THERE AND CANNOT BE READ (store.Unreachable, marked `unusable`): the store answered, so it is no record, and said once
+# in a while by its name alone. A store that cannot be asked stays Unavailable.
+MARK = "contents-nobody-should-see"
+NAME = "floor.example.com|project/example/shop"
+
+
+def malformed(NAME=NAME, project="example/shop"):      # noqa: N803
+    """(what, the raw item DynamoDB holds under the shop's record name) for each kind of item that is not a value."""
+    good = json.dumps({**GOOD, "id": project})
+    return (("no version", {"name": {"S": NAME}, "value": {"S": good}}),
+            ("value of another type", {"name": {"S": NAME}, "value": {"N": "1"}, "version": {"S": "v"}}),
+            ("version of another type", {"name": {"S": NAME}, "value": {"S": good}, "version": {"N": "1"}}),
+            ("value text of another type", {"name": {"S": NAME}, "value": {"S": 7}, "version": {"S": "v"}}),
+            ("not JSON", {"name": {"S": NAME}, "value": {"S": "{" + MARK}, "version": {"S": "v"}}),
+            ("deep list", {"name": {"S": NAME}, "value": {"S": "[" * 100_000}, "version": {"S": "v"}}),
+            ("deep object", {"name": {"S": NAME}, "value": {"S": '{"' + MARK + '":' + '{"a":' * 70_000}, "version": {"S": "v"}}),      # (an item is 400 KB at most)
+            ("lapse time that is not a number", {"name": {"S": NAME}, "value": {"S": good}, "version": {"S": "v"}, "until": {"N": "soon"}}),
+            ("lapse time of another type", {"name": {"S": NAME}, "value": {"S": good}, "version": {"S": "v"}, "until": {"S": "1900000000"}}),
+            ("lapse time too long to be a number", {"name": {"S": NAME}, "value": {"S": good}, "version": {"S": "v"}, "until": {"N": "9" * 100_000}}),
+            ("huge", {"name": {"S": NAME}, "value": {"S": json.dumps({**GOOD, "id": project, "padding": MARK * 14_000})}, "version": {"S": "v"}}))
+
+
+class ARecordThatCannotBeRead(Clocked):
+    def setUp(self):
+        super().setUp()
+        self.table = made_up_aws.Table()
+        self.dynamo = store.Dynamo(self.table.name, self.table.region, "floor.example.com", access=lambda: made_up_aws.ACCESS, opener=self.table, clock=lambda: self.now[0])
+        self.said = []
+        self.listed = served.Listed(self.dynamo, clock=lambda: self.now[0], say=self.said.append)
+        self.dynamo.put(served.key("example/till"), {**GOOD, "id": "example/till"})
+
+    def test_each_kind_is_no_record_and_another_project_is_served(self):
+        for what, item in malformed():
+            self.table.items[NAME] = item
+            self.listed.held, self.listed.told, self.said[:] = {}, {}, []
+            began = __import__("time").monotonic()
+            self.assertIsNone(self.listed.has("example/shop"), what)
+            self.assertLess(__import__("time").monotonic() - began, 1, what)                     # nothing nested or huge takes long
+            self.assertTrue(self.listed.has("example/till"), what)
+            self.assertEqual(self.said, ["The record project/example/shop cannot be used: what the store holds under that name is not a record this floor can read, "
+                                         "so that project is not served until the record is put again or removed (python3 -m factory.served)."] if what != "huge" else [], what)
+            self.assertNotIn(MARK, " ".join(self.said), what)
+
+    def test_it_is_said_once_in_a_while_for_each_record_however_often_it_is_asked(self):
+        self.table.items[NAME] = malformed()[4][1]
+        other = "floor.example.com|project/example/site"
+        self.table.items[other] = {**malformed()[4][1], "name": {"S": other}}
+        for _ in range(50):
+            self.later(served.CACHE_SECONDS + 1)                                                  # past the short memory: the store is asked each time
+            self.assertIsNone(self.listed.has("example/shop"))
+            self.assertIsNone(self.listed.has("Example/Site"))
+        self.assertEqual([line.split()[2] for line in self.said], ["project/example/shop", "project/example/site"])
+        self.later(served.SAY_SECONDS)
+        self.listed.has("example/shop")
+        self.assertEqual(len(self.said), 3)
+
+    def test_what_it_remembers_of_them_is_bounded(self):
+        listed = served.Listed(self.dynamo, clock=lambda: self.now[0], room=3, say=self.said.append)
+        for n in range(10):
+            name = f"floor.example.com|project/example/bad{n}"
+            self.table.items[name] = {**malformed()[4][1], "name": {"S": name}}
+            self.assertIsNone(listed.has(f"example/bad{n}"))
+        self.assertLessEqual(len(listed.told), 3)
+        self.assertEqual(len(self.said), 10)
+
+    def test_a_store_that_cannot_be_asked_is_still_unavailable(self):
+        self.table.items[NAME] = malformed()[0][1]
+        for how in ("AccessDeniedException", "ResourceNotFoundException", "ThrottlingException", "down"):
+            self.table.how = how
+            with self.assertRaises(served.Unavailable, msg=how):
+                served.Listed(self.dynamo, clock=lambda: self.now[0], say=self.said.append).has("example/shop")
+        self.assertEqual(self.said, [])
+
+    def test_only_the_list_takes_it_as_no_record(self):
+        self.table.items[NAME] = malformed()[0][1]
+        with self.assertRaises(store.Unreachable) as said:                                         # to every other caller, what it always was
+            self.dynamo.get("project/example/shop")
+        self.assertIs(type(said.exception), store.Unreachable)
+        self.assertTrue(said.exception.unusable)
+        self.assertEqual(str(said.exception), "The store's answer could not be read.")
+
+    def test_the_command_shows_it_as_a_record_that_cannot_be_used_and_removes_it(self):
+        command = TheCommand()
+        command.setUp()
+        for what, item in malformed()[:-1]:
+            self.table.items[NAME] = item
+            for argv, code, words in ((("show", "example/shop"), 3, "There is a record for example/shop, but it cannot be used, so it is not served: what the store holds under "
+                                       "its name is not a record this version can read (`remove` takes it away)."),
+                                      (("remove", "example/shop"), 0, "Removed the record for example/shop.")):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    got = served.main(list(argv), environ=command.ENV, make=lambda *a, **k: self.dynamo)
+                self.assertEqual((got, out.getvalue().strip(), err.getvalue()), (code, words, ""), (what, argv))
+            self.assertNotIn(NAME, self.table.items, what)
+
+
+# THE COMMAND'S AWS ACCESS, on a person's own machine: keys in the environment, or the container's address, as a
+# floor takes them; and otherwise what the `aws` command line hands over (a made-up `aws`: nothing is run).
+SECRET, TOKEN, KEY_ID = "made-up-secret-from-aws-cli/abc", "made-up-session-token-from-aws-cli", "ASIAMADEUPFROMCLI000"
+
+
+class MadeUpAws:
+    """`subprocess.run`, for the `aws` command alone: answers as `aws configure export-credentials` does, or fails as
+    told. Everything it is asked is written down."""
+
+    def __init__(self, answer=None, code=0, err=b"", fail=None):
+        self.answer = {"Version": 1, "AccessKeyId": KEY_ID, "SecretAccessKey": SECRET, "SessionToken": TOKEN, "Expiration": "2027-01-15T12:00:00+00:00"} if answer is None else answer
+        self.code, self.err, self.fail, self.asked = code, err, fail, []
+
+    def __call__(self, argv, **how):
+        self.asked.append((argv, how))
+        if self.fail is not None:
+            raise self.fail
+        out = self.answer if isinstance(self.answer, bytes) else json.dumps(self.answer).encode()
+        return __import__("subprocess").CompletedProcess(argv, self.code, out if self.code == 0 else b"", self.err)
+
+
+class TheCommandsAccess(unittest.TestCase):
+    ENV = {**TheCommand.ENV, "AWS_PROFILE": "made-up-profile"}
+
+    def run_it(self, aws, *argv, env=None):
+        """The command as it is run, with the real store.named and a made-up DynamoDB behind it."""
+        table = made_up_aws.Table()
+        real = store.Dynamo
+        made = []
+
+        def dynamo(name, region, space, access):
+            made.append(real(name, region, space, access=access, opener=table))
+            return made[-1]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(store, "Dynamo", dynamo):
+            code = served.main(list(argv), environ=self.ENV if env is None else env, run=aws)
+        return code, out.getvalue(), err.getvalue(), table, made
+
+    def test_a_person_signed_in_to_the_aws_command_line_can_put_show_and_remove(self):
+        aws = MadeUpAws()
+        code, out, err, table, made = self.run_it(aws, "put", "example/shop", "--repo", "1", "--show", "always")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(aws.asked), 1)                                                      # asked once, and held
+        argv, how = aws.asked[0]
+        self.assertEqual(argv, ["aws", "configure", "export-credentials", "--format", "process"])   # a fixed list: no shell, nothing of the secret on it
+        self.assertNotIn("shell", how)
+        self.assertEqual((how["timeout"], how["check"], how["capture_output"]), (served.ASK_SECONDS, False, True))
+        self.assertEqual(how["env"]["AWS_PROFILE"], "made-up-profile")                           # the profile counts as it does for aws itself
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", how["env"])
+        self.assertEqual([one[0] for one in table.asked], ["PutItem"])
+        for one in (out, err, repr(made[0]), str(made[0]), repr(made[0].access), repr(served.command_access(self.ENV, aws))):
+            for secret in (SECRET, TOKEN):
+                self.assertNotIn(secret, one)
+        self.assertEqual(self.ENV, {**TheCommand.ENV, "AWS_PROFILE": "made-up-profile"})          # nothing was put in the environment, the command's or the process's
+        self.assertFalse(any(SECRET in value or TOKEN in value for value in os.environ.values()))
+
+    def test_what_aws_hands_over_signs_the_request(self):
+        aws = MadeUpAws()
+        seen = []
+        real_sign = served_keep().sign
+
+        def sign(*a, **k):
+            seen.append(a[6])
+            return real_sign(*a, **k)
+        with mock.patch.object(served_keep(), "sign", sign):
+            code = self.run_it(aws, "show", "example/shop")[0]
+        self.assertEqual(code, 3)
+        self.assertEqual((seen[0]["id"], seen[0]["secret"], seen[0]["token"]), (KEY_ID, SECRET, TOKEN))
+        self.assertEqual(seen[0]["until"].isoformat(), "2027-01-15T12:00:00+00:00")
+
+    def test_keys_in_the_environment_win_and_aws_is_not_asked(self):
+        aws = MadeUpAws()
+        env = {**self.ENV, "AWS_ACCESS_KEY_ID": "AKIAENVIRONMENT00000", "AWS_SECRET_ACCESS_KEY": "made-up-environment-secret"}
+        held = served.command_access(env, aws)()
+        self.assertEqual((held["id"], aws.asked), ("AKIAENVIRONMENT00000", []))
+        self.assertEqual(self.run_it(aws, "show", "example/shop", env=env)[0], 3)
+        self.assertEqual(aws.asked, [])
+
+    def test_the_containers_address_wins_and_aws_is_not_asked(self):
+        aws, asked = MadeUpAws(), []
+
+        def container(environ=None, opener=None):
+            asked.append(environ)
+            return dict(made_up_aws.ACCESS)
+        env = {**self.ENV, "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/made-up"}
+        with mock.patch.object(served_keep(), "container_access", container):
+            held = served.command_access(env, aws)()
+            self.assertEqual(self.run_it(aws, "show", "example/shop", env=env)[0], 3)
+        self.assertEqual((held["id"], aws.asked, len(asked)), (made_up_aws.ACCESS["id"], [], 2))
+
+    def test_only_the_command_asks_aws(self):
+        import inspect
+        from factory import keep
+        self.assertIs(inspect.signature(store.Dynamo).parameters["access"].default, keep.container_access)
+        self.assertIs(inspect.signature(store.named).parameters["access"].default, keep.container_access)
+        self.assertIs(keep.Access().ask, keep.container_access)
+        with mock.patch("subprocess.run", side_effect=AssertionError("a floor never runs aws")):
+            with self.assertRaises(keep.KeepError):
+                keep.container_access({})                                                       # a floor given no access says so, as ever
+            with self.assertRaises(store.Unreachable):
+                store.named("dynamodb://factory-floor", {"AWS_REGION": "eu-west-2"}).get("a/thing")
+
+    def test_each_failure_is_said_in_plain_words_and_nothing_aws_said_is_repeated(self):
+        import subprocess
+        said_by_aws = ("An error occurred: " + SECRET + " " + TOKEN).encode()
+        for aws, words in ((MadeUpAws(fail=FileNotFoundError(2, "No such file", "aws")), served.NO_AWS),
+                           (MadeUpAws(fail=PermissionError(13, "denied")), served.NO_AWS),
+                           (MadeUpAws(code=252, err=b"aws: error: argument operation: Invalid choice, valid choices are: " + said_by_aws), served.OLD_AWS),
+                           (MadeUpAws(code=2, err=b"usage: aws [options] <command>\naws: error: argument subcommand: invalid choice: 'export-credentials'"), served.OLD_AWS),
+                           (MadeUpAws(code=255, err=b"Error loading SSO Token: Token for my-sso does not exist " + said_by_aws), served.NO_LOGIN),
+                           (MadeUpAws(code=253, err=b"The config profile (made-up-profile) could not be found " + said_by_aws), served.NO_LOGIN),
+                           (MadeUpAws(fail=subprocess.TimeoutExpired(["aws"], served.ASK_SECONDS, output=said_by_aws, stderr=said_by_aws)), served.SLOW_AWS),
+                           (MadeUpAws(answer=b"not json " + said_by_aws), served.ODD_AWS),
+                           (MadeUpAws(answer={"Version": 1, "AccessKeyId": KEY_ID}), served.ODD_AWS),
+                           (MadeUpAws(answer={"Version": 2, "AccessKeyId": KEY_ID, "SecretAccessKey": SECRET}), served.ODD_AWS),
+                           (MadeUpAws(answer={"Version": 1, "AccessKeyId": KEY_ID, "SecretAccessKey": SECRET, "Expiration": "soon " + TOKEN}), served.ODD_AWS),
+                           (MadeUpAws(answer=[SECRET]), served.ODD_AWS)):
+            for argv in (("put", "example/shop", "--repo", "1", "--show", "always"), ("remove", "example/shop"), ("show", "example/shop")):
+                code, out, err, table, _ = self.run_it(aws, *argv)
+                self.assertEqual((code, out, err.strip()), (1, "", words + " Nothing was asked of the store, and nothing was changed."), (words, argv))
+                self.assertEqual(table.asked, [], argv)                                         # nothing was sent
+                for secret in (SECRET, TOKEN, KEY_ID, "my-sso", "made-up-profile"):
+                    self.assertNotIn(secret, out + err)
+            with self.assertRaises(served_keep().KeepError) as failed:
+                served.from_aws_command(self.ENV, aws)
+            self.assertIsNone(failed.exception.__context__)                                      # nothing of aws's own error is carried along
+            self.assertIsNone(failed.exception.__cause__)
+            for secret in (SECRET, TOKEN, KEY_ID):
+                self.assertNotIn(secret, str(failed.exception) + repr(failed.exception))
+        for words in (served.NO_AWS, served.OLD_AWS, served.NO_LOGIN, served.SLOW_AWS):
+            self.assertTrue("aws sso login" in words or "AWS_ACCESS_KEY_ID" in words, words)
+
+    def test_a_bad_argument_asks_aws_nothing(self):
+        aws = MadeUpAws()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(served.main(["put", "example/shop", "--repo", "1", "--show", "always", "--days", "0"], environ=self.ENV, run=aws), 2)
+            self.assertEqual(served.main(["show", "example/shop"], environ={**self.ENV, "AWS_REGION": ""}, run=aws), 2)
+        self.assertEqual(aws.asked, [])
+
+    def test_expiration_as_aws_writes_it(self):
+        for text in ("2027-01-15T12:00:00+00:00", "2027-01-15T12:00:00Z", "2027-01-15T12:00:00"):
+            aws = MadeUpAws(answer={"Version": 1, "AccessKeyId": KEY_ID, "SecretAccessKey": SECRET, "SessionToken": TOKEN, "Expiration": text})
+            self.assertEqual(served.from_aws_command(self.ENV, aws)["until"].isoformat(), "2027-01-15T12:00:00+00:00", text)
+        aws = MadeUpAws(answer={"Version": 1, "AccessKeyId": KEY_ID, "SecretAccessKey": SECRET})      # long-lived keys: no token, no ending
+        self.assertEqual(served.from_aws_command(self.ENV, aws), {"id": KEY_ID, "secret": SECRET, "token": "", "until": None})
+
+
+def served_keep():
+    from factory import keep
+    return keep
 
 
 if __name__ == "__main__":

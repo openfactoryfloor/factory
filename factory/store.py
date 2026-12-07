@@ -55,6 +55,12 @@ WHAT GOES WRONG is one of four things, as in kms.py:
                   again later (throttled), failed on its own side, or said something this code does not know.
     (a condition that did not hold is not an error: `put_new`, `put_if`, `lease` and the rest answer None or False.)
 
+One Unreachable is told apart, by a mark and nothing else (`unusable`): `get`'s, when the store ANSWERED, and what it
+holds under that name is not a value this store keeps (an attribute missing or of the wrong type, text that is not
+JSON or is nested beyond reading). It is the same Unreachable, in the same words, as before it was marked, so every
+caller goes on doing what it did; only the list of projects a floor serves (served.Listed) reads the mark, and takes
+it as "no record", since a record that cannot be read is not one.
+
 None of them ever carries what was sent, what came back, or the container's access in its words.
 """
 from __future__ import annotations
@@ -100,8 +106,17 @@ class Missing(Refused):
 
 
 class Unreachable(StoreError):
-    """The store could not be asked, or its no may mend itself (`throttled`: it said to ask again later)."""
+    """The store could not be asked, or its no may mend itself (`throttled`: it said to ask again later). `unusable`:
+    the store answered, and what it holds under that name is not a value this store keeps (`unusable()`)."""
     throttled = False
+    unusable = False
+
+
+def unusable() -> Unreachable:
+    """`get`'s Unreachable for an item that is there and is not a value: the same type and words as ever, marked."""
+    no = Unreachable("The store's answer could not be read.")
+    no.unusable = True
+    return no
 
 
 class _Clash(Exception):
@@ -147,7 +162,13 @@ class Memory:
         _fair(key)
         with self.lock:
             one = self._there(key)
-            return Item(json.loads(one["value"]), one["version"], one["until"]) if one is not None and "value" in one else None
+            if one is None or "value" not in one:
+                return None
+            try:
+                value = json.loads(one["value"])
+            except (TypeError, ValueError, RecursionError):      # (only ever what was written here, unless somebody wrote round it)
+                raise unusable() from None
+            return Item(value, one["version"], one["until"])
 
     def _write(self, key: str, text: str, until) -> str:
         version = secrets.token_hex(8)
@@ -350,8 +371,11 @@ class Dynamo:
                 return None
             value = json.loads(one["value"]["S"])
             return Item(value, str(one["version"]["S"]), until) if isinstance(value, dict) else None
-        except (KeyError, TypeError, ValueError):
-            raise Unreachable("The store's answer could not be read.") from None
+        except (KeyError, TypeError, ValueError, RecursionError):
+            # DynamoDB answered, with an item that is not one this store wrote: an attribute missing or of another
+            # type, text that is not JSON, or JSON nested deeper than can be read (Python stops that at once, at its
+            # recursion limit: it never takes long, and an item is 400 KB at most).
+            raise unusable() from None
 
     def _put(self, key: str, value: dict, until, condition: str = "", names: dict | None = None, values: dict | None = None) -> str | None:
         text, version = _fair(key, value), secrets.token_hex(8)
@@ -433,13 +457,14 @@ class Dynamo:
         return True
 
 
-def named(where: str, environ=os.environ, space: str = "") -> Dynamo:
+def named(where: str, environ=os.environ, space: str = "", access=keep.container_access) -> Dynamo:
     """`--store dynamodb://TABLE`. The region is AWS_REGION's, the container's own. ValueError, with words safe to
-    show, when it cannot be used."""
+    show, when it cannot be used. `access`: where the AWS access comes from (the container's own, unless the records
+    command, served.py, hands it another)."""
     found = NAMED.fullmatch(where or "")
     if not found:
         raise ValueError("--store takes dynamodb://TABLE: the name of a DynamoDB table.")
     region = environ.get("AWS_REGION") or environ.get("AWS_DEFAULT_REGION") or ""
     if not keep.REGION.fullmatch(region):
         raise ValueError("--store needs AWS_REGION to say which region the table is in.")
-    return Dynamo(found.group(1), region, space)
+    return Dynamo(found.group(1), region, space, access=access)

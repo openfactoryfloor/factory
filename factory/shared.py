@@ -1292,8 +1292,10 @@ class History(kept_history.History):
     as well. The object is written in the request that changed it, never behind the scenes. A failure to keep it
     is said once and stops nothing: it is a cache of GitHub's account."""
 
-    def __init__(self, place, name: str, say=None, lazy: bool = False):
+    def __init__(self, place, name: str, say=None, lazy: bool = False, project: str = ""):
         super().__init__()
+        self.project = project                           # (only for what is said of it)
+        self.unsure = False                              # was the first look's 403 said as "none yet, or refused"? Then a refusal after one is kept is said as well
         self.place, self.thing, self.tag, self.undone, self.busy, self.say, self.on_saved = place, name, None, [], threading.RLock(), say or (lambda text: None), None
         self.afresh = self.merged = None                 # which writing-afresh the kept history last went through, and whether this copy has added what it held to it
         self.looked = False                              # has this copy looked for what is kept yet?
@@ -1316,6 +1318,14 @@ class History(kept_history.History):
             # changed, and the read is tried once more: another copy may have written it afresh this moment; if
             # it still cannot be read, that is a real refusal, and is said. Nothing kept can be lost by it.
             if self.tag is None:
+                if known:
+                    # This copy's first look, with nothing kept that it knows of: on a new floor, or a project's
+                    # first, there is simply no history yet, and S3 says 403 for that too. Said as what it is:
+                    # either. (A save writes it on the condition that nothing is there, which settles which; once
+                    # one is kept, a refusal after that is said in its own words, `_known`.)
+                    self.unsure = True
+                    raise keep.Unseen(f"No history is kept for {self.project or 'this project'} yet, or S3 refused to give it back (HTTP 403): "
+                                      "it is read again as soon as one is kept.") from None
                 raise
             was, self.afresh = self.afresh, secrets.token_hex(8)
             try:
@@ -1359,8 +1369,16 @@ class History(kept_history.History):
                 fresh.steps, fresh.changes, fresh.requests, fresh.waiting, fresh.reading, fresh.since, fresh.costs
             self.afresh = self.merged = mark if mark is not None else self.afresh
         self.tag = tag
+        self._known()
         for again in self.undone:                        # what this copy added and has not yet kept is added to the other's version
             again()
+
+    def _known(self) -> None:
+        """A history is kept, and this copy has it: if the first look said "none yet, or refused", a refusal from
+        now on is a real one, and is said (once, as every failure to read it is)."""
+        if self.unsure:
+            self.unsure = False
+            self.told.discard("load")
 
     def catch_up(self, tag=None) -> None:
         """Bring this copy's history up to what is kept, if that is another version than it has."""
@@ -1417,6 +1435,7 @@ class History(kept_history.History):
                     self.tag = self.place.store(self.thing, text, self.tag)
                     self.undone = []
                     self.told.discard("save")
+                    self._known()
                     if self.on_saved is not None:
                         quietly(lambda: self.on_saved(self.tag))
                     return self.tag
@@ -1448,7 +1467,7 @@ class Room(app.Room):
 
     def __init__(self, project: str, allowed: tuple, store, place, history_name: str, cost_name: str, clock=time.time, own_clock=time.monotonic, say=None, lazy: bool = False,
                  kept_as: str | None = None):
-        super().__init__(allowed, History(place, history_name, say, lazy=lazy))
+        super().__init__(allowed, History(place, history_name, say, lazy=lazy, project=project))
         self.project, self.store, self.place, self.cost_name, self.clock, self.own_clock = project, store, place, cost_name, clock, own_clock
         # What everything the Room keeps in the store is kept under (`PROJECT` in the names above): the project's
         # name on the fixed list; on a listed floor its name and its repository's number (app.kept_name).

@@ -9,9 +9,12 @@ whole run. From then on, in this process:
     socket.gethostbyname          the same
     socket.gethostbyname_ex       the same
     socket.getnameinfo            for an address that is not this machine's own
+    socket.gethostbyaddr          for a name or address that is not this machine's own
+    socket.getfqdn                the same (with no name, or this machine's: answered with its own name, nothing looked up)
     socket.socket.connect         to an address that is not this machine's own (a file's own socket is local)
     socket.socket.connect_ex      the same
     socket.socket.sendto          the same (a datagram sent without connecting first: UDP, a name lookup by hand)
+    socket.socket.sendmsg         the same, when it names an address (a datagram, as sendto)
 
 raise OffTheMachine, and each attempt is written down (BLOCKED) with the test it happened in. An attempt is a
 failure even when the code that made it swallows the error: after each test, one that made any attempt has a
@@ -63,6 +66,7 @@ def _refuse(what: str, target) -> None:
 
 _getaddrinfo, _connect, _connect_ex = socket.getaddrinfo, socket.socket.connect, socket.socket.connect_ex
 _gethostbyname, _gethostbyname_ex, _getnameinfo, _sendto = socket.gethostbyname, socket.gethostbyname_ex, socket.getnameinfo, socket.socket.sendto
+_gethostbyaddr, _getfqdn, _sendmsg = socket.gethostbyaddr, socket.getfqdn, getattr(socket.socket, "sendmsg", None)
 
 
 def getaddrinfo(host, *args, **kwargs):
@@ -87,6 +91,23 @@ def getnameinfo(address, flags):
     if not local(address[0] if isinstance(address, tuple) and address else address):
         _refuse("getnameinfo", address)
     return _getnameinfo(address, flags)
+
+
+def gethostbyaddr(host):
+    if not local(host):
+        _refuse("gethostbyaddr", host)
+    return _gethostbyaddr(host)
+
+
+def getfqdn(name=""):
+    # (The standard one asks gethostbyaddr, above, for the name it is given, or for this machine's own name when
+    # it is given none or an unspecified address. This machine's own is answered with its name, and nothing looked
+    # up: it is not off the machine, and looking it up could be.)
+    if not isinstance(name, str) or name.strip() in ("", "0.0.0.0", "::"):
+        return socket.gethostname()
+    if not local(name):
+        _refuse("getfqdn", name)
+    return _getfqdn(name)
 
 
 def _target(sock, address):
@@ -115,9 +136,19 @@ def sendto(self, data, *rest):
     return _sendto(self, data, *rest)
 
 
+def sendmsg(self, buffers, *rest):
+    address = rest[2] if len(rest) >= 3 else None       # sendmsg(buffers, ancdata, flags, address): a connected socket names none
+    if address is not None and not local(_target(self, address)):
+        _refuse("sendmsg", address)
+    return _sendmsg(self, buffers, *rest)
+
+
 def install() -> None:
     socket.getaddrinfo, socket.socket.connect, socket.socket.connect_ex = getaddrinfo, connect, connect_ex
     socket.gethostbyname, socket.gethostbyname_ex, socket.getnameinfo, socket.socket.sendto = gethostbyname, gethostbyname_ex, getnameinfo, sendto
+    socket.gethostbyaddr, socket.getfqdn = gethostbyaddr, getfqdn
+    if _sendmsg is not None:
+        socket.socket.sendmsg = sendmsg
     if getattr(unittest.TestCase.run, "offline", False):
         return
     run = unittest.TestCase.run
@@ -153,13 +184,16 @@ class TheGuard(unittest.TestCase):
                         lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect_ex(("198.51.100.7", 80)),
                         lambda: socket.gethostbyname("api.github.com"), lambda: socket.gethostbyname_ex("api.github.com"),
                         lambda: socket.getnameinfo(("192.0.2.1", 443), 0), lambda: udp.sendto(b"x", ("192.0.2.1", 53)),
-                        lambda: udp.sendto(b"x", 0, ("198.51.100.7", 53)))
+                        lambda: udp.sendto(b"x", 0, ("198.51.100.7", 53)), lambda: udp.sendmsg([b"x"], [], 0, ("192.0.2.1", 53)),
+                        lambda: socket.gethostbyaddr("192.0.2.1"), lambda: socket.gethostbyaddr("api.github.com"), lambda: socket.getfqdn("api.github.com"),
+                        lambda: socket.getfqdn("192.0.2.1"))
             for attempt in attempts:
                 with self.assertRaises(OffTheMachine):
                     attempt()
             self.assertEqual(len(BLOCKED), before + len(attempts))
             # (create_connection looks the address up first: that is where it is stopped)
-            self.assertEqual([what for what, _, _ in BLOCKED[before:]], ["getaddrinfo", "getaddrinfo", "connect_ex", "gethostbyname", "gethostbyname_ex", "getnameinfo", "sendto", "sendto"])
+            self.assertEqual([what for what, _, _ in BLOCKED[before:]], ["getaddrinfo", "getaddrinfo", "connect_ex", "gethostbyname", "gethostbyname_ex", "getnameinfo", "sendto", "sendto",
+                                                                   "sendmsg", "gethostbyaddr", "gethostbyaddr", "getfqdn", "getfqdn"])
         finally:
             with _lock:
                 del BLOCKED[before:]                     # (this test's own attempts are the point of it)
@@ -174,6 +208,12 @@ class TheGuard(unittest.TestCase):
                 there.bind(("127.0.0.1", 0))
                 here.sendto(b"x", there.getsockname())
                 here.sendto(b"x", 0, there.getsockname())
+                here.sendmsg([b"x"], [], 0, there.getsockname())
+                here.connect(there.getsockname())
+                here.sendmsg([b"x"])                     # (connected: it names no address)
+            self.assertEqual(socket.gethostbyaddr("127.0.0.1")[2], ["127.0.0.1"])
+            self.assertTrue(socket.getfqdn("127.0.0.1"))
+            self.assertEqual(socket.getfqdn(), socket.gethostname())      # this machine's own name: nothing looked up
             with socket.create_connection(server.getsockname(), timeout=2):
                 pass
             self.assertTrue(all(local(one) for one in ("localhost", "127.0.0.1", "127.8.9.1", "::1", "[::1]", "0.0.0.0", None, "::ffff:127.0.0.1")))

@@ -90,5 +90,22 @@ class Vanished(unittest.TestCase):
         self.assertIn(PLACE, world.s3.held)              # its first reading is kept: on the condition that nothing was there
 
 
+    def test_the_first_look_says_none_yet_or_refused_and_a_real_refusal_later_is_still_said(self):
+        world = rooms.World(self, copies=1)
+        world.s3.no_list = True
+        first = rooms.Copy(world, "Z")                   # nothing kept yet: S3 answers 403 for the history that is not there
+        ann = world.sign_in(first, first)
+        self.assertEqual(first.ask(ann, "state")[0], 200)
+        self.assertEqual(first.said, ["No history is kept for example/shop yet, or S3 refused to give it back (HTTP 403): it is read again as soon as one is kept."])
+        self.assertIn(PLACE, world.s3.held)              # and it is kept now
+        other = rooms.Copy(world, "Y")
+        self.assertEqual(other.ask(ann, "state")[0], 200)
+        self.assertEqual(other.said, [])                 # a copy whose first look finds it says nothing
+        self.assertEqual(other.press(ann, 40)[0], 200)   # another copy writes a newer version...
+        world.s3.unreadable.add(PLACE)                   # ...and from now on reads of it are refused: the object is there
+        self.assertEqual(first.ask(ann, "history")[0], 200)
+        self.assertEqual(first.said[1:], ["S3 refused to give back history.json (HTTP 403)."])      # a real refusal, said in its own words
+
+
 if __name__ == "__main__":
     unittest.main()

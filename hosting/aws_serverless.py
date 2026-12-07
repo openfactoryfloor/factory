@@ -250,9 +250,10 @@ def not_ours(name: str, others: list) -> None:
                    "the values of settings it has no use for, so it cannot send them back. Nothing was changed: take them off the function, or make the change by hand.")
 
 
-def version_of(text: str) -> tuple:
-    """A version as numbers, to be compared as numbers (0.100.0 is later than 0.99.0)."""
-    return tuple(int(n) for n in text.split("."))
+def version_of(text) -> tuple | None:
+    """A version as numbers, to be compared as numbers (0.100.0 is later than 0.99.0); None for anything that is not
+    three numbers (an image tagged by hand, `dev-lambda`, has no version this tool can read)."""
+    return tuple(int(n) for n in text.split(".")) if isinstance(text, str) and floor.VERSION.fullmatch(text) else None
 
 
 def link_fits(address: str) -> bool:
@@ -275,7 +276,13 @@ LINK_WORDS = ("--not-served-link takes the https address of a page saying how to
 
 
 def stored_fits(version: str, name: str) -> None:
-    """A floor that serves the records needs a version that does: refused here, before anything is changed."""
+    """A floor that serves the records needs a version that does: refused here, before anything is changed. A floor
+    running an image whose version cannot be read (not three numbers) is refused as well, in words that say so: this
+    tool cannot tell what it serves, so it leaves it alone unless --version moves it to one it can."""
+    if version_of(version) is None:
+        raise Stop(f"{name} runs an image whose version this tool cannot read (its tag is not three numbers, such as {STORED_SINCE}), so it cannot tell whether "
+                   f"that image serves {STORED_WORDS}. Nothing was changed: give --version {STORED_SINCE} or later to move it to a version this tool can read, "
+                   "or change it by hand.")
     if version_of(version) < version_of(STORED_SINCE):
         raise Stop(f"{name} would run version {version}, which does not serve {STORED_WORDS}: that came with {STORED_SINCE}. "
                    f"Nothing was changed. Give --version {STORED_SINCE} or later.")

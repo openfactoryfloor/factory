@@ -10,6 +10,8 @@ cd "$FACTORY" && .venv/bin/python -m factory.app --repo OWNER/REPO
 
 Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout it is started in. The project needs a `factory.yml` on its default branch.
 
+**A project that is not set up yet.** Where the project can be read but has no `factory.yml` on its default branch, the page shows a card in place of the floor: "This project is not set up yet", what is missing, that setting a project up is done in its own repository, and a link, "Read the setup guide". Once the file is merged, "Read again" shows the floor. The link goes to [the setup guide](SETUP.md) on openfactoryfloor.org, or to another guide whoever runs the app names with `--setup-guide https://…` (or the setting `FACTORY_SETUP_GUIDE`). That must be an `https` address with a name after `https://`, no user name or password in it, nothing but plain ASCII characters and no spaces, and at most 500 characters; anything else is refused when the app starts, in words, and nothing is started. Where the repository itself cannot be read with the access in use, the page says that instead, as it always has.
+
 ## What you see
 
 **A red band at the top, when [unattended mode](UNATTENDED.md) is on.** It says the mode is on, who acknowledged it and when, and that nothing waits for a person. It is in every theme and every way the app is hosted, and it cannot be closed: it goes when the mode is turned off. The history says which passes and releases were made with no person because of it.

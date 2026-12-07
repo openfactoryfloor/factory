@@ -104,6 +104,7 @@ Every name begins with the floor's address and `|`. A HASH is a SHA-256.
 | `made/PROJECT` | How many readings of the project have been begun: a count. Each reading carries its number, and is ordered by it |
 | `begun/KIND/PROJECT/HASH` | How many times one job (under a hash of what it is) has been begun: a count, kept an hour |
 | `progress/PROJECT` | On a copy that leaves its readings for later: how far the reading being made has got. The stage (`changes`, `lines` or `hoppers`), how many changes of how many, when that was written, which job it is for and a hash of whose session, and whether the reading will be everybody's. Kept ten minutes; [said for forty seconds](#what-is-left-to-be-done-later) |
+| `project/OWNER/REPO` | Only where whoever runs the floor has written it with [`factory.served`](#projects-kept-as-records-in-the-store), in small letters: a project the floor is to serve, GitHub's number for its repository, `show`, `decide`, and when it lapses. This version of the app does not read it |
 
 **Locked** means locked by AWS KMS with the floor's key (its own, or [the one floors share](#one-key-for-every-floor)), for words that tie it to this floor's address, this session or attempt, and when it began and must end ([as for kept sign-ins](HOSTING.md#staying-signed-in-across-a-restart)). Locked bytes moved to another record, another floor or a later ending do not open, and a record that will not open is removed.
 
@@ -784,6 +785,56 @@ What only AWS can confirm, beyond these and [the store's own list](#what-the-sto
 - **Clocks**: that the wall's clock in a copy is right after a long freeze.
 - **Several copies at once, a flood, real throttling**, and a floor busier than one person.
 - **The figures `cost` reads**: the names of CloudWatch's measures and what they are filed under.
+
+## Projects kept as records in the store
+
+**This version of the app does not read these records yet.** A floor still serves exactly the projects it is given as it starts (`GITHUB_REPOSITORY`, `GITHUB_REPOSITORIES` or `--repo`). What is described here is a building block: the record, its rules, and a command to keep it. The setting that has a floor read the records comes in a later version.
+
+The aim is a floor whose projects can be added and removed while it runs. Whoever runs the floor adds and removes projects, one record each, with the command below or with their own tooling writing the same record. The floor only ever reads them.
+
+**A record can only withhold a project, never reveal one.** GitHub still decides who may see what, person by person, exactly as described under [Who is let in](HOSTING.md#who-is-let-in). A project with no record is not served to anybody; a project with one is shown only to the people GitHub lets in to it.
+
+### The record
+
+It is kept under `project/OWNER/REPO`, the name in small letters (GitHub takes `Example/Shop` and `example/shop` as one), after the floor's own address like every other name in the table. Its value is a small JSON object with these fields and no others:
+
+| Field | What it is |
+|---|---|
+| `format` | `1` |
+| `id` | `OWNER/REPO`, as it was given when the record was put |
+| `repo` | GitHub's number for the repository (`id` in GitHub's own description of it), a whole number above 0. A repository renamed away, and a new one made later at the old name, has a different number, so the newcomer is not served under the old record |
+| `show` | `always`: served whatever the repository's visibility. `public`: served only while GitHub says the repository is public; if it turns private, it stops being served |
+| `decide` | `true` or `false`: whether the deciding buttons may be offered for it. The floor must also be started to allow deciding (`FACTORY_DECIDE`) |
+| `until` | Only on a record with a lease: when it lapses, in seconds since 1970 |
+
+A record with a lease is given that ending as the store's own `until`, so a record that is not put again before then simply stops being there. The store's ending is the one that counts. If the value says an ending as well, it must be the same one.
+
+**Anything wrong is the same as no record.** A record that is not there, has lapsed, is of another `format`, lacks a field, has a field of the wrong kind or one this version does not know, or whose `id` is not the project it is kept under, leaves the project not served. When the store cannot be asked, or refuses, that is neither: the answer is that it cannot be said just now.
+
+A copy of the floor will remember each answer for five seconds at most, and never past a record's own ending, so that it does not ask the store on every request. A record removed, or put, will be seen by every copy within five seconds.
+
+### The command
+
+From inside a copy of Open Factory Floor with its own Python environment, with AWS access that may write the table, and with the floor's own settings, so that the records are kept under the address the floor reads them under:
+
+```
+export FACTORY_STORE=dynamodb://TABLE FACTORY_HOSTED=https://floor.example.com AWS_REGION=eu-west-2
+
+.venv/bin/python -m factory.served put example/shop --repo 123456789 --show public
+.venv/bin/python -m factory.served put example/till --repo 987654321 --show always --decide --days 30
+.venv/bin/python -m factory.served show example/shop
+.venv/bin/python -m factory.served remove example/shop
+```
+
+(`--store` and `--hosted`, given before `put`, `remove` or `show`, do the same as the two settings.)
+
+- **`put`** writes the record, in place of any that was there. `--repo` and `--show` must be given: there is no default for what the floor shows. Deciding is off unless `--decide` is given (`--no-decide` says so outright). Without `--days N` (1 to 3650) or `--until` (a date, `2027-01-31`, meaning the start of that day in UTC, or a time with its offset, `2027-01-31T12:00:00Z`), the record has no lease and stays until it is removed.
+- **`remove`** removes it, and says whether there was one.
+- **`show`** says in plain words what the record says, and when it lapses; or that there is none; or that there is one that cannot be used, and why.
+
+There is no `list`. The store finds a record only by its name, and listing every record would mean reading the whole table. Keep your own list of what you have put.
+
+The command prints nothing of the AWS access it uses. It ends with 0 when it has done what was asked, 2 when what it was given cannot be used (nothing is written), and 1 when the store could not be asked or refused (after `put` or `remove`, run `show` to see what the table holds).
 
 ## What comes next
 

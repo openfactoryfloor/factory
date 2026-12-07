@@ -242,6 +242,8 @@ Without a container, give `--repo` once for each: `--repo example/shop --repo ex
 - **Each project's history is kept in a folder of its own** under the place `FACTORY_KEEP` names: `PLACE/owner/repo/history.json`, in small letters. With one project the history stays exactly where it has always been (`PLACE/OWNER__REPO.history.json`). So a copy that goes from one project to several begins that project's kept history again: move the old file to the new name first if you want to carry it over. It is a cache either way.
 - **The address says which floor**: `https://floor.example.com/#example/site` opens that one, for somebody let in to it.
 
+A later version will let a floor with a store read its projects from [records in the store](SERVERLESS.md#projects-kept-as-records-in-the-store), added and removed while it runs. This version does not.
+
 ## Who is let in
 
 Signing in proves who somebody is. It does not make them one of the team, and anybody with a GitHub account can sign in to a GitHub App. So a hosted copy asks GitHub one more thing, with the person's own access: what may they do on this project?

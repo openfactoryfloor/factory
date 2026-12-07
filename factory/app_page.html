@@ -356,7 +356,7 @@ const NS = "http://www.w3.org/2000/svg";
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const add = (parent, ...kids) => { for (const k of kids) if (k) parent.append(k); return parent; };
 const S = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
-const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; no.reading = body.reading === true; no.progress = body.progress; no.notSetUp = body.not_set_up === true; no.guide = body.guide; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; throw no; } return body; };
+const api = async path => { const r = await fetch("/api/v1/" + path); const body = await r.json(); if (!r.ok) { const no = new Error(body.error || "The server could not answer."); no.signIn = r.status === 401; no.gone = r.status === 404; no.reading = body.reading === true; no.progress = body.progress; no.notSetUp = body.not_set_up === true; no.guide = body.guide; if (no.signIn && body.ended === "no_access") endedWhy = "no_access"; if (no.signIn && body.ended === "not_served") endedWhy = "not_served"; throw no; } return body; };
 const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 const short = (text, n) => { text = String(text || ""); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
 const BELT = 232, BT = 36, TOP = 64, CW = 34, CH = 20, PACE = 620;    // PACE: how fast a crate rides a belt, in pixels a second
@@ -2826,10 +2826,12 @@ async function read(again) {
   if (!unset.hidden) { unset.hidden = true; document.getElementById("stage").hidden = false; }      // asked again: perhaps it has been set up since
   try {
     if (!project) {
-      floors = (await api("projects")).projects;
+      const listed = await api("projects");
+      floors = listed.projects;
       if (!floors.length) { const none = new Error("No project here is open to you."); none.noFloor = true; throw none; }
       chooseFloor();
       if (briefly("factory.left")) floorNote = floorNote || "The floor you were on is no longer open to you. This is " + project + ".";
+      if (listed.more === true) floorNote = (floorNote ? floorNote + " " : "") + "There are more projects than are shown here.";      // (a floor whose projects are records in its store asks about 50 at most)
     }
     if (!shape) { shape = await api("projects/" + project + "/describe"); build(); }
     if (!access) whoIsLooking();
@@ -2956,6 +2958,10 @@ function askToSignIn() {
   // Why the last sign-in ended, when the server said: it signs somebody out when GitHub no longer lets them in to any project here.
   const ended = briefly("factory.ended") || endedWhy, said = document.getElementById("signin-ended");
   if (ended === "no_access") said.textContent = "GitHub no longer lets you in to any project here, so you have been signed out. Ask whoever runs the project for access, then sign in again.";
+  // A floor whose projects are records in its store (it says so in /me) signs somebody out when none of the projects
+  // they can reach on GitHub is served there: its words never say GitHub took their access away. Plain text, and a
+  // link only to an https address the server itself was given.
+  if (ended === "not_served") { said.textContent = "None of the projects you can reach on GitHub is served by this floor, so you have been signed out."; servedLink(said); }
   said.hidden = !ended;
   document.getElementById("signin").hidden = false; document.getElementById("signin-code").hidden = true; document.getElementById("signin-go").hidden = false;
 }
@@ -2977,6 +2983,7 @@ document.getElementById("signin-go").addEventListener("click", async () => {
       if (now === "signed_in") { location.reload(); return; }
       if (now === "refused") { said.textContent = "GitHub says the sign-in was refused. Nothing was signed in."; break; }
       if (now === "expired") { said.textContent = "That code has run out. Start again for a new one."; break; }
+      if (now === "not_allowed" && me && me.listed) { said.textContent = "GitHub knows you. None of the projects you can reach on GitHub is served by this floor, so it is not open to you. Nothing was signed in."; servedLink(said); break; }
       if (now === "not_allowed") { said.textContent = "GitHub knows you, but does not say you may work on this project, so this factory is not open to you. Nothing was signed in. Ask whoever runs the project for access."; break; }
       if (now === "unchecked") { said.textContent = "GitHub would not say whether this factory is open to you, so nothing was signed in. Start again in a minute."; break; }
     }
@@ -2992,6 +2999,12 @@ function stayWords(me) {
   return "You stay signed in on this browser for up to " + long + ", also after closing it. "
     + (me.sign_in_survives_restart ? "An update of this floor no longer signs you out. " : "An update of this floor still signs everybody out. ")
     + "On a shared computer, sign out when you leave.";
+}
+function servedLink(said) {
+  const link = me && me.not_served_link;
+  if (typeof link !== "string" || !link.startsWith("https://")) return;
+  const a = el("a", null, "How to have a project served here"); a.href = link; a.rel = "noopener noreferrer";
+  said.append(" ", a);
 }
 async function signOut() { try { await send("sign-out", {}); } catch (e) { /* signed out or not, the page starts afresh */ } location.reload(); }
 document.getElementById("nofloor-out").addEventListener("click", signOut);

@@ -7,10 +7,10 @@
 (The floor's store and address are given as the floor is given them: --store or FACTORY_STORE, --hosted or
 FACTORY_HOSTED. docs/SERVERLESS.md, "Projects kept as records in the store".)
 
-A BUILDING BLOCK. Nothing in the app reads the records yet: a floor still serves the projects it is given at start
-(GITHUB_REPOSITORIES), and asks whether it serves one through `Fixed` alone, in one place for each kind of server
-(`Floors.floor`; app.every_one where every project is walked). The record, its rules and the command to keep it are
-here so that a later version can read them in that same place, as one call.
+READ ONLY BY A LISTED FLOOR (FACTORY_PROJECTS=store: app.listed), which THIS VERSION REFUSES AT START (app.REACH):
+so no floor reads the records yet, and every floor serves the projects it is given at start through `Fixed`. A
+listed floor asks `Listed.has` in one place for each question (app.Floors.floor, OnDemand.get, the jobs event), and
+applies the rules below where GitHub says what a repository is (app.Floors._reach, app.Projects._still_let_in).
 
 ONLY EVER A NO. What a floor serves can only withhold a project, never reveal one: GitHub still decides who may see
 what, person by person, as it always has. A project is served only when everything below says yes; anything this

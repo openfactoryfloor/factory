@@ -168,6 +168,11 @@ class _Spoiled(Exception):
     """What was locked will never open: it is not this key's, or not for this record's words."""
 
 
+class _Unsure(Exception):
+    """(A listed floor, a job's person.) Whether they may still see the project cannot be told just now: the job is
+    left where it is for a later run, never dropped as if they could not."""
+
+
 class _Mine:
     """What one copy remembers of a session it has seen. The store's record is the truth; this saves asking KMS."""
 
@@ -183,8 +188,8 @@ class SignIns(app.SignIns):
     shared = True                    # said in /me: a restart leaves people signed in
 
     def __init__(self, client_id: str, project, store, key, address: str, deciding: bool = False, opener=signin.straight, clock=time.time, make=None, let_in: str = "",
-                 standing=None, secret: str = "", say=None, places=None, start=None, own_clock=None, later: bool = False, serving=None):
-        super().__init__(client_id, project, deciding, opener, clock, make, let_in, standing, secret=secret, address=address, serving=serving)
+                 standing=None, secret: str = "", say=None, places=None, start=None, own_clock=None, later: bool = False, serving=None, listed: bool = False, reaching=None):
+        super().__init__(client_id, project, deciding, opener, clock, make, let_in, standing, secret=secret, address=address, serving=serving, listed=listed, reaching=reaching)
         self.store, self.key, self.server, self.say = store, key, address, say or (lambda text: None)
         # `own_clock`: the clock for what a copy only remembers for itself (how old a reading is, when the door last
         # said yes), where the usual one cannot be relied on. `later`: this copy never reads GitHub inside a
@@ -200,11 +205,25 @@ class SignIns(app.SignIns):
 
             def room_for(name):
                 """THE MAKER of a project's Room on this copy, made the first time it is wanted (a person's floor
-                for it, or a job left for it), and wired to have what is left for it done later."""
-                room = Room(name, app.LET_IN[let_in], store, *places[name], clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {}))
+                for it, or a job left for it), and wired to have what is left for it done later. (On a listed floor
+                it is handed the record's entry: the Room is for that one repository, kept under app.kept_name, and
+                so are its kept places; and a kept place that cannot be had for it is "cannot answer just now" for
+                that project: nothing was walked at start to find that out sooner.)"""
+                entry, kept_as = (name, app.kept_name(name)) if self.listed else (None, None)
+                name = entry.id if self.listed else name
+                try:
+                    where = (places.for_entry(entry) if isinstance(places, app.OnDemand) else places[name]) if self.listed else places[name]
+                except keep.KeepError as e:
+                    if not self.listed:
+                        raise
+                    raise app.CannotAnswer(f"This project's history cannot be kept here: {e}") from e
+                room = Room(name, app.LET_IN[let_in], store, *where, clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {}),
+                            **({"kept_as": kept_as} if kept_as else {}))
                 room.kick, room.later = (lambda: start(Kick(self, name))), self.later
                 return room
-            self.rooms = app.OnDemand(room_for, self.serving)
+            # (A listed floor keeps ROOMS_KEPT Rooms at most on a copy, the least recently used let go first:
+            # a shared Room may be, app.OnDemand says why.)
+            self.rooms = app.OnDemand(room_for, self.serving, most=app.ROOMS_KEPT if self.listed else None, kept=self.listed)
             self.make = make or self._person
             self.up_front()                              # (app.SignIns.up_front: A WALK, each Room made as the copy starts)
         self.local, self.marks = {}, {}          # {a session's hash: what this copy remembers of it}; {hash: whose turn it is to bring it here}
@@ -551,6 +570,8 @@ class SignIns(app.SignIns):
             mine.unrenewed = lambda: held.tried is not None and not held.over
         if hasattr(mine, "closer"):
             mine.closer = lambda: self._close(name, held)
+        if self.listed:
+            mine.session = name                          # (whose a floor made after this is: `_person`)
         for floor in (getattr(mine, "floors", None) or {}).values():
             try:
                 floor.session = name                     # who asks, when something is left to be done later (jobs)
@@ -600,15 +621,20 @@ class SignIns(app.SignIns):
         there (signed out, ended, never was) opens nothing, whatever this copy remembers."""
         return self._floors_of(name_of(sid)) if self._fair(sid) else None
 
-    def _floors_of(self, name: str):
+    def _floors_of(self, name: str, only: str | None = None):
+        """`only`: (a listed floor, for a job left for that one project) a copy that has not seen the session asks
+        the door about that project alone (`_arrive`), and whatever cannot be told is _Unsure, not None."""
+        only = only if self.listed else None
         try:
             found = self.store.get("session/" + name)
         except stores.StoreError:
+            if only is not None:
+                raise _Unsure from None
             return None                                  # it cannot be known that they are signed in: they are not taken to be
         if found is None:
             self._forget(name)
             return None
-        held = self._here(name, found)
+        held = self._here(name, found, only)
         if held is None:
             return None
         # THE ENDING IS THE ONE THE TOKENS WERE LOCKED FOR. `held.until` was among the words KMS unlocked them
@@ -621,9 +647,10 @@ class SignIns(app.SignIns):
             return None                                  # the token lapsed and could not be renewed: signed out
         return held.projects
 
-    def _here(self, name: str, found):
+    def _here(self, name: str, found, only: str | None = None):
         """What this copy remembers of the session the store has just handed it, brought up to date. A copy that
-        has not seen the session unlocks its tokens and asks the door afresh. One at a time for a session."""
+        has not seen the session unlocks its tokens and asks the door afresh. One at a time for a session.
+        `only`: as `_floors_of`."""
         with self.lock:
             held = self.local.get(name)
             mark = self.marks.setdefault(name, {"lock": threading.Lock(), "tried": None})
@@ -636,11 +663,15 @@ class SignIns(app.SignIns):
             if held is not None and held.version == found.version and not held.over:
                 return held
             if mark["tried"] is not None and 0 <= self.clock() - mark["tried"] < app.RENEW_AGAIN:
+                if only is not None:
+                    raise _Unsure
                 return None                              # KMS or GitHub could not be asked a moment ago: not asked again at once
             try:
                 if held is not None and not held.over:
                     return held if self._adopt(name, held, found) else None      # renewed by another copy: its tokens are taken up
-                return self._arrive(name, found, mark)
+                return self._arrive(name, found, mark, only)
+            except _Unsure:
+                raise
             except _Spoiled:                             # what is kept will never open, and may be a forgery: it goes
                 quietly(lambda: self.store.delete("session/" + name, found.version))
                 quietly(lambda: self._leave(name))
@@ -648,6 +679,8 @@ class SignIns(app.SignIns):
                 return None
             except Exception:  # noqa: BLE001  whatever went wrong, nobody comes in by it
                 mark["tried"] = self.clock()
+                if only is not None:
+                    raise _Unsure from None
                 return None
 
     def _adopt(self, name: str, held, found) -> bool:
@@ -662,9 +695,15 @@ class SignIns(app.SignIns):
             held.projects.renew(held.token)
         return True
 
-    def _arrive(self, name: str, found, mark: dict):
+    def _arrive(self, name: str, found, mark: dict, only: str | None = None):
         """A session this copy has not seen. Nothing is shown on the strength of what the store holds: the door is
-        asked afresh, exactly as at sign-in, with the person's own access."""
+        asked afresh, exactly as at sign-in, with the person's own access.
+
+        `only` (a listed floor, for a job left for that one project): the door is asked about THAT project alone
+        (app.Floors.door_one): GitHub is not asked which repositories the person can reach, and nothing else is
+        asked about. A no to that one project says nothing of their others, so it ends nothing; whatever cannot be
+        told is _Unsure. Such a session is not remembered on this copy: the next request it brings here, for
+        anything, asks the whole door afresh."""
         said = found.value
         web = said.get("how") == "click"
         if web != self.one_click:                        # this server signs people in the other way now: they sign in again, that way
@@ -682,24 +721,32 @@ class SignIns(app.SignIns):
         if held.token_until is not None and self._renew(name, held) is None:
             if not held.over:
                 mark["tried"] = self.clock()
+                if only is not None:
+                    raise _Unsure                        # (the token could not be renewed just now: that says nothing of the job)
             return None
         verdict = ""
         if self.let_in:
             try:
-                verdict = mine.door() if self.own_door and hasattr(mine, "door") else "" if self.standing(mine) in app.LET_IN[self.let_in] else "not_allowed"
+                verdict = mine.door_one(only) if only is not None else mine.door() if self.own_door and hasattr(mine, "door") \
+                    else "" if self.standing(mine) in app.LET_IN[self.let_in] else "not_allowed"
             except Exception:  # noqa: BLE001  GitHub would not say: nobody comes in on a guess
                 verdict = "unchecked"
         who = (mine.login() or {}).get("login") if not verdict and held.login and hasattr(mine, "login") else None
+        if verdict == "not_allowed" and only is not None:
+            return None                                  # not let in to that one project: the job is not theirs to have done, and nothing else is ended
         if verdict == "not_allowed":
             self._over(name, held, gone=True)            # GitHub's no on every project is about the person: the session ends, whatever its record is now
             return None
         if isinstance(who, str) and who.lower() != held.login.lower():
             self._over(name, held, gone=True, version=held.version)      # a token that is somebody else's: that record goes
             return None
+        if verdict and only is not None and not held.over:
+            raise _Unsure                                # cannot be told just now: the job stays
         if verdict or held.over:                         # GitHub would not say. Tried again shortly
             mark["tried"] = self.clock()
             return None
-        self._remember(name, held)
+        if only is None:
+            self._remember(name, held)
         return held
 
     def _renew(self, name: str, held, sent: str | None = None) -> str | None:
@@ -882,11 +929,16 @@ class SignIns(app.SignIns):
     def _person(self, token: str):
         """A signed-in person's floors: as app.SignIns makes them, each project's behind its shared Room."""
         own = {"clock": self.own_clock} if self.own_clock else {}
-        mine = app.Floors(token, serving=self.serving, door=bool(self.let_in), deciding=self.deciding, **own)
+        mine = self.floors_for(token, door=bool(self.let_in), deciding=self.deciding, **own)
         hub = lambda name, tok: kept.KeptHub(name, tok, kept.Store(), opener=app.Renewing(kept.Keepalive(), mine))      # noqa: E731
         # Each project's floor made when first wanted (app.Floors.maker), with the token the person holds then.
-        mine.maker = lambda name: Projects({name: mine.token}, deciding=self.deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(),
-                                           room=self.rooms.get(name), **own)
+        def make(name):
+            floor = Projects({name: mine.token}, deciding=self.deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(),
+                             room=self.rooms.get(name), **own, **self.entry_for(name))
+            if self.listed:                              # (a listed floor makes each floor when it is first wanted, often after the session was
+                floor.session = getattr(mine, "session", None)      # attached to the floors: each is told whose it is as it is made, `_attach`)
+            return floor
+        mine.maker = make
         return self.up_front(mine)                       # (app.SignIns.up_front: A WALK, each floor made as their floors are)
 
     def run_jobs(self, only: str | None = None) -> int:
@@ -897,11 +949,13 @@ class SignIns(app.SignIns):
         done = 0
         # With `only` (a Room's own kick, and on Lambda the jobs event that names its project): that project alone,
         # and nothing is walked. Its Room is made on demand only if the server serves it (app.OnDemand asks
-        # `serving.has`), so a name it does not serve makes nothing and asks nothing. Without `only` (a jobs event
-        # that names no project, as copies before 0.97.0 sent): A WALK over every project served, making each one's
-        # Room on demand, so that a copy that has made none yet still finds every job waiting; a list that cannot be
-        # walked refuses it out loud (app.every_one). Whether the person who left a job may still see the project is
-        # asked as for any question (`_run_job`: Floors.floor).
+        # `serving.has`), so a name it does not serve makes nothing and asks nothing; on a listed floor it is the
+        # record's own name whatever capitals it was given in, so one project has one Room and one set of jobs.
+        # Without `only` (a jobs event that names no project, as copies before 0.97.0 sent): A WALK over every
+        # project served, making each one's Room on demand, so that a copy that has made none yet still finds every
+        # job waiting; a list that cannot be walked (a listed floor's) refuses it out loud (app.every_one), and on
+        # Lambda it is refused before it gets here (on_lambda.py). Whether the person who left a job may still see
+        # the project is asked as for any question (`_run_job`: Floors.floor; on a listed floor, of that project alone).
         for project in ((only,) if only is not None else app.every_one(self.serving)):
             room = self.rooms.get(project)
             if not isinstance(room, Room):
@@ -915,7 +969,7 @@ class SignIns(app.SignIns):
         return done
 
     def _run_job(self, room, kind: str) -> int:
-        held = Held(self.store, f"job/{kind}/{room.project}")
+        held = Held(self.store, f"job/{kind}/{room.kept_as}")
         if not held.take():
             return 0                                     # another copy is doing it
         try:
@@ -923,17 +977,23 @@ class SignIns(app.SignIns):
             if job is None:
                 return 0
             try:
-                mine = self._floors_of(job.get("by")) if isinstance(job.get("by"), str) else None
+                # (A listed floor: for this project alone, as its record names it. Not let in, not served or signed
+                # out is a drop, as on the fixed list; what cannot be told just now leaves the job for a later run.)
+                mine = self._floors_of(job.get("by"), only=room.project) if isinstance(job.get("by"), str) else None
                 floor = mine.floor(room.project) if mine is not None else None
+            except (_Unsure, app.CannotAnswer) if self.listed else ():
+                return 0
             except Exception:  # noqa: BLE001  not let in any more, or it cannot be known
                 floor = None
+            if getattr(getattr(floor, "room", None), "kept_as", room.kept_as) != room.kept_as:
+                return 0                                 # (listed) the record is for another repository now: this job was left for the one before, and is never done for this one
             if floor is None or not hasattr(floor, "run"):
                 room.drop(kind)
                 return 0
             # Begun, and counted before it is: work that was begun JOB_TRIES times and never ended is not begun again.
             # (A copy cut off part-way leaves its lease to lapse and the job where it was; without this count a job
             # that can never end in the time a copy has would be begun for ever, each time as the person who asked.)
-            begun = self.store.count(f"begun/{kind}/{room.project}/{name_of(json.dumps(job, sort_keys=True))}", 1, until=self.clock() + 3600)
+            begun = self.store.count(f"begun/{kind}/{room.kept_as}/{name_of(json.dumps(job, sort_keys=True))}", 1, until=self.clock() + 3600)
             if begun > JOB_TRIES:
                 room.finish(kind, "This was begun several times and could not be finished in the time this server may work for. Try again later.", by=job.get("by"))
                 return 0
@@ -1092,7 +1152,7 @@ class Asked:
         self.room, self.mine = room, threading.local()
 
     def _key(self, mark) -> str:
-        return f"asked/{self.room.project}/{name_of(json.dumps(mark))}"
+        return f"asked/{self.room.kept_as}/{name_of(json.dumps(mark))}"
 
     def get(self, mark, default=None):
         room, key = self.room, self._key(mark)
@@ -1156,7 +1216,7 @@ class Turn:
         self.room, self.mine = room, threading.local()
 
     def __enter__(self):
-        held, ends = Held(self.room.store, "acting/" + self.room.project), time.monotonic() + ACT_WAIT
+        held, ends = Held(self.room.store, "acting/" + self.room.kept_as), time.monotonic() + ACT_WAIT
         while True:
             try:
                 if held.take():
@@ -1177,7 +1237,7 @@ class Turn:
         decide.Refused: nothing is sent, and the person presses again."""
         held = getattr(self.mine, "held", None)
         try:
-            still = held is not None and held.store.lease(held.key, held.owner, LEASE) and self.room.store.count("turns/" + self.room.project, 0) == self.mine.entered
+            still = held is not None and held.store.lease(held.key, held.owner, LEASE) and self.room.store.count("turns/" + self.room.kept_as, 0) == self.mine.entered
         except stores.StoreError:
             still = False
         if not still:
@@ -1199,12 +1259,12 @@ class Turns:
 
     def __getitem__(self, n):
         try:
-            return self.room.store.count("turns/" + self.room.project, 0)
+            return self.room.store.count("turns/" + self.room.kept_as, 0)
         except stores.StoreError:
             return float("nan")
 
     def __setitem__(self, n, value) -> None:
-        quietly(lambda: self.room.store.count("turns/" + self.room.project, 1))
+        quietly(lambda: self.room.store.count("turns/" + self.room.kept_as, 1))
 
 
 class _Text:
@@ -1386,10 +1446,14 @@ class History(kept_history.History):
 class Room(app.Room):
     """What the people let in to one project share, kept in the store and the kept place (above)."""
 
-    def __init__(self, project: str, allowed: tuple, store, place, history_name: str, cost_name: str, clock=time.time, own_clock=time.monotonic, say=None, lazy: bool = False):
+    def __init__(self, project: str, allowed: tuple, store, place, history_name: str, cost_name: str, clock=time.time, own_clock=time.monotonic, say=None, lazy: bool = False,
+                 kept_as: str | None = None):
         super().__init__(allowed, History(place, history_name, say, lazy=lazy))
         self.project, self.store, self.place, self.cost_name, self.clock, self.own_clock = project, store, place, cost_name, clock, own_clock
-        self.key, self.kick, self.woke = "room/" + project, (lambda: None), threading.Event()
+        # What everything the Room keeps in the store is kept under (`PROJECT` in the names above): the project's
+        # name on the fixed list; on a listed floor its name and its repository's number (app.kept_name).
+        self.kept_as = kept_as or project
+        self.key, self.kick, self.woke = "room/" + self.kept_as, (lambda: None), threading.Event()
         self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
         self.asked, self.acting, self.turns = Asked(self), Turn(self), Turns(self)
         self.cost_kept, self.cost_lock = (None, None), threading.Lock()      # (which version, the report): this copy's own copy of the cost report
@@ -1530,7 +1594,7 @@ class Progress:
             self.writes, self.wrote = self.writes + 1, time.monotonic()
             now = self.room.clock()
             said = {"by": self.by, "shared": self.everybodys, "job": self.job, "stage": self.stage, "done": self.done, "total": self.total, "at": now}
-        quietly(lambda: self.room.store.put("progress/" + self.room.project, said, until=now + 600))
+        quietly(lambda: self.room.store.put("progress/" + self.room.kept_as, said, until=now + 600))
 
     def _beat(self) -> None:
         while not self.over.wait(PROGRESS_BEAT):
@@ -1582,7 +1646,7 @@ class Projects(app.Projects):
 
     def _do(self, kind: str, work):
         """Do a piece of work only one copy should do at a time. NOT_MINE when another has it."""
-        held = Held(self.room.store, f"job/{kind}/{self.room.project}")
+        held = Held(self.room.store, f"job/{kind}/{self.room.kept_as}")
         try:
             if not held.take():
                 return NOT_MINE
@@ -1603,7 +1667,7 @@ class Projects(app.Projects):
                 room.history.catch_up()
             serial = None
             try:                                         # numbered as it is begun, by the store, for every copy alike (`later_of`)
-                serial = room.store.count("made/" + project, 1)
+                serial = room.store.count("made/" + room.kept_as, 1)
             except stores.StoreError:
                 pass
             report = app.status.gather(self.hubs[project], self._config(project), 7, keep_events=True, remembered=self._settled(project),
@@ -1717,7 +1781,7 @@ class Projects(app.Projects):
         if not room.later or not isinstance(job, dict):
             return {}
         try:
-            found = room.store.get("progress/" + room.project)
+            found = room.store.get("progress/" + room.kept_as)
             said = found.value if found is not None else None
             if not isinstance(said, dict) or said.get("job") != job.get("asked") or said.get("by") != job.get("by") or said.get("stage") not in STAGES:
                 return {}
@@ -1778,7 +1842,7 @@ class Projects(app.Projects):
         if not room.later:
             return room.kick()
         try:
-            if room.clock() - job["asked"] >= JOB_START and not room.store.leased(f"job/{kind}/{room.project}"):
+            if room.clock() - job["asked"] >= JOB_START and not room.store.leased(f"job/{kind}/{room.kept_as}"):
                 room.kick()
         except (stores.StoreError, KeyError, TypeError):
             pass

@@ -144,7 +144,7 @@ ASKS = {
 }
 # The function's settings this tool gives, reads and sends back. Of any other it keeps the name alone, never the value.
 SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM", floor.THEME_VAR,
-            "FACTORY_SETUP_GUIDE")       # (this last one only ever put there by hand: the tool keeps it and sends it back, and never sets it)
+            "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK")       # (these last three only ever put there by hand: the tool keeps them and sends them back, and never sets them)
 
 # LIST PRICES, in US dollars, for `cost`. From AWS's public price lists for US East (N. Virginia) as remembered in
 # December 2026, and NOT checked against them since: check each at https://aws.amazon.com/lambda/pricing/,

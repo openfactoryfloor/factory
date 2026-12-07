@@ -33,8 +33,10 @@ them on as data, and the page shows them as text: it never builds a page out of 
 from __future__ import annotations
 
 import argparse
+import collections
 import concurrent.futures
 import datetime
+import hashlib
 import hmac
 import html
 import http.cookies
@@ -95,7 +97,19 @@ ROOMS_KEPT = 500                 # listed: the most projects' Rooms (and kept pl
 NOT_SERVED = "None of the projects you can reach on GitHub is served by this floor, so you have been signed out."
 NOT_SERVED_HERE = "None of the projects you can reach on GitHub is served by this floor, so it is not open to you."
 NOT_SERVED_LINK = "How to have a project served here"      # the words of the link FACTORY_NOT_SERVED_LINK names, when it is given
-MORE = "This floor shows at most 50 of your projects; the others cannot be opened here yet."      # (said on the page: the first 50 served, in GitHub's order, are the ones shown)
+MORE = "Show more projects"      # the page's button for the listing's next page (`more`, `next`), a listed floor's alone
+# A listed floor's listing is worked out A PAGE AT A TIME, walking the repositories GitHub says the person can reach,
+# in GitHub's order, from where the last page stopped (Floors.page). One page stops at whichever comes first:
+PAGE_PROJECTS = 50               # projects the person is let in to, found (app.PAGE is the page itself)
+PAGE_EXAMINED = 300              # repositories looked at: one read of the store's list for each (served.Listed keeps each five seconds)
+PAGE_ASKED = 100                 # projects asked about with the person's own access (`_let_in`: one question to GitHub each, unless kept)
+SIGN_IN_ROUNDS = 3               # at sign-in, pages walked at most to find ONE project the person is let in to (Floors._door_listed)
+NONE_SECONDS = 5                 # listed: a sign-out on "none" rests on a walk of every candidate begun at most this long before (served.CACHE_SECONDS: the list's own memory)
+FLOORS_KEPT = 200                # listed: a person's floors kept at most, the least recently used let go first (they are made again when wanted)
+CURSOR = re.compile(r"([1-9][0-9]{0,3})\.([0-9a-f]{12})")      # `next`: where the next page starts, and which list it is a place in (Floors._position)
+BAD_CURSOR = "That is not a place in the list of your projects. Ask for the list again from the start."
+STALE_CURSOR = "The list of repositories you can reach on GitHub has changed since that page. Ask for the list again from the start."
+NOT_YET = "This floor looked through as many of the repositories you can reach on GitHub as it can while you sign in, and none of them is a project it serves that is open to you. Nothing was signed in."
 
 
 SHARED = ipaddress.ip_network("100.64.0.0/10")
@@ -206,6 +220,23 @@ class NotServed(SignedOut):
     """Listed: none of the projects this person can reach on GitHub is served here (or GitHub lets them in to none of
     those that are), every answer a definite one, so their sign-in was ended."""
     ended = "not_served"
+
+
+class BadCursor(Exception):
+    """(Listed.) `after` names no place in this person's list of projects (`stale`: one in a list that has changed
+    since). The message is safe to show."""
+
+    def __init__(self, message: str, stale: bool = False):
+        super().__init__(message)
+        self.stale = stale
+
+
+# (Listed.) What the door holds of the repositories GitHub says a person can reach, for KEPT_SECONDS: when it was
+# asked; the candidates (reach.Candidate), in GitHub's order, NOT yet held to the store's list or asked about; whether
+# GitHub's list was cut (reach.Reach.more); whether it was asked afresh before a possible sign-out; a short digest of
+# the whole list (a page's `next` names it, so that a place in one list is never taken as a place in another); and
+# each candidate's place, by its name in small letters.
+Hint = collections.namedtuple("Hint", "when candidates cut fresh digest index")
 
 
 NO_ACCESS = "GitHub no longer lets you in to any project here, so you have been signed out."
@@ -1038,15 +1069,19 @@ class Floors:
         self.token, self.clock, self.floors = token, clock, {}
         # A LISTED FLOOR (`listed`: its projects are records in the store, served.Listed). There is no list to walk,
         # so the door and the listing ask GitHub, with this person's own access, which repositories they can reach
-        # where the floor's GitHub App is installed (`reaching`: factory.reach, handed over by SignIns), keep those
-        # the floor serves (50 at most), and then ask about each exactly as the fixed list's door does (`_let_in`).
-        # `reached`: (when, the names found, whether there were more, whether it was asked afresh before a possible
-        # sign-out), kept KEPT_SECONDS; `user_hub`: the person's
-        # one hub for asking that, kept as long as these floors are, so that asking again is "not modified".
+        # where the floor's GitHub App is installed (`reaching`: factory.reach, handed over by SignIns), and walk
+        # them a page at a time: each held to the store's list, and each served one asked about exactly as the fixed
+        # list's door does (`_let_in`). `reached`: what GitHub said (a Hint), kept KEPT_SECONDS; `user_hub`: the
+        # person's one hub for asking that, kept as long as these floors are, so that asking again is "not
+        # modified". `nos`: (the Hint's digest, how many candidates from the first are each a definite no, since
+        # when): the walk towards a definite "none here" (`_walk`). `walking`: one walk at a time for a person.
+        # `yeses`: how many times GitHub has let this person in to a project in this session (`_let_in`): any yes
+        # ends a walk towards "none" (`_walk`).
         self.listed = bool(listed)
         if self.listed and type(serving) is not served.Listed:
             raise ValueError("A listed floor serves the projects kept as records in its store (served.Listed).")
         self.reaching, self.user_hub, self.reached, self.reach_lock = None, None, None, threading.Lock()
+        self.nos, self.walking, self.yeses = None, threading.Lock(), 0
         # Asks of `reaching` begun, and whether one is under way (under `reach_count`); the number of the last if it
         # could not tell (None: it could), and why.
         self.reach_count, self.reach_asks, self.reach_going, self.reach_failed, self.reach_failed_why = threading.Lock(), 0, False, None, ""
@@ -1079,7 +1114,18 @@ class Floors:
         return self._given[1]
 
     def _floor(self, project: str):
-        """The person's floor for a project this server serves: the one made already, or made now (`maker`), once."""
+        """The person's floor for a project this server serves: the one made already, or made now (`maker`), once.
+        (Listed: FLOORS_KEPT at most, the least recently used let go first. One let go is only made again when it is
+        next wanted, and GitHub asked about it afresh: what GitHub has let the person in to, `known`, is kept.)"""
+        if self.listed and self.maker is not None:
+            with self.making:
+                floor = self.floors.pop(project, None)
+                if floor is None:
+                    floor = self.maker(project)
+                self.floors[project] = floor             # (the last used, last in the order kept)
+                while len(self.floors) > FLOORS_KEPT:
+                    del self.floors[next(iter(self.floors))]
+            return floor
         floor = self.floors.get(project)
         if floor is not None or self.maker is None:
             return floor if floor is not None else self.floors[project]      # (floors given whole: looked up, as they were given)
@@ -1139,6 +1185,7 @@ class Floors:
             floor._still_let_in(project)
             self.refused.pop(project, None)
             self.known.add(project)
+            self.yeses += 1                              # (a walk towards "none" begun before this is over: `_walk`)
             return True
         except CannotAnswer as e:
             # GitHub's no is a standing that is not let in, or "no such project" for them. Anything else is no answer.
@@ -1205,16 +1252,16 @@ class Floors:
         this person is no longer anybody this server is for: the session is ended (`closer`), and SignedOut says
         so. One project GitHub would not answer about is enough to leave them be: nobody is signed out on a blip."""
         now = self.clock()
-        said = [self.refused.get(name) for name in every_one(self.serving)]      # A WALK (a listed floor's own: `_none_listed`, `_none_here`)
+        said = [self.refused.get(name) for name in every_one(self.serving)]      # A WALK (a listed floor's own: `page`, `_none_here`)
         if self.closer is None or not said or not all(one and one[1] is False and 0 <= now - one[0] < one[2] for one in said):
             return
         self.closer()
         raise SignedOut(NO_ACCESS)
 
     def _ask_all(self) -> dict:
-        if self.listed:                                  # (no walk: the projects this person can reach that are served, `_reach`)
-            return self._ask_listed()[0]
-        names = list(every_one(self.serving))            # A WALK (the door, the listing; a listed floor's own: `_ask_listed`, above)
+        if self.listed:                                  # (no walk: a listed floor's door and listing walk a page at a time, `page`)
+            raise TypeError("A listed floor has no list of projects to ask about all at once.")
+        names = list(every_one(self.serving))            # A WALK (the door, the listing; a listed floor's own: `_walk`, below)
         return self._ask_each(names)
 
     def _ask_each(self, names: list) -> dict:
@@ -1227,36 +1274,39 @@ class Floors:
     # THE LISTED FLOOR'S DOOR. In place of the walk, three steps, each of which can only take projects away:
     #
     #   1. GitHub, asked with this person's own access, names the repositories they can reach where the floor's
-    #      GitHub App is installed (reach.reachable). Only a hint: it lets nobody in to anything.
-    #   2. Of those, the ones the floor serves: a record for the name, GitHub's number the record's, a visibility it
-    #      lets be shown (reach.candidates_served, served.serves_as). 50 at most; when some were cut, `more`.
-    #   3. Each of those is asked about exactly as the fixed list's door asks (`_let_in`: the person's standing, with
-    #      their own access, at the floor's let-in level), and there the record's rules are applied once more to
+    #      GitHub App is installed (reach.reachable): the CANDIDATES, in GitHub's order. Only a hint: it lets nobody
+    #      in to anything. Kept for KEPT_SECONDS (`reached`, a Hint) and asked again after that.
+    #   2. A page at a time, from where the last page stopped, each candidate is held to the store's list: a record
+    #      for the name, GitHub's number the record's, a visibility it lets be shown (reach.served_entry).
+    #   3. Each one served is asked about exactly as the fixed list's door asks (`_let_in`: the person's standing,
+    #      with their own access, at the floor's let-in level), and there the record's rules are applied once more to
     #      what GitHub says of the repository itself (Projects._still_let_in).
     #
-    # Steps 1 and 2 are kept for KEPT_SECONDS (`reached`) and asked again after that; step 3 is asked as the fixed
-    # list's door asks, with what it keeps. Whatever cannot be told (GitHub would not say which repositories, the
-    # list could not be read) is CannotAnswer, never a yes and never a no, and is not kept.
+    # A page stops at PAGE_PROJECTS projects let in, PAGE_EXAMINED candidates looked at, or PAGE_ASKED asked about (`_walk`),
+    # and says where the next begins (`next`). A project asked for by name that the walk has not reached is checked
+    # there and then by steps 2 and 3, for that one project, but only when it is among the candidates
+    # (`_on_demand`). Whatever cannot be told (GitHub would not say which repositories, the list could not be read)
+    # is CannotAnswer, never a yes and never a no, and is not kept.
 
-    def _reach(self, fresh: bool = False) -> tuple[tuple, bool, bool]:
-        """(the names of the projects this person can reach and the floor serves, each as its record names it;
-        whether there were more than were kept; whether GitHub was asked just now). CannotAnswer when it cannot be
-        known. One at a time for a person: a request that arrives while one is being worked out waits for it, and
-        takes what it found if it found anything; if it could not tell, that is this request's answer as well (it
-        does not ask again itself: the next request does). So GitHub is asked about this at most once in
-        KEPT_SECONDS for a person while it answers (and once more in that time with `fresh`), and a request waits
-        for at most one ask, reach.MOST_SECONDS at most. `fresh`: not what was kept, unless that was asked afresh."""
+    def _reach(self, fresh: bool = False) -> tuple[Hint, bool]:
+        """(the candidates, as a Hint; whether they count as asked just now: asked in this call, or with `fresh`
+        kept from an ask made afresh). CannotAnswer when they cannot be known. One at a time for a person: a request
+        that arrives while one is being worked out waits for it, and takes what it found if it found anything; if it
+        could not tell, that is this request's answer as well (it does not ask again itself: the next request does).
+        So GitHub is asked about this at most once in KEPT_SECONDS for a person while it answers (and once more in
+        that time with `fresh`), and a request waits for at most one ask, reach.MOST_SECONDS at most. `fresh`: not
+        what was kept, unless that was asked afresh."""
         if self.reaching is None:
             raise TypeError("A floor whose projects are records in its store has not been given the way to ask GitHub which projects a person can reach.")
         with self.reach_count:                           # the first ask this request takes as its own: the one under way when it came, or the next
             mine = self.reach_asks + (0 if self.reach_going else 1)
         with self.reach_lock:
             held = self.reached
-            if held is not None and 0 <= self.clock() - held[0] < KEPT_SECONDS and (not fresh or held[3]):
+            if held is not None and 0 <= self.clock() - held.when < KEPT_SECONDS and (not fresh or held.fresh):
                 # Kept. `fresh` (asked only before somebody may be signed out) asks again, but only once in
-                # KEPT_SECONDS: an answer asked afresh is itself the fresh one until then (held[3]), so a person
+                # KEPT_SECONDS: an answer asked afresh is itself the fresh one until then (held.fresh), so a person
                 # never has GitHub asked on every request, whatever they ask.
-                return held[1], held[2], bool(fresh and held[3])
+                return held, bool(fresh and held.fresh)
             if self.reach_failed is not None and self.reach_failed >= mine:
                 # This request waited while another asked, and that ask could not tell: it is not asked again by
                 # each request that waited (each would wait a whole budget more, reach.MOST_SECONDS), only by the next.
@@ -1269,61 +1319,179 @@ class Floors:
                     self.user_hub = reach.UserHub(self.token, opener=Renewing(kept.Keepalive(), self))
                 hub = self.user_hub
             try:
-                picked = reach.candidates_served(reach.reachable(hub), self._serving)
-                names = []
-                for one in picked.candidates:
-                    # (candidates_served has held each to its record already: this is only the record's own name.
-                    # Its number and visibility are held to it again where GitHub is asked about the repository, `_let_in`.)
-                    entry = self._serving.has(one.name)
-                    if entry is not None and entry.id not in names:
-                        names.append(entry.id)
+                found = reach.reachable(hub)
             except (reach.Unknown, served.Unavailable) as e:
                 self.reach_failed, self.reach_failed_why = self.reach_asks, str(e)
                 raise CannotAnswer(str(e)) from e
             finally:
                 with self.reach_count:
                     self.reach_going = False
-            self.reached, self.reach_failed = (self.clock(), tuple(names), bool(picked.more), bool(fresh)), None
-            # What is held for projects no longer among them is let go: a person's floors are as many as the door
-            # found at most. Such a project is answered as one never let in (`floor`) until the door finds it again.
-            # (Whatever its capitals: a record put again in other capitals is the same project, `_same_repository`.)
-            keep = {name.lower() for name in names}
+            candidates = tuple(found.candidates)
+            said = "\n".join(f"{one.name}\t{one.repo}\t{int(one.public)}" for one in candidates) + ("\n+" if found.more else "")
+            index = {one.name.lower(): n for n, one in enumerate(candidates)}      # (reach.reachable gives each name once, whatever its capitals)
+            self.reached = Hint(self.clock(), candidates, bool(found.more), bool(fresh), hashlib.sha256(said.encode()).hexdigest()[:12], index)
+            self.reach_failed = None
+            # What is held for projects no longer among them is let go: such a project is answered as one never let
+            # in (`floor`) until it is a candidate again. (Whatever its capitals: a record put again in other capitals
+            # is the same project, `_same_repository`.)
             with self.making:
-                self.floors = {name: floor for name, floor in self.floors.items() if name.lower() in keep}
-                self.known = {name for name in self.known if name.lower() in keep}
-                self.refused = {name: held for name, held in self.refused.items() if name.lower() in keep}
-            return tuple(names), bool(picked.more), True
+                self.floors = {name: floor for name, floor in self.floors.items() if name.lower() in index}
+                self.known = {name for name in self.known if name.lower() in index}
+                self.refused = {name: held for name, held in self.refused.items() if name.lower() in index}
+            return self.reached, True
 
-    def _ask_listed(self, fresh: bool = False) -> tuple[dict, bool, bool]:
-        """({name: `_let_in`} for each project `_reach` found, each under the name its record gives NOW; more; asked
-        just now). CannotAnswer as `_reach`."""
-        names, more, now = self._reach(fresh)
-        return self._ask_each(list(dict.fromkeys(self._spelled(name) for name in names))), more, now
+    def _walk(self, held: Hint, start: int) -> tuple[list, int, bool, bool]:
+        """One page of the listed door, from candidate `start` of `held`: (the projects GitHub lets this person in
+        to, in GitHub's order, each under its record's name; where the next page begins; whether EVERY candidate
+        is now known to be a definite no (`nos`, below); whether any could not be told). It stops at
+        PAGE_PROJECTS let in, PAGE_EXAMINED looked at or PAGE_ASKED asked about, whichever comes first, and at the end of the
+        candidates. Each served one is asked about in the order found, up to eight at once but never more than could
+        still be wanted, so a page never asks beyond its bounds. CannotAnswer when the list cannot be read."""
+        candidates, yes, waiting = held.candidates, [], []
+        examined = asked = 0
+        every_no, unsure, at = True, False, start
+        with self.walking:                               # one walk at a time for a person: a second waits, and finds what the first asked kept
+            began, yeses = self.clock(), self.yeses
+            def ask():
+                nonlocal asked, every_no, unsure
+                said = self._ask_each(list(waiting))
+                asked += len(waiting)
+                for name in waiting:
+                    if said[name] is True:
+                        yes.append(name)
+                    elif said[name] is None:
+                        unsure = True
+                    if said[name] is not False:
+                        every_no = False
+                waiting.clear()
+            while at < len(candidates) and examined < PAGE_EXAMINED and asked < PAGE_ASKED and len(yes) < PAGE_PROJECTS:
+                examined, at = examined + 1, at + 1
+                try:
+                    entry = self.reaching.served_entry(candidates[at - 1], self._serving)
+                    if entry is not None:
+                        entry = self._same_repository(entry.id)      # (the name its record gives now)
+                except served.Unavailable as e:
+                    raise CannotAnswer(str(e)) from e
+                if entry is not None:
+                    waiting.append(entry)
+                    if len(waiting) >= min(8, PAGE_PROJECTS - len(yes), PAGE_ASKED - asked):
+                        ask()
+            if waiting:
+                ask()
+            # The walk towards a definite "none" (`nos`): the stretches of candidates each found a definite no, for
+            # this list (its digest), by walks the first of which began at most NONE_SECONDS ago, with no yes for this
+            # person since it began (`yeses`). Only a page that is all no adds its stretch; any yes, a list that
+            # changed, or a walk begun too long ago, and the walk towards "none" begins again from nothing. So a
+            # sign-out rests on the store's answers for every candidate read within the list's own memory (a record
+            # put since was not there to be read), never on a yes it has not seen.
+            now, nos = self.clock(), self.nos
+            if nos is not None and (nos[0] != held.digest or nos[1] != yeses or not 0 <= now - nos[2] < NONE_SECONDS):
+                nos = None
+            if every_no and not unsure and self.yeses == yeses:
+                nos = (held.digest, yeses, nos[2] if nos is not None else began, sorted([*(nos[3] if nos is not None else []), (start, at)]))
+            self.nos = nos
+            covered = 0
+            for first, last in (nos[3] if nos is not None else []):
+                if first > covered:
+                    break
+                covered = max(covered, last)
+            none = every_no and nos is not None and covered >= len(candidates) and 0 <= now - nos[2] < NONE_SECONDS
+            return yes, at, none, unsure
 
-    def _spelled(self, project: str) -> str:
-        """(Listed.) The name the project's record gives now (`_same_repository`), or the name given when the list
-        cannot be read (`_let_in` then finds it cannot tell)."""
-        try:
-            return self._same_repository(project)
-        except served.Unavailable:
-            return project
+    def _holds_nothing(self, held: Hint) -> bool:
+        """(Listed, just before a sign-out on "none".) Does this person hold no project here: is every project GitHub
+        has let them in to in this session (`known`) now a definite no? A fresh no from GitHub (kept REFUSED_SECONDS)
+        is one; so is no longer being served by its record as GitHub's list describes it (one read of the store each,
+        the read a walk has just made being kept). Anything else, a yes kept or a list that cannot be read, holds."""
+        now = self.clock()
+        for name in list(self.known):
+            said = self.refused.get(name)
+            if said and said[1] is False and 0 <= now - said[0] < said[2]:
+                continue
+            at = held.index.get(name.lower())
+            try:
+                if at is None or self.reaching.served_entry(held.candidates[at], self._serving) is None:
+                    continue
+            except served.Unavailable:
+                return False
+            return False
+        return True
 
-    def _none_listed(self, found: dict, more: bool) -> bool:
-        """Is this a definite answer that this person is let in to nothing here: GitHub named the repositories they
-        can reach with nothing cut, the list answered for every one, and GitHub said no on each (or there were none)?"""
-        return not more and all(verdict is False for verdict in found.values())
+    def _position(self, held: Hint, after) -> int:
+        """Where a page asked for with `after` (a `next` this person was given) begins. BadCursor for anything that
+        is not one: not of its form, a place past the end, or (`stale`) a place in another list than the one held
+        now (GitHub's list changed, or it was never this person's)."""
+        if after is None:
+            return 0
+        found = CURSOR.fullmatch(after) if isinstance(after, str) else None
+        if found is None:
+            raise BadCursor(BAD_CURSOR)
+        if not hmac.compare_digest(found[2], held.digest):
+            raise BadCursor(STALE_CURSOR, stale=True)
+        if int(found[1]) >= len(held.candidates):
+            raise BadCursor(BAD_CURSOR)
+        return int(found[1])
+
+    def page(self, after: str | None = None) -> dict:
+        """(Listed.) One page of the listing: {"projects": as `listing`, "more": whether there is a next page, and
+        "next" where it begins when there is}. `after`: a `next` given before (BadCursor when it is not one).
+
+        With nothing let in on this page: while candidates are left, an empty page with `more` (the page asks for
+        the next); NotServed (the session ended) only on a DEFINITE none, every candidate from the first a definite
+        no, GitHub's list not cut, and GitHub asked afresh first if what was held is older; CannotAnswer when
+        anything could not be told, or GitHub's list was cut and none of it is open. Never an empty list on a guess,
+        and nobody signed out on one."""
+        held, now = self._reach()
+        start = self._position(held, after)
+        yes, at, none, unsure = self._walk(held, start)
+        if not yes and none and not held.cut and not now:
+            # A sign-out rests on what GitHub says now, not on what it said minutes ago. When that has changed, the
+            # walk towards "none" begins again from the first, at the next request (one walk to a request).
+            fresh, now = self._reach(fresh=True)
+            if fresh.digest != held.digest:
+                if start:
+                    raise BadCursor(STALE_CURSOR, stale=True)
+                raise CannotAnswer("The repositories you can reach on GitHub changed while this floor was looking through them. Try again.")
+        if not yes:
+            if none and not held.cut and now and self._holds_nothing(held):
+                self._none_here()
+                return {"projects": [], "more": False}   # (nobody to sign out: floors of the caller's own)
+            if unsure:
+                raise CannotAnswer("GitHub could not be asked which projects here are open to you. Try again shortly.")
+            if none and held.cut:
+                raise CannotAnswer("None of the repositories this floor looked at is a project open to you here, and GitHub named more than it looks at. "
+                                   "Nobody has been signed out.")
+        shown = self._listing_of(yes) if yes else []
+        more = at < len(held.candidates)
+        return {"projects": shown, "more": more, **({"next": f"{at}.{held.digest}"} if more else {})}
 
     def _door_listed(self) -> str:
-        """`door`, on a listed floor: "" let in to at least one; "not_allowed" only on a definite answer of none
-        (`_none_listed`); "unchecked" whenever anything could not be told, and when none of the 50 asked about lets
-        them in and there were more than 50: nobody comes in on a guess, and nobody is refused on one."""
+        """`door`, on a listed floor, at sign-in: "" let in to at least one; "not_allowed" only on a definite answer
+        of none (every candidate a definite no, GitHub's list not cut); "unchecked" whenever anything could not be
+        told; "not_yet" when none was found in SIGN_IN_ROUNDS pages and candidates are left (or GitHub's list was
+        cut): nobody comes in on a guess, nobody is refused on one, and nobody holds a place with nothing to see."""
         try:
-            found, more, _ = self._ask_listed()
+            held, now = self._reach()
+            at = 0
+            for _ in range(SIGN_IN_ROUNDS):
+                yes, at, none, unsure = self._walk(held, at)
+                if yes:
+                    return ""
+                if unsure:
+                    return "unchecked"
+                if none and held.cut:
+                    return "not_yet"
+                if none:
+                    if not now:                          # (a door is asked with floors made for it: what it found was asked just now)
+                        fresh, now = self._reach(fresh=True)
+                        if fresh.digest != held.digest:
+                            return "unchecked"
+                    return "not_allowed"
+                if at >= len(held.candidates):
+                    return "not_yet"                     # (all no, but not one walk within NONE_SECONDS: not a definite none)
+            return "not_yet"
         except CannotAnswer:
             return "unchecked"
-        if any(verdict is True for verdict in found.values()):
-            return ""
-        return "not_allowed" if self._none_listed(found, more) else "unchecked"
 
     def door_one(self, project: str) -> str:
         """On a listed floor, for a job left for one project (shared.SignIns._run_job), the door for THAT project
@@ -1338,25 +1506,6 @@ class Floors:
         verdict = self._let_in(entry.id)
         return "" if verdict is True else "not_allowed" if verdict is False else "unchecked"
 
-    def _names_listed(self) -> tuple[list, bool]:
-        """`names`, on a listed floor: (the projects GitHub lets this person in to now, whether there were more
-        than were asked about). With none: NotServed when that is a definite answer (`_none_listed`), asked of
-        GitHub afresh first if what was kept was older; CannotAnswer whenever anything could not be told, or there
-        were more. Never an empty list on a guess, and nobody signed out on one."""
-        found, more, now = self._ask_listed()
-        yes = [name for name, verdict in found.items() if verdict is True]
-        if not yes and self._none_listed(found, more) and not now:
-            found, more, now = self._ask_listed(fresh=True)      # a sign-out rests on what GitHub says now, not on what it said minutes ago
-            yes = [name for name, verdict in found.items() if verdict is True]
-        if yes:
-            return yes, more
-        if self._none_listed(found, more):
-            self._none_here()
-            return [], False                             # (nobody to sign out: floors of the caller's own)
-        if more and not any(verdict is None for verdict in found.values()):
-            raise CannotAnswer("None of the projects this floor asked GitHub about is open to you, and there are more it did not ask about. Try again shortly.")
-        raise CannotAnswer("GitHub could not be asked which projects here are open to you. Try again shortly.")
-
     def _none_here(self) -> None:
         """(Listed.) A definite answer that nothing here is open to this person: the session is ended (`closer`), and
         NotServed says so, in words that do not say GitHub took their access away: the cause may as well be that
@@ -1368,7 +1517,8 @@ class Floors:
 
     def door(self) -> str:
         """At sign-in: "" when GitHub lets this person in to at least one project, "not_allowed" when it says no
-        to every one, "unchecked" when it let them in to none and would not say about some."""
+        to every one, "unchecked" when it let them in to none and would not say about some. (Listed: and
+        "not_yet", `_door_listed`.)"""
         if self.listed:
             return self._door_listed()
         found = self._ask_all()
@@ -1378,9 +1528,10 @@ class Floors:
 
     def names(self) -> list[str]:
         """The projects GitHub lets this person in to now. With none: SignedOut when GitHub said no to every one
-        (the session is ended), CannotAnswer when it would not say about some. Never an empty list on a guess."""
+        (the session is ended), CannotAnswer when it would not say about some. Never an empty list on a guess.
+        (Listed: those on the first page, `page`.)"""
         if self.listed:
-            return self._names_listed()[0]
+            return [one["id"] for one in self.page()["projects"]]
         found = self._ask_all()
         yes = [name for name, verdict in found.items() if verdict is True]
         if not yes and found:
@@ -1390,16 +1541,18 @@ class Floors:
         return yes
 
     def shown(self) -> tuple[list[dict], bool]:
-        """(`listing`, whether there are more projects than are shown: only ever True on a listed floor)."""
+        """(`listing`, whether there is a next page: only ever True on a listed floor, whose first page it is)."""
         if not self.listed:
             return self.listing(), False
-        names, more = self._names_listed()
-        return self._listing_of(names), more
+        first = self.page()
+        return first["projects"], first["more"]
 
     def listing(self) -> list[dict]:
         """The projects this person is let in to, each with what they may do there. One GitHub will not answer
         about just now, having said yes a short while ago, is listed by that yes for as long as it is still
-        shown (`Projects._still_let_in`), to look at only."""
+        shown (`Projects._still_let_in`), to look at only. (Listed: the first page, `page`.)"""
+        if self.listed:
+            return self.page()["projects"]
         return self._listing_of(self.names())
 
     def _listing_of(self, names: list) -> list[dict]:
@@ -1426,9 +1579,38 @@ class Floors:
             return self._floor_listed(project)
         return self.floor(project), project
 
+    def _on_demand(self, project: str) -> tuple[Projects, str]:
+        """(Listed.) A project asked for by name that GitHub has not let this person in to in this session (`known`):
+        asked about now, on its own, but ONLY when it is among the candidates, the repositories GitHub has already
+        said this person can reach. Then it is held to the store's list (one read) and, if served, asked about
+        exactly as the walk asks (`_let_in`: one question to GitHub with their own access, unless an answer is kept,
+        a no for REFUSED_SECONDS). Any other name is NotFound with nothing asked of the store or GitHub."""
+        held, _ = self._reach()
+        at = held.index.get(project.lower())
+        if at is None:                                   # not among the repositories GitHub says they can reach: nothing is asked
+            raise NotFound(project)
+        try:
+            entry = self.reaching.served_entry(held.candidates[at], self._serving)
+            if entry is None:                            # not served: the same answer as a name nobody has heard of
+                raise NotFound(project)
+            name = self._same_repository(entry.id)
+        except served.Unavailable as e:
+            raise CannotAnswer(str(e)) from e
+        verdict = self._let_in(name)
+        if verdict is None:
+            raise CannotAnswer("GitHub could not be asked whether this project is open to you. Try again shortly.")
+        if verdict is False:
+            raise NotFound(project)
+        try:
+            return self._floor(name), name
+        except served.Unavailable as e:
+            raise CannotAnswer(str(e)) from e
+
     def _floor_listed(self, project: str) -> tuple[Projects, str]:
         """`floor`, on a listed floor. The record is read on every question (served.Listed keeps an answer five
         seconds), so a record removed or lapsed shuts the project to everybody within about that long."""
+        if not any(name.lower() == project.lower() for name in list(self.known)):
+            return self._on_demand(project)              # never let in, as far as this session knows: only a candidate is asked about
         try:
             entry = self._serving.has(project)
         except served.Unavailable as e:
@@ -1439,8 +1621,8 @@ class Floors:
             project = self._same_repository(entry.id)    # (its record's spelling now: what was held under an earlier one is moved to it)
         except served.Unavailable as e:
             raise CannotAnswer(str(e)) from e
-        if project not in self.known:                    # never let in, as far as this session knows (or not among what the door found):
-            raise NotFound(project)                      # nothing is asked of GitHub, and nothing is made
+        if project not in self.known:                    # (known under another repository's record: asked about as any other name)
+            return self._on_demand(project)
         try:
             floor = self._floor(project)
         except served.Unavailable as e:
@@ -1452,15 +1634,18 @@ class Floors:
             # GitHub said yes before and now does not answer, or the list could not be read: as on the fixed list,
             # never a no. (A project GitHub never said yes to is not in `known`, above.)
             raise CannotAnswer("GitHub could not be asked whether this project is still open to you. Try again shortly.")
-        # A no. Perhaps the last project that was theirs: when every project the door found says no, and that is a
-        # definite answer asked of GitHub now, the sign-in ends here (`_none_here`). Whatever cannot be told leaves it be.
+        # A no. Perhaps the last project that was theirs: when every project they have been let in to says no, the
+        # first page is walked with what GitHub says afresh, and when that is a definite none (every candidate a
+        # definite no, within that one page) the sign-in ends here (`_none_here`). Whatever cannot be told, and a
+        # person with more candidates than one page looks at, is left be: the listing walks the rest.
         now = self.clock()
         if all((one := self.refused.get(name)) and one[1] is False and 0 <= now - one[0] < one[2] for name in self.known):
             try:
-                found, more, _ = self._ask_listed(fresh=True)
+                held, _ = self._reach(fresh=True)
+                yes, _, none, _ = self._walk(held, 0)
             except CannotAnswer:
-                found, more = None, True
-            if found is not None and self._none_listed(found, more):
+                yes, none, held = [], False, None
+            if not yes and none and not held.cut and self._holds_nothing(held):
                 self._none_here()
         raise NotFound(project)
 
@@ -1584,10 +1769,14 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE) -> 
     if path == "/api/v1/projects":
         # Behind a sign-in: only the projects this person is let in to, each with what they may do there (Floors).
         try:
-            if listed(projects):                           # a listed floor says whether there are more than it shows (`more`)
-                shown, more = projects.shown()
-                return 200, {"projects": shown, "more": more}
+            if listed(projects):                           # a listed floor answers a page at a time: `more`, and `next` to ask with as `after`
+                after = urllib.parse.parse_qs(query, keep_blank_values=True).get("after") if query else None
+                if after is not None and len(after) != 1:
+                    return 400, {"error": BAD_CURSOR}
+                return 200, projects.page(after[0] if after else None)
             return 200, {"projects": projects.listing() if isinstance(projects, Floors) else [{"id": name} for name in projects.names()]}
+        except BadCursor as e:
+            return (409, {"error": str(e), "restart": True}) if e.stale else (400, {"error": str(e)})
         except SignedOut as e:
             return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
         except CannotAnswer as e:
@@ -1886,7 +2075,8 @@ class SignIns:
         return held, signin.authorize_url(self.client_id, self.redirect, state, puzzle)
 
     def _door(self, token: str) -> tuple[object, str]:
-        """(the person's floors, why they do not come in: "" when they do, "not_allowed", or "unchecked")."""
+        """(the person's floors, why they do not come in: "" when they do, "not_allowed", "unchecked", or on a listed
+        floor "not_yet")."""
         mine = self.make(token)
         if not self.let_in:
             return mine, ""
@@ -2015,7 +2205,7 @@ class SignIns:
         was used already: an attempt is good once, whatever comes of it); "mismatch" the state is not this
         sign-in's (nothing is asked of GitHub, and the attempt is not spent by it until WRONG_STATES such
         visits); "refused_there" GitHub said the person did not approve; "refused" GitHub would not swap the
-        code; "unreachable" GitHub could not be asked; "not_allowed" and "unchecked" as the door says."""
+        code; "unreachable" GitHub could not be asked; "not_allowed", "unchecked" and "not_yet" as the door says."""
         with self.lock:
             self._sweep()
             wait = self.pending.get(held) if isinstance(held, str) else None
@@ -2258,6 +2448,7 @@ SIGN_IN_SAID = {
     "refused": (403, "GitHub would not finish the sign-in", ["Its code was used already or had run out.", "Nothing was signed in."]),
     "unreachable": (503, "GitHub could not be asked", ["GitHub could not be reached to finish the sign-in, or its answer could not be read.", "Nothing was signed in. Try again in a moment."]),
     "unchecked": (503, "GitHub would not say", ["GitHub would not say whether this factory is open to you, so nothing was signed in.", "Try again in a minute."]),
+    "not_yet": (403, "This factory is not open to you yet", [NOT_YET]),      # (a listed floor alone: Floors._door_listed)
 }
 
 

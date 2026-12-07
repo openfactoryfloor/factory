@@ -1,0 +1,199 @@
+"""The projects GitHub says a signed-in person can reach where the floor's GitHub App is installed: a HINT for the door.
+
+A BUILDING BLOCK. Nothing in the app loads this module yet (tests/test_reach.py says so). A floor given a fixed list
+of projects asks GitHub about every one of them for each person (app.Floors._ask_all). A floor whose projects are
+records in the store (served.Listed) cannot do that: the store finds a record only by its name, so there is no list
+to walk. This gives such a floor the names to ask about: the repositories GitHub says this person may reach through
+the app's installations, asked with the person's own access.
+
+    GET /user/installations                                    paged, 100 at a time
+    GET /user/installations/{installation_id}/repositories     for each installation, paged, 100 at a time
+
+GitHub answers both only for a GitHub App's user token, and names only installations of that app, and repositories
+in them on which the person has explicit read, write or admin permission.
+
+ONLY A HINT. What this finds never lets anybody in to anything. The later wiring still asks GitHub, project by
+project and with the person's own access, exactly as the door does today; and what the floor serves can still only
+withhold (served.py). A repository missing from here is only not asked about.
+
+NEVER A GUESS. When GitHub cannot be asked, refuses, answers with something that cannot be read, or the hourly
+allowance is nearly used, this raises Unknown: never a part of the list as if it were the whole, and never an empty
+one (an empty list would later sign the person out). When a cap below is reached the answer says so (`more`).
+
+ASKED CONDITIONALLY. The person's hub is a kept.KeptHub asking under /user instead of under one project (UserHub),
+with everything else KeptHub does: an unchanged page is answered "not modified", which does not count against the
+allowance; nothing new is asked when the allowance is nearly used; the token is sent to GitHub and nowhere else.
+
+ONE PERSON'S OWN KEPT ANSWERS. What a UserHub keeps is one person's list, under names with nothing of the person in
+them. Handed another person's kept answers, a hub would send their tags with its own token, and a "not modified"
+would hand it the other person's list. So a UserHub takes no store from outside: it always makes its own, in memory,
+never on disk, and it lasts as long as the hub.
+"""
+from __future__ import annotations
+
+import collections
+import http.client
+import time
+import urllib.error
+import urllib.request
+
+from . import kept, review_gate, served
+
+PER_PAGE = 100                   # GitHub's largest page for both questions
+INSTALLATION_PAGES = 5           # pages of installations asked at most (500 installations)
+REPOSITORY_PAGES = 30            # pages of repositories asked at most for one installation (3,000 repositories)
+MOST = 3000                      # candidates found at most
+MOST_REQUESTS = 100              # requests to GitHub at most for one call of `reachable`, whatever the shapes
+MOST_SERVED = 50                 # candidates `candidates_served` keeps at most: app.MAX_PROJECTS (tests/test_reach.py keeps them equal)
+
+Candidate = collections.namedtuple("Candidate", "name repo public")
+Candidate.__doc__ = """A repository GitHub says the person can reach: `name` OWNER/REPO exactly as GitHub gives it,
+`repo` GitHub's number for it, `public` whether GitHub says it is public (served.public, the one rule)."""
+
+Reach = collections.namedtuple("Reach", "candidates more")
+Reach.__doc__ = """What `reachable` found: `candidates`, in GitHub's order, each repository once; `more` True when a
+cap was reached, so there may be repositories it did not ask about."""
+
+Picked = collections.namedtuple("Picked", "candidates more")
+Picked.__doc__ = """What `candidates_served` kept: `candidates` the floor serves, MOST_SERVED at most; `more` True when
+some were cut, or the Reach it was given was itself cut."""
+
+
+class Unknown(Exception):
+    """Which projects the person can reach could not be known just now. The message is safe to show. `code` is
+    GitHub's status when it answered with one (401: it did not accept the token), else None; the exception it came
+    from is its __cause__, as the door reads a project's (app.Floors._let_in)."""
+
+    def __init__(self, message: str, code: int | None = None):
+        super().__init__(message)
+        self.code = code
+
+
+REFUSED_TOKEN = "GitHub did not accept the sign-in it was asked with, so which projects are open to you could not be asked."
+UNREACHED = "GitHub could not be reached to ask which projects are open to you. Try again shortly."
+UNREADABLE = "GitHub's answer about which projects are open to you could not be read. Try again shortly."
+
+
+def _refused(code: int) -> str:
+    return f"GitHub would not say which projects are open to you just now (it answered {code}). Try again shortly."
+
+
+class UserHub(kept.KeptHub):
+    """A kept.KeptHub for one signed-in person that asks under GitHub's /user, not under a project. It only reads.
+    `opener` is the person's own (in the app: app.Renewing around kept.Keepalive, so a refused token is renewed
+    once and asked again, as for their projects). It keeps its answers in a store of its own, in memory alone, and
+    takes none from outside (above: ONE PERSON'S OWN KEPT ANSWERS)."""
+
+    def __init__(self, token: str, *, opener=urllib.request.urlopen, sleep=time.sleep):
+        super().__init__("", token, kept.Store(), opener=opener, sleep=sleep)
+        if self.store.path is not None:                  # (kept.Store() with no path is memory alone; never a file)
+            raise RuntimeError("A UserHub's kept answers are kept in memory alone.")
+
+    def _url(self, path: str) -> str:
+        return f"{review_gate.API}/{path}"
+
+    def _request(self, method: str, path: str, body: dict | None = None, accept: str = "application/vnd.github+json") -> bytes:
+        if method != "GET":
+            raise ValueError("This hub only reads.")
+        return super()._request(method, path, body, accept)
+
+
+def _candidate(item) -> Candidate | None:
+    """The Candidate one repository in GitHub's answer makes, or None when anything about it is not as it should be."""
+    if not isinstance(item, dict):
+        return None
+    name, number, private = item.get("full_name"), item.get("id"), item.get("private")
+    if not isinstance(name, str) or not served.PROJECT.fullmatch(name):
+        return None
+    if not served._number(number):                       # a whole number above 0; not True, not 1.0  # noqa: SLF001
+        return None
+    if type(private) is not bool or ("visibility" in item and not isinstance(item["visibility"], str)):
+        return None
+    return Candidate(name, number, served.public(item))
+
+
+def _installation(item) -> int | None:
+    """An installation's number, or None for one that is malformed or suspended (nothing in it can be read)."""
+    if not isinstance(item, dict) or not served._number(item.get("id")):      # noqa: SLF001
+        return None
+    return None if item.get("suspended_at") else item["id"]
+
+
+def reachable(hub) -> Reach:
+    """The repositories GitHub says the person whose token `hub` holds (a UserHub) can reach through the app's
+    installations. Unknown when GitHub cannot be asked, refuses, cannot be read, or the allowance is nearly used."""
+    asked = [0]
+
+    def page(path: str, field: str) -> list:
+        asked[0] += 1
+        try:
+            said = hub.get(path)
+        except kept.LowAllowance as e:
+            raise Unknown(str(e)) from e
+        except urllib.error.HTTPError as e:
+            raise Unknown(REFUSED_TOKEN if e.code == 401 else _refused(e.code), e.code) from e
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
+            raise Unknown(UNREACHED) from e
+        except ValueError as e:                          # not JSON, or not text
+            raise Unknown(UNREADABLE) from e
+        if not isinstance(said, dict) or not isinstance(said.get(field), list):
+            raise Unknown(UNREADABLE)                    # (`total_count` is never read: the list is what counts)
+        return said[field]
+
+    more = False
+    installations: list[int] = []
+    for number in range(1, INSTALLATION_PAGES + 1):
+        items = page(f"user/installations?per_page={PER_PAGE}&page={number}", "installations")
+        for item in items:
+            found = _installation(item)
+            if found is not None and found not in installations:
+                installations.append(found)
+        if len(items) < PER_PAGE:
+            break
+    else:
+        more = True                                      # every page asked was full: there may be more
+
+    candidates: list[Candidate] = []
+    numbers, names = set(), set()
+    for installation in installations:
+        for number in range(1, REPOSITORY_PAGES + 1):
+            if asked[0] >= MOST_REQUESTS or len(candidates) >= MOST:
+                return Reach(tuple(candidates), True)
+            items = page(f"user/installations/{installation}/repositories?per_page={PER_PAGE}&page={number}", "repositories")
+            for item in items:
+                found = _candidate(item)
+                if found is None or found.repo in numbers or found.name.lower() in names:
+                    continue
+                if len(candidates) >= MOST:
+                    return Reach(tuple(candidates), True)
+                candidates.append(found)
+                numbers.add(found.repo)
+                names.add(found.name.lower())
+            if len(items) < PER_PAGE:
+                break
+        else:
+            more = True
+    return Reach(tuple(candidates), more)
+
+
+def candidates_served(candidates, serving) -> Picked:
+    """Of the candidates (a Reach, or Candidates), those the floor serves (`serving`: served.Fixed or served.Listed):
+    an entry for the name, GitHub's number the entry's (a repository renamed away is not its successor), and a
+    visibility the entry lets be shown. Pure but for `serving.has`; its served.Unavailable is passed on, never taken
+    as "not served". Each name once, whatever its capitals (the first kept stands). MOST_SERVED at most."""
+    more = bool(getattr(candidates, "more", False))
+    picked: list[Candidate] = []
+    names: set[str] = set()
+    for one in getattr(candidates, "candidates", candidates):
+        if type(one) is not Candidate:
+            raise TypeError("Each candidate is a reach.Candidate.")
+        if one.name.lower() in names:
+            continue
+        if not served.serves_as(serving.has(one.name), one.repo, one.public):
+            continue
+        if len(picked) >= MOST_SERVED:
+            more = True
+            break
+        picked.append(one)
+        names.add(one.name.lower())
+    return Picked(tuple(picked), more)

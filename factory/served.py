@@ -7,10 +7,10 @@
 (The floor's store and address are given as the floor is given them: --store or FACTORY_STORE, --hosted or
 FACTORY_HOSTED. docs/SERVERLESS.md, "Projects kept as records in the store".)
 
-READ ONLY BY A LISTED FLOOR (FACTORY_PROJECTS=store: app.listed), which THIS VERSION REFUSES AT START (app.REACH):
-so no floor reads the records yet, and every floor serves the projects it is given at start through `Fixed`. A
-listed floor asks `Listed.has` in one place for each question (app.Floors.floor, OnDemand.get, the jobs event), and
-applies the rules below where GitHub says what a repository is (app.Floors._reach, app.Projects._still_let_in).
+READ ONLY BY A LISTED FLOOR (FACTORY_PROJECTS=store: app.listed). Every other floor serves the projects it is given
+at start through `Fixed`. A listed floor asks `Listed.has` in one place for each question (app.Floors.floor,
+OnDemand.get, the jobs event), and applies the rules below where GitHub says what a repository is
+(app.Floors._reach, app.Projects._still_let_in).
 
 ONLY EVER A NO. What a floor serves can only withhold a project, never reveal one: GitHub still decides who may see
 what, person by person, as it always has. A project is served only when everything below says yes; anything this
@@ -291,7 +291,7 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
     from . import store as stores                        # noqa: PLC0415  (above)
     environ = os.environ if environ is None else environ
     parser = argparse.ArgumentParser(prog="python3 -m factory.served",
-                                     description="Keep the record of one project a hosted floor serves, in the floor's store. This version of the app does not read it yet.")
+                                     description="Keep the record of one project a hosted floor serves, in the floor's store. A floor started with FACTORY_PROJECTS=store reads it.")
     parser.add_argument("--store", metavar="WHERE", default=environ.get("FACTORY_STORE", ""), help="the floor's store: dynamodb://TABLE (default: FACTORY_STORE)")
     parser.add_argument("--hosted", metavar="ADDRESS", default=environ.get("FACTORY_HOSTED", ""), help="the floor's address, https://NAME, under which its "
                         "records are kept (default: FACTORY_HOSTED)")
@@ -333,7 +333,7 @@ def main(argv: list[str] | None = None, environ=None, make=None, clock=time.time
                 print(str(e), file=sys.stderr)
                 return 2
             table.put(name, value, until=until)
-            print(f"Put. {said(Entry(args.project, args.repo, args.show, args.decide, until))} This version of the app does not read the list yet.")
+            print(f"Put. {said(Entry(args.project, args.repo, args.show, args.decide, until))} A floor started with FACTORY_PROJECTS=store reads it: docs/SERVERLESS.md says how soon each copy does.")
             return 0
         if args.step == "remove":
             there = table.get(name) is not None

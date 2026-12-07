@@ -373,7 +373,7 @@ class TheCommand(unittest.TestCase):
     def test_put_show_and_remove(self):
         code, out, err = self.run_it("put", "Example/Shop", "--repo", "42", "--show", "public")
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("does not read the list yet", out)
+        self.assertIn("A floor started with FACTORY_PROJECTS=store reads it", out)
         self.assertEqual(self.made, [("dynamodb://factory-floor", "floor.example.com")])   # under the floor's own address, as the floor names it
         self.assertEqual(self.held(), store.Item({"format": 1, "id": "Example/Shop", "repo": 42, "show": "public", "decide": False}, self.held().version, None))
         code, out, _ = self.run_it("show", "example/shop")

@@ -2831,7 +2831,7 @@ async function read(again) {
       if (!floors.length) { const none = new Error("No project here is open to you."); none.noFloor = true; throw none; }
       chooseFloor();
       if (briefly("factory.left")) floorNote = floorNote || "The floor you were on is no longer open to you. This is " + project + ".";
-      if (listed.more === true) floorNote = (floorNote ? floorNote + " " : "") + "There are more projects than are shown here.";      // (a floor whose projects are records in its store asks about 50 at most)
+      if (listed.more === true) floorNote = (floorNote ? floorNote + " " : "") + "This floor shows at most 50 of your projects; the others cannot be opened here yet.";      // (a floor whose projects are records in its store asks about 50 at most, the first in GitHub's order: always the same ones)
     }
     if (!shape) { shape = await api("projects/" + project + "/describe"); build(); }
     if (!access) whoIsLooking();

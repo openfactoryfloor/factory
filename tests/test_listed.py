@@ -4,9 +4,8 @@ list serves, and asks about each exactly as the fixed list's door does. The list
 "no" is the same 404 with nothing asked of GitHub; "cannot tell" is never a yes or a no; and a floor started without
 the setting is unchanged (the rest of the suite, unchanged, says that).
 
-THIS VERSION refuses the setting at start: app.REACH is None, because nothing in the app loads factory.reach yet
-(tests/test_reach.py). Every test here but the one that says so hands factory.reach in, as the version that switches
-the setting on will. AWS and GitHub are made up."""
+Each floor here is started by the real app.build from its settings, which loads factory.reach for such a floor
+alone (tests/test_reach.py). AWS and GitHub are made up."""
 import contextlib
 import importlib.util
 import io
@@ -65,6 +64,7 @@ class GitHub:
         self.reachable = [SHOP, SITE, TILL, MINE]        # the repositories GitHub says the person can reach (all of them, through one installation)
         self.asked, self.user = [], []                   # (token, project) asked of a project's hub; (token, path) asked under /user
         self.fail, self.refuse, self.gate = None, set(), None      # /user: answer with this (a status, bytes, an exception); tokens refused (401); called before each answer
+        self.timeouts, self.slow = [], 0.0               # /user: the timeout each question was sent with; how long GitHub takes to answer each (a socket's timeout is kept)
 
     def add(self, name, number, private=False, right=WRITE):
         self.repos[name.lower()] = {"id": number, "private": private}
@@ -101,6 +101,11 @@ class GitHub:
         url = urllib.parse.urlsplit(req.full_url)
         assert (url.scheme, url.netloc) == ("https", "api.github.com"), req.full_url
         self.user.append((token, url.path))
+        self.timeouts.append(timeout)
+        if self.slow:
+            time.sleep(min(self.slow, timeout))
+            if self.slow > timeout:
+                raise TimeoutError("timed out")          # (as a socket that waited its timeout)
         if self.gate is not None:
             self.gate(token, url.path)
         limits = {**rch.LIMITS, "x-ratelimit-remaining": "4000"}
@@ -143,11 +148,11 @@ class Refusing:
 
 class Floor:
     """A listed floor on AWS Lambda, built by the real app.build from the function's settings (FACTORY_PROJECTS=store,
-    no GITHUB_REPOSITORY), with factory.reach handed in, and the made-up GitHub above. `records`: the shop, the site
+    no GITHUB_REPOSITORY), and the made-up GitHub above. `records`: the shop, the site
     (its record in capitals of its own, and no deciding), the till and the unseen project are served; `mine` is not."""
 
     def __init__(self, test, records=True, **settings):
-        for patch in (mock.patch.object(app, "REACH", reach), mock.patch.object(review_gate, "RETRY_SECONDS", 0)):
+        for patch in (mock.patch.object(review_gate, "RETRY_SECONDS", 0),):
             patch.start()
             test.addCleanup(patch.stop)
         self.world = lam.Function(test, GITHUB_REPOSITORY=None, FACTORY_PROJECTS="store", **settings)
@@ -259,19 +264,24 @@ class Settings(unittest.TestCase):
             ("--not-served-link (or FACTORY_NOT_SERVED_LINK) takes the https address", {"FACTORY_PROJECTS": "store", "GITHUB_REPOSITORY": None, "FACTORY_NOT_SERVED_LINK": "https://a@example.com/"}),
             ("goes with --projects store", {"FACTORY_NOT_SERVED_LINK": LINK}),
         ]
-        with mock.patch.object(app, "REACH", reach):
-            for words, settings in cases:
-                self.refused(words, **settings)
+        for words, settings in cases:
+            self.refused(words, **settings)
 
-    def test_this_version_refuses_it_whatever_else_is_given(self):
-        self.assertIsNone(app.REACH)
-        self.refused("this version of the app cannot serve the projects kept as records in its store yet", FACTORY_PROJECTS="store", GITHUB_REPOSITORY=None)
-        self.refused("this version of the app cannot serve the projects kept as records in its store yet", FACTORY_PROJECTS="store", GITHUB_REPOSITORY=None, FACTORY_NOT_SERVED_LINK=LINK)
+    def test_this_version_starts_it_with_or_without_the_link_and_hands_its_door_factory_reach(self):
+        self.assertFalse(hasattr(app, "REACH"))                                   # (no seam left: build loads it itself)
+        for more in ({}, {"FACTORY_NOT_SERVED_LINK": LINK}):
+            world = lam.Function(self, FACTORY_PROJECTS="store", GITHUB_REPOSITORY=None, **more)
+            copy = world.copy()
+            self.assertTrue(copy.ready(), world.log())
+            self.assertNotIn("cannot serve the projects kept as records in its store", world.log())
+            self.assertIs(copy.signins.reaching, reach)
+            self.assertIs(copy.signins.make("t").reaching, reach)
+            self.doCleanups()
 
     def test_it_goes_only_with_a_hosted_floor_behind_a_sign_in_with_a_store(self):
         def build(*argv):
             err = io.StringIO()
-            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(app, "REACH", reach), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                 return app.build(list(argv)), err.getvalue()
         hosted = ("--hosted", "https://floor.example.com", "--sign-in", "Iv1.0123456789abcdef")
         for argv in (("--projects", "store"), (*hosted, "--projects", "store")):
@@ -303,10 +313,9 @@ class Settings(unittest.TestCase):
 
 class Start(unittest.TestCase):
     def test_a_listed_floor_starts_asking_the_table_once_and_walking_nothing(self):
-        with mock.patch.object(app, "REACH", reach):
-            world = lam.Function(self, GITHUB_REPOSITORY=None, FACTORY_PROJECTS="store")
-            copy = world.copy()
-            self.assertTrue(copy.ready(), world.log())
+        world = lam.Function(self, GITHUB_REPOSITORY=None, FACTORY_PROJECTS="store")
+        copy = world.copy()
+        self.assertTrue(copy.ready(), world.log())
         self.assertEqual([op for op, *_ in world.table.asked], ["GetItem"])      # is the table there: and not one record read
         self.assertEqual((copy.signins.rooms.made(), copy.signins.project, copy.signins.projects, copy.signins.room), ({}, None, [], None))
         self.assertIn("The factory floor for the projects kept as records in its store answers at https://", world.log())
@@ -728,7 +737,8 @@ class SigningOut(unittest.TestCase):
         page = pathlib.Path(app.PAGE).read_text()
         self.assertIn('body.ended === "not_served"', page)
         self.assertIn('"None of the projects you can reach on GitHub is served by this floor, so you have been signed out."', page)
-        self.assertIn("There are more projects than are shown here.", page)
+        self.assertIn(app.MORE, page)
+        self.assertEqual(app.MORE, "This floor shows at most 50 of your projects; the others cannot be opened here yet.")
         self.assertIn('if (now === "not_allowed" && me && me.listed)', page)
 
 
@@ -896,6 +906,216 @@ class Concurrency(unittest.TestCase):
         floor.later(app.KEPT_SECONDS + 1)
         floors.shown()
         self.assertEqual(floor.gh.user[-1][0], "ghu_MADEUPRENEWED")
+
+
+class AskedOnceInAWhile(unittest.TestCase):
+    """Which repositories a person can reach is asked of GitHub at most once in KEPT_SECONDS for them (and once more
+    in that time before they may be signed out), one ask at a time, and one ask waits reach.MOST_SECONDS at most."""
+
+    def test_nothing_a_person_asks_within_kept_seconds_asks_it_again(self):
+        floor = Floor(self)
+        _, _, mine = floor.sign_in()
+        was = floor.gh.installations()
+        for _ in range(3):
+            floor.listing(mine)
+            for project in (SHOP, SITE_ID, "EXAMPLE/SHOP", MINE, NOTHING):
+                for what in ("describe", "state", "history", "access", "cost"):
+                    floor.about(mine, project, what)
+            floor.ask(mine, "/api/v1/me")
+            floor.later(60)
+        self.assertLess(3 * 60, app.KEPT_SECONDS)
+        self.assertEqual(floor.gh.installations(), was)
+        floor.later(app.KEPT_SECONDS)
+        floor.listing(mine)
+        floor.listing(mine)
+        self.assertEqual(floor.gh.installations(), was + 1)
+
+    def test_asked_afresh_before_a_sign_out_at_most_once_in_kept_seconds(self):
+        floor = Floor(self)
+        floor.gh.add(MINE, 104, right="down")                                    # served, reachable, and GitHub will not say about it
+        floor.put(MINE)
+        _, _, mine = floor.sign_in()
+        floor.gh.rights.update({SHOP: "gone", SITE: "gone"})
+        floor.later(app.KEPT_SECONDS + 1)                                         # what GitHub said of each is old
+        self.assertEqual(list(floor.about(mine, SITE_ID)), NOT_HERE)
+        was = floor.gh.installations()
+        for _ in range(4):                                                        # each would ask afresh: every project they were let in to says no
+            self.assertEqual(list(floor.about(mine, SHOP)), NOT_HERE)
+            floor.later(5)
+        self.assertEqual(floor.gh.installations(), was + 1)                       # asked afresh once; it was not a definite none (the mine could not be told)
+        self.assertEqual(floor.listing(mine)[0], 503)                             # nobody signed out on it
+        self.assertEqual(floor.gh.installations(), was + 1)
+
+    def test_requests_that_wait_for_an_ask_that_cannot_tell_do_not_each_ask_again(self):
+        floor = Floor(self)
+        _, _, mine = floor.sign_in()
+        floors = floor.floors(mine)
+        floor.later(app.KEPT_SECONDS + 1)
+        floor.gh.fail = 404                                                       # (not sent again by kept.KeptHub: one question an ask)
+        floor.gh.gate = lambda token, path: time.sleep(0.3) if path == "/user/installations" else None
+        was = floor.gh.installations()
+
+        def shown():
+            try:
+                return floors.shown()
+            except app.CannotAnswer as e:
+                return str(e)
+        said = together(shown, shown, shown)
+        self.assertEqual([type(one) for one in said], [str] * 3)
+        self.assertEqual(floor.gh.installations(), was + 1)
+        floor.gh.fail, floor.gh.gate = None, None
+        self.assertEqual([one["id"] for one in floors.shown()[0]], [SHOP, SITE_ID])      # the next request asks, and nothing was kept of the failure
+
+    def test_one_ask_has_a_budget_and_past_it_cannot_tell_never_a_part_of_the_list(self):
+        self.assertEqual(reach.MOST_SECONDS, 15)
+        floor = Floor(self)
+        _, _, mine = floor.sign_in()
+        floors = floor.floors(mine)
+        held = floors.reached
+        floor.later(app.KEPT_SECONDS + 1)
+        floor.gh.timeouts, floor.gh.slow = [], 0.3
+        with mock.patch.object(reach, "MOST_SECONDS", 0.5):
+            began = time.monotonic()
+            status, said = floor.listing(mine)
+            took = time.monotonic() - began
+        self.assertEqual(status, 503)
+        self.assertIn("GitHub took too long to say which projects are open to you", said["error"])
+        self.assertLess(took, 2.0)
+        self.assertTrue(floor.gh.timeouts and all(0 < one <= 0.5 for one in floor.gh.timeouts), floor.gh.timeouts)      # each question given what was left of it
+        self.assertIs(floors.reached, held)                                       # nothing of it kept: the last whole answer stands until it is old
+        self.assertIsNone(floors.user_hub.deadline)
+        floor.gh.slow = 0.0
+        self.assertEqual(ids(floor.listing(mine)), [SHOP, SITE_ID])               # nobody signed out
+        # The worst case a request can wait without it: up to 100 questions, each sent three times with a minute's timeout.
+        self.assertEqual((reach.MOST_REQUESTS, review_gate.ATTEMPTS), (100, 3))
+
+
+class FiftyAtMost(unittest.TestCase):
+    def test_the_fifty_shown_are_githubs_first_fifty_served_and_the_same_at_every_refresh(self):
+        floor = Floor(self, records=False)
+        names = [f"many/r{n:02d}" for n in range(70)]
+        for n, name in enumerate(names):
+            floor.gh.add(name, 1000 + n)
+        for name in reversed(names[5:]):                                          # the records put in another order, and the first five not served
+            floor.put(name)
+        floor.gh.reachable = names
+        _, _, mine = floor.sign_in()
+        first = floor.listing(mine)
+        self.assertEqual((ids(first), first[1]["more"]), (names[5:55], True))
+        for _ in range(3):
+            floor.later(app.KEPT_SECONDS + 1)
+            again = floor.listing(mine)
+            self.assertEqual((ids(again), again[1]["more"]), (names[5:55], True))
+        self.assertEqual(list(floor.about(mine, names[60])), NOT_HERE)
+        page = pathlib.Path(app.PAGE).read_text()
+        self.assertIn('if (listed.more === true) floorNote = (floorNote ? floorNote + " " : "") + "This floor shows at most 50 of your projects; the others cannot be opened here yet.";', page)
+
+
+class EachProjectsOwnDeciding(unittest.TestCase):
+    def test_the_page_offers_deciding_by_the_projects_own_answer_never_by_me(self):
+        page = pathlib.Path(app.PAGE).read_text()
+        self.assertIn('const mayDecide = () => !!(access && access.may && access.may.includes("decide"));', page)
+        self.assertIn('access = await api("projects/" + project + "/access");', page)              # the project's own answer
+        self.assertNotIn("read_only", page)                                                         # /me's floor-wide hint is never read by the page
+        self.assertIn('function goToFloor(name) { remember(name); history.replaceState(null, "", "#" + name); location.reload(); }', page)      # another floor: asked afresh
+        self.assertEqual(page.count("mayDecide()") >= 3, True)
+        floor = Floor(self)                                                       # where the two differ: /me says the floor decides, the site's record says no
+        _, _, mine = floor.sign_in()
+        self.assertFalse(floor.ask(mine, "/api/v1/me")[1]["read_only"])
+        self.assertEqual((floor.about(mine, SITE_ID)[1]["may"], floor.about(mine, SHOP)[1]["may"]), (["look"], ["look", "decide"]))
+
+
+class TheBoundWithAJobUnderWay(unittest.TestCase):
+    def test_a_room_let_go_while_its_job_runs_has_the_job_done_once_and_one_state(self):
+        with mock.patch.object(app, "ROOMS_KEPT", 2):
+            floor = Floor(self)
+        _, _, mine = floor.sign_in()
+        self.assertEqual(floor.about(mine, SHOP, "state")[0], 503)               # a reading left to be done
+        rooms, first = floor.copy.signins.rooms, floor.copy.signins.rooms.get(SHOP)
+        going, go = threading.Event(), threading.Event()
+        floor.world.read_how = lambda gh: (going.set(), go.wait(10))
+        out = [None]
+        worker = threading.Thread(target=lambda: out.__setitem__(0, floor.copy(named(SHOP))))
+        worker.start()
+        self.assertTrue(going.wait(10))
+        floor.copy(named(SITE_ID))
+        floor.copy(named(TILL))                                                   # two other projects' Rooms wanted: the shop's is let go while its job runs
+        self.assertNotIn(kept_as(SHOP), rooms.made())
+        self.assertEqual(floor.copy(named(SHOP)), {"factory": "jobs", "done": 0})      # a Room made again for it finds its job taken: not done twice
+        second = rooms.get(SHOP)
+        self.assertIsNot(second, first)
+        go.set()
+        worker.join(10)
+        self.assertEqual((out[0], floor.jobs(SHOP), len(floor.world.read)), ({"factory": "jobs", "done": 1}, [], 1))
+        self.assertEqual(floor.copy(named(SHOP)), {"factory": "jobs", "done": 0})
+        self.assertEqual(second.look(), first.look())                             # one state, in the store, whichever Room is asked
+        status, mine_said = floor.about(mine, SHOP, "state")                      # the person's floor, still on the first Room
+        _, _, other = floor.sign_in()
+        status_other, other_said = floor.about(other, SHOP, "state")              # another person's, made on the second
+        self.assertIsNot(floor.floors(other).floors[SHOP].room, floor.floors(mine).floors[SHOP].room)      # two Room objects for the shop on this copy
+        self.assertEqual((status, status_other, mine_said["as_of"]), (200, 200, other_said["as_of"]))
+        self.assertEqual(len(floor.world.read), 1)
+
+
+class AnotherSpelling(unittest.TestCase):
+    """A record put again for the SAME repository with its name in other capitals: the record's spelling at the time
+    of the request is the project's name from then on, and the person keeps the project without signing in again."""
+
+    def check(self, before, after):
+        floor = Floor(self, records=False)
+        floor.put(before)
+        floor.put(SITE_ID, decide=False)
+        _, _, mine = floor.sign_in()
+        self.assertEqual(ids(floor.listing(mine)), [before, SITE_ID])
+        self.assertEqual(floor.about(mine, before, "state")[0], 503)              # a reading left under the first spelling
+        room = floor.copy.signins.rooms.get(SHOP)
+        floor.put(after)                                                          # the same repository, its record put again in other capitals
+        floor.later(served.CACHE_SECONDS + 1)
+        for spelling in (after, before, SHOP):
+            status, said = floor.about(mine, spelling)
+            self.assertEqual((status, said.get("project")), (200, after), spelling)
+        self.assertEqual(ids(floor.listing(mine)), [after, SITE_ID])
+        self.assertEqual(sorted(floor.floors(mine).floors), sorted([after, SITE_ID]))
+        self.assertIn(after, floor.floors(mine).known)
+        self.assertNotIn(before, floor.floors(mine).known)
+        self.assertIs(floor.copy.signins.rooms.get(after), room)                  # one Room, its name the record's now
+        self.assertEqual((room.project, room.kept_as), (after, kept_as(SHOP)))
+        self.assertEqual(floor.copy(named(before)), {"factory": "jobs", "done": 1})      # the job left under the first spelling is done under the new
+        self.assertEqual((floor.jobs(SHOP), len(floor.world.read)), ([], 1))
+        status, said = floor.about(mine, after, "state")
+        self.assertEqual(status, 200)
+        floor.about(mine, after, "state?fresh=1")                                 # another left now names the room by its new name
+        self.assertEqual(floor.world.api.invoked[-1][1], named(after))
+
+    def test_small_letters_to_capitals(self):
+        self.check(SHOP, "Example/SHOP")
+
+    def test_capitals_to_small_letters(self):
+        self.check("Example/SHOP", SHOP)
+
+
+class OnlyTheRoomItWasLeftIn(unittest.TestCase):
+    def test_a_job_is_never_run_on_a_floor_for_another_repository_than_its_room(self):
+        floor = Floor(self)
+        _, _, mine = floor.sign_in()
+        self.assertEqual(floor.about(mine, SHOP, "state")[0], 503)               # a reading left for the shop's repository, 101
+        jobs = floor.new_copy()
+        real = jobs.signins.rooms.get
+
+        def and_then_renamed(project, default=None):
+            # Between the run finding the Room (the record said 101) and asking whether the person may see the
+            # project, the name is put again for another repository (999), which the person may see: the floor
+            # they are let in to is the new repository's. Only the check that the floor's Room is the job's stops it.
+            found = real(project, default)
+            if getattr(found, "kept_as", None) == kept_as(SHOP) and floor.gh.repos[SHOP]["id"] == 101:
+                floor.gh.repos[SHOP]["id"] = 999
+                floor.put(SHOP, number=999)
+                jobs.signins.serving.held = {}
+            return found
+        jobs.signins.rooms.get = and_then_renamed
+        self.assertEqual(jobs(named(SHOP)), {"factory": "jobs", "done": 0})
+        self.assertEqual((floor.jobs(SHOP, 101), floor.jobs(SHOP, 999), floor.world.read), (["reading"], [], []))      # left where it was, for its own repository
+        self.assertNotIn(f"{lam.HOST}|room/{kept_as(SHOP, 999)}", {k for k, v in floor.world.table.items.items() if "reading" in json.dumps(v)})
 
 
 if __name__ == "__main__":

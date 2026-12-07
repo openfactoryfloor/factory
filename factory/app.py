@@ -88,15 +88,14 @@ REFUSED_SECONDS = 60             # how long a "no" (or no answer) about one proj
 SETUP_GUIDE = "https://openfactoryfloor.org/guides/setup/"
 # A FLOOR WHOSE PROJECTS ARE RECORDS IN ITS STORE (FACTORY_PROJECTS=store, `--projects store`: served.Listed). It has
 # no list to walk, so its door asks GitHub which repositories each person can reach (factory/reach.py) and asks
-# about those. REACH is that module, handed to every listed floor's door by `build`. In THIS version nothing loads
-# it (tests/test_reach.py keeps it so), so REACH is None and FACTORY_PROJECTS=store is refused at start: everything
-# a listed floor does is here, and is tested with factory.reach handed in, but no server is started with it.
-REACH = None
+# about those. `build` loads that module for such a floor alone, and hands it to the floor's door: a floor given a
+# fixed list, the server on your own machine, and anything started without the setting never load it
+# (tests/test_reach.py keeps it so).
 ROOMS_KEPT = 500                 # listed: the most projects' Rooms (and kept places) one copy keeps in memory at once (OnDemand)
 NOT_SERVED = "None of the projects you can reach on GitHub is served by this floor, so you have been signed out."
 NOT_SERVED_HERE = "None of the projects you can reach on GitHub is served by this floor, so it is not open to you."
 NOT_SERVED_LINK = "How to have a project served here"      # the words of the link FACTORY_NOT_SERVED_LINK names, when it is given
-MORE = "There are more projects than are shown here."
+MORE = "This floor shows at most 50 of your projects; the others cannot be opened here yet."      # (said on the page: the first 50 served, in GitHub's order, are the ones shown)
 
 
 SHARED = ipaddress.ip_network("100.64.0.0/10")
@@ -355,6 +354,8 @@ class OnDemand:
         if found is not None:
             if self._most is not None:
                 self._used(project)
+            if self._kept and getattr(found, "project", entry.id) != entry.id:
+                found.project = entry.id                 # (the record put again in other capitals: its spelling is the project's name from now on)
             return found
         with self._lock:
             found = self._made.get(project)
@@ -1039,12 +1040,16 @@ class Floors:
         # so the door and the listing ask GitHub, with this person's own access, which repositories they can reach
         # where the floor's GitHub App is installed (`reaching`: factory.reach, handed over by SignIns), keep those
         # the floor serves (50 at most), and then ask about each exactly as the fixed list's door does (`_let_in`).
-        # `reached`: (when, the names found, whether there were more), kept KEPT_SECONDS; `user_hub`: the person's
+        # `reached`: (when, the names found, whether there were more, whether it was asked afresh before a possible
+        # sign-out), kept KEPT_SECONDS; `user_hub`: the person's
         # one hub for asking that, kept as long as these floors are, so that asking again is "not modified".
         self.listed = bool(listed)
         if self.listed and type(serving) is not served.Listed:
             raise ValueError("A listed floor serves the projects kept as records in its store (served.Listed).")
         self.reaching, self.user_hub, self.reached, self.reach_lock = None, None, None, threading.Lock()
+        # Asks of `reaching` begun, and whether one is under way (under `reach_count`); the number of the last if it
+        # could not tell (None: it could), and why.
+        self.reach_count, self.reach_asks, self.reach_going, self.reach_failed, self.reach_failed_why = threading.Lock(), 0, False, None, ""
         # What this server serves (served.Fixed: the projects given at start), handed over by SignIns. Floors made
         # without it (a maker of the caller's own, as in the tests) serve exactly the floors they were given.
         self._serving, self._given = serving, None
@@ -1118,7 +1123,7 @@ class Floors:
         """Does GitHub let this person in to this project now? True, False, or None when it cannot be known."""
         if self.listed:
             try:
-                self._same_repository(project)
+                project = self._same_repository(project)
                 floor = self._floor(project)             # (its Room is made now if it is not yet: that reads the list, and may find it cannot)
             except (served.Unavailable, CannotAnswer):
                 return None                              # cannot tell: and not remembered
@@ -1152,18 +1157,37 @@ class Floors:
         self.refused[project] = (self.clock(), verdict, wait, unasked)
         return verdict
 
-    def _same_repository(self, project: str) -> None:
-        """(Listed.) When the floor this person has for a project was made for another repository than the record is
-        for now (put again at the name with another number), it is let go, and what was said of it: the next one is
-        made afresh, for this repository, and GitHub is asked about it afresh. served.Unavailable passes."""
-        entry, floor = self._serving.has(project), self.floors.get(project)
+    def _same_repository(self, project: str) -> str:
+        """(Listed.) The project's name as its record gives it NOW (the name given, when there is no record), with
+        everything held for it here brought under that name. served.Unavailable passes.
+
+          - Another repository: when the floor this person has for a project was made for another repository than
+            the record is for now (put again at the name with another number), it is let go, and what was said of
+            it: the next one is made afresh, for this repository, and GitHub is asked about it afresh.
+          - Another spelling: when the record was put again for the SAME name in other capitals (`Example/SHOP`
+            for `example/shop`), the record's spelling is the project's name from now on. What this session holds
+            under an earlier spelling is moved to it: that GitHub has let them in (`known`), so they keep the
+            project without signing in again; the floor made under the old spelling is let go (its questions are
+            asked under its name), and the next is made under the new one, with the same Room (kept_name is in
+            small letters); and what GitHub said of it, which is asked afresh."""
+        entry = self._serving.has(project)
+        name = entry.id if entry is not None else project
+        with self.making:
+            for old in [one for one in {*self.floors, *self.known, *self.refused} if one != name and one.lower() == name.lower()]:
+                if old in self.known:
+                    self.known.discard(old)
+                    self.known.add(name)
+                self.floors.pop(old, None)
+                self.refused.pop(old, None)
+        floor = self.floors.get(name)
         kept_as = getattr(getattr(floor, "room", None), "kept_as", None)
         if entry is None or kept_as is None or kept_as == kept_name(entry):
-            return
+            return name
         with self.making:
-            if self.floors.get(project) is floor:
-                del self.floors[project]
-        self.refused.pop(project, None)
+            if self.floors.get(name) is floor:
+                del self.floors[name]
+        self.refused.pop(name, None)
+        return name
 
     def _unrenewed(self) -> bool:
         try:
@@ -1218,14 +1242,28 @@ class Floors:
         """(the names of the projects this person can reach and the floor serves, each as its record names it;
         whether there were more than were kept; whether GitHub was asked just now). CannotAnswer when it cannot be
         known. One at a time for a person: a request that arrives while one is being worked out waits for it, and
-        takes what it found if it found anything; if it did not, it asks again itself. `fresh`: not what was kept."""
+        takes what it found if it found anything; if it could not tell, that is this request's answer as well (it
+        does not ask again itself: the next request does). So GitHub is asked about this at most once in
+        KEPT_SECONDS for a person while it answers (and once more in that time with `fresh`), and a request waits
+        for at most one ask, reach.MOST_SECONDS at most. `fresh`: not what was kept, unless that was asked afresh."""
         if self.reaching is None:
             raise TypeError("A floor whose projects are records in its store has not been given the way to ask GitHub which projects a person can reach.")
+        with self.reach_count:                           # the first ask this request takes as its own: the one under way when it came, or the next
+            mine = self.reach_asks + (0 if self.reach_going else 1)
         with self.reach_lock:
             held = self.reached
-            if held is not None and not fresh and 0 <= self.clock() - held[0] < KEPT_SECONDS:
-                return held[1], held[2], False
+            if held is not None and 0 <= self.clock() - held[0] < KEPT_SECONDS and (not fresh or held[3]):
+                # Kept. `fresh` (asked only before somebody may be signed out) asks again, but only once in
+                # KEPT_SECONDS: an answer asked afresh is itself the fresh one until then (held[3]), so a person
+                # never has GitHub asked on every request, whatever they ask.
+                return held[1], held[2], bool(fresh and held[3])
+            if self.reach_failed is not None and self.reach_failed >= mine:
+                # This request waited while another asked, and that ask could not tell: it is not asked again by
+                # each request that waited (each would wait a whole budget more, reach.MOST_SECONDS), only by the next.
+                raise CannotAnswer(self.reach_failed_why)
             reach = self.reaching
+            with self.reach_count:
+                self.reach_asks, self.reach_going = self.reach_asks + 1, True
             with self.making:                            # (made once, under the lock a renewal takes, so it has the token held now)
                 if self.user_hub is None:
                     self.user_hub = reach.UserHub(self.token, opener=Renewing(kept.Keepalive(), self))
@@ -1239,24 +1277,36 @@ class Floors:
                     entry = self._serving.has(one.name)
                     if entry is not None and entry.id not in names:
                         names.append(entry.id)
-            except reach.Unknown as e:
+            except (reach.Unknown, served.Unavailable) as e:
+                self.reach_failed, self.reach_failed_why = self.reach_asks, str(e)
                 raise CannotAnswer(str(e)) from e
-            except served.Unavailable as e:
-                raise CannotAnswer(str(e)) from e
-            self.reached = (self.clock(), tuple(names), bool(picked.more))
+            finally:
+                with self.reach_count:
+                    self.reach_going = False
+            self.reached, self.reach_failed = (self.clock(), tuple(names), bool(picked.more), bool(fresh)), None
             # What is held for projects no longer among them is let go: a person's floors are as many as the door
             # found at most. Such a project is answered as one never let in (`floor`) until the door finds it again.
-            keep = set(names)
+            # (Whatever its capitals: a record put again in other capitals is the same project, `_same_repository`.)
+            keep = {name.lower() for name in names}
             with self.making:
-                self.floors = {name: floor for name, floor in self.floors.items() if name in keep}
-                self.known = {name for name in self.known if name in keep}
-                self.refused = {name: held for name, held in self.refused.items() if name in keep}
+                self.floors = {name: floor for name, floor in self.floors.items() if name.lower() in keep}
+                self.known = {name for name in self.known if name.lower() in keep}
+                self.refused = {name: held for name, held in self.refused.items() if name.lower() in keep}
             return tuple(names), bool(picked.more), True
 
     def _ask_listed(self, fresh: bool = False) -> tuple[dict, bool, bool]:
-        """({name: `_let_in`} for each project `_reach` found, more, asked just now). CannotAnswer as `_reach`."""
+        """({name: `_let_in`} for each project `_reach` found, each under the name its record gives NOW; more; asked
+        just now). CannotAnswer as `_reach`."""
         names, more, now = self._reach(fresh)
-        return self._ask_each(list(names)), more, now
+        return self._ask_each(list(dict.fromkeys(self._spelled(name) for name in names))), more, now
+
+    def _spelled(self, project: str) -> str:
+        """(Listed.) The name the project's record gives now (`_same_repository`), or the name given when the list
+        cannot be read (`_let_in` then finds it cannot tell)."""
+        try:
+            return self._same_repository(project)
+        except served.Unavailable:
+            return project
 
     def _none_listed(self, found: dict, more: bool) -> bool:
         """Is this a definite answer that this person is let in to nothing here: GitHub named the repositories they
@@ -1385,11 +1435,13 @@ class Floors:
             raise CannotAnswer(str(e)) from e
         if entry is None:                                # not served: the same answer as a name nobody has heard of
             raise NotFound(project)
-        project = entry.id
+        try:
+            project = self._same_repository(entry.id)    # (its record's spelling now: what was held under an earlier one is moved to it)
+        except served.Unavailable as e:
+            raise CannotAnswer(str(e)) from e
         if project not in self.known:                    # never let in, as far as this session knows (or not among what the door found):
             raise NotFound(project)                      # nothing is asked of GitHub, and nothing is made
         try:
-            self._same_repository(project)
             floor = self._floor(project)
         except served.Unavailable as e:
             raise CannotAnswer(str(e)) from e
@@ -2652,10 +2704,6 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             print("--projects store (FACTORY_PROJECTS=store) serves the projects kept as records in the store, and no others: give no --repo, GITHUB_REPOSITORY or "
                   "GITHUB_REPOSITORIES with it. Nothing was started.", file=sys.stderr)
             return 2
-        if REACH is None:
-            print("--projects store (FACTORY_PROJECTS=store): this version of the app cannot serve the projects kept as records in its store yet. Start it with "
-                  "GITHUB_REPOSITORY or GITHUB_REPOSITORIES instead. Nothing was started.", file=sys.stderr)
-            return 2
     # Keeping people signed in across a restart: only when a key to lock what is kept was named, only hosted, and
     # only beside a kept history. Everything that can be known to be wrong without asking anybody is refused
     # here, in words, before anything is listened on. The locking is AWS KMS's or nobody's: there is no cipher
@@ -2737,6 +2785,11 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     # address), read one at a time by name (served.Listed). Nothing is walked there: each place below that walks
     # the fixed list asks `by_records` first.
     serving = served.Listed(table) if by_records else served.Fixed(projects)
+    reaching = None
+    if by_records:
+        # The way a listed floor's door asks GitHub which repositories a person can reach (factory/reach.py): loaded
+        # here, for such a floor alone, and nowhere else (tests/test_reach.py: the one line in factory/ that loads it).
+        from . import reach as reaching                  # noqa: PLC0415
     history, staying, places, later = None, None, None, []
     if args.keep:
         try:
@@ -2810,7 +2863,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         if table is not None:
             signins = shared.SignIns(args.sign_in, () if by_records else project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide,
                                      let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True),
-                                     **({"listed": True, "reaching": REACH} if by_records else {}), **(sharing or {}))
+                                     **({"listed": True, "reaching": reaching} if by_records else {}), **(sharing or {}))
             return handler(None, page, signins, site, shared.Callers(table), **how), signins
         if args.sign_in:
             signins = SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "", history=history, secret=secret,

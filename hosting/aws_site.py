@@ -1159,11 +1159,16 @@ def logs_bucket_state(aws: Aws, name: str, account: str) -> tuple[str, int | Non
 def logs_delivery(aws: Aws, name: str, account: str, dist_arn: str | None = None) -> dict:
     """The log delivery's three parts as they are: {"source", "destination", "deliveries"}. A part of their names
     that is not this tool's, or that leads anywhere but this site's distribution (`dist_arn`, when the site has one)
-    and its logs' bucket, stops everything."""
+    and its logs' bucket, stops everything. AWS gives no tags in these parts' own answers: each part's are asked for
+    by its ARN (`list-tags-for-resource`), and an answer that cannot be had stops everything too, changing nothing."""
     where = ("--region", LOG_REGION)
+
+    def held(part: dict) -> dict | None:
+        arn = part.get("arn")
+        return aws("logs", "list-tags-for-resource", "--resource-arn", arn, *where).get("tags") if arn else None
     source = aws("logs", "get-delivery-source", "--name", delivery_source_name(name), *where, missing=("ResourceNotFoundException",))
     source = (source or {}).get("deliverySource") if source is not None else None
-    if source is not None and not ours(source.get("tags"), name):
+    if source is not None and not ours(held(source), name):
         raise NotOurs(f"There is already a log delivery source called {delivery_source_name(name)} (us-east-1) that this tool did not make. Nothing was changed.")
     if source is not None and dist_arn and (source.get("resourceArns") or []) != [dist_arn]:
         raise NotOurs(f"The log delivery source {delivery_source_name(name)} (us-east-1) is for another distribution, not the site {name}'s. Nothing was changed: "
@@ -1171,7 +1176,7 @@ def logs_delivery(aws: Aws, name: str, account: str, dist_arn: str | None = None
     destination = aws("logs", "get-delivery-destination", "--name", delivery_destination_name(name), *where, missing=("ResourceNotFoundException",))
     destination = (destination or {}).get("deliveryDestination") if destination is not None else None
     bucket_arn = f"arn:aws:s3:::{logs_bucket_name(name, account)}"
-    if destination is not None and (not ours(destination.get("tags"), name)
+    if destination is not None and (not ours(held(destination), name)
                                     or ((destination.get("deliveryDestinationConfiguration") or {}).get("destinationResourceArn") or "").rstrip("/") != bucket_arn):
         raise NotOurs(f"There is already a log delivery destination called {delivery_destination_name(name)} (us-east-1) that this tool did not make, "
                       f"or that leads somewhere other than {logs_bucket_name(name, account)}. Nothing was changed.")
@@ -1180,7 +1185,7 @@ def logs_delivery(aws: Aws, name: str, account: str, dist_arn: str | None = None
         for one in aws("logs", "describe-deliveries", "--delivery-source-names", delivery_source_name(name), *where).get("deliveries") or []:
             if one.get("deliverySourceName") != delivery_source_name(name):
                 continue
-            if not ours(one.get("tags"), name) or not destination or one.get("deliveryDestinationArn") != destination.get("arn"):
+            if not destination or one.get("deliveryDestinationArn") != destination.get("arn") or not ours(held(one), name):
                 raise NotOurs(f"The site {name}'s log delivery source sends logs somewhere this tool did not set up (delivery {one.get('id')}). Nothing was changed.")
             deliveries.append(one)
     return {"source": source, "destination": destination, "deliveries": deliveries}

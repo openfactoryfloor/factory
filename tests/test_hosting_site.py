@@ -38,6 +38,20 @@ def no(kind):
     return Done(code=254, err=f"An error occurred ({kind}) when calling an operation: no")
 
 
+def untagged(part: dict) -> dict:
+    """A log delivery part as AWS's get-/describe- answers give it: without its tags (only list-tags-for-resource says them)."""
+    return {k: v for k, v in part.items() if k != "tags"}
+
+
+def as_aws_answers(where: dict) -> dict:
+    """A delivery's S3 settings as AWS gives them back: its own path in front of the suffix asked for, written with
+    {account-id}; enableHiveCompatiblePath left out when it is off."""
+    held = {"suffixPath": "AWSLogs/{account-id}/CloudFront/" + where["suffixPath"]}
+    if where.get("enableHiveCompatiblePath"):
+        held["enableHiveCompatiblePath"] = True
+    return held
+
+
 class Cloud:
     """As much of AWS as the tool asks of, and no more: a command it does not know fails the test. It remembers
     every command (`asked`), and those that change something (`did`)."""
@@ -51,6 +65,7 @@ class Cloud:
         self.identities, self.production, self.ses_sees = {}, True, True
         self.tables = {}
         self.sources, self.destinations, self.deliveries = {}, {}, {}      # CloudWatch Logs' log delivery, in us-east-1
+        self.tags_unreadable = set()                     # delivery parts' ARNs whose tags AWS will not say
         self.echo = ()                                   # commands for which `aws` fails with an error line that repeats every argument it was given
         self.zone_name = "openfactoryfloor.org."
         self.cert_status = "ISSUED"
@@ -344,7 +359,18 @@ class Cloud:
         return Done({"logGroups": [{"logGroupName": n, **g} for n, g in self.logs.items() if n.startswith(arg("--log-group-name-prefix"))]})
 
     def logs_list_tags_for_resource(self, arg, args):
-        return Done({"tags": self.logs[arg("--resource-arn").rsplit(":log-group:", 1)[1]]["tags"]})
+        """Tags, as AWS gives them: only here, never in a log group's or a delivery part's own answer. A delivery part
+        is found by its ARN, as AWS finds it, in us-east-1."""
+        arn = arg("--resource-arn")
+        if ":log-group:" in arn:
+            return Done({"tags": self.logs[arn.rsplit(":log-group:", 1)[1]]["tags"]})
+        assert arg("--region") == "us-east-1"
+        if arn in self.tags_unreadable:
+            return no("AccessDeniedException")
+        for part in (*self.sources.values(), *self.destinations.values(), *self.deliveries.values()):
+            if part.get("arn") == arn:
+                return Done({"tags": dict(part.get("tags") or {})})
+        return no("ResourceNotFoundException")
 
     def logs_create_log_group(self, arg, args):
         self.logs[arg("--log-group-name")] = {"tags": dict(p.split("=", 1) for p in arg("--tags").split(","))}
@@ -358,23 +384,23 @@ class Cloud:
     def logs_get_delivery_source(self, arg, args):
         assert arg("--region") == "us-east-1"
         held = self.sources.get(arg("--name"))
-        return Done({"deliverySource": held}) if held else no("ResourceNotFoundException")
+        return Done({"deliverySource": untagged(held)}) if held else no("ResourceNotFoundException")
 
     def logs_get_delivery_destination(self, arg, args):
         assert arg("--region") == "us-east-1"
         held = self.destinations.get(arg("--name"))
-        return Done({"deliveryDestination": held}) if held else no("ResourceNotFoundException")
+        return Done({"deliveryDestination": untagged(held)}) if held else no("ResourceNotFoundException")
 
     def logs_describe_deliveries(self, arg, args):
         assert arg("--region") == "us-east-1"
-        return Done({"deliveries": [d for d in self.deliveries.values() if d["deliverySourceName"] == arg("--delivery-source-names")]})
+        return Done({"deliveries": [untagged(d) for d in self.deliveries.values() if d["deliverySourceName"] == arg("--delivery-source-names")]})
 
     def logs_put_delivery_source(self, arg, args):
         assert arg("--region") == "us-east-1" and arg("--log-type") == "ACCESS_LOGS"
         self.sources[arg("--name")] = {"name": arg("--name"), "arn": f"arn:aws:logs:us-east-1:{ACCOUNT}:delivery-source:{arg('--name')}",
                                        "resourceArns": [arg("--resource-arn")], "service": "cloudfront", "logType": "ACCESS_LOGS",
                                        "tags": dict(p.split("=", 1) for p in arg("--tags").split(","))}
-        return Done({"deliverySource": self.sources[arg("--name")]})
+        return Done({"deliverySource": untagged(self.sources[arg("--name")])})
 
     def logs_put_delivery_destination(self, arg, args):
         assert arg("--region") == "us-east-1"
@@ -384,7 +410,7 @@ class Cloud:
                                             "deliveryDestinationType": "S3", "outputFormat": arg("--output-format"),
                                             "deliveryDestinationConfiguration": {"destinationResourceArn": where.split("=", 1)[1]},
                                             "tags": dict(p.split("=", 1) for p in arg("--tags").split(","))}
-        return Done({"deliveryDestination": self.destinations[arg("--name")]})
+        return Done({"deliveryDestination": untagged(self.destinations[arg("--name")])})
 
     def logs_create_delivery(self, arg, args):
         assert arg("--region") == "us-east-1"
@@ -395,14 +421,14 @@ class Cloud:
         did = self.ids("dlv")
         self.deliveries[did] = {"id": did, "arn": f"arn:aws:logs:us-east-1:{ACCOUNT}:delivery:{did}", "deliverySourceName": arg("--delivery-source-name"),
                                 "deliveryDestinationArn": arg("--delivery-destination-arn"), "deliveryDestinationType": "S3", "recordFields": fields,
-                                "s3DeliveryConfiguration": {**where, "suffixPath": "AWSLogs/{account-id}/CloudFront/" + where["suffixPath"]},      # as AWS answers: its own path first
+                                "s3DeliveryConfiguration": as_aws_answers(where),
                                 "tags": dict(p.split("=", 1) for p in arg("--tags").split(","))}
-        return Done({"delivery": self.deliveries[did]})
+        return Done({"delivery": untagged(self.deliveries[did])})
 
     def logs_update_delivery_configuration(self, arg, args):
         held = self.deliveries[arg("--id")]
         held["recordFields"] = args[args.index("--record-fields") + 1:args.index("--s3-delivery-configuration")]
-        held["s3DeliveryConfiguration"] = json.loads(arg("--s3-delivery-configuration"))
+        held["s3DeliveryConfiguration"] = as_aws_answers(json.loads(arg("--s3-delivery-configuration")))
         return Done({})
 
     def logs_delete_delivery(self, arg, args):
@@ -1353,7 +1379,7 @@ class Logs(unittest.TestCase):
         for wanted in ("date", "time", "c-ip", "cs(User-Agent)", "cs(Referer)", "cs-uri-stem", "cs-uri-query", "sc-status"):
             self.assertIn(wanted, fields)
         self.assertEqual(len(fields), 32)
-        self.assertFalse(delivery["s3DeliveryConfiguration"]["enableHiveCompatiblePath"])
+        self.assertFalse(delivery["s3DeliveryConfiguration"].get("enableHiveCompatiblePath"))      # AWS leaves it out of its answer when it is off
         self.assertTrue(delivery["s3DeliveryConfiguration"]["suffixPath"].endswith("{DistributionId}/{yyyy}/{MM}/{dd}/{HH}"))
         self.assertEqual(dist["config"]["Logging"], {"Enabled": False, "IncludeCookies": False, "Bucket": "", "Prefix": ""})      # the old way stays off, cookies never
 
@@ -1367,6 +1393,17 @@ class Logs(unittest.TestCase):
             self.assertTrue(what.startswith("s3api put-"), what)
         self.assertEqual(state, json.dumps([cloud.buckets, cloud.sources, cloud.destinations, cloud.deliveries, cloud.dists], sort_keys=True))
         self.assertNotIn("Made the bucket", out)
+        self.assertNotIn("back to the fields", out)                     # AWS's own form of the path and fields is the same delivery: not "changed by hand"
+        (source,), (destination,), (delivery,) = cloud.sources.values(), cloud.destinations.values(), cloud.deliveries.values()
+        tagged = [a[a.index("--resource-arn") + 1] for a in cloud.asked[before:] if a[:2] == ["logs", "list-tags-for-resource"]]
+        self.assertEqual(tagged, [source["arn"], destination["arn"], delivery["arn"]])      # each part's tags asked for by its own ARN
+
+    def test_the_tags_of_a_delivery_part_that_cannot_be_read_stop_everything(self):
+        for part in ("sources", "destinations", "deliveries"):
+            cloud, _ = logged()
+            cloud.tags_unreadable.add(next(iter(getattr(cloud, part).values()))["arn"])
+            with self.subTest(part):
+                self.left_alone(cloud, "list-tags-for-resource failed")
 
     def test_create_again_keeps_the_logs_and_puts_cookie_logging_back_off(self):
         cloud, _ = logged()

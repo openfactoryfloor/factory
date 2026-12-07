@@ -50,6 +50,7 @@ class Cloud:
         self.roles, self.lambdas, self.logs, self.providers = {}, {}, {}, []
         self.identities, self.production, self.ses_sees = {}, True, True
         self.tables = {}
+        self.sources, self.destinations, self.deliveries = {}, {}, {}      # CloudWatch Logs' log delivery, in us-east-1
         self.echo = ()                                   # commands for which `aws` fails with an error line that repeats every argument it was given
         self.zone_name = "openfactoryfloor.org."
         self.cert_status = "ISSUED"
@@ -151,6 +152,10 @@ class Cloud:
     def s3api_list_object_versions(self, arg, args):
         held = self.versions.get(arg("--bucket"), [])
         return Done({"Versions": [{"Key": k, "VersionId": f"v{i}"} for i, k in enumerate(held)]} if held else {})
+
+    def s3api_get_bucket_lifecycle_configuration(self, arg, args):
+        held = self.buckets[arg("--bucket")].get("lifecycle")
+        return Done(json.loads(held)) if held else no("NoSuchLifecycleConfiguration")
 
     def s3api_delete_bucket(self, arg, args):
         assert not self.versions.get(arg("--bucket")), "a bucket is emptied before it is removed"
@@ -347,6 +352,72 @@ class Cloud:
 
     def logs_put_retention_policy(self, arg, args):
         self.logs[arg("--log-group-name")]["retentionInDays"] = int(arg("--retention-in-days"))
+        return Done({})
+
+    # CloudWatch Logs' delivery: always asked of us-east-1, whatever the region.
+    def logs_get_delivery_source(self, arg, args):
+        assert arg("--region") == "us-east-1"
+        held = self.sources.get(arg("--name"))
+        return Done({"deliverySource": held}) if held else no("ResourceNotFoundException")
+
+    def logs_get_delivery_destination(self, arg, args):
+        assert arg("--region") == "us-east-1"
+        held = self.destinations.get(arg("--name"))
+        return Done({"deliveryDestination": held}) if held else no("ResourceNotFoundException")
+
+    def logs_describe_deliveries(self, arg, args):
+        assert arg("--region") == "us-east-1"
+        return Done({"deliveries": [d for d in self.deliveries.values() if d["deliverySourceName"] == arg("--delivery-source-names")]})
+
+    def logs_put_delivery_source(self, arg, args):
+        assert arg("--region") == "us-east-1" and arg("--log-type") == "ACCESS_LOGS"
+        self.sources[arg("--name")] = {"name": arg("--name"), "arn": f"arn:aws:logs:us-east-1:{ACCOUNT}:delivery-source:{arg('--name')}",
+                                       "resourceArns": [arg("--resource-arn")], "service": "cloudfront", "logType": "ACCESS_LOGS",
+                                       "tags": dict(p.split("=", 1) for p in arg("--tags").split(","))}
+        return Done({"deliverySource": self.sources[arg("--name")]})
+
+    def logs_put_delivery_destination(self, arg, args):
+        assert arg("--region") == "us-east-1"
+        where = arg("--delivery-destination-configuration")
+        assert where.startswith("destinationResourceArn=")
+        self.destinations[arg("--name")] = {"name": arg("--name"), "arn": f"arn:aws:logs:us-east-1:{ACCOUNT}:delivery-destination:{arg('--name')}",
+                                            "deliveryDestinationType": "S3", "outputFormat": arg("--output-format"),
+                                            "deliveryDestinationConfiguration": {"destinationResourceArn": where.split("=", 1)[1]},
+                                            "tags": dict(p.split("=", 1) for p in arg("--tags").split(","))}
+        return Done({"deliveryDestination": self.destinations[arg("--name")]})
+
+    def logs_create_delivery(self, arg, args):
+        assert arg("--region") == "us-east-1"
+        assert arg("--delivery-source-name") in self.sources
+        assert any(d["arn"] == arg("--delivery-destination-arn") for d in self.destinations.values())
+        fields = args[args.index("--record-fields") + 1:args.index("--s3-delivery-configuration")]
+        where = json.loads(arg("--s3-delivery-configuration"))
+        did = self.ids("dlv")
+        self.deliveries[did] = {"id": did, "arn": f"arn:aws:logs:us-east-1:{ACCOUNT}:delivery:{did}", "deliverySourceName": arg("--delivery-source-name"),
+                                "deliveryDestinationArn": arg("--delivery-destination-arn"), "deliveryDestinationType": "S3", "recordFields": fields,
+                                "s3DeliveryConfiguration": {**where, "suffixPath": "AWSLogs/{account-id}/CloudFront/" + where["suffixPath"]},      # as AWS answers: its own path first
+                                "tags": dict(p.split("=", 1) for p in arg("--tags").split(","))}
+        return Done({"delivery": self.deliveries[did]})
+
+    def logs_update_delivery_configuration(self, arg, args):
+        held = self.deliveries[arg("--id")]
+        held["recordFields"] = args[args.index("--record-fields") + 1:args.index("--s3-delivery-configuration")]
+        held["s3DeliveryConfiguration"] = json.loads(arg("--s3-delivery-configuration"))
+        return Done({})
+
+    def logs_delete_delivery(self, arg, args):
+        del self.deliveries[arg("--id")]
+        return Done({})
+
+    def logs_delete_delivery_source(self, arg, args):
+        assert not any(d["deliverySourceName"] == arg("--name") for d in self.deliveries.values()), "the delivery goes first"
+        del self.sources[arg("--name")]
+        return Done({})
+
+    def logs_delete_delivery_destination(self, arg, args):
+        held = self.destinations[arg("--name")]
+        assert not any(d["deliveryDestinationArn"] == held["arn"] for d in self.deliveries.values()), "the delivery goes first"
+        del self.destinations[arg("--name")]
         return Done({})
 
     def iam_get_role(self, arg, args):
@@ -1230,6 +1301,238 @@ class Delete(unittest.TestCase):
         code, _, err = run(Cloud(), "delete", "org", "--yes")
         self.assertEqual(code, 2)
         self.assertIn("no site called org", err)
+
+
+LOGS = f"factory-site-org-logs-{ACCOUNT}"
+
+
+def logged(cloud=None, *more):
+    cloud = cloud or Cloud()
+    if not cloud.dists:
+        made(cloud)
+    code, out, err = run(cloud, "logs", "org", *more)
+    assert code == 0, err
+    return cloud, out
+
+
+class Logs(unittest.TestCase):
+    def test_the_logs_bucket_is_private_and_only_the_delivery_may_write_to_it(self):
+        cloud, out = logged()
+        bucket = cloud.buckets[LOGS]
+        self.assertEqual(bucket["public"], "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true")
+        self.assertIn("AES256", bucket["encryption"])
+        self.assertNotIn("versioning", bucket)
+        self.assertEqual(bucket["tags"], OURS + [{"Key": "factory-site-part", "Value": "logs"}])
+        (rule,) = json.loads(bucket["lifecycle"])["Rules"]
+        self.assertEqual((rule["Status"], rule["Filter"], rule["Expiration"]), ("Enabled", {}, {"Days": 90}))
+        self.assertEqual(rule["AbortIncompleteMultipartUpload"], {"DaysAfterInitiation": 1})
+        write, tls = json.loads(bucket["policy"])["Statement"]
+        self.assertEqual((write["Effect"], write["Principal"], write["Action"]), ("Allow", {"Service": "delivery.logs.amazonaws.com"}, "s3:PutObject"))
+        self.assertEqual(write["Resource"], f"arn:aws:s3:::{LOGS}/AWSLogs/{ACCOUNT}/*")
+        self.assertEqual(write["Condition"], {"StringEquals": {"s3:x-amz-acl": "bucket-owner-full-control", "aws:SourceAccount": ACCOUNT},
+                                              "ArnLike": {"aws:SourceArn": f"arn:aws:logs:us-east-1:{ACCOUNT}:delivery-source:*"}})
+        self.assertEqual((tls["Effect"], tls["Condition"]), ("Deny", {"Bool": {"aws:SecureTransport": "false"}}))
+        create = next(a for a in cloud.did if a[:2] == ["s3api", "create-bucket"] and LOGS in a)
+        self.assertEqual(create[create.index("--object-ownership") + 1], "BucketOwnerEnforced")      # ACLs off
+        self.assertIn("kept 90 days", out)
+        self.assertIn(f"aws s3 ls s3://{LOGS}/", out)
+
+    def test_cloudfront_delivers_every_standard_field_but_cookies(self):
+        cloud, _ = logged()
+        (dist,) = cloud.dists.values()
+        source = cloud.sources["factory-site-org"]
+        self.assertEqual(source["resourceArns"], [dist["arn"]])
+        self.assertEqual(source["tags"], {"project": "factory", "factory-site": "org"})
+        destination = cloud.destinations["factory-site-org-logs"]
+        self.assertEqual(destination["deliveryDestinationConfiguration"], {"destinationResourceArn": f"arn:aws:s3:::{LOGS}"})
+        self.assertEqual(destination["outputFormat"], "json")
+        (delivery,) = cloud.deliveries.values()
+        self.assertEqual(delivery["deliveryDestinationArn"], destination["arn"])
+        fields = delivery["recordFields"]
+        self.assertNotIn("cs(Cookie)", fields)
+        for wanted in ("date", "time", "c-ip", "cs(User-Agent)", "cs(Referer)", "cs-uri-stem", "cs-uri-query", "sc-status"):
+            self.assertIn(wanted, fields)
+        self.assertEqual(len(fields), 32)
+        self.assertFalse(delivery["s3DeliveryConfiguration"]["enableHiveCompatiblePath"])
+        self.assertTrue(delivery["s3DeliveryConfiguration"]["suffixPath"].endswith("{DistributionId}/{yyyy}/{MM}/{dd}/{HH}"))
+        self.assertEqual(dist["config"]["Logging"], {"Enabled": False, "IncludeCookies": False, "Bucket": "", "Prefix": ""})      # the old way stays off, cookies never
+
+    def test_logs_twice_changes_nothing(self):
+        cloud, _ = logged()
+        before = len(cloud.did)
+        state = json.dumps([cloud.buckets, cloud.sources, cloud.destinations, cloud.deliveries, cloud.dists], sort_keys=True)
+        code, out, err = run(cloud, "logs", "org")
+        self.assertEqual(code, 0, err)
+        for what in (" ".join(a[:2]) for a in cloud.did[before:]):      # the bucket's settings are written again, as this tool makes them; nothing is made again
+            self.assertTrue(what.startswith("s3api put-"), what)
+        self.assertEqual(state, json.dumps([cloud.buckets, cloud.sources, cloud.destinations, cloud.deliveries, cloud.dists], sort_keys=True))
+        self.assertNotIn("Made the bucket", out)
+
+    def test_create_again_keeps_the_logs_and_puts_cookie_logging_back_off(self):
+        cloud, _ = logged()
+        (dist,) = cloud.dists.values()
+        dist["config"]["Logging"]["IncludeCookies"] = True
+        code, _, err = run(cloud, *CREATE)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(dist["config"]["Logging"]["IncludeCookies"])
+        self.assertEqual(len(cloud.deliveries), 1)
+        self.assertIn(LOGS, cloud.buckets)
+
+    def test_a_delivery_changed_by_hand_is_put_back(self):
+        cloud, _ = logged()
+        (delivery,) = cloud.deliveries.values()
+        delivery["recordFields"] = list(tool.LOG_FIELDS) + ["cs(Cookie)"]
+        code, out, err = run(cloud, "logs", "org")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("cs(Cookie)", delivery["recordFields"])
+        self.assertIn("log delivery back to the fields", out)
+
+    def test_plan_asks_nothing(self):
+        cloud = Cloud()
+        for more in ((), ("--off",), ("--days", "30")):
+            code, out, err = run(cloud, "logs", "org", "--plan", *more)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(cloud.asked, [])
+        code, out, err = run(cloud, "logs", "org", "--plan")
+        self.assertIn("NOTHING IS ASKED OF AWS", out)
+        for asked in ("aws s3api create-bucket --bucket factory-site-org-logs-000000000000", "aws logs put-delivery-source", "aws logs put-delivery-destination",
+                      "aws logs create-delivery"):
+            self.assertIn(asked, out)
+        self.assertNotIn("cs(Cookie)", out)
+        for line in out.splitlines():
+            if line.strip()[:4].rstrip(".").isdigit():
+                self.assertIn(" ".join(shlex.split(line.split(". aws ", 1)[1])[:2]), ALLOWED)
+
+    def refused(self, cloud, words):
+        before = len(cloud.did)
+        code, out, err = run(cloud, "logs", "org")
+        self.assertEqual(code, 2)
+        self.assertIn(words, err)
+        self.assertEqual(cloud.did[before:], [], "nothing is changed when something is refused")
+
+    def test_what_is_not_its_own_is_never_taken_over(self):
+        cloud = Cloud()
+        made(cloud)
+        cloud.buckets[LOGS] = {"tags": [{"Key": "owner", "Value": "someone"}]}
+        self.refused(cloud, "did not make")
+        cloud = Cloud()
+        made(cloud)
+        cloud.buckets[LOGS] = {"tags": OURS}                         # a site's tags, not the logs': a site called "org-logs" would have its own name
+        cloud.versions[LOGS] = ["somebody's"]
+        self.refused(cloud, "did not make")
+        cloud = Cloud()
+        made(cloud)
+        cloud.sources["factory-site-org"] = {"name": "factory-site-org", "arn": "x", "resourceArns": ["arn:x"], "tags": {}}
+        self.refused(cloud, "delivery source")
+        cloud = Cloud()
+        made(cloud)
+        cloud.destinations["factory-site-org-logs"] = {"name": "factory-site-org-logs", "arn": "y", "outputFormat": "json", "tags": {"project": "factory", "factory-site": "org"},
+                                                       "deliveryDestinationConfiguration": {"destinationResourceArn": "arn:aws:s3:::somewhere-else"}}
+        self.refused(cloud, "somewhere other than")
+
+    def test_no_site_no_logs(self):
+        code, _, err = run(Cloud(), "logs", "org")
+        self.assertEqual(code, 2)
+        self.assertIn("no site called org", err)
+
+    def test_off_stops_new_logs_and_keeps_what_is_kept(self):
+        cloud, _ = logged()
+        cloud.versions[LOGS] = ["AWSLogs/x/CloudFront/E1/2026/12/07/10/one.log.gz"]
+        code, out, err = run(cloud, "logs", "org", "--off")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((cloud.sources, cloud.destinations, cloud.deliveries), ({}, {}, {}))
+        self.assertIn(LOGS, cloud.buckets)
+        self.assertEqual(len(cloud.versions[LOGS]), 1)
+        self.assertIn("stay in", out)
+        self.assertIn("90 days", out)
+        before = len(cloud.did)
+        code, out, err = run(cloud, "logs", "org", "--off")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(cloud.did[before:], [])
+        self.assertIn("already off", out)
+        logged(cloud)                                            # and on again
+        self.assertEqual(len(cloud.deliveries), 1)
+
+    def test_days(self):
+        for bad in ("0", "401", "-1"):
+            cloud = Cloud()
+            code, _, err = run(cloud, "logs", "org", "--days", bad)
+            self.assertEqual(code, 2, bad)
+            self.assertIn("--days", err)
+            self.assertEqual(cloud.asked, [], bad)
+        cloud = Cloud()
+        code, _, err = run(cloud, "logs", "org", "--off", "--days", "30")
+        self.assertEqual(code, 2)
+        self.assertEqual(cloud.asked, [])
+        for days in ("1", "400"):
+            logged(None, "--days", days)
+        cloud, out = logged(None, "--days", "30")
+        self.assertEqual(json.loads(cloud.buckets[LOGS]["lifecycle"])["Rules"][0]["Expiration"], {"Days": 30})
+        self.assertIn("site/src/com-privacy.html", out)              # the page says 90: told to change it
+        cloud, out = logged(cloud)                                    # a later run without --days keeps what was set
+        self.assertEqual(json.loads(cloud.buckets[LOGS]["lifecycle"])["Rules"][0]["Expiration"], {"Days": 30})
+        cloud, out = logged(cloud, "--days", "90")
+        self.assertIn("now kept 90 days (they were kept 30)", out)
+        self.assertNotIn("com-privacy", out)
+
+    def test_the_publisher_is_given_nothing_of_the_logs(self):
+        cloud, _ = logged()
+        cloud.providers.append(f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com")
+        code, _, err = run(cloud, "publisher", "org", "--repo", "openfactoryfloor/factory")
+        self.assertEqual(code, 0, err)
+        for statement in cloud.roles["factory-site-org-publisher"]["inline"]["publish-own-site"]["Statement"]:
+            for resource in [statement["Resource"]] if isinstance(statement["Resource"], str) else statement["Resource"]:
+                self.assertNotIn("-logs-", resource)
+                self.assertNotEqual(resource, "*")
+        for statement in json.loads(cloud.buckets[LOGS]["policy"])["Statement"]:      # and nobody is let read them
+            if statement["Effect"] == "Allow":
+                self.assertEqual(statement["Action"], "s3:PutObject")
+
+    def test_no_secret_is_said(self):
+        cloud, _ = with_form()
+        secret = the_secret(cloud)
+        run(cloud, "recipient", "org", stdin=OWNER + "\n")
+        code, out, err = run(cloud, "logs", "org")
+        self.assertEqual(code, 0, err)
+        code, listed, err2 = run(cloud, "list")
+        for said in (out, err, listed, err2):
+            self.assertNotIn(secret, said)
+            self.assertNotIn(OWNER, said)
+        self.assertIn("logs: on, kept 90 days", listed)
+
+    def test_list_says_whether_logs_are_on(self):
+        cloud = Cloud()
+        made(cloud)
+        self.assertIn("logs: off", run(cloud, "list")[1])
+        logged(cloud)
+        self.assertIn("logs: on, kept 90 days", run(cloud, "list")[1])
+        run(cloud, "logs", "org", "--off")
+        self.assertIn("logs: off (earlier ones kept, kept 90 days)", run(cloud, "list")[1])
+
+    def test_delete_says_and_then_removes_the_logs_and_their_bucket(self):
+        cloud, _ = logged()
+        cloud.versions[LOGS] = ["AWSLogs/x/CloudFront/E1/2026/12/07/10/one.log.gz", "AWSLogs/x/CloudFront/E1/2026/12/07/11/two.log.gz"]
+        before = len(cloud.did)
+        code, out, err = run(cloud, "delete", "org")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(cloud.did[before:], [])
+        self.assertIn(f"their bucket {LOGS} with EVERY log in it", out)
+        self.assertIn("access-log delivery", out)
+        start = len(cloud.did)
+        code, out, err = run(cloud, "delete", "org", "--yes", "--zone", ZONE)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((cloud.buckets, cloud.sources, cloud.destinations, cloud.deliveries, cloud.dists), ({}, {}, {}, {}, {}))
+        self.assertFalse(cloud.versions.get(LOGS))
+        order = [" ".join(a[:2]) for a in cloud.did[start:]]
+        self.assertEqual(order[:3], ["logs delete-delivery", "logs delete-delivery-source", "logs delete-delivery-destination"])      # logging stops first
+        self.assertIn(f"Emptied and removed the bucket {LOGS}, and every access log in it.", out)
+
+    def test_delete_of_a_site_whose_logs_were_switched_off(self):
+        cloud, _ = logged()
+        run(cloud, "logs", "org", "--off")
+        code, out, err = run(cloud, "delete", "org", "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(cloud.buckets, {})
 
 
 class Listing(unittest.TestCase):

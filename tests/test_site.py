@@ -938,6 +938,43 @@ class Form(unittest.TestCase):
         self.assertIn("The sites were not built. docs/X.md", err.getvalue())
 
 
+class Privacy(unittest.TestCase):
+    """The privacy page says what the sites keep: never less than hosting/aws_site.py's `logs` keeps."""
+
+    def tool(self):
+        spec = importlib.util.spec_from_file_location("aws_site_for_privacy", ROOT / "hosting" / "aws_site.py")
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        return tool
+
+    def page(self):
+        return html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", built()["com"]["privacy/index.html"].decode())))
+
+    def test_the_days_the_page_says_are_the_days_the_tool_keeps(self):
+        days = self.tool().LOG_DAYS
+        self.assertEqual({int(n) for n in re.findall(r"(\d+) days", self.page())}, {days}, "change the page and LOG_DAYS together")
+        self.assertIn(f"kept for {days} days and then deleted by itself", self.page())
+        description = (ROOT / "site" / "src" / "com-privacy.html").read_text().split("---", 1)[0]
+        self.assertIn(f"for {days} days", description)
+
+    def test_the_page_says_what_is_logged_and_never_that_nothing_is(self):
+        page = self.page()
+        for words in ("your IP address", "the page asked for", "the page that linked there", "the description your browser or program gives of itself",
+                      "Never cookies", "No cookies", "not shared with anybody or sold", "never joined with messages sent through the form"):
+            self.assertIn(words, page)
+        for never in ("keep no record", "not switched on", "No analytics,", "neither site collects"):
+            self.assertNotIn(never, page)
+        tool = self.tool()
+        self.assertNotIn("cs(Cookie)", tool.LOG_FIELDS)
+        for logged in ("c-ip", "cs(User-Agent)", "cs(Referer)", "cs-uri-stem", "cs-uri-query", "sc-status", "date", "time"):
+            self.assertIn(logged, tool.LOG_FIELDS)
+
+    def test_both_sites_link_to_it(self):
+        for site, link in (("org", f'href="{build.COM}/privacy/"'), ("com", 'href="/privacy/"')):
+            for name, text in ((n, d.decode()) for n, d in built()[site].items() if n.endswith(".html")):
+                self.assertIn(link, text, (site, name))
+
+
 class Links(unittest.TestCase):
     def setUp(self):
         self.guides = build.Guides()

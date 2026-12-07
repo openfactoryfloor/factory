@@ -321,7 +321,8 @@ def top(site: str, path: str) -> str:
 def bottom(site: str, script: str | None = None) -> str:
     if site == "org":
         links = [(COM + "/", "Rather have it hosted? openfactoryfloor.com"), (REPO, "Source on GitHub"), ("/guides/", "All the guides"),
-                 (f"{REPO}/blob/{BRANCH}/LICENSE", "Apache 2.0 licence"), ("/llms.txt", "For AI agents: llms.txt")]
+                 (f"{REPO}/blob/{BRANCH}/LICENSE", "Apache 2.0 licence"), ("/llms.txt", "For AI agents: llms.txt"),
+                 (COM + "/privacy/", "Privacy")]          # the one privacy page covers both sites, the .org's logs among them
     else:
         links = [(ORG + "/", "It is open source: run it yourself for free at openfactoryfloor.org"), (REPO, "Source on GitHub"), ("/privacy/", "Privacy")]
     items = "".join(f'<li><a href="{href}"{" rel=" + chr(34) + "noopener" + chr(34) if href.startswith(REPO) else ""}>{words}</a></li>' for href, words in links)

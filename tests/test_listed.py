@@ -295,13 +295,14 @@ class Settings(unittest.TestCase):
         self.assertEqual(made, 2)
         self.assertIn("--store goes with --hosted, --keep s3://BUCKET/PREFIX and --keep-sign-ins KEY", said)
 
-    def test_the_hosting_tool_keeps_both_settings_put_there_by_hand(self):
+    def test_the_hosting_tool_holds_both_settings(self):
         spec = importlib.util.spec_from_file_location("aws_serverless", ROOT / "hosting" / "aws_serverless.py")
         tool = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(tool)
         self.assertIn("FACTORY_PROJECTS", tool.SETTINGS)
         self.assertIn("FACTORY_NOT_SERVED_LINK", tool.SETTINGS)
-        self.assertNotIn("FACTORY_PROJECTS", (ROOT / "hosting" / "aws_serverless.py").read_text().split("SETTINGS = ")[0])      # (no flag of the tool's sets it)
+        # (Since 0.100.0 the tool sets them itself, with `create --projects store` and `--not-served-link`: tests/test_hosting_serverless.py.)
+        self.assertEqual((tool.PROJECTS, tool.STORED, tool.LINK), ("FACTORY_PROJECTS", "store", "FACTORY_NOT_SERVED_LINK"))
 
     def test_the_link_is_checked_as_the_setup_guide_is_and_has_no_default(self):
         self.assertEqual(app.not_served_link(""), "")

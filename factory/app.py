@@ -2641,7 +2641,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                         f"when a project has no factory file yet (default: {SETUP_GUIDE})")
     parser.add_argument("--projects", metavar="WHERE", default=os.environ.get("FACTORY_PROJECTS", ""), help="with --hosted, --sign-in and --store: `store`, to serve the "
                         "projects kept as records in the store (python3 -m factory.served), added and removed while the floor runs, in place of any given at start "
-                        "(docs/SERVERLESS.md). This version refuses it")
+                        "(docs/SERVERLESS.md)")
     parser.add_argument("--not-served-link", metavar="URL", default=os.environ.get("FACTORY_NOT_SERVED_LINK", ""), help="with --projects store: the https address of a page "
                         "that says how to have a project served here, linked from what somebody none of whose projects is served is told (default: no link)")
     parser.add_argument("--bind", metavar="IP", default="", help="with --hosted: the address to listen on (default: every address). Without --hosted the app listens on 127.0.0.1 only.")

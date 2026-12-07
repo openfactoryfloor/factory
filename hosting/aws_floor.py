@@ -39,6 +39,11 @@ away and leaves the key, which costs about a dollar a month until you delete it.
 floor's own theme, and nothing else: every other setting is read from the running service and sent back as it was. Updating a floor
 restarts it, which signs everybody out of it unless it keeps sign-ins.
 
+This tool makes floors that serve the projects they are given (`--repo`), and no other kind. A floor that serves the
+projects kept as records in its store is made by hosting/aws_serverless.py (`create NAME --projects store`). On a
+service whose settings say FACTORY_PROJECTS (put there by hand), `update --repo` is refused before anything is
+changed: repositories beside that setting would stop the floor from starting.
+
 `delete` takes one named floor away: the DNS records it wrote (only those that still say what App Runner said for
 this floor), its address, its service and its role. It leaves what was kept (the floor's folder of the bucket), what
 floors share (the bucket, the images, the one-copy setting) and anything it never deletes (a secret, a KMS key), and
@@ -76,6 +81,7 @@ SECRET_ARN = re.compile(r"arn:aws[a-z-]*:secretsmanager:([a-z0-9-]+):(\d{12}):se
 SECRET_VAR, SECRET_LEAVE, FOLDER_LEAVE = "FACTORY_SIGN_IN_SECRET", "read-sign-in-secret", "keep-own-folder"
 KEY_VAR, KEY_LEAVE = "FACTORY_SESSIONS_KEY", "lock-sign-ins"
 THEME_VAR, PLAIN_THEME = "FACTORY_THEME", "classic"      # the floor's own theme; classic is the one a floor has without the setting
+PROJECTS_VAR = "FACTORY_PROJECTS"                # only ever put there by hand: a floor that serves the projects kept as records. This tool never sets it, and refuses --repo beside it
 THEMES = pathlib.Path(__file__).resolve().parent.parent / "factory" / "themes.json"
 KEY_ARN = re.compile(r"arn:aws[a-z-]*:kms:([a-z0-9-]+):(\d{12}):key/[A-Za-z0-9-]{1,128}")
 KEY_ASKS = ("describe-key", "list-resource-tags", "list-keys", "get-key-policy", "list-grants", "list-aliases", "create-key", "create-alias")      # all this tool ever asks of KMS: six that only look, two that make
@@ -210,7 +216,7 @@ def floors(aws: Aws) -> list[dict]:
         out.append({"name": service["ServiceName"][len(PREFIX):], "arn": service["ServiceArn"], "status": service["Status"], "source": service["SourceConfiguration"],
                     "version": image["ImageIdentifier"].rsplit(":", 1)[-1], "address": env.get("FACTORY_HOSTED"), "repos": repos_of(env),
                     "decide": env.get("FACTORY_DECIDE") == "1", "keep": env.get("FACTORY_KEEP"), "secret": (config.get("RuntimeEnvironmentSecrets") or {}).get(SECRET_VAR),
-                    "key": env.get(KEY_VAR) or None, "theme": env.get(THEME_VAR) or PLAIN_THEME,
+                    "key": env.get(KEY_VAR) or None, "theme": env.get(THEME_VAR) or PLAIN_THEME, "projects": env.get(PROJECTS_VAR) or None,
                     "role": ((service.get("InstanceConfiguration") or {}).get("InstanceRoleArn") or "").rsplit("/", 1)[-1]})
     return out
 
@@ -460,6 +466,14 @@ def wait_running(aws: Aws, arn: str, what: str, tries: int = 80) -> None:
     raise Stop(f"{what}: still not running after {tries * 15 // 60} minutes. It may yet come up; `list` shows it.")
 
 
+def stored_refused(name: str, value: str) -> Stop:
+    """A floor whose settings say FACTORY_PROJECTS (put there by hand: this tool never sets it) serves the projects kept
+    as records in its store, and is given no repository: one put beside it stops the floor from starting."""
+    return Stop(f"{name} has {PROJECTS_VAR}={value}: it serves the projects kept as records in its store, and is given no projects at start. --repo would put repositories "
+                "beside that setting, and the floor would refuse to start. Nothing was changed. Its projects are added and removed as records (.venv/bin/python -m factory.served: "
+                "docs/SERVERLESS.md). This tool does not make or change a floor of that kind: hosting/aws_serverless.py makes one (create NAME --projects store).")
+
+
 def sent_back(source: dict, version: str | None = None, decide: bool | None = None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP) -> dict:
     """A service's source settings as they are, to send back whole, with only what was asked for changed: the
     version, deciding, the projects, the secret (an ARN, or None to take it away), the key sign-ins are locked
@@ -516,6 +530,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     if repos is not None and (everything or len(chosen) != 1):
         raise Stop("--repo sets the projects of one floor: name that floor, and only that one.")
     for floor in chosen:                                 # all looked at before any is touched
+        if repos is not None and floor["projects"]:
+            raise stored_refused(floor["name"], floor["projects"])
         if floor["status"] != "RUNNING":
             raise Stop(f"{floor['name']} is {floor['status']}, not running: nothing was changed. Try again when it is.")
         if theme is not KEEP:
@@ -788,6 +804,9 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
     if not has_image(aws, version):
         raise Stop(f"There is no image for version {version} yet: make it with `image {version}`.")
     existing = next((f for f in floors(aws) if f["name"] == name), None)
+    if existing and existing["projects"]:
+        raise Stop(f"There is already a floor called {name}, at {existing['address']}, which serves the projects kept as records in its store. Nothing was changed: "
+                   "this tool does not make or change a floor of that kind (hosting/aws_serverless.py makes one). Choose another name.")
     if existing and (existing["repos"], existing["address"]) != (repos, f"https://{host}"):
         raise Stop(f"There is already a floor called {name}, for {', '.join(existing['repos'])} at {existing['address']}. Choose another name"
                    + (f", or change its projects with `update {name} --repo …`." if existing["address"] == f"https://{host}" else "."))
@@ -1390,7 +1409,7 @@ def show(aws: Aws) -> int:
     if not there:
         aws.say("No floors here yet.")
     for f in there:
-        aws.say(f"{f['name']:<16} {f['version']:<9} {f['status'].lower():<22} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {'kept' if f['key'] else '-   '}  {f['address']}  ({shown(f['repos'])})")
+        aws.say(f"{f['name']:<16} {f['version']:<9} {f['status'].lower():<22} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {'kept' if f['key'] else '-   '}  {f['address']}  ({'the projects kept as records in its store' if f['projects'] else shown(f['repos'])})")
     return 0
 
 

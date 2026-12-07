@@ -11,10 +11,13 @@ bucket, its keys, its images and its rules.
     python3 hosting/aws_serverless.py image 0.74.0
     python3 hosting/aws_serverless.py create shop --repo OWNER/REPO [--repo …] --client-id Iv23... --version 0.74.0 \\
                                                   [--decide] [--secret NAME] [--own-key] [--address https://NAME --zone ZONE] [--plan]
+    python3 hosting/aws_serverless.py create shop --projects store [--not-served-link URL] --client-id Iv23... --version 0.99.0 [… as above]
     python3 hosting/aws_serverless.py switch shop --zone ZONE [--was VALUE] [--plan]
     python3 hosting/aws_serverless.py update [shop …|--all] [--version 0.75.0] [--decide on|off] [--repo …] [--secret NAME|none] [--theme NAME]
+    python3 hosting/aws_serverless.py update shop --not-served-link URL|none
     python3 hosting/aws_serverless.py update shop --shared-key | --own-key
     python3 hosting/aws_serverless.py list
+    python3 hosting/aws_serverless.py writer shop
     python3 hosting/aws_serverless.py cost shop [--days 7]
     python3 hosting/aws_serverless.py delete shop
 
@@ -71,6 +74,13 @@ key (its own, or the shared one, even when no floor is left that uses it) and th
 hold what was kept, and a key cannot be brought back.
 
 `cost NAME` reads the function's own figures from CloudWatch and prints what they come to at list prices.
+
+A FLOOR THAT SERVES THE PROJECTS KEPT AS RECORDS IN ITS STORE (`create NAME --projects store`, in place of
+`--repo`): its function is given FACTORY_PROJECTS=store and no repository, and whoever runs the floor adds and
+removes projects while it runs, one record each (`.venv/bin/python -m factory.served`). Everything else is made as for any
+floor. A floor is never changed from one kind to the other: `update --repo` is refused on such a floor, and
+`update --projects store` on a floor given its projects. `writer NAME` prints, and only prints, the IAM policy that
+lets something else add and remove that floor's projects and nothing more.
 """
 from __future__ import annotations
 
@@ -144,7 +154,15 @@ ASKS = {
 }
 # The function's settings this tool gives, reads and sends back. Of any other it keeps the name alone, never the value.
 SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM", floor.THEME_VAR,
-            "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK")       # (these last three only ever put there by hand: the tool keeps them and sends them back, and never sets them)
+            "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
+
+# A FLOOR THAT SERVES THE PROJECTS KEPT AS RECORDS IN ITS STORE (`create --projects store`; docs/SERVERLESS.md).
+PROJECTS, LINK = "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK"
+STORED = "store"                                 # FACTORY_PROJECTS's one value
+STORED_SINCE = "0.99.0"                          # the first version that serves the records (0.98.0 refuses the setting at start)
+STORED_WORDS = "the projects kept as records in its store"
+RECORD_ACTIONS = ("dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem")      # all that `.venv/bin/python -m factory.served` asks of the table: show and remove read, put writes, remove deletes
+RECORD_FAMILY = "project/"                       # factory/served.py PREFIX: every record's name, after the floor's address and "|"
 
 # LIST PRICES, in US dollars, for `cost`. From AWS's public price lists for US East (N. Virginia) as remembered in
 # December 2026, and NOT checked against them since: check each at https://aws.amazon.com/lambda/pricing/,
@@ -230,6 +248,51 @@ def not_ours(name: str, others: list) -> None:
     if others:
         raise Stop(f"{function_name(name)} has settings this tool did not give it ({', '.join(others)}). Lambda replaces a function's settings whole, and this tool does not hold "
                    "the values of settings it has no use for, so it cannot send them back. Nothing was changed: take them off the function, or make the change by hand.")
+
+
+def version_of(text: str) -> tuple:
+    """A version as numbers, to be compared as numbers (0.100.0 is later than 0.99.0)."""
+    return tuple(int(n) for n in text.split("."))
+
+
+def link_fits(address: str) -> bool:
+    """Would the app take this as FACTORY_NOT_SERVED_LINK? The very rule of factory/app.py's `setup_guide`, which
+    `not_served_link` applies (tests/test_hosting_serverless.py keeps the two in step): https, a name, no user name
+    or password, nothing but printable ASCII (no spaces, no unseen characters, no backslash), at most 500
+    characters. Repeated here so that this tool loads nothing of the app."""
+    if not address or len(address) > 500 or not all(0x21 <= ord(c) <= 0x7e and c != "\\" for c in address):
+        return False
+    try:
+        found = urllib.parse.urlsplit(address)
+        found.port                                       # (a port that is not a number is refused here)
+    except ValueError:
+        return False
+    return found.scheme == "https" and bool(found.hostname) and "@" not in found.netloc
+
+
+LINK_WORDS = ("--not-served-link takes the https address of a page saying how to have a project served on the floor, such as https://example.com/served/: a name after https://, "
+              "no user name or password, plain ASCII with no spaces, at most 500 characters (the floor itself takes nothing else).")
+
+
+def stored_fits(version: str, name: str) -> None:
+    """A floor that serves the records needs a version that does: refused here, before anything is changed."""
+    if version_of(version) < version_of(STORED_SINCE):
+        raise Stop(f"{name} would run version {version}, which does not serve {STORED_WORDS}: that came with {STORED_SINCE}. "
+                   f"Nothing was changed. Give --version {STORED_SINCE} or later.")
+
+
+def serving(one: dict) -> str:
+    """What a floor serves, in words, after its name: "for" its projects, or "which serves" the records."""
+    return "which serves " + STORED_WORDS if one["stored"] else "for " + (", ".join(one["repos"]) or "no project")
+
+
+def adding(name: str, here: str, region: str) -> str:
+    """How to give a floor that serves the records its projects, said once it is made."""
+    return (f"It serves {STORED_WORDS}, and there are none yet: until a project has a record, it serves nothing, and somebody who signs in is told that none of their projects is served here. "
+            f"For each project: install the GitHub App on its repository (its page on GitHub, Install); find GitHub's number for the repository (`gh api repos/OWNER/REPO --jq .id`); "
+            f"give the repository its factory.yml, if it has none; and put its record, from a copy of Open Factory Floor with AWS access that may write the table: "
+            f"AWS_REGION={region} .venv/bin/python -m factory.served --store dynamodb://{table_name(name)} --hosted {here} put OWNER/REPO --repo NUMBER --show always|public [--decide]. "
+            f"`writer {name}` prints a policy that lets something else add and remove the floor's projects and do nothing more (docs/SERVERLESS.md).")
 
 
 class Ran:
@@ -367,6 +430,7 @@ def function_there(aws: Aws, name: str) -> dict | None:
                    f"This tool does not handle secrets, so nothing was changed. Put the secret in Secrets Manager, take that setting off the function by hand, and give `update {name} --secret NAME`.")
     return {"name": name, "arn": config.get("FunctionArn"), "state": config.get("State") or "Active", "updating": config.get("LastUpdateStatus") or "Successful", "env": env, "others": others,
             "version": uri.rsplit(":", 1)[-1][:-len(SUFFIX)], "image": uri, "address": env.get("FACTORY_HOSTED"), "repos": floor.repos_of(env), "decide": env.get("FACTORY_DECIDE") == "1",
+            "stored": bool(env.get(PROJECTS)), "link": env.get(LINK) or None,      # (any value at all counts as the records' kind: the app takes `store` and refuses to start with any other)
             "secret": env.get(SECRET_FROM) or None, "key": env.get(floor.KEY_VAR) or None, "theme": env.get(floor.THEME_VAR) or floor.PLAIN_THEME, "role": (config.get("Role") or "").rsplit("/", 1)[-1],
             "memory": config.get("MemorySize") or MEMORY, "arch": (config.get("Architectures") or ["x86_64"])[0], "timeout": config.get("Timeout"),
             "copies": (found.get("Concurrency") or {}).get("ReservedConcurrentExecutions")}
@@ -917,10 +981,19 @@ def how_to_look(host: str, domain: dict) -> list[str]:
 
 
 def create(aws: Aws, name: str, repos: list[str], client: str, version: str, decide: bool, secret: str | None = None, copies: int = COPIES, memory: int = MEMORY, timeout: int = TIMEOUT,
-           plain: bool = False, own_key: bool = False, host: str | None = None, zone: str | None = None, theme: str = floor.PLAIN_THEME) -> int:
+           plain: bool = False, own_key: bool = False, host: str | None = None, zone: str | None = None, theme: str = floor.PLAIN_THEME, stored: bool = False, link: str | None = None) -> int:
     """`host`, `zone`: an address of its own (`--address https://HOST --zone ZONE`), reached through an HTTP API, and
-    no function URL. Without them, the floor is at its function URL. `theme`: the floor's own theme."""
+    no function URL. Without them, the floor is at its function URL. `theme`: the floor's own theme. `stored`: it
+    serves the projects kept as records in its store (`repos` is then empty), with `link` (FACTORY_NOT_SERVED_LINK)
+    when one is given. Such a floor needs its sign-in (`client`), its store and its address, as every floor here has."""
     gateway = host is not None
+    if bool(stored) == bool(repos) or (link and not stored) or not client:
+        raise Stop("A floor serves the projects given with --repo, or (--projects store) the projects kept as records in its store: one of the two, and --not-served-link only with the second. "
+                   "Every floor here has its sign-in (--client-id). Nothing was made.")
+    if link is not None and not link_fits(link):
+        raise Stop(LINK_WORDS + " Nothing was made.")
+    if stored:
+        stored_fits(version, name)
     floor.theme_fits(theme, version, name)
     if not gateway:
         new_enough(aws)                                  # first of all, and of the `aws` command alone: can it finish what it begins? (Only a function URL needs the newer one)
@@ -935,8 +1008,13 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
     # own, a certificate, an API or a custom domain that is not this tool's or not as it makes them, and anything
     # else that may call the function. A refusal then leaves nothing half made.
     there = function_there(aws, name)
+    if there and there["stored"] != stored:
+        raise Stop(f"There is already a floor called {name}, {serving(there)}. Nothing was changed: this tool does not change a floor from serving the projects given "
+                   f"with --repo to serving {STORED_WORDS}, or back, in this version. A new floor, by another name, is the way."
+                   + (f" To add or remove its projects, put or remove their records (.venv/bin/python -m factory.served: docs/SERVERLESS.md)." if there["stored"] else ""))
     if there and (there["repos"], there["env"].get("FACTORY_SIGN_IN")) != (repos, client):
-        raise Stop(f"There is already a floor called {name}, for {', '.join(there['repos'])}. Choose another name, or change its projects with `update {name} --repo …`.")
+        raise Stop(f"There is already a floor called {name}, {serving(there)}" + (" with another GitHub App's client id" if there["repos"] == repos else "")
+                   + ". Choose another name" + ("." if there["stored"] or there["repos"] == repos else f", or change its projects with `update {name} --repo …`."))
     if there and at_own_address(there["env"]) != gateway:
         raise Stop(f"There is already a floor called {name}, at {there['address']}: " + ("an address of its own, so give its --address and --zone again to carry on with it."
                    if not gateway else "its function URL. Nothing was changed: this tool does not move a floor from its function URL to an address of its own. Make a new floor at the address."))
@@ -947,6 +1025,8 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
             aws.say(f"{name} is already there, so --secret was not used: `update {name} --secret NAME` is what changes a floor that exists.")
         if theme != there["theme"]:
             aws.say(f"{name} is already there, so --theme was not used: `update {name} --theme {theme}` is what changes a floor that exists.")
+        if link is not None and link != there["link"]:
+            aws.say(f"{name} is already there, so --not-served-link was not used: `update {name} --not-served-link URL` is what changes a floor that exists.")
         decide, secret = there["decide"], KEEP           # as it is: `update` is what changes a floor that exists
     elif secret:
         secret = floor.secret_there(aws, secret, account, region)
@@ -983,7 +1063,10 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
         env = {"FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{floor.bucket_name(account)}/{name}", floor.KEY_VAR: key, "FACTORY_STORE": f"dynamodb://{table_name(name)}",
                **({"FACTORY_DECIDE": "1"} if decide else {}), **({SECRET_FROM: secret} if secret else {}), **({"FACTORY_HOSTED": "https://" + host} if gateway else {}),
                **({floor.THEME_VAR: theme} if theme != floor.PLAIN_THEME else {})}
-        floor.set_repos(env, repos)
+        if stored:
+            env.update({PROJECTS: STORED, **({LINK: link} if link else {})})      # and no repository: the floor refuses to start with both
+        else:
+            floor.set_repos(env, repos)
         asked = ["lambda", "create-function", "--function-name", fn, "--description", f"The hosted factory floor {name}", "--package-type", "Image", "--code", f"ImageUri={image_uri(account, region, version)}",
                  "--role", role, "--architectures", ARCH, "--memory-size", str(memory), "--timeout", str(timeout), "--environment", json.dumps({"Variables": env}), "--tags", "project=factory"]
         for attempt in range(6):                         # a role just made takes a moment before Lambda may take it
@@ -1012,7 +1095,7 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
     # A jobs event Lambda could not hand over is not kept for hours and not tried again and again: the page asks again.
     aws("lambda", "put-function-event-invoke-config", "--function-name", fn, "--maximum-retry-attempts", "0", "--maximum-event-age-in-seconds", str(EVENT_AGE))
     if gateway:
-        return at_own_address_last(aws, name, host, zone, cert, found, account, region, there, version, copies, memory, repos, decide, secret, shared)
+        return at_own_address_last(aws, name, host, zone, cert, found, account, region, there, version, copies, memory, repos, decide, secret, shared, stored)
     if address is None:
         address = aws("lambda", "create-function-url-config", "--function-name", fn, "--auth-type", "NONE")      # NONE: the app does its own sign-in. Nobody can call it yet (below)
     found = floor.ADDRESS.fullmatch(str(address.get("FunctionUrl") or ""))
@@ -1044,8 +1127,8 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
                 raise Stop(f"{e}\nThe floor {name} was made" + (" and is not public: nobody can call its address yet. " if sid == PUBLIC[0][0] else ". ") + too_old()) from None
     aws.say(f"The floor {name} is at {here}/")
     aws.say(f"It runs version {there['version'] if there else version}, at most {copies} copies at once, {memory if not there else there['memory']} MB each, and costs nothing while nobody asks. `cost {name}` says what it has cost.")
-    aws.say(f"Then: install the GitHub App on {', '.join(repos)} (its page on GitHub, Install), open {here}/ and sign in."
-            + (" Deciding is on." if decide else f" It only looks: `update {name} --decide on` lets people decide from it."))
+    aws.say((adding(name, here, region) + f" Then open {here}/ and sign in." if stored else f"Then: install the GitHub App on {', '.join(repos)} (its page on GitHub, Install), open {here}/ and sign in.")
+            + ((" Deciding is on, on each project whose record says so (--decide)." if stored else " Deciding is on.") if decide else f" It only looks: `update {name} --decide on` lets people decide from it."))
     signs = there["secret"] if there else secret
     aws.say(f"People sign in by one click: the GitHub App needs the callback URL {here}/signin/callback. The function may read {signs} and no other secret." if signs
             else f"People sign in by typing a code. `update {name} --secret NAME` turns on signing in by one click (docs/HOSTING.md says how the secret is put into Secrets Manager).")
@@ -1055,7 +1138,7 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
 
 
 def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, found: dict, account: str, region: str, there, version: str, copies: int, memory: int,
-                        repos: list[str], decide: bool, secret, shared: bool) -> int:
+                        repos: list[str], decide: bool, secret, shared: bool, stored: bool = False) -> int:
     """The public parts of a floor at an address of its own, in this order, each only if it is not there: the API,
     the leave for it (and nothing else) to call the function, the custom domain and its mapping, and LAST the name
     in the zone. A name that already has a record is never written over here: the floor is left ready behind it,
@@ -1084,8 +1167,9 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
     signs = there["secret"] if there else secret
     aws.say(f"It runs version {there['version'] if there else version}, at most {copies} copies at once, {memory if not there else there['memory']} MB each, behind an API that takes "
             f"{RATE} requests a second ({BURST} at once), and costs nothing while nobody asks. `cost {name}` says what it has cost.")
-    aws.say(f"Install the GitHub App on {', '.join(repos)} (its page on GitHub, Install), if it is not there yet."
-            + (" Deciding is on." if (there["decide"] if there else decide) else f" It only looks: `update {name} --decide on` lets people decide from it."))
+    deciding = there["decide"] if there else decide
+    aws.say((adding(name, here, region) if stored else f"Install the GitHub App on {', '.join(repos)} (its page on GitHub, Install), if it is not there yet.")
+            + ((" Deciding is on, on each project whose record says so (--decide)." if stored else " Deciding is on.") if deciding else f" It only looks: `update {name} --decide on` lets people decide from it."))
     aws.say(f"People sign in by one click: the GitHub App needs the callback URL {here}/signin/callback (an always-on floor at this address has it already). The function may read {signs} and no other secret." if signs
             else f"People sign in by typing a code. `update {name} --secret NAME` turns on signing in by one click (docs/HOSTING.md says how the secret is put into Secrets Manager).")
     aws.say("People stay signed in for up to the week a sign-in lasts, whatever happens to the function: sessions are in its table, every token locked by "
@@ -1093,11 +1177,16 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
     return 0
 
 
-def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP) -> int:
+def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP,
+           link=KEEP, stored: bool = False) -> int:
     """`key`: "shared" or "own", to move the floors named from the key they lock with to the other kind. `theme`:
-    the floor's own theme (classic: the setting taken away)."""
-    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP:
-        raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key or --theme.")
+    the floor's own theme (classic: the setting taken away). `link`: FACTORY_NOT_SERVED_LINK, on a floor that serves
+    the records only (None: taken away). `stored` (`--projects store`): only ever says what such a floor is already;
+    a floor given its projects is never changed into one, and `repos` is refused on one."""
+    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and not stored:
+        raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key, --theme or --not-served-link.")
+    if link is not KEEP and link is not None and not link_fits(link):
+        raise Stop(LINK_WORDS + " `--not-served-link none` takes the link away. Nothing was changed.")
     if version and not floor.has_image(aws, version + SUFFIX):
         raise Stop(f"There is no Lambda image for version {version} yet: make it with `image {version}`.")
     there = floors(aws)
@@ -1106,7 +1195,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     if absent or not chosen:
         raise Stop("No such floor: " + ", ".join(absent) if absent else "Which floors? Name them, or give --all.")
     for what, given in (("Deciding is turned on or off", decide is not None), ("The secret is set or taken away", secret is not KEEP),
-                        ("The key is changed (which signs everybody on a floor out, once)", key is not KEEP)):
+                        ("The key is changed (which signs everybody on a floor out, once)", key is not KEEP), ("The link for people none of whose projects is served is set or taken away", link is not KEEP)):
         if given and everything:
             raise Stop(f"{what} for floors you name, never for --all.")
     if repos is not None and (everything or len(chosen) != 1):
@@ -1122,6 +1211,19 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             raise Stop(f"{one['name']} has no address yet: it was stopped part-way through being made. Nothing was changed: finish it with `create` and the same words first.")
         if theme is not KEEP:
             floor.theme_fits(theme, version or one["version"], one["name"])
+        # A floor keeps its kind. Refused here, before anything of any floor named is changed.
+        if one["stored"] and repos is not None:
+            raise Stop(f"{one['name']} serves {STORED_WORDS} (FACTORY_PROJECTS), so it is given no projects at start: --repo would put repositories beside that setting, and the floor "
+                       "would refuse to start. Nothing was changed. To add a project, put its record; to take one away, remove it: .venv/bin/python -m factory.served put|remove OWNER/REPO "
+                       f"(docs/SERVERLESS.md). This tool does not change a floor from one kind to the other in this version: a new floor, by another name, made with --repo, is the way.")
+        if stored and not one["stored"]:
+            raise Stop(f"{one['name']} serves the projects it was given ({', '.join(one['repos'])}). Nothing was changed: this tool does not change a floor from serving the projects "
+                       f"given with --repo to serving {STORED_WORDS}, or back, in this version. A new floor, by another name, made with --projects store, is the way.")
+        if link is not KEEP and not one["stored"]:
+            raise Stop(f"{one['name']} serves the projects it was given, and --not-served-link is only for a floor that serves {STORED_WORDS} (the app refuses to start with it otherwise). "
+                       "Nothing was changed.")
+        if one["stored"]:
+            stored_fits(version or one["version"], one["name"])
     if secret is not KEEP and secret is not None:
         secret = floor.secret_there(aws, secret, account, region)
     # The key each floor is to have, asked for (and only asked for) before anything is touched: there already and
@@ -1157,6 +1259,10 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             env.pop(floor.THEME_VAR, None)
         elif theme is not KEEP:
             env[floor.THEME_VAR] = theme
+        if link is None:
+            env.pop(LINK, None)
+        elif link is not KEEP:
+            env[LINK] = link
         newer = bool(version) and version != one["version"]
         if env != one["env"]:
             not_ours(name, one["others"])
@@ -1199,6 +1305,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             floor.give_leave(aws, role, [secret])        # the secret it had before is no longer its to read
         aws.say(f"{name}: " + ", ".join([*([f"now version {version}"] if newer else []), *([] if decide is None else [f"deciding {'on' if decide else 'off'}"]),
                                           *([] if repos is None else [f"its projects are now {', '.join(repos)}"]), *([] if theme is KEEP else [f"its theme is now {theme}"]),
+                                          *([] if link is KEEP else [f"somebody none of whose projects is served is pointed to {link}" if link else "somebody none of whose projects is served is given no link"]),
                                           *([] if secret is KEEP else ["people sign in by code again; the secret itself is untouched" if secret is None else f"people sign in by one click, and it may read {secret} and no other secret"]),
                                           *([] if key is KEEP else [(f"it locks its sign-ins with the key floors here share ({SHARED_ALIAS})" if key == "shared" else f"it locks its sign-ins with a key of its own ({floor.key_alias(name)})")
                                                                     + (", which its role may use only for its own address" if moving else ", as before; its leave was written again, for its own address")])])
@@ -1232,7 +1339,7 @@ def show(aws: Aws) -> int:
         running = "not ready" if f["state"] not in ("Active", "Inactive") or f["updating"] != "Successful" else "unfinished" if not public else "behind" if not led \
             else "running" if f["state"] == "Active" else "asleep"
         key = "shared key" if shared and f["key"] == shared else "own key   "
-        aws.say(f"{f['name']:<16} {f['version']:<9} {running:<10} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {key}  {f['address'] or '(no address yet)'}  ({floor.shown(f['repos'])})")
+        aws.say(f"{f['name']:<16} {f['version']:<9} {running:<10} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {key}  {f['address'] or '(no address yet)'}  ({STORED_WORDS if f['stored'] else floor.shown(f['repos'])})")
     if any(not f["address"] for f in there):
         aws.say("A floor with no address yet was stopped part-way through being made: `create` with the same words carries on.")
     for name, zone in behind:
@@ -1395,7 +1502,9 @@ def delete(aws: Aws, name: str) -> int:
         aws.say(words)
     aws.say("Left, because they hold what was kept, and this tool removes nothing it could not make again:")
     aws.say(f"  the table {table_name(name)}: who was signed in (every token locked), and what was being worked on. All of it lapses within a week. A floor made again by this name takes it up. "
-            f"It costs nothing while nobody asks. To remove it: aws dynamodb delete-table --table-name {table_name(name)}")
+            + (f"It also holds the records of the projects this floor served, which do not lapse unless they were put with a lease: a floor made again by this name, at the address "
+               f"{there['address']}, serves them again; at another address it does not see them. " if there and there["stored"] else "")
+            + f"It costs nothing while nobody asks. To remove it: aws dynamodb delete-table --table-name {table_name(name)}")
     aws.say(f"  the folder {name}/ of the bucket {floor.bucket_name(account)}: each project's history and last cost report.")
     if was_shared:
         others = sharing(aws, shared, name)
@@ -1514,6 +1623,49 @@ def switch(aws: Aws, name: str, zone: str, was: str | None = None, plan: bool = 
     return 0
 
 
+def records_of(address: str) -> str:
+    """The beginning every record of a floor's projects has in its table: the floor's own host (as the app reads
+    FACTORY_HOSTED: factory/app.py's Site, which store.Dynamo puts before every name, with "|"), then `project/`."""
+    found = floor.ADDRESS.fullmatch(address or "")
+    if not found:
+        raise Stop(f"{address!r} is not a floor's address. Nothing was printed.")
+    return found.group(1) + "|" + RECORD_FAMILY
+
+
+def writer_policy(account: str, region: str, name: str, address: str) -> dict:
+    """The IAM policy that lets its holder add and remove this floor's projects, and nothing more: the three
+    requests `.venv/bin/python -m factory.served` makes (GetItem for `show` and `remove`, PutItem for `put`, DeleteItem for
+    `remove`), on the floor's own table, and only on names that begin with the floor's address and `project/`.
+    `dynamodb:LeadingKeys` is the partition key (`name`) of the item asked for. `ForAllValues` would also hold for
+    a request that named no key at all, so the `Null` condition requires one; Scan and Query are never given."""
+    return {"Version": "2012-10-17", "Statement": [{
+        "Sid": "AddAndRemoveProjects", "Effect": "Allow", "Action": list(RECORD_ACTIONS), "Resource": f"arn:aws:dynamodb:{region}:{account}:table/{table_name(name)}",
+        "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [records_of(address) + "*"]}, "Null": {"dynamodb:LeadingKeys": "false"}}}]}
+
+
+def writer(aws: Aws, name: str, out=None, err=None) -> int:
+    """Print, and only print, the IAM policy for something else that adds and removes this floor's projects
+    (`writer_policy`): the document alone on standard output, to be piped; what it is, on standard error. It asks
+    AWS three things (the account, the region, the function's settings) and makes, attaches and changes nothing."""
+    out, err = out or sys.stdout, err or sys.stderr
+    account, region = aws.account(), aws.region()
+    there = function_there(aws, name)
+    if there is None:
+        raise Stop(f"No such floor: {name}. Nothing was printed.")
+    if not there["stored"]:
+        raise Stop(f"{name} serves the projects it was given ({', '.join(there['repos'])}), and reads no record: there is nothing for anything else to add or remove. Nothing was printed.")
+    if not there["address"]:
+        raise Stop(f"{name} has no address yet: it was stopped part-way through being made, and its records are kept under its address. Nothing was printed: finish it with `create` and the same words first.")
+    print(json.dumps(writer_policy(account, region, name, there["address"]), indent=2), file=out)
+    print(f"Above: an IAM policy for something else that adds and removes the projects of the floor {name} ({there['address']}), and nothing more. Nothing was made or attached: "
+          "give it to whatever is to do that (a role or a user of its own), in IAM. It allows dynamodb:GetItem, PutItem and DeleteItem on the table "
+          f"{table_name(name)}, and only for names that begin with {records_of(there['address'])} (the floor's address, then project/): the three requests "
+          "`.venv/bin/python -m factory.served` makes. Whoever holds it can add any project to the floor, and remove any. Adding can only offer a project that GitHub still decides on, "
+          "person by person; it never lets anybody in whom GitHub would not. It gives no leave to read sessions, or anything else in the table, to list or scan it, or to use the key. "
+          "docs/SERVERLESS.md says more.", file=err)
+    return 0
+
+
 def figure(aws: Aws, namespace: str, metric: str, dimension, start: str, end: str) -> float:
     dimensions = [dimension] if isinstance(dimension, str) else list(dimension)
     found = aws("cloudwatch", "get-metric-statistics", "--namespace", namespace, "--metric-name", metric, "--dimensions", *dimensions, "--start-time", start, "--end-time", end,
@@ -1575,11 +1727,16 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     parser = argparse.ArgumentParser(description="Hosted factory floors on AWS Lambda: make one, list them, update them, see what one costs, take one away.")
     sub = parser.add_subparsers(dest="what", required=True)
     sub.add_parser("list", help="the floors on Lambda in this account and region")
+    write = sub.add_parser("writer", help="print (and only print) the IAM policy that lets something else add and remove a floor's projects, kept as records in its store, and nothing more")
+    write.add_argument("name")
     one = sub.add_parser("image", help="build and push the Lambda container for a version (run at a checkout of that version)")
     one.add_argument("version")
     new = sub.add_parser("create", help="make a floor, or carry on making one")
     new.add_argument("name", help="short name for the floor: lower-case letters, digits, dashes")
-    new.add_argument("--repo", required=True, action="append", help="OWNER/REPO; give it again for each further project the floor serves")
+    new.add_argument("--repo", action="append", help="OWNER/REPO; give it again for each further project the floor serves. Or, in its place, --projects store")
+    new.add_argument("--projects", choices=(STORED,), help="`store`: serve the projects kept as records in the floor's store, added and removed while it runs "
+                     "(.venv/bin/python -m factory.served), in place of --repo. Needs version " + STORED_SINCE + " or later")
+    new.add_argument("--not-served-link", metavar="URL", help="with --projects store: the https address of a page saying how to have a project served on the floor")
     new.add_argument("--client-id", required=True, help="the GitHub App's public client id")
     new.add_argument("--version", required=True)
     new.add_argument("--decide", action="store_true", help="let people decide from the floor")
@@ -1607,6 +1764,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     up.add_argument("--repo", action="append", help="OWNER/REPO; the floor's projects become exactly the ones given")
     up.add_argument("--secret", help="the name or ARN of a Secrets Manager secret, or `none` to take it away")
     up.add_argument("--theme", help="the floor's own theme: its colours and fonts, for everybody who has not chosen another for themselves")
+    up.add_argument("--projects", choices=(STORED,), help="refused on a floor given its projects: a floor is not changed from one kind to the other. On a floor that serves the records, nothing to change")
+    up.add_argument("--not-served-link", metavar="URL", help="on a floor that serves the projects kept as records: the https address of a page saying how to have a project served there, or `none` to take it away")
     which = up.add_mutually_exclusive_group()
     which.add_argument("--shared-key", action="store_true", help="move the floors named to the one KMS key the floors here share. Everybody on them signs in again, once")
     which.add_argument("--own-key", action="store_true", help="give each floor named a KMS key of its own. Everybody on them signs in again, once")
@@ -1628,6 +1787,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             raise Stop("A floor's name is lower-case letters, digits and dashes, starting with a letter.")
         if args.what == "list":
             return show(aws)
+        if args.what == "writer":
+            return writer(aws, args.name)
         if args.what == "image":
             return image(aws, args.version)
         if args.what == "delete":
@@ -1643,9 +1804,24 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
         if args.what == "update":
             if args.all and args.names:
                 raise Stop("Name floors, or give --all: not both.")
+            if args.repo and args.projects:
+                raise Stop("A floor serves the projects given with --repo, or the projects kept as records in its store: not both. Nothing was changed.")
+            if args.not_served_link not in (None, "none") and not link_fits(args.not_served_link):
+                raise Stop(LINK_WORDS + " `--not-served-link none` takes the link away. Nothing was changed.")
             return update(aws, args.names, args.all, args.version, None if args.decide is None else args.decide == "on", floor.checked_repos(args.repo) if args.repo else None,
                           KEEP if args.secret is None else None if args.secret == "none" else args.secret, "shared" if args.shared_key else "own" if args.own_key else KEEP,
-                          KEEP if args.theme is None else floor.checked_theme(args.theme))
+                          KEEP if args.theme is None else floor.checked_theme(args.theme), KEEP if args.not_served_link is None else None if args.not_served_link == "none" else args.not_served_link,
+                          args.projects == STORED)
+        stored = args.projects == STORED
+        if bool(args.repo) == stored:
+            raise Stop("Give the projects the floor serves with --repo OWNER/REPO, or --projects store for a floor that serves the projects kept as records in its store "
+                       "(added and removed while it runs): one of the two, not both. Nothing was made.")
+        if args.not_served_link is not None and not stored:
+            raise Stop("--not-served-link goes with --projects store: only a floor that serves the projects kept as records in its store says it (the app refuses to start with it otherwise).")
+        if args.not_served_link is not None and not link_fits(args.not_served_link):
+            raise Stop(LINK_WORDS)
+        if stored:
+            stored_fits(args.version, args.name)
         if not floor.CLIENT.fullmatch(args.client_id):
             raise Stop("--client-id is the GitHub App's public client id (it starts with Iv), not a secret.")
         if not (1 <= args.copies <= 100 and 128 <= args.memory <= 3008 and 30 <= args.timeout <= 900):
@@ -1669,8 +1845,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                 say(f"For an address of its own: the certificate is written CERT-ID, the API API-ID, and the API's own name for the address d-DOMAIN-ID. The zone {args.zone} is taken to be "
                     f"the one {host} is in, and to have no record of that name yet: where a real run finds one, it stops before the last step and `switch` is what changes it.")
             aws = Aws(run=Pretend(say, region, host), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
-        return create(aws, args.name, floor.checked_repos(args.repo), args.client_id, args.version, args.decide, None if args.secret in ("", "none") else args.secret, args.copies, args.memory, args.timeout,
-                      args.plain_trust, args.own_key, host, args.zone or None, floor.checked_theme(args.theme))
+        return create(aws, args.name, [] if stored else floor.checked_repos(args.repo), args.client_id, args.version, args.decide, None if args.secret in ("", "none") else args.secret, args.copies,
+                      args.memory, args.timeout, args.plain_trust, args.own_key, host, args.zone or None, floor.checked_theme(args.theme), stored, args.not_served_link)
     except Stop as e:
         print(str(e), file=sys.stderr)
         return 2

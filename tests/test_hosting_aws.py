@@ -641,6 +641,52 @@ class Projects(unittest.TestCase):
         self.assertIn("update shop --repo", said)
 
 
+def stored(name="shop", **env):
+    """An always-on floor whose settings say FACTORY_PROJECTS=store, put there by hand: no repository beside it."""
+    made = service(name, FACTORY_PROJECTS="store", **env)
+    del made["SourceConfiguration"]["ImageRepository"]["ImageConfiguration"]["RuntimeEnvironmentVariables"]["GITHUB_REPOSITORY"]
+    return made
+
+
+class AFloorServingTheRecords(unittest.TestCase):
+    """This tool makes no floor that serves the projects kept as records (hosting/aws_serverless.py does), and never
+    puts a repository beside FACTORY_PROJECTS on one somebody made by hand."""
+    def setUp(self):
+        import os
+        os.environ["AWS_REGION"] = REGION
+
+    def test_repo_is_refused_on_such_a_floor_before_anything_is_changed_and_says_where_to_go(self):
+        for argv in (("update", "shop", "--repo", "example/shop"), ("update", "shop", "--repo", "example/shop", "--decide", "on", "--version", "0.57.0")):
+            cloud = Cloud(stored())
+            before = json.loads(json.dumps(cloud.services))
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did, cloud.services), (2, [], before), argv)
+            for words in ("shop has FACTORY_PROJECTS=store: it serves the projects kept as records in its store", "the floor would refuse to start. Nothing was changed.",
+                          ".venv/bin/python -m factory.served", "hosting/aws_serverless.py makes one (create NAME --projects store)"):
+                self.assertIn(words, said)
+
+    def test_without_repo_an_update_keeps_the_setting_and_adds_no_repository(self):
+        cloud = Cloud(stored())
+        code, said = run(cloud, "update", "shop", "--decide", "on")
+        self.assertEqual(code, 0, said)
+        self.assertEqual((env_of(cloud, "shop")["FACTORY_PROJECTS"], "GITHUB_REPOSITORY" in env_of(cloud, "shop"), "GITHUB_REPOSITORIES" in env_of(cloud, "shop")), ("store", False, False))
+
+    def test_create_has_no_projects_flag_and_does_not_carry_on_with_such_a_floor(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                floor.main(["create", "shop", "--projects", "store", "--address", "https://shop.floor.example.com", "--client-id", "Iv23abcdefgh", "--version", "0.57.0"],
+                           floor.Aws(run=Cloud(), say=lambda text: None))
+        cloud = Cloud(stored())
+        code, said = run(cloud, *Creates.ARGS)
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("which serves the projects kept as records in its store. Nothing was changed: this tool does not make or change a floor of that kind", said)
+
+    def test_it_is_listed_as_serving_the_records(self):
+        code, said = run(Cloud(stored()), "list")
+        self.assertEqual(code, 0)
+        self.assertIn("(the projects kept as records in its store)", said)
+
+
 class Secrets(unittest.TestCase):
     ARGS = Creates.ARGS
 

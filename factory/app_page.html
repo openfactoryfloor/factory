@@ -2797,6 +2797,7 @@ async function startAgain() {
 // NOTHING FOUND YET. A first page with none, and more to look through, is followed by itself FOLLOW_ON times; if
 // none of those finds a project either, the person is told so and asked whether to look further, from where it stopped.
 function looking(words) {
+  autoStop();
   hideFloor(); briefly("factory.left");
   document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true;
   document.getElementById("foot").textContent = "Nothing is shown yet: no project of yours has been found here so far.";
@@ -2842,8 +2843,9 @@ async function closedToMe() {
   if (me && me.listed) { try { await api("projects/" + project + "/access"); return false; } catch (e) { return !!e.gone; } }
   try { return !(await api("projects")).projects.some(f => f.id === project); } catch (e) { return false; }
 }
-function leaveFloor() { if (recall() === project) remember(""); briefly("factory.left", "1"); history.replaceState(null, "", location.pathname + location.search); location.reload(); }
+function leaveFloor() { autoStop(); if (recall() === project) remember(""); briefly("factory.left", "1"); history.replaceState(null, "", location.pathname + location.search); location.reload(); }
 function hideFloor() {
+  autoStop();
   notice(""); document.getElementById("unattended").hidden = true;
   for (const id of ["stage", "key", "history", "logbox", "transit-below"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
   document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = ""; document.getElementById("auto").hidden = true;
@@ -2858,8 +2860,10 @@ function notSetUp(guide) {
     more.replaceChildren(a); more.hidden = false;
   } else { more.replaceChildren(); more.hidden = true; }
   document.getElementById("notsetup").hidden = false;
+  autoStop();                                               // nothing is asked by itself behind the card: "Read again" begins again
 }
 function noFloor() {
+  autoStop();
   hideFloor(); briefly("factory.left");
   document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true;
   document.getElementById("foot").textContent = "Nothing is shown: no project here is open to this account.";
@@ -3078,11 +3082,26 @@ const AUTO_KEY = "factory.refresh";
 let autoTimer = null, autoOn = true, autoPaused = false, autoFailures = 0, autoBusy = false, autoHeldBy = "stop", autoAsOf = null, autoSaid = null;
 let autoLast = Date.now(), autoGot = Date.now(), autoSeen = Date.now();
 try { autoOn = localStorage.getItem(AUTO_KEY) !== "off"; } catch (e) { /* a browser that keeps nothing: on */ }
-const autoBody = s => { if (!s) return ""; const {as_of, github, reading, reading_failed, progress, gaveUp, ...rest} = s; return JSON.stringify(rest); };      // what the floor shows: the same reading made again is the same floor
+// IS IT THE SAME FLOOR? What a `state` answer carries, on every kind of server (status.gather's report; app.Projects
+// adds `github`, `reading`, `reading_failed` and `stands`; a server whose copies share a store adds `serial` and
+// `progress`; the page itself adds `gaveUp`), sorted into what describes the floor and what describes the reading.
+// Only the floor's keys, NAMED, are compared: a key a server adds later is not compared until it is named here
+// (tests/test_refresh_by_itself.py fails on a key in neither list, so it cannot be added unseen). Within the floor,
+// words that only say how long ago something was (AUTO_AGEING) change at every reading of a floor where nothing
+// happened: they are not a change. They are taken up quietly with the reading, and drawn when the floor next
+// changes or a window is opened.
+const AUTO_FLOOR = ["repository", "days", "rules", "review_station", "unattended", "note", "open", "accepted", "closed", "open_cut_short", "closed_cut_short", "lines", "hoppers", "summary", "stands"];
+const AUTO_READING = ["as_of", "github", "reading", "reading_failed", "progress", "serial", "gaveUp"];      // when it was made, what it cost, whether a newer one is being made, its number on a shared store
+const AUTO_AGEING = ["waited", "ago", "waited_hours", "oldest_hours", "oldest_waited_hours"];      // "waiting 3 hours", "48 min" ago, a batch's hours: the same floor, read later
+const autoFloor = (s, ageing) => s ? JSON.stringify(AUTO_FLOOR.map(k => s[k] === undefined ? null : s[k]), (k, v) => !ageing && AUTO_AGEING.includes(k) ? undefined : v) : "";
+function autoSame(a, b) {
+  // "same": nothing on the floor differs; "aged": only how long ago things were; "changed": the floor itself.
+  return autoFloor(a, false) !== autoFloor(b, false) ? "changed" : autoFloor(a, true) !== autoFloor(b, true) ? "aged" : "same";
+}
 function autoHold() {
   // Why nothing is asked now: "" when it may be. "stop": nothing is planned until that changes (it is planned again
   // then); anything else: looked at again in AUTO_LATER, asking nothing.
-  if (!autoOn || autoPaused || document.hidden || !project || !state || document.getElementById("refresh").hidden) return "stop";
+  if (!autoOn || autoPaused || document.hidden || !project || !state || autoAway()) return "stop";
   if (reading || autoBusy || watching || state.reading) return "busy";
   if (playing || at != null) return "history";              // not swapped under somebody watching the history: "Back to now" and the page carries on
   if (wins().some(d => d.dataset.deciding)) return "deciding";      // nothing is drawn again under a decision being confirmed
@@ -3092,6 +3111,10 @@ function autoHold() {
   if (on && ["stage", "log", "transit-below"].some(id => { const box = document.getElementById(id); return box && box !== on && box.contains(on); }) && keyed()) return "keyboard";
   return "";
 }
+// No floor shown: signed out, no project open, still looking, or the project not set up. Nothing is planned then,
+// and "Read again" (or the page loaded afresh) is how it begins again.
+const autoAway = () => document.getElementById("refresh").hidden || ["notsetup", "signin", "nofloor", "looking"].some(id => { const e = document.getElementById(id); return e && !e.hidden; });
+function autoStop() { clearTimeout(autoTimer); autoTimer = null; autoSay(); }
 function autoWait() {
   // From now until the next ask: a little after the reading shown lapses (its own time, `as_of`, or when the page
   // was given it, whichever is sooner), at once if it already has; never sooner than AUTO_SOONEST after the last ask.
@@ -3114,15 +3137,20 @@ function autoPlan() {
 }
 function autoSay() {
   const box = document.getElementById("auto"), said = document.getElementById("auto-said"), minutes = ms => plural(Math.round(ms / 60000), "minute");
-  box.hidden = !state || document.getElementById("refresh").hidden;
+  box.hidden = !state || autoAway();
   document.getElementById("auto-on").checked = autoOn;
-  said.textContent = !autoOn ? "" : autoPaused ? "paused: press “Read again” to carry on"
+  const words = !autoOn ? "" : autoPaused ? "paused: press “Read again” to carry on"
     : autoFailures ? "could not check just now: trying again in " + minutes(Math.min(AUTO_MOST, AUTO_EVERY * 2 ** autoFailures))
     : playing || at != null ? "waits while the history is shown" : "every " + minutes(AUTO_EVERY);
+  if (said.textContent !== words) said.textContent = words;      // a status is written only when its words change: some screen readers say again whatever is written
 }
 function autoFailed(why) {
-  // What is shown is kept, and said to be; the next ask waits twice as long as the last, up to AUTO_MOST.
+  // What is shown is kept, and said to be; the next ask waits twice as long as the last, up to AUTO_MOST. The
+  // server's own words when it gave any, as a sentence; the page's own when it did not (the network, an answer
+  // that was not the server's).
   autoFailures++;
+  why = String(why || "").trim() || "The server could not be reached, or its answer could not be read.";
+  if (!/[.!?…]$/.test(why)) why += ".";
   autoSaid = notice("Could not check for a newer reading just now: " + why + " What is shown is kept, and it is asked again in " + plural(Math.round(Math.min(AUTO_MOST, AUTO_EVERY * 2 ** autoFailures) / 60000), "minute") + ".", false);
 }
 function autoFine() {
@@ -3143,9 +3171,12 @@ async function autoAsk() {
   try {
     const fresh = await api("projects/" + project + "/state");
     if (moved()) return;
-    if (fresh.reading_failed) return autoFailed(fresh.reading_failed);
-    autoFine();
-    if (autoBody(fresh) !== autoBody(shown)) {
+    // A newer reading could not be made: said, and backed off. But a kept reading newer than the one shown (another
+    // person's, or one made since) is still taken up.
+    const failed = fresh.reading_failed, newer_ = !failed || String(fresh.as_of || "") > String(shown.as_of || "");
+    if (!failed) autoFine();
+    const same = newer_ ? autoSame(fresh, shown) : "same";
+    if (same === "changed") {
       const again = await api("projects/" + project + "/history");
       if (moved()) return;
       // Drawn again as any newer reading is (takeUp): the floor stays where it is on the screen, the crates in both
@@ -3155,14 +3186,16 @@ async function autoAsk() {
       takeUp({...fresh, reading: false}, again);
       log.scrollTop = down;
       for (const d of open) if (d.isConnected && !d.querySelector(".stale")) d.querySelector("h3").after(el("p", "warn stale", "The floor has been read again since this window was opened. Close it and open it again to see it as it is now."));
-    } else if (fresh.as_of !== shown.as_of || JSON.stringify(fresh.github) !== JSON.stringify(shown.github)) { state = {...fresh, reading: false}; stamp(); }      // the same floor: only the reading's time changes
+    } else if (newer_ && (same === "aged" || fresh.as_of !== shown.as_of || JSON.stringify(fresh.github) !== JSON.stringify(shown.github))) { state = {...fresh, reading: false, reading_failed: null}; stamp(); }      // the same floor: only the reading's time changes on the page
+    if (failed) return autoFailed(failed);
     if (fresh.reading) autoNewer(fresh.progress);
   } catch (e) {
     if (moved()) return;
     if (e.signIn) { autoPaused = true; return askToSignIn(); }
     if (e.gone) { autoPaused = true; if (me && me.sign_in && await closedToMe()) return leaveFloor(); return notice(String(e.message || e), true); }
+    if (e.notSetUp) { notSetUp(e.guide); return autoStop(); }      // the page's own card, which says to press "Read again" once the file is merged
     if (e.reading) return autoNewer(e.progress);
-    autoFailed(String(e.message || e));                      // cannot answer just now (503), every copy busy (429), the network
+    autoFailed("signIn" in e ? e.message : "");             // the server's words (503 "cannot answer just now"); else the network, every copy busy (429), an answer that was not JSON
   } finally { autoBusy = false; autoPlan(); }
 }
 function autoWake() { autoPaused = false; autoFailures = 0; autoSeen = Date.now(); }
@@ -3192,6 +3225,7 @@ document.getElementById("refresh").addEventListener("click", () => { pause(); at
 // and for no longer than the code lasts.
 let oneClick = false;
 function askToSignIn() {
+  autoStop();
   if (state || document.getElementById("nofloor").hidden === false) { briefly("factory.ended", endedWhy || "1"); return location.reload(); }      // a session that ended: nothing of it stays in the page
   hideFloor();
   document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("foot").textContent = "Nothing is shown until you have signed in.";

@@ -3163,6 +3163,19 @@ function autoNewer(progress) {
   state = {...state, reading: true, progress}; stamp();
   tries = 0; lookBegan = Date.now(); clearTimeout(newer); newer = setTimeout(lookForNewer, waitFor(0));
 }
+function autoAged(fresh) {
+  // The same floor, read later: only words of how long ago differ ("waiting 2 hours", a batch's oldest). The page
+  // shows the new ones so that they agree with "as of", and nothing else happens: the floor is drawn again in place
+  // from the reading, with the history already held (nothing in it can have changed), set down with no motion
+  // whatever the motion setting, held where it is on the screen; no window is touched or marked (a window keeps the
+  // words it opened with: opened again, it has the new ones), and the status says nothing new.
+  const log = document.getElementById("log"), down = log.scrollTop;
+  running++;
+  const draw = () => { state = {...fresh, reading: false, reading_failed: null}; build(); stamp(); };
+  if (drawingIs("transit")) draw(); else keeping(() => svg ? partY("main") : 0, draw);      // (as takeUp holds each drawing)
+  snap();                                                   // not snap(true): nothing rides
+  log.scrollTop = down;
+}
 async function autoAsk() {
   autoTimer = null;
   if (Date.now() - autoSeen >= AUTO_IDLE || autoHold()) return autoPlan();
@@ -3186,7 +3199,8 @@ async function autoAsk() {
       takeUp({...fresh, reading: false}, again);
       log.scrollTop = down;
       for (const d of open) if (d.isConnected && !d.querySelector(".stale")) d.querySelector("h3").after(el("p", "warn stale", "The floor has been read again since this window was opened. Close it and open it again to see it as it is now."));
-    } else if (newer_ && (same === "aged" || fresh.as_of !== shown.as_of || JSON.stringify(fresh.github) !== JSON.stringify(shown.github))) { state = {...fresh, reading: false, reading_failed: null}; stamp(); }      // the same floor: only the reading's time changes on the page
+    } else if (newer_ && same === "aged") autoAged(fresh);
+    else if (newer_ && (fresh.as_of !== shown.as_of || JSON.stringify(fresh.github) !== JSON.stringify(shown.github))) { state = {...fresh, reading: false, reading_failed: null}; stamp(); }      // the same floor: only the reading's time changes on the page
     if (failed) return autoFailed(failed);
     if (fresh.reading) autoNewer(fresh.progress);
   } catch (e) {

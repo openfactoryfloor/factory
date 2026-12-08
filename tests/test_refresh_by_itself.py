@@ -77,6 +77,14 @@ class Page(unittest.TestCase):
         self.assertIn('wins().some(d => d.dataset.deciding)', BLOCK)
         self.assertIn('document.getElementById("auto").hidden = true;', function("hideFloor"))
 
+    def test_a_floor_that_only_aged_is_drawn_again_in_place_with_no_motion_no_history_and_no_window_marked(self):
+        aged = "\n".join(line.split("//")[0] for line in function("autoAged").splitlines())      # its code, not its comments
+        self.assertIn("snap();", aged)
+        self.assertNotIn("snap(true)", aged)
+        for never in ("api(", "takeUp(", "stale", "wins(", "notice("):
+            self.assertNotIn(never, aged, never)
+        self.assertIn("keeping(", aged)                                         # held where it is on the screen
+
     def test_the_watch_after_a_decision_is_as_it_was(self):
         self.assertIn('let fresh = await api("projects/" + project + "/state?watch=1");', function("watchOn"))
         self.assertIn("watching = {what, shows, until: Date.now() + 12 * 60 * 1000};", function("watchFor"))
@@ -116,6 +124,11 @@ function notSetUp(guide) { setUp++; els["notsetup"].hidden = false; }
 function notice(text, stop) { said.push(text); const n = {isConnected: true, text}; return text ? n : null; }
 function stamp() { stamped++; autoPlan(); }
 function takeUp(fresh, again) { drawn++; state = fresh; past = again; stamp(); }
+let svg = null, running = 0, builds = 0, shownAges = [], snaps = [];
+const drawingIs = name => false, partY = () => 0;
+function keeping(still, draw) { draw(); }
+function build() { builds++; shownAges.push(state.open && state.open[0] ? state.open[0].waited : null); }      // what the drawing would show
+function snap(moving) { snaps.push(moving === true); }
 function lookForNewer() { looked.push(now); }
 function askToSignIn() { signedIn++; }
 async function closedToMe() { return false; }
@@ -323,11 +336,16 @@ class Runs(unittest.TestCase):
           const numbered = () => ({...floor(1, now), serial: ++n, github: {last_reading: {paid: n}}, open: [{number: 1, waited: n + " min", since: "2026-12-08T11:00:00Z"}]});
           show(numbered());
           answer = path => path.endsWith("/history") ? {steps: []} : numbered();
-          const before = stamped;
+          const before = stamped, firstWrites = writes; open = [{dataset: {}, isConnected: true, querySelector: () => null, marked: 0}];
+          const heldPast = past = {steps: ["kept"]};
           await advance(60 * 60 * 1000);
-          console.log(JSON.stringify({drawn, history: asked.filter(p => p.endsWith("/history")).length, asks: asked.length, restamped: stamped - before, serial: state.serial, waited: state.open[0].waited}));
+          console.log(JSON.stringify({drawn, history: asked.filter(p => p.endsWith("/history")).length, asks: asked.length, restamped: stamped - before, serial: state.serial, waited: state.open[0].waited,
+            builds, shownAges, moved: snaps.some(Boolean), statusWrites: writes - firstWrites, samePast: past === heldPast}));
         """)
-        self.assertEqual((out["drawn"], out["history"]), (0, 0))                   # not redrawn, and the history not asked for
+        self.assertEqual((out["drawn"], out["history"], out["samePast"]), (0, 0, True))      # not taken up as a change, the history not asked for and the one held kept
+        self.assertEqual(out["builds"], out["asks"])                               # drawn again in place at each newer reading,
+        self.assertEqual(out["shownAges"], [f"{n + 2} min" for n in range(out["asks"])])      # showing the newer ages each time
+        self.assertEqual((out["moved"], out["statusWrites"]), (False, 0))          # with nothing riding, and the status not said again
         self.assertTrue(9 <= out["asks"] <= 11, out)                               # about one ask every five and a half minutes
         self.assertGreaterEqual(out["restamped"], out["asks"])                     # each time, only "as of" (and what it cost) is said again
         self.assertEqual(out["serial"], out["asks"] + 1)                           # the newest reading is the one kept, ages and all

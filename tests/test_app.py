@@ -378,7 +378,7 @@ class Page(unittest.TestCase):
         self.assertEqual(page.count("<script"), 2)                   # the page's own, and the few lines in its head that put on a person's own theme (factory/themes.py)
         self.assertNotIn(' src="', page)
         self.assertIn('fetch("/api/v1/" + path)', page)
-        self.assertNotIn("setInterval", page)                        # it never reads GitHub by itself, and nothing ticks
+        self.assertNotIn("setInterval", page)                        # nothing ticks: what the page asks by itself, each ask plans the next (tests/test_refresh_by_itself.py)
         for needed in ("function route(", "function ride(", "ResizeObserver", 'id="log"', '"#" + c.n', "function holdingBay(", "rework loop", "scrollTop", "async function journey(", "async function verdict(", "binned", "pull requests", "function follow(", "function relayout(", "async function lookForNewer(", "function happenedAt(", "function closeDrawer(", "function closeWin(", 'id="shade"', 'id="wins"', "landed in the bin", "s.step === \"stopped\""):
             self.assertIn(needed, page, needed)                      # crates ride the belts; the line fits the window; the history can be read
         self.assertNotIn("scrollIntoView", page)                     # playing never moves the page: only the history's own box scrolls

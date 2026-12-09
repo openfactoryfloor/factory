@@ -130,7 +130,8 @@ An attempt is good once: a callback that carries its `state` spends it, whatever
 1. A cookie the server reads sent twice (`__Host-factory_session=A; __Host-factory_session=B`, or the same twice, or once in each of two headers) is taken as not sent: the request is answered as from somebody not signed in (0.102.0 took the last). The same for an attempt's cookie: the way back from GitHub then says this browser did not begin a sign-in.
 2. A second `Cookie` header is read (0.102.0 read the first only, so a session cookie in the second was not seen on the always-on server; on Lambda, where AWS gathers them, it was).
 3. A quoted value is not unquoted: `__Host-factory_session="…"` names no session (0.102.0 took the quotes away).
-4. A part the standard parser could not read (a word with no `=`, a value with a space, a double quote or a character beyond plain ASCII) no longer hides the rest of the header: the other cookies are read (0.102.0 read none at all from that header). The part itself is skipped, or read as not sent.
+4. A part the standard parser could not read (a word with no `=`, a value with a double quote or a character beyond plain ASCII) no longer hides the rest of the header: the other cookies are read (0.102.0 read none at all from that header). The part itself is skipped, or read as not sent.
+5. A space or tab inside a part does not begin another cookie: `a=b c=d` is one part, whose value is not a cookie's value, so it is read as not sent (0.102.0 read it as two cookies).
 
 A browser sends none of these of itself: it holds one cookie of each name here, the floor's values are plain letters, digits, `-` and `_`, and it sends them in one header.
 

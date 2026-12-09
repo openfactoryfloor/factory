@@ -107,13 +107,13 @@ The building is drawn at once, from the factory file. The floor is shown at once
 
 The app ships three:
 
-- **Classic**, the look the floor has always had: light on a light device and dark on a dark one, following the device.
+- **Classic**, the look the floor had until 0.103.1: light on a light device and dark on a dark one, following the device.
 - **Control room**, dark on every device, in the colours of the Open Factory Floor sites.
-- **Transit** (from 0.92.0), the floor drawn as a transit map ([below](#the-transit-floor)), light or dark following the device, set in Inter and IBM Plex Mono, which the app ships and serves itself. Its colours say which line is which, amber says a person is needed and nothing else, and red is the rework loop and nothing else; every fact and every count is the same as on the factory drawing.
+- **Transit** (from 0.92.0; the default from 0.103.1), the floor drawn as a transit map ([below](#the-transit-floor)), light or dark following the device, set in Inter and IBM Plex Mono, which the app ships and serves itself. Its colours say which line is which, amber says a person is needed and nothing else, and red is the rework loop and nothing else; every fact and every count is the same as on the factory drawing.
 
-**The floor's own theme** is chosen by whoever runs it: `--theme control-room` (or the setting `FACTORY_THEME=control-room`). Without it a floor is Classic. A name the app does not ship is refused when the app starts, in words, and nothing is started.
+**The floor's own theme** is chosen by whoever runs it: `--theme control-room` (or the setting `FACTORY_THEME=control-room`). Without it a floor is Transit (from 0.103.1; Classic before): `--theme classic` keeps the look a floor had before. A name the app does not ship is refused when the app starts, in words, and nothing is started.
 
-**Your own theme.** At the foot of the page, "Theme" lists the themes and "Floor default". What you choose there is kept in this browser only, under one name in its storage (`factory.theme`). It is never sent to the server, it changes nothing for anybody else, and it is put on before the floor is drawn, so the page does not flash the other theme first. Choose "Floor default" to go back to the floor's own. A browser that keeps nothing, or that holds a name the app does not ship, shows the floor's own.
+**Your own theme.** At the foot of the page, "Theme" lists the themes and "Default", the floor's own (until 0.103.1 it was called "Floor default"). What you choose there is kept in this browser only, under one name in its storage (`factory.theme`). It is never sent to the server, it changes nothing for anybody else, and it is put on before the floor is drawn, so the page does not flash the other theme first. Choose "Default" to go back to the floor's own. A browser that keeps nothing, or that holds a name the app does not ship, shows the floor's own.
 
 How a theme is made, and the rules every theme is held to, are in [Themes](THEMES.md).
 

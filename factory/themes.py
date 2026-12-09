@@ -13,8 +13,9 @@ The page (app_page.html) carries every theme the app ships, written into it from
     python3 -m factory.themes --check    # says whether the page is up to date with themes.json
 
 so the page is the same bytes whatever theme a floor uses, and the server changes nothing in it but the name of the
-floor's own theme (`page_for`), and that only when the floor's theme is not the first one, classic. A person's own
-choice is made in their browser and never reaches the server.
+floor's own theme (`page_for`), and that only when the floor's theme is not the default, transit (since 0.103.1;
+classic before). Classic stays the first theme, the page's own colours that every other theme is put on over. A
+person's own choice is made in their browser and never reaches the server.
 
 A theme changes how the floor looks, never what it means: go, wait and stop keep their roles in every theme, and the
 tests (tests/test_themes.py) hold every theme to that, and to words that can be read on the ground they sit on. Words
@@ -45,11 +46,12 @@ FONTS = ("mono", "sans")
 # the key); its ink is only for words, so that words can be made readable without moving the signal.
 STATES = ("go", "wait", "stop")
 INKS = tuple(state + "-ink" for state in STATES)
-DEFAULT = "classic"
+FIRST = "classic"              # the first theme: the page's own colours (`:root`), the look the floor had before there were themes
+DEFAULT = "transit"            # the theme a floor has when whoever runs it chose none, and a person sees until they choose (since 0.103.1)
 DRAWING = "factory"            # the drawing of a theme that names none: the floor as it has always been drawn
 KEY = "factory.theme"          # where a person's own choice is kept in their browser (localStorage)
 BEGIN, END = "<!-- THEMES BEGIN", "<!-- THEMES END -->"
-MARK = 'data-theme="classic" data-floor-theme="classic"'
+MARK = f'data-theme="{DEFAULT}" data-floor-theme="{DEFAULT}"'
 
 
 class ThemeError(ValueError):
@@ -138,9 +140,11 @@ def checked(data) -> dict:
             for token in wanted:
                 if not isinstance(colours[token], str) or not COLOUR.fullmatch(colours[token]):
                     raise ThemeError(f"The theme {name}'s {variant} {token} is a colour written #rrggbb in lower case: {colours[token]!r} is not.")
+    if DEFAULT not in seen:
+        raise ThemeError(f"themes.json has the theme a floor has when nobody chose another, {DEFAULT}.")
     first = data["themes"][0]
-    if first["name"] != DEFAULT or not all(v in first for v in VARIANTS) or first.get("drawing", DRAWING) != DRAWING:
-        raise ThemeError("The first theme is classic, with a light and a dark set of colours: it is the one a floor has when nobody chose another.")
+    if first["name"] != FIRST or not all(v in first for v in VARIANTS) or first.get("drawing", DRAWING) != DRAWING:
+        raise ThemeError("The first theme is classic, with a light and a dark set of colours: the page's own, that every other theme is put on over.")
     return data
 
 
@@ -224,8 +228,8 @@ def written(page: str, data: dict | None = None) -> str:
 
 
 def page_for(page: bytes, name: str, data: dict | None = None) -> bytes:
-    """The page as a floor whose own theme is `name` serves it. Classic: the page as it is, byte for byte. Any
-    other: the one place that names the floor's theme names it instead. Only a name the app ships is taken."""
+    """The page as a floor whose own theme is `name` serves it. The default, transit: the page as it is, byte for
+    byte. Any other: the one place that names the floor's theme names it instead. Only a name the app ships is taken."""
     if name not in names(data):
         raise ThemeError(f"There is no theme called {name!r}.")
     if name == DEFAULT:

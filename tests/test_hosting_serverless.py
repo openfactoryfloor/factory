@@ -1946,6 +1946,9 @@ class Themes(unittest.TestCase):
         self.assertEqual(env_of(cloud)["FACTORY_THEME"], "control-room")
         code, said = run(cloud, *made)
         self.assertEqual(code, 0, said)
+        self.assertNotIn("--theme", said)                                # none given: nothing to say
+        code, said = run(cloud, *made, "--theme", "classic")
+        self.assertEqual(code, 0, said)
         self.assertIn("so --theme was not used", said)
         self.assertEqual(env_of(cloud)["FACTORY_THEME"], "control-room")
         cloud = Cloud()

@@ -667,7 +667,7 @@ class ThePage(unittest.TestCase):
         self.assertIn("<title>Open Factory Floor</title>", self.page)
         self.assertIn("<h1>Open Factory Floor</h1>", self.page)
         self.assertNotIn("The factory floor</", self.page)
-        self.assertIn("No factory floor here is open to you", self.page)       # one project's floor keeps its plain name
+        self.assertIn("No project here is open to you", self.page)
 
     def test_it_asks_which_floors_are_theirs_and_names_the_one_shown_in_the_address(self):
         choose = self.part("function chooseFloor()", "document.getElementById(\"floors\").addEventListener")
@@ -686,7 +686,7 @@ class ThePage(unittest.TestCase):
         self.assertIn('probe.removeAttribute("id"); probe.setAttribute("aria-hidden", "true"); probe.tabIndex = -1;', width)      # never reached by keyboard or read out,
         self.assertIn("probe.remove();", width)                                  # and thrown away
         self.assertIn('pick.style.width = wide ? Math.ceil(wide) + "px" : "";', width)
-        self.assertIn('<select class="project" id="floors" hidden aria-label="Which factory floor"', self.page)      # a real chooser: the keyboard works it as it does any other
+        self.assertIn('<select class="project" id="floors" hidden aria-label="Your project\'s factory floor"', self.page)      # a real chooser: the keyboard works it as it does any other
         self.assertIn("select.project { background: transparent;", self.page)
         self.assertIn("max-width: 100%; box-sizing: border-box; }", self.page)   # a long name still never runs off a narrow window
 

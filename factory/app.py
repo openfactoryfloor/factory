@@ -2996,7 +2996,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                         "table that several copies of this server share, so that they behave as one. Sessions are then kept in the table, every token in it locked by the "
                         "KMS key; without it everything is as it always was, in this one copy's memory (docs/SERVERLESS.md)")
     parser.add_argument("--theme", metavar="NAME", default=os.environ.get("FACTORY_THEME") or themes.DEFAULT, help="the floor's own theme, its colours and fonts, for everybody who "
-                        "has not chosen another for themselves on the page (default: classic). A theme changes how the floor looks, never what it means (docs/THEMES.md)")
+                        "has not chosen another for themselves on the page (default: transit). A theme changes how the floor looks, never what it means (docs/THEMES.md)")
     parser.add_argument("--setup-guide", metavar="URL", default=os.environ.get("FACTORY_SETUP_GUIDE", ""), help="the https address of the setup guide the page points to "
                         f"when a project has no factory file yet (default: {SETUP_GUIDE})")
     parser.add_argument("--projects", metavar="WHERE", default=os.environ.get("FACTORY_PROJECTS", ""), help="with --hosted, --sign-in and --store: `store`, to serve the "

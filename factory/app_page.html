@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="classic" data-floor-theme="classic">
+<html lang="en" data-theme="transit" data-floor-theme="transit">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -305,13 +305,13 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <div id="unattended" class="unattended" role="alert" hidden><strong>Unattended mode is on</strong><span id="unattended-said"></span></div>
 <header>
   <h1>Open Factory Floor</h1>
-  <span class="project" id="project"></span><select class="project" id="floors" hidden aria-label="Which factory floor" title="The factory floors open to you here. Choose one to go to it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span>
+  <span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span>
   <span class="meta"><span id="who"></span><span id="showing" hidden></span><span id="asof"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button></span>
 </header>
 <div id="notices"></div>
 <section id="signin" hidden>
-  <h2>Sign in to see this factory</h2>
-  <p>This copy of Open Factory Floor has no access of its own. Sign in with GitHub and it shows you the factory with your access, and anything you decide here is done on GitHub as you.</p>
+  <h2>Sign in to see your factory</h2>
+  <p>This copy of Open Factory Floor has no access of its own. Sign in with GitHub and it shows you your factory with your access, and anything you decide here is done on GitHub as you.</p>
   <p id="signin-who" hidden></p>
   <p id="signin-kept" hidden></p>
   <p id="signin-ended" hidden>Your sign-in here has ended. Sign in again to carry on.</p>
@@ -324,7 +324,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   </div>
 </section>
 <section id="nofloor" hidden>
-  <h2>No factory floor here is open to you</h2>
+  <h2>No project here is open to you</h2>
   <p id="nofloor-who"></p>
   <p>Ask whoever runs the project for access on GitHub. To come in as somebody else, sign out here and change accounts on github.com.</p>
   <button id="nofloor-out" type="button">Sign out</button>
@@ -336,7 +336,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 </section>
 <section id="notsetup" hidden aria-labelledby="notsetup-title">
   <h2 id="notsetup-title">This project is not set up yet</h2>
-  <p>The factory found no <code>factory.yml</code> on this project's default branch. The floor shows only projects that have one.</p>
+  <p>The factory found no <code>factory.yml</code> on this project's default branch. Only projects that have one are shown.</p>
   <p>Setting a project up is done in its own repository, by a pull request that adds the file. Once that is merged, press “Read again”.</p>
   <p id="notsetup-more" hidden></p>
 </section>
@@ -359,7 +359,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <section id="logbox" hidden><h2>The history, to read</h2><ol id="log"></ol></section>
 <div id="shade" hidden></div>
 <div id="wins"></div>
-<footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written. <span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you. Kept in this browser only: it changes nothing for anybody else, and nothing about what the floor says."></select></span></footer>
+<footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written. <span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you, kept in this browser only."></select></span></footer>
 <script>
 "use strict";
 // Every word that came from a project (a title, a reviewer's note, a label) is put on the page as text, never as markup.
@@ -382,7 +382,7 @@ let fits = true, svg = null, crateLayer = null, outText = null, unsureText = nul
 (() => {
   const pick = document.getElementById("theme"), root = document.documentElement, known = name => THEMES.some(t => t.name === name);
   const floorTheme = known(root.getAttribute("data-floor-theme")) ? root.getAttribute("data-floor-theme") : THEMES[0].name;
-  pick.append(new Option("Floor default (" + THEMES.find(t => t.name === floorTheme).label + ")", ""));
+  pick.append(new Option("Default (" + THEMES.find(t => t.name === floorTheme).label + ")", ""));
   for (const t of THEMES) pick.append(new Option(t.label, t.name));
   let mine = null; try { mine = localStorage.getItem(THEME_KEY); } catch (e) { /* a browser that keeps nothing */ }
   pick.value = known(mine) ? mine : "";
@@ -1827,7 +1827,7 @@ document.getElementById("foldall").addEventListener("click", e => {
 function words() {
   const then = at != null && past && past.steps.length, when = document.getElementById("when"), what = document.getElementById("what"), scrub = document.getElementById("scrub");
   if (then) { const s = past.steps[at]; when.textContent = new Date(s.when).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"}); what.textContent = "Step " + (at + 1) + " of " + past.steps.length + ": " + sentence(s); }
-  else { when.textContent = "now"; what.textContent = past ? (past.steps.length ? plural(past.steps.length, "step") + " recorded since " + new Date(past.from).toLocaleDateString([], {weekday: "long", day: "numeric", month: "short"}) + ". Press play to watch them run, read them below, or click anything on the floor to see it in full." : "Nothing has happened in the last " + plural(past.days, "day") + ".") : ""; }
+  else { when.textContent = "now"; what.textContent = past ? (past.steps.length ? plural(past.steps.length, "step") + " recorded since " + new Date(past.from).toLocaleDateString([], {weekday: "long", day: "numeric", month: "short"}) + ". Press play to watch them run, read them below, or click anything in the drawing to see it in full." : "Nothing has happened in the last " + plural(past.days, "day") + ".") : ""; }
   what.title = what.textContent;                           // all of it, where two lines were not enough
   document.getElementById("history").hidden = !past;
   if (past) { scrub.max = String(Math.max(0, past.steps.length - 1)); scrub.value = String(then ? at : past.steps.length - 1); scrub.disabled = !past.steps.length; }
@@ -2628,7 +2628,7 @@ function transitWords() {
   }
   const showing = document.getElementById("showing"), asof = document.getElementById("asof");
   showing.hidden = !then; asof.hidden = !!then;
-  if (then) { showing.replaceChildren("showing ", el("span", "tr-mono", hm(past.steps[at].when)), " · not live"); showing.title = "This is the floor as it was then. “Now” goes back to the present."; }
+  if (then) { showing.replaceChildren("showing ", el("span", "tr-mono", hm(past.steps[at].when)), " · not live"); showing.title = "Your project as it was then: “Back to now” returns to the present."; }
   trMarks();
 }
 let trMarked = "";
@@ -2724,7 +2724,7 @@ function chooseFloor() {
   // The address's, if it is one of theirs; else the last one chosen here; else the first.
   const asked = named(), ids = floors.map(f => f.id);
   project = [asked, recall()].find(name => ids.includes(name)) || ids[0];
-  if (asked && asked !== project) floorNote = "The floor that link names is not open to you here, or is not one this factory shows. This is " + project + ".";
+  if (asked && asked !== project) floorNote = "The project that link names is not open to you here. This is " + project + ".";
   listFloors();
   if (floors.length < 2) { if (asked && asked !== project) history.replaceState(null, "", location.pathname + location.search); return; }
   remember(project); history.replaceState(null, "", "#" + project);
@@ -2801,7 +2801,7 @@ function looking(words) {
   hideFloor(); briefly("factory.left");
   document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true;
   document.getElementById("foot").textContent = "Nothing is shown yet: no project of yours has been found here so far.";
-  document.getElementById("looking-said").textContent = words || "This floor has looked through some of the repositories you can reach on GitHub, and none of them so far is a project it serves that is open to you. There are more to look through.";
+  document.getElementById("looking-said").textContent = words || "Open Factory Floor has looked through some of the repositories you can reach on GitHub, and none of them so far is a project it serves that is open to you. There are more to look through.";
   document.getElementById("looking").hidden = false;
 }
 async function lookFurther() {
@@ -2813,11 +2813,11 @@ async function lookFurther() {
     for (let i = 0; !floors.length && floorsNext && i < FOLLOW_ON; i++) { const listed = await pageAfter(floorsNext); floors = listed.projects || []; floorsNext = nextOf(listed); }
     if (floors.length) { goToFloor(floors[0].id); return; }      // opened afresh at it: the page then asks for that project by its name
     if (!floorsNext) { document.getElementById("looking").hidden = true; noFloor(); return; }
-    looking("This floor has looked further, and none of the repositories you can reach on GitHub so far is a project it serves that is open to you. There are still more to look through.");
+    looking("Open Factory Floor has looked further, and none of the repositories you can reach on GitHub so far is a project it serves that is open to you. There are still more to look through.");
   } catch (e) {
     if (e.signIn) { document.getElementById("looking").hidden = true; askToSignIn(); return; }
     looking(e.restart ? "The repositories you can reach on GitHub have changed. Load the page again to look from the start."
-      : "This floor could not look further just now: " + String(e.message || e) + " Press “Look further” to try again.");
+      : "Open Factory Floor could not look further just now: " + String(e.message || e) + " Press “Look further” to try again.");
     if (e.restart) floorsNext = null;
   } finally { busy(button, false); button.hidden = !floorsNext; }
 }
@@ -2867,7 +2867,7 @@ function noFloor() {
   hideFloor(); briefly("factory.left");
   document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true;
   document.getElementById("foot").textContent = "Nothing is shown: no project here is open to this account.";
-  document.getElementById("nofloor-who").textContent = "You are signed in" + (me && me.login ? " as @" + me.login : "") + ". GitHub does not say that account may work on any project this factory shows, so there is nothing to show you.";
+  document.getElementById("nofloor-who").textContent = "You are signed in" + (me && me.login ? " as @" + me.login : "") + ". GitHub does not say that account may work on any project here, so there is nothing to show you.";
   document.getElementById("nofloor").hidden = false;
 }
 
@@ -2959,7 +2959,7 @@ async function read(again) {
       if (!floors.length && floorsNext) { looking(); button.disabled = false; reading = false; document.getElementById("play").disabled = false; return; }
       if (!floors.length) { const none = new Error("No project here is open to you."); none.noFloor = true; throw none; }
       chooseFloor();
-      if (briefly("factory.left")) floorNote = floorNote || "The floor you were on is no longer open to you. This is " + project + ".";
+      if (briefly("factory.left")) floorNote = floorNote || "The project you were on is no longer open to you. This is " + project + ".";
     }
     if (!shape) { shape = await api("projects/" + project + "/describe"); build(); }
     if (!access) whoIsLooking();
@@ -2979,7 +2979,7 @@ async function read(again) {
     }
     state = fresh; at = null; build();
     past = await api("projects/" + project + "/history");
-    notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : state.open_cut_short ? "This project has more open changes than were read: the floor shows the newest."
+    notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : state.open_cut_short ? "This project has more open changes than were read: the newest are shown."
       : state.hoppers && state.hoppers.cut_short ? "This project has more waiting requests than were read: the hoppers show the first of them." : floorNote, !!state.reading_failed);
     floorNote = "";
     stamp(); writeLog(); snap(); document.getElementById("cost").hidden = false;
@@ -3198,7 +3198,7 @@ async function autoAsk() {
       const log = document.getElementById("log"), down = log.scrollTop, open = wins();
       takeUp({...fresh, reading: false}, again);
       log.scrollTop = down;
-      for (const d of open) if (d.isConnected && !d.querySelector(".stale")) d.querySelector("h3").after(el("p", "warn stale", "The floor has been read again since this window was opened. Close it and open it again to see it as it is now."));
+      for (const d of open) if (d.isConnected && !d.querySelector(".stale")) d.querySelector("h3").after(el("p", "warn stale", "Your project has been read again since this window was opened: close it and open it again to see it now."));
     } else if (newer_ && same === "aged") autoAged(fresh);
     else if (newer_ && (fresh.as_of !== shown.as_of || JSON.stringify(fresh.github) !== JSON.stringify(shown.github))) { state = {...fresh, reading: false, reading_failed: null}; stamp(); }      // the same floor: only the reading's time changes on the page
     if (failed) return autoFailed(failed);

@@ -343,7 +343,7 @@ class Copy:
             self.told.clear()
             served_here = "the projects kept as records in its store" if app.listed(made) else ", ".join(app.every_one(made.serving))      # (A WALK on the fixed list)
             self.say(f"The factory floor for {served_here} answers at https://{made.site.host}/ on AWS Lambda. People sign in with GitHub "
-                     f"({'one click' if made.one_click else 'a code to type'}). Readings and cost reports are left to be done by a run of this function of their own.")
+                     f"({'one click, begun by itself when somebody arrives with no sign-in' if getattr(made, 'auto', False) else 'one click' if made.one_click else 'a code to type'}). Readings and cost reports are left to be done by a run of this function of their own.")
             return True
         except BaseException as e:  # noqa: BLE001  whatever went wrong (argparse leaves by SystemExit), this copy answers nothing
             self._tell("build", f"This copy could not be built ({type(e).__name__}). Every request is answered 503 until it can be; it tries again in a quarter of a minute.")

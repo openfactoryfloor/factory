@@ -1851,6 +1851,22 @@ SAFE_SECONDS = 120               # ...but not in its first two minutes, which ar
                                  # full and every unfinished sign-in is that young, or everybody is signed in, a newcomer
                                  # is turned away.
 
+# SIGNING IN BY ITSELF (`--sign-in-auto on`, FACTORY_SIGN_IN_AUTO=on: docs/APP.md, "Signing in by itself"). Off unless
+# an operator asks for it, and only on a hosted floor that signs people in with one click. With it on, a person's own
+# visit to the floor's page, from a browser with no sign-in here and nothing that says to wait, begins the one-click
+# sign-in by itself (`handler`: its answer to "/", and `_by_itself`). Everything else is as it always was.
+AUTO_COOKIE = "factory_auto"     # as `__Host-factory_auto`: whether this browser may be taken to GitHub by itself now. Its value is one of the
+                                 # fixed words below, never anything of anybody's; Secure, HttpOnly, SameSite=Lax, Path=/
+AUTO_TRY = 60                    # "try": given by the page's address, for the one step to /signin/auto that follows at once. Only it lets that step begin
+AUTO_REST = 12 * 3600            # "rest": a sign-in was begun by itself, or one came back refused or failed: the button, not another one by itself, for this long
+AUTO_OUT = RENEWED_SECONDS       # "out": signed out here: for as long as a sign-in may last
+                                 # ("in": signed in: for as long as that session has left)
+AUTO_MOST = 2                    # sign-ins begun by themselves for one caller in ten minutes; each counts within the caller's Callers allowance too
+AUTO_HOUSE = 150                 # one is begun only while fewer than this many of the MAX_SESSIONS places are taken, and it never puts anybody out
+AUTO_BUSY = "This floor begins no sign-in by itself while it is this busy."      # (never shown: the person is given the page with its button)
+AUTO_SAID = "This floor takes people to GitHub to sign in as soon as they arrive. It will not take this browser there by itself again for twelve hours: to sign in now, press “Try again”."
+NOT_A_VISIT = ("Sec-Purpose", "Purpose", "X-Purpose", "X-Moz")      # a browser fetching ahead (prefetch, prerender) says so in one of these
+
 
 class SignIns:
     """The people signed in to a server that has no access of its own (`--sign-in`), and those part-way through.
@@ -2019,18 +2035,28 @@ class SignIns:
     def _lapsed(self) -> list:
         return [sid for sid, held in self.signed.items() if held.get("token_until") is not None and self.clock() >= held["token_until"]]
 
-    def _room_for_one(self) -> None:
-        """Is there a place, or one that may be taken? Looked at before GitHub is asked for anything."""
+    def _room_for_one(self, auto: bool = False) -> None:
+        """Is there a place, or one that may be taken? Looked at before GitHub is asked for anything. `auto`: for a
+        sign-in begun by itself, which takes a place only while fewer than AUTO_HOUSE are taken, and none from anybody."""
         with self.lock:
             self._sweep()
+            if auto and len(self.pending) + len(self.signed) >= AUTO_HOUSE:
+                raise signin.SignInError(AUTO_BUSY)
             if len(self.signed) >= MAX_SESSIONS and not self._lapsed():
                 raise signin.SignInError("Too many people are signed in to this server at once. Try again later.")
             if len(self.pending) + len(self.signed) >= MAX_SESSIONS and not self._stale() and not self._lapsed():
                 raise signin.SignInError("Too many people are signing in to this server at once. Try again in a couple of minutes.")
 
-    def _take(self, held: str, wait: dict) -> None:
-        """Take a place for a sign-in that has begun, or raise: the house is full."""
+    def _take(self, held: str, wait: dict, auto: bool = False) -> None:
+        """Take a place for a sign-in that has begun, or raise: the house is full. `auto`: a sign-in begun by
+        itself, which never makes room by putting anybody out, and takes a place only below AUTO_HOUSE."""
         with self.lock:
+            if auto:
+                self._sweep()
+                if len(self.pending) + len(self.signed) >= AUTO_HOUSE:
+                    raise signin.SignInError(AUTO_BUSY)
+                self.pending[held] = wait
+                return
             # Full: the oldest stale sign-in is let go, and this one has its place. Whoever was part-way through it
             # is told it has lapsed, and begins again. Nobody signed in with a good token is ever put out, and
             # nobody in the first SAFE_SECONDS of signing in: if no place can be had (the house filled while GitHub
@@ -2064,14 +2090,15 @@ class SignIns:
                          "until": self.clock() + found["expires_in"]})
         return sid, {k: found[k] for k in ("user_code", "verification_uri", "interval", "expires_in")}
 
-    def start(self) -> tuple[str, str]:
+    def start(self, auto: bool = False) -> tuple[str, str]:
         """With one click: (what the browser is given to hold, to tie it to this sign-in; where to send it on GitHub).
-        The `state` GitHub will send back and the verifier of the puzzle (PKCE) stay here, for ATTEMPT_SECONDS."""
+        The `state` GitHub will send back and the verifier of the puzzle (PKCE) stay here, for ATTEMPT_SECONDS.
+        `auto`: begun by itself (AUTO_HOUSE); the attempt is otherwise the very same, and so is its way back."""
         if not self.one_click:
             raise signin.SignInError("This server signs people in with a code.")
-        self._room_for_one()
+        self._room_for_one(auto=auto)
         state, (verifier, puzzle), held = secrets.token_urlsafe(32), signin.challenge(), secrets.token_urlsafe(32)
-        self._take(held, {"web": True, "state": state, "verifier": verifier, "began": self.clock(), "until": self.clock() + ATTEMPT_SECONDS})
+        self._take(held, {"web": True, "state": state, "verifier": verifier, "began": self.clock(), "until": self.clock() + ATTEMPT_SECONDS}, auto=auto)
         return held, signin.authorize_url(self.client_id, self.redirect, state, puzzle)
 
     def _door(self, token: str) -> tuple[object, str]:
@@ -2452,26 +2479,47 @@ SIGN_IN_SAID = {
 }
 
 
-def said_page(title: str, words: list[str], ways=AGAIN, go: str = "") -> bytes:
+# THE PROJECT ASKED FOR, on a floor that signs people in by itself. A link to one floor (`/#OWNER/REPO`) that begins
+# a sign-in by itself carries its fragment through the redirects (a browser keeps it when a redirect's Location has
+# none), to the page GitHub sends the browser back to, when GitHub sends it back at once; that page then goes to
+# "/", which has none. So the page that says "Signed in" keeps the name, if it is a project's name by the very rule
+# the floor's page has (its FLOOR, and PROJECT here: tests/test_sign_in_auto.py keeps the three in step), where the
+# floor's page keeps the floor last chosen in this browser (`factory.floor`). The floor's page then opens it as it
+# opens the one remembered, only if it is open to the person. It is the browser's alone: nothing from the address
+# reaches the server, and where the browser goes next is "/", whatever it held.
+KEEP_FLOOR = ('try { var asked = decodeURIComponent(location.hash.slice(1)); '
+              'if (/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/.test(asked)) localStorage.setItem("factory.floor", asked); } '
+              'catch (e) { /* kept or not, the floor opens */ } ')
+
+
+def said_page(title: str, words: list[str], ways=AGAIN, go: str = "", keep_floor: bool = False) -> bytes:
     """One of the sign-in's small pages: what happened, in words, and where to go next. `go` sends the browser on
-    by itself (to this server's own page, never anywhere a request named)."""
+    by itself (to this server's own page, never anywhere a request named). `keep_floor`: first keep the project the
+    address's fragment names, in this browser only (KEEP_FLOOR)."""
     text = lambda t: html.escape(str(t), quote=True)      # noqa: E731
     return SAID_PAGE.format(title=text(title), words="\n".join(f"<p>{text(w)}</p>" for w in words),
                             ways=" ".join(f'<a class="go" href="{text(to)}">{text(label)}</a>' for to, label in ways),
                             go=f'\n<meta http-equiv="refresh" content="0;url={text(go)}">' if go else "",
-                            script=f"<script>location.replace({json.dumps(go)});</script>" if go else "").encode("utf-8")
+                            script=f"<script>{KEEP_FLOOR if keep_floor else ''}location.replace({json.dumps(go)});</script>" if go else "").encode("utf-8")
 
 
 def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None, site: Site | None = None, callers: Callers | None = None, proxied: bool = True,
-            guide: str = SETUP_GUIDE, not_served: str = ""):
+            guide: str = SETUP_GUIDE, not_served: str = "", auto: bool = False, auto_callers=None):
     """The request handler. `proxied`: there may be a proxy of ours in front, whose X-Forwarded-For says who is
     calling when the connection comes from where such a proxy is (`caller`). False where whoever hands the request
     over states the caller's address itself (AWS Lambda, on_lambda.py): then no header is ever believed about it.
     `guide`: the setup guide the page points to for a project that is not set up yet (`setup_guide`).
-    `not_served`: on a listed floor, where to read how to have a project served there (`not_served_link`), or ""."""
+    `not_served`: on a listed floor, where to read how to have a project served there (`not_served_link`), or "".
+    `auto`: sign people in by itself (`--sign-in-auto on`), only on a hosted floor that signs people in with one
+    click; `auto_callers`, how often each caller may have that done (AUTO_MOST; shared.Callers where copies share a store)."""
     site = site or Site()
     callers = callers or (Callers() if site.hosted else None)
     one_click = bool(signins is not None and signins.one_click and site.hosted)
+    if auto and not one_click:
+        raise ValueError("A floor signs people in by itself only when it is hosted and signs people in with one click.")
+    auto_on = bool(auto)
+    auto_callers = auto_callers or (Callers(most=AUTO_MOST) if auto_on else None)
+    auto_cookie = "__Host-" + AUTO_COOKIE
     # A listed floor says so in /me, with the link it was given, so that the page uses its own words for somebody
     # none of whose projects is served here. Nothing is added on the fixed list.
     by_records = {"listed": True, **({"not_served_link": not_served} if not_served else {})} if signins is not None and listed(signins) else {}
@@ -2509,9 +2557,9 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             seconds, survives = signins.lasting(sid)
             return {"sign_in_lasts": seconds, "sign_in_survives_restart": survives}
 
-        def _json(self, code: int, body: dict, cookie: str | None = None, lasts: int | None = None) -> None:
+        def _json(self, code: int, body: dict, cookie: str | None = None, lasts: int | None = None, more: tuple = ()) -> None:
             self._cookie, self._lasts = cookie, lasts
-            self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
+            self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), more)
 
         def _send(self, code: int, kind: str, body: bytes, more: tuple = (), cache: str = "no-store") -> None:
             self.send_response(code)
@@ -2546,7 +2594,54 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
         def _said(self, code: int, title: str, words: list[str], ways=AGAIN, go: str = "", cookie: str | None = None, more: tuple = (), lasts: int | None = None) -> None:
             self._cookie, self._lasts = cookie, lasts
             # (No address is passed on from these pages: the one GitHub sent the browser back to carries its code.)
-            self._send(code, "text/html; charset=utf-8", said_page(title, words, ways, go), (("Referrer-Policy", "no-referrer"), *more))
+            self._send(code, "text/html; charset=utf-8", said_page(title, words, ways, go, keep_floor=auto_on and bool(go)), (("Referrer-Policy", "no-referrer"), *more))
+
+        # SIGNING IN BY ITSELF (`auto_on`). One cookie says whether this browser may be taken to GitHub by itself
+        # now, `__Host-factory_auto`, holding one fixed word: "try" for the one step from the page's address to
+        # /signin/auto; "rest" once a sign-in was begun that way, or one came back refused or failed, or could not
+        # be begun (AUTO_REST); "in" while signed in (as long as the session has left: a visit from another website
+        # brings no SameSite=Strict session cookie, and this one, Lax, says not to begin another); "out" after
+        # signing out (AUTO_OUT). Whatever it holds, a page visit that brings it is shown the page.
+
+        def _mark(self, word: str, seconds) -> tuple[str, str]:
+            return "Set-Cookie", f"{auto_cookie}={word}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={max(0, int(seconds))}"
+
+        def _rest(self) -> tuple:
+            """What a refusal or a failure of a one-click sign-in adds, on a floor that signs people in by itself."""
+            return (self._mark("rest", AUTO_REST),) if auto_on else ()
+
+        def _a_visit(self) -> bool:
+            """Is this a person's own visit to a page: a top-level navigation (Sec-Fetch-Dest: document and
+            Sec-Fetch-Mode: navigate, each sent once), not one a browser makes ahead of time (NOT_A_VISIT)? A
+            browser that sends no Sec-Fetch headers, a frame and a script's fetch are not."""
+            once = lambda name, word: [v.strip().lower() for v in self.headers.get_all(name) or []] == [word]      # noqa: E731
+            return once("Sec-Fetch-Dest", "document") and once("Sec-Fetch-Mode", "navigate") and not any(self.headers.get(name) is not None for name in NOT_A_VISIT)
+
+        def _carries(self, *names) -> bool:
+            """Does the request carry any of these cookies? Looked for in the text as sent, so that a Cookie header
+            that cannot be read counts as carrying them."""
+            sent = " ".join(self.headers.get_all("Cookie") or [])
+            return any(name + "=" in sent for name in names)
+
+        def _by_itself(self) -> None:
+            """/signin/auto: the one step after the page's address gave this browser "try". It begins the one-click
+            sign-in exactly as /signin/start does, except that it signs nobody out, lets go of no attempt, and does
+            nothing at all for a browser that holds a session or an attempt. Every other ending is the floor's page,
+            as anybody is given it; a browser that brought "try" is given "rest" with it, so its next visit is too."""
+            if self._held(auto_cookie) != "try":         # not the floor's own step, or a browser that keeps no cookies: the page, and nothing written
+                return self._send(200, "text/html; charset=utf-8", page)
+            rest = self._rest()
+            if not self._a_visit() or self._carries(site.cookie, attempt_cookie):
+                return self._send(200, "text/html; charset=utf-8", page, rest)
+            # Its own allowance first, so that a sign-in it may not begin costs the caller nothing of theirs; then
+            # the caller's allowance for every sign-in begun, which it counts within.
+            if not auto_callers.allow(self._caller()) or (callers is not None and not callers.allow(self._caller())):
+                return self._send(200, "text/html; charset=utf-8", page, rest)
+            try:
+                held, there = signins.start(auto=True)
+            except signin.SignInError:                   # busy, or the house is full: the page, with its button
+                return self._send(200, "text/html; charset=utf-8", page, rest)
+            return self._send(302, "text/plain; charset=utf-8", b"", (("Location", there), ("Referrer-Policy", "no-referrer"), self._attempt(held), *rest))
 
         def _one_click(self, where: str, query: str) -> None:
             """The one-click sign-in's two visits: off to GitHub (`/signin/start`) and back (`/signin/callback`).
@@ -2556,14 +2651,14 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 if (self.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":
                     return self._said(403, "Begin from the factory's own page", ["A sign-in is begun from this factory's own page, not from another website."], (("/", "Go to the factory"),))
                 if callers is not None and not callers.allow(self._caller()):
-                    return self._said(429, "Too many sign-ins", ["Too many sign-ins were begun from where you are.", "Try again in ten minutes."], (("/", "Back to the factory"),))
+                    return self._said(429, "Too many sign-ins", ["Too many sign-ins were begun from where you are.", "Try again in ten minutes."], (("/", "Back to the factory"),), more=self._rest())
                 was = self._sid()
                 signins.out(was)                             # whoever was signed in from this browser is not any more,
                 signins.drop(self._held(attempt_cookie))     # and a sign-in it began and left gives way to this one
                 try:
                     held, there = signins.start()
                 except signin.SignInError as e:              # the house is full: its own words, which are safe to show
-                    return self._said(503, "Nobody can be signed in just now", [str(e)], (("/", "Back to the factory"),), cookie="" if was else None, more=(self._attempt(),))
+                    return self._said(503, "Nobody can be signed in just now", [str(e)], (("/", "Back to the factory"),), cookie="" if was else None, more=(self._attempt(), *self._rest()))
                 self._cookie = "" if was else None
                 return self._send(302, "text/plain; charset=utf-8", b"", (("Location", there), ("Referrer-Policy", "no-referrer"), self._attempt(held)))
             try:
@@ -2578,22 +2673,27 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             if not how:
                 # Signed in. The session's cookie is `SameSite=Strict`, and this visit was begun by github.com, so
                 # the browser is not simply sent on: it is shown this page, which goes to the floor itself. That
-                # next visit is one this server's own page began.
-                return self._said(200, "Signed in", ["Opening the factory floor…"], (("/", "Open the factory floor"),), go="/", cookie=sid, more=gone, lasts=signins.left(sid))
+                # next visit is one this server's own page began. (On a floor that signs people in by itself, the
+                # browser is told "in" for as long as the session has left.)
+                left = signins.left(sid)
+                return self._said(200, "Signed in", ["Opening the factory floor…"], (("/", "Open the factory floor"),), go="/", cookie=sid,
+                                  more=gone + ((self._mark("in", left),) if auto_on and left else ()), lasts=left)
+            gone += self._rest()
+            paused = [AUTO_SAID] if auto_on else []
             if how == "not_allowed" and listed(signins):
                 # A listed floor: GitHub knows them, and none of the projects they can reach is served here (or GitHub
                 # lets them in to none of those that are). Its words never say GitHub refused them: it may not have.
                 return self._said(403, "This factory is not open to you",
                                   [f"GitHub knows you{' as @' + name if name else ''}. {NOT_SERVED_HERE}",
-                                   "Nothing was signed in. To come in as somebody else, change accounts on github.com first."],
+                                   "Nothing was signed in. To come in as somebody else, change accounts on github.com first.", *paused],
                                   (((not_served, NOT_SERVED_LINK),) if not_served else ()) + AGAIN, more=gone)
             if how == "not_allowed":
                 several = len(every_one(signins.serving)) > 1      # A WALK (how many): a listed floor says this another way, above
                 return self._said(403, "This factory is not open to you",
                                   [f"GitHub knows you{' as @' + name if name else ''}, but does not say you may work on {'any project here' if several else 'this project'}, so this factory is not open to you.",
-                                   "Nothing was signed in. Ask whoever runs the project for access. To come in as somebody else, change accounts on github.com first."], more=gone)
+                                   "Nothing was signed in. Ask whoever runs the project for access. To come in as somebody else, change accounts on github.com first.", *paused], more=gone)
             code, title, words = SIGN_IN_SAID.get(how, SIGN_IN_SAID["expired"])
-            return self._said(code, title, words, more=gone)
+            return self._said(code, title, [*words, *paused], more=gone)
 
         def do_GET(self):                                # noqa: N802
             # This server is for the machine it runs on, or hosted for its one address. A page on another site that
@@ -2604,6 +2704,11 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 return self._send(403, "text/plain; charset=utf-8", b"This server answers at its own address only.\n" if site.hosted else b"This server answers on this machine only.\n")
             where, _, query = self.path.partition("?")
             if where in ("/", "/index.html"):
+                # On a floor that signs people in by itself: a person's own visit to "/" (not /index.html), from a
+                # browser that brings no cookie of the sign-in's at all (no session, no attempt, nothing that says to
+                # wait), is sent on to begin it. Only "/signin/auto", always: nothing from the address is used.
+                if auto_on and where == "/" and self._a_visit() and not self._carries(site.cookie, attempt_cookie, auto_cookie):
+                    return self._send(302, "text/plain; charset=utf-8", b"", (("Location", "/signin/auto"), ("Referrer-Policy", "no-referrer"), self._mark("try", AUTO_TRY)))
                 return self._send(200, "text/html; charset=utf-8", page)
             if where.startswith("/fonts/"):
                 # One of the app's own fonts, by its exact name: they are public, and the same for everybody.
@@ -2615,11 +2720,16 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 if body is None:
                     return self._send(404, "text/plain; charset=utf-8", b"No such font here.\n")
                 return self._send(200, "font/woff2", body, cache="public, max-age=86400")
+            if auto_on and where == "/signin/auto":
+                try:
+                    return self._by_itself()
+                except Exception:  # noqa: BLE001  whatever went wrong (the store could not be asked, say): the page, with its button
+                    return self._send(200, "text/html; charset=utf-8", page, self._rest())
             if one_click and where in ("/signin/start", "/signin/callback"):
                 try:
                     return self._one_click(where, query)
                 except Exception:  # noqa: BLE001  whatever went wrong, it is said in words, and nothing of it is repeated
-                    return self._said(503, "The sign-in could not be done", ["Something went wrong here, so nothing was signed in."], more=(self._attempt(),))
+                    return self._said(503, "The sign-in could not be done", ["Something went wrong here, so nothing was signed in."], more=(self._attempt(), *self._rest()))
             mine = self._mine()
             if mine is None:
                 # A server people sign in to, and this person has not: it says so, and nothing else.
@@ -2627,15 +2737,20 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                     return self._json(200, {"login": None, "where": "sign-in", "may": [], "sign_in": True, "signed_in": False, "let_in": signins.let_in or None,
                                             "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(None), "factory_version": __version__, "read_only": True, **by_records})
                 return self._json(401, {"error": "Sign in with GitHub to see this.", "sign_in": True})
+            extra = ()
             try:
                 code, body = answer(mine, self.path, self.headers, guide)
                 if signins is not None and where.rstrip("/") == "/api/v1/me":
                     body = {**body, "where": "sign-in", "sign_in": True, "signed_in": True, "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(self._sid()), **by_records}
+                    # Signed in, on a floor that signs people in by itself, from a browser not yet told so (a sign-in
+                    # made before the setting was on): told "in" now, for as long as the session has left.
+                    if auto_on and self._held(auto_cookie) != "in" and (left := signins.left(self._sid())):
+                        extra = (self._mark("in", left),)
             except Exception as e:  # noqa: BLE001  whatever went wrong, the page is told in words
                 code, body = 503, {"error": f"The factory could not work that out ({type(e).__name__}). Try reading again."}
             if code == 401 and signins is not None:      # the sign-in was ended (GitHub says no to every project): the cookie names nothing now
                 return self._json(code, body, cookie="")
-            self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
+            self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), extra)
 
         def do_POST(self):                               # noqa: N802
             # Deciding. Only from this server's own page: the address must be this machine's, the request must say
@@ -2665,7 +2780,9 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                         return self._json(200, show, cookie=sid)
                     if where == "/api/v1/sign-out":
                         signins.out(self._sid())
-                        return self._json(200, {"signed_in": False}, cookie="")
+                        # Signed out is out: on a floor that signs people in by itself, not again by itself from this
+                        # browser for AUTO_OUT (the button still signs anybody in at once).
+                        return self._json(200, {"signed_in": False}, cookie="", more=(self._mark("out", AUTO_OUT),) if auto_on else ())
                     sid = self._sid()
                     state = signins.check(sid)
                     # Signed in by a code: the cookie given at the start, which named only an attempt, is given
@@ -2760,7 +2877,9 @@ def main(argv: list[str] | None = None) -> int:
               f"Let in: those GitHub lets {args.let_in} to {'the project' if len(projects) == 1 else 'a project, to that project'}.", flush=True)
     else:
         print(f"The Open Factory Floor app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
-    if site.hosted:
+    if site.hosted and made.auto:
+        print("Somebody who arrives with no sign-in here is taken to GitHub to sign in by itself (--sign-in-auto on); after a refusal or a sign-out, the button.", flush=True)
+    elif site.hosted:
         pass
     elif args.sign_in:
         print(f"Started {datetime.datetime.now().strftime('%H:%M')}. It has no access of its own: each person signs in with GitHub on the page, and it reads"
@@ -2787,8 +2906,9 @@ class Built:
     request handler (and, where people sign in, their sign-ins: `signins`). `main` listens with it; on AWS Lambda
     nothing listens, and on_lambda.py hands it one request at a time."""
 
-    def __init__(self, args, site: Site, projects: list, one_click: bool, shared: bool, make, later=(), serving=None, listed: bool = False):
+    def __init__(self, args, site: Site, projects: list, one_click: bool, shared: bool, make, later=(), serving=None, listed: bool = False, auto: bool = False):
         self.args, self.site, self.projects, self.one_click, self.shared, self._make, self.signins = args, site, projects, one_click, shared, make, None
+        self.auto = bool(auto)       # it begins the one-click sign-in by itself (--sign-in-auto on)
         self.serving = serving if serving is not None else served.Fixed(projects)      # what this server serves (build)
         self.listed = bool(listed)   # its projects are records in its store (FACTORY_PROJECTS=store): `serving` is a served.Listed, `projects` empty
         self.later = list(later)     # tidying that need not be done before anybody is answered: for whoever runs this to do once, when it has the time
@@ -2836,6 +2956,8 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     parser.add_argument("--not-served-link", metavar="URL", default=os.environ.get("FACTORY_NOT_SERVED_LINK", ""), help="with --projects store: the https address of a page "
                         "that says how to have a project served here, linked from what somebody none of whose projects is served is told (default: no link)")
     parser.add_argument("--bind", metavar="IP", default="", help="with --hosted: the address to listen on (default: every address). Without --hosted the app listens on 127.0.0.1 only.")
+    parser.add_argument("--sign-in-auto", metavar="on|off", default=os.environ.get("FACTORY_SIGN_IN_AUTO", ""), help="on a hosted floor that signs people in with one click: `on` "
+                        "begins that sign-in by itself when a person arrives with no sign-in here, in place of showing the button (default: off). docs/APP.md, \"Signing in by itself\"")
     args = parser.parse_args(argv)
     args.sign_in = args.sign_in or os.environ.get("FACTORY_SIGN_IN", "")
     args.decide = args.decide or os.environ.get("FACTORY_DECIDE", "") == "1"
@@ -2860,6 +2982,10 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         print("--projects (or FACTORY_PROJECTS) is `store`, or not given at all. Nothing was started.", file=sys.stderr)
         return 2
     by_records = args.projects == "store"
+    if args.sign_in_auto not in ("", "on", "off"):
+        print("--sign-in-auto (or FACTORY_SIGN_IN_AUTO) is `on` or `off`. Nothing was started.", file=sys.stderr)
+        return 2
+    auto = args.sign_in_auto == "on"
     try:
         args.not_served_link = not_served_link(args.not_served_link)
     except ValueError:
@@ -2954,6 +3080,11 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     if secret and not site.hosted:
         print("FACTORY_SIGN_IN_SECRET is for --hosted only, where GitHub has an address to send people back to. Here people sign in with a code, and it is not used.", file=sys.stderr)
         secret = ""
+    if auto and not (site.hosted and args.sign_in and secret):
+        print("--sign-in-auto on (or FACTORY_SIGN_IN_AUTO=on) is only for a hosted floor that signs people in with one click: it needs --hosted, --sign-in and the GitHub App's "
+              "client secret (FACTORY_SIGN_IN_SECRET or FACTORY_SIGN_IN_SECRET_FROM). A floor that signs people in with a code, or one on your own machine, has nothing to "
+              "begin by itself. Nothing was started.", file=sys.stderr)
+        return 2
     projects, why_not = ([], "") if by_records else find_projects(args.repo, os.environ)
     if len(projects) > 1 and not site.hosted:
         print("Several projects go with --hosted. On your own machine the app shows one: give one --repo.", file=sys.stderr)
@@ -3051,6 +3182,10 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         # (The setup guide is handed on only when it is not the usual one: the handler's own default is that.)
         guide = {"guide": args.setup_guide} if args.setup_guide != SETUP_GUIDE else {}
         how = {**({} if proxied else {"proxied": False}), **guide, **({"not_served": args.not_served_link} if args.not_served_link else {})}
+        if auto:                                         # (said only when it is on: a floor without it is made exactly as before)
+            how["auto"] = True
+            if table is not None:                        # counted once for all copies, apart from every other sign-in begun
+                how["auto_callers"] = shared.Callers(table, most=AUTO_MOST, kind="auto-caller/")
         if table is not None:
             signins = shared.SignIns(args.sign_in, () if by_records else project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide,
                                      let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True),
@@ -3061,7 +3196,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                               address="https://" + site.host if site.hosted else "", staying=staying, serving=serving)
             return handler(None, page, signins, site, **how), signins
         return handler(Projects({project: token}, deciding=args.decide), page, **guide), None
-    return Built(args, site, projects, bool(secret), table is not None, make, later, serving=serving, listed=by_records)
+    return Built(args, site, projects, bool(secret), table is not None, make, later, serving=serving, listed=by_records, auto=auto)
 
 
 if __name__ == "__main__":

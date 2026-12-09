@@ -10,11 +10,12 @@ bucket, its keys, its images and its rules.
 
     python3 hosting/aws_serverless.py image 0.74.0
     python3 hosting/aws_serverless.py create shop --repo OWNER/REPO [--repo …] --client-id Iv23... --version 0.74.0 \\
-                                                  [--decide] [--secret NAME] [--own-key] [--address https://NAME --zone ZONE] [--plan]
+                                                  [--decide] [--secret NAME [--sign-in-auto on]] [--own-key] [--address https://NAME --zone ZONE] [--plan]
     python3 hosting/aws_serverless.py create shop --projects store [--not-served-link URL] --client-id Iv23... --version 0.99.0 [… as above]
     python3 hosting/aws_serverless.py switch shop --zone ZONE [--was VALUE] [--plan]
     python3 hosting/aws_serverless.py update [shop …|--all] [--version 0.75.0] [--decide on|off] [--repo …] [--secret NAME|none] [--theme NAME]
     python3 hosting/aws_serverless.py update shop --not-served-link URL|none
+    python3 hosting/aws_serverless.py update shop --sign-in-auto on|off
     python3 hosting/aws_serverless.py update shop --shared-key | --own-key
     python3 hosting/aws_serverless.py list
     python3 hosting/aws_serverless.py writer shop
@@ -154,7 +155,12 @@ ASKS = {
 }
 # The function's settings this tool gives, reads and sends back. Of any other it keeps the name alone, never the value.
 SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM", floor.THEME_VAR,
-            "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
+            "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK", "FACTORY_SIGN_IN_AUTO")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
+
+# A FLOOR THAT SIGNS PEOPLE IN BY ITSELF (`--sign-in-auto on`: docs/APP.md, "Signing in by itself"). Only with one click
+# (`--secret`), which is what it begins; the app refuses to start with it otherwise.
+AUTO = "FACTORY_SIGN_IN_AUTO"                    # its one value here is `on`: off is the setting taken away
+AUTO_SINCE = "0.103.0"                           # the first version that has it (an older one does not look at the setting, and shows the button)
 
 # A FLOOR THAT SERVES THE PROJECTS KEPT AS RECORDS IN ITS STORE (`create --projects store`; docs/SERVERLESS.md).
 PROJECTS, LINK = "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK"
@@ -286,6 +292,13 @@ def stored_fits(version: str, name: str) -> None:
     if version_of(version) < version_of(STORED_SINCE):
         raise Stop(f"{name} would run version {version}, which does not serve {STORED_WORDS}: that came with {STORED_SINCE}. "
                    f"Nothing was changed. Give --version {STORED_SINCE} or later.")
+
+
+def auto_fits(version: str, name: str) -> None:
+    """A floor told to sign people in by itself needs a version that does: refused here, before anything is changed
+    (an older one would start, ignore the setting and show the button, which is not what was asked for)."""
+    if version_of(version) is None or version_of(version) < version_of(AUTO_SINCE):
+        raise Stop(f"{name} would run version {version}, which does not sign people in by itself: that came with {AUTO_SINCE}. Nothing was changed. Give --version {AUTO_SINCE} or later as well.")
 
 
 def serving(one: dict) -> str:
@@ -437,7 +450,7 @@ def function_there(aws: Aws, name: str) -> dict | None:
                    f"This tool does not handle secrets, so nothing was changed. Put the secret in Secrets Manager, take that setting off the function by hand, and give `update {name} --secret NAME`.")
     return {"name": name, "arn": config.get("FunctionArn"), "state": config.get("State") or "Active", "updating": config.get("LastUpdateStatus") or "Successful", "env": env, "others": others,
             "version": uri.rsplit(":", 1)[-1][:-len(SUFFIX)], "image": uri, "address": env.get("FACTORY_HOSTED"), "repos": floor.repos_of(env), "decide": env.get("FACTORY_DECIDE") == "1",
-            "stored": bool(env.get(PROJECTS)), "link": env.get(LINK) or None,      # (any value at all counts as the records' kind: the app takes `store` and refuses to start with any other)
+            "stored": bool(env.get(PROJECTS)), "link": env.get(LINK) or None, "auto": env.get(AUTO) == "on",      # (any value at all counts as the records' kind: the app takes `store` and refuses to start with any other)
             "secret": env.get(SECRET_FROM) or None, "key": env.get(floor.KEY_VAR) or None, "theme": env.get(floor.THEME_VAR) or floor.PLAIN_THEME, "role": (config.get("Role") or "").rsplit("/", 1)[-1],
             "memory": config.get("MemorySize") or MEMORY, "arch": (config.get("Architectures") or ["x86_64"])[0], "timeout": config.get("Timeout"),
             "copies": (found.get("Concurrency") or {}).get("ReservedConcurrentExecutions")}
@@ -988,12 +1001,19 @@ def how_to_look(host: str, domain: dict) -> list[str]:
 
 
 def create(aws: Aws, name: str, repos: list[str], client: str, version: str, decide: bool, secret: str | None = None, copies: int = COPIES, memory: int = MEMORY, timeout: int = TIMEOUT,
-           plain: bool = False, own_key: bool = False, host: str | None = None, zone: str | None = None, theme: str = floor.PLAIN_THEME, stored: bool = False, link: str | None = None) -> int:
+           plain: bool = False, own_key: bool = False, host: str | None = None, zone: str | None = None, theme: str = floor.PLAIN_THEME, stored: bool = False, link: str | None = None,
+           auto: bool = False) -> int:
     """`host`, `zone`: an address of its own (`--address https://HOST --zone ZONE`), reached through an HTTP API, and
     no function URL. Without them, the floor is at its function URL. `theme`: the floor's own theme. `stored`: it
     serves the projects kept as records in its store (`repos` is then empty), with `link` (FACTORY_NOT_SERVED_LINK)
-    when one is given. Such a floor needs its sign-in (`client`), its store and its address, as every floor here has."""
+    when one is given. Such a floor needs its sign-in (`client`), its store and its address, as every floor here has.
+    `auto`: it begins the one-click sign-in by itself (FACTORY_SIGN_IN_AUTO=on), which needs `secret`."""
     gateway = host is not None
+    if auto and not secret:
+        raise Stop("--sign-in-auto on goes with --secret: a floor signs people in by itself only by one click, which needs the GitHub App's client secret "
+                   "(the app refuses to start with it otherwise). Nothing was made.")
+    if auto:
+        auto_fits(version, name)
     if bool(stored) == bool(repos) or (link and not stored) or not client:
         raise Stop("A floor serves the projects given with --repo, or (--projects store) the projects kept as records in its store: one of the two, and --not-served-link only with the second. "
                    "Every floor here has its sign-in (--client-id). Nothing was made.")
@@ -1034,6 +1054,8 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
             aws.say(f"{name} is already there, so --theme was not used: `update {name} --theme {theme}` is what changes a floor that exists.")
         if link is not None and link != there["link"]:
             aws.say(f"{name} is already there, so --not-served-link was not used: `update {name} --not-served-link URL` is what changes a floor that exists.")
+        if auto != there["auto"]:
+            aws.say(f"{name} is already there, so --sign-in-auto was not used: `update {name} --sign-in-auto {'on' if auto else 'off'}` is what changes a floor that exists.")
         decide, secret = there["decide"], KEEP           # as it is: `update` is what changes a floor that exists
     elif secret:
         secret = floor.secret_there(aws, secret, account, region)
@@ -1069,7 +1091,7 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
         # A function without it answers every request 503 and does nothing else (factory/on_lambda.py).
         env = {"FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{floor.bucket_name(account)}/{name}", floor.KEY_VAR: key, "FACTORY_STORE": f"dynamodb://{table_name(name)}",
                **({"FACTORY_DECIDE": "1"} if decide else {}), **({SECRET_FROM: secret} if secret else {}), **({"FACTORY_HOSTED": "https://" + host} if gateway else {}),
-               **({floor.THEME_VAR: theme} if theme != floor.PLAIN_THEME else {})}
+               **({floor.THEME_VAR: theme} if theme != floor.PLAIN_THEME else {}), **({AUTO: "on"} if auto else {})}
         if stored:
             env.update({PROJECTS: STORED, **({LINK: link} if link else {})})      # and no repository: the floor refuses to start with both
         else:
@@ -1185,13 +1207,14 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
 
 
 def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP,
-           link=KEEP, stored: bool = False) -> int:
+           link=KEEP, stored: bool = False, auto=KEEP) -> int:
     """`key`: "shared" or "own", to move the floors named from the key they lock with to the other kind. `theme`:
     the floor's own theme (classic: the setting taken away). `link`: FACTORY_NOT_SERVED_LINK, on a floor that serves
     the records only (None: taken away). `stored` (`--projects store`): only ever says what such a floor is already;
-    a floor given its projects is never changed into one, and `repos` is refused on one."""
-    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and not stored:
-        raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key, --theme or --not-served-link.")
+    a floor given its projects is never changed into one, and `repos` is refused on one. `auto`: True or False to
+    have the floor sign people in by itself (FACTORY_SIGN_IN_AUTO=on), or not; only on one that signs in by one click."""
+    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and not stored and auto is KEEP:
+        raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key, --theme, --not-served-link or --sign-in-auto on|off.")
     if link is not KEEP and link is not None and not link_fits(link):
         raise Stop(LINK_WORDS + " `--not-served-link none` takes the link away. Nothing was changed.")
     if version and not floor.has_image(aws, version + SUFFIX):
@@ -1202,7 +1225,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     if absent or not chosen:
         raise Stop("No such floor: " + ", ".join(absent) if absent else "Which floors? Name them, or give --all.")
     for what, given in (("Deciding is turned on or off", decide is not None), ("The secret is set or taken away", secret is not KEEP),
-                        ("The key is changed (which signs everybody on a floor out, once)", key is not KEEP), ("The link for people none of whose projects is served is set or taken away", link is not KEEP)):
+                        ("The key is changed (which signs everybody on a floor out, once)", key is not KEEP), ("The link for people none of whose projects is served is set or taken away", link is not KEEP),
+                        ("Signing people in by itself is turned on or off", auto is not KEEP)):
         if given and everything:
             raise Stop(f"{what} for floors you name, never for --all.")
     if repos is not None and (everything or len(chosen) != 1):
@@ -1231,6 +1255,17 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                        "Nothing was changed.")
         if one["stored"]:
             stored_fits(version or one["version"], one["name"])
+        # Signing in by itself is one click's: on only where the floor will have its secret, and the secret taken away
+        # only where it is not on (or is turned off in the same update). The app would refuse to start otherwise.
+        clicks = secret is not None and (secret is not KEEP or bool(one["secret"]))
+        if auto is True and not clicks:
+            raise Stop(f"{one['name']} signs people in with a code, not with one click, so it has nothing to begin by itself: --sign-in-auto on goes with its secret "
+                       f"(`update {one['name']} --secret NAME`, in the same update or before). Nothing was changed.")
+        if secret is None and (auto is True or (auto is KEEP and one["auto"])):
+            raise Stop(f"{one['name']} signs people in by itself (FACTORY_SIGN_IN_AUTO), which is one click's: taking its secret away would leave it a setting it refuses to start "
+                       f"with. Nothing was changed. Give --sign-in-auto off as well.")
+        if auto is True:
+            auto_fits(version or one["version"], one["name"])
     if secret is not KEEP and secret is not None:
         secret = floor.secret_there(aws, secret, account, region)
     # The key each floor is to have, asked for (and only asked for) before anything is touched: there already and
@@ -1270,6 +1305,10 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             env.pop(LINK, None)
         elif link is not KEEP:
             env[LINK] = link
+        if auto is True:
+            env[AUTO] = "on"
+        elif auto is False:
+            env.pop(AUTO, None)
         newer = bool(version) and version != one["version"]
         if env != one["env"]:
             not_ours(name, one["others"])
@@ -1313,6 +1352,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         aws.say(f"{name}: " + ", ".join([*([f"now version {version}"] if newer else []), *([] if decide is None else [f"deciding {'on' if decide else 'off'}"]),
                                           *([] if repos is None else [f"its projects are now {', '.join(repos)}"]), *([] if theme is KEEP else [f"its theme is now {theme}"]),
                                           *([] if link is KEEP else [f"somebody none of whose projects is served is pointed to {link}" if link else "somebody none of whose projects is served is given no link"]),
+                                          *([] if auto is KEEP else ["it signs people in by itself when they arrive with no sign-in" if auto else "it shows the button to sign in, and begins nothing by itself"]),
                                           *([] if secret is KEEP else ["people sign in by code again; the secret itself is untouched" if secret is None else f"people sign in by one click, and it may read {secret} and no other secret"]),
                                           *([] if key is KEEP else [(f"it locks its sign-ins with the key floors here share ({SHARED_ALIAS})" if key == "shared" else f"it locks its sign-ins with a key of its own ({floor.key_alias(name)})")
                                                                     + (", which its role may use only for its own address" if moving else ", as before; its leave was written again, for its own address")])])
@@ -1346,7 +1386,8 @@ def show(aws: Aws) -> int:
         running = "not ready" if f["state"] not in ("Active", "Inactive") or f["updating"] != "Successful" else "unfinished" if not public else "behind" if not led \
             else "running" if f["state"] == "Active" else "asleep"
         key = "shared key" if shared and f["key"] == shared else "own key   "
-        aws.say(f"{f['name']:<16} {f['version']:<9} {running:<10} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {key}  {f['address'] or '(no address yet)'}  ({STORED_WORDS if f['stored'] else floor.shown(f['repos'])})")
+        aws.say(f"{f['name']:<16} {f['version']:<9} {running:<10} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {key}  {f['address'] or '(no address yet)'}  ({STORED_WORDS if f['stored'] else floor.shown(f['repos'])})"
+                + ("  signs in by itself" if f["auto"] else ""))
     if any(not f["address"] for f in there):
         aws.say("A floor with no address yet was stopped part-way through being made: `create` with the same words carries on.")
     for name, zone in behind:
@@ -1748,6 +1789,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     new.add_argument("--version", required=True)
     new.add_argument("--decide", action="store_true", help="let people decide from the floor")
     new.add_argument("--secret", default="", help="the name or ARN of the Secrets Manager secret holding the GitHub App's client secret: turns on signing in by one click")
+    new.add_argument("--sign-in-auto", choices=("on", "off"), default="off", help="with --secret: `on` begins the one-click sign-in by itself when a person arrives with no "
+                     "sign-in, in place of showing the button (default off). Needs version " + AUTO_SINCE + " or later (docs/APP.md)")
     new.add_argument("--copies", type=int, default=COPIES, help=f"how many copies may run at once (default {COPIES})")
     new.add_argument("--memory", type=int, default=MEMORY, help=f"MB of memory for each copy (default {MEMORY})")
     new.add_argument("--timeout", type=int, default=TIMEOUT, help=f"seconds one run may take, a reading of GitHub among them (default {TIMEOUT})")
@@ -1773,6 +1816,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     up.add_argument("--theme", help="the floor's own theme: its colours and fonts, for everybody who has not chosen another for themselves")
     up.add_argument("--projects", choices=(STORED,), help="refused on a floor given its projects: a floor is not changed from one kind to the other. On a floor that serves the records, nothing to change")
     up.add_argument("--not-served-link", metavar="URL", help="on a floor that serves the projects kept as records: the https address of a page saying how to have a project served there, or `none` to take it away")
+    up.add_argument("--sign-in-auto", choices=("on", "off"), help="on a floor that signs people in with one click: `on` begins that sign-in by itself when a person arrives with "
+                    "no sign-in; `off` shows the button again. Needs version " + AUTO_SINCE + " or later")
     which = up.add_mutually_exclusive_group()
     which.add_argument("--shared-key", action="store_true", help="move the floors named to the one KMS key the floors here share. Everybody on them signs in again, once")
     which.add_argument("--own-key", action="store_true", help="give each floor named a KMS key of its own. Everybody on them signs in again, once")
@@ -1818,7 +1863,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             return update(aws, args.names, args.all, args.version, None if args.decide is None else args.decide == "on", floor.checked_repos(args.repo) if args.repo else None,
                           KEEP if args.secret is None else None if args.secret == "none" else args.secret, "shared" if args.shared_key else "own" if args.own_key else KEEP,
                           KEEP if args.theme is None else floor.checked_theme(args.theme), KEEP if args.not_served_link is None else None if args.not_served_link == "none" else args.not_served_link,
-                          args.projects == STORED)
+                          args.projects == STORED, KEEP if args.sign_in_auto is None else args.sign_in_auto == "on")
         stored = args.projects == STORED
         if bool(args.repo) == stored:
             raise Stop("Give the projects the floor serves with --repo OWNER/REPO, or --projects store for a floor that serves the projects kept as records in its store "
@@ -1853,7 +1898,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                     f"the one {host} is in, and to have no record of that name yet: where a real run finds one, it stops before the last step and `switch` is what changes it.")
             aws = Aws(run=Pretend(say, region, host), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
         return create(aws, args.name, [] if stored else floor.checked_repos(args.repo), args.client_id, args.version, args.decide, None if args.secret in ("", "none") else args.secret, args.copies,
-                      args.memory, args.timeout, args.plain_trust, args.own_key, host, args.zone or None, floor.checked_theme(args.theme), stored, args.not_served_link)
+                      args.memory, args.timeout, args.plain_trust, args.own_key, host, args.zone or None, floor.checked_theme(args.theme), stored, args.not_served_link,
+                      args.sign_in_auto == "on")
     except Stop as e:
         print(str(e), file=sys.stderr)
         return 2

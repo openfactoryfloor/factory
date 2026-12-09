@@ -1954,6 +1954,78 @@ class Themes(unittest.TestCase):
         self.assertIn("does not have the theme control-room: it first came with 0.83.0", said)
 
 
+
+class SigningInByItself(unittest.TestCase):
+    """`--sign-in-auto on|off` (FACTORY_SIGN_IN_AUTO): only with one click, only from 0.103.0, shown by `list`, and
+    held and sent back by every other change, like every setting this tool holds."""
+
+    AUTO_IMAGES = ("0.102.0-lambda", "0.103.0-lambda", "0.104.0-lambda")
+
+    def test_it_is_turned_on_and_off_on_a_floor_that_signs_in_by_one_click(self):
+        cloud = Cloud(images=self.AUTO_IMAGES).function(version="0.103.0", FACTORY_SIGN_IN_SECRET_FROM=SECRET)
+        before = dict(env_of(cloud))
+        code, said = run(cloud, "update", "shop", "--sign-in-auto", "on")
+        self.assertEqual((code, did(cloud)), (0, ["lambda update-function-configuration"]), said)
+        self.assertIn("it signs people in by itself when they arrive with no sign-in", said)
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_SIGN_IN_AUTO": "on"})
+        self.assertIn("FACTORY_SIGN_IN_AUTO", tool.SETTINGS)
+        lines = {line.split()[0]: " ".join(line.split()) for line in run(cloud, "list")[1].splitlines()}
+        self.assertTrue(lines["shop"].endswith("(example/shop) signs in by itself"), lines["shop"])
+        for argv in (("--decide", "on"), ("--theme", "control-room"), ("--version", "0.104.0"), ("--secret", "floor/next")):
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual(code, 0, said)
+            self.assertEqual(env_of(cloud)["FACTORY_SIGN_IN_AUTO"], "on", argv)      # every other change keeps it
+        code, said = run(cloud, "update", "shop", "--sign-in-auto", "off")
+        self.assertEqual(code, 0, said)
+        self.assertIn("it shows the button to sign in, and begins nothing by itself", said)
+        self.assertNotIn("FACTORY_SIGN_IN_AUTO", env_of(cloud))
+        self.assertFalse(run(cloud, "list")[1].count("signs in by itself"))
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--sign-in-auto", "off")
+        self.assertEqual((code, cloud.did[since:]), (0, []))
+        self.assertIn("already so, left alone", said)
+
+    def test_it_is_refused_before_anything_is_touched_without_one_click_too_old_or_for_all(self):
+        for setup, argv, words in (
+                ({}, ("update", "shop", "--sign-in-auto", "on"), "signs people in with a code, not with one click"),
+                ({"FACTORY_SIGN_IN_SECRET_FROM": SECRET}, ("update", "shop", "--sign-in-auto", "on", "--secret", "none"), "signs people in with a code, not with one click"),
+                ({"FACTORY_SIGN_IN_SECRET_FROM": SECRET, "FACTORY_SIGN_IN_AUTO": "on"}, ("update", "shop", "--secret", "none"), "Give --sign-in-auto off as well."),
+                ({"FACTORY_SIGN_IN_SECRET_FROM": SECRET}, ("update", "shop", "--sign-in-auto", "on", "--version", "0.102.0"), "which does not sign people in by itself: that came with 0.103.0"),
+                ({"FACTORY_SIGN_IN_SECRET_FROM": SECRET}, ("update", "--all", "--sign-in-auto", "on"), "Signing people in by itself is turned on or off for floors you name, never for --all.")):
+            cloud = Cloud(images=self.AUTO_IMAGES).function(version="0.103.0", **setup)
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, cloud.did), (2, []), argv)
+            self.assertIn(words, said)
+            self.assertIn("Nothing was changed" if "--all" not in argv else "never for --all", said)
+        cloud = Cloud(images=self.AUTO_IMAGES).function(version="0.102.0", FACTORY_SIGN_IN_SECRET_FROM=SECRET)
+        code, said = run(cloud, "update", "shop", "--sign-in-auto", "on")
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("shop would run version 0.102.0, which does not sign people in by itself", said)
+        code, said = run(cloud, "update", "shop", "--secret", "none", "--sign-in-auto", "off")      # off and the secret away together: fine
+        self.assertEqual(code, 0, said)
+
+    def test_a_floor_is_made_with_it_and_only_with_its_secret(self):
+        made = ("create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--version", "0.103.0")
+        cloud = Cloud(images=self.AUTO_IMAGES)
+        code, said = run(cloud, *made, "--secret", "floor/sign-in", "--sign-in-auto", "on")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(env_of(cloud)["FACTORY_SIGN_IN_AUTO"], "on")
+        code, said = run(cloud, *made, "--secret", "floor/sign-in")
+        self.assertEqual(code, 0, said)
+        self.assertIn("so --sign-in-auto was not used", said)
+        self.assertEqual(env_of(cloud)["FACTORY_SIGN_IN_AUTO"], "on")
+        for argv, words in (((*made, "--sign-in-auto", "on"), "--sign-in-auto on goes with --secret"),
+                            (("create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--version", "0.102.0", "--secret", "floor/sign-in", "--sign-in-auto", "on"),
+                             "which does not sign people in by itself: that came with 0.103.0")):
+            cloud = Cloud(images=self.AUTO_IMAGES)
+            code, said = run(cloud, *argv)
+            self.assertEqual((code, [d for d in cloud.did if not d[1].startswith(ASKING)]), (2, []), argv)
+            self.assertIn(words, said)
+        cloud = Cloud(images=self.AUTO_IMAGES)
+        self.assertEqual(run(cloud, *made, "--secret", "floor/sign-in", "--sign-in-auto", "off")[0], 0)
+        self.assertNotIn("FACTORY_SIGN_IN_AUTO", env_of(cloud))
+
+
 # A FLOOR THAT SERVES THE PROJECTS KEPT AS RECORDS IN ITS STORE (`create --projects store`).
 STORED_IMAGES = ("0.98.0-lambda", "0.99.0-lambda", "0.100.0-lambda")
 STORE_CREATE = ("create", "shop", "--projects", "store", "--client-id", "Iv23abcdefgh", "--version", "0.99.0")

@@ -22,6 +22,7 @@ WHAT IS IN THE STORE FOR A SIGN-IN, and in what form:
                         GitHub name, how they signed in, when it began and must end, when the token lapses, and the
                         access token and refresh token together, LOCKED by AWS KMS
     caller/HASH         when a caller last began sign-ins, under a SHA-256 of their address
+    auto-caller/HASH    the same, for the sign-ins the floor began by itself (only on a floor told to: app.AUTO_MOST)
     asking/HASH, renewing/HASH     leases: one copy at a time asks GitHub about a code, or renews a session's token
 
 NOTHING THAT IS OR COULD BECOME ACCESS IS IN THE STORE IN THE CLEAR. Every token, the device code and the PKCE
@@ -141,8 +142,10 @@ class Callers:
     """How often each caller may begin something: `most` times in `seconds`, counted once for all copies. What
     app.Callers keeps in memory, kept in the store under a hash of the caller's address."""
 
-    def __init__(self, store, most: int = 5, seconds: float = 600, clock=time.time):
-        self.store, self.most, self.seconds, self.clock = store, most, seconds, clock
+    def __init__(self, store, most: int = 5, seconds: float = 600, clock=time.time, kind: str = "caller/"):
+        # `kind`: what the count is kept under. "caller/" is the one for every sign-in begun; the sign-ins a floor
+        # begins by itself are counted apart as well, under "auto-caller/" (app.AUTO_MOST), never in its place.
+        self.store, self.most, self.seconds, self.clock, self.kind = store, most, seconds, clock, kind
 
     def allow(self, caller: str) -> bool:
         """May this caller begin one more? The list in the store is only ever added to, or has left out what is
@@ -151,7 +154,7 @@ class Callers:
         is written back only over the very version that was read. So whatever the order things happen in, and
         whatever the copies' clocks say, what is counted is every beginning still young: the limit cannot leak.
         A copy that keeps losing to others writing at the same moment gives up and allows nothing."""
-        key = "caller/" + name_of(caller)
+        key = self.kind + name_of(caller)
         for attempt in range(TRIES):
             now, found = self.clock(), self.store.get(key)      # the clock is read afresh at every try, never once before
             times = [t for t in (found.value.get("times") or [] if found is not None else []) if isinstance(t, (int, float)) and now - t < self.seconds]
@@ -279,10 +282,13 @@ class SignIns(app.SignIns):
     def _sweep(self) -> None:        # (nothing is swept here: what has lapsed is not in the store)
         pass
 
-    def _room_for_one(self, again: bool = False) -> None:
-        """Is there a place, or one that may be taken? Looked at before GitHub is asked for anything."""
+    def _room_for_one(self, again: bool = False, auto: bool = False) -> None:
+        """Is there a place, or one that may be taken? Looked at before GitHub is asked for anything. `auto`: as
+        app.SignIns, a sign-in begun by itself takes a place only below app.AUTO_HOUSE, and none from anybody."""
         now, found = self.clock(), self.store.get("house")
         house = self._swept(found.value if found is not None else None, now)
+        if auto and len(house["p"]) + len(house["s"]) >= app.AUTO_HOUSE:
+            raise signin.SignInError(app.AUTO_BUSY)
         stale = any(now - began >= app.SAFE_SECONDS for began, _ in house["p"].values())
         lapsed = any(lapses is not None and now >= lapses for lapses, _ in house["s"].values())
         if len(house["p"]) + len(house["s"]) >= app.MAX_SESSIONS and not stale and not lapsed and not again and self._ghosts(house, now):
@@ -302,16 +308,22 @@ class SignIns(app.SignIns):
             self._leave(*nobodys)
         return bool(nobodys)
 
-    def _take(self, name: str, began: float, until: float) -> None:
+    def _take(self, name: str, began: float, until: float, auto: bool = False) -> None:
         """Take a place for a sign-in that has begun, or raise: the house is full. As app.SignIns._take and
         _make_room: the oldest stale sign-in gives up its place first, then a session nobody has used since its
-        token lapsed; nobody signed in with a good token is ever put out, and nobody in their first two minutes."""
+        token lapsed; nobody signed in with a good token is ever put out, and nobody in their first two minutes.
+        `auto`: a sign-in begun by itself puts nobody out at all, and takes a place only below app.AUTO_HOUSE."""
         now, gone = self.clock(), []
 
         def take(house):
             house = self._swept(house, now)
             part, signed = house["p"], house["s"]
             del gone[:]
+            if auto:
+                if len(part) + len(signed) >= app.AUTO_HOUSE:
+                    raise signin.SignInError(app.AUTO_BUSY)
+                part[name] = [began, until]
+                return house
             while len(part) + len(signed) >= app.MAX_SESSIONS and (old := [k for k, one in part.items() if now - one[0] >= app.SAFE_SECONDS]):
                 gone.append(("attempt/", min(old, key=lambda k: part[k][0]), None))
                 del part[gone[-1][1]]
@@ -394,15 +406,15 @@ class SignIns(app.SignIns):
             raise
         return sid, {k: found[k] for k in ("user_code", "verification_uri", "interval", "expires_in")}
 
-    def start(self) -> tuple[str, str]:
+    def start(self, auto: bool = False) -> tuple[str, str]:
         """With one click: as app.SignIns.start. A hash of the `state` is kept, and the PKCE verifier locked."""
         if not self.one_click:
             raise signin.SignInError("This server signs people in with a code.")
-        self._room_for_one()
+        self._room_for_one(auto=auto)
         state, (verifier, puzzle), held, now = secrets.token_urlsafe(32), signin.challenge(), secrets.token_urlsafe(32), self.clock()
         name, began, until = name_of(held), int(now), int(now + app.ATTEMPT_SECONDS)
         locked = self._lock({"verifier": verifier}, self._words("sign-in", name, began, until))
-        self._take(name, began, until)
+        self._take(name, began, until, auto=auto)
         try:
             self.store.put("attempt/" + name, {"web": True, "state": name_of(state), "locked": locked, "began": began, "until": until, "used": False}, until=until)
         except Exception:

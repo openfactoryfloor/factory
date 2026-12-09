@@ -39,7 +39,6 @@ import datetime
 import hashlib
 import hmac
 import html
-import http.cookies
 import secrets
 import signal
 import http.client
@@ -158,6 +157,33 @@ class Callers:
                 return False
             self.seen[caller] = times + [now]
             return True
+
+
+# A cookie's value as RFC 6265 has it: printable ASCII but for the double quote, comma, semicolon and backslash, or the
+# same between double quotes (kept as sent, quotes and all).
+COOKIE_VALUE = re.compile(r'[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*|"[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]*"')
+
+
+def cookies_sent(lines) -> dict:
+    """The cookies a request sent, read strictly: {name: value}. `lines`: each Cookie header as sent (several are read
+    as one; on AWS Lambda the cookies arrive as a list, joined into one header: on_lambda.as_request). Every cookie
+    this server reads is read through here, and nowhere else.
+
+    Split exactly at `;`; each part at its first `=`; spaces and tabs around a name and a value trimmed; a part with
+    no `=`, or no name, skipped. Names are matched exactly, capitals and all, and nothing inside a value is ever
+    looked at as a name. A name sent MORE THAN ONCE counts as not sent at all, whatever each says. A value that is
+    not a cookie's value (COOKIE_VALUE) counts as not sent either; a quoted one is kept as sent, quotes and all."""
+    seen, twice = {}, set()
+    for line in lines or ():
+        for part in str(line).split(";"):
+            name, equals, value = part.partition("=")
+            name, value = name.strip(" \t"), value.strip(" \t")
+            if not equals or not name:
+                continue
+            if name in seen:
+                twice.add(name)
+            seen[name] = value
+    return {name: value for name, value in seen.items() if name not in twice and COOKIE_VALUE.fullmatch(value)}
 
 
 def caller(forwarded: str | None, peer: str) -> str:
@@ -2426,6 +2452,22 @@ class SignIns:
             left = int(held["until"] - self.clock()) if held is not None else 0
         return left if left > 0 else None
 
+    def gone(self, sid) -> bool:
+        """Is there certainly no session by this name, here or kept? False when it cannot be told (what is kept
+        could not be looked at), and for no name at all. Only looks: nothing is brought back or asked of GitHub."""
+        if not isinstance(sid, str):
+            return False
+        with self.lock:
+            self._sweep()
+            if sid in self.signed or sid in self.pending:
+                return False
+        if self.staying is None:
+            return True
+        try:
+            return self.staying.find(stay.name_of(sid)) is None
+        except Exception:  # noqa: BLE001
+            return False
+
     def out(self, sid: str | None) -> None:
         with self.lock:
             self.pending.pop(sid, None)
@@ -2536,11 +2578,8 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             return caller(self.headers.get("X-Forwarded-For") if proxied else None, self.client_address[0])
 
         def _held(self, name: str) -> str | None:
-            try:
-                found = http.cookies.SimpleCookie(self.headers.get("Cookie") or "").get(name)
-            except http.cookies.CookieError:
-                return None
-            return found.value if found else None
+            """The value of the one cookie of this name the request sent, read strictly (`cookies_sent`), or None."""
+            return cookies_sent(self.headers.get_all("Cookie")).get(name)
 
         def _sid(self) -> str | None:
             return self._held(site.cookie)
@@ -2617,11 +2656,17 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             once = lambda name, word: [v.strip().lower() for v in self.headers.get_all(name) or []] == [word]      # noqa: E731
             return once("Sec-Fetch-Dest", "document") and once("Sec-Fetch-Mode", "navigate") and not any(self.headers.get(name) is not None for name in NOT_A_VISIT)
 
+        def _ended(self) -> tuple:
+            """A sign-in this browser held has ended (its session is certainly gone, or this request ended it), on a
+            floor that signs people in by itself: "in" becomes "rest". Not cleared: a sign-in that ends as soon as
+            it is made would otherwise be begun again at the next visit, and again. So the floor begins one by itself
+            again only after AUTO_REST, and until then shows the button. Any other word is left as it is."""
+            return (self._mark("rest", AUTO_REST),) if auto_on and self._held(auto_cookie) in (None, "in") else ()
+
         def _carries(self, *names) -> bool:
-            """Does the request carry any of these cookies? Looked for in the text as sent, so that a Cookie header
-            that cannot be read counts as carrying them."""
-            sent = " ".join(self.headers.get_all("Cookie") or [])
-            return any(name + "=" in sent for name in names)
+            """Does the request carry any of these cookies? Read as every cookie is (`cookies_sent`)."""
+            sent = cookies_sent(self.headers.get_all("Cookie"))
+            return any(name in sent for name in names)
 
         def _by_itself(self) -> None:
             """/signin/auto: the one step after the page's address gave this browser "try". It begins the one-click
@@ -2734,8 +2779,12 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             if mine is None:
                 # A server people sign in to, and this person has not: it says so, and nothing else.
                 if where.rstrip("/") == "/api/v1/me":
+                    # On a floor that signs people in by itself, a session cookie that certainly names no session is
+                    # taken away (so that it does not stand in the way of the next sign-in), with "rest" (`_ended`).
+                    sid = self._sid() if auto_on else None
+                    done = {"cookie": "", "more": self._ended()} if sid is not None and signins.gone(sid) else {}
                     return self._json(200, {"login": None, "where": "sign-in", "may": [], "sign_in": True, "signed_in": False, "let_in": signins.let_in or None,
-                                            "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(None), "factory_version": __version__, "read_only": True, **by_records})
+                                            "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(None), "factory_version": __version__, "read_only": True, **by_records}, **done)
                 return self._json(401, {"error": "Sign in with GitHub to see this.", "sign_in": True})
             extra = ()
             try:
@@ -2749,7 +2798,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             except Exception as e:  # noqa: BLE001  whatever went wrong, the page is told in words
                 code, body = 503, {"error": f"The factory could not work that out ({type(e).__name__}). Try reading again."}
             if code == 401 and signins is not None:      # the sign-in was ended (GitHub says no to every project): the cookie names nothing now
-                return self._json(code, body, cookie="")
+                return self._json(code, body, cookie="", more=self._ended())
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), extra)
 
         def do_POST(self):                               # noqa: N802
@@ -2802,7 +2851,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             except Exception as e:  # noqa: BLE001  it may or may not have been sent: say so, never just hang up
                 code, body = 409, {"error": f"Something went wrong here ({type(e).__name__}), so it is not known whether this was done. Look on GitHub before trying again.", "not_known": True}
             if code == 401 and signins is not None:
-                return self._json(code, body, cookie="")
+                return self._json(code, body, cookie="", more=self._ended())
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
 
         def log_message(self, *args):                    # quiet: the terminal is for the address and for failures

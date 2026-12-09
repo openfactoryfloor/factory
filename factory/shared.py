@@ -628,6 +628,18 @@ class SignIns(app.SignIns):
 
     # A SESSION, ON WHICHEVER COPY IS ASKED.
 
+    def gone(self, sid) -> bool:
+        """As app.SignIns.gone: is there certainly no session by this name in the store? A name that could never be
+        one is none; a store that cannot be asked says nothing (False)."""
+        if not isinstance(sid, str):
+            return False
+        if not self._fair(sid):
+            return True
+        try:
+            return self.store.get("session/" + name_of(sid)) is None and self.store.get("attempt/" + name_of(sid)) is None
+        except Exception:  # noqa: BLE001
+            return False
+
     def projects_for(self, sid: str | None):
         """Whose floors this cookie opens, or None. The store is asked on every request: a session that is not
         there (signed out, ended, never was) opens nothing, whatever this copy remembers."""

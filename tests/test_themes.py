@@ -136,8 +136,9 @@ class Classic(unittest.TestCase):
 
     def test_a_floor_that_sets_no_theme_serves_the_page_byte_for_byte(self):
         page = pathlib.Path(app.PAGE).read_bytes()
-        self.assertIs(themes.page_for(page, "classic"), page)
-        self.assertIn(b'<html lang="en" data-theme="classic" data-floor-theme="classic">', page)
+        self.assertIs(themes.page_for(page, "transit"), page)                   # transit, the default since 0.103.1
+        self.assertIn(b'<html lang="en" data-theme="transit" data-floor-theme="transit">', page)
+        self.assertEqual(themes.page_for(page, "classic"), page.replace(b'data-theme="transit" data-floor-theme="transit"', b'data-theme="classic" data-floor-theme="classic"'))
 
     def test_the_page_is_written_from_themes_json(self):
         self.assertEqual(themes.written(PAGE), PAGE, "run `.venv/bin/python -m factory.themes`")
@@ -241,7 +242,7 @@ class Checked(unittest.TestCase):
     def test_a_theme_that_is_not_shipped_is_never_served(self):
         page = pathlib.Path(app.PAGE).read_bytes()
         served = themes.page_for(page, "control-room")
-        self.assertEqual(served, page.replace(b'data-theme="classic" data-floor-theme="classic"', b'data-theme="control-room" data-floor-theme="control-room"'))
+        self.assertEqual(served, page.replace(b'data-theme="transit" data-floor-theme="transit"', b'data-theme="control-room" data-floor-theme="control-room"'))
         for name in ("nosuch", 'classic" onload="x', "", "Control-Room"):
             with self.assertRaises(themes.ThemeError):
                 themes.page_for(page, name)
@@ -261,7 +262,7 @@ class Chosen(unittest.TestCase):
         self.assertIn("localStorage.setItem(THEME_KEY, chosen)", code)
         self.assertIn("localStorage.removeItem(THEME_KEY)", code)
         self.assertIn('root.setAttribute("data-theme", chosen || floorTheme)', code)
-        self.assertIn('new Option("Floor default (" + ', code)
+        self.assertIn('new Option("Default (" + ', code)
 
     def test_the_choice_is_a_labelled_control_that_shows_where_the_keyboard_is(self):
         self.assertIn('<label for="theme">Theme</label> <select id="theme"', PAGE)
@@ -288,12 +289,13 @@ class Started(unittest.TestCase):
             self.assertIn("There is no theme called", said)
             self.assertIn("The themes are: classic, control-room, transit. Nothing was started.", said)
 
-    def test_the_floors_theme_comes_from_the_flag_or_the_setting_and_classic_otherwise(self):
+    def test_the_floors_theme_comes_from_the_flag_or_the_setting_and_transit_otherwise(self):
         page = pathlib.Path(app.PAGE).read_bytes()
         self.assertEqual(self.served(self.build()[0]), page)
         for argv, env in ((("--theme", "control-room"), {}), ((), {"FACTORY_THEME": "control-room"})):
             self.assertIn(b'data-theme="control-room" data-floor-theme="control-room"', self.served(self.build(*argv, **env)[0]))
-        self.assertEqual(self.served(self.build("--theme", "classic", FACTORY_THEME="control-room")[0]), page)      # the flag over the setting
+        self.assertEqual(self.served(self.build("--theme", "transit", FACTORY_THEME="control-room")[0]), page)      # the flag over the setting
+        self.assertIn(b'data-theme="classic" data-floor-theme="classic"', self.served(self.build("--theme", "classic")[0]))      # classic is still there, by name
 
 
 if __name__ == "__main__":

@@ -202,10 +202,10 @@ class Chosen(unittest.TestCase):
         chosen = PAGE[PAGE.index("/* ── the theme"):PAGE.index("})();", PAGE.index("/* ── the theme"))]
         self.assertIn('root.setAttribute("data-drawing", now ? now.drawing : THEMES[0].drawing);', chosen)
         self.assertIn("if (root.getAttribute(\"data-drawing\") !== was) drawingChanged();", chosen)
-        # The floor's own theme can be Transit (`--theme transit`), and a person can choose it: the same one place in the page.
+        # Transit is the floor's own theme unless whoever runs it chose another, and a person can choose it: the same one place in the page.
         page = pathlib.Path(app.PAGE).read_bytes()
-        self.assertEqual(themes.page_for(page, "transit"), page.replace(b'data-theme="classic" data-floor-theme="classic"', b'data-theme="transit" data-floor-theme="transit"'))
-        self.assertEqual(themes.page_for(page, "classic"), page)                  # and nothing changed for a floor that chose nothing: no default moved
+        self.assertEqual(themes.page_for(page, "transit"), page)                  # a floor that chose nothing is Transit (since 0.103.1)
+        self.assertEqual(themes.page_for(page, "classic"), page.replace(b'data-theme="transit" data-floor-theme="transit"', b'data-theme="classic" data-floor-theme="classic"'))
 
     def test_every_drawing_is_the_pages_own_and_the_factory_is_untouched_by_the_other(self):
         # build, snap, play and taking up a newer reading go to the Transit drawing first thing when it is on, and to

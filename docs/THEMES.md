@@ -27,7 +27,7 @@ All of them are in one file, [`factory/themes.json`](../factory/themes.json). Ea
 | `fonts` | `sans` (reading) and `mono` (labels and facts), each a list of font names, most wanted first. |
 | `light`, `dark` | A colour for every token below, and for every token of its drawing (`drawings`, below). With both, the theme follows the device. With one, that one is used on every device, and it says which it is (`"scheme": "dark"`). |
 
-The first theme is `classic`, with both: it is what a floor is when nobody chose another, and it is the look the floor had before there were themes. Since 0.84.1 its words in a state's colour have inks of their own (below) and its quiet words are a shade stronger, so that every word can be read; its states (lamps, crates, bays, marks, the key) are exactly as they always were.
+The first theme is `classic`, with both: it is the page's own colours, that every other theme is put on over, and the look the floor had before there were themes. It was what a floor is when nobody chose another until 0.103.1; since then that is `transit` (`DEFAULT` in `factory/themes.py`). Since 0.84.1 its words in a state's colour have inks of their own (below) and its quiet words are a shade stronger, so that every word can be read; its states (lamps, crates, bays, marks, the key) are exactly as they always were.
 
 The page carries every theme, written into it from `themes.json`:
 
@@ -36,7 +36,7 @@ The page carries every theme, written into it from `themes.json`:
 .venv/bin/python -m factory.themes --check    # says whether the page is up to date
 ```
 
-So the page is the same file whatever theme a floor uses. Classic is the page's own colours; another theme is put on by the `data-theme` attribute on the page's root. The server changes only the one place that names the floor's own theme, and only when it is not classic. A person's choice is put on by a few lines in the head of the page, before anything is drawn, from the browser's own storage (`factory.theme`).
+So the page is the same file whatever theme a floor uses. Classic is the page's own colours; another theme is put on by the `data-theme` attribute on the page's root, which names Transit in the page as it ships. The server changes only the one place that names the floor's own theme, and only when it is not Transit. A person's choice is put on by a few lines in the head of the page, before anything is drawn, from the browser's own storage (`factory.theme`).
 
 ## The tokens
 

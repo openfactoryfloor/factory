@@ -1991,6 +1991,18 @@ class Themes(unittest.TestCase):
             self.assertEqual((code, cloud.did), (2, []))
             self.assertIn(words, said)
 
+    def test_from_0_103_1_a_floor_without_the_setting_is_transit_and_classic_is_kept_by_name(self):
+        self.assertEqual([floor.plain_theme(v) for v in ("0.83.0", "0.103.0", "0.103.1", "0.104.0", "1.0.0", "")], ["classic", "classic", "transit", "transit", "transit", "classic"])
+        cloud = Cloud(service("shop", version="0.103.1"), images=("0.103.1",))
+        self.assertEqual(run(cloud, "update", "shop", "--theme", "classic")[0], 0)
+        self.assertEqual(env_of(cloud, "shop")["FACTORY_THEME"], "classic")      # classic is no longer the floor without the setting: it is said
+        self.assertEqual(run(cloud, "update", "shop", "--theme", "transit")[0], 0)
+        self.assertNotIn("FACTORY_THEME", env_of(cloud, "shop"))                 # transit is
+        args = ("create", "new", "--repo", "example/new", "--address", "https://new.floor.example.com", "--client-id", "Iv23abcdefgh", "--version", "0.103.1")
+        cloud = Cloud(images=("0.103.1",))
+        self.assertEqual(run(cloud, *args)[0], 0)
+        self.assertNotIn("FACTORY_THEME", env_of(cloud, "new"))
+
 
 if __name__ == "__main__":
     unittest.main()

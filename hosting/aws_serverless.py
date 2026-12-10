@@ -451,7 +451,7 @@ def function_there(aws: Aws, name: str) -> dict | None:
     return {"name": name, "arn": config.get("FunctionArn"), "state": config.get("State") or "Active", "updating": config.get("LastUpdateStatus") or "Successful", "env": env, "others": others,
             "version": uri.rsplit(":", 1)[-1][:-len(SUFFIX)], "image": uri, "address": env.get("FACTORY_HOSTED"), "repos": floor.repos_of(env), "decide": env.get("FACTORY_DECIDE") == "1",
             "stored": bool(env.get(PROJECTS)), "link": env.get(LINK) or None, "auto": env.get(AUTO) == "on",      # (any value at all counts as the records' kind: the app takes `store` and refuses to start with any other)
-            "secret": env.get(SECRET_FROM) or None, "key": env.get(floor.KEY_VAR) or None, "theme": env.get(floor.THEME_VAR) or floor.PLAIN_THEME, "role": (config.get("Role") or "").rsplit("/", 1)[-1],
+            "secret": env.get(SECRET_FROM) or None, "key": env.get(floor.KEY_VAR) or None, "theme": env.get(floor.THEME_VAR) or floor.plain_theme(uri.rsplit(":", 1)[-1][:-len(SUFFIX)]), "role": (config.get("Role") or "").rsplit("/", 1)[-1],
             "memory": config.get("MemorySize") or MEMORY, "arch": (config.get("Architectures") or ["x86_64"])[0], "timeout": config.get("Timeout"),
             "copies": (found.get("Concurrency") or {}).get("ReservedConcurrentExecutions")}
 
@@ -1001,7 +1001,7 @@ def how_to_look(host: str, domain: dict) -> list[str]:
 
 
 def create(aws: Aws, name: str, repos: list[str], client: str, version: str, decide: bool, secret: str | None = None, copies: int = COPIES, memory: int = MEMORY, timeout: int = TIMEOUT,
-           plain: bool = False, own_key: bool = False, host: str | None = None, zone: str | None = None, theme: str = floor.PLAIN_THEME, stored: bool = False, link: str | None = None,
+           plain: bool = False, own_key: bool = False, host: str | None = None, zone: str | None = None, theme: str | None = None, stored: bool = False, link: str | None = None,
            auto: bool = False) -> int:
     """`host`, `zone`: an address of its own (`--address https://HOST --zone ZONE`), reached through an HTTP API, and
     no function URL. Without them, the floor is at its function URL. `theme`: the floor's own theme. `stored`: it
@@ -1021,7 +1021,8 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
         raise Stop(LINK_WORDS + " Nothing was made.")
     if stored:
         stored_fits(version, name)
-    floor.theme_fits(theme, version, name)
+    if theme:
+        floor.theme_fits(theme, version, name)
     if not gateway:
         new_enough(aws)                                  # first of all, and of the `aws` command alone: can it finish what it begins? (Only a function URL needs the newer one)
     account, region = aws.account(), aws.region()
@@ -1050,7 +1051,7 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
     if there:
         if secret:
             aws.say(f"{name} is already there, so --secret was not used: `update {name} --secret NAME` is what changes a floor that exists.")
-        if theme != there["theme"]:
+        if theme and theme != there["theme"]:
             aws.say(f"{name} is already there, so --theme was not used: `update {name} --theme {theme}` is what changes a floor that exists.")
         if link is not None and link != there["link"]:
             aws.say(f"{name} is already there, so --not-served-link was not used: `update {name} --not-served-link URL` is what changes a floor that exists.")
@@ -1091,7 +1092,7 @@ def create(aws: Aws, name: str, repos: list[str], client: str, version: str, dec
         # A function without it answers every request 503 and does nothing else (factory/on_lambda.py).
         env = {"FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{floor.bucket_name(account)}/{name}", floor.KEY_VAR: key, "FACTORY_STORE": f"dynamodb://{table_name(name)}",
                **({"FACTORY_DECIDE": "1"} if decide else {}), **({SECRET_FROM: secret} if secret else {}), **({"FACTORY_HOSTED": "https://" + host} if gateway else {}),
-               **({floor.THEME_VAR: theme} if theme != floor.PLAIN_THEME else {}), **({AUTO: "on"} if auto else {})}
+               **({floor.THEME_VAR: theme} if theme and theme != floor.plain_theme(version) else {}), **({AUTO: "on"} if auto else {})}
         if stored:
             env.update({PROJECTS: STORED, **({LINK: link} if link else {})})      # and no repository: the floor refuses to start with both
         else:
@@ -1209,7 +1210,7 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
 def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP,
            link=KEEP, stored: bool = False, auto=KEEP) -> int:
     """`key`: "shared" or "own", to move the floors named from the key they lock with to the other kind. `theme`:
-    the floor's own theme (classic: the setting taken away). `link`: FACTORY_NOT_SERVED_LINK, on a floor that serves
+    the floor's own theme (the one its version has without the setting: the setting taken away). `link`: FACTORY_NOT_SERVED_LINK, on a floor that serves
     the records only (None: taken away). `stored` (`--projects store`): only ever says what such a floor is already;
     a floor given its projects is never changed into one, and `repos` is refused on one. `auto`: True or False to
     have the floor sign people in by itself (FACTORY_SIGN_IN_AUTO=on), or not; only on one that signs in by one click."""
@@ -1297,7 +1298,7 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             env.pop(SECRET_FROM, None)
         elif secret is not KEEP:
             env[SECRET_FROM] = secret
-        if theme == floor.PLAIN_THEME:
+        if theme is not KEEP and theme == floor.plain_theme(version or one["version"]):
             env.pop(floor.THEME_VAR, None)
         elif theme is not KEEP:
             env[floor.THEME_VAR] = theme
@@ -1794,7 +1795,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     new.add_argument("--copies", type=int, default=COPIES, help=f"how many copies may run at once (default {COPIES})")
     new.add_argument("--memory", type=int, default=MEMORY, help=f"MB of memory for each copy (default {MEMORY})")
     new.add_argument("--timeout", type=int, default=TIMEOUT, help=f"seconds one run may take, a reading of GitHub among them (default {TIMEOUT})")
-    new.add_argument("--theme", default=floor.PLAIN_THEME, help="the floor's own theme, its colours and fonts (default classic). Each person may still choose another for themselves")
+    new.add_argument("--theme", help="the floor's own theme, its colours and fonts (default: transit from 0.103.1, classic before). Each person may still choose another for themselves")
     new.add_argument("--own-key", action="store_true", help="give the floor a KMS key of its own (about a dollar a month) and not the one key the floors here share")
     new.add_argument("--plain-trust", action="store_true", help="make the role one Lambda may take without the condition on the account. Only if `create` has said Lambda would not take "
                      "the role as this tool makes it (docs/SERVERLESS.md)")
@@ -1898,7 +1899,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                     f"the one {host} is in, and to have no record of that name yet: where a real run finds one, it stops before the last step and `switch` is what changes it.")
             aws = Aws(run=Pretend(say, region, host), say=lambda text: say("     (it would say: " + text.replace("\n", " ") + ")"), sleep=lambda seconds: None)
         return create(aws, args.name, [] if stored else floor.checked_repos(args.repo), args.client_id, args.version, args.decide, None if args.secret in ("", "none") else args.secret, args.copies,
-                      args.memory, args.timeout, args.plain_trust, args.own_key, host, args.zone or None, floor.checked_theme(args.theme), stored, args.not_served_link,
+                      args.memory, args.timeout, args.plain_trust, args.own_key, host, args.zone or None, floor.checked_theme(args.theme) if args.theme else None, stored, args.not_served_link,
                       args.sign_in_auto == "on")
     except Stop as e:
         print(str(e), file=sys.stderr)

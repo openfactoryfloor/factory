@@ -395,7 +395,7 @@ class Page(unittest.TestCase):
         card = self.part('<section id="notsetup"', "</section>")
         self.assertIn("This project is not set up yet", card)
         self.assertIn("<code>factory.yml</code> on this project's default branch", card)
-        self.assertIn("The floor shows only projects that have one.", card)
+        self.assertIn("Only projects that have one are shown.", card)
         shown = self.part("function notSetUp(", "function noFloor(")
         self.assertIn('guide.startsWith("https://")', shown)                              # the server's address, used only when it is an https one
         self.assertIn('el("a", null, "Read the setup guide")', shown)

@@ -80,7 +80,8 @@ SECRET_NAME = re.compile(r"[A-Za-z0-9/_+=.@][A-Za-z0-9/_+=.@-]{0,511}")
 SECRET_ARN = re.compile(r"arn:aws[a-z-]*:secretsmanager:([a-z0-9-]+):(\d{12}):secret:[A-Za-z0-9/_+=.@-]{1,519}")
 SECRET_VAR, SECRET_LEAVE, FOLDER_LEAVE = "FACTORY_SIGN_IN_SECRET", "read-sign-in-secret", "keep-own-folder"
 KEY_VAR, KEY_LEAVE = "FACTORY_SESSIONS_KEY", "lock-sign-ins"
-THEME_VAR, PLAIN_THEME = "FACTORY_THEME", "classic"      # the floor's own theme; classic is the one a floor has without the setting
+THEME_VAR, CLASSIC = "FACTORY_THEME", "classic"          # the floor's own theme; classic is what every version before 0.103.1 has without the setting
+PLAIN_THEME, PLAIN_SINCE = "transit", "0.103.1"     # and transit, what a floor has without the setting from 0.103.1 (factory/themes.py, DEFAULT)
 PROJECTS_VAR = "FACTORY_PROJECTS"                # only ever put there by hand: a floor that serves the projects kept as records. This tool never sets it, and refuses --repo beside it
 THEMES = pathlib.Path(__file__).resolve().parent.parent / "factory" / "themes.json"
 KEY_ARN = re.compile(r"arn:aws[a-z-]*:kms:([a-z0-9-]+):(\d{12}):key/[A-Za-z0-9-]{1,128}")
@@ -147,10 +148,16 @@ def checked_theme(theme: str) -> str:
     return theme
 
 
+def plain_theme(version: str | None) -> str:
+    """The theme a floor of this version has without the setting: transit from 0.103.1, classic before."""
+    runs = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    return PLAIN_THEME if runs and tuple(int(n) for n in runs.groups()) >= tuple(int(n) for n in PLAIN_SINCE.split(".")) else CLASSIC
+
+
 def theme_fits(theme: str, version: str, name: str) -> None:
     """A floor told a theme its version does not have would not start: refused here, before anything is changed.
-    Classic needs no setting, so it fits every version."""
-    if theme == PLAIN_THEME:
+    Classic fits every version: it is what a version before themes has, and every version since knows it."""
+    if theme in (CLASSIC, plain_theme(version)):
         return
     since, runs = themes_shipped()[theme], re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
     if not runs or tuple(int(n) for n in runs.groups()) < tuple(int(n) for n in since.split(".")):
@@ -216,7 +223,7 @@ def floors(aws: Aws) -> list[dict]:
         out.append({"name": service["ServiceName"][len(PREFIX):], "arn": service["ServiceArn"], "status": service["Status"], "source": service["SourceConfiguration"],
                     "version": image["ImageIdentifier"].rsplit(":", 1)[-1], "address": env.get("FACTORY_HOSTED"), "repos": repos_of(env),
                     "decide": env.get("FACTORY_DECIDE") == "1", "keep": env.get("FACTORY_KEEP"), "secret": (config.get("RuntimeEnvironmentSecrets") or {}).get(SECRET_VAR),
-                    "key": env.get(KEY_VAR) or None, "theme": env.get(THEME_VAR) or PLAIN_THEME, "projects": env.get(PROJECTS_VAR) or None,
+                    "key": env.get(KEY_VAR) or None, "theme": env.get(THEME_VAR) or plain_theme(image["ImageIdentifier"].rsplit(":", 1)[-1]), "projects": env.get(PROJECTS_VAR) or None,
                     "role": ((service.get("InstanceConfiguration") or {}).get("InstanceRoleArn") or "").rsplit("/", 1)[-1]})
     return out
 
@@ -477,7 +484,7 @@ def stored_refused(name: str, value: str) -> Stop:
 def sent_back(source: dict, version: str | None = None, decide: bool | None = None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP) -> dict:
     """A service's source settings as they are, to send back whole, with only what was asked for changed: the
     version, deciding, the projects, the secret (an ARN, or None to take it away), the key sign-ins are locked
-    with (an ARN, or None for sign-ins not kept), the floor's own theme (classic: the setting taken away).
+    with (an ARN, or None for sign-ins not kept), the floor's own theme (the one its version has without the setting: the setting taken away).
     (App Runner replaces these as one: anything left out would be dropped.)"""
     image = source["ImageRepository"]
     config = dict(image.get("ImageConfiguration") or {})
@@ -492,7 +499,7 @@ def sent_back(source: dict, version: str | None = None, decide: bool | None = No
         env.pop(KEY_VAR, None)
     elif key is not KEEP:
         env[KEY_VAR] = key
-    if theme == PLAIN_THEME:
+    if theme is not KEEP and theme == plain_theme(version or image["ImageIdentifier"].rsplit(":", 1)[-1]):
         env.pop(THEME_VAR, None)
     elif theme is not KEEP:
         env[THEME_VAR] = theme
@@ -797,9 +804,10 @@ def write_dns(aws: Aws, zone: str, wanted: list[dict]) -> None:
 
 
 def create(aws: Aws, name: str, repos: list[str], address: str, client: str, version: str, zone: str | None, decide: bool, secret: str | None = None, stay: bool = False,
-           theme: str = PLAIN_THEME) -> int:
+           theme: str | None = None) -> int:
     host = ADDRESS.fullmatch(address).group(1)
-    theme_fits(theme, version, name)
+    if theme:
+        theme_fits(theme, version, name)
     account, region = aws.account(), aws.region()
     if not has_image(aws, version):
         raise Stop(f"There is no image for version {version} yet: make it with `image {version}`.")
@@ -815,7 +823,7 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
             aws.say(f"{name} is already there, so --secret was not used: `update {name} --secret NAME` is what changes a floor that exists.")
         if stay:
             aws.say(f"{name} is already there, so --keep-sign-ins was not used: `update {name} --keep-sign-ins on` is what changes a floor that exists.")
-        if theme != existing["theme"]:
+        if theme and theme != existing["theme"]:
             aws.say(f"{name} is already there, so --theme was not used: `update {name} --theme {theme}` is what changes a floor that exists.")
         arn, decide, secret, stay = existing["arn"], existing["decide"], existing["secret"], bool(existing["key"])        # as it is: `update` is what changes a floor that exists
         ensure_role(aws, name, account)                          # its role's leave for its folder is brought to what this version gives; its leave for a secret is left as it is
@@ -844,7 +852,7 @@ def create(aws: Aws, name: str, repos: list[str], address: str, client: str, ver
         role = ensure_role(aws, name, account, secret, key, region)   # the role and all its leave, before the bucket and the service: stopped here, there is a role that can do nothing yet, and the next run carries on
         one, pull = ensure_shared(aws, account, region, state)
         env = {"FACTORY_HOSTED": f"https://{host}", "FACTORY_SIGN_IN": client, "FACTORY_KEEP": f"s3://{bucket_name(account)}/{name}", "AWS_REGION": region,
-               **({"FACTORY_DECIDE": "1"} if decide else {}), **({KEY_VAR: key} if key else {}), **({THEME_VAR: theme} if theme != PLAIN_THEME else {})}
+               **({"FACTORY_DECIDE": "1"} if decide else {}), **({KEY_VAR: key} if key else {}), **({THEME_VAR: theme} if theme and theme != plain_theme(version) else {})}
         set_repos(env, repos)
         asked = ["apprunner", "create-service", "--service-name", PREFIX + name, "--tags", json.dumps(TAGS), "--auto-scaling-configuration-arn", one,
                  "--instance-configuration", json.dumps({"Cpu": "256", "Memory": "512", "InstanceRoleArn": role}),
@@ -1435,7 +1443,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     new.add_argument("--decide", action="store_true", help="let people decide from the floor")
     new.add_argument("--secret", default="", help="the name or ARN of the Secrets Manager secret holding the GitHub App's client secret: turns on signing in by one click")
     new.add_argument("--keep-sign-ins", choices=("on", "off"), default="off", help="on: people stay signed in across a restart. The floor is given a KMS key of its own to lock what it keeps")
-    new.add_argument("--theme", default=PLAIN_THEME, help="the floor's own theme, its colours and fonts (default classic). Each person may still choose another for themselves")
+    new.add_argument("--theme", help="the floor's own theme, its colours and fonts (default: transit from 0.103.1, classic before). Each person may still choose another for themselves")
     up = sub.add_parser("update", help="change floors' version, whether one lets people decide, one's projects, or its secret")
     up.add_argument("names", nargs="*")
     up.add_argument("--all", action="store_true")
@@ -1503,7 +1511,7 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
             if not rule.fullmatch(value):
                 raise Stop(words)
         return create(aws, args.name, checked_repos(args.repo), args.address, args.client_id, args.version, args.zone or None, args.decide, None if args.secret in ("", "none") else args.secret, args.keep_sign_ins == "on",
-                      checked_theme(args.theme))
+                      checked_theme(args.theme) if args.theme else None)
     except Stop as e:
         print(str(e), file=sys.stderr)
         return 2

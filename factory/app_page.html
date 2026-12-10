@@ -92,6 +92,9 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   @media (max-width: 600px) { .unattended { padding: 8px 16px; font-size: 13.5px; } }
   .notice { margin: 8px 22px; background: color-mix(in srgb, var(--wait) 22%, var(--card)); border-radius: 8px; padding: 9px 14px; font-size: 14px; }
   .notice.stop { background: color-mix(in srgb, var(--stop) 22%, var(--card)); }
+  /* The one next step an admin is shown: quiet, never a state's colour. */
+  .next { margin: 8px 22px; background: var(--card); border: 1px solid var(--rule); border-left: 4px solid var(--accent); border-radius: 8px; padding: 9px 14px; font-size: 14px; color: var(--ink); }
+  .next[hidden] { display: none; } .next a { color: var(--accent); font-weight: 600; }
   /* How far a reading that is being made has got, beside the words that say one is. Words that change while one is made are laid in one cell over hidden copies of every wording they may take (`.room`): the cell is the size of the longest of them at whatever width there is, and wraps like any words, so nothing moves when one is said, changes or goes, and nothing reaches past the window. */
   .far, .far-g { font-variant-numeric: tabular-nums; }
   .room { display: grid; } .room > * { grid-area: 1 / 1; min-width: 0; } .room > .ghost { visibility: hidden; user-select: none; }
@@ -221,6 +224,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   [data-drawing="transit"] #showing { color: var(--ink); font: 600 13px var(--sans); } .tr-mono { font-family: var(--mono); }
   [data-drawing="transit"] .unattended { background: var(--tr-board); color: var(--tr-board-ink); border-bottom: 3px solid var(--tr-board-soft); padding: 10px 64px; }
   [data-drawing="transit"] .unattended strong { color: var(--tr-board-ink); }
+  [data-drawing="transit"] .next { margin: 10px 64px 0; }
   [data-drawing="transit"] .notice { margin: 10px 64px 0; background: var(--card); border: 1px solid var(--rule); } [data-drawing="transit"] .notice.stop { border-left: 4px solid var(--ink); font-weight: 500; }
   [data-drawing="transit"] #wins .win .warn, [data-drawing="transit"] #wins .win .warn.stop { background: var(--floor); border: 1px solid var(--rule); }
   [data-drawing="transit"] #stage { padding: 0; }
@@ -297,7 +301,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .tr-end-k circle:first-child { fill: var(--tr-line-1); } .tr-end-k circle:last-child { fill: var(--tr-line-1); stroke: var(--card); stroke-width: 3; }
   @media (max-width: 900px) {
     #transit-below { grid-template-columns: minmax(0, 1fr); margin: 12px 16px 8px; } [data-drawing="transit"] #history { margin: 4px 16px 0; }
-    [data-drawing="transit"] header { padding: 10px 16px; } [data-drawing="transit"] .notice { margin: 10px 16px 0; } [data-drawing="transit"] .unattended { padding: 8px 16px; }
+    [data-drawing="transit"] header { padding: 10px 16px; } [data-drawing="transit"] .notice, [data-drawing="transit"] .next { margin: 10px 16px 0; } [data-drawing="transit"] .unattended { padding: 8px 16px; }
   }
 </style>
 </head>
@@ -309,6 +313,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   <span class="meta"><span id="who"></span><span id="showing" hidden></span><span id="asof"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button></span>
 </header>
 <div id="notices"></div>
+<p id="next" class="next" hidden></p>
 <section id="signin" hidden>
   <h2>Sign in to see your factory</h2>
   <p>This copy of Open Factory Floor has no access of its own. Sign in with GitHub and it shows you your factory with your access, and anything you decide here is done on GitHub as you.</p>
@@ -2847,6 +2852,7 @@ function leaveFloor() { autoStop(); if (recall() === project) remember(""); brie
 function hideFloor() {
   autoStop();
   notice(""); document.getElementById("unattended").hidden = true;
+  document.getElementById("next").hidden = true;                 // the next step goes with the floor it was for
   for (const id of ["stage", "key", "history", "logbox", "transit-below"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
   document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = ""; document.getElementById("auto").hidden = true;
 }
@@ -3010,6 +3016,26 @@ async function whoIsLooking() {
       : access.standing === "none" ? "GitHub gives this account no standing on this project." : access.archived ? "This project is archived: nobody can change it." : access.could_decide ? "GitHub lets you write to this project, so you will be able to decide from here (release what is held, give a go-ahead) when the app is started with --decide. As started, it only looks."
       : "GitHub lets you read this project. Deciding from here is for people GitHub lets write to it.";
   } catch (e) { access = {}; }
+  nextStep();
+}
+// One next step, for an admin of the project only: the first of these its factory file does not have yet, and
+// nothing once it has them all. Read from the factory's shape alone (the factory file), with nothing more asked of
+// GitHub. Each is one sentence, with one link to the part of the public guide that says how.
+const GUIDE = "https://openfactoryfloor.org/guides/app/#";
+const STARTER_RISK = ["sign-in", "payments", "stored data", "release tooling"];      // the starter file's example areas (starter/factory.yml)
+const NEXT_STEPS = [
+  [s => !(s.front_door || []).some(st => st.kind === "checks"), "name-your-tests", "name your tests", ", so every change on your project's factory floor waits for them."],
+  [s => !(s.front_door || []).some(st => st.kind === "review" && st.automatic_reviewer), "turn-on-the-automatic-reviewer", "turn on the automatic reviewer", ", so an ordinary change is reviewed as soon as it arrives."],
+  [s => !(s.risk_areas || []).some(r => !STARTER_RISK.includes(String(r.area).toLowerCase())), "name-what-needs-extra-care", "name what needs extra care", ", so a change there gets a closer review."],
+  [s => !(s.lines || []).length && !s.lines_error, "name-a-release-line", "name a release line", ", so your project's factory floor follows each change to release."],
+];
+function nextStep() {
+  const box = document.getElementById("next");
+  const step = shape && access && access.standing === "admin" && !access.archived ? NEXT_STEPS.find(([missing]) => missing(shape)) : null;
+  if (!step) { box.replaceChildren(); box.hidden = true; return; }
+  const [, anchor, words, after] = step, link = el("a", null, words);
+  link.href = GUIDE + anchor; link.target = "_blank"; link.rel = "noopener noreferrer";
+  box.replaceChildren("Next step: ", link, after); box.hidden = false;
 }
 // After a decision the person is waiting to see it come through. For a while, and only then, the page has the
 // server read GitHub again by itself: a reading, a rest, another, until what was decided shows or the time is up.

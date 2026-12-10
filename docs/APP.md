@@ -101,6 +101,46 @@ The building is drawn at once, from the factory file. The floor is shown at once
 - **When the server cannot answer** (it says it cannot just now, GitHub could not be reached, or what is left of the hourly allowance is too little to spend), what is shown is kept (a reading newer than it that the server still has, somebody else's, is taken up), a line above the floor says why, and the next ask waits twice as long: ten minutes, then twenty, then thirty at most ("could not check just now: trying again in 10 minutes"). The first good answer puts it back to every five minutes, and so does "Read again". If the sign-in has ended, the floor is no longer open to you, or the project is no longer set up, it stops, and the page does what it always does then (for a project not set up, the card that says to press "Read again" once the file is merged).
 - **Turning it off.** "Update by itself", beside the reading's time at the top, is a checkbox; beside it, in words, what it is doing ("every 5 minutes"). Untick it and the page reads only when it opens, when you press "Read again" and after a decision, as before. The choice is kept in this browser only, under one name in its storage (`factory.refresh`), like the theme: it is never sent to the server and changes nothing for anybody else. It is on unless you turn it off; a browser that keeps nothing has it on each time the page opens.
 
+## Your next step
+
+**One thing to add, for an admin of the project** (from 0.104.0). When GitHub says you are an admin of the project, the page shows one next step under the header: a sentence and a link to the part of this guide that says how. It is the first of these that your project's factory file does not have yet, in this order, and nothing at all once it has all four. It is read from the factory file alone: nothing more is asked of GitHub for it. Only an admin of the project is shown it.
+
+### Name your tests
+
+Add a testing station to the front of `intake` in `factory.yml`, naming each test check exactly as GitHub shows it on a pull request:
+
+```yaml
+intake:
+  - station: testing
+    uses: checks
+    require: [tests]        # the names of your test checks
+  - station: qa             # the review you already have stays as it is
+    uses: independent-review
+```
+
+Then make the same names required in the default branch's rules, so that nothing merges while they fail ([setup, step 8](SETUP.md#step-8-merge-then-make-the-checks-required)). A project with no automatic tests yet: add one test that runs on every pull request first, then name it here.
+
+### Turn on the automatic reviewer
+
+The automatic reviewer reviews every pull request as soon as it is opened, so an ordinary change does not wait for a person. It takes an `automatic:` block under the review station, a key, a way to reach the model, and two workflows: [setting it up](AUTOMATIC_REVIEWER.md#setting-it-up).
+
+### Name what needs extra care
+
+Add a `risk` list to `factory.yml`: each area is a name, the paths it covers, and a `why`, which is shown to the reviewer of every change there. Write what goes wrong for a real person, not what the code is:
+
+```yaml
+risk:
+  - area: sign-in
+    why: decides who is let in; a mistake lets the wrong person into an account
+    paths: [src/auth/**]
+```
+
+A change to one of these paths is high risk, and needs a person's review even when the automatic reviewer has passed it (unless you choose otherwise). Fewer, sharper areas are better than many; a small project may have only one, usually its workflows (`.github/workflows/**`). More on choosing them: [setup, step 3](SETUP.md#step-3-write-the-rules).
+
+### Name a release line
+
+A release line is one place your project releases to, and the paths whose changes it takes. Naming one lets your project's factory floor show each change from merge to release, and lets a gate hold a release for a person. It takes a `lines` entry in `factory.yml`, a release workflow, a live check and a way to undo: [the release half of setup](SETUP_RELEASE.md), from [step 2](SETUP_RELEASE.md#step-2-describe-the-line-in-factoryyml).
+
 ## Themes
 
 **A theme changes how the floor looks, never what it means.** It is a set of colours and fonts, and nothing else. Green still means passed or open, amber still means waiting for a person, red still means sent back or failing, in every theme; each theme has its own shade of each, never the same shade for two of them. The tick, the cross and the hold that go with them are drawn in every theme alike: a theme cannot take them away. Every word, every number on a crate, and everything you can click stay the same.

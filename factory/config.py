@@ -62,11 +62,11 @@ def _automatic(value, where: str) -> dict | None:
     return {**out, "credential_renewed": renewed} if renewed else out
 
 
-def _path(value, where: str) -> str:
+def _path(value, where: str, example: str = "scripts/ci/factory_judge.py") -> str:
     """A file's path inside the repository, as the factory file gives it: relative, with no way out of the repository."""
     if not isinstance(value, str) or not value or value.startswith("/") or "\\" in value \
             or any(part in ("", ".", "..") for part in value.split("/")) or any(ch < " " for ch in value):
-        raise ConfigError(f"{where} must be a path inside the repository, such as scripts/ci/factory_judge.py")
+        raise ConfigError(f"{where} must be a path inside the repository, such as {example}")
     return value
 
 
@@ -413,7 +413,7 @@ def _lessons(value, review: dict | None) -> dict | None:
     unknown = sorted((k for k in value if k != "file"), key=str)
     if unknown:
         raise ConfigError(f"lessons has a key it does not know: {str(unknown[0])[:40]}")
-    path = _path(value.get("file"), "lessons.file")
+    path = _path(value.get("file"), "lessons.file", "docs/LESSONS.md")
     from . import release_gate                 # (here, not above: release_gate reads this module)
     if not release_gate.plain_path(path):
         raise ConfigError("lessons.file must be a plain path, such as docs/LESSONS.md")

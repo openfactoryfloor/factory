@@ -28,7 +28,7 @@ A built change that is **closed without being accepted** leaves its branch behin
 
 ## What a built change may not touch
 
-- Anything under `.github/` (your workflows), and `factory.yml`: the rules the change will be judged by.
+- Anything under `.github/` (your workflows), `factory.yml`, and the lessons file when `factory.yml` names one (`lessons.file`): the rules the change will be judged by. When a lessons file is named, the builder is also told its name and to read it before the code.
 - More than 40 files, or more than about 60,000 characters of change.
 - Anything but ordinary text files: no binary file, no link, no submodule.
 

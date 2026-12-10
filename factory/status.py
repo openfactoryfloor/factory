@@ -324,7 +324,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     # The lessons file (reviewer.read_lessons), only when the factory file names one: whether it is longer than a review reads.
     learned = reviewer.read_lessons(gh, cfg)
     if learned is not None:
-        out["lessons"] = {k: learned[k] for k in ("file", "found", "length", "cut")}
+        out["lessons"] = {k: learned[k] for k in ("file", "found", "length", "cut", "too_long")}
     for pr in open_prs:
         item = describe(pr)
         where, event = stand(pr, item["events"])
@@ -608,7 +608,10 @@ def render(report: dict) -> str:
                   "To stop every release now, set FACTORY_UNATTENDED_RELEASES to off; to turn the mode off, take "
                   f"`{config.UNATTENDED}` out of the factory file ({config.UNATTENDED_DOC}).", ""]
     learned = report.get("lessons")
-    if learned and learned.get("cut"):
+    if learned and learned.get("too_long"):
+        lines += [f"The lessons file ({learned['file']}) is over 1 MB, too long to be read at all: a review is given no lessons. "
+                  "Merge or remove the least useful lessons.", ""]
+    elif learned and learned.get("cut"):
         lines += [f"The lessons file ({learned['file']}) is {learned['length']:,} characters long, more than the {reviewer.LESSONS_READ:,} "
                   "a review is given: it was cut. Merge or remove the least useful lessons.", ""]
     if not report["review_station"]:

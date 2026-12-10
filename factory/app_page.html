@@ -95,6 +95,34 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   /* The one next step an admin is shown: quiet, never a state's colour. */
   .next { margin: 8px 22px; background: var(--card); border: 1px solid var(--rule); border-left: 4px solid var(--accent); border-radius: 8px; padding: 9px 14px; font-size: 14px; color: var(--ink); }
   .next[hidden] { display: none; } .next a { color: var(--accent); font-weight: 600; }
+  /* Loading (`loading` on the body, from the first paint until the first reading has landed or failed): every section is
+     in its place at about its size, and what is still to come is a quiet placeholder: bars in the colour of the words
+     around them, never a number. They pulse gently, and stand still for somebody who asks for less motion. */
+  @keyframes sk-pulse { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
+  .sk, .loading #who:empty::before, .loading #asof:empty::before, .loading #history::after, .loading #log:empty::before {
+    background: color-mix(in srgb, currentColor 16%, transparent); border-radius: 4px; animation: sk-pulse 1.8s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { .sk, .loading #who:empty::before, .loading #asof:empty::before, .loading #history::after, .loading #log:empty::before { animation: none; } }
+  .sk { display: inline-block; height: .75em; width: 4em; vertical-align: middle; }
+  .loading #who:empty::before, .loading #asof:empty::before { content: ""; display: inline-block; height: .75em; vertical-align: middle; }
+  .loading #who:empty::before { width: 18.5em; max-width: 60vw; } .loading #asof:empty::before { width: 41em; max-width: calc(100vw - 32px); }
+  @media (max-width: 600px) { .loading #asof:empty::before { height: 2.9em; background: repeating-linear-gradient(to bottom, color-mix(in srgb, currentColor 16%, transparent) 0 .75em, transparent .75em 1.5em); } }
+  .loading #auto[hidden], .loading #cost[hidden] { display: inline-flex !important; visibility: hidden; }      /* their room, kept; nothing to press yet */
+  .loading #auto-said:empty { display: inline-block; width: 7.5em; }
+  /* What is being read is said in a line that floats at the foot of the window, over the placeholders, not above them. */
+  .loading #notices { position: fixed; left: 0; right: 0; bottom: 96px; z-index: 30; display: flex; justify-content: center; pointer-events: none; }
+  .loading #notices .notice { margin: 0 16px; max-width: 720px; box-shadow: 0 6px 24px rgb(0 0 0 / .3); }
+  .loading #reading { position: absolute; z-index: 2; }
+  .sk-stage { display: block; width: auto; height: min(780px, calc(45vw + 205px)); margin: 0 10px; border-radius: 12px; background: color-mix(in srgb, currentColor 7%, transparent); }
+  [data-drawing="transit"] .sk-stage { height: 612px; margin: 0 64px; }
+  .loading #history > * { visibility: hidden; } [data-drawing="transit"] body.loading #what { min-height: 18px; }
+  [data-drawing="transit"] body.loading #from[hidden], [data-drawing="transit"] body.loading #to[hidden] { display: inline-block !important; width: 39px; }
+  [data-drawing="transit"] body.loading #when:empty { display: inline-block; width: 54px; }
+  .loading #history::after { content: ""; position: absolute; inset: 12px 22px; background: color-mix(in srgb, currentColor 9%, transparent); }
+  [data-drawing="transit"] .loading #history { position: relative; }
+  .loading #log:empty { height: 300px; }
+  .loading #log:empty::before { content: ""; position: absolute; inset: 12px; background: repeating-linear-gradient(to bottom, color-mix(in srgb, currentColor 16%, transparent) 0 12px, transparent 12px 30px); }
+  .tr-board .sk { width: 3em; } .tr-board .sk.sk-label { width: 14em; }
+  @media (max-width: 900px) { [data-drawing="transit"] .sk-stage { margin: 0 16px; } }
   /* How far a reading that is being made has got, beside the words that say one is. Words that change while one is made are laid in one cell over hidden copies of every wording they may take (`.room`): the cell is the size of the longest of them at whatever width there is, and wraps like any words, so nothing moves when one is said, changes or goes, and nothing reaches past the window. */
   .far, .far-g { font-variant-numeric: tabular-nums; }
   .room { display: grid; } .room > * { grid-area: 1 / 1; min-width: 0; } .room > .ghost { visibility: hidden; user-select: none; }
@@ -1834,7 +1862,7 @@ function words() {
   if (then) { const s = past.steps[at]; when.textContent = new Date(s.when).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"}); what.textContent = "Step " + (at + 1) + " of " + past.steps.length + ": " + sentence(s); }
   else { when.textContent = "now"; what.textContent = past ? (past.steps.length ? plural(past.steps.length, "step") + " recorded since " + new Date(past.from).toLocaleDateString([], {weekday: "long", day: "numeric", month: "short"}) + ". Press play to watch them run, read them below, or click anything in the drawing to see it in full." : "Nothing has happened in the last " + plural(past.days, "day") + ".") : ""; }
   what.title = what.textContent;                           // all of it, where two lines were not enough
-  document.getElementById("history").hidden = !past;
+  document.getElementById("history").hidden = !past && !loadingNow();      // while loading it holds its place, waiting
   if (past) { scrub.max = String(Math.max(0, past.steps.length - 1)); scrub.value = String(then ? at : past.steps.length - 1); scrub.disabled = !past.steps.length; }
   document.getElementById("play").textContent = playing ? "❚❚ Pause" : "▶ Play the history";
   document.getElementById("live").disabled = !then;
@@ -2357,6 +2385,7 @@ function transitBuild() {
   trMarked = "";                                             // the marks on the slider are fitted again to its new width
   // Under the playback bar: who is needed, and the key.
   tr.board = el("section", "tr-board"); tr.board.setAttribute("aria-label", "Needs a person");
+  if (loadingNow()) trWaiting(tr.board, plan);              // the first reading is still to come: its rows wait for their numbers
   below.replaceChildren(tr.board, trKey());
   below.hidden = false;
   document.getElementById("followbox").hidden = true;
@@ -2853,6 +2882,7 @@ function hideFloor() {
   autoStop();
   notice(""); document.getElementById("unattended").hidden = true;
   document.getElementById("next").hidden = true;                 // the next step goes with the floor it was for
+  stopLoading();
   for (const id of ["stage", "key", "history", "logbox", "transit-below"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
   document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = ""; document.getElementById("auto").hidden = true;
 }
@@ -2996,6 +3026,7 @@ async function read(again) {
     else notice(String(e.message || e), true);
   }
   button.disabled = false; reading = false; document.getElementById("play").disabled = false;
+  stopLoading();
 }
 // The floor was shown AT ONCE from the last reading that was kept, with when that was made, and this page's own
 // server is reading GitHub behind it. Ask the server (never GitHub) whether that has finished, at a growing
@@ -3323,6 +3354,46 @@ function servedLink(said) {
 }
 async function signOut() { try { await send("sign-out", {}); } catch (e) { /* signed out or not, the page starts afresh */ } location.reload(); }
 document.getElementById("nofloor-out").addEventListener("click", signOut);
+// Loading. From the first paint, every section is where it will be, at about its size; what is still to come waits
+// as a quiet placeholder (styles: `.loading`, `.sk`), never as a number. The sections that wait are busy for screen
+// readers, which hear the one line that says what is being read. It ends when the first reading has landed or
+// failed (the end of `read`), or when the floor is not shown at all (`hideFloor`): what failed then says so in its
+// own words, as it always has, and nothing is left waiting.
+const loadingNow = () => document.body.classList.contains("loading");
+function trWaiting(box, plan) {
+  // "Needs a person" before the first reading: its heading, the rows this floor has (named from its shape alone,
+  // with nothing in them yet), and a placeholder where each count will be.
+  let labels = [];
+  if (plan) try { labels = transitCounts(plan, {crates: [], waited: {}, age: () => 0, lines: Object.fromEntries(plan.rows.map(r => [r.line.id, {state: {}}]))}, shape).board.map(b => b.label); }
+  catch (e) { labels = []; }
+  const list = el("ul", "tr-rows"), sk = cls => { const b = el("span", "sk" + (cls ? " " + cls : "")); b.setAttribute("aria-hidden", "true"); return b; };
+  for (const label of labels.length ? labels : Array(13).fill(null)) list.append(add(el("li"), label ? el("span", "tr-row-name", label) : sk("sk-label"), sk()));
+  box.replaceChildren(add(el("div", "tr-board-head"), el("h2", null, "Needs a person"), sk()), list);
+}
+function startLoading() {
+  document.body.classList.add("loading");
+  for (const id of ["stage", "history", "transit-below", "logbox"]) document.getElementById(id).setAttribute("aria-busy", "true");
+  const room = el("div", "sk sk-stage"); room.setAttribute("aria-hidden", "true");
+  document.getElementById("stage").append(room);
+  document.getElementById("history").hidden = false; document.getElementById("logbox").hidden = false;
+  if (drawingIs("transit")) {
+    const below = document.getElementById("transit-below"), board = el("section", "tr-board");
+    board.setAttribute("aria-label", "Needs a person"); trWaiting(board, null);
+    below.replaceChildren(board, trKey()); below.hidden = false;
+    trBar(true);                                             // the bar in the order the map shows it, so it does not move when the map comes
+  } else document.getElementById("key").hidden = false;      // the key is the page's own: there at once
+}
+function stopLoading() {
+  if (!loadingNow()) return;
+  document.body.classList.remove("loading");
+  for (const e of document.querySelectorAll("[aria-busy]")) e.removeAttribute("aria-busy");
+  for (const e of document.querySelectorAll(".sk-stage")) e.remove();
+  document.getElementById("history").hidden = !past;
+  document.getElementById("logbox").hidden = !(past && past.steps.length);
+  if (!shape) { const below = document.getElementById("transit-below"); below.replaceChildren(); below.hidden = true; document.getElementById("key").hidden = true; }
+  else if (tr && tr.board && tr.board.querySelector(".sk")) tr.board.replaceChildren();      // no reading came: as before, an empty board
+}
+startLoading();
 (async () => {
   try { me = await api("me"); } catch (e) { /* an older or broken server: read as before */ }
   if (named()) remember(named());                          // a link to one floor: still the one wanted after signing in

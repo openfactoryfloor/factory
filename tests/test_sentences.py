@@ -317,7 +317,7 @@ class InJobAndSweep(JobBase):
     def test_a_run_that_said_it_would_say_nothing_leaves_it_to_the_sweep(self):
         key = sinks.notice_key(self.ENV)
         said = "run=777"
-        swept = self.sweep([{"title": "factory-events-sending", "message": f"{said} sig={sinks.notice_signature(key, said)}"}])
+        swept = self.sweep([{"title": "factory-events-sending", "message": f"{said} sig={sinks.notice_signature(sinks.kind_key(key, 'factory-events-sending'), said)}"}])
         texts = [json.loads(b)["text"] for a, b, _, _ in swept.got if a == HIDDEN]
         self.assertEqual(texts, ["Change #12 passed review. https://github.com/example/shop/pull/12"])
 
@@ -364,10 +364,41 @@ class JobThenTwoSweeps(InJobAndSweep):
         ids = intent.split("=", 2)[2].split(" sig=")[0]
         key = sinks.notice_key(self.ENV)
         for message in (f"run=777 secret:FACTORY_SINK_OPS={ids} sig={'0' * 64}",
-                        f"run=555 secret:FACTORY_SINK_OPS={ids} sig={sinks.notice_signature(key, f'run=555 secret:FACTORY_SINK_OPS={ids}')}"):
+                        f"run=555 secret:FACTORY_SINK_OPS={ids} sig={sinks.notice_signature(sinks.kind_key(key, 'factory-events-unsent'), f'run=555 secret:FACTORY_SINK_OPS={ids}')}"):
             self.setUp()
             got = self.sweep(notes + [{"title": "factory-events-unsent", "message": message}])
             self.assertEqual([g for g in got.got if g[0] == HIDDEN], [])
+
+    def test_a_signed_line_of_one_kind_copied_under_another_title_is_not_believed(self):
+        printed, got = [], Receiver()                         # the job said it: nothing may free it
+        _, said = self.own(own_history(), got, say=printed.append)
+        notes = self.notes_of(printed + said)
+        intent = [n for n in notes if n["title"] == "factory-events-sending"][0]
+        self.assertTrue([g for g in got.got if g[0] == HIDDEN])
+        key = sinks.notice_key(self.ENV)
+        text_ids = intent["message"].split(" sig=")[0]
+        sent_line = f"{text_ids} sig={sinks.notice_signature(key, text_ids)}"                # signed as a "sent" notice
+        for forged in ({"title": "factory-events-unsent", "message": intent["message"]},       # an intent replayed as unsent
+                       {"title": "factory-events-unsent", "message": sent_line},              # a sent line as unsent
+                       {"title": "factory-events-sending", "message": sent_line}):            # a sent line as an intent
+            with self.subTest(forged=forged["title"]):
+                self.setUp()
+                swept = self.sweep([intent, forged] if forged["title"] == "factory-events-unsent" else [forged])
+                self.assertEqual([g for g in swept.got if g[0] == HIDDEN], [])
+        self.assertNotEqual(sinks.kind_key(key, "factory-events-sending"), sinks.kind_key(key, "factory-events-unsent"))
+        self.assertNotEqual(sinks.kind_key(key, "factory-events-sending"), key)
+
+    def test_an_unsent_notice_frees_only_what_its_intent_named(self):
+        key = sinks.notice_key(self.ENV)
+        made = {}
+        found = events.export(own_history(), self.cfg, recorded="2026-02-01T00:00:00Z", made_by=made)
+        mine = [e["id"] for e in found if made.get(e["id"]) == MINE]
+        intent = "run=777"
+        unsent = f"run=777 secret:FACTORY_SINK_OPS={mine[0]}"
+        notes = [{"title": "factory-events-sending", "message": f"{intent} sig={sinks.notice_signature(sinks.kind_key(key, 'factory-events-sending'), intent)}"},
+                 {"title": "factory-events-unsent", "message": f"{unsent} sig={sinks.notice_signature(sinks.kind_key(key, 'factory-events-unsent'), unsent)}"}]
+        swept = self.sweep(notes)                             # an empty intent: the sweep may say it anyway; the unsent notice changes nothing
+        self.assertEqual(len([g for g in swept.got if g[0] == HIDDEN]), 1)
 
     def test_a_project_that_does_not_give_its_review_jobs_the_secret_is_told(self):
         self.sweep([])

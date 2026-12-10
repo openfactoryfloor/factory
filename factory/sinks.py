@@ -143,6 +143,14 @@ def notice_key(environ) -> bytes | None:
     return hmac.new(bundle.encode("utf-8"), b"factory-events-sent/1", hashlib.sha256).digest() if bundle else None
 
 
+def kind_key(key: bytes, title: str) -> bytes:
+    """The key a notice of this kind is signed with. A `factory-events-sent` notice is signed with the key itself;
+    a `factory-events-sending` or `factory-events-unsent` notice with a key worked out from it for that kind alone.
+    So a signed line of one kind, copied under another kind's title, does not verify: an intent replayed as
+    "unsent" cannot free what a job already said, and a "sent" line cannot pass for either."""
+    return key if title == SENT_NOTICE else hmac.new(key, f"{title}/1".encode(), hashlib.sha256).digest()
+
+
 def notice_signature(key: bytes, said: str) -> str:
     return hmac.new(key, said.encode("utf-8"), hashlib.sha256).hexdigest()
 
@@ -895,7 +903,7 @@ def own(gh, cfg: dict, environ, set_file: str, now: datetime.datetime | None = N
         if not (in_actions and mine and key and any(s.text and not s.problem for s in sinks)):
             return
         said = f"run={mine.rsplit('/', 1)[1]}" + "".join(f" {k}={','.join(sorted(v))}" for k, v in sorted(ids_by_key.items()) if v)
-        line = f"::notice title={SENDING_NOTICE}::{said} sig={notice_signature(key, said)}"
+        line = f"::notice title={SENDING_NOTICE}::{said} sig={notice_signature(kind_key(key, SENDING_NOTICE), said)}"
         if say:
             say(line)                                   # at once, before the first send (send_own prints and flushes)
         else:
@@ -955,7 +963,7 @@ def own(gh, cfg: dict, environ, set_file: str, now: datetime.datetime | None = N
         unsent = {k: ids - set((memory.data["sinks"].get(k) or {}).get("ids") or {}) for k, ids in intended.items()}
         if key and any(unsent.values()):
             said = f"run={mine.rsplit('/', 1)[1]}" + "".join(f" {k}={','.join(sorted(v))}" for k, v in sorted(unsent.items()) if v)
-            lines.append(f"::notice title={UNSENT_NOTICE}::{said} sig={notice_signature(key, said)}")
+            lines.append(f"::notice title={UNSENT_NOTICE}::{said} sig={notice_signature(kind_key(key, UNSENT_NOTICE), said)}")
     return 0, early + lines
 
 
@@ -1008,7 +1016,7 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
             title = note.get("title")
             m = (SENT_SAID if title == SENT_NOTICE else INTENT_SAID if title in (SENDING_NOTICE, UNSENT_NOTICE) else None)
             m = m.match(message) if m else None
-            if not m or int(m.group(2)) != ident or not hmac.compare_digest(m.group(4), notice_signature(key, m.group(1))):
+            if not m or int(m.group(2)) != ident or not hmac.compare_digest(m.group(4), notice_signature(kind_key(key, title), m.group(1))):
                 continue
             if title == SENDING_NOTICE:
                 intended.setdefault(ident, {})

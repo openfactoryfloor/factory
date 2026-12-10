@@ -938,6 +938,61 @@ class ForgedNotices(InJob):
         self.assertEqual(sinks.taken_in_jobs(object(), None, [], {}, [], "2026-02-01T00:00:00Z", None), 0)   # nothing read without the key
 
 
+class AfterARelease(Place):
+    """`send --releases`, run when a release or watch run has finished: the release events only, exactly as the
+    record has them, sent as soon as the newest has settled; nothing to send ends at once, with no wait."""
+
+    def hub(self, runs, jobs):
+        import test_release_events as rel
+        return rel.Hub(runs, jobs)
+
+    def test_a_held_release_is_sent_once_it_has_settled_and_only_once(self):
+        import test_release_events as rel
+        cfg = config.parse(rel.RULES + f"events:\n  - sink: {ADDRESS}\n")
+        runs, jobs = [rel.run(30, rel.A, conclusion="success")], {30: [rel.gate(30)]}       # the gate held: no go job
+        held_at = datetime.datetime(2026, 1, 15, 12, 30, 40, tzinfo=datetime.timezone.utc)   # the run ended at 12:30:40
+        waited, got = [], Receiver()
+        gh = self.hub(runs, jobs)
+        code, said = sinks.run(gh, cfg, self.place, {}, now=held_at + datetime.timedelta(seconds=5), post=got, sleep=lambda s: None,
+                               releases_only=True, wait=waited.append)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(waited), 1)
+        self.assertLessEqual(waited[0], sinks.RELEASE_WAIT_MOST)
+        sent = [e for e, _ in got.to(ADDRESS)]
+        self.assertEqual([e["type"] for e in sent], ["shipment.held"])
+        later = events.export_releases(self.hub(runs, jobs), cfg, recorded="2026-01-15T13:00:00Z")
+        same = lambda found: [{k: v for k, v in e.items() if k != "recorded"} for e in found]     # noqa: E731 - `recorded` is when it was read
+        self.assertEqual(same(sent), same(e for e in later if e["type"] == "shipment.held"))          # exactly the record's event
+        self.assertFalse([p for p in gh.asked if p.startswith("pulls")])                    # no pull request read
+        waited.clear()
+        code, said = sinks.run(self.hub(runs, jobs), cfg, self.place, {}, now=held_at + datetime.timedelta(minutes=5), post=got,
+                               sleep=lambda s: None, releases_only=True, wait=waited.append)
+        self.assertEqual((code, said, waited, len(got.got)), (0, ["No release event waits to be sent."], [], 1))
+
+    def test_the_wait_is_never_longer_than_its_limit(self):
+        import test_release_events as rel
+        cfg = config.parse(rel.RULES + f"events:\n  - sink: {ADDRESS}\n")
+        waited = []
+        with mock.patch.object(events, "SETTLE_SECONDS", 600):            # were the record to hold back ten minutes
+            sinks.run(self.hub([rel.run(30, rel.A)], {30: [rel.gate(30)]}), cfg, self.place, {}, now=datetime.datetime(2026, 1, 15, 12, 31, tzinfo=datetime.timezone.utc),
+                      post=Receiver(), sleep=lambda s: None, releases_only=True, wait=waited.append)
+        self.assertEqual(waited, [sinks.RELEASE_WAIT_MOST])
+
+    def test_a_landed_release_is_sent_and_nothing_released_costs_no_wait(self):
+        import test_release_events as rel
+        cfg = config.parse(rel.RULES + f"events:\n  - sink: {ADDRESS}\n")
+        runs, jobs = [rel.run(30, rel.A)], {30: [rel.gate(30), rel.go(30)]}
+        got, waited = Receiver(), []
+        sinks.run(self.hub(runs, jobs), cfg, self.place, {}, now=datetime.datetime(2026, 1, 15, 12, 31, tzinfo=datetime.timezone.utc),
+                  post=got, sleep=lambda s: None, releases_only=True, wait=waited.append)
+        self.assertIn("shipment.landed", [e["type"] for e, _ in got.to(ADDRESS)])
+        self.setUp()
+        waited.clear()
+        code, said = sinks.run(self.hub([], {}), cfg, self.place, {}, now=datetime.datetime(2026, 1, 15, 12, 31, tzinfo=datetime.timezone.utc),
+                               post=Receiver(), sleep=lambda s: None, releases_only=True, wait=waited.append)
+        self.assertEqual((code, said, waited), (0, ["No release event waits to be sent."], []))
+
+
 class JobWorkflows(unittest.TestCase):
     """The step that sends from inside the gate's and the reviewer's jobs: last, unable to fail them, holding the
     sinks' secrets and nothing else new, and doing nothing without them."""
@@ -978,8 +1033,11 @@ class Starter(unittest.TestCase):
     def test_the_starter_sends_from_the_default_branch_one_run_at_a_time_and_can_only_read(self):
         data = yaml.safe_load((ROOT / "starter/factory-events.yml").read_text(encoding="utf-8"))
         on = data.pop(True)
-        self.assertEqual(set(on), {"schedule", "workflow_dispatch"})       # never a pull request's trigger, never after another run
+        self.assertEqual(set(on), {"schedule", "workflow_dispatch", "workflow_run"})       # never a pull request's trigger
         self.assertEqual(on["schedule"], [{"cron": "47 */6 * * *"}])
+        # After a release or a watch only: never the gate, the reviewer or the builder, whose jobs send their own.
+        self.assertEqual(on["workflow_run"], {"workflows": ["release", "release-watch"], "types": ["completed"]})
+        self.assertNotIn("github.event.workflow_run", (ROOT / "starter/factory-events.yml").read_text(encoding="utf-8"))
         self.assertEqual(data["concurrency"], {"group": "factory-events", "cancel-in-progress": False})
         self.assertEqual(data["permissions"], {})
         (job,) = data["jobs"].values()
@@ -993,8 +1051,10 @@ class Starter(unittest.TestCase):
             if str(used).startswith("actions/checkout@"):
                 self.assertEqual((step["with"]["repository"], step["with"]["persist-credentials"]), ("openfactoryfloor/factory", False))
         send = [s for s in steps if "factory.events send" in s.get("run", "")]
-        self.assertEqual(len(send), 1)
-        self.assertEqual(send[0]["env"], {"GITHUB_TOKEN": "${{ github.token }}", "FACTORY_EVENTS": "${{ secrets.FACTORY_EVENTS }}"})
+        self.assertEqual([(s["if"], "--releases" in s["run"]) for s in send],
+                         [("github.event_name != 'workflow_run'", False), ("github.event_name == 'workflow_run'", True)])
+        for one in send:
+            self.assertEqual(one["env"], {"GITHUB_TOKEN": "${{ github.token }}", "FACTORY_EVENTS": "${{ secrets.FACTORY_EVENTS }}"})
         keys = {s["with"]["key"] for s in steps if "actions/cache" in s.get("uses", "")}
         self.assertEqual(keys, {"factory-events-sent-${{ github.run_id }}-${{ github.run_attempt }}"})
         self.assertEqual([s.get("if") for s in steps if "actions/cache/save" in s.get("uses", "")], ["always()"])

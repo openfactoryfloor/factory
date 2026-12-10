@@ -54,6 +54,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 
@@ -801,6 +802,8 @@ def main(argv: list[str] | None = None) -> int:
     out.add_argument("--context", default=review_gate.CONTEXT, help="the name of the gate's status (default independent-review)")
     out.add_argument("--keep", default=None, help="where the memory of what was sent is kept: a whole path to a directory, or s3://BUCKET/PREFIX "
                                                    "(default: this machine's cache directory)")
+    out.add_argument("--releases", action="store_true", help="send the release events only, waiting first until the newest of them has settled "
+                                                             "(for a run started when a release run finished); nothing to send ends at once")
     out.add_argument("--own", default=None, metavar="FILE", help="in a job that set the gate's status: send only the events this run made, "
                                                                  "for the pull requests FILE names (written by the gate), and never fail")
     args = parser.parse_args(argv)
@@ -840,7 +843,8 @@ def main(argv: list[str] | None = None) -> int:
             print(str(e), file=sys.stderr)
             return 2
         with sinks.stop_on_signals():
-            code, said = sinks.run(gh, cfg, place, os.environ, args.pr, args.limit, args.since, args.context)
+            code, said = sinks.run(gh, cfg, place, os.environ, None if args.releases else args.pr, args.limit, args.since, args.context,
+                                   releases_only=args.releases, wait=time.sleep if args.releases else None)
         for line in said:
             print(line, file=sys.stdout if code == 0 else sys.stderr)
         return code

@@ -12,17 +12,32 @@
 # results, and anything a job could not send (a sink that was down, a run attempted again). It keeps a memory of what
 # each sink took, in GitHub's cache, and reads the notices the jobs left, so nothing is sent twice.
 #
-# It runs four times a day, one run at a time, only from the default branch; it reads factory.yml from there, never
+# It also runs when a release run or a watch run has finished, so that a release held for a person, a release live
+# and an undo are told within about two minutes. List under `workflows:` the `name:` of each release workflow and of
+# each watch workflow that factory.yml's lines name (`workflow:` and `watch:`); the starter's own are `release` and
+# `release-watch`. With several lines, list every line's. Never list the gate, the reviewer or the builder: their
+# jobs send their own events. Such a run first asks whether any release event is waiting to be sent: if none, it
+# ends at once; if one is, it waits until that event is a minute old (the record holds back the last minute, as
+# GitHub's lists can run a little behind), then sends the release events and nothing else.
+# GitHub starts no run here for a run a workflow's own token started: the watch the release starts itself, and a
+# release the batching timer starts. What those did is sent by the next of the four daily runs.
+#
+# Otherwise it runs four times a day, one run at a time, only from the default branch; it reads factory.yml from there, never
 # checks out your repository and never runs the code of a pull request. Nothing waits for it, a sink that is down
 # never makes it fail, and it stops beginning sends after nine minutes, well inside the job's 15.
 #
-# MINUTES. Free on a public repository. On a private one each run is billed as whole minutes: about 1 to 2 (setting
-# up, reading the 30 most recent pull requests and the releases, sending), so about 120 to 240 minutes a month. Daily
-# ("47 6 * * *") is 30 to 60, with releases and merges told up to a day late; hourly is 720 to 1,440.
+# MINUTES. Free on a public repository. On a private one each run is billed as whole minutes. The four a day: about
+# 1 to 2 each (setting up, reading the 30 most recent pull requests and the releases, sending), so about 120 to 240
+# a month. Daily ("47 6 * * *") is 30 to 60, with merges told up to a day late; hourly is 720 to 1,440. After a
+# release or watch run: about 2 minutes when it released, held or undid something (setting up, under a minute's
+# wait, a few requests); 1 minute, the least GitHub bills, when it did nothing to tell.
 
 name: factory-events
 
 on:
+  workflow_run:
+    workflows: [release, release-watch]     # CHANGE: the `name:` of every line's release and watch workflows
+    types: [completed]
   schedule:
     - cron: "47 */6 * * *"     # 00:47, 06:47, 12:47 and 18:47 UTC
   workflow_dispatch:
@@ -60,11 +75,21 @@ jobs:
           key: factory-events-sent-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: factory-events-sent-
       - name: Send
+        if: github.event_name != 'workflow_run'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_EVENTS: ${{ secrets.FACTORY_EVENTS }}
         run: |
           python3 -m factory.events send --keep "$GITHUB_WORKSPACE/.factory-events-sent"
+      # After a release or watch run: the release events only, once the newest has settled. Nothing the finished run
+      # says is used: the sender reads every line's runs from GitHub itself.
+      - name: Send what the releases did
+        if: github.event_name == 'workflow_run'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_EVENTS: ${{ secrets.FACTORY_EVENTS }}
+        run: |
+          python3 -m factory.events send --releases --keep "$GITHUB_WORKSPACE/.factory-events-sent"
       - name: Keep what was sent
         if: always()
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830   # v4.3.0

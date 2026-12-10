@@ -15,7 +15,9 @@ the gate's statuses THIS run set (each status names its run as its page), at onc
 seconds, never failing the job, and leaves a notice (SENT_NOTICE) naming the ids each sink took. A sweep
 (starter/factory-events.yml, a few times a day) sends everything else: it reads those notices first
 (`taken_in_jobs`), so nothing a job sent is sent again. Releases are left to the sweep: their events are written
-from a run that has ended, and a step is always inside a run that has not.
+from a run that has ended, and a step is always inside a run that has not: so the sweep's workflow also
+runs when a release or watch run has finished (`send --releases`, `run(releases_only=True)`), waits until the newest
+release event has settled, and sends the release events alone.
 
 SENDING NEVER GETS IN THE WAY OF THE LINE. A sink that is slow, down or refusing is tried a few times (once, in a
 job), each within TIMEOUT seconds, and then left for this run: what it did not take is tried again by the next sweep.
@@ -776,8 +778,23 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
     return read
 
 
+RELEASE_WAIT_MOST = 90           # seconds `send --releases` may wait for a release's newest event to settle
+
+
+def releases_waiting(gh, cfg: dict, place, values, now: datetime.datetime, limit: int) -> list[dict]:
+    """The release events, as GitHub has them this moment (nothing held back but the second still going on), that
+    some sink has not yet taken. Only to decide whether there is anything to wait for: what is sent is read again
+    afterwards, held back by the usual minute."""
+    found = events.export_releases(gh, cfg, max(1, limit), recorded=now.strftime("%Y-%m-%dT%H:%M:%SZ"), settle=1)
+    memory = Memory(place)
+    keys = [s.key for s in read_sinks(cfg, values) if not s.problem]
+    oldest = (now - datetime.timedelta(days=OLDEST_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return [e for e in found if e["time"][:19] + "Z" >= oldest and any(not memory.taken(k, e["id"]) for k in keys)]
+
+
 def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
-        context: str | None = None, now: datetime.datetime | None = None, post=None, sleep=None, ticks=None) -> tuple[int, list[str]]:
+        context: str | None = None, now: datetime.datetime | None = None, post=None, sleep=None, ticks=None,
+        releases_only: bool = False, wait=None) -> tuple[int, list[str]]:
     """`send`, the sweep, from the factory file to the lines it prints: (exit code, lines). With no sink named,
     GitHub is not read and nothing is kept. A sink's failure is not a failure of the command; GitHub's is (code 2),
     and then nothing is sent. What the jobs sent themselves is learnt first (`taken_in_jobs`), and not sent again."""
@@ -786,10 +803,24 @@ def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: 
         return 0, ["The factory file names no sink under `events:`, so nothing was sent."]
     began = (ticks or time.monotonic)()             # the time budget counts reading GitHub too
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     made: dict = {}
     try:
-        found = events.export(gh, cfg, numbers, max(1, limit), since, **({"context": context} if context else {}), recorded=recorded, made_by=made)
+        if releases_only and wait is not None:
+            # Started because a release run finished: its events are written from the finished run, and are held
+            # back for a minute like every event (GitHub's lists can run a little behind). So: is there a release
+            # event no sink has taken? None: end now. Otherwise wait until the newest is a minute old, then read
+            # again, held back as always, so that what is sent is exactly what the record says.
+            waiting = releases_waiting(gh, cfg, place, values, now, limit)
+            if not waiting:
+                return 0, ["No release event waits to be sent."]
+            newest = max(datetime.datetime.strptime(e["time"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc) for e in waiting)
+            seconds = min(RELEASE_WAIT_MOST, max(0.0, (newest - now).total_seconds() + events.SETTLE_SECONDS + 2))
+            if seconds:
+                wait(seconds)
+                now = now + datetime.timedelta(seconds=seconds)
+        recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        found = [] if releases_only else events.export(gh, cfg, numbers, max(1, limit), since, **({"context": context} if context else {}),
+                                                       recorded=recorded, made_by=made)
         if not numbers:
             found += events.export_releases(gh, cfg, max(1, limit), recorded=recorded)
     except (Stopped, KeyboardInterrupt):

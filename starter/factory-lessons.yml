@@ -1,0 +1,31 @@
+# Starter: once a week, the changes sent back in the last whole week become one request for a lesson, an issue in
+# the hopper factory.yml marks `lessons: true` (Open Factory Floor's factory/lessons.py and docs/HOPPERS.md).
+# Copy it to `.github/workflows/factory-lessons.yml` and replace the placeholder after `@` and after `factory_ref:`
+# (the same value, in both places) with the full commit id of the Open Factory Floor version you use (v0.108.0 or
+# later). In factory.yml, name the lessons file (`lessons.file`) and mark one hopper `lessons: true`.
+# It never checks out or runs anything from the repository, and asks no model.
+
+name: factory-lessons
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"         # Mondays, 06:23 UTC: it reads the week that has just ended. Change the time if you like.
+  workflow_dispatch:             # by hand; it still reads the last whole week, and writes nothing if that week has its issue
+
+permissions: {}
+
+jobs:
+  lessons:
+    # Only as the default branch has it: started by hand from another branch, it does nothing.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    uses: openfactoryfloor/factory/.github/workflows/hopper-lessons.yml@COMMIT
+    with:
+      factory_ref: COMMIT
+    # Only if you use the automatic reviewer and want its send-backs read too: the key its records are signed with,
+    # the same one the review gate is given. Without it only a person's send-backs are read.
+    # secrets:
+    #   reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}

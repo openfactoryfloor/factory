@@ -22,6 +22,7 @@ ACKNOWLEDGEMENT = ("I understand that changes will be merged and released with n
                    "and I accept the consequences.")
 PERSON_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")     # a GitHub account a person holds: a bot's ends [bot]
 UNATTENDED_DOC = "docs/UNATTENDED.md"
+LESSONS_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
 EARLIEST_ACKNOWLEDGEMENT = "2026-12-01"   # no earlier day can be a real acknowledgement: the mode did not exist
 
 
@@ -415,8 +416,10 @@ def _lessons(value, review: dict | None) -> dict | None:
         raise ConfigError(f"lessons has a key it does not know: {str(unknown[0])[:40]}")
     path = _path(value.get("file"), "lessons.file", "docs/LESSONS.md")
     from . import release_gate                 # (here, not above: release_gate reads this module)
-    if not release_gate.plain_path(path):
-        raise ConfigError("lessons.file must be a plain path, such as docs/LESSONS.md")
+    # The name is put into the builder's instructions, so it is held to a plain path's characters: letters, digits,
+    # `.`, `_` and `-`, each part starting with a letter, digit or `_` (no hidden file), and no spaces or marks.
+    if not release_gate.plain_path(path) or len(path) > 200 or not LESSONS_PATH.fullmatch(path):
+        raise ConfigError("lessons.file must be a plain path of letters, digits, `.`, `_`, `-` and `/`, such as docs/LESSONS.md")
     if path == FILE or path == (review or {}).get("standard"):
         raise ConfigError(f"lessons.file must be a file of its own, not {FILE} or the review standard")
     return {"file": path}

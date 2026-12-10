@@ -113,9 +113,15 @@ def already(gh, label: str, number: int) -> int | None:
     this program's own only with its title and from an account that may write here (the workflow's own, or a
     person's with write access): anyone can type the mark into an issue of theirs, and that must not stop the
     real one being made."""
-    wanted = mark(number)
+    return made_before(gh, label, mark(number), title(number))
+
+
+def made_before(gh, label: str, wanted_mark: str, wanted_title: str) -> int | None:
+    """The number of an issue under `label`, open or closed, with exactly this title and carrying this hidden mark,
+    from the workflow's own account or one that may write here; None when there is none (see `already`). Also
+    used by lessons.py, for its one issue in a period."""
     for issue in gh.pages(f"issues?state=all&labels={urllib.parse.quote(label, safe='')}", MAX_ISSUES):
-        if not isinstance(issue, dict) or "pull_request" in issue or wanted not in (issue.get("body") or "") or issue.get("title") != title(number):
+        if not isinstance(issue, dict) or "pull_request" in issue or wanted_mark not in (issue.get("body") or "") or issue.get("title") != wanted_title:
             continue
         if hoppers.own(issue) or issue.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR"):
             return issue.get("number")

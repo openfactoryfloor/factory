@@ -321,6 +321,10 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
            # Whether GitHub's list came back full, before anything is left out of it here: a full list means there
            # may be more that was never read, whatever the branch or the dates of the ones that were.
            "open_cut_short": len(listed_open) >= MAX_OPEN, "closed_cut_short": len(listed_closed) >= 100}
+    # The lessons file (reviewer.read_lessons), only when the factory file names one: whether it is longer than a review reads.
+    learned = reviewer.read_lessons(gh, cfg)
+    if learned is not None:
+        out["lessons"] = {k: learned[k] for k in ("file", "found", "length", "cut")}
     for pr in open_prs:
         item = describe(pr)
         where, event = stand(pr, item["events"])
@@ -603,6 +607,10 @@ def render(report: dict) -> str:
                   "Nothing waits for a person: changes are merged and released with no person checking them. "
                   "To stop every release now, set FACTORY_UNATTENDED_RELEASES to off; to turn the mode off, take "
                   f"`{config.UNATTENDED}` out of the factory file ({config.UNATTENDED_DOC}).", ""]
+    learned = report.get("lessons")
+    if learned and learned.get("cut"):
+        lines += [f"The lessons file ({learned['file']}) is {learned['length']:,} characters long, more than the {reviewer.LESSONS_READ:,} "
+                  "a review is given: it was cut. Merge or remove the least useful lessons.", ""]
     if not report["review_station"]:
         lines += ["This repository's factory file has no independent-review station, so nothing is reviewed and there is "
                   "nothing to report on beyond what was merged.", ""]

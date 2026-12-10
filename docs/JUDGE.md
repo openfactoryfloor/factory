@@ -71,7 +71,7 @@ print(json.dumps(risk_rules.classify(files)))
 
 Whatever the judge answers:
 
-- **The factory file, the review standard, the judge's script and the files named in `with` are always high risk.** A change to the rules is judged by the rules as they were, and always gets the most careful review.
+- **The factory file, the review standard, the lessons file (when one is named), the judge's script and the files named in `with` are always high risk.** A change to the rules is judged by the rules as they were, and always gets the most careful review.
 - **A path listed under `never_skip` always needs a review.**
 - **A reason makes a change high.** An answer cannot name a risk and call the change safe.
 - **A judge that fails makes the change high risk.** If it exits with an error, takes more than 60 seconds (or what is left of the run's allowance), prints something that is not the answer above, or one of its files is missing from the default branch, the change is treated as high risk, with the area `judge failed` and what went wrong (its exit code or the kind of fault; what it printed to standard error is not kept, so run it by hand to see that). A judge can never make a change need less care by breaking.

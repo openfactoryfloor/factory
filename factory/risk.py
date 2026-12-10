@@ -7,6 +7,8 @@
 A path the review station skips never raises the level, even inside a risk area: a test beside sensitive code is
 still a test. There are two exceptions, both always high whatever the skip paths say: the factory file, which holds
 the rules that judge every change, and the review standard the factory file names, which is what reviewers follow.
+When the factory file names a lessons file (`lessons.file`), that is a third: every review is given it beside the
+standard.
 
 The review station can also name paths that are never skipped (`never_skip`). Such a path is judged as if the skip
 list did not mention it: it needs a review, and it is high risk if it is inside a risk area. It is for prose that
@@ -23,6 +25,8 @@ NONE, CODE, HIGH = "none", "code", "high"
 RULES_AREA = "factory rules"
 RULES_WHY = "changes the rules that judge every change"
 STANDARD_WHY = "is the standard reviewers follow; a change here can weaken every review"
+LESSONS_WHY = "holds the lessons every review is given beside the standard; a change here can weaken every review"
+LESSONS_RULE = "the lessons file"
 
 
 @functools.lru_cache(maxsize=None)
@@ -62,6 +66,7 @@ def classify(files: list[dict], cfg: dict) -> dict:
     skip = (cfg.get("review") or {}).get("skip_when_only", [])
     keep = (cfg.get("review") or {}).get("never_skip", [])
     standard = (cfg.get("review") or {}).get("standard")
+    lessons = config.lessons_file(cfg)
     reasons, code = [], []
     for f in files:
         # A rename is judged at both ends: moving a file out of a risk area changes that area.
@@ -73,6 +78,10 @@ def classify(files: list[dict], cfg: dict) -> dict:
             if standard and name == standard:
                 code.append(name)
                 reasons.append({"area": RULES_AREA, "file": name, "rule": "the review standard", "why": STANDARD_WHY})
+                continue
+            if lessons and name == lessons:
+                code.append(name)
+                reasons.append({"area": RULES_AREA, "file": name, "rule": LESSONS_RULE, "why": LESSONS_WHY})
                 continue
             if first_match(name, skip) and not first_match(name, keep):
                 continue

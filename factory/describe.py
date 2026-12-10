@@ -58,8 +58,9 @@ def front_door(cfg: dict) -> list[dict]:
     return out
 
 
-def gate_rules(gate: dict | None) -> dict | None:
-    """A line's gate, as what it does: may it release without a person, and what makes it wait for one."""
+def gate_rules(gate: dict | None, lessons: bool = False) -> dict | None:
+    """A line's gate, as what it does: may it release without a person, and what makes it wait for one. `lessons`:
+    the factory file names a lessons file, which is one of the rules too."""
     if gate is None:
         return None
     holds = []
@@ -75,7 +76,8 @@ def gate_rules(gate: dict | None) -> dict | None:
     for kind in gate.get("open_actions") or []:
         holds.append({"when": "open_action", "text": f"an alert of kind {kind} is open", "kind": kind})
     # What holds whatever the settings say (docs/RELEASE_GATE.md): said here so that a picture of the gate is whole.
-    always = ["the factory file, the review standard or the repository's judge changed",
+    always = ["the factory file, the review standard, the lessons file or the repository's judge changed" if lessons
+              else "the factory file, the review standard or the repository's judge changed",
               "a workflow changed that is not named as taking no part in a release",
               "anything the gate could not work out"]
     return {"unattended": bool(gate.get("unattended")), "holds_when": holds, "always_holds_when": always,
@@ -97,7 +99,7 @@ def lines(cfg: dict) -> tuple[list[dict], str | None]:
         stations = []
         for station in line.get("stations") or []:
             name = station if isinstance(station, str) else next(iter(station))
-            stations.append({"id": _words(name, 60), "kind": "gate", "gate": gate_rules(known["gate"])} if name == "gate"
+            stations.append({"id": _words(name, 60), "kind": "gate", "gate": gate_rules(known["gate"], bool(config.lessons_file(cfg)))} if name == "gate"
                             else {"id": _words(name, 60), "kind": "station"})
         out.append({"id": line["id"], "feeds": list(known["feeds"]), "stations": stations, "workflow": known.get("workflow"),
                     "watch": known.get("watch"), "has_gate": known["gate"] is not None,

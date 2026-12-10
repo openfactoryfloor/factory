@@ -38,7 +38,7 @@ A pull request is written by someone the reviewer should not take orders from. A
 - **Two rules are applied by code, not left to the model.** A pass that lists a blocking finding is recorded as findings. A pass on a change that contains text addressed to the reviewer is recorded as findings, with the text quoted, so a person looks at why it is there.
 - **The job that holds the model's credential cannot write anything.** A second job, which never sees the credential, posts the record.
 - **The record is signed.** The reviewer posts from `github-actions[bot]`, the account every workflow in a repository shares. That account alone proves nothing: another workflow that repeats text from a pull request could post a forged marker from it. So the record carries a proof made with a key only your repository holds, tied to the repository, the pull request, the commit and the verdict. The gate counts a record from that account only when the proof is right. A signed record is public once posted, so the gate also counts each signed verdict once (the same text posted again is ignored), and an automatic pass never clears findings a person recorded for the same commit.
-- **The standard and the rules come from the default branch,** so a pull request cannot rewrite what it is judged against.
+- **The standard, the lessons file (when the factory file names one) and the rules come from the default branch,** so a pull request cannot rewrite what it is judged against.
 
 What this does not stop: a change that talks the model into missing a real problem without addressing it directly. That is why an automatic pass counts only for the levels you allow, and by default not for high-risk changes.
 

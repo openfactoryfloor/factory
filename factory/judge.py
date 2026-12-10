@@ -21,7 +21,8 @@ by accident; it is not a sandbox, and the judge is trusted as the repository's o
 request reaches it only as data on standard input. Its words (the areas and reasons it gives) can quote the pull
 request, so they are marked (FROM_JUDGE) and are not treated as the repository's own wherever that matters.
 Three things stay the factory's, whatever the judge answers:
-  - the factory file, the review standard and the judge's own files are always high risk;
+  - the factory file, the review standard, the lessons file (when one is named) and the judge's own files are
+    always high risk;
   - a path the factory file says is never skipped always needs a review;
   - a judge that fails, takes too long or answers nonsense makes the change high risk. It can never make a change
     need less care by breaking.
@@ -194,6 +195,7 @@ def floors(tier: dict, files: list[dict], cfg: dict) -> dict:
     """What stays the factory's whatever the judge answered (see SAFETY above)."""
     review = cfg["review"]
     standard, never, own = review.get("standard"), review.get("never_skip", []), own_files(cfg)
+    lessons = config.lessons_file(cfg)
     reasons, code = list(tier["reasons"]), list(tier["code"])
     for f in files:
         for name in dict.fromkeys(n for n in (f.get("filename"), f.get("previous_filename")) if isinstance(n, str) and n):
@@ -202,6 +204,8 @@ def floors(tier: dict, files: list[dict], cfg: dict) -> dict:
                 added = {"area": risk.RULES_AREA, "file": name, "rule": config.FILE, "why": risk.RULES_WHY}
             elif standard and name == standard:
                 added = {"area": risk.RULES_AREA, "file": name, "rule": "the review standard", "why": risk.STANDARD_WHY}
+            elif lessons and name == lessons:
+                added = {"area": risk.RULES_AREA, "file": name, "rule": risk.LESSONS_RULE, "why": risk.LESSONS_WHY}
             elif name in own:
                 added = {"area": risk.RULES_AREA, "file": name, "rule": "the judge", "why": JUDGE_WHY}
             if added and not any(r.get("from") != FROM_JUDGE and r["area"] == added["area"] and r["file"] == name for r in reasons):

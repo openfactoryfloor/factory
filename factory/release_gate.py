@@ -14,8 +14,8 @@ that names no file or a file that is not among the changes, a list of open actio
 the wrong kind, an error inside the gate itself: each holds. Nothing here can turn "not known" into "release".
 
 THE RULES THAT JUDGE ARE NEVER RELEASED UNATTENDED. A change to the factory file, to the review standard it names,
-or to the repository's judge and its files always holds, whatever `hold_when` says: a merge that loosens the rules
-must not be judged by the rules it loosened.
+to the lessons file it names, or to the repository's judge and its files always holds, whatever `hold_when` says: a
+merge that loosens the rules must not be judged by the rules it loosened.
 
 A PERSON'S OWN START IS NOT JUDGED. When a person starts a release by hand, that is the approval: the answer is
 release, whatever the rules would say. The caller must be sure the start really was a person's (on GitHub, a
@@ -261,11 +261,14 @@ def held(code: str, text: str) -> dict:
 
 
 def rule_files(cfg: dict, checked: bool = True) -> list:
-    """The files that are the rules themselves: the factory file, the review standard, the judge and its files.
+    """The files that are the rules themselves: the factory file, the review standard, the lessons file when one is
+    named, the judge and its files.
     With `checked`, raises ValueError if one is named in a way that could not be matched to a changed file."""
     review = cfg.get("review") or {}
     named = review.get("judge") or {}
+    lessons = config.lessons_file(cfg)
     found = [config.FILE, *([review["standard"]] if review.get("standard") is not None else []),
+             *([lessons] if lessons is not None else []),
              *([named["run"]] if named.get("run") is not None else []), *(named.get("with") or [])]
     if checked and not all(plain_path(f) for f in found):
         raise ValueError("a rule file is not named as a plain path")

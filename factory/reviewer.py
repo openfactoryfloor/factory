@@ -28,6 +28,8 @@ counts for, and why the default leaves high-risk changes to a person.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import math
 import os
@@ -54,7 +56,6 @@ CREDENTIALS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")     # in the orde
 PASSED_CONCLUSIONS = ("success", "neutral", "skipped")
 REFUSED_STATUSES = (401, 403)    # the provider's answer when it will not accept the credential itself
 LESSONS_READ = 8_000             # characters of the lessons file a review is given (read_lessons)
-RAW = "application/vnd.github.raw+json"
 
 # Why no review was made. The words are fixed here so nothing a pull request says reaches a notice.
 NOTICES = {
@@ -347,26 +348,44 @@ def cut_lessons(text: str) -> str:
 
 def read_lessons(gh, cfg: dict, ref: str | None = None) -> dict | None:
     """The lessons file the factory file names, as it is on `ref` (the default branch's name; None asks GitHub for
-    the default branch itself). None when lessons are off. Otherwise {"file", "text", "length", "cut", "found"}:
-    `text` is what is read (cut_lessons), `length` the whole file's length in characters, `found` False when the
-    file is not there. Any fault at GitHub other than "not there" raises, as reading the standard does."""
+    the default branch itself). None when lessons are off. Otherwise {"file", "text", "length", "cut", "found",
+    "too_long"}: `text` is what is read (cut_lessons), `length` the whole file's length in characters, `found`
+    False when there is no plain file at that path.
+
+    Only an ordinary file at exactly that path is read. GitHub answers a directory with a listing, and a link to
+    another file with that file: neither may stand in the trusted part of a prompt, so each is taken as no file. The
+    file's description is asked for, not its raw text, so that this is known. GitHub gives the text with it only up
+    to 1 MB; a longer file is not fetched at all (`too_long`), and a review is given no lessons from it. Any fault at
+    GitHub other than "not there" raises, as reading the standard does."""
     path = config.lessons_file(cfg)
     if not path:
         return None
+    none = {"file": path, "text": "", "length": 0, "cut": False, "found": False, "too_long": False}
+    asked = f"contents/{urllib.parse.quote(path)}" + (f"?ref={urllib.parse.quote(ref, safe='')}" if ref else "")
     try:
-        whole = gh.raw_file(path, ref) if ref else \
-            gh._request("GET", f"contents/{urllib.parse.quote(path)}", accept=RAW).decode("utf-8", "replace")
+        answer = gh.get(asked)
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
-        return {"file": path, "text": "", "length": 0, "cut": False, "found": False}
-    whole = whole if isinstance(whole, str) else ""
-    return {"file": path, "text": cut_lessons(whole), "length": len(whole), "cut": len(whole) > LESSONS_READ, "found": True}
+        return none
+    if not isinstance(answer, dict) or answer.get("type") != "file" or answer.get("path") != path:
+        return none                              # a directory's listing, a link, a submodule: not the lessons file
+    if answer.get("encoding") != "base64" or not isinstance(answer.get("content"), str):
+        size = answer.get("size") if type(answer.get("size")) is int else 0
+        return {**none, "found": True, "length": size, "cut": True, "too_long": True}
+    try:
+        whole = base64.b64decode(answer["content"]).decode("utf-8", "replace")
+    except (binascii.Error, ValueError):
+        return none
+    return {**none, "text": cut_lessons(whole), "length": len(whole), "cut": len(whole) > LESSONS_READ, "found": True}
 
 
 def lessons_part(learned: dict | None) -> list[str]:
     """The lines the prompt carries for the lessons, after the standard: none when lessons are off, or the file is
     not there or holds nothing. The heading says where the text came from, and that it was cut when it was."""
+    if learned and learned.get("too_long"):
+        return [f"THE PROJECT'S LESSONS ({learned['file']} on the default branch; this part is trusted): the file is over "
+                "1 MB, too long to be read, so no lessons are given here.", ""]
     if not learned or not learned["text"].strip():
         return []
     told = [f"THE PROJECT'S LESSONS, FROM CHANGES SENT BACK BEFORE ({learned['file']} on the default branch; this part "

@@ -24,9 +24,12 @@ Two steps, for two jobs with different powers (.github/workflows/builder.yml):
              repository and never holds the model's credential. An item that could not be built is given the
              bin's label, with the reason, for a person to decide.
 
-WHAT A BUILT CHANGE MAY NOT TOUCH. `.github/` (the workflows and their settings) and the factory file: the rules
-the change will be judged by. A patch that touches them, is too large, or carries anything but ordinary text files
-is not used, and the item goes to the bin.
+WHAT A BUILT CHANGE MAY NOT TOUCH. `.github/` (the workflows and their settings), the factory file, and the lessons
+file when the factory file names one (`lessons.file`): the rules the change will be judged by. A patch that touches
+them, is too large, or carries anything but ordinary text files is not used, and the item goes to the bin.
+
+THE LESSONS FILE. When the factory file names one, the model is told its name and to read it before the code. It
+reads it from its own checkout of the default branch, as it reads AGENTS.md, and it is trusted as that is.
 
     python3 -m factory.builder build --work DIR --branch main --out result.json [--item N]
     python3 -m factory.builder record --work DIR --branch main --result result.json [--start tests.yml] [--start-with-pr factory-reviewer.yml]
@@ -66,6 +69,7 @@ WHY = {
     "declined": "the builder judged it could not build this as asked",
     "nothing": "the builder finished without changing any file",
     "off-limits": "the change it made touched the workflows or the factory file, which a built change may not",
+    # (the words for "off-limits" when the factory file names a lessons file: see `why`)
     "too-large": f"the change it made was too large (more than {MAX_FILES} files, or more than about {MAX_PATCH:,} characters)",
     "not-text": "the change it made carried something other than ordinary text files",
     "unfinished": "the builder did not finish: it ran out of steps or time, or did not end with the form it was asked for",
@@ -95,6 +99,35 @@ When you have finished, answer with one JSON object and nothing else:
  "summary": [one plain sentence for each thing you changed, for a reader who does not read code],
  "untested": one sentence on what you could not check because you cannot run anything,
  "why_not": when built is false, one plain sentence saying why; otherwise ""}"""
+
+
+OFF_LIMITS_WITH_LESSONS = "the change it made touched the workflows, the factory file or the lessons file, which a built change may not"
+READ_FIRST = "Read the project's own guidance first if it has any (AGENTS.md, CLAUDE.md, CONTRIBUTING.md, the README), then the code the request concerns and its tests."
+NOT_TOUCHED = "Do not touch anything under .github/ or the file factory.yml."
+
+
+def system(cfg: dict) -> str:
+    """The model's instructions. With a lessons file named, they name it, say to read it before the code, and add
+    it to what may not be touched; without one, they are SYSTEM, word for word."""
+    lessons = config.lessons_file(cfg)
+    if not lessons:
+        return SYSTEM
+    return SYSTEM.replace(READ_FIRST, "Read the project's own guidance first if it has any (AGENTS.md, CLAUDE.md, CONTRIBUTING.md, the README), "
+                          f"and its lessons file, {lessons}, which says why earlier changes were sent back: keep to those lessons. Then "
+                          "read the code the request concerns and its tests.") \
+                 .replace(NOT_TOUCHED, f"Do not touch anything under .github/, the file factory.yml or the lessons file {lessons}.")
+
+
+def kept_from_builds(cfg: dict) -> str | None:
+    """The lessons file, when a built change may not touch it: for now, whenever the factory file names one. (The
+    request that asks for a lesson to be added will come from a hopper of its own; a build for an item from that
+    hopper, and only that one, will be let through here.)"""
+    return config.lessons_file(cfg)
+
+
+def why(kind: str, cfg: dict) -> str:
+    """The fixed words for why an item went to the bin."""
+    return OFF_LIMITS_WITH_LESSONS if kind == "off-limits" and config.lessons_file(cfg) else WHY[kind]
 
 
 class BuilderError(RuntimeError):
@@ -188,18 +221,20 @@ def check_form(answer) -> dict:
     return {"built": answer["built"], **words, "title": words["title"][:90], "summary": [reviewer.tidy(s, 300) for s in summary[:10] if isinstance(s, str) and s.strip()]}
 
 
-def off_limits(path: str) -> bool:
-    return path == config.FILE or path.split("/")[0] in (".github", ".git")
+def off_limits(path: str, lessons: str | None = None) -> bool:
+    """May a built change not touch `path`? `lessons` is the lessons file when it is kept from builds (kept_from_builds)."""
+    return path == config.FILE or path.split("/")[0] in (".github", ".git") or (lessons is not None and path == lessons)
 
 
-def staged(work: str, run=subprocess.run) -> tuple[str | None, str]:
-    """(why the staged change cannot be used, or None; the patch). Stages everything the model left in `work`."""
+def staged(work: str, run=subprocess.run, lessons: str | None = None) -> tuple[str | None, str]:
+    """(why the staged change cannot be used, or None; the patch). Stages everything the model left in `work`.
+    Renames are listed as a removal and an addition, so a file moved to or from a path that is off limits is caught."""
     git(work, "add", "-A", run=run)
     rows = [r for r in git(work, "diff", "--cached", "--raw", "--no-renames", "-z", run=run).split("\0") if r]
     modes, paths = rows[0::2], rows[1::2]
     if not paths:
         return "nothing", ""
-    if any(off_limits(p) for p in paths):
+    if any(off_limits(p, lessons) for p in paths):
         return "off-limits", ""
     if len(paths) > MAX_FILES:
         return "too-large", ""
@@ -253,7 +288,7 @@ def to_revise(gh, cfg: dict) -> dict | None:
     return None
 
 
-def model_step(prompt: str, environ, work: str, model: str | None, call, run) -> dict:
+def model_step(prompt: str, environ, work: str, model: str | None, call, run, cfg: dict | None = None) -> dict:
     """The model works in `work`; what came of it: {"form", "patch"} or {"kind", "said"} (why it cannot be used),
     or {"skip": why} when no work was done and it is worth asking again."""
     try:
@@ -261,7 +296,7 @@ def model_step(prompt: str, environ, work: str, model: str | None, call, run) ->
     except reviewer.ReviewerError as e:
         return {"skip": str(e)}
     try:
-        form = check_form(read_form(call(prompt, environ, model, system=SYSTEM, ask=ASK, seconds=MODEL_SECONDS, work=work)))
+        form = check_form(read_form(call(prompt, environ, model, system=system(cfg or {}), ask=ASK, seconds=MODEL_SECONDS, work=work)))
     except (reviewer.NotAsked, reviewer.CredentialRefused) as e:
         return {"skip": str(e)}                                         # no work was done: worth another go next run
     except reviewer.ReviewerError:
@@ -270,7 +305,7 @@ def model_step(prompt: str, environ, work: str, model: str | None, call, run) ->
         return {"kind": "unfinished", "said": ""}
     if not form["built"]:
         return {"kind": "declined", "said": form["why_not"]}
-    why, patch = staged(work, run)
+    why, patch = staged(work, run, kept_from_builds(cfg or {}))
     return {"kind": why, "said": ""} if why else {"form": form, "patch": patch}
 
 
@@ -285,7 +320,7 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
         pr, number = again["pr"], again["pr"]["number"]
         (fetch or fetch_branch)(work, pr["head"]["ref"], environ)
         issue = gh.get(f"issues/{again['item']}")
-        done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run)
+        done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run, cfg)
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}
         if "kind" in done:
@@ -299,7 +334,7 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
         issue, number = picked["item"], picked["item"]["number"]
         if tried(gh, number):
             return {"action": "bin", "item": number, "kind": "tried", "said": ""}
-        done = model_step(build_prompt(issue), environ, work, model, call, run)
+        done = model_step(build_prompt(issue), environ, work, model, call, run, cfg)
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}    # the item stays where it is, for the next run
         if "kind" in done:
@@ -373,14 +408,14 @@ def describe(result: dict) -> str:
     return "\n".join(lines + [MARK % result["item"]]) + "\n"
 
 
-def to_the_bin(gh, number: int, label: str, kind: str, said: str) -> str:
-    body = (f"**The builder could not build this**, so it is in the bin for a person to decide: {WHY[kind]}.\n"
+def to_the_bin(gh, number: int, label: str, kind: str, said: str, cfg: dict | None = None) -> str:
+    body = (f"**The builder could not build this**, so it is in the bin for a person to decide: {why(kind, cfg or {})}.\n"
             + (f"\nIts own words:\n> `{reviewer.clean_code(said, 300)}`\n" if said else "")
             + f"\nTo have it tried again: reword or split the request if that is the trouble, take the `{label}` label off"
             + (f", and delete the branch `factory/item-{number}`" if kind == "tried" else "") + ".\n")
     gh._request("POST", f"issues/{number}/labels", {"labels": [label]})
     gh._request("POST", f"issues/{number}/comments", {"body": body})
-    return f"Item #{number} is in the bin: {WHY[kind]}."
+    return f"Item #{number} is in the bin: {why(kind, cfg or {})}."
 
 
 def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (), start_with_pr: list[str] = (), now: datetime.datetime | None = None,
@@ -403,16 +438,16 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
     if "item" not in picked:
         return f"Item #{number} is no longer one the builder may start ({picked['why']}): nothing recorded."
     if result["action"] == "bin":
-        return to_the_bin(gh, number, picked["bin"], result["kind"], result["said"])
+        return to_the_bin(gh, number, picked["bin"], result["kind"], result["said"], cfg)
     name = f"factory/item-{number}"
     git(work, "checkout", "-q", "-b", name, run=run)
     try:
         git(work, "apply", "--index", "--whitespace=nowarn", "-", feed=result["patch"], run=run)
     except BuilderError:
         return f"The change built for #{number} no longer fits the {branch} branch, which moved on meanwhile: nothing recorded. The next run builds it again."
-    why, _ = staged(work, run)                               # the same checks, on what is actually about to be pushed
-    if why:
-        return to_the_bin(gh, number, picked["bin"], why, "")
+    wrong, _ = staged(work, run, kept_from_builds(cfg))      # the same checks, on what is actually about to be pushed
+    if wrong:
+        return to_the_bin(gh, number, picked["bin"], wrong, "", cfg)
     title = result["title"] or f"Item #{number}"
     git(work, *BOT, "commit", "-q", "-m", f"{title}\n\nFixes #{number}\nBuilt by the factory's builder.", run=run)
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
@@ -457,11 +492,11 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     def stuck(kind: str, said: str) -> str:
         gh._request("POST", f"issues/{number}/labels", {"labels": [the_bin["label"]]})
         gh._request("POST", f"issues/{number}/comments", {"body": (
-            f"**The builder took this up again after it was sent back, and could not put it right**: {WHY[kind]}. It is marked "
+            f"**The builder took this up again after it was sent back, and could not put it right**: {why(kind, cfg)}. It is marked "
             f"`{the_bin['label']}` so that the builder leaves it alone; a person decides what happens next.\n"
             + (f"\nIts own words:\n> `{reviewer.clean_code(said, 300)}`\n" if said else "")
             + f"\nTo have the builder try again, take the `{the_bin['label']}` label off this pull request.\n")})
-        return f"Pull request #{number} could not be put right ({WHY[kind]}): marked for a person."
+        return f"Pull request #{number} could not be put right ({why(kind, cfg)}): marked for a person."
 
     if result["action"] == "stuck":
         return stuck(result["kind"], result["said"])
@@ -473,9 +508,9 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
         git(work, "apply", "--index", "--whitespace=nowarn", "-", feed=result["patch"], run=run)
     except BuilderError:
         return f"The new version built for #{number} does not fit its branch: nothing recorded."
-    why, _ = staged(work, run)
-    if why:
-        return stuck(why, "")
+    wrong, _ = staged(work, run, kept_from_builds(cfg))
+    if wrong:
+        return stuck(wrong, "")
     git(work, *BOT, "commit", "-q", "-m", f"{result['title'] or 'Put right what the review found'}\n\nA new version after pull request #{number} was sent back.\nBuilt by the factory's builder.", run=run)
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
     quote = lambda words: [f"> `{reviewer.clean_code(w, 300)}`" for w in words if w]      # noqa: E731

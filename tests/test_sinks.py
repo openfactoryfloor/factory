@@ -722,7 +722,9 @@ class InJob(Place):
             self.assertEqual(headers["X-Factory-Signature-256"], sinks.signature(KEY, sinks.body_of(event)))
         notice = [line for line in said if line.startswith("::notice")]
         address_key = "address:" + hashlib.sha256(ADDRESS.encode()).hexdigest()[:32]
-        self.assertEqual(notice, [f"::notice title=factory-events-sent::run=777 {address_key}={mine[0]['id']} secret:FACTORY_SINK_OPS={mine[0]['id']}"])
+        said_part = f"run=777 {address_key}={mine[0]['id']} secret:FACTORY_SINK_OPS={mine[0]['id']}"
+        signed = sinks.notice_signature(sinks.notice_key(self.ENV), said_part)
+        self.assertEqual(notice, [f"::notice title=factory-events-sent::{said_part} sig={signed}"])
         self.assertTrue(sinks.SENT_SAID.match(notice[0].split("::", 2)[2]))
         for line in said:
             self.assertNotIn("hooks.example.net", line)
@@ -850,24 +852,90 @@ class InJob(Place):
         theirs = [e["id"] for e in found if made.get(e["id"]) == OTHER]
         mine = [e["id"] for e in found if made.get(e["id"]) == MINE]
 
+        key = sinks.notice_key(self.ENV)
+
+        def signed(said):
+            return {"title": "factory-events-sent", "message": f"{said} sig={sinks.notice_signature(key, said)}"}
+
         class Claims(FakeGitHub):
             def get(self, path):
                 if path.endswith("/jobs?per_page=20"):
                     return {"jobs": [{"id": int(path.split("/")[2])}]}
                 if path == "check-runs/777/annotations?per_page=50":      # run 777 claims the other run's event too, and says it is run 555
-                    return [{"title": "factory-events-sent", "message": f"run=777 secret:FACTORY_SINK_OPS={','.join(mine + theirs)}"},
-                            {"title": "factory-events-sent", "message": f"run=555 secret:FACTORY_SINK_OPS={','.join(theirs)} address:{hashlib.sha256(ADDRESS.encode()).hexdigest()[:32]}={','.join(mine)}"}]
+                    return [signed(f"run=777 secret:FACTORY_SINK_OPS={','.join(mine + theirs)}"),
+                            signed(f"run=555 secret:FACTORY_SINK_OPS={','.join(theirs)} address:{hashlib.sha256(ADDRESS.encode()).hexdigest()[:32]}={','.join(mine)}")]
                 if path == "check-runs/555/annotations?per_page=50":
                     return []
                 return super().get(path)
         gh = Claims(prs=list(own_history().prs.values()), statuses=own_history().statuses, comments=own_history().comments)
         sinks_ = sinks.read_sinks(self.cfg, sinks.secret_values(self.ENV))
         memory = sinks.Memory(self.place)
-        sinks.taken_in_jobs(gh, memory, found, made, sinks_, "2026-02-01T00:00:00Z")
+        sinks.taken_in_jobs(gh, memory, found, made, sinks_, "2026-02-01T00:00:00Z", key)
         self.assertTrue(all(memory.taken("secret:FACTORY_SINK_OPS", i) for i in mine))
         address_key = "address:" + hashlib.sha256(ADDRESS.encode()).hexdigest()[:32]
         self.assertFalse(any(memory.taken(address_key, i) for i in mine))
         self.assertFalse(any(memory.taken("secret:FACTORY_SINK_OPS", i) for i in theirs))
+
+
+class ForgedNotices(InJob):
+    """A notice that a job sent something can be written by anything able to annotate a run: a pull request's own
+    workflow, another app. Only one signed with the key worked out from FACTORY_EVENTS is believed, so a forged one
+    never stops a send; at worst a missing one repeats an event to a receiver that keeps one for each id."""
+
+    def sweep_with(self, notes):
+        class Annotated(FakeGitHub):
+            def get(self, path):
+                if path == "actions/runs/777/jobs?per_page=20":
+                    return {"jobs": [{"id": 40}]}
+                if path == "check-runs/40/annotations?per_page=50":
+                    return notes
+                if path == "actions/runs/555/jobs?per_page=20":
+                    return {"jobs": []}
+                return super().get(path)
+        history = own_history()
+        got = Receiver()
+        sinks.run(Annotated(prs=list(history.prs.values()), statuses=history.statuses, comments=history.comments), self.cfg, self.place,
+                  self.ENV, now=NOW, post=got, sleep=lambda s: None)
+        return got
+
+    def test_a_forged_notice_never_stops_a_send(self):
+        made = {}
+        found = events.export(own_history(), self.cfg, recorded="2026-02-01T00:00:00Z", made_by=made)
+        mine = [e["id"] for e in found if made.get(e["id"]) == MINE]
+        address_key = "address:" + hashlib.sha256(ADDRESS.encode()).hexdigest()[:32]
+        said = f"run=777 {address_key}={mine[0]} secret:FACTORY_SINK_OPS={mine[0]}"
+        wrong_key = hmac.new(b"a key the forger guessed", b"factory-events-sent/1", hashlib.sha256).digest()
+        for notes in ([{"title": "factory-events-sent", "message": said}],                                     # unsigned
+                      [{"title": "factory-events-sent", "message": f"{said} sig={'0' * 64}"}],                   # a made-up signature
+                      [{"title": "factory-events-sent", "message": f"{said} sig={sinks.notice_signature(wrong_key, said)}"}],
+                      [{"title": "factory-events-sent", "message": f"{said} sig={sinks.notice_signature(sinks.notice_key(self.ENV), said.replace('777', '778'))}"}]):
+            with self.subTest(notes=notes[0]["message"][-20:]):
+                self.setUp()
+                got = self.sweep_with(notes)
+                total = len(found)
+                self.assertEqual((len(got.to(HIDDEN)), len(got.to(ADDRESS))), (total, total))      # everything sent, the job's event too
+
+    def test_every_signed_notice_of_a_sweep_is_checked_with_the_same_key(self):
+        made = {}
+        found = events.export(own_history(), self.cfg, recorded="2026-02-01T00:00:00Z", made_by=made)
+        mine = [e["id"] for e in found if made.get(e["id"]) == MINE]
+        key = sinks.notice_key(self.ENV)
+        address_key = "address:" + hashlib.sha256(ADDRESS.encode()).hexdigest()[:32]
+        notes = [{"title": "factory-events-sent", "message": f"{said} sig={sinks.notice_signature(key, said)}"}
+                 for said in (f"run=777 secret:FACTORY_SINK_OPS={mine[0]}", f"run=777 {address_key}={mine[0]}")]
+        got = self.sweep_with(notes)
+        total = len(found)
+        self.assertEqual((len(got.to(HIDDEN)), len(got.to(ADDRESS))), (total - 1, total - 1))
+
+    def test_a_signed_notice_is_believed_and_without_the_secret_none_is(self):
+        got, said = Receiver(), None
+        _, said = self.own(own_history(), got)
+        notes = [{"title": "factory-events-sent", "message": line.split("::", 2)[2]} for line in said if line.startswith("::notice")]
+        total = len(events.export(own_history(), self.cfg, recorded="2026-02-01T00:00:00Z"))
+        swept = self.sweep_with(notes)
+        self.assertEqual((len(swept.to(HIDDEN)), len(swept.to(ADDRESS))), (total - 1, total - 1))
+        self.assertIsNone(sinks.notice_key({}))
+        self.assertEqual(sinks.taken_in_jobs(object(), None, [], {}, [], "2026-02-01T00:00:00Z", None), 0)   # nothing read without the key
 
 
 class JobWorkflows(unittest.TestCase):

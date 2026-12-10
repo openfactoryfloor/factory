@@ -114,7 +114,20 @@ IN_JOB_WAIT = 2                  # seconds waited first, so that the second its 
 IN_JOB_PRS = 10                  # pull requests one job may have set statuses for
 MAX_RUNS_READ = 60               # runs whose notices one sweep reads to learn what jobs sent themselves
 OWN_KEY = r"(?:secret:[A-Za-z_][A-Za-z0-9_]{0,99}|address:[0-9a-f]{32})"
-SENT_SAID = re.compile(rf"run=([0-9]{{1,20}})((?: {OWN_KEY}=[A-Za-z0-9._:-]{{1,128}}(?:,[A-Za-z0-9._:-]{{1,128}}){{0,199}}){{1,10}})\Z")
+SENT_SAID = re.compile(rf"(run=([0-9]{{1,20}})((?: {OWN_KEY}=[A-Za-z0-9._:-]{{1,128}}(?:,[A-Za-z0-9._:-]{{1,128}}){{0,199}}){{1,10}})) sig=([0-9a-f]{{64}})\Z")
+
+
+def notice_key(environ) -> bytes | None:
+    """The key that signs a job's `factory-events-sent` notice, worked out from the one secret FACTORY_EVENTS, which
+    only the factory's own steps are given. Anything that can write an annotation without it (a pull request's own
+    workflow, another app) cannot make a notice the sweep believes: a notice that is not signed is not read, and
+    then the sweep sends those events again, which a receiver keeps once. None without the secret."""
+    bundle = str(environ.get(BUNDLE) or "")
+    return hmac.new(bundle.encode("utf-8"), b"factory-events-sent/1", hashlib.sha256).digest() if bundle else None
+
+
+def notice_signature(key: bytes, said: str) -> str:
+    return hmac.new(key, said.encode("utf-8"), hashlib.sha256).hexdigest()
 
 # Why a sink was left, in fixed words: what the notice says, and what the status report explains.
 WORDS = {
@@ -716,16 +729,23 @@ def own(gh, cfg: dict, environ, set_file: str, now: datetime.datetime | None = N
     lines += [f"{f['sink']}: not sent from here: {f['detail']}. The next sweep sends it." for f in report["failed"]]
     if environ.get("GITHUB_ACTIONS") == "true":
         taken = [f"{key}={','.join(sorted(sink['ids']))}" for key, sink in sorted(memory.data["sinks"].items()) if sink["ids"]]
-        if taken:
-            lines.append(f"::notice title={SENT_NOTICE}::run={mine.rsplit('/', 1)[1]} " + " ".join(taken))
+        key = notice_key(environ)
+        if taken and key:
+            said = f"run={mine.rsplit('/', 1)[1]} " + " ".join(taken)
+            lines.append(f"::notice title={SENT_NOTICE}::{said} sig={notice_signature(key, said)}")
     return 0, lines
 
 
-def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list[Sink], stamp: str) -> int:
+def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list[Sink], stamp: str, key: bytes | None = None) -> int:
     """For a sweep: write into the memory what the jobs sent themselves (`own`), from the notice each left. Only the
     runs that made an event some sink has not taken are read (each: its jobs, and their notices), the newest
     MAX_RUNS_READ of them, and a notice counts only for events made by the run it is on. Returns the runs read.
-    A run that cannot be read is passed over: its events are sent again, which a receiver keeps once."""
+    A run that cannot be read is passed over: its events are sent again, which a receiver keeps once.
+
+    A notice counts only when it is signed with `key` (notice_key): an unsigned or wrongly signed one, which
+    anything able to write an annotation could make, never stops a send. Without the key nothing is read."""
+    if not key:
+        return 0
     runs = re.compile(rf"https://[^/\s]+/{re.escape(gh.repo)}/actions/runs/([0-9]{{1,20}})\Z")
     keys = [s.key for s in sinks if not s.problem]
     by_id = {e["id"]: e for e in found}
@@ -743,14 +763,14 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
                 notes = gh.get(f"check-runs/{job['id']}/annotations?per_page=50")
                 for note in notes if isinstance(notes, list) else []:
                     m = SENT_SAID.match(str((note or {}).get("message") or "").strip()) if isinstance(note, dict) and note.get("title") == SENT_NOTICE else None
-                    if not m or int(m.group(1)) != ident:
+                    if not m or int(m.group(2)) != ident or not hmac.compare_digest(m.group(4), notice_signature(key, m.group(1))):
                         continue
-                    for part in m.group(2).split():
-                        key, _, ids = part.rpartition("=")
-                        if key in keys:
+                    for part in m.group(3).split():
+                        sink_key, _, ids = part.rpartition("=")
+                        if sink_key in keys:
                             for i in ids.split(","):
                                 if i in wanted[ident]:
-                                    memory.note(key, by_id[i], stamp)
+                                    memory.note(sink_key, by_id[i], stamp)
         except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError, AttributeError, TypeError):
             continue
     return read
@@ -787,7 +807,7 @@ def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: 
         for sink in sinks:
             if not sink.problem:
                 memory.sink(sink.key, recorded)
-        taken_in_jobs(gh, memory, list(unique.values()), made, sinks, recorded)
+        taken_in_jobs(gh, memory, list(unique.values()), made, sinks, recorded, notice_key(environ))
         report = send(list(unique.values()), sinks, memory, now, post=post or https_post, sleep=sleep or time.sleep,
                       environ=values, ticks=ticks or time.monotonic, began=began)
     except (Stopped, KeyboardInterrupt):

@@ -392,4 +392,36 @@ def parse(text: str) -> dict:
     # Last, once the review station is known: the mode needs its automatic reviewer.
     unattended = _unattended(raw, review)
 
-    return {"review": review, "risk": risk, "merge": merge, "unattended": unattended, "raw": raw}
+    out = {"review": review, "risk": risk, "merge": merge, "unattended": unattended, "raw": raw}
+    lessons = _lessons(raw.get("lessons"), review)
+    if lessons:
+        out["lessons"] = lessons             # only when named: a factory file without the key reads exactly as before
+    return out
+
+
+def _lessons(value, review: dict | None) -> dict | None:
+    """The `lessons` block: {"file": path}, or None when the file has no such key (spec/factory-file.md, `lessons`).
+
+    The file it names is one of the rules that judge, as the review standard is: always high risk, the release gate
+    always holds for a change to it, and it is read from the default branch only. So it must be a plain path, and a
+    file of its own: the factory file and the standard are rules already. A key it does not know is refused, not
+    passed over."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ConfigError("lessons must be a mapping with `file`")
+    unknown = sorted((k for k in value if k != "file"), key=str)
+    if unknown:
+        raise ConfigError(f"lessons has a key it does not know: {str(unknown[0])[:40]}")
+    path = _path(value.get("file"), "lessons.file")
+    from . import release_gate                 # (here, not above: release_gate reads this module)
+    if not release_gate.plain_path(path):
+        raise ConfigError("lessons.file must be a plain path, such as docs/LESSONS.md")
+    if path == FILE or path == (review or {}).get("standard"):
+        raise ConfigError(f"lessons.file must be a file of its own, not {FILE} or the review standard")
+    return {"file": path}
+
+
+def lessons_file(cfg: dict | None) -> str | None:
+    """The lessons file the factory file names, or None when it names none: lessons are off."""
+    return ((cfg or {}).get("lessons") or {}).get("file")

@@ -89,7 +89,7 @@ Three rules decide how much care a change needs:
 - **Code:** it touches anything else, outside every risk area. It needs a review.
 - **High:** it touches a risk area. It needs a review, and a release gate with `hold_when: risk: high` holds the lines it feeds.
 
-A skipped path never raises the level, even inside a risk area: a test beside sensitive code is still a test. A path listed under the review station's `never_skip` is not a skipped path, whatever `skip_when_only` says. There are two exceptions, both always high whatever the skip paths say: `factory.yml` itself, because it holds the rules that judge every change, and the file the review station names as its `standard`, because it is what reviewers follow. The gate reads those rules from the default branch, so a pull request cannot loosen the rules that judge it.
+A skipped path never raises the level, even inside a risk area: a test beside sensitive code is still a test. A path listed under the review station's `never_skip` is not a skipped path, whatever `skip_when_only` says. There are two exceptions, both always high whatever the skip paths say: `factory.yml` itself, because it holds the rules that judge every change, and the file the review station names as its `standard`, because it is what reviewers follow. When `lessons` names a file, it is a third. The gate reads those rules from the default branch, so a pull request cannot loosen the rules that judge it.
 
 ### Path patterns
 
@@ -146,7 +146,7 @@ lines:
 
 A gate judges everything since the last shipment on its line, not only the newest merge, because a shipment releases all of it.
 
-`risk` holds for changes that feed this line. `changed` and `changed_release_path` hold wherever the path is, on the line or not. A change to this file, to the review standard, or to the judge and its files always holds, whatever `hold_when` says. A line with no gate is never released unattended. When nothing since the last shipment feeds the line and no rule holds, there is nothing to ship. A shipment a person starts by hand is not judged: starting it is the approval. Anything the gate cannot work out is a hold. The rules are in `factory/release_gate.py` ([the release gate](../docs/RELEASE_GATE.md)); `factory/release.py` gathers the facts and tells a person ([running the release gate](../docs/RELEASE.md)), and there a change to any workflow file always holds as well.
+`risk` holds for changes that feed this line. `changed` and `changed_release_path` hold wherever the path is, on the line or not. A change to this file, to the review standard, to the lessons file when `lessons` names one, or to the judge and its files always holds, whatever `hold_when` says. A line with no gate is never released unattended. When nothing since the last shipment feeds the line and no rule holds, there is nothing to ship. A shipment a person starts by hand is not judged: starting it is the approval. Anything the gate cannot work out is a hold. The rules are in `factory/release_gate.py` ([the release gate](../docs/RELEASE_GATE.md)); `factory/release.py` gathers the facts and tells a person ([running the release gate](../docs/RELEASE.md)), and there a change to any workflow file always holds as well.
 
 A held shipment always raises an `action.needed` event naming what is held, why, and the one thing a person must do.
 
@@ -193,6 +193,15 @@ dangerously_unattended:
 ```
 
 Optional, and off when left out. With it, nothing waits for a person: the automatic reviewer's signed pass counts at every level of risk, the release gate's holds for a person's judgement are lifted, and a hopper with no `pick_up` lets an agent start. Every station still runs. `acknowledged_by` is a person's login, not a bot's; `acknowledged_on` is a day, not in the future; `acknowledgement` is exactly that sentence. Anything else is refused, and so is the block when the review station names no automatic reviewer. A change that adds or alters the block always needs a person's review. Versions before 0.84.0 do not read the key and behave as they always did. See [unattended mode](../docs/UNATTENDED.md).
+
+## `lessons`: what send-backs taught
+
+```yaml
+lessons:
+  file: docs/LESSONS.md
+```
+
+Optional, and off when left out: then nothing behaves differently. `file` names a short file in the repository of lessons learned from changes that were sent back. The automatic reviewer is given it on every review, after the standard, as a second part it trusts; only its first 8,000 characters are read, and when it is longer the review and the status report say it was cut. A file that is not there, or is empty, is not an error. Because the reviewer trusts it, it is treated as the standard is: it is read from the default branch, never from the pull request; a change to it is always high risk, whatever `skip_when_only` says; and the release gate always holds for a change to it. `file` must be a plain path, and not `factory.yml` or the standard. Versions before 0.106.0 do not read the key.
 
 ## `people`
 

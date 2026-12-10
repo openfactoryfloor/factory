@@ -513,9 +513,10 @@ def unattended_rule(gh, pr: dict, files: list[dict], cfg: dict, tier: dict) -> s
     The mode never lifts:
       - for a list of files GitHub cut short, or a level of risk with a reason that cannot be placed (a judge that
         failed, a level with no reason, a reason naming no changed file);
-      - for a change to the rules that judge: the factory file, the review standard, the judge and its files. Those
-        are the rules being judged by the rules they change. The exceptions: a factory file that, read as data, only
-        takes the block out (and so turns the mode off), or says the same as before;
+      - for a change to the rules that judge: the factory file, the review standard, the lessons file (when one is
+        named), the judge and its files. Those are the rules being judged by the rules they change. The exceptions:
+        a factory file that, read as data, only takes the block out (and so turns the mode off), or says the same as
+        before;
       - for a pull request from a fork, or whose author cannot write to the repository (Dependabot's included).
     A change the builder built, on its own branch in this repository, is the project's own (hoppers.built_for)."""
     cut_short = len(files) >= MAX_FILES
@@ -586,7 +587,10 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None,
     # the answer, so a factory file that changes during a run must not be answered from memory.
     # Only the review station's part, which is what the answer depends on, and only when there is a memory (a judge
     # is named). `repr` and not JSON: the file is the repository's to write, and YAML allows keys JSON cannot sort.
-    rules = hashlib.sha256(repr(cfg.get("review")).encode("utf-8", "replace")).hexdigest() if cache is not None else None
+    # The lessons file's path is a floor too (risk.py), so it is in the key when the factory file names one.
+    lessons = config.lessons_file(cfg)
+    rules = hashlib.sha256((repr(cfg.get("review")) + (f"\nlessons={lessons!r}" if lessons else "")).encode("utf-8", "replace")).hexdigest() \
+        if cache is not None else None
     key = (number, head_sha, (pr.get("base") or {}).get("sha"), listed, rules)
     if cache is not None and key in cache:
         tier = copy.deepcopy(cache[key])

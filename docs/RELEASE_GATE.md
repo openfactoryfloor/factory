@@ -68,7 +68,7 @@ With [unattended mode](UNATTENDED.md) on, steps 4 and 10 change: `unattended: fa
 
 ## What always holds
 
-Whatever `hold_when` says, a change to any of these holds: **the factory file, the review standard it names, the repository's judge with its files, and, when the gate runs in a workflow, any file under `.github/workflows/` or `.github/actions/` that the gate's `not_in_release` does not name.** They are the rules. A merge that loosens them must not be judged by the rules it loosened.
+Whatever `hold_when` says, a change to any of these holds: **the factory file, the review standard it names, the lessons file it names (when it names one), the repository's judge with its files, and, when the gate runs in a workflow, any file under `.github/workflows/` or `.github/actions/` that the gate's `not_in_release` does not name.** They are the rules. A merge that loosens them must not be judged by the rules it loosened.
 
 ## What to know
 

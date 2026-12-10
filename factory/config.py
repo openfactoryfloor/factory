@@ -419,7 +419,9 @@ def _lessons(value, review: dict | None) -> dict | None:
     # The name is put into the builder's instructions, so it is held to a plain path's characters: letters, digits,
     # `.`, `_` and `-`, each part starting with a letter, digit or `_` (no hidden file), and no spaces or marks.
     if not release_gate.plain_path(path) or len(path) > 200 or not LESSONS_PATH.fullmatch(path):
-        raise ConfigError("lessons.file must be a plain path of letters, digits, `.`, `_`, `-` and `/`, such as docs/LESSONS.md")
+        raise ConfigError("lessons.file must be a plain path of letters, digits, `.`, `_`, `-` and `/`, such as docs/LESSONS.md, "
+                          "with each part starting with a letter, a digit or `_` (not a hidden file or folder such as .github/), "
+                          "and at most 200 characters: the name is put into the builder's instructions")
     if path == FILE or path == (review or {}).get("standard"):
         raise ConfigError(f"lessons.file must be a file of its own, not {FILE} or the review standard")
     return {"file": path}

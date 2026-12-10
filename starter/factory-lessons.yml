@@ -1,7 +1,7 @@
 # Starter: once a week, the changes sent back in the last whole week become one request for a lesson, an issue in
 # the hopper factory.yml marks `lessons: true` (Open Factory Floor's factory/lessons.py and docs/HOPPERS.md).
 # Copy it to `.github/workflows/factory-lessons.yml` and replace the placeholder after `@` and after `factory_ref:`
-# (the same value, in both places) with the full commit id of the Open Factory Floor version you use (v0.108.0 or
+# (the same value, in both places) with the full commit id of the Open Factory Floor version you use (v0.109.0 or
 # later). In factory.yml, name the lessons file (`lessons.file`) and mark one hopper `lessons: true`.
 # It never checks out or runs anything from the repository, and asks no model.
 
@@ -25,7 +25,7 @@ jobs:
     uses: openfactoryfloor/factory/.github/workflows/hopper-lessons.yml@COMMIT
     with:
       factory_ref: COMMIT
-    # Only if you use the automatic reviewer and want its send-backs read too: the key its records are signed with,
-    # the same one the review gate is given. Without it only a person's send-backs are read.
+    # If you use the automatic reviewer you will usually want this: the key its records are signed with, the same one
+    # the review gate is given. Without it only a person's send-backs are read, and each run says so as a warning.
     # secrets:
     #   reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}

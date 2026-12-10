@@ -76,6 +76,7 @@ WHY = {
     "not-text": "the change it made carried something other than ordinary text files",
     "unfinished": "the builder did not finish: it ran out of steps or time, or did not end with the form it was asked for",
     "tried": "it was built once already (the branch is still there) and that change was not accepted",
+    "beyond-lessons": "it is a request for lessons, which may change the lessons file and nothing else, and the change it made touched another file",
 }
 
 SYSTEM = """You are a software engineer working alone on one request, in a checkout of a project's main branch. \
@@ -121,7 +122,7 @@ def system(cfg: dict, hopper: str | None = None) -> str:
                           "read the code the request concerns and its tests.") \
                  .replace(NOT_TOUCHED, f"Do not touch anything under .github/, the file factory.yml or the lessons file {lessons}." if kept else
                           f"Do not touch anything under .github/ or the file factory.yml. This request is from the project's lessons hopper: it "
-                          f"is the one kind of request that may change the lessons file {lessons}.")
+                          f"is the one kind of request that may change the lessons file {lessons}, and it may change that file and nothing else.")
 
 
 def kept_from_builds(cfg: dict, hopper: str | None = None) -> str | None:
@@ -139,16 +140,32 @@ def kept_from_builds(cfg: dict, hopper: str | None = None) -> str | None:
     return None if hopper in marked else lessons
 
 
+def only_lessons(cfg: dict, hopper: str | None = None) -> str | None:
+    """The lessons file, when the item is a request for lessons (kept_from_builds lets it through): its change may
+    touch that file and nothing else. None otherwise."""
+    lessons = config.lessons_file(cfg)
+    return lessons if lessons and kept_from_builds(cfg, hopper) is None else None
+
+
 def hopper_now(gh, cfg: dict, issue: dict | None, number: int) -> str | None:
     """The id of the hopper item `number` waits in, for a change taken up again: from its issue's labels as they are
-    now (`issue`, or read here). Asked only when a lessons file is named; None when it cannot be told."""
+    now (`issue`, or read here). Asked only when a lessons file is named; None when it cannot be told.
+
+    The lessons hopper is given only when the issue also carries the go-ahead label (`builder.go`), as a new item
+    from it needs to start at all: a lessons request is never built further without a person's go-ahead, even if
+    the label was added to an item already being reworked."""
     if not config.lessons_file(cfg):
         return None
     try:
         issue = issue if issue is not None else gh.get(f"issues/{number}")
-        found = hoppers.hopper_of(issue, hoppers.settings(cfg)) if isinstance(issue, dict) else None
+        wanted = hoppers.settings(cfg)
+        found = hoppers.hopper_of(issue, wanted) if isinstance(issue, dict) else None
     except (urllib.error.HTTPError, hoppers.HopperError):
         return None
+    if found and found.get("lessons"):
+        go = ((wanted or {}).get("builder") or {}).get("go")
+        if not go or go.lower() not in hoppers._labels(issue):
+            return None
     return found["id"] if found else None
 
 
@@ -253,9 +270,10 @@ def off_limits(path: str, lessons: str | None = None) -> bool:
     return path == config.FILE or path.split("/")[0] in (".github", ".git") or (lessons is not None and path == lessons)
 
 
-def staged(work: str, run=subprocess.run, lessons: str | None = None) -> tuple[str | None, str]:
+def staged(work: str, run=subprocess.run, lessons: str | None = None, only: str | None = None) -> tuple[str | None, str]:
     """(why the staged change cannot be used, or None; the patch). Stages everything the model left in `work`.
-    Renames are listed as a removal and an addition, so a file moved to or from a path that is off limits is caught."""
+    Renames are listed as a removal and an addition, so a file moved to or from a path that is off limits is caught.
+    `only`: the one file a request for lessons may change (only_lessons)."""
     git(work, "add", "-A", run=run)
     rows = [r for r in git(work, "diff", "--cached", "--raw", "--no-renames", "-z", run=run).split("\0") if r]
     modes, paths = rows[0::2], rows[1::2]
@@ -263,6 +281,8 @@ def staged(work: str, run=subprocess.run, lessons: str | None = None) -> tuple[s
         return "nothing", ""
     if any(off_limits(p, lessons) for p in paths):
         return "off-limits", ""
+    if only is not None and any(p != only for p in paths):
+        return "beyond-lessons", ""
     if len(paths) > MAX_FILES:
         return "too-large", ""
     if any(m.split()[1] not in KEPT for m in modes) or "-\t-\t" in git(work, "diff", "--cached", "--numstat", "--no-renames", run=run):
@@ -332,7 +352,7 @@ def model_step(prompt: str, environ, work: str, model: str | None, call, run, cf
         return {"kind": "unfinished", "said": ""}
     if not form["built"]:
         return {"kind": "declined", "said": form["why_not"]}
-    why, patch = staged(work, run, kept_from_builds(cfg or {}, hopper))
+    why, patch = staged(work, run, kept_from_builds(cfg or {}, hopper), only_lessons(cfg or {}, hopper))
     return {"kind": why, "said": ""} if why else {"form": form, "patch": patch}
 
 
@@ -472,7 +492,7 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
         git(work, "apply", "--index", "--whitespace=nowarn", "-", feed=result["patch"], run=run)
     except BuilderError:
         return f"The change built for #{number} no longer fits the {branch} branch, which moved on meanwhile: nothing recorded. The next run builds it again."
-    wrong, _ = staged(work, run, kept_from_builds(cfg, picked["hopper"]))      # the same checks, on what is about to be pushed
+    wrong, _ = staged(work, run, kept_from_builds(cfg, picked["hopper"]), only_lessons(cfg, picked["hopper"]))      # the same checks again
     if wrong:
         return to_the_bin(gh, number, picked["bin"], wrong, "", cfg)
     title = result["title"] or f"Item #{number}"
@@ -535,7 +555,8 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
         git(work, "apply", "--index", "--whitespace=nowarn", "-", feed=result["patch"], run=run)
     except BuilderError:
         return f"The new version built for #{number} does not fit its branch: nothing recorded."
-    wrong, _ = staged(work, run, kept_from_builds(cfg, hopper_now(gh, cfg, None, result["item"])))
+    now = hopper_now(gh, cfg, None, result["item"])
+    wrong, _ = staged(work, run, kept_from_builds(cfg, now), only_lessons(cfg, now))
     if wrong:
         return stuck(wrong, "")
     git(work, *BOT, "commit", "-q", "-m", f"{result['title'] or 'Put right what the review found'}\n\nA new version after pull request #{number} was sent back.\nBuilt by the factory's builder.", run=run)

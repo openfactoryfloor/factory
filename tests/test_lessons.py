@@ -305,8 +305,14 @@ class TheStatusReportSaysWhenItWasCut(unittest.TestCase):
 
     class Floor(status_tests.Hub):
         text = None
+        changed = "2026-01-14T09:30:00Z"
 
         def get(self, path):
+            if path.startswith("commits?path="):
+                self.asked.append(path)
+                if self.changed is None:
+                    raise not_found(path)
+                return [{"sha": "d" * 40, "commit": {"committer": {"date": self.changed}}}]
             if not path.startswith("contents/"):
                 return super().get(path)
             self.asked.append(path)
@@ -314,37 +320,68 @@ class TheStatusReportSaysWhenItWasCut(unittest.TestCase):
                 raise not_found(path)
             return described(LESSONS, self.text) if isinstance(self.text, str) else self.text
 
-    def report(self, text, rules=None):
+    def report(self, text, rules=None, changed="2026-01-14T09:30:00Z"):
         gh = self.Floor([])
-        gh.text = text
+        gh.text, gh.changed = text, changed
         return status.gather(gh, config.parse(rules or self.RULES), 7, status_tests.NOW), gh
+
+    def said(self, report):
+        return " ".join(status.render(report).split())
 
     def test_a_long_file_is_said_to_be_cut(self):
         long = "- a lesson\n" * 1000
         report, gh = self.report(long)
-        self.assertEqual(report["lessons"], {"file": LESSONS, "found": True, "length": len(long), "cut": True, "too_long": False})
+        self.assertEqual(report["lessons"], {"file": LESSONS, "found": True, "length": len(long), "cut": True, "too_long": False, "count": 1000,
+                                             "changed": "2026-01-14T09:30:00Z", "hopper": None, "automatic": True})
         self.assertIn(f"contents/{LESSONS}", gh.asked)
-        said = status.render(report)
-        self.assertIn(f"The lessons file ({LESSONS}) is {len(long):,} characters long, more than the 8,000 a review is given: it was cut.", " ".join(said.split()))
+        said = self.said(report)
+        self.assertIn(f"The lessons file ({LESSONS}) is {len(long):,} characters long, more than the 8,000 a review is given: it was cut.", said)
+        self.assertIn("It is 11,000 characters long, so it was cut: a review is given only the first 8,000.", said)
 
     def test_a_file_too_long_to_fetch_is_said_to_be_unread(self):
         report, _ = self.report({"type": "file", "path": LESSONS, "size": 2_000_000, "encoding": "none", "content": ""})
         self.assertTrue(report["lessons"]["too_long"])
-        said = " ".join(status.render(report).split())
+        said = self.said(report)
         self.assertIn(f"The lessons file ({LESSONS}) is over 1 MB, too long to be read at all: a review is given no lessons.", said)
+        self.assertIn(f"On: {LESSONS} holds an unknown number of lessons", said)
+        self.assertIn("It is over 1 MB, too long to be read: no review or build is given any of it.", said)
         self.assertNotIn("it was cut", said)
 
-    def test_a_file_that_fits_or_is_missing_says_nothing_yet(self):
-        for text in (THREE, None):
-            report, _ = self.report(text)
-            self.assertFalse(report["lessons"]["cut"])
-            self.assertNotIn("lessons file", status.render(report))
+    def test_it_says_lessons_are_on_how_many_when_it_last_changed_and_that_it_fits(self):
+        report, gh = self.report(THREE + "\nSome words that are not a lesson.\n  - a note under a lesson\n")
+        said = self.said(report)
+        self.assertIn(f"Lessons On: {LESSONS} holds 4 lessons, last changed 2 days ago (2026-01-14). Every review and every build is given it.", said)
+        self.assertIn("within the 8,000 a review is given", said)
+        self.assertNotIn("The lessons file (", said)                   # no warning at the top
+        self.assertIn(f"commits?path={LESSONS}&per_page=1", gh.asked)
+        self.assertIn("No hopper is marked `lessons: true`, so no request for lessons is opened", said)
+        self.assertEqual(reviewer.count_lessons("- one\n* two\n+ three\n1. four\n12) five\n    - inside\n-not one\n"), 5)
+
+    def test_a_missing_file_and_one_whose_history_cannot_be_read(self):
+        report, gh = self.report(None)
+        said = self.said(report)
+        self.assertIn(f"On, but {LESSONS} is not on the default branch yet, or is not a plain file: reviews and builds go on without lessons.", said)
+        self.assertNotIn("commits?path=", " ".join(gh.asked))             # nothing to ask about a file that is not there
+        report, _ = self.report("- one\n", changed=None)
+        self.assertIn(f"On: {LESSONS} holds 1 lesson. Every review", self.said(report))
+
+    def test_where_requests_go_and_what_the_weekly_run_reads(self):
+        rules = self.RULES + "hoppers:\n  - id: learn\n    label: lesson\n    lessons: true\n"
+        self.assertEqual(status.lessons_hopper(config.parse(rules)), "learn")
+        self.assertIsNone(status.lessons_hopper(config.parse(self.RULES)))
+        base = {"file": LESSONS, "found": True, "length": 10, "cut": False, "too_long": False, "count": 1, "changed": None, "hopper": "learn", "automatic": True}
+        said = " ".join(" ".join(status.lessons_lines(base, "2026-01-16T12:00:00Z")).split())
+        self.assertIn("Once a week, the changes sent back the week before become one request for lessons in hopper learn, for a person to give the go-ahead.", said)
+        self.assertIn("only when the weekly workflow is given the reviewer key (FACTORY_REVIEWER_KEY)", said)
+        self.assertNotIn("reviewer key", " ".join(status.lessons_lines({**base, "automatic": False}, "2026-01-16T12:00:00Z")))
+        self.assertEqual(status.lessons_lines(None, "2026-01-16T12:00:00Z"), [])
 
     def test_without_the_key_nothing_is_asked_and_nothing_is_said(self):
         report, gh = self.report("- a lesson\n" * 1000, rules=status_tests.RULES)
         self.assertNotIn("lessons", report)
         self.assertNotIn(f"contents/{LESSONS}", gh.asked)
-        self.assertNotIn("lessons", status.render(report))
+        self.assertFalse(any(p.startswith("commits?path=") for p in gh.asked))
+        self.assertNotIn("lessons", status.render(report).lower())
 
 
 # ── the builder ────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -116,7 +116,7 @@ It reads events on standard input and says what is wrong with each line against 
 
 ## Sending events out
 
-From version 0.107.0 the factory can send each event, as it happens, to places you name: your own code, a database, Zapier, Make or n8n. Name them in `factory.yml`:
+From version 0.108.0 the factory can send each event, as it happens, to places you name: your own code, a database, Zapier, Make or n8n. Name them in `factory.yml`:
 
 ```yaml
 events:

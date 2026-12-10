@@ -4,7 +4,7 @@
 #   https://github.com/openfactoryfloor/factory/blob/main/docs/EVENTS.md#sending-events-out
 #
 # Replace the placeholder after `ref:` with the full 40-character commit id of the Open Factory Floor version you are
-# adopting: v0.107.0 or later. Use the same one as your gate.
+# adopting: v0.108.0 or later. Use the same one as your gate.
 #
 # For each name factory.yml gives under `sink_secret` or `sign_with`, add a repository secret of that name
 # (Settings, Secrets and variables, Actions) and one line for it under `env:` in the "Send" step below. A secret not

@@ -12,7 +12,19 @@ tests/fixtures/sign_in_auto_off.json. That file was made by running these very c
 version `/me` says, the one thing every release changes, is set aside: `digest`.)
 
 Held twice: with the handler as every floor without the setting makes it, and with the setting said `off` in
-words (`auto=False`)."""
+words (`auto=False`).
+
+NARROWED on 10 Dec 2026, on Edd Dawson's word ("Yes, change the test"), for 0.103.1, which changed the page itself
+(Transit the default look, and its wording). For `GET /` and `GET /index.html` (any query string), and for those
+alone, an answer whose body is exactly the page the current code serves with the setting off (`same.PAGE`, which is
+`themes.page_for(app.PAGE, themes.DEFAULT)`) has that body set aside, and 0.102.0's page put in its place
+(tests/fixtures/app_page_0_102_0.html, the page of 0.102.0 byte for byte, its SHA-256 pinned below) before the
+answer is digested. So the page's body is compared with the current page, not with 0.102.0's; everything else of
+those answers (status, every header, every cookie) is still compared with the fixture, and every other answer,
+body included, is still compared with the fixture byte for byte, exactly as before. Separately, every 200 answer
+to those two routes must be the page its world was given, byte for byte (the current page, or the stand-in some
+worlds are made with, whose answers stay pinned whole): with the setting off nothing is added to it. The fixture
+was not made again and no case was dropped: the number of answers whose page was set aside is pinned (PAGE_ANSWERS)."""
 import hashlib
 import json
 import pathlib
@@ -25,9 +37,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import test_on_lambda_same as same  # noqa: E402
 import test_one_click as click  # noqa: E402
-from factory import __version__, app  # noqa: E402
+from factory import __version__, app, themes  # noqa: E402
 
 KEPT = pathlib.Path(__file__).with_name("fixtures") / "sign_in_auto_off.json"
+THEN_PAGE = KEPT.with_name("app_page_0_102_0.html")             # the page 0.102.0 served, byte for byte (narrowed 10 Dec 2026: see above)
+THEN_PAGE_SHA256 = "31537cbc1c76c2ac642c7685fe2d21b02f5b4b3fe90fffa9efc7711e4dcd21b7"
+PAGE_ROUTES = ("/", "/index.html")
+STAND_IN = b"<p>the page</p>"                                   # the page some worlds are made with (tests/test_on_lambda_same.py): never set aside
+PAGE_ANSWERS = 616                                               # answers, of every conversation together, whose body is the page
 
 NAV = (("Sec-Fetch-Dest", "document"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Site", "none"), ("Sec-Fetch-User", "?1"))
 VISITS = {
@@ -52,6 +69,21 @@ def digest(found) -> str:
     status, headers, cookies, body = found
     body = body.replace(json.dumps({"factory_version": __version__})[1:-1].encode(), b'"factory_version": "VERSION"')
     return hashlib.sha256(json.dumps([status, headers, cookies, body.hex()]).encode()).hexdigest()
+
+
+def page_route(asked: str) -> bool:
+    """`GET /` or `GET /index.html`, with any query string: the only answers whose body is not compared with 0.102.0's."""
+    method, target = asked.split(" ", 1)
+    return method == "GET" and urllib.parse.urlsplit(target).path in PAGE_ROUTES
+
+
+def as_kept(found, asked: str, then_page: bytes):
+    """-> (the answer to digest, whether its page was set aside). Only on a page route, and only when the body is the
+    current page byte for byte, is it replaced by 0.102.0's page; everything else of the answer is left as it was."""
+    status, headers, cookies, body = found
+    if page_route(asked) and body == same.PAGE:
+        return (status, headers, cookies, then_page), True
+    return found, False
 
 
 def probes(ask, cookies=()):
@@ -119,7 +151,7 @@ class Worlds(same.Same):
         return making
 
     def conversations(self) -> dict:
-        found = {}
+        found, then_page = {}, THEN_PAGE.read_bytes()
         worlds = {
             "one click": (same.HostedWithOneClick.make, lambda ask, gh: one_click(ask, gh, click_sign_in), True),
             "shared store": (same.HostedWithASharedStore.make, lambda ask, world: one_click(ask, world, store_sign_in), True),
@@ -129,15 +161,24 @@ class Worlds(same.Same):
         }
         for name, (make, talk, hosted) in worlds.items():
             first, asked = self.held(self._told(lambda proxied, make=make: make(self, proxied)), talk, hosted=hosted)
-            found[name] = {"asked": asked, "statuses": self.statuses(first), "answers": [digest(one) for one in first]}
+            kept = [as_kept(one, asked[n], then_page) for n, one in enumerate(first)]
+            found[name] = {"asked": asked, "statuses": self.statuses(first), "answers": [digest(one) for one, _ in kept], "pages": sum(set_aside for _, set_aside in kept),
+                           "served": [(asked[n], one[0], one[3]) for n, one in enumerate(first) if page_route(asked[n])]}
         return found
 
 
 class Off(Worlds):
     def test_without_the_setting_every_answer_is_what_0_102_0_gave_byte_for_byte(self):
         kept = json.loads(KEPT.read_text())
+        self.assertEqual(hashlib.sha256(THEN_PAGE.read_bytes()).hexdigest(), THEN_PAGE_SHA256)
+        self.assertEqual(same.PAGE, themes.page_for(app.PAGE.read_bytes(), themes.DEFAULT))      # the page the current code serves with no theme set
         found = self.conversations()
         self.assertEqual(sorted(found), sorted(kept))
+        for name in found:                                           # with the setting off, nothing is added to the page
+            for asked, status, body in found[name]["served"]:
+                if status == 200:                                    # the page, or the stand-in some worlds are given (whose answers stay pinned whole)
+                    self.assertIn(body, (same.PAGE, STAND_IN), f"{name}: {asked}")
+        self.assertEqual(sum(one["pages"] for one in found.values()), PAGE_ANSWERS)
         for name in kept:
             self.assertEqual(found[name]["asked"], kept[name]["asked"], name)
             self.assertEqual(found[name]["statuses"], kept[name]["statuses"], name)

@@ -344,18 +344,23 @@ class TheStatusReportSaysWhenItWasCut(unittest.TestCase):
         said = self.said(report)
         self.assertIn(f"The lessons file ({LESSONS}) is over 1 MB, too long to be read at all: a review is given no lessons.", said)
         self.assertIn(f"On: {LESSONS} holds an unknown number of lessons", said)
-        self.assertIn("It is over 1 MB, too long to be read: no review or build is given any of it.", said)
+        self.assertIn("It is over 1 MB, too long for a review: no review is given any of it.", said)
+        self.assertNotIn("Every review", said)                          # no line that says otherwise
         self.assertNotIn("it was cut", said)
 
     def test_it_says_lessons_are_on_how_many_when_it_last_changed_and_that_it_fits(self):
         report, gh = self.report(THREE + "\nSome words that are not a lesson.\n  - a note under a lesson\n")
         said = self.said(report)
-        self.assertIn(f"Lessons On: {LESSONS} holds 4 lessons, last changed 2 days ago (2026-01-14). Every review and every build is given it.", said)
-        self.assertIn("within the 8,000 a review is given", said)
+        self.assertIn(f"Lessons On: {LESSONS} holds 4 lessons, last changed 2 days ago (2026-01-14). The builder is told its name and reads it whole.", said)
+        self.assertIn("and every review is given all of it (up to 8,000)", said)
         self.assertNotIn("The lessons file (", said)                   # no warning at the top
         self.assertIn(f"commits?path={LESSONS}&per_page=1", gh.asked)
         self.assertIn("No hopper is marked `lessons: true`, so no request for lessons is opened", said)
         self.assertEqual(reviewer.count_lessons("- one\n* two\n+ three\n1. four\n12) five\n    - inside\n-not one\n"), 5)
+        self.assertEqual(reviewer.count_lessons("\ufeff- after a byte-order mark\n- two\n"), 2)
+        self.assertEqual(reviewer.count_lessons("```\n~~~\n- in\n```\n- out\n- out too\n"), 2)      # a fence ends only with its own mark
+        self.assertEqual(reviewer.count_lessons("- one\n    ```\n- two\n"), 2)                          # indented four: not a fence
+        self.assertEqual(reviewer.count_lessons("- one\n```\n- in a fence\n~~~\n- still in it\n```\n- two\n~~~md\n- in another\n~~~\n- three\n"), 3)
 
     def test_a_missing_file_and_one_whose_history_cannot_be_read(self):
         report, gh = self.report(None)
@@ -363,7 +368,11 @@ class TheStatusReportSaysWhenItWasCut(unittest.TestCase):
         self.assertIn(f"On, but {LESSONS} is not on the default branch yet, or is not a plain file: reviews and builds go on without lessons.", said)
         self.assertNotIn("commits?path=", " ".join(gh.asked))             # nothing to ask about a file that is not there
         report, _ = self.report("- one\n", changed=None)
-        self.assertIn(f"On: {LESSONS} holds 1 lesson. Every review", self.said(report))
+        self.assertIn(f"On: {LESSONS} holds 1 lesson. The builder is told its name and reads it whole.", self.said(report))
+        for odd in ("yesterday", "2026-01-14", "2026-01-14T09:30:00+01:00", "2026-01-14T09:30:00Z<b>"):
+            report, _ = self.report("- one\n", changed=odd)                  # a date GitHub gave in another form is not shown
+            self.assertIsNone(report["lessons"]["changed"], odd)
+            self.assertIn(f"On: {LESSONS} holds 1 lesson. The builder", self.said(report))
 
     def test_where_requests_go_and_what_the_weekly_run_reads(self):
         rules = self.RULES + "hoppers:\n  - id: learn\n    label: lesson\n    lessons: true\n"
@@ -371,10 +380,19 @@ class TheStatusReportSaysWhenItWasCut(unittest.TestCase):
         self.assertIsNone(status.lessons_hopper(config.parse(self.RULES)))
         base = {"file": LESSONS, "found": True, "length": 10, "cut": False, "too_long": False, "count": 1, "changed": None, "hopper": "learn", "automatic": True}
         said = " ".join(" ".join(status.lessons_lines(base, "2026-01-16T12:00:00Z")).split())
-        self.assertIn("Once a week, the changes sent back the week before become one request for lessons in hopper learn, for a person to give the go-ahead.", said)
-        self.assertIn("only when the weekly workflow is given the reviewer key (FACTORY_REVIEWER_KEY)", said)
+        self.assertIn("When the weekly workflow is installed, the changes sent back each week become one request for lessons in hopper learn, for a person to give the go-ahead.", said)
+        self.assertIn("only when that workflow is given the reviewer key (FACTORY_REVIEWER_KEY)", said)
         self.assertNotIn("reviewer key", " ".join(status.lessons_lines({**base, "automatic": False}, "2026-01-16T12:00:00Z")))
         self.assertEqual(status.lessons_lines(None, "2026-01-16T12:00:00Z"), [])
+
+    def test_refused_hoppers_are_repeated_not_taken_for_none(self):
+        rules = self.RULES + "hoppers:\n  - id: learn\n    label: lesson\n    lessons: true\nbuilder:\n  go: factory-go\n"
+        report, _ = self.report(THREE, rules=rules)
+        self.assertIn("needs `bin.label`", report["lessons"]["hoppers_refused"])
+        said = self.said(report)
+        self.assertIn("The factory file's hoppers cannot be used (a hopper an agent picks up from needs `bin.label`", said)
+        self.assertNotIn("No hopper is marked", said)
+        self.assertNotIn("hoppers_refused", self.report(THREE)[0]["lessons"])
 
     def test_without_the_key_nothing_is_asked_and_nothing_is_said(self):
         report, gh = self.report("- a lesson\n" * 1000, rules=status_tests.RULES)

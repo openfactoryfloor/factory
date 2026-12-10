@@ -328,7 +328,8 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     if learned is not None:
         out["lessons"] = {**{k: learned[k] for k in ("file", "found", "length", "cut", "too_long", "count")},
                           "changed": last_changed(gh, learned["file"]) if learned["found"] else None,
-                          "hopper": lessons_hopper(cfg), "automatic": bool((cfg.get("review") or {}).get("automatic"))}
+                          "hopper": lessons_hopper(cfg), "automatic": bool((cfg.get("review") or {}).get("automatic")),
+                          **({"hoppers_refused": hoppers_refused(cfg)} if hoppers_refused(cfg) else {})}
     for pr in open_prs:
         item = describe(pr)
         where, event = stand(pr, item["events"])
@@ -650,6 +651,15 @@ def lessons_hopper(cfg: dict) -> str | None:
         return None
 
 
+def hoppers_refused(cfg: dict) -> str | None:
+    """Why the factory file's hoppers cannot be used, in one line, or None when they can."""
+    try:
+        hoppers.settings(cfg)
+    except hoppers.HopperError as e:
+        return one_line(str(e), 300)
+    return None
+
+
 def lessons_lines(learned: dict | None, now: str) -> list[str]:
     """The report's few lines on the lessons file, when the factory file names one (docs/LEARNING_FROM_SEND_BACKS.md)."""
     if not learned:
@@ -662,17 +672,19 @@ def lessons_lines(learned: dict | None, now: str) -> list[str]:
         held = "an unknown number of lessons" if count is None else f"{count} lesson{'s' if count != 1 else ''}"
         changed = learned.get("changed")
         when = f", last changed {age(changed, datetime.datetime.strptime(now, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc))} ago ({changed[:10]})" if changed else ""
-        lines.append(f"  On: {learned['file']} holds {held}{when}. Every review and every build is given it.")
+        lines.append(f"  On: {learned['file']} holds {held}{when}. The builder is told its name and reads it whole.")
         if learned.get("too_long"):
-            lines.append("  It is over 1 MB, too long to be read: no review or build is given any of it.")
+            lines.append("  It is over 1 MB, too long for a review: no review is given any of it.")
         elif learned.get("cut"):
             lines.append(f"  It is {learned['length']:,} characters long, so it was cut: a review is given only the first {reviewer.LESSONS_READ:,}.")
         else:
-            lines.append(f"  It is {learned['length']:,} characters long, within the {reviewer.LESSONS_READ:,} a review is given.")
-    if learned.get("hopper"):
-        lines.append(f"  Once a week, the changes sent back the week before become one request for lessons in hopper {learned['hopper']}, for a person to give the go-ahead.")
+            lines.append(f"  It is {learned['length']:,} characters long, and every review is given all of it (up to {reviewer.LESSONS_READ:,}).")
+    if learned.get("hoppers_refused"):
+        lines.append(f"  The factory file's hoppers cannot be used ({learned['hoppers_refused']}), so no request for lessons is opened.")
+    elif learned.get("hopper"):
+        lines.append(f"  When the weekly workflow is installed, the changes sent back each week become one request for lessons in hopper {learned['hopper']}, for a person to give the go-ahead.")
         if learned.get("automatic"):
-            lines.append("  The automatic reviewer's send-backs are read for it only when the weekly workflow is given the reviewer key (FACTORY_REVIEWER_KEY).")
+            lines.append("  The automatic reviewer's send-backs are read for it only when that workflow is given the reviewer key (FACTORY_REVIEWER_KEY).")
     else:
         lines.append("  No hopper is marked `lessons: true`, so no request for lessons is opened: the file changes only by hand.")
     return lines

@@ -287,6 +287,57 @@ class TheLessonsFilesName(unittest.TestCase):
         self.assertIn("the name is put into the builder's instructions", str(caught.exception))
 
 
+class TheGuidesSteps(unittest.TestCase):
+    """A factory file written exactly as the guide's steps say must be accepted, and the weekly run must open its issue,
+    with the builder's block and without it. The blocks are read from the guide itself, so a guide that drifts fails."""
+
+    def blocks(self):
+        guide = (ROOT / "docs/LEARNING_FROM_SEND_BACKS.md").read_text(encoding="utf-8")
+        steps = guide[guide.index("## Turning it on"):guide.index("## What happens each week")]
+        found, inside, block = [], False, []
+        for line in steps.splitlines():
+            if line.strip() == "```yaml":
+                inside, block = True, []
+            elif inside and line.strip() == "```":
+                inside = False
+                indent = min(len(ln) - len(ln.lstrip()) for ln in block if ln.strip())
+                found.append("\n".join(ln[indent:] for ln in block) + "\n")
+            elif inside:
+                block.append(line)
+        return found
+
+    def test_the_three_steps_work_with_no_builder_and_with_its_block(self):
+        file_block, hopper_block, builder_block = self.blocks()
+        self.assertIn("lessons:\n  file:", file_block)
+        self.assertIn("lessons: true", hopper_block)
+        self.assertNotIn("builder", hopper_block)
+        base = RULES[:RULES.index("hoppers:")]
+        for with_builder in (False, True):
+            with self.subTest(with_builder=with_builder):
+                text = base + file_block + hopper_block + (builder_block if with_builder else "")
+                cfg = config.parse(text)
+                wanted = hoppers.settings(cfg)
+                self.assertEqual([h["id"] for h in wanted["hoppers"] if h.get("lessons")], ["lessons"])
+                self.assertEqual(wanted["builder"]["go"], "factory-go" if with_builder else None)
+                gh = Site({12: [record(12, ["A reason."])]})
+                said, number = lessons.run(gh, cfg, NOW)
+                self.assertEqual(number, 901, said)
+                self.assertEqual(gh.posted[0][2]["labels"], ["lesson"])
+
+    def test_the_status_report_repeats_why_the_hoppers_are_refused(self):
+        from factory import status
+        bad = config.parse(RULES[:RULES.index("hoppers:")] + BLOCK
+                           + "hoppers:\n  - id: lessons\n    label: lesson\n    lessons: true\nbuilder:\n  go: factory-go\n")
+        why = status.hoppers_refused(bad)
+        self.assertIn("needs `bin.label`", why)
+        base = {"file": LESSONS, "found": True, "length": 10, "cut": False, "too_long": False, "count": 1, "changed": None,
+                "hopper": None, "automatic": False, "hoppers_refused": why}
+        said = " ".join(status.lessons_lines(base, "2026-01-16T12:00:00Z"))
+        self.assertIn(f"The factory file's hoppers cannot be used ({why}), so no request for lessons is opened.", said)
+        self.assertNotIn("No hopper is marked", said)
+        self.assertIsNone(status.hoppers_refused(CFG))
+
+
 class TheHopper(unittest.TestCase):
     def read(self, text, extra=BLOCK):
         return hoppers.settings(config.parse(hopper_tests.RULES + extra + text))
@@ -428,6 +479,13 @@ class TheBuilderLetsOnlyTheLessonsHopperThrough(unittest.TestCase):
                                  call=builder_tests.model(edit=editing(("write", LESSONS, "- y\n"))))
         self.assertEqual(again(["lesson", "factory-go"])["action"], "revise")
         self.assertEqual((again(["bug"])["action"], again(["bug"])["kind"]), ("stuck", "off-limits"))
+        # With no go-ahead label named in the factory file at all, nothing can carry it: the exemption stays closed.
+        no_go = config.parse(builder_tests.RULED.replace("builder:\n  go: factory-go\n", "").replace(
+            "bin:\n", "  - id: lessons\n    label: lesson\n    lessons: true\nbin:\n") + BLOCK)
+        self.assertIsNone(hoppers.settings(no_go)["builder"]["go"])
+        lessons_issue = {**REQUEST, "labels": [{"name": "lesson"}, {"name": "factory-go"}]}
+        self.assertIsNone(builder.hopper_now(None, no_go, lessons_issue, 5))
+        self.assertEqual(builder.hopper_now(None, WITH_HOPPER, lessons_issue, 5), "lessons")
         # The lessons label added to an item already being reworked, with no go-ahead: it stays off limits.
         self.assertEqual((again(["lesson"])["action"], again(["lesson"])["kind"]), ("stuck", "off-limits"))
 

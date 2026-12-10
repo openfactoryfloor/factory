@@ -388,6 +388,9 @@ class Entries(Place):
             (f"  - sink: {ADDRESS}\n    sign_with: FACTORY_SINK_KEY\n", "key-not-set"),
             ("  - sink_secret: FACTORY_SINK_OPS\n", "secret-not-set"),
             ("  - just text\n", "entry-refused"),
+            ("  - sink_secret: FACTORY_EVENTS\n", "entry-refused"),
+            (f"  - sink: {ADDRESS}\n    sign_with: FACTORY_EVENTS\n", "entry-refused"),
+            (f"  - sink: {ADDRESS}\n    sign_with: factory_events\n", "entry-refused"),
         ]
         for entries, problem in cases:
             with self.subTest(entries=entries):
@@ -683,9 +686,26 @@ MINE = "https://github.com/example/shop/actions/runs/777"
 OTHER = "https://github.com/example/shop/actions/runs/555"
 
 
+class OwnHub(FakeGitHub):
+    """The events stand-in, also answering the paged reads the in-job send makes itself, newest status first as
+    GitHub lists them."""
+
+    def get(self, path):
+        for prefix, held in (("commits/", self.statuses), ("issues/", self.comments)):
+            if path.startswith(prefix) and ("/statuses?" in path or "/comments?" in path):
+                self.asked.append(path)
+                key = path.split("/")[1]
+                found = held.get(key if prefix == "commits/" else int(key), [])
+                if prefix == "commits/":
+                    found = sorted(found, key=lambda s: (s["created_at"], s["id"]), reverse=True)
+                page = int(path.rsplit("page=", 1)[1])
+                return found[(page - 1) * 100:page * 100]
+        return super().get(path)
+
+
 def own_history(first=OTHER, second=MINE, later="2026-01-15T12:40:00Z"):
     """A change whose first gate status (12:10) was set by another run and whose second by this one (run 777)."""
-    return FakeGitHub(prs=[pull(12, updated="2026-01-15T13:00:00Z")],
+    return OwnHub(prs=[pull(12, updated="2026-01-15T13:00:00Z")],
                       statuses={A: [{**gate_status("2026-01-15T12:10:00Z", "failure", f"No independent review recorded for {A[:7]}", ident=1), "target_url": first},
                                     {**gate_status(later, "success", f"Review record for {A[:7]} by @carol", ident=2), "target_url": second}]},
                       comments={12: [record(A, "pass", "2026-01-15T12:09:00Z", login="carol", ident=7)]})
@@ -750,6 +770,24 @@ class InJob(Place):
         self.own(own_history(later="2026-01-15T12:11:01Z"), got)
         self.assertTrue(got.got)
 
+    def test_a_list_too_long_to_read_whole_is_left_to_the_sweep(self):
+        for extra, sent in ((sinks.OWN_PAGES * 100, False), (sinks.OWN_PAGES * 100 - 3, True)):
+            history = own_history()
+            history.statuses[A] = [{**gate_status(f"2026-01-14T{n // 60 % 24:02d}:{n % 60:02d}:00Z", "failure", f"No independent review recorded for {A[:7]}",
+                                                  ident=1000 + n), "target_url": OTHER} for n in range(extra - 1)] + history.statuses[A]
+            got = Receiver()
+            self.own(history, got)
+            self.assertEqual(bool(got.got), sent, extra)
+
+    def test_a_pass_whose_review_record_is_not_yet_listed_is_left_to_the_sweep(self):
+        got = Receiver()
+        history = own_history()
+        history.comments = {12: []}                     # the record the gate read, not yet in the list
+        self.own(history, got)
+        self.assertEqual(got.got, [])
+        self.own(own_history(), got)
+        self.assertTrue(got.got)
+
     def test_a_failing_or_slow_sink_cannot_fail_the_job_or_hold_it_long(self):
         for answer in (500, TimeoutError, ConnectionRefusedError, 302):
             with self.subTest(answer=answer):
@@ -781,11 +819,11 @@ class InJob(Place):
 
         def never(*a, **k):
             raise AssertionError("GitHub was asked")
-        with mock.patch.object(ev.review_gate, "GitHub", never), mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "example/shop"}, clear=True), \
+        with mock.patch.object(sinks, "Once", never), mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "example/shop"}, clear=True), \
                 mock.patch("builtins.print") as said:
             self.assertEqual(ev.main(["send", "--own", str(self.set_file)]), 0)
         said.assert_not_called()
-        with mock.patch.object(ev.review_gate, "GitHub", never), mock.patch.dict("os.environ", {**self.ENV, "GITHUB_REPOSITORY": "example/shop"}, clear=True), \
+        with mock.patch.object(sinks, "Once", never), mock.patch.dict("os.environ", {**self.ENV, "GITHUB_REPOSITORY": "example/shop"}, clear=True), \
                 mock.patch("builtins.print"):
             self.assertEqual(ev.main(["send", "--own", str(self.set_file)]), 0)       # even when everything goes wrong
 
@@ -801,6 +839,10 @@ class InJob(Place):
         self.assertEqual(self.set_file.read_text().splitlines()[-1], json.dumps({"prs": [12, 14]}))
         review_gate.noted({"pr": 12}, {"FACTORY_EVENTS_SET": str(pathlib.Path(self.dir.name) / "no" / "such" / "place")})
         review_gate.noted({"pr": 12}, {})
+        for strange in ({"pr": 12, "results": "not a list"}, {"pr": 12, "results": [None, 3, {"pr": "x"}]}, None, {"pr": float("nan")}):
+            review_gate.noted(strange, {"FACTORY_EVENTS_SET": str(self.set_file)})              # never raises
+        review_gate.noted({"pr": 12}, {"FACTORY_EVENTS_SET": self.dir.name})                    # a directory, not a file
+        review_gate.noted({"pr": 12}, None)
 
         class Gate:
             repo = "example/shop"
@@ -819,7 +861,7 @@ class InJob(Place):
         notes = [{"title": line.split("::")[1].split("title=")[1], "message": line.split("::", 2)[2]} for line in said if line.startswith("::notice")]
         sent_by_job = len(got.got)
 
-        class WithRuns(FakeGitHub):
+        class WithRuns(OwnHub):
             asked_runs = []
 
             def get(self, path):
@@ -857,7 +899,7 @@ class InJob(Place):
         def signed(said):
             return {"title": "factory-events-sent", "message": f"{said} sig={sinks.notice_signature(key, said)}"}
 
-        class Claims(FakeGitHub):
+        class Claims(OwnHub):
             def get(self, path):
                 if path.endswith("/jobs?per_page=20"):
                     return {"jobs": [{"id": int(path.split("/")[2])}]}
@@ -877,13 +919,116 @@ class InJob(Place):
         self.assertFalse(any(memory.taken("secret:FACTORY_SINK_OPS", i) for i in theirs))
 
 
+class InJobReading(Place):
+    """What a job's own send asks GitHub, through the real client it uses (`Once`): a few requests, whatever the
+    pull request's length, no checks, and nothing asked twice."""
+
+    ENV = {**InJob.ENV, "GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "made-up"}
+
+    def opener(self, statuses_answer=None, commits=30):
+        import io
+        import urllib.error
+        history = own_history()
+        asked = []
+        pr = {**history.prs[12], "commits": commits}
+        rules_text = RULES + "events:\n  - sink_secret: FACTORY_SINK_OPS\n"
+
+        def answer(req, timeout):
+            path = req.full_url.split("/repos/example/shop/", 1)[1]
+            asked.append((path, timeout))
+            if path.startswith("contents/"):
+                body = rules_text.encode()
+            elif path == "pulls/12":
+                body = json.dumps(pr).encode()
+            elif path.startswith(f"commits/{A}/statuses?"):
+                if statuses_answer:
+                    raise urllib.error.HTTPError(req.full_url, statuses_answer, "no", {}, io.BytesIO(b""))
+                body = json.dumps(history.get(path)).encode()
+            elif path.startswith("issues/12/comments?"):
+                body = json.dumps(history.get(path)).encode()
+            else:                                   # a commit list, check runs, anything else: a private repository's refusal
+                raise urllib.error.HTTPError(req.full_url, 403, "no", {}, io.BytesIO(b""))
+            return contextlib_answer(body)
+        return answer, asked
+
+    def run_own(self, opener):
+        from factory import events as ev
+        got, slept = Receiver(), []
+        real = sinks.Once
+        once = lambda repo, token, deadline: real(repo, token, deadline, opener=opener)        # noqa: E731
+        began = time.monotonic()
+        with mock.patch.object(sinks, "Once", once), mock.patch.object(sinks, "https_post", got), mock.patch("time.sleep", slept.append), \
+                mock.patch.object(sinks, "OLDEST_DAYS", 36500), \
+                mock.patch.dict("os.environ", self.ENV, clear=True), mock.patch("builtins.print"):
+            set_file = pathlib.Path(self.dir.name) / "set.jsonl"
+            set_file.write_text(json.dumps({"prs": [12]}) + "\n")
+            code = ev.main(["send", "--own", str(set_file)])
+        return code, got, slept, time.monotonic() - began
+
+    def test_a_long_pull_request_sends_its_event_with_four_requests_and_no_checks(self):
+        opener, asked = self.opener(commits=30)
+        code, got, slept, took = self.run_own(opener)
+        self.assertEqual(code, 0)
+        self.assertEqual([e["type"] for e, _ in got.to(HIDDEN)], ["station.finished"])
+        self.assertEqual([p.split("?")[0] for p, _ in asked], ["contents/factory.yml", "pulls/12", f"commits/{A}/statuses", "issues/12/comments"])
+        self.assertFalse([p for p, _ in asked if "check-runs" in p or "/commits?" in p or p.endswith("/commits")])
+        self.assertTrue(all(t <= sinks.OWN_READ_TIMEOUT for _, t in asked))
+        self.assertEqual(slept, [sinks.IN_JOB_WAIT])          # the two seconds, and no pause to ask again
+        self.assertLess(took, 5)
+
+    def test_a_refused_read_is_not_asked_again_and_ends_at_once(self):
+        for code_ in (403, 500, 502, 429):
+            with self.subTest(code=code_):
+                opener, asked = self.opener(statuses_answer=code_)
+                code, got, slept, took = self.run_own(opener)
+                self.assertEqual((code, got.got), (0, []))
+                self.assertEqual(len([p for p, _ in asked if "/statuses?" in p]), 1)
+                self.assertEqual(slept, [sinks.IN_JOB_WAIT])
+                self.assertLess(took, 5)
+
+    def test_no_read_is_begun_after_the_reading_deadline(self):
+        clock = [0.0]
+        calls = []
+
+        def opener(req, timeout):
+            calls.append(timeout)
+            clock[0] += 7                                  # each answer takes seven seconds
+            return contextlib_answer(b"[]")
+        gh = sinks.Once("example/shop", "made-up", sinks.IN_JOB_READING, ticks=lambda: clock[0], opener=opener)
+        with self.assertRaises(TimeoutError):
+            for _ in range(10):
+                gh.get("pulls/12")
+        self.assertEqual(len(calls), 3)                    # begun at 0, 7 and 14 seconds; at 21 none is
+        self.assertEqual(calls[-1], 1)                     # and the last may wait only for what is left
+        self.assertLessEqual(sinks.IN_JOB_READING + sinks.OWN_READ_TIMEOUT, sinks.IN_JOB_BUDGET)
+
+    def test_the_whole_send_fits_the_steps_limit(self):
+        # Reading begins by IN_JOB_READING and each wait is at most OWN_READ_TIMEOUT; no send is begun that could end
+        # after IN_JOB_BUDGET; GitHub stops the step at a minute.
+        steps = yaml.safe_load((ROOT / ".github/workflows/review-gate.yml").read_text(encoding="utf-8"))["jobs"]["gate"]["steps"]
+        self.assertEqual(steps[-1]["timeout-minutes"], 1)
+        self.assertLessEqual(sinks.IN_JOB_BUDGET + 10, 60)
+
+
+def contextlib_answer(body: bytes):
+    import io
+
+    class Answer(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    return Answer(body)
+
+
 class ForgedNotices(InJob):
     """A notice that a job sent something can be written by anything able to annotate a run: a pull request's own
     workflow, another app. Only one signed with the key worked out from FACTORY_EVENTS is believed, so a forged one
     never stops a send; at worst a missing one repeats an event to a receiver that keeps one for each id."""
 
     def sweep_with(self, notes):
-        class Annotated(FakeGitHub):
+        class Annotated(OwnHub):
             def get(self, path):
                 if path == "actions/runs/777/jobs?per_page=20":
                     return {"jobs": [{"id": 40}]}
@@ -914,6 +1059,19 @@ class ForgedNotices(InJob):
                 got = self.sweep_with(notes)
                 total = len(found)
                 self.assertEqual((len(got.to(HIDDEN)), len(got.to(ADDRESS))), (total, total))      # everything sent, the job's event too
+
+    def test_the_key_is_the_projects_own_secret(self):
+        made = {}
+        found = events.export(own_history(), self.cfg, recorded="2026-02-01T00:00:00Z", made_by=made)
+        mine = [e["id"] for e in found if made.get(e["id"]) == MINE]
+        said = f"run=777 secret:FACTORY_SINK_OPS={mine[0]}"
+        other = sinks.notice_key({"FACTORY_EVENTS": "FACTORY_SINK_OPS=https://hooks.example.net/another\n"})
+        constant = hashlib.sha256(b"factory-events-sent/1").digest()
+        for key in (other, constant, hmac.new(b"", b"factory-events-sent/1", hashlib.sha256).digest()):
+            self.setUp()
+            got = self.sweep_with([{"title": "factory-events-sent", "message": f"{said} sig={sinks.notice_signature(key, said)}"}])
+            self.assertEqual(len(got.to(HIDDEN)), len(found))          # not believed: everything sent
+        self.assertEqual(sinks.notice_key(self.ENV), hmac.new(self.ENV["FACTORY_EVENTS"].encode(), b"factory-events-sent/1", hashlib.sha256).digest())
 
     def test_every_signed_notice_of_a_sweep_is_checked_with_the_same_key(self):
         made = {}
@@ -1008,7 +1166,7 @@ class JobWorkflows(unittest.TestCase):
                 data, steps = self.steps(name, job)
                 last = steps[-1]
                 self.assertEqual(last["name"], "Send the events this run made")
-                self.assertEqual((last["if"], last["continue-on-error"], last["timeout-minutes"]), (cond, True, 2))
+                self.assertEqual((last["if"], last["continue-on-error"], last["timeout-minutes"]), (cond, True, 1))
                 self.assertEqual(last["env"], {"GITHUB_TOKEN": "${{ github.token }}", "FACTORY_EVENTS": "${{ secrets.events }}"})
                 self.assertEqual(last["run"], '[ -n "$FACTORY_EVENTS" ] || exit 0\npython3 -m factory.events send --own "$RUNNER_TEMP/factory-events-set.jsonl"\n')
                 self.assertEqual(str(data).count("secrets.events"), 1)       # no other step is given it
@@ -1018,7 +1176,7 @@ class JobWorkflows(unittest.TestCase):
                 for s in setters:
                     if "--sweep" not in s["run"]:
                         self.assertEqual(s["env"]["FACTORY_EVENTS_SET"], "${{ runner.temp }}/factory-events-set.jsonl")
-                self.assertLessEqual(sinks.IN_JOB_BUDGET + sinks.IN_JOB_WAIT + 30, last["timeout-minutes"] * 60)
+                self.assertLessEqual(sinks.IN_JOB_BUDGET + 20, last["timeout-minutes"] * 60)       # the budget counts from the start, the wait in it
 
     def test_the_starters_pass_the_one_secret_and_the_release_holds_none(self):
         for name in ("factory-gate.yml", "factory-reviewer.yml"):

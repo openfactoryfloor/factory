@@ -4,7 +4,7 @@
 #   https://github.com/openfactoryfloor/factory/blob/main/docs/EVENTS.md#sending-events-out
 #
 # Replace the placeholder after `ref:` with the full 40-character commit id of the Open Factory Floor version you are
-# adopting: v0.108.0 or later. Use the same one as your gate.
+# adopting: v0.110.0 or later. Use the same one as your gate.
 #
 # The secret FACTORY_EVENTS holds every sink's secret, one `NAME=value` line each, with the names factory.yml gives
 # under `sink_secret` and `sign_with`. The gate and the reviewer starters pass the same secret, and their jobs send

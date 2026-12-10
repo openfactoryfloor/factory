@@ -625,6 +625,42 @@ def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str) -> N
         out.add("change.closed", pr.get("closed_at"), number, head, ("pull request", number, "closed", pr.get("closed_at")), evidence=link)
 
 
+def head_review_events(gh, cfg: dict, pr: dict, statuses: list[dict], comments: list[dict], context: str = review_gate.CONTEXT,
+                       recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None) -> list[dict]:
+    """The review station's events on a pull request's present head commit, worked out exactly as `export` works
+    them out, from the head commit's statuses and the pull request's comments as the caller read them (all of them:
+    a list cut short gives other events). For a caller that must read little (sinks.own): no commit list, no
+    checks, one commit."""
+    now = datetime.datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if recorded \
+        else datetime.datetime.now(datetime.timezone.utc)
+    recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    settled_until = (now - datetime.timedelta(seconds=max(1, settle))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    raw = cfg["raw"]
+    building = raw["building"] if isinstance(raw.get("building"), str) and raw["building"] else gh.repo
+    factory = raw["factory"] if isinstance(raw.get("factory"), str) and raw["factory"] else gh.repo.split("/")[0]
+    review = cfg.get("review") or {}
+    station = str(review["station"]) if review.get("station") else None
+    head = (pr.get("head") or {}).get("sha")
+    if not station or not head or type(pr.get("number")) is not int:
+        return []
+    records = [{**c, "marker": review_gate.parse_marker(c.get("body"))} for c in comments if isinstance(c, dict)]
+    records = [c for c in records if c["marker"]]
+
+    class Given:                     # the statuses the caller read, where review_events asks for them
+        @staticmethod
+        def pages(path, limit):
+            return [s for s in statuses if isinstance(s, dict)]
+    out = Writer(factory, building, recorded)
+    review_events(out, Given, pr["number"], head, station, context, records, review.get("automatic"), pr.get("created_at"), lifetime(pr)[1])
+    if made_by is not None:
+        made_by.update(out.made_by)
+    unique: dict = {}
+    for e in out.events:
+        if e["time"][:19] + "Z" <= settled_until:
+            unique.setdefault(e["id"], e)
+    return sorted(unique.values(), key=lambda e: e["time"])
+
+
 def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
            context: str = review_gate.CONTEXT, recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None) -> list[dict]:
     """The events of the named pull requests, or of the `limit` changed most recently (not before `since`), in order
@@ -773,11 +809,13 @@ def send_own(set_file: str) -> int:
     from . import sinks
     if not os.environ.get(sinks.BUNDLE):
         return 0
+    began = time.monotonic()
     try:
-        gh = review_gate.GitHub(os.environ.get("GITHUB_REPOSITORY") or "", os.environ.get("GITHUB_TOKEN") or "")
+        # Every read once, none after IN_JOB_READING seconds: a refused or failing read is not asked again here.
+        gh = sinks.Once(os.environ.get("GITHUB_REPOSITORY") or "", os.environ.get("GITHUB_TOKEN") or "", began + sinks.IN_JOB_READING)
         cfg = config.parse(gh._request("GET", f"contents/{config.FILE}", accept="application/vnd.github.raw+json").decode("utf-8", "replace"))
         with sinks.stop_on_signals():
-            _, said = sinks.own(gh, cfg, os.environ, set_file)
+            _, said = sinks.own(gh, cfg, os.environ, set_file, began=began)
     except (Exception, sinks.Stopped, KeyboardInterrupt):      # noqa: BLE001 - never the job's failure
         said = ["The events of this job could not be sent from here; the next sweep sends them."]
     for line in said:

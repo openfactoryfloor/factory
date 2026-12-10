@@ -130,12 +130,13 @@ jobs:
         run: python3 -m factory.review_gate --sweep --limit "$LIMIT" --context "$CONTEXT"
       # Sends the events this run made to the places factory.yml names (docs/EVENTS.md, "Sending events out"): only
       # those made from the statuses this run set, at once. With no `events` secret passed it does nothing at all.
-      # It cannot fail or hold up the job: it comes last, its failure is not the job's, and it is stopped after two
-      # minutes (it stops beginning sends itself after 30 seconds). It never runs anything from the repository.
+      # It cannot fail or hold up the job: it comes last, its failure is not the job's, it reads GitHub a few times and
+      # never asks again, stops beginning sends after 30 seconds, and is stopped by GitHub after one minute. It never
+      # runs anything from the repository.
       - name: Send the events this run made
         if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 1
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_EVENTS: ${{ secrets.events }}

@@ -75,8 +75,9 @@ import threading
 import time
 import urllib.error
 import urllib.parse
+import urllib.request
 
-from . import __version__, events, keep
+from . import __version__, events, keep, review_gate
 
 MAX_SINKS = 10                   # sinks read from the factory file; more are refused
 TRIES = 3                        # for one event to one sink, before that sink is left for this run
@@ -221,6 +222,8 @@ def secret_name_problem(name) -> str | None:
         return "must be a secret's name: letters, digits and _, not starting with a digit"
     if name.upper().startswith(NOT_A_SECRET):
         return "names one of GitHub's own, which is never a sink's secret"
+    if name.upper() == BUNDLE:
+        return f"names {BUNDLE}, the secret that holds the others, which is never one sink's address or key"
     return None
 
 
@@ -682,8 +685,70 @@ def crowded(event: dict, found: list[dict], made: dict, mine: str) -> bool:
     return False
 
 
+OWN_PAGES = 2                    # pages of 100 read of one commit's statuses, and of one pull request's comments
+OWN_READ_TIMEOUT = 5             # seconds, for each wait on one request to GitHub from a job
+IN_JOB_READING = 15              # seconds from the start of `send --own` by which every read of GitHub must have begun
+
+
+class Once(review_gate.GitHub):
+    """GitHub as a job's own send asks it: each request once, never again on a refusal or a failure (the gate's
+    client asks again after pauses of 2 and 4 seconds, which a job's send cannot afford), and none begun after
+    `deadline` (by `ticks`). A request that is not answered within OWN_READ_TIMEOUT for any one wait fails."""
+
+    def __init__(self, repo: str, token: str, deadline: float, ticks=time.monotonic, opener=None):
+        super().__init__(repo, token)
+        self.deadline, self.ticks, self.opener, self.asked = deadline, ticks, opener or urllib.request.urlopen, 0
+
+    def _request(self, method: str, path: str, body: dict | None = None, accept: str = "application/vnd.github+json") -> bytes:
+        left = self.deadline - self.ticks()
+        if left < 1:
+            raise TimeoutError("out of time to read GitHub")
+        req = urllib.request.Request(f"{review_gate.API}/repos/{self.repo}/{path}", method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Authorization": f"Bearer {self.token}", "Accept": accept,
+                                              "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "review-gate"})
+        self.asked += 1
+        with self.opener(req, timeout=min(OWN_READ_TIMEOUT, left)) as resp:
+            return resp.read(5_000_000)
+
+
+def read_own(gh, cfg: dict, number: int, now: datetime.datetime, made: dict) -> tuple[list[dict], bool]:
+    """The review station's events on pull request `number`'s present head commit, from the few things they are
+    made of: the pull request, its head commit's statuses and its comments (one request each, more only for a long
+    one). No commit list and no checks are read. (events, whether every list was read whole): when a list goes past
+    OWN_PAGES pages, nothing is given, and the sweep sends what this run made."""
+    pr = gh.get(f"pulls/{number}")
+    head = ((pr or {}).get("head") or {}).get("sha") if isinstance(pr, dict) else None
+    if not head:
+        return [], False
+
+    def whole(path):
+        got = []
+        for page in range(1, OWN_PAGES + 1):
+            batch = gh.get(f"{path}?per_page=100&page={page}")
+            batch = batch if isinstance(batch, list) else []
+            got += batch
+            if len(batch) < 100:
+                return got
+        return None
+    statuses = whole(f"commits/{head}/statuses")
+    comments = whole(f"issues/{number}/comments") if statuses is not None else None
+    if statuses is None or comments is None:
+        return [], False
+    return events.head_review_events(gh, cfg, pr, statuses, comments, recorded=now.strftime("%Y-%m-%dT%H:%M:%SZ"), settle=1, made_by=made), True
+
+
+def unproven(event: dict) -> bool:
+    """A pass or a send-back that names the gate as who decided it: the gate set it because it read a review record,
+    and none was found before the status's time. The comments read may not yet show that record (GitHub's lists can
+    run a little behind), so the event could name the wrong reviewer: it is left to the sweep, which reads it when
+    the lists have settled."""
+    return event.get("type") == "station.finished" and event.get("outcome") in ("pass", "sent_back") \
+        and event.get("actor") == {"kind": "system", "id": "review gate"}
+
+
 def own(gh, cfg: dict, environ, set_file: str, now: datetime.datetime | None = None, post=None, sleep=None, ticks=None,
-        wait=time.sleep) -> tuple[int, list[str]]:
+        wait=None, began: float | None = None) -> tuple[int, list[str]]:
     """`send --own`: at the end of a job that set the gate's status, send the events made from the statuses THIS run
     set (their page is this run's), and nothing else, to each sink, at once. Always exit code 0: nothing here may
     fail the job. Nothing is kept: the sweep learns what was sent from the notice this leaves on the job.
@@ -692,7 +757,10 @@ def own(gh, cfg: dict, environ, set_file: str, now: datetime.datetime | None = N
         attempt's, and what the first attempt sent cannot be told from here. The sweep sends what it made.
       - Each sink gets one try of at most 2 x TIMEOUT for an event, and no event is begun once IN_JOB_BUDGET
         seconds could be passed. What a sink does not take, the sweep sends later.
-      - An event that another run's status on the same commit came close before (`crowded`) is left to the sweep."""
+      - It reads only what those events are made of (`read_own`: the pull request, its head's statuses, its
+        comments), through `Once` (each request once, none after IN_JOB_READING seconds).
+      - Where the lists may not be complete, the event is left to the sweep: another run's status close before
+        (`crowded`), a pass or send-back whose record is not yet listed (`unproven`), a list past OWN_PAGES pages."""
     values = secret_values(environ)
     if not named(cfg):
         return 0, []
@@ -714,15 +782,19 @@ def own(gh, cfg: dict, environ, set_file: str, now: datetime.datetime | None = N
     prs = list(dict.fromkeys(prs))[:IN_JOB_PRS]
     if not mine or not prs:
         return 0, ["This job set no status, so it made no event of its own to send."]
-    began = (ticks or time.monotonic)()
-    wait(IN_JOB_WAIT)
+    began = (ticks or time.monotonic)() if began is None else began
+    (wait or time.sleep)(IN_JOB_WAIT)
     now = now or datetime.datetime.now(datetime.timezone.utc)
     made: dict = {}
-    try:
-        found = events.export(gh, cfg, prs, recorded=now.strftime("%Y-%m-%dT%H:%M:%SZ"), settle=1, made_by=made)
-    except Exception:                                # noqa: BLE001 - nothing here may fail the job
-        return 0, ["GitHub could not be read just now; the next sweep sends this job's events."]
-    ours = [e for e in found if made.get(e["id"]) == mine and not crowded(e, found, made, mine)]
+    found, unsure = [], False
+    for number in prs:
+        try:
+            got, whole = read_own(gh, cfg, number, now, made)
+        except Exception:                            # noqa: BLE001 - nothing here may fail the job: a read is not tried again
+            return 0, ["GitHub could not be read just now; the next sweep sends this job's events."]
+        found += got
+        unsure = unsure or not whole
+    ours = [e for e in found if made.get(e["id"]) == mine and not crowded(e, found, made, mine) and not unproven(e)]
     memory = Memory(Unkept())
     memory.lost = None
     report = send(ours, read_sinks(cfg, values), memory, now, post=post or https_post, sleep=sleep or time.sleep, environ=values,

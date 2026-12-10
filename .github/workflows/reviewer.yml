@@ -199,12 +199,13 @@ jobs:
           python3 -m factory.reviewer record --pr "$PR_NUMBER" --result "$RUNNER_TEMP/result.json" --context "$CONTEXT"
       # Sends the events this run made to the places factory.yml names (docs/EVENTS.md, "Sending events out"): only
       # those made from the statuses this run set (the gate's answer to the record), at once. With no `events` secret passed it does nothing at all.
-      # It cannot fail or hold up the job: it comes last, its failure is not the job's, and it is stopped after two
-      # minutes (it stops beginning sends itself after 30 seconds). It never runs anything from the repository.
+      # It cannot fail or hold up the job: it comes last, its failure is not the job's, it reads GitHub a few times and
+      # never asks again, stops beginning sends after 30 seconds, and is stopped by GitHub after one minute. It never
+      # runs anything from the repository.
       - name: Send the events this run made
         if: ${{ !cancelled() }}
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 1
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_EVENTS: ${{ secrets.events }}

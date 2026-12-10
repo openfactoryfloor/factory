@@ -28,8 +28,10 @@ WHAT A BUILT CHANGE MAY NOT TOUCH. `.github/` (the workflows and their settings)
 file when the factory file names one (`lessons.file`): the rules the change will be judged by. A patch that touches
 them, is too large, or carries anything but ordinary text files is not used, and the item goes to the bin.
 
-THE LESSONS FILE. When the factory file names one, the model is told its name and to read it before the code. It
-reads it from its own checkout of the default branch, as it reads AGENTS.md, and it is trusted as that is.
+THE LESSONS FILE. When the factory file names one, the model is told its name and to read it before the code, and
+it is trusted as AGENTS.md is. For a new item it is read from the checkout of the default branch. For a change taken
+up again it is read from that change's own branch, which may be older than the default branch; a build cannot have
+altered it there. Only an item from the hopper the factory file marks `lessons: true` may change it (kept_from_builds).
 
     python3 -m factory.builder build --work DIR --branch main --out result.json [--item N]
     python3 -m factory.builder record --work DIR --branch main --result result.json [--start tests.yml] [--start-with-pr factory-reviewer.yml]
@@ -106,23 +108,48 @@ READ_FIRST = "Read the project's own guidance first if it has any (AGENTS.md, CL
 NOT_TOUCHED = "Do not touch anything under .github/ or the file factory.yml."
 
 
-def system(cfg: dict) -> str:
+def system(cfg: dict, hopper: str | None = None) -> str:
     """The model's instructions. With a lessons file named, they name it, say to read it before the code, and add
-    it to what may not be touched; without one, they are SYSTEM, word for word."""
+    it to what may not be touched, unless the item is from the lessons hopper (kept_from_builds), which is there to
+    change it; without one, they are SYSTEM, word for word."""
     lessons = config.lessons_file(cfg)
     if not lessons:
         return SYSTEM
+    kept = kept_from_builds(cfg, hopper) is not None
     return SYSTEM.replace(READ_FIRST, "Read the project's own guidance first if it has any (AGENTS.md, CLAUDE.md, CONTRIBUTING.md, the README), "
                           f"and its lessons file, {lessons}, which says why earlier changes were sent back: keep to those lessons. Then "
                           "read the code the request concerns and its tests.") \
-                 .replace(NOT_TOUCHED, f"Do not touch anything under .github/, the file factory.yml or the lessons file {lessons}.")
+                 .replace(NOT_TOUCHED, f"Do not touch anything under .github/, the file factory.yml or the lessons file {lessons}." if kept else
+                          f"Do not touch anything under .github/ or the file factory.yml. This request is from the project's lessons hopper: it "
+                          f"is the one kind of request that may change the lessons file {lessons}.")
 
 
-def kept_from_builds(cfg: dict) -> str | None:
-    """The lessons file, when a built change may not touch it: for now, whenever the factory file names one. (The
-    request that asks for a lesson to be added will come from a hopper of its own; a build for an item from that
-    hopper, and only that one, will be let through here.)"""
-    return config.lessons_file(cfg)
+def kept_from_builds(cfg: dict, hopper: str | None = None) -> str | None:
+    """The lessons file, when a built change may not touch it: whenever the factory file names one, unless the item
+    being built waits in `hopper` (its id) and that is the hopper the factory file marks `lessons: true`. Only that
+    hopper's requests may change the file; nothing else that is off limits is let through for them. A hopper that
+    cannot be told (None) keeps the file off limits."""
+    lessons = config.lessons_file(cfg)
+    if not lessons:
+        return lessons
+    try:
+        marked = [h["id"] for h in (hoppers.settings(cfg) or {}).get("hoppers", []) if h.get("lessons")]
+    except hoppers.HopperError:
+        return lessons
+    return None if hopper in marked else lessons
+
+
+def hopper_now(gh, cfg: dict, issue: dict | None, number: int) -> str | None:
+    """The id of the hopper item `number` waits in, for a change taken up again: from its issue's labels as they are
+    now (`issue`, or read here). Asked only when a lessons file is named; None when it cannot be told."""
+    if not config.lessons_file(cfg):
+        return None
+    try:
+        issue = issue if issue is not None else gh.get(f"issues/{number}")
+        found = hoppers.hopper_of(issue, hoppers.settings(cfg)) if isinstance(issue, dict) else None
+    except (urllib.error.HTTPError, hoppers.HopperError):
+        return None
+    return found["id"] if found else None
 
 
 def why(kind: str, cfg: dict) -> str:
@@ -288,7 +315,7 @@ def to_revise(gh, cfg: dict) -> dict | None:
     return None
 
 
-def model_step(prompt: str, environ, work: str, model: str | None, call, run, cfg: dict | None = None) -> dict:
+def model_step(prompt: str, environ, work: str, model: str | None, call, run, cfg: dict | None = None, hopper: str | None = None) -> dict:
     """The model works in `work`; what came of it: {"form", "patch"} or {"kind", "said"} (why it cannot be used),
     or {"skip": why} when no work was done and it is worth asking again."""
     try:
@@ -296,7 +323,7 @@ def model_step(prompt: str, environ, work: str, model: str | None, call, run, cf
     except reviewer.ReviewerError as e:
         return {"skip": str(e)}
     try:
-        form = check_form(read_form(call(prompt, environ, model, system=system(cfg or {}), ask=ASK, seconds=MODEL_SECONDS, work=work)))
+        form = check_form(read_form(call(prompt, environ, model, system=system(cfg or {}, hopper), ask=ASK, seconds=MODEL_SECONDS, work=work)))
     except (reviewer.NotAsked, reviewer.CredentialRefused) as e:
         return {"skip": str(e)}                                         # no work was done: worth another go next run
     except reviewer.ReviewerError:
@@ -305,7 +332,7 @@ def model_step(prompt: str, environ, work: str, model: str | None, call, run, cf
         return {"kind": "unfinished", "said": ""}
     if not form["built"]:
         return {"kind": "declined", "said": form["why_not"]}
-    why, patch = staged(work, run, kept_from_builds(cfg or {}))
+    why, patch = staged(work, run, kept_from_builds(cfg or {}, hopper))
     return {"kind": why, "said": ""} if why else {"form": form, "patch": patch}
 
 
@@ -320,7 +347,7 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
         pr, number = again["pr"], again["pr"]["number"]
         (fetch or fetch_branch)(work, pr["head"]["ref"], environ)
         issue = gh.get(f"issues/{again['item']}")
-        done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run, cfg)
+        done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run, cfg, hopper_now(gh, cfg, issue, again["item"]))
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}
         if "kind" in done:
@@ -334,7 +361,7 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
         issue, number = picked["item"], picked["item"]["number"]
         if tried(gh, number):
             return {"action": "bin", "item": number, "kind": "tried", "said": ""}
-        done = model_step(build_prompt(issue), environ, work, model, call, run, cfg)
+        done = model_step(build_prompt(issue), environ, work, model, call, run, cfg, picked["hopper"])
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}    # the item stays where it is, for the next run
         if "kind" in done:
@@ -445,7 +472,7 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
         git(work, "apply", "--index", "--whitespace=nowarn", "-", feed=result["patch"], run=run)
     except BuilderError:
         return f"The change built for #{number} no longer fits the {branch} branch, which moved on meanwhile: nothing recorded. The next run builds it again."
-    wrong, _ = staged(work, run, kept_from_builds(cfg))      # the same checks, on what is actually about to be pushed
+    wrong, _ = staged(work, run, kept_from_builds(cfg, picked["hopper"]))      # the same checks, on what is about to be pushed
     if wrong:
         return to_the_bin(gh, number, picked["bin"], wrong, "", cfg)
     title = result["title"] or f"Item #{number}"
@@ -508,7 +535,7 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
         git(work, "apply", "--index", "--whitespace=nowarn", "-", feed=result["patch"], run=run)
     except BuilderError:
         return f"The new version built for #{number} does not fit its branch: nothing recorded."
-    wrong, _ = staged(work, run, kept_from_builds(cfg))
+    wrong, _ = staged(work, run, kept_from_builds(cfg, hopper_now(gh, cfg, None, result["item"])))
     if wrong:
         return stuck(wrong, "")
     git(work, *BOT, "commit", "-q", "-m", f"{result['title'] or 'Put right what the review found'}\n\nA new version after pull request #{number} was sent back.\nBuilt by the factory's builder.", run=run)

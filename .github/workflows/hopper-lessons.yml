@@ -1,0 +1,55 @@
+name: hopper-lessons
+
+# Once a week: the changes sent back in the last whole week become ONE request for a lesson, an issue in the hopper
+# the factory file marks `lessons: true` (factory/lessons.py, docs/HOPPERS.md).
+#
+# Call it from a workflow of your own, on a timer and by hand (starter/factory-lessons.yml).
+#
+# SAFETY. Nothing from the repository is checked out or run: the factory file is read from the default branch
+# through the API. The one thing written is one issue, at most once a week. The reasons quoted in it are other
+# people's words, read only from review records the review gate would count; each is cut to one line and shown as
+# plain text in a code span. Nothing from an issue, a pull request or a review reaches a shell or an expression
+# here. Pin both refs to a full commit id.
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
+        type: string
+        required: true
+    secrets:
+      reviewer_key:
+        description: Only if the automatic reviewer's send-backs should be read. The same key the review gate is given (FACTORY_REVIEWER_KEY); without it only a person's send-backs are read.
+        required: false
+
+permissions: {}
+
+# One at a time: two at once could each open the week's issue.
+concurrency:
+  group: factory-hopper-lessons
+  cancel-in-progress: false
+
+jobs:
+  lessons:
+    name: factory-hopper-lessons
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: openfactoryfloor/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install the one dependency, by hash, as a prebuilt wheel only
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Put last week's send-backs into the lessons hopper
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
+        run: python3 -m factory.lessons

@@ -42,7 +42,7 @@ import re
 import statistics
 import urllib.parse
 
-from . import release
+from . import config, release
 
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 LABEL = re.compile(r"[^\x00-\x1f\x7f,]{1,50}")           # a GitHub label's name: no comma, at most 50 characters
@@ -74,10 +74,24 @@ def settings(cfg: dict) -> dict | None:
     if hoppers is not None and not isinstance(hoppers, list):
         raise HopperError("`hoppers` must be a list, each with an `id` and a `label`")
     for h in hoppers or []:
-        if not isinstance(h, dict) or sorted((k for k in h if k not in ("leftovers", "pick_up")), key=str) != ["id", "label"]:
-            raise HopperError("each hopper has an `id` and a `label`, and may say `leftovers: true` and `pick_up: agent`")
+        if not isinstance(h, dict) or sorted((k for k in h if k not in ("leftovers", "lessons", "pick_up")), key=str) != ["id", "label"]:
+            raise HopperError("each hopper has an `id` and a `label`, and may say `leftovers: true` and `pick_up: agent`"
+                              + (" (or `lessons: true`)" if isinstance(h, dict) and "lessons" in h else ""))
         if type(h.get("leftovers", False)) is not bool:
             raise HopperError("a hopper's `leftovers` is true or false")
+        if "lessons" in h:
+            # The hopper the lessons program (lessons.py) puts its one request into, and the only one whose items
+            # the builder may let change the lessons file. Its items always wait for a person: `pick_up: agent` is
+            # refused, and unattended mode does not make it an agent's.
+            if type(h["lessons"]) is not bool:
+                raise HopperError("a hopper's `lessons` is true or false")
+            if h["lessons"] and h.get("pick_up") == "agent":
+                raise HopperError("a hopper marked `lessons: true` waits for a person: take out `pick_up: agent` "
+                                  "(a person gives each request the go-ahead)")
+            if h["lessons"] and h.get("leftovers") is True:
+                raise HopperError("one hopper cannot take both leftovers and lessons")
+            if h["lessons"] and not config.lessons_file(cfg):
+                raise HopperError("a hopper marked `lessons: true` needs a lessons file named in the factory file (`lessons.file`)")
         if h.get("pick_up", PICK_UP[0]) not in PICK_UP or not isinstance(h.get("pick_up", ""), str):
             raise HopperError("a hopper's `pick_up` is `person` or `agent`")
         ident, label = h["id"], h["label"]
@@ -91,11 +105,13 @@ def settings(cfg: dict) -> dict | None:
         seen_labels.add(label.lower())
         # Unattended mode (docs/UNATTENDED.md): a hopper that does not say who picks up lets an agent start, as if it
         # said `agent`, and is marked so. One that says `pick_up: person` in so many words still waits for a person.
-        alone = "pick_up" not in h and bool(cfg.get("unattended"))
+        alone = "pick_up" not in h and bool(cfg.get("unattended")) and h.get("lessons") is not True
         out.append({"id": ident, "label": label, "leftovers": h.get("leftovers") is True, "pick_up": "agent" if alone else h.get("pick_up", PICK_UP[0]),
-                    **({"unattended": True} if alone else {})})
+                    **({"unattended": True} if alone else {}), **({"lessons": True} if h.get("lessons") is True else {})})
     if sum(1 for h in out if h["leftovers"]) > 1:
         raise HopperError("only one hopper may say `leftovers: true`")
+    if sum(1 for h in out if h.get("lessons")) > 1:
+        raise HopperError("only one hopper may say `lessons: true`")
     the_bin = None
     if bin_ is not None:
         if not isinstance(bin_, dict):
@@ -166,6 +182,13 @@ def built_for(pr: dict, repo: str) -> int | None:
     head = pr.get("head") or {}
     named = BRANCH.fullmatch(str(head.get("ref") or ""))
     return int(named.group(1)) if named and ((head.get("repo") or {}).get("full_name") or "").lower() == repo.lower() else None
+
+
+def hopper_of(issue: dict, wanted: dict | None) -> dict | None:
+    """The hopper an issue waits in: the first in the factory file whose label it carries (as `gather` places it),
+    or None."""
+    found = _labels(issue)
+    return next((h for h in (wanted or {}).get("hoppers") or [] if h["label"].lower() in found), None)
 
 
 def may_start(issue: dict, hopper: dict, builder: dict, writes) -> tuple[bool, str]:

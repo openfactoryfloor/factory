@@ -806,7 +806,8 @@ def main(argv: list[str] | None = None) -> int:
         except keep.KeepError as e:
             print(str(e), file=sys.stderr)
             return 2
-        code, said = sinks.run(gh, cfg, place, os.environ, args.pr, args.limit, args.since, args.context)
+        with sinks.stop_on_signals():
+            code, said = sinks.run(gh, cfg, place, os.environ, args.pr, args.limit, args.since, args.context)
         for line in said:
             print(line, file=sys.stdout if code == 0 else sys.stderr)
         return code

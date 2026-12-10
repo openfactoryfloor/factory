@@ -4,21 +4,32 @@
 #   https://github.com/openfactoryfloor/factory/blob/main/docs/EVENTS.md#sending-events-out
 #
 # Replace the placeholder after `ref:` with the full 40-character commit id of the Open Factory Floor version you are
-# adopting: v0.106.0 or later. Use the same one as your gate.
+# adopting: v0.107.0 or later. Use the same one as your gate.
 #
 # For each name factory.yml gives under `sink_secret` or `sign_with`, add a repository secret of that name
 # (Settings, Secrets and variables, Actions) and one line for it under `env:` in the "Send" step below. A secret not
 # given there is not seen: the run says so, and sends nothing to that sink.
 #
-# It starts when one of the factory's workflows has finished, so what it reports is told soon; and once an hour, to
-# pick up what the last-minute rule held back. Change `workflows:` if yours have other names. It runs one at a
-# time: a run waiting behind another replaces any that was already waiting, and the one that runs sends everything
-# not yet sent. It runs only from the default branch, reads factory.yml from there, never checks out your
-# repository, and never runs the code of a pull request. Nothing else waits for it, and a sink that is down never
-# makes it fail.
+# It starts when one of the factory's workflows has finished, so what it reports is told soon. Change `workflows:` if
+# yours have other names. It runs one at a time: a run waiting behind another replaces any that was already waiting,
+# and the one that runs sends everything not yet sent. It runs only from the default branch, reads factory.yml from
+# there, never checks out your repository, and never runs the code of a pull request. Nothing else waits for it, and
+# a sink that is down never makes it fail. It stops starting new sends after nine minutes, well inside the job's 15,
+# and keeps what it sent as it goes.
 #
-# On a private repository its minutes are billed: each run is a minute or so (the first step waits one minute, so that
-# what has just happened is not held back; take it out to save that minute, and the hourly run sends it instead).
+# The first step waits one minute, so that what has just happened is not held back by the last-minute rule. It is
+# skipped when the run was started by the gate's half-hourly sweep, which changes little and is followed again soon.
+# Every six hours it runs on its own as well: that sends what no factory workflow was followed by (a test result that
+# ends after the review, say), and keeps GitHub's cache of what was sent in use (GitHub drops one unused for 7 days,
+# and then each sink is sent its look-back again).
+#
+# MINUTES. On a public repository they are free. On a private one each run is billed as a whole number of minutes:
+# about 1 for a run with no wait, 2 with it. With the gate's sweep every half hour that is some 1,440 minutes a month
+# for the sweep's runs, 120 for the six-hourly runs, and about 12 for each change (some six workflow runs a change,
+# 2 minutes each): with 100 changes a month, about 2,800 minutes. Without the sweep (if you took it out of
+# factory-gate.yml), about 1,300. To pay less: take `factory-gate` out of `workflows:` below and make the schedule
+# hourly ("47 * * * *"). What only the gate says (a review's verdict) then waits for the next run of another factory
+# workflow or for the hour: some 720 minutes a month, and about 6 for each change.
 
 name: factory-events
 
@@ -27,7 +38,7 @@ on:
     workflows: [factory-gate, factory-reviewer, factory-builder, release, release-watch]
     types: [completed]
   schedule:
-    - cron: "47 * * * *"
+    - cron: "47 */6 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -48,7 +59,7 @@ jobs:
       actions: read
     steps:
       - name: Let the last minute settle
-        if: github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.event != 'schedule'
         run: sleep 60
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:

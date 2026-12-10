@@ -193,11 +193,100 @@ class OneSink(Place):
         total = len(events.export(merged_history(), cfg, recorded="2026-02-01T00:00:00Z"))
         with mock.patch.object(sinks, "PER_RUN", 2):
             _, said = self.send(merged_history(), cfg, got)
-            self.assertEqual(said[-1], f"entry 1: 2 events sent, {total - 2} left for the next run.")
+            self.assertEqual(said[-2:], [f"entry 1: 2 events sent, {total - 2} left for the next run.",
+                                         f"At most 2 events go to one sink in one run; {total - 2} events left for the next run."])
             for _ in range(total):
                 self.send(merged_history(), cfg, got)
         self.assertEqual(len(got.got), total)
         self.assertEqual(len({h["X-Factory-Event-Id"] for _, _, h, _ in got.got}), total)
+
+
+class CutOff(Place):
+    """A run that is stopped part-way, or that meets its time limit, keeps what it sent; the next run sends the rest."""
+
+    def total(self, cfg):
+        return len(events.export(merged_history(), cfg, recorded="2026-02-01T00:00:00Z"))
+
+    def test_a_run_stopped_after_two_events_remembers_them_and_the_next_does_not_send_them_again(self):
+        import os
+        import signal
+        cfg = rules(f"  - sink: {ADDRESS}\n  - sink_secret: FACTORY_SINK_OPS\n")
+        environ = {"FACTORY_SINK_OPS": HIDDEN}
+        for how in ("Stopped", "KeyboardInterrupt", "SIGTERM"):
+            with self.subTest(how=how):
+                self.setUp()
+                got = Receiver()
+
+                def post(address, body, headers, timeout, calls=[0]):
+                    calls[0] += 1
+                    if calls[0] == 3:
+                        if how == "SIGTERM":
+                            os.kill(os.getpid(), signal.SIGTERM)
+                            time.sleep(1)                       # the signal arrives here, in the main thread
+                        raise sinks.Stopped() if how == "Stopped" else KeyboardInterrupt()
+                    return got(address, body, headers, timeout)
+                with sinks.stop_on_signals():
+                    code, said = self.send(merged_history(), cfg, post, environ)
+                self.assertEqual(code, 1)
+                self.assertIn("Stopped part-way", said[0])
+                self.assertEqual(len(got.got), 2)
+                kept_ids = json.loads(self.kept_text())["sinks"]
+                self.assertEqual(sorted(len(v["ids"]) for v in kept_ids.values()), [2])
+                first = [h["X-Factory-Event-Id"] for _, _, h, _ in got.got]
+                code, said = self.send(merged_history(), cfg, got, environ)
+                self.assertEqual(code, 0)
+                again = [h["X-Factory-Event-Id"] for a, _, h, _ in got.got[2:] if a == ADDRESS]
+                self.assertFalse(set(first) & set(again))
+                self.assertEqual(len(first) + len(again), self.total(cfg))
+                self.assertEqual(len(got.to(HIDDEN)), self.total(cfg))
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)          # put back as it was
+
+    def test_the_memory_is_kept_as_the_run_goes(self):
+        snapshots = []
+
+        class Watched(keep.Files):
+            def under(self, parts):
+                return Watched(self.top, self.below + tuple(parts))
+
+            def save(self, name, text):
+                snapshots.append(len(next(iter(json.loads(text)["sinks"].values()))["ids"]))
+                super().save(name, text)
+        self.place = keep.under(Watched(pathlib.Path(self.dir.name)), "example/shop")
+        with mock.patch.object(sinks, "SAVE_EVERY", 2):
+            self.send(merged_history(), rules(f"  - sink: {ADDRESS}\n"), Receiver())
+        self.assertEqual(snapshots[:2], [2, 4])
+
+    def test_a_run_that_meets_its_time_limit_ends_well_leaves_the_rest_and_says_so(self):
+        cfg = rules(f"  - sink: {ADDRESS}\n")
+        total, got = self.total(cfg), Receiver()
+        clock = [0.0]
+
+        def ticks():
+            return clock[0]
+
+        def post(*a):
+            clock[0] += 260                          # each event takes 260 seconds
+            return got(*a)
+        self.assertEqual((sinks.BUDGET, sinks.WORST_EVENT), (540, 34))
+        code, said = sinks.run(merged_history(), cfg, self.place, {"GITHUB_ACTIONS": "true"}, now=NOW, post=post, sleep=lambda s: None, ticks=ticks)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(got.got), 2)            # begun at 0 and 260 seconds; one begun at 520 could end after 540
+        self.assertGreater(total, 3)
+        self.assertIn(f"Sending stopped at its time limit (9 minutes); {total - 2} events left for the next run.", said)
+        self.assertIn(f"::warning title=factory-events::left={total - 2} why=time-limit at=2026-02-01T00:00:00Z", said)
+        notes = [{"title": "factory-events", "message": line.split("::", 2)[2]} for line in said if line.startswith("::warning")]
+        self.assertEqual(sinks.reported(StatusReport.Actions(notes))["left"], {"count": total - 2, "why": "time-limit"})
+        clock[0] = 0.0
+        code, said = sinks.run(merged_history(), cfg, self.place, {}, now=NOW, post=got, sleep=lambda s: None, ticks=ticks)
+        self.assertEqual(len(got.got), total)
+        self.assertEqual(len({h["X-Factory-Event-Id"] for _, _, h, _ in got.got}), total)
+
+    def test_the_budget_holds_the_worst_case(self):
+        # The longest one event can take (every try running to https_post's cap, and both pauses) begun at the last
+        # moment the budget allows, still ends by the budget; and the budget leaves room in the starter's job.
+        self.assertEqual(sinks.WORST_EVENT, sinks.TRIES * 2 * sinks.TIMEOUT + sum(sinks.PAUSES))
+        job = yaml.safe_load((ROOT / "starter/factory-events.yml").read_text())["jobs"]["send"]
+        self.assertLessEqual(sinks.BUDGET + 60 + 180, job["timeout-minutes"] * 60)     # the settle wait, and three minutes for setting up and keeping
 
 
 class WhenASinkFails(Place):
@@ -297,6 +386,19 @@ class Entries(Place):
         many = self.problems("".join(f"  - sink: https://e{n}.example.com/\n" for n in range(sinks.MAX_SINKS + 2)))
         self.assertEqual([p for _, p, _ in many], [None] * sinks.MAX_SINKS + ["entry-refused"] * 2)
 
+    def test_at_most_ten_sinks(self):
+        found = self.problems("".join(f"  - sink: https://e{n}.example.com/\n" for n in range(11)))
+        self.assertEqual([p for _, p, _ in found], [None] * 10 + ["entry-refused"])
+
+    def test_a_refused_written_address_is_never_shown(self):
+        for bad in ("http://hooks.example.net/T0/secret-path", "https://alice:pw@hooks.example.net/x", "https://169.254.169.254/x",
+                    "https://hooks.example.net/x#frag", "https://hooks.example.net:0/x"):
+            with self.subTest(bad=bad):
+                ((label, problem, detail),) = self.problems(f"  - sink: '{bad}'\n")
+                self.assertEqual((label, problem), ("entry 1", "address-refused"))
+                for part in ("hooks.example.net", "secret-path", "169.254", "alice", "frag"):
+                    self.assertNotIn(part, detail)
+
     def test_a_refused_address_in_a_secret_is_named_by_the_secret_and_never_shown(self):
         for bad in ("http://hooks.example.net/x", "https://user:pw@hooks.example.net/x", "https://127.0.0.1/x"):
             with self.subTest(bad=bad):
@@ -340,6 +442,15 @@ class Addresses(unittest.TestCase):
             self.assertIsNotNone(said, address)
             if isinstance(address, str) and len(address) > 12:
                 self.assertNotIn(address[8:], said)
+
+
+class Literals(unittest.TestCase):
+    def test_an_ipv4_address_written_as_ipv6_is_read_as_ipv4(self):
+        import ipaddress
+        self.assertEqual(sinks.literal("::ffff:127.0.0.1"), ipaddress.IPv4Address("127.0.0.1"))
+        self.assertEqual(sinks.literal("::ffff:a9fe:a9fe"), ipaddress.IPv4Address("169.254.169.254"))
+        self.assertEqual(sinks.literal("2001:db8::1"), ipaddress.IPv6Address("2001:db8::1"))
+        self.assertIsNone(sinks.literal("events.example.com"))
 
 
 class IdsInHeaders(Place):
@@ -440,20 +551,59 @@ class Transport(unittest.TestCase):
 
 
 class StatusReport(unittest.TestCase):
+    GOOD = {"id": 5, "conclusion": "success", "html_url": "https://github.test/run/5", "updated_at": "2026-02-01T00:02:00Z"}
+
     class Actions:
-        def __init__(self, notes, runs=None):
-            self.notes, self.runs, self.asked = notes, runs, []
+        """The sending workflow's runs as GitHub lists them, newest first; run 5's job 9 left `notes`. `jobs` gives
+        other runs' jobs: {run id: [jobs]}."""
+
+        def __init__(self, notes, runs=None, jobs=None):
+            self.notes, self.runs, self.jobs, self.asked = notes, runs if runs is not None else [StatusReport.GOOD], jobs or {}, []
 
         def get(self, path):
             self.asked.append(path)
-            if path.startswith(f"actions/workflows/{sinks.WORKFLOW}/runs?status=success"):
-                return {"workflow_runs": self.runs if self.runs is not None else
-                        [{"id": 5, "html_url": "https://github.test/run/5", "updated_at": "2026-02-01T00:02:00Z"}]}
+            if path == f"actions/workflows/{sinks.WORKFLOW}/runs?status=completed&per_page={sinks.RUNS_READ}":
+                return {"workflow_runs": self.runs[:sinks.RUNS_READ]}
+            if path == f"actions/workflows/{sinks.WORKFLOW}/runs?status=success&per_page=1":
+                return {"workflow_runs": [r for r in self.runs if r["conclusion"] == "success"][:1]}
             if path == "actions/runs/5/jobs?per_page=20":
-                return {"jobs": [{"id": 9, "name": "send", "conclusion": "success"}]}
+                return {"jobs": [{"id": 9, "name": "send", "conclusion": "success", "steps": [{"name": "Send", "conclusion": "success"}]}]}
+            if path.startswith("actions/runs/") and path.endswith("/jobs?per_page=20"):
+                return {"jobs": self.jobs.get(int(path.split("/")[2]), [])}
             if path == "check-runs/9/annotations?per_page=50":
                 return self.notes
             raise AssertionError(path)
+
+    def test_a_newer_run_that_did_not_succeed_is_reported_with_when_the_last_good_one_ended(self):
+        def bad(ident, how, when="2026-02-01T01:00:00Z"):
+            return {"id": ident, "conclusion": how, "html_url": f"https://github.test/run/{ident}", "updated_at": when}
+        stopped_job = [{"id": 70, "conclusion": "cancelled", "steps": [{"name": "Send", "conclusion": "cancelled"}]}]
+        replaced_job = [{"id": 71, "conclusion": "cancelled", "steps": []}]
+        for runs, jobs, said in (
+                ([bad(8, "failure"), self.GOOD], {}, "THE NEWEST SENDING RUN FAILED at 2026-02-01 01:00 UTC. The last one that finished well ended at 2026-02-01 00:02 UTC."),
+                ([bad(8, "timed_out"), self.GOOD], {}, "THE NEWEST SENDING RUN RAN OUT OF TIME at 2026-02-01 01:00 UTC."),
+                ([bad(8, "cancelled"), self.GOOD], {8: stopped_job}, "THE NEWEST SENDING RUN WAS STOPPED at 2026-02-01 01:00 UTC."),
+                ([bad(8, "failure")] * 3 + [bad(7, "failure")] * 7, {}, "None of the sending runs read finished well."),
+                ([bad(8, "failure")] * 10 + [self.GOOD], {}, "The last one that finished well ended at 2026-02-01 00:02 UTC.")):
+            with self.subTest(said=said):
+                gh = self.Actions([], runs, jobs)
+                found = sinks.reported(gh)
+                self.assertIn(said, " ".join(status.sending_lines(found)))
+                self.assertLessEqual(len(gh.asked), 5)
+        # A run that was waiting and was replaced by a newer one is cancelled before it starts: nothing to say.
+        gh = self.Actions([], [bad(8, "cancelled"), bad(6, "cancelled"), self.GOOD], {8: replaced_job, 6: stopped_job})
+        self.assertEqual(status.sending_lines(sinks.reported(gh)), [])
+        self.assertEqual(sum(1 for p in gh.asked if p.endswith("/jobs?per_page=20") and "/5/" not in p), 1)    # one such look, no more
+
+    def test_the_newest_successful_run_is_the_one_read(self):
+        older = {**self.GOOD, "id": 4, "updated_at": "2026-01-31T00:00:00Z"}
+        found = sinks.reported(self.Actions([{"title": "factory-events", "message": "memory=missing at=2026-02-01T00:00:00Z"}], [self.GOOD, older]))
+        self.assertEqual((found["as_of"], found["memory"], found["trouble"]), ("2026-02-01T00:02:00Z", "missing", None))
+
+    def test_a_run_that_left_events_for_the_next_is_reported(self):
+        found = sinks.reported(self.Actions([{"title": "factory-events", "message": "left=1200 why=time-limit at=2026-02-01T00:00:00Z"}]))
+        self.assertEqual(found["left"], {"count": 1200, "why": "time-limit"})
+        self.assertIn("left 1200 events for the next run: it reached its time limit.", " ".join(status.sending_lines(found)))
 
     def test_the_status_report_names_the_sink_that_failed_and_when(self):
         notes = [{"title": "factory-events", "message": "sink=FACTORY_SINK_OPS failed=2026-02-01T00:01:07Z why=timeout"},
@@ -476,6 +626,7 @@ class StatusReport(unittest.TestCase):
         import urllib.error
         self.assertEqual(status.sending_lines(sinks.reported(self.Actions([]))), [])
         self.assertIsNone(sinks.reported(self.Actions([], runs=[])))
+        self.assertIsNone(sinks.reported(self.Actions([], runs=[{"id": 3, "conclusion": "skipped"}])))
 
         class Refused:
             def get(self, path):

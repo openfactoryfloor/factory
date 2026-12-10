@@ -61,7 +61,7 @@ risk:
 
 # To send each event to a place of your own (your code, Zapier, Make, n8n), uncomment these lines, add the secrets
 # and starter/factory-events.yml. Give a webhook's address as the name of a secret: this file can be read by others.
-# See https://github.com/openfactoryfloor/factory/blob/main/docs/EVENTS.md#sending-events-out (v0.106.0 or later)
+# See https://github.com/openfactoryfloor/factory/blob/main/docs/EVENTS.md#sending-events-out (v0.107.0 or later)
 # events:
 #   - sink_secret: FACTORY_SINK_OPS          # the name of the secret that holds the address
 #     sign_with: FACTORY_SINK_OPS_KEY        # optional: a secret key that signs each message

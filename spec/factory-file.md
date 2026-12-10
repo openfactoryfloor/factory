@@ -222,7 +222,7 @@ events:
   - sink: https://events.example.com/factory
 ```
 
-Where events are sent, each as it is written in the [event format](event-format.md). Read only by the sender (`factory.events send`, from version 0.106.0), which refuses an entry it cannot use and sends to the others; nothing else reads the key. See [sending events out](../docs/EVENTS.md#sending-events-out).
+Where events are sent, each as it is written in the [event format](event-format.md). Read only by the sender (`factory.events send`, from version 0.107.0), which refuses an entry it cannot use and sends to the others; nothing else reads the key. See [sending events out](../docs/EVENTS.md#sending-events-out).
 
 | Key | Meaning |
 |---|---|

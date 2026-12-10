@@ -19,7 +19,10 @@ SENDING ONCE needs a memory, since `export` keeps nothing and a run on GitHub re
 EVENTS_SENT, of which event ids went to which sink, kept behind the same interface as everything else this project
 keeps (keep.py: a directory, or an S3 bucket). In the starter workflow that directory is carried from one run to the
 next by GitHub's own cache, and the workflow runs one at a time (its `concurrency` group), so no two runs read the same
-memory and both send. A sink takes an event when it answers 2xx; only then is the id written down.
+memory and both send. A sink takes an event when it answers 2xx; only then is the id written down. The memory is
+kept as the run goes (every SAVE_EVERY events, after each sink, and on the way out of an error, Ctrl-C or SIGTERM),
+so a run cut off part-way does not send the same events again next time. And a run stops beginning new sends once
+BUDGET seconds could be passed, leaving the rest for the next run, well inside the starter job's 15 minutes.
 
   - A sink that receives JSON events is sent each event AT LEAST ONCE: whatever the memory does not show as taken is
     sent. A run that dies between sending and keeping the memory, or a memory that is lost (the cache was evicted, or
@@ -49,6 +52,7 @@ check where they lead. Redirects are never followed: a 3xx is a failure.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import hmac
@@ -56,6 +60,7 @@ import http.client
 import ipaddress
 import json
 import re
+import signal
 import ssl
 import threading
 import time
@@ -69,6 +74,9 @@ TRIES = 3                        # for one event to one sink, before that sink i
 TIMEOUT = 5                      # seconds for each try: to connect, and for the whole answer to begin
 PAUSES = (1, 3)                  # seconds between tries
 PER_RUN = 300                    # events sent to one sink in one run, oldest first; the rest wait for the next run
+SAVE_EVERY = 25                  # events sent between keeping the memory, so that a run cut off loses little
+BUDGET = 540                     # seconds from the start of `send`: no event is begun that could end later than this
+WORST_EVENT = TRIES * 2 * TIMEOUT + sum(PAUSES)   # 34 s: the longest one event to one sink can take (https_post's cap is 2 x TIMEOUT)
 OLDEST_DAYS = 60                 # an event older than this is not sent
 KEPT_DAYS = 70                   # ids of events older than this are forgotten
 MAX_KEPT = 100_000               # ids remembered for one sink; the oldest go first
@@ -87,6 +95,7 @@ LABEL = re.compile(r"entry [0-9]{1,2}|[A-Za-z_][A-Za-z0-9_]{0,99}")
 WHY = re.compile(r"[a-z]+(?:-[a-z0-9]+)*")
 SAID = re.compile(r"sink=(entry-[0-9]{1,2}|[A-Za-z_][A-Za-z0-9_]{0,99}) failed=([0-9TZ:-]{20}) why=([a-z0-9-]{1,40})\Z")
 LOST = re.compile(r"memory=(missing|unreadable) at=([0-9TZ:-]{20})\Z")
+LEFT = re.compile(r"left=([0-9]{1,7}) why=(time-limit|per-run-limit) at=([0-9TZ:-]{20})\Z")
 
 # Why a sink was left, in fixed words: what the notice says, and what the status report explains.
 WORDS = {
@@ -151,11 +160,9 @@ def address_problem(address) -> str | None:
         return "port 0 is not a port"
     if host == "localhost" or host.endswith(".localhost"):
         return "it is this machine"
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
+    ip = literal(host)
+    if ip is None:
         return None
-    ip = getattr(ip, "ipv4_mapped", None) or ip            # ::ffff:127.0.0.1 is 127.0.0.1, whichever Python reads it
     if ip.is_loopback or ip.is_unspecified:
         return "it is this machine"
     if ip.is_link_local:
@@ -163,6 +170,16 @@ def address_problem(address) -> str | None:
     if ip.is_multicast or ip.is_reserved:
         return "it is not an address a receiver can have"
     return None
+
+
+def literal(host: str):
+    """The IP address a host is written as, or None when it is a name. An IPv4 address written as IPv6
+    (::ffff:127.0.0.1) is the IPv4 one, whichever Python reads it."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    return getattr(ip, "ipv4_mapped", None) or ip
 
 
 def secret_name_problem(name) -> str | None:
@@ -402,41 +419,80 @@ class Memory:
 
 
 # ── sending ────────────────────────────────────────────────────────────────────────────────────────────────────────
+class Stopped(BaseException):
+    """The run was told to stop (SIGTERM, as GitHub sends when a job is cancelled or runs out of time). It is not an
+    Exception, so nothing that catches a sink's failure catches it: what was sent is kept, and the run ends."""
+
+
+@contextlib.contextmanager
+def stop_on_signals():
+    """While sending, SIGTERM stops the run as Stopped (SIGINT already stops it as KeyboardInterrupt), so that the
+    memory is kept on the way out. Only in the main thread, where Python delivers signals."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(signum, frame):
+        raise Stopped()
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
 def send(found: list[dict], sinks: list[Sink], memory: Memory, now: datetime.datetime, post=https_post, sleep=time.sleep,
-         environ=None, clock=None) -> dict:
+         environ=None, clock=None, ticks=time.monotonic, began: float | None = None) -> dict:
     """Send each event in `found` (in order of time) to each sink that has not taken it. Never raises for a sink.
     The answer says what was sent and what failed: {"sent": {label: count}, "failed": [{sink, when, why, detail}],
-    "waiting": {label: count left for the next run}, "memory": None or how it was found, "kept": None or why not}."""
+    "waiting": {label: count left for the next run}, "memory": None or how it was found, "kept": None or why not,
+    "left": None, or why events were left for the next run ("time-limit" or "per-run-limit")}.
+
+    The memory is kept as it goes: every SAVE_EVERY events, after each sink, and on the way out whatever ends the
+    run (an error, Ctrl-C, Stopped). No new event is begun once BUDGET seconds from `began` (by `ticks`) could be
+    passed by it: one event to one sink takes at most WORST_EVENT seconds."""
     environ = environ if environ is not None else {}
     clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
+    began = ticks() if began is None else began
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     oldest = (now - datetime.timedelta(days=OLDEST_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    report = {"as_of": stamp, "sent": {}, "failed": [], "waiting": {}, "skipped": 0, "memory": memory.lost, "kept": None}
+    report = {"as_of": stamp, "sent": {}, "failed": [], "waiting": {}, "skipped": 0, "memory": memory.lost, "kept": None, "left": None}
     good = [e for e in found if not events.problems(e) and EVENT_ID.fullmatch(e["id"]) and len(body_of(e)) <= LARGEST_BODY]
     report["skipped"] = len(found) - len(good)
-    for sink in sinks:
-        if sink.problem:
-            report["failed"].append({"sink": sink.label, "when": stamp, "why": sink.problem, "detail": sink.detail})
-            continue
-        memory.sink(sink.key, stamp)
-        wanted = [e for e in good if (not sink.only or e["type"] in sink.only) and e["time"][:19] + "Z" >= oldest
-                  and not memory.taken(sink.key, e["id"])]
-        key = environ.get(sink.sign_with) if sink.sign_with else None
-        sent = 0
-        for event in wanted[:PER_RUN]:
-            body = body_of(event)
-            why = deliver(post, sink.address, body, headers_for(event, body, key), sleep)
-            if why:
-                report["failed"].append({"sink": sink.label, "when": clock().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                         "why": why, "detail": why_words(why)})
-                break
-            memory.note(sink.key, event, stamp)
-            sent += 1
-        report["sent"][sink.label] = sent
-        report["waiting"][sink.label] = len(wanted) - sent
-    memory.tidy([s.key for s in sinks], now)          # a sink that could not be sent to this time keeps what it took
-    memory.data["finished"] = stamp
-    report["kept"] = memory.save()
+    out_of_time = False
+    try:
+        for sink in sinks:
+            if sink.problem:
+                report["failed"].append({"sink": sink.label, "when": stamp, "why": sink.problem, "detail": sink.detail})
+                continue
+            memory.sink(sink.key, stamp)
+            wanted = [e for e in good if (not sink.only or e["type"] in sink.only) and e["time"][:19] + "Z" >= oldest
+                      and not memory.taken(sink.key, e["id"])]
+            key = environ.get(sink.sign_with) if sink.sign_with else None
+            sent = 0
+            report["sent"][sink.label], report["waiting"][sink.label] = 0, len(wanted)
+            for event in wanted[:PER_RUN]:
+                if out_of_time or ticks() - began + WORST_EVENT > BUDGET:
+                    out_of_time = True
+                    break
+                body = body_of(event)
+                why = deliver(post, sink.address, body, headers_for(event, body, key), sleep)
+                if why:
+                    report["failed"].append({"sink": sink.label, "when": clock().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                             "why": why, "detail": why_words(why)})
+                    break
+                memory.note(sink.key, event, stamp)
+                sent += 1
+                report["sent"][sink.label], report["waiting"][sink.label] = sent, len(wanted) - sent
+                if sent % SAVE_EVERY == 0:
+                    memory.save()
+            if report["waiting"][sink.label] and not any(f["sink"] == sink.label for f in report["failed"]):
+                report["left"] = "time-limit" if out_of_time else report["left"] or "per-run-limit"
+            memory.save()
+        memory.tidy([s.key for s in sinks], now)          # a sink that could not be sent to this time keeps what it took
+        memory.data["finished"] = stamp
+    finally:
+        report["kept"] = memory.save()                     # also when the run is stopped part-way: what was taken stays taken
     return report
 
 
@@ -455,6 +511,11 @@ def told(report: dict, in_actions: bool) -> list[str]:
         lines.append(f"{failed['sink']}: not sent: {failed['detail']}. The next run tries again.")
     if report["skipped"]:
         lines.append(f"{report['skipped']} event{'s' if report['skipped'] != 1 else ''} not sent: not well formed, or too large.")
+    left = sum(report["waiting"].values())
+    if report.get("left") == "time-limit":
+        lines.append(f"Sending stopped at its time limit ({BUDGET // 60} minutes); {left} event{'s' if left != 1 else ''} left for the next run.")
+    elif report.get("left") == "per-run-limit":
+        lines.append(f"At most {PER_RUN} events go to one sink in one run; {left} event{'s' if left != 1 else ''} left for the next run.")
     if report["kept"]:
         lines.append(f"What was sent could not be remembered: {report['kept']} The next run may send some events again.")
     if in_actions:
@@ -463,23 +524,65 @@ def told(report: dict, in_actions: bool) -> list[str]:
                 lines.append(f"::warning title={NOTICE}::sink={failed['sink'].replace(' ', '-')} failed={failed['when']} why={failed['why']}")
         if report["memory"]:
             lines.append(f"::warning title={NOTICE}::memory={report['memory']} at={report['as_of']}")
+        if report.get("left") in ("time-limit", "per-run-limit"):
+            lines.append(f"::warning title={NOTICE}::left={left} why={report['left']} at={report['as_of']}")
     return lines
 
 
 # ── what the status report says ────────────────────────────────────────────────────────────────────────────────────
+RUNS_READ = 10                   # the sending workflow's newest finished runs read by the status report, in one request
+ENDED = {"failure": "failed", "timed_out": "ran out of time", "cancelled": "was stopped", "startup_failure": "could not start",
+         "action_required": "is waiting for approval", "stale": "was left unfinished"}
+
+
+def ran(gh, run: dict) -> bool:
+    """Did a cancelled run of the sending workflow get as far as running? A run that waited behind another and was
+    replaced by a newer one (the workflow's `concurrency`) is cancelled before any step starts: that is ordinary."""
+    jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=20") or {}).get("jobs") or []
+    return any(isinstance(j, dict) and any(isinstance(st, dict) and st.get("conclusion") not in (None, "skipped") for st in j.get("steps") or [])
+               for j in jobs)
+
+
 def reported(gh) -> dict | None:
-    """What the newest successful run of the starter's sending workflow said: {"run": its page, "as_of": when it
-    ended, "failed": [{sink, when, why, words}], "memory": None or how it was found}. None when there is no such
-    run, or it cannot be read (the token may not read Actions): the status report then says nothing about sending."""
+    """What the status report says about sending, from the starter's sending workflow: {"run": the newest
+    successful run's page, "as_of": when it ended, "failed": [{sink, when, why, words}], "memory": None or how it
+    was found, "left": None or {count, why}, "trouble": None or {"how": in words, "when", "run": page} for a newer
+    run that did not succeed}. None when there is no finished run, or they cannot be read (the token may not read
+    Actions): the status report then says nothing about sending.
+
+    One request lists the newest RUNS_READ finished runs. A cancelled one is read once more to tell a run that was
+    stopped from one that was only replaced while it waited; past one such, cancelled runs are passed over. If no
+    successful run is among them, one more request finds the newest. Then its jobs, and their notices."""
     try:
-        listed = gh.get(f"actions/workflows/{WORKFLOW}/runs?status=success&per_page=1")
+        listed = gh.get(f"actions/workflows/{WORKFLOW}/runs?status=completed&per_page={RUNS_READ}")
         runs = [r for r in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or [] if isinstance(r, dict) and type(r.get("id")) is int]
         if not runs:
             return None
-        run = runs[0]
-        jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=20") or {}).get("jobs") or [] if isinstance(j, dict) and type(j.get("id")) is int]
-        out = {"run": run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None,
-               "as_of": run.get("updated_at") if events.is_time(run.get("updated_at")) else None, "failed": [], "memory": None}
+        trouble, good, looked = None, None, 0
+        for one in runs:
+            how = one.get("conclusion")
+            if how == "success":
+                good = one
+                break
+            if how not in ENDED or trouble:
+                continue
+            if how == "cancelled":
+                if looked:
+                    continue
+                looked += 1
+                if not ran(gh, one):
+                    continue
+            trouble = {"how": ENDED[how], "when": one.get("updated_at") if events.is_time(one.get("updated_at")) else None,
+                       "run": one.get("html_url") if str(one.get("html_url") or "").startswith("https://") else None}
+        if good is None:
+            found = gh.get(f"actions/workflows/{WORKFLOW}/runs?status=success&per_page=1")
+            good = next((r for r in (found.get("workflow_runs") if isinstance(found, dict) else None) or [] if isinstance(r, dict) and type(r.get("id")) is int), None)
+        out = {"run": None, "as_of": None, "failed": [], "memory": None, "left": None, "trouble": trouble}
+        if good is None:
+            return out if trouble else None
+        out["run"] = good.get("html_url") if str(good.get("html_url") or "").startswith("https://") else None
+        out["as_of"] = good.get("updated_at") if events.is_time(good.get("updated_at")) else None
+        jobs = [j for j in (gh.get(f"actions/runs/{good['id']}/jobs?per_page=20") or {}).get("jobs") or [] if isinstance(j, dict) and type(j.get("id")) is int]
         for job in jobs:
             notes = gh.get(f"check-runs/{job['id']}/annotations?per_page=50")
             for note in notes if isinstance(notes, list) else []:
@@ -493,24 +596,30 @@ def reported(gh) -> dict | None:
                 lost = LOST.match(message)
                 if lost:
                     out["memory"] = lost.group(1)
+                left = LEFT.match(message)
+                if left:
+                    out["left"] = {"count": int(left.group(1)), "why": left.group(2)}
         return out
-    except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError, AttributeError):
+    except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError, AttributeError, TypeError):
         return None
 
 
 def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
-        context: str | None = None, now: datetime.datetime | None = None, post=None, sleep=None) -> tuple[int, list[str]]:
+        context: str | None = None, now: datetime.datetime | None = None, post=None, sleep=None, ticks=None) -> tuple[int, list[str]]:
     """`send`, from the factory file to the lines it prints: (exit code, lines). With no sink named, GitHub is not
     read and nothing is kept. A sink's failure is not a failure of the command; GitHub's is (code 2), and then
     nothing is sent."""
     if not named(cfg):
         return 0, ["The factory file names no sink under `events:`, so nothing was sent."]
+    began = (ticks or time.monotonic)()             # the time budget counts reading GitHub too
     now = now or datetime.datetime.now(datetime.timezone.utc)
     recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         found = events.export(gh, cfg, numbers, max(1, limit), since, **({"context": context} if context else {}), recorded=recorded)
         if not numbers:
             found += events.export_releases(gh, cfg, max(1, limit), recorded=recorded)
+    except (Stopped, KeyboardInterrupt):
+        return 1, ["Stopped while reading GitHub; nothing was sent."]
     except urllib.error.HTTPError as e:
         return 2, [f"GitHub refused a request (HTTP {e.code}); nothing was sent."]
     except (urllib.error.URLError, OSError, ValueError):
@@ -518,5 +627,9 @@ def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: 
     unique: dict = {}
     for e in sorted(found, key=lambda e: e.get("time") or ""):
         unique.setdefault(e.get("id"), e)
-    report = send(list(unique.values()), read_sinks(cfg, environ), Memory(place), now, post=post or https_post, sleep=sleep or time.sleep, environ=environ)
+    try:
+        report = send(list(unique.values()), read_sinks(cfg, environ), Memory(place), now, post=post or https_post, sleep=sleep or time.sleep,
+                      environ=environ, ticks=ticks or time.monotonic, began=began)
+    except (Stopped, KeyboardInterrupt):
+        return 1, ["Stopped part-way. What each sink took before then is remembered, and the next run sends the rest."]
     return 0, told(report, environ.get("GITHUB_ACTIONS") == "true")

@@ -583,12 +583,22 @@ def hopper_lines(found, days: int) -> list[str]:
 
 
 def sending_lines(found) -> list[str]:
-    """What the newest run that sent events said went wrong (sinks.reported). Nothing when nothing did."""
-    if not isinstance(found, dict) or not (found.get("failed") or found.get("memory")):
+    """What the sending workflow's runs say went wrong (sinks.reported). Nothing when nothing did."""
+    if not isinstance(found, dict) or not (found.get("failed") or found.get("memory") or found.get("left") or found.get("trouble")):
         return []
+    at = lambda when: f"{when[:10]} {when[11:16]} UTC" if when else "a time GitHub did not give"      # noqa: E731
     lines = ["", "Sending events"]
+    trouble = found.get("trouble")
+    if trouble:
+        lines.append(f"  THE NEWEST SENDING RUN {trouble['how'].upper()} at {at(trouble.get('when'))}. "
+                     + (f"The last one that finished well ended at {at(found.get('as_of'))}." if found.get("run") or found.get("as_of")
+                        else "None of the sending runs read finished well."))
     for failed in found.get("failed") or []:
-        lines.append(f"  NOT SENT to {failed['sink']} at {failed['when'][:10]} {failed['when'][11:16]} UTC: {failed['words']}. The next run tries again.")
+        lines.append(f"  NOT SENT to {failed['sink']} at {at(failed['when'])}: {failed['words']}. The next run tries again.")
+    left = found.get("left")
+    if left:
+        lines.append(f"  The last run that finished well left {left['count']} event{'s' if left['count'] != 1 else ''} for the next run: "
+                     + ("it reached its time limit." if left["why"] == "time-limit" else "it reached its limit of events for one sink."))
     if found.get("memory"):
         lines.append("  The last run found no memory of what had been sent" + (" that it could read" if found["memory"] == "unreadable" else "")
                      + ", so each sink was sent its look-back again; a receiver keeps one event for each id.")

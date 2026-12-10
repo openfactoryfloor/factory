@@ -1,44 +1,30 @@
-# Starter workflow for sending the factory's events to the places factory.yml names under `events:`. Copy it to
-# `.github/workflows/factory-events.yml` in your repository, and keep that file name: the status report reads its runs
-# to say when a sink failed. See:
+# Starter workflow: the sweep that sends the factory's events to the places factory.yml names under `events:`, for
+# what the jobs did not send themselves. Copy it to `.github/workflows/factory-events.yml` in your repository, and keep
+# that file name: the status report reads its runs to say when a sink failed. See:
 #   https://github.com/openfactoryfloor/factory/blob/main/docs/EVENTS.md#sending-events-out
 #
 # Replace the placeholder after `ref:` with the full 40-character commit id of the Open Factory Floor version you are
 # adopting: v0.108.0 or later. Use the same one as your gate.
 #
-# For each name factory.yml gives under `sink_secret` or `sign_with`, add a repository secret of that name
-# (Settings, Secrets and variables, Actions) and one line for it under `env:` in the "Send" step below. A secret not
-# given there is not seen: the run says so, and sends nothing to that sink.
+# The secret FACTORY_EVENTS holds every sink's secret, one `NAME=value` line each, with the names factory.yml gives
+# under `sink_secret` and `sign_with`. The gate and the reviewer starters pass the same secret, and their jobs send
+# the events they made themselves, at once, in seconds. This sweep sends the rest: releases, holds, merges, test
+# results, and anything a job could not send (a sink that was down, a run attempted again). It keeps a memory of what
+# each sink took, in GitHub's cache, and reads the notices the jobs left, so nothing is sent twice.
 #
-# It starts when one of the factory's workflows has finished, so what it reports is told soon. Change `workflows:` if
-# yours have other names. It runs one at a time: a run waiting behind another replaces any that was already waiting,
-# and the one that runs sends everything not yet sent. It runs only from the default branch, reads factory.yml from
-# there, never checks out your repository, and never runs the code of a pull request. Nothing else waits for it, and
-# a sink that is down never makes it fail. It stops starting new sends after nine minutes, well inside the job's 15,
-# and keeps what it sent as it goes.
+# It runs four times a day, one run at a time, only from the default branch; it reads factory.yml from there, never
+# checks out your repository and never runs the code of a pull request. Nothing waits for it, a sink that is down
+# never makes it fail, and it stops beginning sends after nine minutes, well inside the job's 15.
 #
-# The first step waits one minute, so that what has just happened is not held back by the last-minute rule. It is
-# skipped when the run was started by the gate's half-hourly sweep, which changes little and is followed again soon.
-# Every six hours it runs on its own as well: that sends what no factory workflow was followed by (a test result that
-# ends after the review, say), and keeps GitHub's cache of what was sent in use (GitHub drops one unused for 7 days,
-# and then each sink is sent its look-back again).
-#
-# MINUTES. On a public repository they are free. On a private one each run is billed as a whole number of minutes:
-# about 1 for a run with no wait, 2 with it. With the gate's sweep every half hour that is some 1,440 minutes a month
-# for the sweep's runs, 120 for the six-hourly runs, and about 12 for each change (some six workflow runs a change,
-# 2 minutes each): with 100 changes a month, about 2,800 minutes. Without the sweep (if you took it out of
-# factory-gate.yml), about 1,300. To pay less: take `factory-gate` out of `workflows:` below and make the schedule
-# hourly ("47 * * * *"). What only the gate says (a review's verdict) then waits for the next run of another factory
-# workflow or for the hour: some 720 minutes a month, and about 6 for each change.
+# MINUTES. Free on a public repository. On a private one each run is billed as whole minutes: about 1 to 2 (setting
+# up, reading the 30 most recent pull requests and the releases, sending), so about 120 to 240 minutes a month. Daily
+# ("47 6 * * *") is 30 to 60, with releases and merges told up to a day late; hourly is 720 to 1,440.
 
 name: factory-events
 
 on:
-  workflow_run:
-    workflows: [factory-gate, factory-reviewer, factory-builder, release, release-watch]
-    types: [completed]
   schedule:
-    - cron: "47 */6 * * *"
+    - cron: "47 */6 * * *"     # 00:47, 06:47, 12:47 and 18:47 UTC
   workflow_dispatch:
 
 permissions: {}
@@ -58,9 +44,6 @@ jobs:
       checks: read
       actions: read
     steps:
-      - name: Let the last minute settle
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.event != 'schedule'
-        run: sleep 60
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
           repository: openfactoryfloor/factory
@@ -79,9 +62,7 @@ jobs:
       - name: Send
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          # CHANGE: one line for each secret factory.yml names, for example:
-          # FACTORY_SINK_OPS: ${{ secrets.FACTORY_SINK_OPS }}
-          # FACTORY_SINK_OPS_KEY: ${{ secrets.FACTORY_SINK_OPS_KEY }}
+          FACTORY_EVENTS: ${{ secrets.FACTORY_EVENTS }}
         run: |
           python3 -m factory.events send --keep "$GITHUB_WORKSPACE/.factory-events-sent"
       - name: Keep what was sent

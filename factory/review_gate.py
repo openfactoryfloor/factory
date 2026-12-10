@@ -920,6 +920,21 @@ def from_event(gh, env) -> list[int]:
     return found
 
 
+def noted(result: dict, environ=os.environ) -> None:
+    """When the job sends events itself (FACTORY_EVENTS_SET names a file, docs/EVENTS.md), write down which pull
+    requests this status was set for, so that the step that sends knows where its own events are. Never fails the gate."""
+    path = environ.get("FACTORY_EVENTS_SET")
+    if not path:
+        return
+    prs = list(dict.fromkeys([result.get("pr")] + [r.get("pr") for r in result.get("results") or [] if isinstance(r, dict)]))
+    prs = [n for n in prs if type(n) is int]
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"prs": prs}) + "\n")
+    except OSError:
+        pass
+
+
 def report(gh, result: dict, args) -> int:
     """Prints the decision, writes the job summary and sets the status. Returns the job's exit code."""
     if result["state"] == "error":
@@ -943,6 +958,7 @@ def report(gh, result: dict, args) -> int:
             run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{gh.repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
         gh.set_status(result["head_sha"], result["state"], result["description"], run_url, args.context)
         print(f"Set {args.context}={result['state']} on {result['head_sha']}.")
+        noted(result)
     # The status carries the verdict; the job itself fails only when it could not decide.
     return 1 if result["state"] == "error" else 0
 

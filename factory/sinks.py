@@ -10,10 +10,17 @@ to each sink as one HTTPS POST: the event, exactly as `export` writes it, is the
     X-Factory-Event-Id: the event's id
     X-Factory-Signature-256: sha256=<the HMAC-SHA256 of the body, in hex>     (only when the sink names `sign_with`)
 
-SENDING NEVER GETS IN THE WAY OF THE LINE. It runs in a workflow of its own (starter/factory-events.yml), which
-nothing waits on. A sink that is slow, down or refusing is tried TRIES times, each within TIMEOUT seconds, and then
-left for this run: what it did not take is tried again by the next run. The command still ends well, and the run
-leaves a notice naming the sink, when and why, which the status report reads (`reported`).
+TWO WAYS. The gate's job and the reviewer's record job end with `send --own` (`own`): it sends the events made from
+the gate's statuses THIS run set (each status names its run as its page), at once, one try each, within IN_JOB_BUDGET
+seconds, never failing the job, and leaves a notice (SENT_NOTICE) naming the ids each sink took. A sweep
+(starter/factory-events.yml, a few times a day) sends everything else: it reads those notices first
+(`taken_in_jobs`), so nothing a job sent is sent again. Releases are left to the sweep: their events are written
+from a run that has ended, and a step is always inside a run that has not.
+
+SENDING NEVER GETS IN THE WAY OF THE LINE. A sink that is slow, down or refusing is tried a few times (once, in a
+job), each within TIMEOUT seconds, and then left for this run: what it did not take is tried again by the next sweep.
+The command still ends well, and the sweep leaves a notice naming the sink, when and why, which the status report
+reads (`reported`).
 
 SENDING ONCE needs a memory, since `export` keeps nothing and a run on GitHub remembers nothing. It is a small file,
 EVENTS_SENT, of which event ids went to which sink, kept behind the same interface as everything else this project
@@ -96,6 +103,18 @@ WHY = re.compile(r"[a-z]+(?:-[a-z0-9]+)*")
 SAID = re.compile(r"sink=(entry-[0-9]{1,2}|[A-Za-z_][A-Za-z0-9_]{0,99}) failed=([0-9TZ:-]{20}) why=([a-z0-9-]{1,40})\Z")
 LOST = re.compile(r"memory=(missing|unreadable) at=([0-9TZ:-]{20})\Z")
 LEFT = re.compile(r"left=([0-9]{1,7}) why=(time-limit|per-run-limit) at=([0-9TZ:-]{20})\Z")
+
+# Sending from inside the job that made the events (`send --own`): seconds, in a job already running.
+BUNDLE = "FACTORY_EVENTS"        # one secret holding every sink's secrets, a NAME=value line each
+SENT_NOTICE = "factory-events-sent"
+IN_JOB_TRIES = 1                 # one try: what a sink does not take now, the next sweep sends
+IN_JOB_WORST = IN_JOB_TRIES * 2 * TIMEOUT          # 10 s: the longest one event to one sink can take in a job
+IN_JOB_BUDGET = 30               # seconds: no event is begun in a job that could end later than this
+IN_JOB_WAIT = 2                  # seconds waited first, so that the second its own status was set in has passed
+IN_JOB_PRS = 10                  # pull requests one job may have set statuses for
+MAX_RUNS_READ = 60               # runs whose notices one sweep reads to learn what jobs sent themselves
+OWN_KEY = r"(?:secret:[A-Za-z_][A-Za-z0-9_]{0,99}|address:[0-9a-f]{32})"
+SENT_SAID = re.compile(rf"run=([0-9]{{1,20}})((?: {OWN_KEY}=[A-Za-z0-9._:-]{{1,128}}(?:,[A-Za-z0-9._:-]{{1,128}}){{0,199}}){{1,10}})\Z")
 
 # Why a sink was left, in fixed words: what the notice says, and what the status report explains.
 WORDS = {
@@ -324,11 +343,11 @@ def https_post(address: str, body: bytes, headers: dict, timeout: float, connect
     return done["code"]
 
 
-def deliver(post, address: str, body: bytes, headers: dict, sleep=time.sleep) -> str | None:
+def deliver(post, address: str, body: bytes, headers: dict, sleep=time.sleep, tries: int = TRIES) -> str | None:
     """Try one event at one sink up to TRIES times. None when it was taken (2xx); otherwise why it was not, as a
     word. A redirect or a refusal (4xx other than 408 and 429) is not tried again: asking again will not mend it."""
     why = "unreachable"
-    for attempt in range(TRIES):
+    for attempt in range(tries):
         try:
             code = post(address, body, headers, TIMEOUT)
         except TimeoutError:
@@ -348,7 +367,7 @@ def deliver(post, address: str, body: bytes, headers: dict, sleep=time.sleep) ->
                 why = f"answered-{code}"
             else:
                 return f"refused-{code}"
-        if attempt < TRIES - 1:
+        if attempt < tries - 1:
             sleep(PAUSES[min(attempt, len(PAUSES) - 1)])
     return why
 
@@ -442,7 +461,8 @@ def stop_on_signals():
 
 
 def send(found: list[dict], sinks: list[Sink], memory: Memory, now: datetime.datetime, post=https_post, sleep=time.sleep,
-         environ=None, clock=None, ticks=time.monotonic, began: float | None = None) -> dict:
+         environ=None, clock=None, ticks=time.monotonic, began: float | None = None, tries: int = TRIES,
+         worst: float = WORST_EVENT, budget: float = BUDGET) -> dict:
     """Send each event in `found` (in order of time) to each sink that has not taken it. Never raises for a sink.
     The answer says what was sent and what failed: {"sent": {label: count}, "failed": [{sink, when, why, detail}],
     "waiting": {label: count left for the next run}, "memory": None or how it was found, "kept": None or why not,
@@ -472,11 +492,11 @@ def send(found: list[dict], sinks: list[Sink], memory: Memory, now: datetime.dat
             sent = 0
             report["sent"][sink.label], report["waiting"][sink.label] = 0, len(wanted)
             for event in wanted[:PER_RUN]:
-                if out_of_time or ticks() - began + WORST_EVENT > BUDGET:
+                if out_of_time or ticks() - began + worst > budget:
                     out_of_time = True
                     break
                 body = body_of(event)
-                why = deliver(post, sink.address, body, headers_for(event, body, key), sleep)
+                why = deliver(post, sink.address, body, headers_for(event, body, key), sleep, tries)
                 if why:
                     report["failed"].append({"sink": sink.label, "when": clock().strftime("%Y-%m-%dT%H:%M:%SZ"),
                                              "why": why, "detail": why_words(why)})
@@ -604,18 +624,152 @@ def reported(gh) -> dict | None:
         return None
 
 
+def secret_values(environ) -> dict:
+    """The secrets a sink's entry may name: the environment's own variables, and each `NAME=value` line of the one
+    secret FACTORY_EVENTS, which is how the starter workflows pass them all with one line. A line that is not
+    `NAME=value` with a name a sink may use is passed over, and never repeated anywhere."""
+    values = dict(environ)
+    for line in str(environ.get(BUNDLE) or "").splitlines():
+        name, equals, value = line.strip().partition("=")
+        if equals and not secret_name_problem(name.strip()):
+            values[name.strip()] = value.strip()
+    return values
+
+
+def run_link(gh, environ) -> str | None:
+    """This job's run, as the gate names it on the statuses it sets (review_gate.report)."""
+    ident = str(environ.get("GITHUB_RUN_ID") or "")
+    return f"{environ.get('GITHUB_SERVER_URL') or 'https://github.com'}/{gh.repo}/actions/runs/{ident}" if re.fullmatch(r"[0-9]{1,20}", ident) else None
+
+
+class Unkept:
+    """Where a job's own send keeps its memory: nowhere. A job sends each of its own events once, by construction."""
+
+    def load(self, name):
+        return None
+
+    def save(self, name, text):
+        pass
+
+
+def crowded(event: dict, found: list[dict], made: dict, mine: str) -> bool:
+    """Was another run's status on the same commit, at the same station, set within SETTLE_SECONDS before this
+    event? Then what this event says may depend on something GitHub's lists have not caught up with, and it is left
+    to the sweep, which reads it once that has settled."""
+    when = datetime.datetime.strptime(event["time"][:19], "%Y-%m-%dT%H:%M:%S")
+    for other in found:
+        if other["id"] == event["id"] or made.get(other["id"]) == mine or other.get("station") != event.get("station") \
+                or (other.get("change") or {}).get("commit") != (event.get("change") or {}).get("commit"):
+            continue
+        then = datetime.datetime.strptime(other["time"][:19], "%Y-%m-%dT%H:%M:%S")
+        if datetime.timedelta(0) <= when - then <= datetime.timedelta(seconds=events.SETTLE_SECONDS):
+            return True
+    return False
+
+
+def own(gh, cfg: dict, environ, set_file: str, now: datetime.datetime | None = None, post=None, sleep=None, ticks=None,
+        wait=time.sleep) -> tuple[int, list[str]]:
+    """`send --own`: at the end of a job that set the gate's status, send the events made from the statuses THIS run
+    set (their page is this run's), and nothing else, to each sink, at once. Always exit code 0: nothing here may
+    fail the job. Nothing is kept: the sweep learns what was sent from the notice this leaves on the job.
+
+      - A re-run (GITHUB_RUN_ATTEMPT above 1) sends nothing itself: its statuses name the same run as the first
+        attempt's, and what the first attempt sent cannot be told from here. The sweep sends what it made.
+      - Each sink gets one try of at most 2 x TIMEOUT for an event, and no event is begun once IN_JOB_BUDGET
+        seconds could be passed. What a sink does not take, the sweep sends later.
+      - An event that another run's status on the same commit came close before (`crowded`) is left to the sweep."""
+    values = secret_values(environ)
+    if not named(cfg):
+        return 0, []
+    if str(environ.get("GITHUB_RUN_ATTEMPT") or "1") != "1":
+        return 0, ["This is a run attempted again: it sends nothing itself, and the next sweep sends what it made."]
+    mine = run_link(gh, environ)
+    try:
+        with open(set_file, encoding="utf-8") as fh:
+            lines = fh.read(100_000).splitlines()
+    except OSError:
+        lines = []
+    prs = []
+    for line in lines:
+        try:
+            said = json.loads(line)
+        except ValueError:
+            continue
+        prs += [n for n in (said.get("prs") if isinstance(said, dict) else None) or [] if type(n) is int and n > 0]
+    prs = list(dict.fromkeys(prs))[:IN_JOB_PRS]
+    if not mine or not prs:
+        return 0, ["This job set no status, so it made no event of its own to send."]
+    began = (ticks or time.monotonic)()
+    wait(IN_JOB_WAIT)
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    made: dict = {}
+    try:
+        found = events.export(gh, cfg, prs, recorded=now.strftime("%Y-%m-%dT%H:%M:%SZ"), settle=1, made_by=made)
+    except Exception:                                # noqa: BLE001 - nothing here may fail the job
+        return 0, ["GitHub could not be read just now; the next sweep sends this job's events."]
+    ours = [e for e in found if made.get(e["id"]) == mine and not crowded(e, found, made, mine)]
+    memory = Memory(Unkept())
+    memory.lost = None
+    report = send(ours, read_sinks(cfg, values), memory, now, post=post or https_post, sleep=sleep or time.sleep, environ=values,
+                  ticks=ticks or time.monotonic, began=began, tries=IN_JOB_TRIES, worst=IN_JOB_WORST, budget=IN_JOB_BUDGET)
+    lines = [f"{label}: {count} of this job's event{'s' if count != 1 else ''} sent." for label, count in report["sent"].items()]
+    lines += [f"{f['sink']}: not sent from here: {f['detail']}. The next sweep sends it." for f in report["failed"]]
+    if environ.get("GITHUB_ACTIONS") == "true":
+        taken = [f"{key}={','.join(sorted(sink['ids']))}" for key, sink in sorted(memory.data["sinks"].items()) if sink["ids"]]
+        if taken:
+            lines.append(f"::notice title={SENT_NOTICE}::run={mine.rsplit('/', 1)[1]} " + " ".join(taken))
+    return 0, lines
+
+
+def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list[Sink], stamp: str) -> int:
+    """For a sweep: write into the memory what the jobs sent themselves (`own`), from the notice each left. Only the
+    runs that made an event some sink has not taken are read (each: its jobs, and their notices), the newest
+    MAX_RUNS_READ of them, and a notice counts only for events made by the run it is on. Returns the runs read.
+    A run that cannot be read is passed over: its events are sent again, which a receiver keeps once."""
+    runs = re.compile(rf"https://[^/\s]+/{re.escape(gh.repo)}/actions/runs/([0-9]{{1,20}})\Z")
+    keys = [s.key for s in sinks if not s.problem]
+    by_id = {e["id"]: e for e in found}
+    wanted: dict = {}
+    for e in found:
+        m = runs.match(made.get(e["id"]) or "")
+        if m and any(not memory.taken(k, e["id"]) for k in keys):
+            wanted.setdefault(int(m.group(1)), set()).add(e["id"])
+    read = 0
+    for ident in sorted(wanted, reverse=True)[:MAX_RUNS_READ]:
+        try:
+            jobs = [j for j in (gh.get(f"actions/runs/{ident}/jobs?per_page=20") or {}).get("jobs") or [] if isinstance(j, dict) and type(j.get("id")) is int]
+            read += 1
+            for job in jobs:
+                notes = gh.get(f"check-runs/{job['id']}/annotations?per_page=50")
+                for note in notes if isinstance(notes, list) else []:
+                    m = SENT_SAID.match(str((note or {}).get("message") or "").strip()) if isinstance(note, dict) and note.get("title") == SENT_NOTICE else None
+                    if not m or int(m.group(1)) != ident:
+                        continue
+                    for part in m.group(2).split():
+                        key, _, ids = part.rpartition("=")
+                        if key in keys:
+                            for i in ids.split(","):
+                                if i in wanted[ident]:
+                                    memory.note(key, by_id[i], stamp)
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError, AttributeError, TypeError):
+            continue
+    return read
+
+
 def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
         context: str | None = None, now: datetime.datetime | None = None, post=None, sleep=None, ticks=None) -> tuple[int, list[str]]:
-    """`send`, from the factory file to the lines it prints: (exit code, lines). With no sink named, GitHub is not
-    read and nothing is kept. A sink's failure is not a failure of the command; GitHub's is (code 2), and then
-    nothing is sent."""
+    """`send`, the sweep, from the factory file to the lines it prints: (exit code, lines). With no sink named,
+    GitHub is not read and nothing is kept. A sink's failure is not a failure of the command; GitHub's is (code 2),
+    and then nothing is sent. What the jobs sent themselves is learnt first (`taken_in_jobs`), and not sent again."""
+    values = secret_values(environ)
     if not named(cfg):
         return 0, ["The factory file names no sink under `events:`, so nothing was sent."]
     began = (ticks or time.monotonic)()             # the time budget counts reading GitHub too
     now = now or datetime.datetime.now(datetime.timezone.utc)
     recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    made: dict = {}
     try:
-        found = events.export(gh, cfg, numbers, max(1, limit), since, **({"context": context} if context else {}), recorded=recorded)
+        found = events.export(gh, cfg, numbers, max(1, limit), since, **({"context": context} if context else {}), recorded=recorded, made_by=made)
         if not numbers:
             found += events.export_releases(gh, cfg, max(1, limit), recorded=recorded)
     except (Stopped, KeyboardInterrupt):
@@ -627,9 +781,16 @@ def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: 
     unique: dict = {}
     for e in sorted(found, key=lambda e: e.get("time") or ""):
         unique.setdefault(e.get("id"), e)
+    sinks = read_sinks(cfg, values)
+    memory = Memory(place)
     try:
-        report = send(list(unique.values()), read_sinks(cfg, environ), Memory(place), now, post=post or https_post, sleep=sleep or time.sleep,
-                      environ=environ, ticks=ticks or time.monotonic, began=began)
+        for sink in sinks:
+            if not sink.problem:
+                memory.sink(sink.key, recorded)
+        taken_in_jobs(gh, memory, list(unique.values()), made, sinks, recorded)
+        report = send(list(unique.values()), sinks, memory, now, post=post or https_post, sleep=sleep or time.sleep,
+                      environ=values, ticks=ticks or time.monotonic, began=began)
     except (Stopped, KeyboardInterrupt):
+        memory.save()
         return 1, ["Stopped part-way. What each sink took before then is remembered, and the next run sends the rest."]
     return 0, told(report, environ.get("GITHUB_ACTIONS") == "true")

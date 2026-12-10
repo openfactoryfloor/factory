@@ -172,6 +172,8 @@ class Writer:
     def __init__(self, factory: str, building: str, recorded: str):
         self.base = {"spec": SPEC, "factory": factory, "building": building, "line": None}
         self.recorded, self.events = recorded, []
+        self.made_by: dict = {}      # {event id: the page the status it was made from names}: never part of an event
+        self.by = None
 
     def add(self, type_: str, time: str | None, number: int, commit: str | None, source: tuple, **more) -> None:
         if not time:
@@ -181,6 +183,8 @@ class Writer:
                  "time": time, "recorded": self.recorded, "change": change, "type": type_}
         event.update({k: v for k, v in more.items() if v is not None})
         self.events.append(event)
+        if self.by:
+            self.made_by[event["id"]] = self.by
 
 
     def add_line(self, type_: str, time: str | None, line: str, source: tuple, **more) -> None:
@@ -535,6 +539,7 @@ def review_events(out: Writer, gh, number: int, sha: str, station: str, context:
             continue
         last, when, link = said, s["created_at"], s.get("target_url") if isinstance(s.get("target_url"), str) else None
         gate, src = {"kind": "system", "id": "review gate"}, ("status", s["id"], station)
+        out.by = link                # what this status says made it: noted beside each event made from it, below
         if waiting_for_person and kind != PERSON:
             out.add("action.cleared", when, number, sha, (*src, "cleared"), station=station, actor=gate, evidence=link)
             waiting_for_person = False
@@ -566,6 +571,7 @@ def review_events(out: Writer, gh, number: int, sha: str, station: str, context:
             out.add("station.finished" if passed else "station.entered", when, number, sha, (*src, "finished" if passed else "entered"),
                     station=station, outcome="pass" if passed else None, actor=actor_of(s.get("creator")) or gate,
                     evidence=link, reason={"code": code, "text": text}, data={"factory": {"unrecognised_status": True}})
+    out.by = None
 
 
 def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str) -> None:
@@ -619,12 +625,15 @@ def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str) -> N
 
 
 def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
-           context: str = review_gate.CONTEXT, recorded: str | None = None, settle: int = SETTLE_SECONDS) -> list[dict]:
+           context: str = review_gate.CONTEXT, recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None) -> list[dict]:
     """The events of the named pull requests, or of the `limit` changed most recently (not before `since`), in order
     of time. Only pull requests into the factory file's `branch` are read, when it names one and none is named here.
 
     Nothing from the last `settle` seconds is written: a second that is still going on has not shown everything
-    that happens in it, and GitHub's lists can run a little behind. The next export has it."""
+    that happens in it, and GitHub's lists can run a little behind. The next export has it.
+
+    `made_by`, when given, is filled with {event id: the page the gate's status it was made from names (its run)}
+    for the review station's events: so the sender can tell which run made an event (sinks.py)."""
     now = datetime.datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if recorded \
         else datetime.datetime.now(datetime.timezone.utc)
     recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -652,6 +661,8 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
     def one(pr: dict) -> list[dict]:
         mine = Writer(factory, building, recorded)
         pull_request_events(mine, gh, pr, cfg, context)
+        if made_by is not None:
+            made_by.update(mine.made_by)
         return mine.events
     ordered = sorted(prs, key=lambda p: p["number"])
     if len(ordered) > 1:
@@ -755,6 +766,24 @@ def check_lines(lines) -> tuple[int, list[str]]:
     return count, said
 
 
+def send_own(set_file: str) -> int:
+    """`send --own`: always 0, whatever happens, so that sending can never fail the job it is a step of; and with
+    no FACTORY_EVENTS secret given, nothing is read and nothing is said."""
+    from . import sinks
+    if not os.environ.get(sinks.BUNDLE):
+        return 0
+    try:
+        gh = review_gate.GitHub(os.environ.get("GITHUB_REPOSITORY") or "", os.environ.get("GITHUB_TOKEN") or "")
+        cfg = config.parse(gh._request("GET", f"contents/{config.FILE}", accept="application/vnd.github.raw+json").decode("utf-8", "replace"))
+        with sinks.stop_on_signals():
+            _, said = sinks.own(gh, cfg, os.environ, set_file)
+    except (Exception, sinks.Stopped, KeyboardInterrupt):      # noqa: BLE001 - never the job's failure
+        said = ["The events of this job could not be sent from here; the next sweep sends them."]
+    for line in said:
+        print(line)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="The record of every step, as events (spec/event-format.md).")
     steps = parser.add_subparsers(dest="step", required=True)
@@ -772,7 +801,11 @@ def main(argv: list[str] | None = None) -> int:
     out.add_argument("--context", default=review_gate.CONTEXT, help="the name of the gate's status (default independent-review)")
     out.add_argument("--keep", default=None, help="where the memory of what was sent is kept: a whole path to a directory, or s3://BUCKET/PREFIX "
                                                    "(default: this machine's cache directory)")
+    out.add_argument("--own", default=None, metavar="FILE", help="in a job that set the gate's status: send only the events this run made, "
+                                                                 "for the pull requests FILE names (written by the gate), and never fail")
     args = parser.parse_args(argv)
+    if args.step == "send" and args.own:
+        return send_own(args.own)
     if args.step == "check":
         try:
             count, said = check_lines(sys.stdin)

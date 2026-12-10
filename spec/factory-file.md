@@ -231,7 +231,7 @@ Where events are sent, each as it is written in the [event format](event-format.
 | `sign_with` | Optional. The name of a secret holding a key of at least 32 characters: each message then carries `X-Factory-Signature-256`, the HMAC-SHA256 of its body |
 | `only` | Optional. The event types this sink is sent; left out, every type |
 
-Each entry gives exactly one of `sink` and `sink_secret`. At most ten sinks.
+Each entry gives exactly one of `sink` and `sink_secret`. At most ten sinks. A secret named here is looked up in the sender's environment, or as a `NAME=value` line of the one secret `FACTORY_EVENTS`, which is how the starter workflows hand them over. The gate's and the reviewer's jobs send the events they made at once; a scheduled sweep sends the rest.
 
 ## `extensions`: third-party stations
 

@@ -231,7 +231,7 @@ class CutOff(Place):
                 self.assertIn("Stopped part-way", said[0])
                 self.assertEqual(len(got.got), 2)
                 kept_ids = json.loads(self.kept_text())["sinks"]
-                self.assertEqual(sorted(len(v["ids"]) for v in kept_ids.values()), [2])
+                self.assertEqual(sorted(len(v["ids"]) for v in kept_ids.values()), [0, 2])
                 first = [h["X-Factory-Event-Id"] for _, _, h, _ in got.got]
                 code, said = self.send(merged_history(), cfg, got, environ)
                 self.assertEqual(code, 0)
@@ -240,6 +240,21 @@ class CutOff(Place):
                 self.assertEqual(len(first) + len(again), self.total(cfg))
                 self.assertEqual(len(got.to(HIDDEN)), self.total(cfg))
         self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)          # put back as it was
+
+    def test_send_itself_keeps_what_was_taken_when_it_is_stopped(self):
+        cfg = rules(f"  - sink: {ADDRESS}\n")
+        found = events.export(merged_history(), cfg, recorded="2026-02-01T00:00:00Z")
+        calls = []
+
+        def post(*a):
+            calls.append(a)
+            if len(calls) == 3:
+                raise sinks.Stopped()
+            return 200
+        with self.assertRaises(sinks.Stopped):
+            sinks.send(found, sinks.read_sinks(cfg, {}), sinks.Memory(self.place), NOW, post=post, sleep=lambda s: None)
+        (sink,) = json.loads(self.kept_text())["sinks"].values()
+        self.assertEqual(len(sink["ids"]), 2)
 
     def test_the_memory_is_kept_as_the_run_goes(self):
         snapshots = []
@@ -286,7 +301,7 @@ class CutOff(Place):
         # moment the budget allows, still ends by the budget; and the budget leaves room in the starter's job.
         self.assertEqual(sinks.WORST_EVENT, sinks.TRIES * 2 * sinks.TIMEOUT + sum(sinks.PAUSES))
         job = yaml.safe_load((ROOT / "starter/factory-events.yml").read_text())["jobs"]["send"]
-        self.assertLessEqual(sinks.BUDGET + 60 + 180, job["timeout-minutes"] * 60)     # the settle wait, and three minutes for setting up and keeping
+        self.assertLessEqual(sinks.BUDGET + 180, job["timeout-minutes"] * 60)     # and three minutes for setting up and keeping
 
 
 class WhenASinkFails(Place):
@@ -664,11 +679,239 @@ class WholeReport(unittest.TestCase):
         self.assertIn("NOT SENT to FACTORY_SINK_OPS at 2026-01-16 11:00 UTC: it did not answer in time. The next run tries again.", " ".join(status.render(report).split()))
 
 
+MINE = "https://github.com/example/shop/actions/runs/777"
+OTHER = "https://github.com/example/shop/actions/runs/555"
+
+
+def own_history(first=OTHER, second=MINE, later="2026-01-15T12:40:00Z"):
+    """A change whose first gate status (12:10) was set by another run and whose second by this one (run 777)."""
+    return FakeGitHub(prs=[pull(12, updated="2026-01-15T13:00:00Z")],
+                      statuses={A: [{**gate_status("2026-01-15T12:10:00Z", "failure", f"No independent review recorded for {A[:7]}", ident=1), "target_url": first},
+                                    {**gate_status(later, "success", f"Review record for {A[:7]} by @carol", ident=2), "target_url": second}]},
+                      comments={12: [record(A, "pass", "2026-01-15T12:09:00Z", login="carol", ident=7)]})
+
+
+class InJob(Place):
+    """`send --own`: the job that set the gate's status sends the events made from it, and only those."""
+
+    ENV = {"GITHUB_RUN_ID": "777", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_ACTIONS": "true",
+           "FACTORY_EVENTS": f"FACTORY_SINK_OPS={HIDDEN}\nFACTORY_SINK_OPS_KEY={KEY}\n"}
+
+    def setUp(self):
+        super().setUp()
+        self.set_file = pathlib.Path(self.dir.name) / "set.jsonl"
+        self.set_file.write_text(json.dumps({"prs": [12]}) + "\n")
+        self.cfg = rules("  - sink_secret: FACTORY_SINK_OPS\n    sign_with: FACTORY_SINK_OPS_KEY\n" + f"  - sink: {ADDRESS}\n")
+
+    def own(self, gh, got, environ=None, **kw):
+        return sinks.own(gh, self.cfg, environ or self.ENV, str(self.set_file), now=NOW, post=got, sleep=self.slept.append, wait=lambda s: None, **kw)
+
+    def test_a_job_sends_only_the_events_made_from_the_statuses_it_set(self):
+        got = Receiver()
+        code, said = self.own(own_history(), got)
+        everything = events.export(own_history(), self.cfg, recorded="2026-02-01T00:00:00Z")
+        made = {}
+        events.export(own_history(), self.cfg, recorded="2026-02-01T00:00:00Z", made_by=made)
+        mine = [e for e in everything if made.get(e["id"]) == MINE]
+        self.assertEqual(code, 0)
+        self.assertEqual([e for e, _ in got.to(HIDDEN)], mine)
+        self.assertEqual([e for e, _ in got.to(ADDRESS)], mine)
+        self.assertEqual([e["type"] for e in mine], ["station.finished"])
+        self.assertGreater(len(everything), len(mine))                   # the opening, the wait: not this job's
+        for event, headers in got.to(HIDDEN):
+            self.assertEqual(headers["X-Factory-Signature-256"], sinks.signature(KEY, sinks.body_of(event)))
+        notice = [line for line in said if line.startswith("::notice")]
+        address_key = "address:" + hashlib.sha256(ADDRESS.encode()).hexdigest()[:32]
+        self.assertEqual(notice, [f"::notice title=factory-events-sent::run=777 {address_key}={mine[0]['id']} secret:FACTORY_SINK_OPS={mine[0]['id']}"])
+        self.assertTrue(sinks.SENT_SAID.match(notice[0].split("::", 2)[2]))
+        for line in said:
+            self.assertNotIn("hooks.example.net", line)
+            self.assertNotIn(KEY, line)
+        self.assertEqual(list(pathlib.Path(self.dir.name).rglob("*.json")), [])       # nothing kept by a job
+
+    def test_a_job_that_set_no_status_or_is_attempted_again_sends_nothing(self):
+        got = Receiver()
+        self.set_file.write_text("")
+        self.assertEqual(self.own(own_history(), got)[0], 0)
+        self.set_file.write_text(json.dumps({"prs": [12]}) + "\n")
+        code, said = self.own(own_history(), got, {**self.ENV, "GITHUB_RUN_ATTEMPT": "2"})
+        self.assertEqual((code, got.got), (0, []))
+        self.assertIn("attempted again", said[0])
+        code, _ = self.own(own_history(first=OTHER, second=OTHER), got)              # every status another run's
+        self.assertEqual((code, got.got), (0, []))
+
+    def test_an_event_close_behind_another_runs_status_is_left_to_the_sweep(self):
+        got = Receiver()
+        for later in ("2026-01-15T12:10:00Z", "2026-01-15T12:10:30Z", "2026-01-15T12:11:00Z"):     # within a minute of the other run's
+            self.own(own_history(later=later), got)
+            self.assertEqual(got.got, [], later)
+        self.own(own_history(later="2026-01-15T12:11:01Z"), got)
+        self.assertTrue(got.got)
+
+    def test_a_failing_or_slow_sink_cannot_fail_the_job_or_hold_it_long(self):
+        for answer in (500, TimeoutError, ConnectionRefusedError, 302):
+            with self.subTest(answer=answer):
+                got = Receiver({HIDDEN: answer})
+                code, said = self.own(own_history(), got)
+                self.assertEqual(code, 0)
+                self.assertEqual(len([g for g in got.got if g[0] == HIDDEN]), 1)       # one try in a job
+                self.assertEqual(self.slept, [])
+                self.assertTrue(got.to(ADDRESS))
+                self.assertTrue(any("The next sweep sends it" in line for line in said))
+        clock = [0.0]
+
+        def slow(*a):
+            clock[0] += 25
+            return Receiver()(*a)
+        sent = []
+        _, said = self.own(own_history(), lambda *a: sent.append(a) or slow(*a), ticks=lambda: clock[0])
+        self.assertEqual(len(sent), 1)                    # begun at 0; at 25 s another could end after 30
+        self.assertEqual((sinks.IN_JOB_BUDGET, sinks.IN_JOB_WORST), (30, 10))
+
+    def test_github_failing_or_anything_else_still_ends_well(self):
+        class Down(FakeGitHub):
+            def get(self, path):
+                raise RuntimeError("anything at all")
+        self.assertEqual(self.own(Down(), Receiver())[0], 0)
+
+    def test_the_command_does_nothing_and_says_nothing_without_the_secret(self):
+        from factory import events as ev
+
+        def never(*a, **k):
+            raise AssertionError("GitHub was asked")
+        with mock.patch.object(ev.review_gate, "GitHub", never), mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "example/shop"}, clear=True), \
+                mock.patch("builtins.print") as said:
+            self.assertEqual(ev.main(["send", "--own", str(self.set_file)]), 0)
+        said.assert_not_called()
+        with mock.patch.object(ev.review_gate, "GitHub", never), mock.patch.dict("os.environ", {**self.ENV, "GITHUB_REPOSITORY": "example/shop"}, clear=True), \
+                mock.patch("builtins.print"):
+            self.assertEqual(ev.main(["send", "--own", str(self.set_file)]), 0)       # even when everything goes wrong
+
+    def test_the_secrets_come_from_the_one_secret_a_line_each(self):
+        values = sinks.secret_values({"FACTORY_EVENTS": "A_ONE = https://a.example.com/x \n\n# a note\nnot a line\nGITHUB_TOKEN=x\nB=k=v\n", "C": "c"})
+        self.assertEqual((values["A_ONE"], values["B"], values["C"]), ("https://a.example.com/x", "k=v", "c"))
+        self.assertNotIn("x", values.get("GITHUB_TOKEN", ""))
+        self.assertNotIn("not a line", values)
+
+    def test_the_gate_writes_down_what_it_set_and_never_fails_for_it(self):
+        from factory import review_gate
+        review_gate.noted({"pr": 12, "results": [{"pr": 12}, {"pr": 14}]}, {"FACTORY_EVENTS_SET": str(self.set_file)})
+        self.assertEqual(self.set_file.read_text().splitlines()[-1], json.dumps({"prs": [12, 14]}))
+        review_gate.noted({"pr": 12}, {"FACTORY_EVENTS_SET": str(pathlib.Path(self.dir.name) / "no" / "such" / "place")})
+        review_gate.noted({"pr": 12}, {})
+
+        class Gate:
+            repo = "example/shop"
+
+            def set_status(self, *a):
+                pass
+        args = type("Args", (), {"dry_run": False, "context": "independent-review"})()
+        self.set_file.write_text("")
+        with mock.patch.dict("os.environ", {"FACTORY_EVENTS_SET": str(self.set_file), "GITHUB_RUN_ID": "777"}), mock.patch("builtins.print"):
+            review_gate.report(Gate(), {"state": "error", "description": "x", "exception": ValueError(), "head_sha": A, "pr": 31}, args)
+        self.assertEqual(self.set_file.read_text(), json.dumps({"prs": [31]}) + "\n")
+
+    def test_what_a_job_sent_the_sweep_does_not_send_again(self):
+        got = Receiver()
+        _, said = self.own(own_history(), got)
+        notes = [{"title": line.split("::")[1].split("title=")[1], "message": line.split("::", 2)[2]} for line in said if line.startswith("::notice")]
+        sent_by_job = len(got.got)
+
+        class WithRuns(FakeGitHub):
+            asked_runs = []
+
+            def get(self, path):
+                if path == "actions/runs/777/jobs?per_page=20":
+                    self.asked_runs.append(path)
+                    return {"jobs": [{"id": 40}]}
+                if path == "check-runs/40/annotations?per_page=50":
+                    return notes
+                if path == "actions/runs/555/jobs?per_page=20":
+                    self.asked_runs.append(path)
+                    return {"jobs": []}
+                return super().get(path)
+        gh = WithRuns(prs=list(own_history().prs.values()), statuses=own_history().statuses, comments=own_history().comments)
+        code, _ = sinks.run(gh, self.cfg, self.place, self.ENV, now=NOW, post=got, sleep=lambda s: None)
+        self.assertEqual(code, 0)
+        swept = got.got[sent_by_job:]
+        by_job = {h["X-Factory-Event-Id"] for _, _, h, _ in got.got[:sent_by_job]}
+        self.assertFalse(by_job & {h["X-Factory-Event-Id"] for _, _, h, _ in swept})
+        total = len(events.export(own_history(), self.cfg, recorded="2026-02-01T00:00:00Z"))
+        self.assertEqual(len(swept), 2 * total - sent_by_job)
+        self.assertIn("actions/runs/777/jobs?per_page=20", gh.asked_runs)
+        # And once the memory has it all, no run is read again.
+        gh.asked_runs.clear()
+        sinks.run(gh, self.cfg, self.place, self.ENV, now=NOW, post=got, sleep=lambda s: None)
+        self.assertEqual(gh.asked_runs, [])
+
+    def test_a_notice_counts_only_for_the_run_it_is_on_and_the_events_that_run_made(self):
+        made = {}
+        found = events.export(own_history(), self.cfg, recorded="2026-02-01T00:00:00Z", made_by=made)
+        theirs = [e["id"] for e in found if made.get(e["id"]) == OTHER]
+        mine = [e["id"] for e in found if made.get(e["id"]) == MINE]
+
+        class Claims(FakeGitHub):
+            def get(self, path):
+                if path.endswith("/jobs?per_page=20"):
+                    return {"jobs": [{"id": int(path.split("/")[2])}]}
+                if path == "check-runs/777/annotations?per_page=50":      # run 777 claims the other run's event too, and says it is run 555
+                    return [{"title": "factory-events-sent", "message": f"run=777 secret:FACTORY_SINK_OPS={','.join(mine + theirs)}"},
+                            {"title": "factory-events-sent", "message": f"run=555 secret:FACTORY_SINK_OPS={','.join(theirs)} address:{hashlib.sha256(ADDRESS.encode()).hexdigest()[:32]}={','.join(mine)}"}]
+                if path == "check-runs/555/annotations?per_page=50":
+                    return []
+                return super().get(path)
+        gh = Claims(prs=list(own_history().prs.values()), statuses=own_history().statuses, comments=own_history().comments)
+        sinks_ = sinks.read_sinks(self.cfg, sinks.secret_values(self.ENV))
+        memory = sinks.Memory(self.place)
+        sinks.taken_in_jobs(gh, memory, found, made, sinks_, "2026-02-01T00:00:00Z")
+        self.assertTrue(all(memory.taken("secret:FACTORY_SINK_OPS", i) for i in mine))
+        address_key = "address:" + hashlib.sha256(ADDRESS.encode()).hexdigest()[:32]
+        self.assertFalse(any(memory.taken(address_key, i) for i in mine))
+        self.assertFalse(any(memory.taken("secret:FACTORY_SINK_OPS", i) for i in theirs))
+
+
+class JobWorkflows(unittest.TestCase):
+    """The step that sends from inside the gate's and the reviewer's jobs: last, unable to fail them, holding the
+    sinks' secrets and nothing else new, and doing nothing without them."""
+
+    def steps(self, name, job):
+        data = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+        return data, data["jobs"][job]["steps"]
+
+    def test_the_send_step_comes_last_cannot_fail_the_job_and_holds_only_the_one_secret(self):
+        for name, job, cond in (("review-gate.yml", "gate", "github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'"),
+                                ("reviewer.yml", "record", "${{ !cancelled() }}")):
+            with self.subTest(name=name):
+                data, steps = self.steps(name, job)
+                last = steps[-1]
+                self.assertEqual(last["name"], "Send the events this run made")
+                self.assertEqual((last["if"], last["continue-on-error"], last["timeout-minutes"]), (cond, True, 2))
+                self.assertEqual(last["env"], {"GITHUB_TOKEN": "${{ github.token }}", "FACTORY_EVENTS": "${{ secrets.events }}"})
+                self.assertEqual(last["run"], '[ -n "$FACTORY_EVENTS" ] || exit 0\npython3 -m factory.events send --own "$RUNNER_TEMP/factory-events-set.jsonl"\n')
+                self.assertEqual(str(data).count("secrets.events"), 1)       # no other step is given it
+                self.assertFalse(data[True]["workflow_call"]["secrets"]["events"]["required"])
+                setters = [s for s in steps if "factory.review_gate" in s.get("run", "") or "factory.reviewer record" in s.get("run", "")]
+                self.assertTrue(setters)
+                for s in setters:
+                    if "--sweep" not in s["run"]:
+                        self.assertEqual(s["env"]["FACTORY_EVENTS_SET"], "${{ runner.temp }}/factory-events-set.jsonl")
+                self.assertLessEqual(sinks.IN_JOB_BUDGET + sinks.IN_JOB_WAIT + 30, last["timeout-minutes"] * 60)
+
+    def test_the_starters_pass_the_one_secret_and_the_release_holds_none(self):
+        for name in ("factory-gate.yml", "factory-reviewer.yml"):
+            jobs = yaml.safe_load((ROOT / "starter" / name).read_text(encoding="utf-8"))["jobs"]
+            (job,) = jobs.values()
+            self.assertEqual(job["secrets"]["events"], "${{ secrets.FACTORY_EVENTS }}", name)
+        for name in ("factory-release.yml", "factory-release-watch.yml", "factory-builder.yml", "factory-pull-request.yml", "factory-leftovers.yml"):
+            self.assertNotIn("FACTORY_EVENTS", (ROOT / "starter" / name).read_text(encoding="utf-8"), name)
+
+
 class Starter(unittest.TestCase):
     def test_the_starter_sends_from_the_default_branch_one_run_at_a_time_and_can_only_read(self):
         data = yaml.safe_load((ROOT / "starter/factory-events.yml").read_text(encoding="utf-8"))
         on = data.pop(True)
-        self.assertEqual(set(on), {"workflow_run", "schedule", "workflow_dispatch"})       # never a pull request's own trigger
+        self.assertEqual(set(on), {"schedule", "workflow_dispatch"})       # never a pull request's trigger, never after another run
+        self.assertEqual(on["schedule"], [{"cron": "47 */6 * * *"}])
         self.assertEqual(data["concurrency"], {"group": "factory-events", "cancel-in-progress": False})
         self.assertEqual(data["permissions"], {})
         (job,) = data["jobs"].values()
@@ -683,7 +926,7 @@ class Starter(unittest.TestCase):
                 self.assertEqual((step["with"]["repository"], step["with"]["persist-credentials"]), ("openfactoryfloor/factory", False))
         send = [s for s in steps if "factory.events send" in s.get("run", "")]
         self.assertEqual(len(send), 1)
-        self.assertEqual(send[0]["env"], {"GITHUB_TOKEN": "${{ github.token }}"})          # the sinks' secrets are added by name, by hand
+        self.assertEqual(send[0]["env"], {"GITHUB_TOKEN": "${{ github.token }}", "FACTORY_EVENTS": "${{ secrets.FACTORY_EVENTS }}"})
         keys = {s["with"]["key"] for s in steps if "actions/cache" in s.get("uses", "")}
         self.assertEqual(keys, {"factory-events-sent-${{ github.run_id }}-${{ github.run_attempt }}"})
         self.assertEqual([s.get("if") for s in steps if "actions/cache/save" in s.get("uses", "")], ["always()"])

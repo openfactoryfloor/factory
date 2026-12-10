@@ -63,6 +63,9 @@ people:
   action_needed: [octocat]
 
 events:
+  - sink_secret: FACTORY_SINK_OPS          # the name of a secret that holds the address
+    sign_with: FACTORY_SINK_OPS_KEY
+    only: [action.needed, shipment.held, shipment.landed, shipment.rolled_back]
   - sink: https://events.example.com/factory
 
 extensions:

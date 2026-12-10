@@ -3,6 +3,7 @@
     python3 -m factory.events export --limit 30 > events.jsonl     # the pull requests changed most recently
     python3 -m factory.events export --pr 12                        # one pull request
     python3 -m factory.events check < events.jsonl                  # is every line a well-formed event?
+    python3 -m factory.events send                                  # send them to the factory file's sinks (sinks.py)
 
 Nothing is stored anywhere new. A pull request, its commits and the statuses the review gate set are already a
 dated, append-only history; `export` reads it and writes one event for each step. That means the record can be made
@@ -764,6 +765,13 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--context", default=review_gate.CONTEXT, help="the name of the gate's status (default independent-review)")
     one.add_argument("--releases", action="store_true", help="write the release events of the lines that name their workflow, and no change events")
     steps.add_parser("check", help="read events on standard input and say what is wrong with them")
+    out = steps.add_parser("send", help="send the events to each sink the factory file names under `events:` (docs/EVENTS.md)")
+    out.add_argument("--pr", type=int, action="append", help="a pull request number, and no releases; may be given more than once")
+    out.add_argument("--limit", type=int, default=30, help="how many pull requests, most recently changed first, and release runs of each line (default 30)")
+    out.add_argument("--since", default=None, help="leave out pull requests not changed since this UTC time (2026-01-15T00:00:00Z)")
+    out.add_argument("--context", default=review_gate.CONTEXT, help="the name of the gate's status (default independent-review)")
+    out.add_argument("--keep", default=None, help="where the memory of what was sent is kept: a whole path to a directory, or s3://BUCKET/PREFIX "
+                                                   "(default: this machine's cache directory)")
     args = parser.parse_args(argv)
     if args.step == "check":
         try:
@@ -791,6 +799,17 @@ def main(argv: list[str] | None = None) -> int:
     except config.ConfigError as e:
         print(str(e), file=sys.stderr)
         return 2
+    if args.step == "send":
+        from . import keep, kept, sinks
+        try:
+            place = keep.under(keep.keeper(args.keep, os.environ) if args.keep else keep.Files(kept.cache_dir()), gh.repo)
+        except keep.KeepError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        code, said = sinks.run(gh, cfg, place, os.environ, args.pr, args.limit, args.since, args.context)
+        for line in said:
+            print(line, file=sys.stdout if code == 0 else sys.stderr)
+        return code
     try:
         found = export_releases(gh, cfg, max(1, args.limit)) if args.releases else export(gh, cfg, args.pr, max(1, args.limit), args.since, args.context)
     except urllib.error.HTTPError as e:

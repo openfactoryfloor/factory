@@ -114,10 +114,62 @@ The names in an event (a login, a station's name) come from GitHub and the facto
 
 It reads events on standard input and says what is wrong with each line against the spec's required fields and closed lists, and whether an id was used for two different events. It ends with a count, and fails when there is any problem. It is for anything that writes events, not only this exporter. It does not check everything the spec says: not that a `shipment.started` names its actor or what `carries` holds, for instance, nor anything about what an event means. A time with a leap second (`:60`) is refused.
 
+## Sending events out
+
+From version 0.106.0 the factory can send each event, as it happens, to places you name: your own code, a database, Zapier, Make or n8n. Name them in `factory.yml`:
+
+```yaml
+events:
+  - sink_secret: FACTORY_SINK_OPS           # the name of a secret that holds the address
+    sign_with: FACTORY_SINK_OPS_KEY         # optional: the name of a secret that holds a key to sign each message with
+    only: [action.needed, shipment.held, shipment.landed, shipment.rolled_back]    # optional; left out, every event
+  - sink: https://events.example.com/factory    # an address that is safe to publish
+```
+
+A webhook's address is often a secret in itself (whoever has it can post to you), and a factory file in a public repository is read by everybody. So give the address as the name of a secret (`sink_secret`) unless it is safe to publish. Then copy [starter/factory-events.yml](../starter/factory-events.yml) to `.github/workflows/factory-events.yml`, fill in the version, add each secret to the repository, and add one line for each under the "Send" step's `env:`, as its comments show. Nothing else changes: with no `events:` sinks, nothing is sent and nothing is read.
+
+The starter sends after each of the factory's workflows finishes, and once an hour. Each run writes out the events of the 30 pull requests changed most recently and of each line's recent releases, as `export` does, and sends each one that a sink has not yet taken. The same can be done from your own machine, with the secrets in the environment under their names: `.venv/bin/python -m factory.events send`. `--pr N` sends one pull request's events and no releases, `--limit N` changes the 30, and `--keep PLACE` says where the memory below is kept (a whole path to a directory, or `s3://BUCKET/PREFIX`; your cache directory when left out).
+
+**What is sent.** One HTTPS POST for each event and each sink. The body is the event, exactly as `export` writes it (without the line's end), and nothing else: no code, no diff, no title, no token. The headers:
+
+| Header | Value |
+|---|---|
+| `Content-Type` | `application/json` |
+| `X-Factory-Event-Id` | The event's `id`. Use it to keep one copy of each event |
+| `X-Factory-Signature-256` | Only when the sink names `sign_with`: `sha256=` and the HMAC-SHA256 of the body, keyed with the secret's value as UTF-8, in 64 small hex digits |
+
+**Checking the signature.** Compute the HMAC-SHA256 of the body exactly as it arrived (the raw bytes, before any JSON parsing), with the same key, and compare it with the header using a constant-time comparison (`hmac.compare_digest` in Python, `crypto.timingSafeEqual` in Node). Refuse the message when they differ, then read the body. A key must be at least 32 characters; make one with `openssl rand -hex 32`. The signature says the message came from something that holds the key; it carries no time, because a message sent again is the same event with the same id, which a receiver keeps once.
+
+<!-- worked example -->
+A worked example, with the invented key `an-invented-key-for-this-example-only-0042`. This body:
+
+```json
+{"spec":"factory.event/0.1","factory":"example","building":"example/shop","line":"api","id":"5f0c3a9e1b7d4c2a8e6f1d3b9a7c5e2f","time":"2026-01-15T12:45:15Z","recorded":"2026-01-15T12:47:00Z","type":"shipment.held","carries":[11,12],"evidence":"https://github.com/example/shop/actions/runs/1","data":{"commit":"3f9c2ab13f9c2ab13f9c2ab13f9c2ab13f9c2ab1","run":97},"reason":{"code":"gate.hold","text":"The release gate held this for a person"}}
+```
+
+arrives with
+
+```
+X-Factory-Event-Id: 5f0c3a9e1b7d4c2a8e6f1d3b9a7c5e2f
+X-Factory-Signature-256: sha256=093d32170b29eca00bc3d8d2cb1ac68c5f45e9fb2404cfd4ebece4fa9dba8cee
+```
+
+and `printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$KEY"` gives the same 64 digits.
+<!-- end of worked example -->
+
+**Sent once, or at least once.** Each run works the events out afresh, so the sender keeps a small memory of which event ids each sink has taken, and sends only the rest. An id is written down only when the sink answered 2xx. In the starter that memory is a small file carried from one run to the next by GitHub's own cache, and the workflow runs one at a time, so two runs never start from the same memory. What can still make an event arrive twice: a run that stops between sending and keeping its memory, and a memory that is lost (GitHub drops a cache not used for seven days, and the hourly run uses it). With no memory, nothing tells a lost one from a first run, so both are treated alike: each sink is sent every event the look-back holds, with the same ids as before. The run says it found no memory, and so does the status report. Repeats are harmless by the event format's own rule: keep one event for each id.
+
+A sink named for the first time is sent what the look-back holds then: the recent history, at most 300 events a run, oldest first. An event more than 60 days old is never sent, and the memory forgets ids older than 70 days. The memory holds event ids and times, and for each sink the name of its secret or a hash of its written address: never an address or a key. On a public repository anyone who can open a pull request can read the cache; nobody but a run on the default branch can write the one the starter reads.
+
+**When a sink fails.** Each event is tried three times, five seconds at most each, with a pause of a second and then three between. A sink that times out, cannot be reached, or answers 408, 429 or 5xx each time is then left for this run, and the next run sends it what it missed. A redirect is never followed, and counts as a failure; so does any other answer that is not 2xx, without being tried again. The step still succeeds: nothing in the factory waits on a sink, and the workflow that sends is one nothing else waits for. The run leaves a notice for each sink that failed, naming it by its secret's name or by its place in the list (`entry 2`), with when and why, and [the status report](STATUS.md) gives the newest successful run's notices under "Sending events". The same goes for a sink that cannot be sent to at all: its secret is not given to the step, its signing key is shorter than 32 characters, or its entry or address is refused.
+
+**What is refused.** An entry with any key but `sink`, `sink_secret`, `sign_with` and `only`, with both or neither of `sink` and `sink_secret`, a secret's name that is GitHub's own (it starts `GITHUB_`, `RUNNER_` or `ACTIONS_`), an event type `only` does not know, the same sink twice, and more than ten sinks. An address that is not `https://`; one with a user name or password before its host, or a `#` part; and one whose host is `localhost`, an address on the machine itself, a link-local address (where cloud machines answer questions about themselves, such as `169.254.169.254`), a multicast, reserved or unspecified address. A private address or an internal name is allowed: on a factory you run yourself the runner and its network are yours, and anyone who can change the factory file could change the workflows that run there anyway. Names are not looked up to check where they lead; a hosted service that sends for its customers must refuse its own network when it connects, which is not done here. An event whose `id` holds anything but letters, digits and `. _ : -` is not sent, so an id cannot add a header. No address, key or body is ever printed, put in a notice or kept: a refusal names the sink and says what is wrong in fixed words.
+
+**Who can do what through it.** The starter starts only on `workflow_run`, a schedule and by hand, so it always runs the default branch's copy of itself, and it reads `factory.yml` from the default branch through GitHub's API. A pull request, from a fork or from a branch, cannot change either, cannot run its own code in it, and cannot see the sinks' secrets: they are given only to that one step, which runs only the Open Factory Floor version you pinned. What a pull request does is part of the record (it was opened, by whom, what the review said), so it is sent, as everything else in the record is. Anyone who can open a pull request can make the workflow run more often; it runs one at a time, and a run waiting replaces any other that was waiting. Whoever can change `factory.yml` on the default branch can choose where events go, which is why that file always needs a high-risk review.
+
 ## What is not built
 
 - **The full history of a check.** The record has how each commit's required checks stand when it is written out, not every run there has been: see [Test results](#test-results). An earlier attempt at the full history was reviewed five times and set aside, because what GitHub keeps about a check run changes while it waits, when it is run again, and when a partial re-run copies it.
-- **Somewhere to send them.** The factory file's `events:` key names sinks, and nothing sends to them yet. Run the export where the record is wanted.
 - **A workflow that runs the export for you.**
 - **A dashboard.** A plain-words report of where things stand is built on this record: [how is the factory getting on?](STATUS.md)
 

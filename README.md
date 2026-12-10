@@ -27,7 +27,7 @@ A repository's own judge. Where paths cannot say how risky a change is (which fu
 
 The automatic reviewer. An optional station that does the review: when a change's tests pass, a model reads it against your standard and records pass or findings. It uses your own Claude subscription or API key, has no tools, and by default leaves high-risk changes to a person. A scheduled health check opens an issue when its credential stops working. See [docs/AUTOMATIC_REVIEWER.md](docs/AUTOMATIC_REVIEWER.md).
 
-The record of every step. One command writes out what happened to each change (opened, tested, reviewed, sent back, a person needed, merged, and then released, held or undone) as events, from what GitHub already holds. See [docs/EVENTS.md](docs/EVENTS.md).
+The record of every step. One command writes out what happened to each change (opened, tested, reviewed, sent back, a person needed, merged, and then released, held or undone) as events, from what GitHub already holds. Another sends each event, as it happens, to places you name. See [docs/EVENTS.md](docs/EVENTS.md).
 
 Hoppers and the bin. Where requests wait before they become a change, and where work lands when the line could not sort it, named in `factory.yml` and reported, each hopper with its own rule for whether work may start without a person. A [hopper review](docs/HOPPER_REVIEW.md) has a model suggest what to do next, and [the builder](docs/BUILDER.md) picks up an item its hopper lets start and opens a pull request for the line to judge. See [docs/HOPPERS.md](docs/HOPPERS.md).
 
@@ -104,7 +104,7 @@ An example factory file is in [examples/factory.yml](examples/factory.yml).
 ## What comes next
 
 1. Long real use: the release half deciding for a production system, not only running beside one.
-2. Somewhere to send the record, and a workflow that writes it out.
+2. A workflow that writes the record out to a file kept somewhere.
 3. The front of the line beyond seeing it: a rule for each hopper, an agent that reviews a hopper, and one that picks work up.
 4. Hosts other than GitHub.
 

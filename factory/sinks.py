@@ -1,0 +1,522 @@
+"""Sending the record out: each event POSTed to every place the factory file names under `events:`.
+
+    python3 -m factory.events send                      # the 30 pull requests changed most recently, and the releases
+    python3 -m factory.events send --pr 12              # one pull request
+
+The events are the ones `export` writes (events.py), from what GitHub holds, worked out afresh each time. Each goes
+to each sink as one HTTPS POST: the event, exactly as `export` writes it, is the body, and nothing else is sent.
+
+    Content-Type: application/json
+    X-Factory-Event-Id: the event's id
+    X-Factory-Signature-256: sha256=<the HMAC-SHA256 of the body, in hex>     (only when the sink names `sign_with`)
+
+SENDING NEVER GETS IN THE WAY OF THE LINE. It runs in a workflow of its own (starter/factory-events.yml), which
+nothing waits on. A sink that is slow, down or refusing is tried TRIES times, each within TIMEOUT seconds, and then
+left for this run: what it did not take is tried again by the next run. The command still ends well, and the run
+leaves a notice naming the sink, when and why, which the status report reads (`reported`).
+
+SENDING ONCE needs a memory, since `export` keeps nothing and a run on GitHub remembers nothing. It is a small file,
+EVENTS_SENT, of which event ids went to which sink, kept behind the same interface as everything else this project
+keeps (keep.py: a directory, or an S3 bucket). In the starter workflow that directory is carried from one run to the
+next by GitHub's own cache, and the workflow runs one at a time (its `concurrency` group), so no two runs read the same
+memory and both send. A sink takes an event when it answers 2xx; only then is the id written down.
+
+  - A sink that receives JSON events is sent each event AT LEAST ONCE: whatever the memory does not show as taken is
+    sent. A run that dies between sending and keeping the memory, or a memory that is lost (the cache was evicted, or
+    what is there cannot be read), means some events are sent again, with the same ids. The event format already
+    says repeats are harmless: a receiver keeps one event for each id.
+  - THE RULE FOR A LOST MEMORY. The memory says when the last run that kept it finished (`finished`). With no memory
+    at all, nothing tells a lost memory from a first run, so both are treated alike: every sink is sent what the
+    look-back holds, as for a sink named for the first time. A receiver that cannot drop a repeat (a person reading a
+    channel) would need the other rule, nothing dated before the sender's last finished run: that is for such a sink,
+    which this version does not have, and `finished` is kept for it. The run says when it found no memory, and the
+    status report repeats it.
+
+Nothing older than OLDEST_DAYS is sent, and the memory forgets ids older than KEPT_DAYS: so an old event that a later
+look-back still holds (a pull request opened long ago and changed today) is not sent again and again.
+
+WHAT IS NEVER WRITTEN to the output, a notice or the memory: an address, a signing key, or a body. A sink is named
+by the secret that holds its address, or by its place in the list (`entry 2`) when its address is written in the
+factory file. Every refusal is in fixed words. The memory holds event ids, the times of those events, and for each
+sink the name of its secret or a hash of its written address.
+
+ADDRESSES. Only `https://`. Refused, from the address alone: a user name or password in it, a `#` part, anything
+but plain printable characters, and a host that is `localhost` or an address on this machine, a link-local address
+(where cloud machines answer questions about themselves), a multicast, reserved or unspecified address. A private
+address or an internal name is allowed: on a factory you run yourself, the runner and its network are yours, and
+anyone who can change the factory file can already change the workflows that run there. Names are not looked up to
+check where they lead. Redirects are never followed: a 3xx is a failure.
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import hmac
+import http.client
+import ipaddress
+import json
+import re
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+
+from . import __version__, events, keep
+
+MAX_SINKS = 10                   # sinks read from the factory file; more are refused
+TRIES = 3                        # for one event to one sink, before that sink is left for this run
+TIMEOUT = 5                      # seconds for each try: to connect, and for the whole answer to begin
+PAUSES = (1, 3)                  # seconds between tries
+PER_RUN = 300                    # events sent to one sink in one run, oldest first; the rest wait for the next run
+OLDEST_DAYS = 60                 # an event older than this is not sent
+KEPT_DAYS = 70                   # ids of events older than this are forgotten
+MAX_KEPT = 100_000               # ids remembered for one sink; the oldest go first
+LARGEST_BODY = 64 * 1024         # an event larger than this is not sent (none is near it)
+SHORTEST_KEY = 32                # characters in a signing key
+EVENTS_SENT = "events-sent.json"
+FORMAT = 1
+NOTICE = "factory-events"        # the title of the notices a run leaves; the status report reads them
+WORKFLOW = "factory-events.yml"  # the starter workflow's file name, whose runs the status report reads
+
+ENTRY_KEYS = ("sink", "sink_secret", "sign_with", "only")
+SECRET = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,99}")
+NOT_A_SECRET = ("GITHUB_", "RUNNER_", "ACTIONS_")      # names GitHub keeps for itself: never a sink's secret
+EVENT_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")       # what may go in a header: nothing that could start another
+LABEL = re.compile(r"entry [0-9]{1,2}|[A-Za-z_][A-Za-z0-9_]{0,99}")
+WHY = re.compile(r"[a-z]+(?:-[a-z0-9]+)*")
+SAID = re.compile(r"sink=(entry-[0-9]{1,2}|[A-Za-z_][A-Za-z0-9_]{0,99}) failed=([0-9TZ:-]{20}) why=([a-z0-9-]{1,40})\Z")
+LOST = re.compile(r"memory=(missing|unreadable) at=([0-9TZ:-]{20})\Z")
+
+# Why a sink was left, in fixed words: what the notice says, and what the status report explains.
+WORDS = {
+    "timeout": "it did not answer in time",
+    "unreachable": "it could not be reached",
+    "tls": "its certificate could not be trusted",
+    "redirect": "it answered with a redirect, which is not followed",
+    "entry-refused": "its entry in the factory file could not be used",
+    "address-refused": "its address is not one the factory sends to",
+    "secret-not-set": "the secret holding its address is not given to the step that sends",
+    "key-not-set": "the secret holding its signing key is not given to the step that sends",
+    "key-too-short": f"its signing key is shorter than {SHORTEST_KEY} characters",
+}
+
+
+def why_words(why: str) -> str:
+    """A reason from a notice, in plain words."""
+    if why.startswith("answered-"):
+        return f"it answered HTTP {why[9:]} each time it was tried"
+    if why.startswith("refused-"):
+        return f"it refused the event (HTTP {why[8:]})"
+    return WORDS.get(why, "it failed")
+
+
+class Sink:
+    """One entry of `events:`, as far as it could be read. `problem` is a reason word when it cannot be sent to."""
+
+    def __init__(self, label: str, key: str, address: str | None = None, secret: str | None = None,
+                 sign_with: str | None = None, only: tuple | None = None, problem: str | None = None, detail: str = ""):
+        self.label, self.key, self.address, self.secret = label, key, address, secret
+        self.sign_with, self.only, self.problem, self.detail = sign_with, only, problem, detail
+
+    def __repr__(self):                                  # never the address
+        return f"Sink({self.label!r})"
+
+
+def named(cfg: dict) -> bool:
+    """Does the factory file name any sink at all? Without one, nothing here does anything."""
+    found = (cfg.get("raw") or {}).get("events")
+    return isinstance(found, list) and bool(found)
+
+
+def address_problem(address) -> str | None:
+    """Why this address is not one the factory sends to, in fixed words that never repeat it; None when it is."""
+    if not isinstance(address, str) or not re.fullmatch(r"[!-~]{1,2048}", address):
+        return "it must be one line of plain printable characters, at most 2,048 of them"
+    try:
+        parts = urllib.parse.urlsplit(address)
+        port = parts.port
+    except ValueError:
+        return "it cannot be read as an address"
+    if parts.scheme != "https":
+        return "only https:// addresses are sent to"
+    if "@" in parts.netloc:
+        return "it holds a user name or password before its host"
+    if parts.fragment or "#" in address:
+        return "it has a # part"
+    host = (parts.hostname or "").rstrip(".")
+    if not host:
+        return "it has no host"
+    if port == 0:
+        return "port 0 is not a port"
+    if host == "localhost" or host.endswith(".localhost"):
+        return "it is this machine"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    ip = getattr(ip, "ipv4_mapped", None) or ip            # ::ffff:127.0.0.1 is 127.0.0.1, whichever Python reads it
+    if ip.is_loopback or ip.is_unspecified:
+        return "it is this machine"
+    if ip.is_link_local:
+        return "it is a link-local address"
+    if ip.is_multicast or ip.is_reserved:
+        return "it is not an address a receiver can have"
+    return None
+
+
+def secret_name_problem(name) -> str | None:
+    if not isinstance(name, str) or not SECRET.fullmatch(name):
+        return "must be a secret's name: letters, digits and _, not starting with a digit"
+    if name.upper().startswith(NOT_A_SECRET):
+        return "names one of GitHub's own, which is never a sink's secret"
+    return None
+
+
+def read_sinks(cfg: dict, environ) -> list[Sink]:
+    """Every entry of `events:`, each a Sink. An entry that cannot be used is kept, with its problem, so that it is
+    reported; the others are sent to as usual. `environ` holds the secrets the step was given."""
+    entries = (cfg.get("raw") or {}).get("events")
+    if not isinstance(entries, list):
+        return []
+    found, keys = [], set()
+    for n, entry in enumerate(entries, 1):
+        label = f"entry {n}"
+
+        def refused(detail, why="entry-refused", label=label, key=f"entry:{n}"):
+            return Sink(label, key, problem=why, detail=detail)
+        if n > MAX_SINKS:
+            found.append(refused(f"at most {MAX_SINKS} sinks are sent to"))
+            continue
+        if not isinstance(entry, dict):
+            found.append(refused("an entry must be a mapping, such as `- sink_secret: FACTORY_SINK_OPS`"))
+            continue
+        unknown = sorted((str(k) for k in entry if k not in ENTRY_KEYS))
+        if unknown:
+            found.append(refused(f"it has a key the sender does not know: {unknown[0][:40]}"))
+            continue
+        if ("sink" in entry) == ("sink_secret" in entry):
+            found.append(refused("it must give exactly one of `sink` (an address) and `sink_secret` (a secret's name)"))
+            continue
+        if "sink_secret" in entry:
+            said = secret_name_problem(entry["sink_secret"])
+            if said:
+                found.append(refused(f"`sink_secret` {said}"))
+                continue
+            label, key = entry["sink_secret"], "secret:" + entry["sink_secret"]
+        else:
+            label, key = label, "address:" + hashlib.sha256(str(entry["sink"]).encode()).hexdigest()[:32]
+        sign_with = entry.get("sign_with")
+        if sign_with is not None:
+            said = secret_name_problem(sign_with)
+            if said:
+                found.append(refused(f"`sign_with` {said}", label=label, key=key))
+                continue
+        only = entry.get("only")
+        if only is not None:
+            if not isinstance(only, list) or not only or not all(isinstance(t, str) for t in only):
+                found.append(refused("`only` must be a list of event types", label=label, key=key))
+                continue
+            strange = [t for t in only if t not in events.TYPES]
+            if strange:
+                found.append(refused(f"`only` names a type the event format does not have: {strange[0][:40]}", label=label, key=key))
+                continue
+            only = tuple(dict.fromkeys(only))
+        if key in keys:
+            found.append(refused("the same sink is named twice", label=label, key=f"entry:{n}"))
+            continue
+        keys.add(key)
+        if "sink_secret" in entry:
+            address = environ.get(entry["sink_secret"]) or ""
+            if not address:
+                found.append(Sink(label, key, problem="secret-not-set", detail=f"{entry['sink_secret']} is not set for the step that sends"))
+                continue
+            said = address_problem(address.strip())
+            if said:
+                found.append(Sink(label, key, problem="address-refused", detail=f"the address in {entry['sink_secret']}: {said}"))
+                continue
+            address = address.strip()
+        else:
+            address = entry["sink"]
+            said = address_problem(address)
+            if said:
+                found.append(Sink(label, key, problem="address-refused", detail=f"its address: {said}"))
+                continue
+        if sign_with is not None:
+            signing = environ.get(sign_with) or ""
+            if not signing:
+                found.append(Sink(label, key, problem="key-not-set", detail=f"{sign_with} is not set for the step that sends"))
+                continue
+            if len(signing) < SHORTEST_KEY:
+                found.append(Sink(label, key, problem="key-too-short", detail=f"the key in {sign_with} is shorter than {SHORTEST_KEY} characters"))
+                continue
+        found.append(Sink(label, key, address=address, secret=entry.get("sink_secret"), sign_with=sign_with, only=only))
+    return found
+
+
+# ── the message ────────────────────────────────────────────────────────────────────────────────────────────────────
+def body_of(event: dict) -> bytes:
+    """The event exactly as `export` writes it, without the line's end."""
+    return json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def signature(key: str, body: bytes) -> str:
+    """The value of X-Factory-Signature-256: `sha256=` and the HMAC-SHA256 of the body, keyed with the key's UTF-8
+    bytes, as 64 small hex digits."""
+    return "sha256=" + hmac.new(key.encode("utf-8"), body, hashlib.sha256).hexdigest()
+
+
+def headers_for(event: dict, body: bytes, key: str | None) -> dict:
+    out = {"Content-Type": "application/json", "User-Agent": f"OpenFactoryFloor-events/{__version__}", "X-Factory-Event-Id": event["id"]}
+    if key:
+        out["X-Factory-Signature-256"] = signature(key, body)
+    return out
+
+
+# ── the transport ──────────────────────────────────────────────────────────────────────────────────────────────────
+def https_post(address: str, body: bytes, headers: dict, timeout: float, connection=None) -> int:
+    """POST once and give the answer's status code. The answer's body is not read. Nothing follows a redirect:
+    http.client never does. The whole try, from connecting to the status line and headers, must end within
+    2 x `timeout` (a server that answers a byte at a time could otherwise hold it far longer)."""
+    parts = urllib.parse.urlsplit(address)
+    target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    make = connection or (lambda host, port, timeout: http.client.HTTPSConnection(host, port, timeout=timeout, context=ssl.create_default_context()))
+    done: dict = {}
+
+    def go():
+        conn = None
+        try:
+            conn = make(parts.hostname, parts.port or 443, timeout)
+            conn.request("POST", target, body=body, headers=headers)
+            done["code"] = conn.getresponse().status
+        except BaseException as e:                  # noqa: BLE001 - handed back to the caller below, by kind only
+            done["error"] = e
+        finally:
+            try:
+                if conn is not None:
+                    conn.close()
+            except Exception:                        # noqa: BLE001
+                pass
+    worker = threading.Thread(target=go, daemon=True)
+    worker.start()
+    worker.join(2 * timeout)
+    if worker.is_alive():
+        raise TimeoutError
+    if "error" in done:
+        raise done["error"]
+    return done["code"]
+
+
+def deliver(post, address: str, body: bytes, headers: dict, sleep=time.sleep) -> str | None:
+    """Try one event at one sink up to TRIES times. None when it was taken (2xx); otherwise why it was not, as a
+    word. A redirect or a refusal (4xx other than 408 and 429) is not tried again: asking again will not mend it."""
+    why = "unreachable"
+    for attempt in range(TRIES):
+        try:
+            code = post(address, body, headers, TIMEOUT)
+        except TimeoutError:
+            why = "timeout"
+        except ssl.SSLError:
+            why = "tls"
+        except Exception:                            # noqa: BLE001 - its words may hold the address: never shown
+            why = "unreachable"
+        else:
+            if not isinstance(code, int):
+                why = "unreachable"
+            elif 200 <= code < 300:
+                return None
+            elif 300 <= code < 400:
+                return "redirect"
+            elif code in (408, 429) or code >= 500:
+                why = f"answered-{code}"
+            else:
+                return f"refused-{code}"
+        if attempt < TRIES - 1:
+            sleep(PAUSES[min(attempt, len(PAUSES) - 1)])
+    return why
+
+
+# ── the memory ─────────────────────────────────────────────────────────────────────────────────────────────────────
+class Memory:
+    """Which event ids each sink has taken, kept in EVENTS_SENT at `place` (keep.Files or keep.Bucket, already the
+    project's own folder). `lost` says how it was found: None (read), "missing" (nothing kept: a first run, or a
+    memory lost), or "unreadable" (something is there that this code did not write, or cannot read)."""
+
+    def __init__(self, place):
+        self.place, self.lost = place, None
+        self.data = {"format": FORMAT, "finished": None, "sinks": {}}
+        try:
+            text = place.load(EVENTS_SENT)
+        except keep.KeepError:
+            self.lost = "unreadable"
+            return
+        if text is None:
+            self.lost = "missing"
+            return
+        try:
+            held = json.loads(text)
+        except (ValueError, RecursionError):
+            self.lost = "unreadable"
+            return
+        if not self.well_made(held):
+            self.lost = "unreadable"
+            return
+        self.data = held
+
+    @staticmethod
+    def well_made(held) -> bool:
+        if not isinstance(held, dict) or held.get("format") != FORMAT or not isinstance(held.get("sinks"), dict):
+            return False
+        if held.get("finished") is not None and not events.is_time(held["finished"]):
+            return False
+        for key, sink in held["sinks"].items():
+            if not isinstance(key, str) or not isinstance(sink, dict) or not events.is_time(sink.get("since")) \
+                    or not isinstance(sink.get("ids"), dict) or not all(isinstance(k, str) and events.is_time(v) for k, v in sink["ids"].items()):
+                return False
+        return True
+
+    def sink(self, key: str, now: str) -> dict:
+        return self.data["sinks"].setdefault(key, {"since": now, "ids": {}})
+
+    def taken(self, key: str, event_id: str) -> bool:
+        return event_id in ((self.data["sinks"].get(key) or {}).get("ids") or {})
+
+    def note(self, key: str, event: dict, now: str) -> None:
+        self.sink(key, now)["ids"][event["id"]] = event["time"][:19] + "Z"
+
+    def tidy(self, keys: list[str], now: datetime.datetime) -> None:
+        """Forget sinks no longer named, ids of events older than KEPT_DAYS, and all but the newest MAX_KEPT."""
+        cutoff = (now - datetime.timedelta(days=KEPT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.data["sinks"] = {k: v for k, v in self.data["sinks"].items() if k in keys}
+        for sink in self.data["sinks"].values():
+            ids = sorted(((t, i) for i, t in sink["ids"].items() if t >= cutoff), reverse=True)[:MAX_KEPT]
+            sink["ids"] = {i: t for t, i in ids}
+
+    def save(self) -> str | None:
+        """Keep it. None when kept; otherwise why not, in words safe to show."""
+        try:
+            self.place.save(EVENTS_SENT, json.dumps(self.data, separators=(",", ":"), sort_keys=True))
+        except keep.KeepError as e:
+            return str(e)
+        return None
+
+
+# ── sending ────────────────────────────────────────────────────────────────────────────────────────────────────────
+def send(found: list[dict], sinks: list[Sink], memory: Memory, now: datetime.datetime, post=https_post, sleep=time.sleep,
+         environ=None, clock=None) -> dict:
+    """Send each event in `found` (in order of time) to each sink that has not taken it. Never raises for a sink.
+    The answer says what was sent and what failed: {"sent": {label: count}, "failed": [{sink, when, why, detail}],
+    "waiting": {label: count left for the next run}, "memory": None or how it was found, "kept": None or why not}."""
+    environ = environ if environ is not None else {}
+    clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    oldest = (now - datetime.timedelta(days=OLDEST_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    report = {"as_of": stamp, "sent": {}, "failed": [], "waiting": {}, "skipped": 0, "memory": memory.lost, "kept": None}
+    good = [e for e in found if not events.problems(e) and EVENT_ID.fullmatch(e["id"]) and len(body_of(e)) <= LARGEST_BODY]
+    report["skipped"] = len(found) - len(good)
+    for sink in sinks:
+        if sink.problem:
+            report["failed"].append({"sink": sink.label, "when": stamp, "why": sink.problem, "detail": sink.detail})
+            continue
+        memory.sink(sink.key, stamp)
+        wanted = [e for e in good if (not sink.only or e["type"] in sink.only) and e["time"][:19] + "Z" >= oldest
+                  and not memory.taken(sink.key, e["id"])]
+        key = environ.get(sink.sign_with) if sink.sign_with else None
+        sent = 0
+        for event in wanted[:PER_RUN]:
+            body = body_of(event)
+            why = deliver(post, sink.address, body, headers_for(event, body, key), sleep)
+            if why:
+                report["failed"].append({"sink": sink.label, "when": clock().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                         "why": why, "detail": why_words(why)})
+                break
+            memory.note(sink.key, event, stamp)
+            sent += 1
+        report["sent"][sink.label] = sent
+        report["waiting"][sink.label] = len(wanted) - sent
+    memory.tidy([s.key for s in sinks], now)          # a sink that could not be sent to this time keeps what it took
+    memory.data["finished"] = stamp
+    report["kept"] = memory.save()
+    return report
+
+
+def told(report: dict, in_actions: bool) -> list[str]:
+    """What a run says, line by line: plain sentences, and in GitHub Actions a notice for each failure, which the
+    status report reads. No address, key or body is in any of them."""
+    lines = []
+    if report["memory"]:
+        lines.append("No memory of what was sent was found, so every sink is sent what the look-back holds; a receiver keeps one event for each id."
+                     if report["memory"] == "missing" else
+                     "The memory of what was sent could not be read, so every sink is sent what the look-back holds; a receiver keeps one event for each id.")
+    for label, count in report["sent"].items():
+        left = report["waiting"].get(label) or 0
+        lines.append(f"{label}: {count} event{'s' if count != 1 else ''} sent" + (f", {left} left for the next run." if left else "."))
+    for failed in report["failed"]:
+        lines.append(f"{failed['sink']}: not sent: {failed['detail']}. The next run tries again.")
+    if report["skipped"]:
+        lines.append(f"{report['skipped']} event{'s' if report['skipped'] != 1 else ''} not sent: not well formed, or too large.")
+    if report["kept"]:
+        lines.append(f"What was sent could not be remembered: {report['kept']} The next run may send some events again.")
+    if in_actions:
+        for failed in report["failed"]:
+            if LABEL.fullmatch(failed["sink"]) and WHY.fullmatch(failed["why"]):
+                lines.append(f"::warning title={NOTICE}::sink={failed['sink'].replace(' ', '-')} failed={failed['when']} why={failed['why']}")
+        if report["memory"]:
+            lines.append(f"::warning title={NOTICE}::memory={report['memory']} at={report['as_of']}")
+    return lines
+
+
+# ── what the status report says ────────────────────────────────────────────────────────────────────────────────────
+def reported(gh) -> dict | None:
+    """What the newest successful run of the starter's sending workflow said: {"run": its page, "as_of": when it
+    ended, "failed": [{sink, when, why, words}], "memory": None or how it was found}. None when there is no such
+    run, or it cannot be read (the token may not read Actions): the status report then says nothing about sending."""
+    try:
+        listed = gh.get(f"actions/workflows/{WORKFLOW}/runs?status=success&per_page=1")
+        runs = [r for r in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or [] if isinstance(r, dict) and type(r.get("id")) is int]
+        if not runs:
+            return None
+        run = runs[0]
+        jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=20") or {}).get("jobs") or [] if isinstance(j, dict) and type(j.get("id")) is int]
+        out = {"run": run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None,
+               "as_of": run.get("updated_at") if events.is_time(run.get("updated_at")) else None, "failed": [], "memory": None}
+        for job in jobs:
+            notes = gh.get(f"check-runs/{job['id']}/annotations?per_page=50")
+            for note in notes if isinstance(notes, list) else []:
+                if not isinstance(note, dict) or note.get("title") != NOTICE:
+                    continue
+                message = str(note.get("message") or "").strip()
+                m = SAID.match(message)
+                if m and events.is_time(m.group(2)):
+                    out["failed"].append({"sink": m.group(1).replace("-", " ") if m.group(1).startswith("entry-") else m.group(1),
+                                          "when": m.group(2), "why": m.group(3), "words": why_words(m.group(3))})
+                lost = LOST.match(message)
+                if lost:
+                    out["memory"] = lost.group(1)
+        return out
+    except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError, AttributeError):
+        return None
+
+
+def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
+        context: str | None = None, now: datetime.datetime | None = None, post=None, sleep=None) -> tuple[int, list[str]]:
+    """`send`, from the factory file to the lines it prints: (exit code, lines). With no sink named, GitHub is not
+    read and nothing is kept. A sink's failure is not a failure of the command; GitHub's is (code 2), and then
+    nothing is sent."""
+    if not named(cfg):
+        return 0, ["The factory file names no sink under `events:`, so nothing was sent."]
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        found = events.export(gh, cfg, numbers, max(1, limit), since, **({"context": context} if context else {}), recorded=recorded)
+        if not numbers:
+            found += events.export_releases(gh, cfg, max(1, limit), recorded=recorded)
+    except urllib.error.HTTPError as e:
+        return 2, [f"GitHub refused a request (HTTP {e.code}); nothing was sent."]
+    except (urllib.error.URLError, OSError, ValueError):
+        return 2, ["GitHub could not be reached, or its answer could not be read; nothing was sent."]
+    unique: dict = {}
+    for e in sorted(found, key=lambda e: e.get("time") or ""):
+        unique.setdefault(e.get("id"), e)
+    report = send(list(unique.values()), read_sinks(cfg, environ), Memory(place), now, post=post or https_post, sleep=sleep or time.sleep, environ=environ)
+    return 0, told(report, environ.get("GITHUB_ACTIONS") == "true")

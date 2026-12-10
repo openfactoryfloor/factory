@@ -113,12 +113,14 @@ WHY = re.compile(r"[a-z]+(?:-[a-z0-9]+)*")
 SAID = re.compile(r"sink=(entry-[0-9]{1,2}|[A-Za-z_][A-Za-z0-9_]{0,99}) failed=([0-9TZ:-]{20}) why=([a-z0-9-]{1,40})\Z")
 LOST = re.compile(r"memory=(missing|unreadable) at=([0-9TZ:-]{20})\Z")
 FLOOR = re.compile(r"text-floor=([0-9TZ:-]{20})\Z")
+NO_INTENT = re.compile(r"no-intent=([0-9]{1,4}) at=([0-9TZ:-]{20})\Z")
 LEFT = re.compile(r"left=([0-9]{1,7}) why=(time-limit|per-run-limit) at=([0-9TZ:-]{20})\Z")
 
 # Sending from inside the job that made the events (`send --own`): seconds, in a job already running.
 BUNDLE = "FACTORY_EVENTS"        # one secret holding every sink's secrets, a NAME=value line each
 SENT_NOTICE = "factory-events-sent"
 SENDING_NOTICE = "factory-events-sending"   # printed BEFORE a job sends to its text sinks: what it is about to say
+UNSENT_NOTICE = "factory-events-unsent"     # printed AFTER: of that, what surely did not arrive (refused, an error answer, not tried)
 IN_JOB_TRIES = 1                 # one try: what a sink does not take now, the next sweep sends
 IN_JOB_WORST = IN_JOB_TRIES * 2 * TIMEOUT          # 10 s: the longest one event to one sink can take in a job
 IN_JOB_BUDGET = 30               # seconds: no event is begun in a job that could end later than this
@@ -600,6 +602,9 @@ def told(report: dict, in_actions: bool) -> list[str]:
         lines.append(f"{failed['sink']}: not sent: {failed['detail']}. The next run tries again.")
     if report["skipped"]:
         lines.append(f"{report['skipped']} event{'s' if report['skipped'] != 1 else ''} not sent: not well formed, or too large.")
+    if report.get("no_intent"):
+        lines.append(f"None of the {report['no_intent']} gate or reviewer runs read said what it would tell a channel: give those jobs the secret "
+                     "FACTORY_EVENTS (`events:` under `secrets:` in their workflows), or a channel is never told that a change needs a person's review.")
     if report.get("text_floor"):
         lines.append(f"Channels (text sinks) were sent nothing dated before {report['text_floor']}, as there was no memory of what they had been sent: nothing is said twice.")
     left = sum(report["waiting"].values())
@@ -617,6 +622,8 @@ def told(report: dict, in_actions: bool) -> list[str]:
             lines.append(f"::warning title={NOTICE}::memory={report['memory']} at={report['as_of']}")
         if report.get("text_floor"):
             lines.append(f"::warning title={NOTICE}::text-floor={report['text_floor']}")
+        if report.get("no_intent"):
+            lines.append(f"::warning title={NOTICE}::no-intent={report['no_intent']} at={report['as_of']}")
         if report.get("left") in ("time-limit", "per-run-limit"):
             lines.append(f"::warning title={NOTICE}::left={left} why={report['left']} at={report['as_of']}")
     return lines
@@ -670,7 +677,7 @@ def reported(gh) -> dict | None:
         if good is None:
             found = gh.get(f"actions/workflows/{WORKFLOW}/runs?status=success&per_page=1")
             good = next((r for r in (found.get("workflow_runs") if isinstance(found, dict) else None) or [] if isinstance(r, dict) and type(r.get("id")) is int), None)
-        out = {"run": None, "as_of": None, "failed": [], "memory": None, "left": None, "trouble": trouble, "text_floor": None}
+        out = {"run": None, "as_of": None, "failed": [], "memory": None, "left": None, "trouble": trouble, "text_floor": None, "no_intent": 0}
         if good is None:
             return out if trouble else None
         out["run"] = good.get("html_url") if str(good.get("html_url") or "").startswith("https://") else None
@@ -689,6 +696,9 @@ def reported(gh) -> dict | None:
                 lost = LOST.match(message)
                 if lost:
                     out["memory"] = lost.group(1)
+                quiet = NO_INTENT.match(message)
+                if quiet:
+                    out["no_intent"] = int(quiet.group(1))
                 floor = FLOOR.match(message)
                 if floor and events.is_time(floor.group(1)):
                     out["text_floor"] = floor.group(1)
@@ -707,8 +717,10 @@ def server_of(environ) -> str:
 
 
 def last_good_run(gh, environ) -> str | None:
-    """When the newest successful run of the sending workflow (not this one) began, less the minute it held back:
-    what was dated before then, it had the chance to send. None when that cannot be read."""
+    """When the newest successful run of the sending workflow (not this one) ended: nothing it sent was dated later,
+    whatever it waited for or held back. A text sink with no memory is sent nothing dated before then (what came
+    between that run's last-minute hold-back and its end may be missed: missing one is better than saying it twice).
+    None when that cannot be read."""
     try:
         listed = gh.get(f"actions/workflows/{WORKFLOW}/runs?status=success&per_page=5")
     except Exception:                                # noqa: BLE001 - then nothing dated before now is sent to a text sink
@@ -717,10 +729,9 @@ def last_good_run(gh, environ) -> str | None:
     for one in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or []:
         if not isinstance(one, dict) or str(one.get("id")) == mine:
             continue
-        began = one.get("run_started_at") or one.get("created_at")
-        if events.is_time(began):
-            at = datetime.datetime.strptime(began[:19], "%Y-%m-%dT%H:%M:%S") - datetime.timedelta(seconds=events.SETTLE_SECONDS)
-            return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        ended = one.get("updated_at")
+        if events.is_time(ended):
+            return ended[:19] + "Z"
     return None
 
 
@@ -921,7 +932,8 @@ def own(gh, cfg: dict, environ, set_file: str, now: datetime.datetime | None = N
             return 0, early + ["GitHub could not be read just now; the next sweep sends this job's events."]
         found += got
     ours = [e for e in found if made.get(e["id"]) == mine and not crowded(e, found, made, mine) and not unproven(e)]
-    intend({s.key: {e["id"] for e in ours if s.wants(e)} for s in sinks if s.text and not s.problem})
+    intended = {s.key: {e["id"] for e in ours if s.wants(e)} for s in sinks if s.text and not s.problem}
+    intend(intended)
     memory = Memory(Unkept())
     memory.lost = None
     for s in sinks:
@@ -938,10 +950,17 @@ def own(gh, cfg: dict, environ, set_file: str, now: datetime.datetime | None = N
         if taken and key:
             said = f"run={mine.rsplit('/', 1)[1]} " + " ".join(taken)
             lines.append(f"::notice title={SENT_NOTICE}::{said} sig={notice_signature(key, said)}")
+        # Of what this run said it was about to say to a text sink, what surely did not arrive: refused, answered with
+        # an error, or never tried. The sweep may say exactly those. A send that may have arrived is not among them.
+        unsent = {k: ids - set((memory.data["sinks"].get(k) or {}).get("ids") or {}) for k, ids in intended.items()}
+        if key and any(unsent.values()):
+            said = f"run={mine.rsplit('/', 1)[1]}" + "".join(f" {k}={','.join(sorted(v))}" for k, v in sorted(unsent.items()) if v)
+            lines.append(f"::notice title={UNSENT_NOTICE}::{said} sig={notice_signature(key, said)}")
     return 0, early + lines
 
 
-def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list[Sink], stamp: str, key: bytes | None = None) -> int:
+def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list[Sink], stamp: str, key: bytes | None = None,
+                  seen: dict | None = None) -> int:
     """For a sweep: write into the memory what the jobs sent themselves (`own`), from the notices each left. Only the
     runs that made an event some sink has not taken are read (each: its jobs, of every attempt, and their notices),
     the newest MAX_RUNS_READ of them, and a notice counts only for events made by the run it is on. Returns the
@@ -954,6 +973,11 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
     was about to say is taken, whether or not it arrived; and when no such notice of the run could be read (the run
     was not read, could not be, or left none: its step may have been cut off after sending), every event that run
     made is taken for text sinks too, and so never said by the sweep. Missing one is better than saying it twice.
+    What a run's `factory-events-unsent` notice says surely did not arrive (and its sending notice named) is not
+    taken: the sweep says it. Without that notice, nothing is freed.
+
+    `seen`, when given, is filled with how many runs were read, and how many of them left a sending notice: a
+    project that names a text sink but does not give its gate and reviewer jobs the secret leaves none.
 
     A notice counts only when it is signed with `key` (notice_key): an unsigned or wrongly signed one, which
     anything able to write an annotation could make, never stops a send to a JSON sink. Without the key, nothing is
@@ -967,7 +991,7 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
         m = runs.match(made.get(e["id"]) or "")
         if m and any(not memory.taken(k, e["id"]) for k in keys):
             wanted.setdefault(int(m.group(1)), set()).add(e["id"])
-    read, intended = 0, {}                           # intended: {run: {text sink key: ids}} for the runs whose notice was read
+    read, intended, unsent = 0, {}, {}               # intended: {run: {text sink key: ids}} for the runs whose notice was read
     for ident in sorted(wanted, reverse=True)[:MAX_RUNS_READ] if key else []:
         try:
             jobs = [j for j in (gh.get(f"actions/runs/{ident}/jobs?filter=all&per_page=50") or {}).get("jobs") or []
@@ -982,7 +1006,7 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
         for note in notes:
             message = str(note.get("message") or "").strip()
             title = note.get("title")
-            m = (SENT_SAID if title == SENT_NOTICE else INTENT_SAID if title == SENDING_NOTICE else None)
+            m = (SENT_SAID if title == SENT_NOTICE else INTENT_SAID if title in (SENDING_NOTICE, UNSENT_NOTICE) else None)
             m = m.match(message) if m else None
             if not m or int(m.group(2)) != ident or not hmac.compare_digest(m.group(4), notice_signature(key, m.group(1))):
                 continue
@@ -996,11 +1020,16 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
                             memory.note(sink_key, by_id[i], stamp)
                 if title == SENDING_NOTICE and sink_key in text_keys:
                     intended[ident].setdefault(sink_key, set()).update(ids.split(","))
+                if title == UNSENT_NOTICE and sink_key in text_keys:
+                    unsent.setdefault(ident, {}).setdefault(sink_key, set()).update(ids.split(","))
     for ident, ids in wanted.items():
         for i in ids:
             for k in text_keys:
-                if ident not in intended or i in intended[ident].get(k, ()):
+                freed = i in unsent.get(ident, {}).get(k, ())         # counts only beside the sending notice that named it
+                if ident not in intended or (i in intended[ident].get(k, ()) and not freed):
                     memory.note(k, by_id[i], stamp)
+    if seen is not None:
+        seen.update({"runs": read, "said": len(intended)})
     return read
 
 
@@ -1069,10 +1098,14 @@ def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: 
         for sink in sinks:
             if not sink.problem:
                 memory.sink(sink.key, floor if sink.text and floor else recorded)
-        taken_in_jobs(gh, memory, list(unique.values()), made, sinks, recorded, notice_key(environ))
+        seen: dict = {}
+        taken_in_jobs(gh, memory, list(unique.values()), made, sinks, recorded, notice_key(environ), seen)
         report = send(list(unique.values()), sinks, memory, now, post=post or https_post, sleep=sleep or time.sleep,
                       environ=values, ticks=ticks or time.monotonic, began=began, repo=gh.repo, server=server_of(environ))
         report["text_floor"] = floor
+        # A text sink, runs of the gate or the reviewer read, and not one of them said what it would tell a channel:
+        # those jobs are not given FACTORY_EVENTS, and a channel is never told a review it needs.
+        report["no_intent"] = seen.get("runs", 0) if any(s.text and not s.problem for s in sinks) and seen.get("runs") and not seen.get("said") else 0
     except (Stopped, KeyboardInterrupt):
         memory.save()
         return 1, ["Stopped part-way. What each sink took before then is remembered, and the next run sends the rest."]

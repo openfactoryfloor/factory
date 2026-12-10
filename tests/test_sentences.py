@@ -117,8 +117,8 @@ class ClosedRequests(unittest.TestCase):
         return Hub()
 
     @staticmethod
-    def issue(number, repo=REPO, closer=None):
-        return {"number": number, "repository": {"nameWithOwner": repo}, "timelineItems": {"nodes": [{"closer": closer}] if closer else []}}
+    def issue(number, repo=REPO, closer=None, closed=True):
+        return {"number": number, "closed": closed, "repository": {"nameWithOwner": repo}, "timelineItems": {"nodes": [{"closer": closer}] if closer else []}}
 
     def test_only_issues_this_merge_closed_in_this_repository(self):
         nodes = [self.issue(31, closer={"__typename": "PullRequest", "number": 12}),
@@ -126,7 +126,8 @@ class ClosedRequests(unittest.TestCase):
                  self.issue(33, closer={"__typename": "PullRequest", "number": 99}),         # named here, closed by another
                  self.issue(34),                                                               # named here, still open
                  self.issue(35, repo="other/repo", closer={"__typename": "PullRequest", "number": 12}),
-                 self.issue(36, repo="EXAMPLE/Shop", closer={"__typename": "PullRequest", "number": 12})]
+                 self.issue(36, repo="EXAMPLE/Shop", closer={"__typename": "PullRequest", "number": 12}),
+                 self.issue(37, closer={"__typename": "PullRequest", "number": 12}, closed=False)]               # reopened since
         self.assertEqual(events.closed_requests(self.hub(nodes), 12), [31, 32, 36])
         self.assertEqual(events.closed_requests(self.hub(nodes, merged=False), 12), [])
         self.assertEqual(events.closed_requests(FakeGitHub(), 12), [])                         # a client that cannot ask GraphQL
@@ -210,9 +211,10 @@ class TextSinks(unittest.TestCase):
     def test_with_no_memory_nothing_before_the_last_good_run_is_said(self):
         self.name_the_sink()
         path = pathlib.Path(self.dir.name) / "example" / "shop" / sinks.EVENTS_SENT
-        for runs, said in (([{"id": 9, "run_started_at": "2026-01-15T12:10:00Z"}], True),           # the hold (12:30) came after it
-                           ([{"id": 9, "run_started_at": "2026-01-15T12:40:00Z"}], False),          # that run could have said it
-                           ([{"id": 9, "run_started_at": "2026-01-15T12:30:40Z"}], True),           # it held back the minute the hold (12:30:10) was in
+        for runs, said in (([{"id": 9, "updated_at": "2026-01-15T12:10:00Z"}], True),               # the hold (12:30:10) came after it ended
+                           ([{"id": 9, "updated_at": "2026-01-15T12:40:00Z"}], False),              # that run could have said it
+                           ([{"id": 9, "updated_at": "2026-01-15T12:30:20Z"}], False),              # ended after the hold: it may have said it
+                           ([{"id": 9, "updated_at": "2026-01-15T12:30:05Z"}], True),               # ended just before the hold
                            (None, False)):                                                         # cannot tell: nothing before now
             with self.subTest(runs=runs):
                 path.unlink(missing_ok=True)
@@ -279,8 +281,8 @@ class InJobAndSweep(JobBase):
         for key in ("secret:FACTORY_SINK_OPS", "address:" + hashlib.sha256(b"https://events.example.com/json").hexdigest()[:32]):
             memory.sink(key, "2026-01-01T00:00:00Z")
         memory.save()
-        sinks.run(Annotated(prs=list(history.prs.values()), statuses=history.statuses, comments=history.comments), self.cfg, self.place,
-                  self.ENV, now=datetime.datetime(2026, 2, 1, tzinfo=datetime.timezone.utc), post=got, sleep=lambda s: None)
+        _, self.lines = sinks.run(Annotated(prs=list(history.prs.values()), statuses=history.statuses, comments=history.comments), self.cfg, self.place,
+                                  {**self.ENV, "GITHUB_ACTIONS": "true"}, now=datetime.datetime(2026, 2, 1, tzinfo=datetime.timezone.utc), post=got, sleep=lambda s: None)
         return got
 
     def own_said(self):
@@ -324,6 +326,89 @@ class InJobAndSweep(JobBase):
         swept = self.sweep([{"title": "factory-events-sending", "message": f"{said} sig={'0' * 64}"}])
         self.assertEqual([g for g in swept.got if g[0] == HIDDEN], [])            # unsigned: as if no notice, nothing said to the channel
         self.assertTrue([g for g in swept.got if g[0] != HIDDEN])
+
+
+class JobThenTwoSweeps(InJobAndSweep):
+    """Whatever the channel answers the job, the sentence is said once at most, and said by the sweep when it surely
+    did not arrive."""
+
+    def notes_of(self, lines):
+        return [{"title": line.split("::")[1].split("title=")[1], "message": line.split("::", 2)[2]} for line in lines if line.startswith("::notice")]
+
+    def told(self, answer, drop_unsent=False):
+        printed, got = [], Receiver({HIDDEN: answer})
+        _, said = self.own(own_history(), got, say=printed.append)
+        notes = [n for n in self.notes_of(printed + said) if not (drop_unsent and n["title"] == "factory-events-unsent")]
+        by_job = len([g for g in got.got if g[0] == HIDDEN])
+        first = len([g for g in self.sweep(notes).got if g[0] == HIDDEN])
+        second = len([g for g in self.sweep(notes).got if g[0] == HIDDEN])
+        return by_job, first, second, notes
+
+    def test_each_kind_of_answer_through_a_job_and_two_sweeps(self):
+        for answer, expected in ((200, (1, 0, 0)), (500, (1, 1, 0)), (429, (1, 1, 0)), (404, (1, 1, 0)), (ConnectionRefusedError, (1, 1, 0)),
+                                 (TimeoutError, (1, 0, 0)), (ConnectionResetError, (1, 0, 0))):
+            with self.subTest(answer=answer):
+                self.setUp()
+                by_job, first, second, notes = self.told(answer)
+                self.assertEqual((by_job, first, second), expected)
+                self.assertEqual(any(n["title"] == "factory-events-unsent" for n in notes), expected[1] == 1)
+
+    def test_without_the_second_notice_nothing_is_freed(self):
+        self.assertEqual(self.told(500, drop_unsent=True)[:3], (1, 0, 0))
+
+    def test_a_forged_or_unbound_unsent_notice_frees_nothing(self):
+        printed, got = [], Receiver({HIDDEN: TimeoutError})       # doubtful: must never be freed
+        _, said = self.own(own_history(), got, say=printed.append)
+        notes = self.notes_of(printed + said)
+        intent = [n for n in notes if n["title"] == "factory-events-sending"][0]["message"]
+        ids = intent.split("=", 2)[2].split(" sig=")[0]
+        key = sinks.notice_key(self.ENV)
+        for message in (f"run=777 secret:FACTORY_SINK_OPS={ids} sig={'0' * 64}",
+                        f"run=555 secret:FACTORY_SINK_OPS={ids} sig={sinks.notice_signature(key, f'run=555 secret:FACTORY_SINK_OPS={ids}')}"):
+            self.setUp()
+            got = self.sweep(notes + [{"title": "factory-events-unsent", "message": message}])
+            self.assertEqual([g for g in got.got if g[0] == HIDDEN], [])
+
+    def test_a_project_that_does_not_give_its_review_jobs_the_secret_is_told(self):
+        self.sweep([])
+        self.assertTrue(any("give those jobs the secret FACTORY_EVENTS" in line for line in self.lines))
+        notice = [line for line in self.lines if "no-intent=" in line]
+        self.assertEqual(len(notice), 1)
+        found = sinks.reported(type("A", (), {"get": staticmethod(lambda path: {"workflow_runs": [{"id": 5, "conclusion": "success", "updated_at": "2026-02-01T00:02:00Z"}]}
+                                                                  if path.startswith("actions/workflows/") else {"jobs": [{"id": 9}]} if "/jobs" in path
+                                                                  else [{"title": "factory-events", "message": notice[0].split("::", 2)[2]}])})())
+        self.assertEqual(found["no_intent"], 2)                                   # the two runs read (777 and 555)
+        from factory import status
+        self.assertIn("CHANNELS ARE NOT TOLD WHAT THE REVIEW JOBS MAKE", " ".join(status.sending_lines(found)))
+        self.setUp()
+        printed, said, _ = self.own_said()
+        self.sweep(self.notes_of(printed + said))
+        self.assertFalse(any("no-intent=" in line for line in self.lines))
+
+
+class Uncaught(unittest.TestCase):
+    def test_the_server_address_is_used_only_when_plain(self):
+        self.assertEqual(sinks.server_of({"GITHUB_SERVER_URL": "https://github.example.com"}), "https://github.example.com")
+        self.assertEqual(sentences.link({"change": {"number": 3}}, REPO, "https://github.example.com"), "https://github.example.com/example/shop/pull/3")
+        for bad in ("http://github.example.com", "https://github.example.com/", "https://GITHUB.example.com", "https://a b", ""):
+            self.assertEqual(sinks.server_of({"GITHUB_SERVER_URL": bad}), "https://github.com", bad)
+            self.assertIsNone(sentences.link({"change": {"number": 3}}, REPO, bad), bad)
+
+    def test_at_most_ten_numbers_are_named(self):
+        event = {"type": "shipment.held", "line": "api", "carries": list(range(1, 13))}
+        self.assertEqual(sentences.words(event), "A release on the api line is waiting for a person to release it: it carries changes #1, #2, #3, #4, #5, #6, #7, #8, #9, #10 and 2 more.")
+        self.assertEqual(sentences.words({**event, "carries": [7]}), "A release on the api line is waiting for a person to release it: it carries change #7.")
+
+    def test_a_failed_requests_read_gives_none(self):
+        import urllib.error
+
+        class Down(FakeGitHub):
+            def graphql(self, query, variables):
+                raise urllib.error.URLError("down")
+        gh = Down(prs=[pull(12, state="closed", merged_at="2026-01-15T13:00:00Z", closed_at="2026-01-15T13:00:00Z")])
+        self.assertEqual(events.closed_requests(gh, 12), [])
+        merged = [e for e in events.export(gh, config.parse(rel.RULES), recorded="2026-02-01T00:00:00Z", requests=True) if e["type"] == "change.merged"][0]
+        self.assertNotIn("requests", merged["data"]["factory"])
 
 
 class InJobMatchesExport(JobBase):

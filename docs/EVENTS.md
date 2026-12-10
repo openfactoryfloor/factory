@@ -205,15 +205,15 @@ events:
 
 The body is then exactly `{"text": "<one sentence>"}` and nothing else, with the same headers as any sink: `X-Factory-Event-Id`, and with `sign_with` the signature of that body.
 
-**Which products take this body as it is.** Checked against each product's own documentation in December 2026. No product has code of its own here.
+**Which products take this body as it is.** Checked against each product's own documentation on 10 December 2026, on the pages linked. No product has code of its own here.
 
 | Product | Takes `{"text": ...}` as it is? |
 |---|---|
-| Slack incoming webhooks | Yes: the documented body is `{"text": "Hello, world."}`, with `Content-Type: application/json`. A plain address in the text is made a link |
-| Google Chat incoming webhooks | Yes: the documented body is `{"text": "..."}` |
-| Mattermost incoming webhooks | Yes: `{"text": "..."}` with `Content-Type: application/json` |
-| Microsoft Teams (Workflows webhooks) | Not as it is. Office 365 connectors, which took a plain text body, were retired in May 2026. A Workflows webhook posts Adaptive Card or MessageCard payloads; a workflow you build yourself can read the `text` field and post it |
-| Discord webhooks | No: the message goes in `content`, and a body with none of `content`, `embeds`, `components`, `file` or `poll` is refused |
+| [Slack incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks) ([formatting](https://docs.slack.dev/messaging/formatting-message-text)) | Yes: the documented body is `{"text": "Hello, world."}`, with `Content-Type: application/json`. A plain address in the text is made a link |
+| [Google Chat incoming webhooks](https://developers.google.com/workspace/chat/quickstart/webhooks) | Yes: the documented body is `{"text": "..."}` |
+| [Mattermost incoming webhooks](https://docs.mattermost.com/developers/integrate/webhooks/incoming) | Yes: `{"text": "..."}` with `Content-Type: application/json` |
+| [Microsoft Teams (Workflows webhooks)](https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks-and-connectors/how-to/add-incoming-webhook) | Not as it is. Office 365 connectors, which took a plain text body, were retired in May 2026. A Workflows webhook posts Adaptive Card or MessageCard payloads; a workflow you build yourself can read the `text` field and post it |
+| [Discord webhooks](https://docs.discord.com/developers/resources/webhook) | No: the message goes in `content`, and a body with none of `content`, `embeds`, `components`, `file` or `poll` is refused |
 | Zapier, Make, n8n | They take any JSON. Use the event itself (no `as`) to have every field, or `as: text` for a sentence to pass on |
 
 **What a channel is sent.** With no `only`, a text sink is sent what a person must act on and what they were waiting for, not every status. That is `action.needed`, `shipment.held`, `shipment.landed`, `shipment.rolled_back` and `change.merged`, and a release or watch that went wrong (a `station.finished` on a line that failed or could not tell). Waits for a review, passes, new commits and test results are left out: in a busy project they would drown the rest. `only` names exactly what is sent, except that the types below that say nothing are never sent. These are the sentences, with the numbers made up:
@@ -253,17 +253,20 @@ The body is then exactly `{"text": "<one sentence>"}` and nothing else, with the
 - The number comes from GitHub's GraphQL field `closingIssuesReferences` on the pull request, and counts only when GitHub's own record of the issue's close names this pull request or its merge commit as what closed it, in this repository. Nothing is read from the description itself.
 - So a pull request's author can make the sentence name an issue of this repository that GitHub closed because their change was merged: the same issue GitHub itself says the merge closed.
 - They cannot make it name an issue in another repository, an issue the merge did not close, or a pull request.
+- An issue reopened since is not named: it is not done, whatever closed it once. The issue is read when the event is written, so one reopened after a channel was told is not taken back.
 - `send` always asks for it; `export --requests` writes it too, and a plain `export` does not. It is one more request to GitHub for each merged change.
+- **It needs leave to read issues.** GitHub's GraphQL API answers for an issue only to a token that may read issues, so the sweep's starter job has `issues: read`, and that is the only place it is needed: the gate's and the reviewer's jobs never write `change.merged` or `shipment.landed`. When the read is refused or fails, the field is left out and the sentence names no request; nothing wrong is said.
 - The event's id does not change. An export with it and one without it give the same event with and without this one field: see [What stays the same between exports](#what-stays-the-same-between-exports-and-what-does-not).
 
 **Said once, or not at all.** A JSON sink is sent an event at least once; a text sink at most once, because missing one is better than saying it twice.
 - A text sink is never sent anything dated before it was named.
-- With no memory of what was sent, it is sent nothing dated before the last successful run of the sending workflow, less the minute that run held back. When that cannot be read, nothing dated before now. The run says so in a notice, and the status report repeats it under "Sending events".
+- With no memory of what was sent, it is sent nothing dated before the moment the last successful run of the sending workflow ended (nothing that run sent was dated later). When that cannot be read, nothing dated before now. The run says so in a notice, and the status report repeats it under "Sending events". What happened between that run's last-minute hold-back and its end may then be missed: missing one is better than saying it twice.
 - Each sentence is written down in the memory before it is sent, and the memory is kept at once.
-- A send that may have arrived (no answer in time, or the connection broke after it was made) is not tried again and not sent again. A send that surely did not arrive (refused, an error answer, nothing reached) is tried again by the next run.
-- The job and the sweep never both say the same thing to a text sink. Before a job sends to a text sink, it leaves a signed notice, `factory-events-sending`, of what it is about to say, even when that is nothing. The sweep never says what such a notice lists.
+- A send that may have arrived (no answer in time, or the connection broke after it was made) is never tried again, by that run or any other. A send that surely did not arrive (the connection refused, a name that could not be looked up, or an answer of 4xx or 5xx) is tried again: by the next run of the sweep, whether the sweep or a job made the try, as below.
+- The job and the sweep never both say the same thing to a text sink. Before a job sends to a text sink, it leaves a signed notice, `factory-events-sending`, of what it is about to say, even when that is nothing. After its one try it leaves a second signed notice, `factory-events-unsent`, of what of that surely did not arrive (refused, an error answer, or not tried in its time). The sweep never says what the first notice lists, except exactly what the second frees. A doubtful send is never in the second. Without the second notice (the step was cut off), nothing is freed.
 - When the sweep can read no such notice for the run that made an event, it says nothing of that run's events to a text sink. That covers a run that was not read, could not be read, or whose step was cut off before it could leave one.
 - So a status set by the gate's half-hourly sweep, which sends nothing itself, is never told to a channel.
+- **Give the gate and the reviewer the secret.** A channel hears that a change needs a person's review only from the gate's and the reviewer's own jobs, so both workflows must pass `events: ${{ secrets.FACTORY_EVENTS }}` (starter/factory-gate.yml and starter/factory-reviewer.yml do). When a text sink is named and none of the runs of those jobs that the sweep reads left a sending notice, the sweep leaves a warning (`no-intent`), and the status report says "Channels are not told what the review jobs make".
 
 ## What is not built
 

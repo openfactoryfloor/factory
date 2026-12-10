@@ -513,7 +513,7 @@ def checks_events(out: Writer, gh, number: int, sha: str, stations: list, start:
 
 CLOSING = """query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
   merged mergeCommit { oid }
-  closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner }
+  closingIssuesReferences(first: 10) { nodes { number closed repository { nameWithOwner }
     timelineItems(itemTypes: [CLOSED_EVENT], last: 5) { nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { number } ... on Commit { oid } } } } } } } } } }"""
 MAX_REQUESTS = 10                # requests named for one change
 
@@ -542,6 +542,8 @@ def closed_requests(gh, number: int) -> list[int]:
             continue
         if str((issue.get("repository") or {}).get("nameWithOwner") or "").lower() != gh.repo.lower():
             continue
+        if issue.get("closed") is not True:
+            continue                     # reopened since: not done, whatever closed it once
         closers = [((n or {}).get("closer") or {}) for n in ((issue.get("timelineItems") or {}).get("nodes") or []) if isinstance(n, dict)]
         if any((c.get("__typename") == "PullRequest" and c.get("number") == number) or (c.get("__typename") == "Commit" and merge and c.get("oid") == merge)
                for c in closers if isinstance(c, dict)):

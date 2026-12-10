@@ -351,8 +351,17 @@ LESSON = re.compile(r" {0,3}(?:[-*+]|[0-9]{1,3}[.)])[ \t]+\S")
 
 def count_lessons(text: str) -> int:
     """How many lessons a lessons file holds: its list items that are not inside another (a line starting `- `,
-    `* `, `+ ` or `1. `, indented by at most three spaces). That is the form the request for lessons asks for."""
-    return sum(1 for line in text.splitlines() if LESSON.match(line))
+    `* `, `+ ` or `1. `, indented by at most three spaces). That is the form the request for lessons asks for. A
+    byte-order mark at the start is passed over, and so is anything inside a code fence (``` or ~~~)."""
+    count, fence = 0, None
+    for line in text.removeprefix("\ufeff").splitlines():
+        mark = line.lstrip(" ")[:3]
+        if len(line) - len(line.lstrip(" ")) <= 3 and mark in ("```", "~~~"):
+            fence = None if fence == mark else fence or mark
+            continue
+        if fence is None and LESSON.match(line):
+            count += 1
+    return count
 
 
 def read_lessons(gh, cfg: dict, ref: str | None = None) -> dict | None:

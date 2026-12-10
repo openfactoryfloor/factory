@@ -15,20 +15,31 @@ There is no database and nothing kept outside your repository. The file, the wee
      file: docs/LESSONS.md
    ```
 
-2. **Mark a hopper** for the weekly request, create its label, and make sure the builder has a go-ahead label ([how](HOPPERS.md#each-hoppers-rule)):
+2. **Mark a hopper** for the weekly request, and create its label in the repository ([more on hoppers](HOPPERS.md#requests-for-lessons)):
 
    ```yaml
    hoppers:
      - id: lessons
        label: lesson
        lessons: true
-   builder:
-     go: factory-go
    ```
 
 3. **Add the weekly workflow.** Copy `starter/factory-lessons.yml` to `.github/workflows/factory-lessons.yml` and replace `COMMIT`, in both places, with the commit id of the Open Factory Floor version you use (0.109.0 or later). If you use the [automatic reviewer](AUTOMATIC_REVIEWER.md), uncomment the two lines that pass it the reviewer key. Without the key, the automatic reviewer's send-backs are not read, and the run says so.
 
 Step 1 alone is useful: reviews and builds are given the file, and you edit it yourself, through a reviewed pull request.
+
+The three steps need no builder. Without one, the weekly issue is a list for a person: they read it, edit the lessons file by hand in an ordinary pull request, and close the issue.
+
+To have the request built, set up [the builder](BUILDER.md): its workflow, a go-ahead label and a label for the bin (the factory file refuses a go-ahead label without one), each created in the repository:
+
+```yaml
+builder:
+  go: factory-go
+bin:
+  label: factory-bin
+```
+
+A person then gives the weekly issue the go-ahead label, and the builder proposes the edit.
 
 ## What happens each week
 
@@ -46,14 +57,14 @@ If the file is already longer than a review reads, the issue also asks for the l
 ## Who decides
 
 - **A person starts it.** The lessons hopper always waits for a person. Its issue is built only after someone gives it the go-ahead label. `pick_up: agent` is refused on that hopper, and unattended mode does not change that.
-- **The builder proposes the edit.** A request from the lessons hopper is the only kind of built change that may touch the lessons file, and it may touch nothing else. Any other built change that touches the file goes to the bin.
+- **The builder proposes the edit,** when [it is set up](BUILDER.md#setting-it-up); otherwise a person makes it by hand. A request from the lessons hopper is the only kind of built change that may touch the lessons file, and it may touch nothing else. Any other built change that touches the file goes to the bin.
 - **The edit is reviewed at high risk.** The lessons file is one of the rules, like the review standard. A change to it is always high risk. It is judged by the old lessons, never its own. The release gate always holds it for a person. A person can send it back or close it.
 
 ## What a reviewer and a builder are given
 
 - **The reviewer** gets the file as a second trusted part of its instructions, after the standard. It is read from the main branch, never from the pull request.
-- **The builder** is told the file's name and to read it, with the project's own guidance, before the code.
-- **Both read only the first 8,000 characters.** When the file is longer, the review says so, the status report says so, and the next weekly request asks for a trim. A file over 1 MB is not read at all.
+- **The builder** is told the file's name and to read it, with the project's own guidance, before the code. It reads the whole file from its own checkout.
+- **The reviewer reads only the first 8,000 characters.** When the file is longer, the review says so, the status report says so, and the next weekly request asks for a trim. A file over 1 MB is not given to the reviewer at all. The builder still reads it whole, which costs it time on every build.
 - **A missing or empty file is not an error.** The work goes on without lessons.
 
 The [status report](STATUS.md) says whether lessons are on, how many the file holds, when it last changed, and whether it was cut.

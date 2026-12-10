@@ -329,7 +329,12 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
     wanted = list(dict.fromkeys(wanted))
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(wanted) or 1)) as pool:
         known = dict(zip(wanted, pool.map(lambda pair: carried(gh, *pair), wanted)))
-    carries = lambda a, b: known[(a, b)] if (a, b) in known else carried(gh, a, b)      # noqa: E731
+    # What a run carries is also everything the runs before it on this line carried and did not release (held, or
+    # failed before or after the gate): from `last`, the comparison already holds them, but with no release before
+    # (a new line) it holds only the run's own commit, and the work of an earlier held run would never be credited.
+    # Emptied where `last` moves: a release that landed, or a run with nothing to release. No request is added.
+    unreleased: list[int] = []
+    carries = lambda a, b: sorted(set(unreleased) | set(known[(a, b)] if (a, b) in known else carried(gh, a, b)))      # noqa: E731
 
     for run in sorted(runs, key=lambda r: r["run_number"]):
         jobs, gate, go, nothing = parts(run)
@@ -340,16 +345,18 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
             broke = failed_at(jobs)
             if run.get("conclusion") == "failure" and broke:
                 link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
-                out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "before-gate"), carries=carries(last, run["head_sha"]), evidence=link,
+                unreleased = carries(last, run["head_sha"])
+                out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "before-gate"), carries=unreleased, evidence=link,
                              data={"commit": run["head_sha"], "run": run["run_number"]}, station=broke, outcome="failed",
                              reason={"code": "release.before-gate", "text": "The release run failed before the gate"})
             continue
         link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
         if nothing:
-            last = run["head_sha"]   # nothing on the line needed releasing: no release, but the gate counts from here
+            last, unreleased = run["head_sha"], []   # nothing on the line needed releasing: no release, but the gate counts from here
             continue
         where = {"commit": run["head_sha"], "run": run["run_number"]}
-        common = {"carries": carries(last, run["head_sha"]), "evidence": link, "data": where}
+        unreleased = carries(last, run["head_sha"])          # until this run is known to have released them
+        common = {"carries": unreleased, "evidence": link, "data": where}
         shipment = f"{line['id']}-{run['run_number']}"
         if not go:
             out.add_line("shipment.held", gate[0].get("completed_at"), line["id"], (run["id"], "held"), **common,
@@ -369,7 +376,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
         watched = apart.get(str(run["id"]))            # a watch in a workflow of its own, which ended badly
         if run.get("conclusion") == "success":
             out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link, data=where)
-            last = run["head_sha"]
+            last, unreleased = run["head_sha"], []
             if watched:
                 watch_news(run, shipment, where, *watched)
             continue

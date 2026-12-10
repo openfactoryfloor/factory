@@ -85,6 +85,11 @@ on:
       anthropic_api_key:
         description: An Anthropic API key. Used in preference to the subscription token when both are given.
         required: false
+      events:
+        description: >-
+          Only to send events (docs/EVENTS.md): every sink's secret, a NAME=value line each, as the names factory.yml
+          gives under `sink_secret` and `sign_with`. Given only to the one step that sends.
+        required: false
 
 permissions: {}
 
@@ -188,6 +193,22 @@ jobs:
           CONTEXT: ${{ inputs.context }}
           RESULT: ${{ needs.review.outputs.result }}
           FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
+          FACTORY_EVENTS_SET: ${{ runner.temp }}/factory-events-set.jsonl
         run: |
           printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           python3 -m factory.reviewer record --pr "$PR_NUMBER" --result "$RUNNER_TEMP/result.json" --context "$CONTEXT"
+      # Sends the events this run made to the places factory.yml names (docs/EVENTS.md, "Sending events out"): only
+      # those made from the statuses this run set (the gate's answer to the record), at once. With no `events` secret passed it does nothing at all.
+      # It cannot fail or hold up the job: it comes last, its failure is not the job's, it reads GitHub a few times and
+      # never asks again, stops beginning sends after 30 seconds, and is stopped by GitHub after one minute. It never
+      # runs anything from the repository.
+      - name: Send the events this run made
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_EVENTS: ${{ secrets.events }}
+        run: |
+          [ -n "$FACTORY_EVENTS" ] || exit 0
+          python3 -m factory.events send --own "$RUNNER_TEMP/factory-events-set.jsonl"

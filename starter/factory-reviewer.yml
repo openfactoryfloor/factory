@@ -51,3 +51,5 @@ jobs:
       reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}
       claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+      # Only if factory.yml names sinks under `events:` (v0.110.0 or later): sends the events the review made, at once.
+      events: ${{ secrets.FACTORY_EVENTS }}

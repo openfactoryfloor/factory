@@ -3,6 +3,7 @@
     python3 -m factory.events export --limit 30 > events.jsonl     # the pull requests changed most recently
     python3 -m factory.events export --pr 12                        # one pull request
     python3 -m factory.events check < events.jsonl                  # is every line a well-formed event?
+    python3 -m factory.events send                                  # send them to the factory file's sinks (sinks.py)
 
 Nothing is stored anywhere new. A pull request, its commits and the statuses the review gate set are already a
 dated, append-only history; `export` reads it and writes one event for each step. That means the record can be made
@@ -53,6 +54,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 
@@ -171,6 +173,8 @@ class Writer:
     def __init__(self, factory: str, building: str, recorded: str):
         self.base = {"spec": SPEC, "factory": factory, "building": building, "line": None}
         self.recorded, self.events = recorded, []
+        self.made_by: dict = {}      # {event id: the page the status it was made from names}: never part of an event
+        self.by = None
 
     def add(self, type_: str, time: str | None, number: int, commit: str | None, source: tuple, **more) -> None:
         if not time:
@@ -180,6 +184,8 @@ class Writer:
                  "time": time, "recorded": self.recorded, "change": change, "type": type_}
         event.update({k: v for k, v in more.items() if v is not None})
         self.events.append(event)
+        if self.by:
+            self.made_by[event["id"]] = self.by
 
 
     def add_line(self, type_: str, time: str | None, line: str, source: tuple, **more) -> None:
@@ -534,6 +540,7 @@ def review_events(out: Writer, gh, number: int, sha: str, station: str, context:
             continue
         last, when, link = said, s["created_at"], s.get("target_url") if isinstance(s.get("target_url"), str) else None
         gate, src = {"kind": "system", "id": "review gate"}, ("status", s["id"], station)
+        out.by = link                # what this status says made it: noted beside each event made from it, below
         if waiting_for_person and kind != PERSON:
             out.add("action.cleared", when, number, sha, (*src, "cleared"), station=station, actor=gate, evidence=link)
             waiting_for_person = False
@@ -565,6 +572,7 @@ def review_events(out: Writer, gh, number: int, sha: str, station: str, context:
             out.add("station.finished" if passed else "station.entered", when, number, sha, (*src, "finished" if passed else "entered"),
                     station=station, outcome="pass" if passed else None, actor=actor_of(s.get("creator")) or gate,
                     evidence=link, reason={"code": code, "text": text}, data={"factory": {"unrecognised_status": True}})
+    out.by = None
 
 
 def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str) -> None:
@@ -617,13 +625,52 @@ def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str) -> N
         out.add("change.closed", pr.get("closed_at"), number, head, ("pull request", number, "closed", pr.get("closed_at")), evidence=link)
 
 
+def head_review_events(gh, cfg: dict, pr: dict, statuses: list[dict], comments: list[dict], context: str = review_gate.CONTEXT,
+                       recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None) -> list[dict]:
+    """The review station's events on a pull request's present head commit, worked out exactly as `export` works
+    them out, from the head commit's statuses and the pull request's comments as the caller read them (all of them:
+    a list cut short gives other events). For a caller that must read little (sinks.own): no commit list, no
+    checks, one commit."""
+    now = datetime.datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if recorded \
+        else datetime.datetime.now(datetime.timezone.utc)
+    recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    settled_until = (now - datetime.timedelta(seconds=max(1, settle))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    raw = cfg["raw"]
+    building = raw["building"] if isinstance(raw.get("building"), str) and raw["building"] else gh.repo
+    factory = raw["factory"] if isinstance(raw.get("factory"), str) and raw["factory"] else gh.repo.split("/")[0]
+    review = cfg.get("review") or {}
+    station = str(review["station"]) if review.get("station") else None
+    head = (pr.get("head") or {}).get("sha")
+    if not station or not head or type(pr.get("number")) is not int:
+        return []
+    records = [{**c, "marker": review_gate.parse_marker(c.get("body"))} for c in comments if isinstance(c, dict)]
+    records = [c for c in records if c["marker"]]
+
+    class Given:                     # the statuses the caller read, where review_events asks for them
+        @staticmethod
+        def pages(path, limit):
+            return [s for s in statuses if isinstance(s, dict)]
+    out = Writer(factory, building, recorded)
+    review_events(out, Given, pr["number"], head, station, context, records, review.get("automatic"), pr.get("created_at"), lifetime(pr)[1])
+    if made_by is not None:
+        made_by.update(out.made_by)
+    unique: dict = {}
+    for e in out.events:
+        if e["time"][:19] + "Z" <= settled_until:
+            unique.setdefault(e["id"], e)
+    return sorted(unique.values(), key=lambda e: e["time"])
+
+
 def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
-           context: str = review_gate.CONTEXT, recorded: str | None = None, settle: int = SETTLE_SECONDS) -> list[dict]:
+           context: str = review_gate.CONTEXT, recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None) -> list[dict]:
     """The events of the named pull requests, or of the `limit` changed most recently (not before `since`), in order
     of time. Only pull requests into the factory file's `branch` are read, when it names one and none is named here.
 
     Nothing from the last `settle` seconds is written: a second that is still going on has not shown everything
-    that happens in it, and GitHub's lists can run a little behind. The next export has it."""
+    that happens in it, and GitHub's lists can run a little behind. The next export has it.
+
+    `made_by`, when given, is filled with {event id: the page the gate's status it was made from names (its run)}
+    for the review station's events: so the sender can tell which run made an event (sinks.py)."""
     now = datetime.datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if recorded \
         else datetime.datetime.now(datetime.timezone.utc)
     recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -651,6 +698,8 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
     def one(pr: dict) -> list[dict]:
         mine = Writer(factory, building, recorded)
         pull_request_events(mine, gh, pr, cfg, context)
+        if made_by is not None:
+            made_by.update(mine.made_by)
         return mine.events
     ordered = sorted(prs, key=lambda p: p["number"])
     if len(ordered) > 1:
@@ -754,6 +803,26 @@ def check_lines(lines) -> tuple[int, list[str]]:
     return count, said
 
 
+def send_own(set_file: str) -> int:
+    """`send --own`: always 0, whatever happens, so that sending can never fail the job it is a step of; and with
+    no FACTORY_EVENTS secret given, nothing is read and nothing is said."""
+    from . import sinks
+    if not os.environ.get(sinks.BUNDLE):
+        return 0
+    began = time.monotonic()
+    try:
+        # Every read once, none after IN_JOB_READING seconds: a refused or failing read is not asked again here.
+        gh = sinks.Once(os.environ.get("GITHUB_REPOSITORY") or "", os.environ.get("GITHUB_TOKEN") or "", began + sinks.IN_JOB_READING)
+        cfg = config.parse(gh._request("GET", f"contents/{config.FILE}", accept="application/vnd.github.raw+json").decode("utf-8", "replace"))
+        with sinks.stop_on_signals():
+            _, said = sinks.own(gh, cfg, os.environ, set_file, began=began)
+    except (Exception, sinks.Stopped, KeyboardInterrupt):      # noqa: BLE001 - never the job's failure
+        said = ["The events of this job could not be sent from here; the next sweep sends them."]
+    for line in said:
+        print(line)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="The record of every step, as events (spec/event-format.md).")
     steps = parser.add_subparsers(dest="step", required=True)
@@ -764,7 +833,20 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--context", default=review_gate.CONTEXT, help="the name of the gate's status (default independent-review)")
     one.add_argument("--releases", action="store_true", help="write the release events of the lines that name their workflow, and no change events")
     steps.add_parser("check", help="read events on standard input and say what is wrong with them")
+    out = steps.add_parser("send", help="send the events to each sink the factory file names under `events:` (docs/EVENTS.md)")
+    out.add_argument("--pr", type=int, action="append", help="a pull request number, and no releases; may be given more than once")
+    out.add_argument("--limit", type=int, default=30, help="how many pull requests, most recently changed first, and release runs of each line (default 30)")
+    out.add_argument("--since", default=None, help="leave out pull requests not changed since this UTC time (2026-01-15T00:00:00Z)")
+    out.add_argument("--context", default=review_gate.CONTEXT, help="the name of the gate's status (default independent-review)")
+    out.add_argument("--keep", default=None, help="where the memory of what was sent is kept: a whole path to a directory, or s3://BUCKET/PREFIX "
+                                                   "(default: this machine's cache directory)")
+    out.add_argument("--releases", action="store_true", help="send the release events only, waiting first until the newest of them has settled "
+                                                             "(for a run started when a release run finished); nothing to send ends at once")
+    out.add_argument("--own", default=None, metavar="FILE", help="in a job that set the gate's status: send only the events this run made, "
+                                                                 "for the pull requests FILE names (written by the gate), and never fail")
     args = parser.parse_args(argv)
+    if args.step == "send" and args.own:
+        return send_own(args.own)
     if args.step == "check":
         try:
             count, said = check_lines(sys.stdin)
@@ -791,6 +873,19 @@ def main(argv: list[str] | None = None) -> int:
     except config.ConfigError as e:
         print(str(e), file=sys.stderr)
         return 2
+    if args.step == "send":
+        from . import keep, kept, sinks
+        try:
+            place = keep.under(keep.keeper(args.keep, os.environ) if args.keep else keep.Files(kept.cache_dir()), gh.repo)
+        except keep.KeepError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        with sinks.stop_on_signals():
+            code, said = sinks.run(gh, cfg, place, os.environ, None if args.releases else args.pr, args.limit, args.since, args.context,
+                                   releases_only=args.releases, wait=time.sleep if args.releases else None)
+        for line in said:
+            print(line, file=sys.stdout if code == 0 else sys.stderr)
+        return code
     try:
         found = export_releases(gh, cfg, max(1, args.limit)) if args.releases else export(gh, cfg, args.pr, max(1, args.limit), args.since, args.context)
     except urllib.error.HTTPError as e:

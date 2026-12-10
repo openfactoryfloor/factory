@@ -216,10 +216,22 @@ Who is told when a line stops for a person.
 
 ```yaml
 events:
+  - sink_secret: FACTORY_SINK_OPS
+    sign_with: FACTORY_SINK_OPS_KEY
+    only: [action.needed, shipment.held, shipment.landed, shipment.rolled_back]
   - sink: https://events.example.com/factory
 ```
 
-Where events are sent. Each sink receives every event in the [event format](event-format.md).
+Where events are sent, each as it is written in the [event format](event-format.md). Read only by the sender (`factory.events send`, from version 0.110.0), which refuses an entry it cannot use and sends to the others; nothing else reads the key. See [sending events out](../docs/EVENTS.md#sending-events-out).
+
+| Key | Meaning |
+|---|---|
+| `sink` | An `https://` address that is safe to publish |
+| `sink_secret` | The name of a secret that holds the address, in place of `sink`. Use this for a webhook whose address lets anyone post to it |
+| `sign_with` | Optional. The name of a secret holding a key of at least 32 characters: each message then carries `X-Factory-Signature-256`, the HMAC-SHA256 of its body |
+| `only` | Optional. The event types this sink is sent; left out, every type |
+
+Each entry gives exactly one of `sink` and `sink_secret`. At most ten sinks. A secret named here is looked up in the sender's environment, or as a `NAME=value` line of the one secret `FACTORY_EVENTS`, which is how the starter workflows hand them over. The gate's and the reviewer's jobs send the events they made at once; a scheduled sweep sends the rest.
 
 ## `extensions`: third-party stations
 

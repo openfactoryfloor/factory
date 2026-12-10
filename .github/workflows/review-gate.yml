@@ -70,6 +70,11 @@ on:
           Only for the automatic reviewer (docs/AUTOMATIC_REVIEWER.md). The key its records are signed with. The gate
           counts a record from the workflow account only when it carries a proof made with this key.
         required: false
+      events:
+        description: >-
+          Only to send events (docs/EVENTS.md): every sink's secret, a NAME=value line each, as the names factory.yml
+          gives under `sink_secret` and `sign_with`. Given only to the one step that sends.
+        required: false
 
 permissions:
   statuses: write
@@ -105,6 +110,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           CONTEXT: ${{ inputs.context }}
           FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
+          FACTORY_EVENTS_SET: ${{ runner.temp }}/factory-events-set.jsonl
         run: python3 -m factory.review_gate --pr "$PR_NUMBER" --context "$CONTEXT"
       - name: Set the status on the pull request the finished run was for
         if: github.event_name == 'workflow_run'
@@ -112,6 +118,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CONTEXT: ${{ inputs.context }}
           FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
+          FACTORY_EVENTS_SET: ${{ runner.temp }}/factory-events-set.jsonl
         run: python3 -m factory.review_gate --from-event --context "$CONTEXT"
       - name: Judge the open pull requests and correct any status that is wrong
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -121,3 +128,18 @@ jobs:
           LIMIT: ${{ inputs.sweep_limit }}
           FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}
         run: python3 -m factory.review_gate --sweep --limit "$LIMIT" --context "$CONTEXT"
+      # Sends the events this run made to the places factory.yml names (docs/EVENTS.md, "Sending events out"): only
+      # those made from the statuses this run set, at once. With no `events` secret passed it does nothing at all.
+      # It cannot fail or hold up the job: it comes last, its failure is not the job's, it reads GitHub a few times and
+      # never asks again, stops beginning sends after 30 seconds, and is stopped by GitHub after one minute. It never
+      # runs anything from the repository.
+      - name: Send the events this run made
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_EVENTS: ${{ secrets.events }}
+        run: |
+          [ -n "$FACTORY_EVENTS" ] || exit 0
+          python3 -m factory.events send --own "$RUNNER_TEMP/factory-events-set.jsonl"

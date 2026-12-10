@@ -50,6 +50,9 @@ jobs:
       factory_ref: COMMIT
       # To try the gate beside a review rule you already enforce, give its status another name:
       # context: independent-review-trial
-    # Only if you use the automatic reviewer (v0.3.0 or later): the key its records are signed with.
-    # secrets:
-    #   reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}
+    secrets:
+      # Only if factory.yml names sinks under `events:` (v0.110.0 or later): each run sends the events it made, at once.
+      # Without the secret it does nothing. See docs/EVENTS.md, "Sending events out".
+      events: ${{ secrets.FACTORY_EVENTS }}
+      # Only if you use the automatic reviewer (v0.3.0 or later): the key its records are signed with.
+      # reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}

@@ -372,6 +372,11 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     out["lines"] = releases.result()                    # begun above, beside the changes; what went wrong there is raised here
     told(progress, "hoppers")
     out["hoppers"] = waiting(gh, cfg, now, since, out["open"], [p for p in closed if p.get("merged_at")], kept)
+    # Sending events (sinks.py): only when the factory file names a sink, what the newest sending run said.
+    if (cfg.get("raw") or {}).get("events"):
+        from . import sinks                              # loaded only when a sink is named: nothing more is loaded otherwise
+        if sinks.named(cfg):
+            out["sending"] = sinks.reported(gh)
     took = [c["minutes"] for c in out["accepted"] if c["minutes"] is not None]
     out["summary"] = {"accepted": len(out["accepted"]), "accepted_first_time": sum(1 for c in out["accepted"] if not c["sent_back"]),
                       "send_backs": sum(c["sent_back"] for c in out["accepted"] + out["closed"] + out["open"]),
@@ -577,6 +582,29 @@ def hopper_lines(found, days: int) -> list[str]:
     return lines
 
 
+def sending_lines(found) -> list[str]:
+    """What the sending workflow's runs say went wrong (sinks.reported). Nothing when nothing did."""
+    if not isinstance(found, dict) or not (found.get("failed") or found.get("memory") or found.get("left") or found.get("trouble")):
+        return []
+    at = lambda when: f"{when[:10]} {when[11:16]} UTC" if when else "a time GitHub did not give"      # noqa: E731
+    lines = ["", "Sending events"]
+    trouble = found.get("trouble")
+    if trouble:
+        lines.append(f"  THE NEWEST SENDING RUN {trouble['how'].upper()} at {at(trouble.get('when'))}. "
+                     + (f"The last one that finished well ended at {at(found.get('as_of'))}." if found.get("run") or found.get("as_of")
+                        else "None of the sending runs read finished well."))
+    for failed in found.get("failed") or []:
+        lines.append(f"  NOT SENT to {failed['sink']} at {at(failed['when'])}: {failed['words']}. The next run tries again.")
+    left = found.get("left")
+    if left:
+        lines.append(f"  The last run that finished well left {left['count']} event{'s' if left['count'] != 1 else ''} for the next run: "
+                     + ("it reached its time limit." if left["why"] == "time-limit" else "it reached its limit of events for one sink."))
+    if found.get("memory"):
+        lines.append("  The last run found no memory of what had been sent" + (" that it could read" if found["memory"] == "unreadable" else "")
+                     + ", so each sink was sent its look-back again; a receiver keeps one event for each id.")
+    return lines
+
+
 def numbers(carries: list[int]) -> str:
     return ", ".join(f"#{n}" for n in carries[:8]) + (f" and {len(carries) - 8} more" if len(carries) > 8 else "") if carries else "no numbered change"
 
@@ -767,6 +795,7 @@ def render(report: dict) -> str:
         lines.append(f"  In the last {days} day{'s' if days != 1 else ''}: " + (", ".join(counts) if counts else "nothing") + ".")
     lines += hopper_lines(report.get("hoppers"), days)
     lines += lessons_lines(report.get("lessons"), report["as_of"])
+    lines += sending_lines(report.get("sending"))
     missing = ([] if (report.get("summary") or {}).get("tests_recorded") else ["test results (the factory file has no `uses: checks` station)"]) \
         + (["releases (no line in the factory file names its `workflow`)"] if report.get("lines") == [] else [])
     lines += ["", ("Not in this report: " + ", and ".join(missing) + ". " if missing else "") + THEIRS]

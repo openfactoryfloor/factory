@@ -14,6 +14,8 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 
 ## What you see
 
+**While it loads** (from 0.105.0), every part of the page is already in its place, at about its size: the drawing, the playback bar, "Needs a person", the key and the history to read. What has not come yet is a quiet grey placeholder that pulses gently (and stands still if your device asks for less motion), never a number; the key is there at once. Each part fills in where it stands as its reading arrives: the factory's shape first, then today's work, then the history. If a reading fails, the page says so in its usual words and nothing is left waiting. A screen reader hears the one line that says what is being read.
+
 **A red band at the top, when [unattended mode](UNATTENDED.md) is on.** It says the mode is on, who acknowledged it and when, and that nothing waits for a person. It is in every theme and every way the app is hosted, and it cannot be closed: it goes when the mode is turned off. The history says which passes and releases were made with no person because of it.
 
 **The factory, drawn as a factory.** People know what one looks like, so the page shows one.

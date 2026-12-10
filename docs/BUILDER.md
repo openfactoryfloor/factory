@@ -29,6 +29,7 @@ A built change that is **closed without being accepted** leaves its branch behin
 ## What a built change may not touch
 
 - Anything under `.github/` (your workflows), `factory.yml`, and the lessons file when `factory.yml` names one (`lessons.file`): the rules the change will be judged by. When a lessons file is named, the builder is also told its name and to read it before the code.
+- **The one exception:** a request from the hopper marked `lessons: true` may change the lessons file, and nothing else. A change it makes to any other file goes to the bin. When such a change is taken up again after a send-back, its issue must still carry the `go` label. See [learning from send-backs](LEARNING_FROM_SEND_BACKS.md).
 - More than 40 files, or more than about 60,000 characters of change.
 - Anything but ordinary text files: no binary file, no link, no submodule.
 

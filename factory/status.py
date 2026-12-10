@@ -34,6 +34,7 @@ import textwrap
 import threading
 import unicodedata
 import urllib.error
+import urllib.parse
 
 from . import config, events, hoppers, release, release_gate, review_gate, reviewer
 
@@ -321,10 +322,13 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
            # Whether GitHub's list came back full, before anything is left out of it here: a full list means there
            # may be more that was never read, whatever the branch or the dates of the ones that were.
            "open_cut_short": len(listed_open) >= MAX_OPEN, "closed_cut_short": len(listed_closed) >= 100}
-    # The lessons file (reviewer.read_lessons), only when the factory file names one: whether it is longer than a review reads.
+    # The lessons file (reviewer.read_lessons), only when the factory file names one: how many lessons it holds,
+    # when it last changed, whether it is longer than a review reads, and where requests for lessons go.
     learned = reviewer.read_lessons(gh, cfg)
     if learned is not None:
-        out["lessons"] = {k: learned[k] for k in ("file", "found", "length", "cut", "too_long")}
+        out["lessons"] = {**{k: learned[k] for k in ("file", "found", "length", "cut", "too_long", "count")},
+                          "changed": last_changed(gh, learned["file"]) if learned["found"] else None,
+                          "hopper": lessons_hopper(cfg), "automatic": bool((cfg.get("review") or {}).get("automatic"))}
     for pr in open_prs:
         item = describe(pr)
         where, event = stand(pr, item["events"])
@@ -597,6 +601,55 @@ def age(when: str, now: datetime.datetime) -> str:
     return spell(minutes(when, now.strftime("%Y-%m-%dT%H:%M:%SZ")))
 
 
+def last_changed(gh, path: str) -> str | None:
+    """When the newest commit on the default branch that touched `path` was made, or None when that cannot be had."""
+    try:
+        found = gh.get(f"commits?path={urllib.parse.quote(path)}&per_page=1")
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 409, 422):
+            return None
+        raise
+    first = found[0] if isinstance(found, list) and found and isinstance(found[0], dict) else {}
+    when = ((first.get("commit") or {}).get("committer") or {}).get("date")
+    return when if isinstance(when, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", when) else None
+
+
+def lessons_hopper(cfg: dict) -> str | None:
+    """The id of the hopper requests for lessons go to, or None."""
+    try:
+        return next((h["id"] for h in (hoppers.settings(cfg) or {}).get("hoppers", []) if h.get("lessons")), None)
+    except hoppers.HopperError:
+        return None
+
+
+def lessons_lines(learned: dict | None, now: str) -> list[str]:
+    """The report's few lines on the lessons file, when the factory file names one (docs/LEARNING_FROM_SEND_BACKS.md)."""
+    if not learned:
+        return []
+    lines = ["", "Lessons"]
+    if not learned.get("found"):
+        lines.append(f"  On, but {learned['file']} is not on the default branch yet, or is not a plain file: reviews and builds go on without lessons.")
+    else:
+        count = learned.get("count")
+        held = "an unknown number of lessons" if count is None else f"{count} lesson{'s' if count != 1 else ''}"
+        changed = learned.get("changed")
+        when = f", last changed {age(changed, datetime.datetime.strptime(now, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc))} ago ({changed[:10]})" if changed else ""
+        lines.append(f"  On: {learned['file']} holds {held}{when}. Every review and every build is given it.")
+        if learned.get("too_long"):
+            lines.append("  It is over 1 MB, too long to be read: no review or build is given any of it.")
+        elif learned.get("cut"):
+            lines.append(f"  It is {learned['length']:,} characters long, so it was cut: a review is given only the first {reviewer.LESSONS_READ:,}.")
+        else:
+            lines.append(f"  It is {learned['length']:,} characters long, within the {reviewer.LESSONS_READ:,} a review is given.")
+    if learned.get("hopper"):
+        lines.append(f"  Once a week, the changes sent back the week before become one request for lessons in hopper {learned['hopper']}, for a person to give the go-ahead.")
+        if learned.get("automatic"):
+            lines.append("  The automatic reviewer's send-backs are read for it only when the weekly workflow is given the reviewer key (FACTORY_REVIEWER_KEY).")
+    else:
+        lines.append("  No hopper is marked `lessons: true`, so no request for lessons is opened: the file changes only by hand.")
+    return lines
+
+
 def render(report: dict) -> str:
     """The report as text. Other people's words are on lines of their own, each starting `title:`, `review says:`
     or `|`, and every other line is the report's own."""
@@ -713,6 +766,7 @@ def render(report: dict) -> str:
         counts = [f"{line[k]} {words.get(k, k)}" for k in ("released", "held", "undone", "failed", "stopped") if line[k]]
         lines.append(f"  In the last {days} day{'s' if days != 1 else ''}: " + (", ".join(counts) if counts else "nothing") + ".")
     lines += hopper_lines(report.get("hoppers"), days)
+    lines += lessons_lines(report.get("lessons"), report["as_of"])
     missing = ([] if (report.get("summary") or {}).get("tests_recorded") else ["test results (the factory file has no `uses: checks` station)"]) \
         + (["releases (no line in the factory file names its `workflow`)"] if report.get("lines") == [] else [])
     lines += ["", ("Not in this report: " + ", and ".join(missing) + ". " if missing else "") + THEIRS]

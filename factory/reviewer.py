@@ -346,6 +346,15 @@ def cut_lessons(text: str) -> str:
     return head[:end] if end > 0 else head
 
 
+LESSON = re.compile(r" {0,3}(?:[-*+]|[0-9]{1,3}[.)])[ \t]+\S")
+
+
+def count_lessons(text: str) -> int:
+    """How many lessons a lessons file holds: its list items that are not inside another (a line starting `- `,
+    `* `, `+ ` or `1. `, indented by at most three spaces). That is the form the request for lessons asks for."""
+    return sum(1 for line in text.splitlines() if LESSON.match(line))
+
+
 def read_lessons(gh, cfg: dict, ref: str | None = None) -> dict | None:
     """The lessons file the factory file names, as it is on `ref` (the default branch's name; None asks GitHub for
     the default branch itself). None when lessons are off. Otherwise {"file", "text", "length", "cut", "found",
@@ -360,7 +369,7 @@ def read_lessons(gh, cfg: dict, ref: str | None = None) -> dict | None:
     path = config.lessons_file(cfg)
     if not path:
         return None
-    none = {"file": path, "text": "", "length": 0, "cut": False, "found": False, "too_long": False}
+    none = {"file": path, "text": "", "length": 0, "cut": False, "found": False, "too_long": False, "count": 0}
     asked = f"contents/{urllib.parse.quote(path)}" + (f"?ref={urllib.parse.quote(ref, safe='')}" if ref else "")
     try:
         answer = gh.get(asked)
@@ -372,12 +381,12 @@ def read_lessons(gh, cfg: dict, ref: str | None = None) -> dict | None:
         return none                              # a directory's listing, a link, a submodule: not the lessons file
     if answer.get("encoding") != "base64" or not isinstance(answer.get("content"), str):
         size = answer.get("size") if type(answer.get("size")) is int else 0
-        return {**none, "found": True, "length": size, "cut": True, "too_long": True}
+        return {**none, "found": True, "length": size, "cut": True, "too_long": True, "count": None}
     try:
         whole = base64.b64decode(answer["content"]).decode("utf-8", "replace")
     except (binascii.Error, ValueError):
         return none
-    return {**none, "text": cut_lessons(whole), "length": len(whole), "cut": len(whole) > LESSONS_READ, "found": True}
+    return {**none, "text": cut_lessons(whole), "length": len(whole), "cut": len(whole) > LESSONS_READ, "found": True, "count": count_lessons(whole)}
 
 
 def lessons_part(learned: dict | None) -> list[str]:

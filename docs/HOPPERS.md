@@ -6,7 +6,7 @@ The line starts when a change is proposed. Hoppers and the bin are what comes be
 - **The bin is an output.** Where work lands when the line could not sort it, for a person to decide what happens next.
 - **Nothing goes from the bin back onto the line directly.** A person puts it into a hopper, and it comes in again from there, past that hopper's rule.
 
-**What is built.** The factory says what is waiting in each hopper, what is in the bin and why, and how long requests take (version 0.22.0). [A review's leftover points](#a-reviews-leftover-points) become an issue in a hopper (0.23.0). [Each hopper has a rule](#each-hoppers-rule) for whether work may start without a person, and a [hopper review](HOPPER_REVIEW.md) suggests what to do next (0.24.0). [The builder](BUILDER.md) picks an item up and builds it (0.25.0). Each part is switched on separately, and a project that names its hoppers and nothing else gets a report and no more.
+**What is built.** The factory says what is waiting in each hopper, what is in the bin and why, and how long requests take (version 0.22.0). [A review's leftover points](#a-reviews-leftover-points) become an issue in a hopper (0.23.0). [Each hopper has a rule](#each-hoppers-rule) for whether work may start without a person, and a [hopper review](HOPPER_REVIEW.md) suggests what to do next (0.24.0). [The builder](BUILDER.md) picks an item up and builds it (0.25.0). [A week's send-backs](#requests-for-lessons) become one request for a lesson (0.108.0). Each part is switched on separately, and a project that names its hoppers and nothing else gets a report and no more.
 
 ## Naming them
 
@@ -26,7 +26,7 @@ bin:
   unanswered: 72               # hours a sent-back change may go without a new version before it counts as stuck
 ```
 
-A hopper is a GitHub label you already use, given a name. Nothing has to be created or moved: label an issue and it is in the hopper. An issue carrying two hoppers' labels waits in the first one listed. A hopper may also say `leftovers: true` (below). `bin: {}` takes the three numbers as shown; `bin:` with nothing after it is refused, as a slip.
+A hopper is a GitHub label you already use, given a name. Nothing has to be created or moved: label an issue and it is in the hopper. An issue carrying two hoppers' labels waits in the first one listed. A hopper may also say `leftovers: true` (below), and another `lessons: true` ([below](#requests-for-lessons)). `bin: {}` takes the three numbers as shown; `bin:` with nothing after it is refused, as a slip.
 
 One bin for now. The factory file takes `bin`, not a list, until there is real use to say how bins should be split.
 
@@ -146,6 +146,23 @@ After each pull request merges, the factory reads the record that passed it, tak
 - **Nothing else is written.** Nobody is assigned, no label is made, no comment is posted. No remarks, no hopper marked, or a pull request that skipped review: nothing happens.
 - **It needs** `issues: write`, with `pull-requests: read`, `statuses: read` and `contents: read`. It never checks out or runs the pull request's code. It starts when `factory-pull-request.yml` has finished, and only when that run's title says a pull request closed. That title is only a hint (on a fork's pull request the run is the fork's own): the leftovers look up, through GitHub's API, the pull request whose head is the commit GitHub says the run was for, from the repository it says, and do anything only when it has merged. No Actions policy is needed. So a fork's author can keep their own merged change's remarks out of the hopper, by changing the title or by a skip instruction such as `[skip ci]` in the head commit's message (which stops the run altogether); the remarks stay in the review record, and nothing about merging depends on them. The title is used because without it the job starts on every pull request event, a billed minute each on a private repository; delete the starter's `if:` line to decide from the API alone. A project still on the starter of v0.76.0 or before starts it from `pull_request_target` with the pull request's number; that still works on a private repository, or on a public one whose owner has allowed the trigger by an Actions policy, which GitHub has required since about 2 December 2026 ([GitHub's note](https://gh.io/securely-using-pull_request_target#default-policy-for-pull_request_target)). To move, take the new starter whole.
 - It reads one record: a person's newest pass, or with no person's pass the automatic reviewer's first for that commit (the gate counts an automatic verdict once; a later copy is not read). Remarks in any other record on the pull request are not carried.
+
+## Requests for lessons
+
+When the factory file names a lessons file (`lessons.file`), one hopper may say `lessons: true`. Once a week, the changes sent back the week before become **one issue** there, asking for at most three lessons to be added to the file. The whole feature, and how to turn it on, is in [learning from send-backs](LEARNING_FROM_SEND_BACKS.md).
+
+```yaml
+hoppers:
+  - id: lessons
+    label: lesson
+    lessons: true              # the week's send-backs become one request for a lesson here
+```
+
+- **It always waits for a person.** `pick_up: agent` is refused on this hopper, and with unattended mode on it is still read as `person`. Its issue is built only after a person gives it the `go` label.
+- **Its items are the only ones a built change may change the lessons file for,** and they may change nothing else.
+- **Only send-backs the review gate would count are read,** by the gate's own rule, as for the leftovers. Each reason is quoted the same way: one line in a code span, under a sentence saying whose words they are. The automatic reviewer's send-backs need its key, as its remarks do.
+- **Once a week.** A hidden mark carries the week (`2026-W49`). A week that has its issue, open or closed, gets no second one, and a week with no send-back gets none.
+- It needs `issues: write`, with `pull-requests: read` and `contents: read`, and checks out nothing from your repository.
 
 ## What to know
 

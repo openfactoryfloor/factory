@@ -23,7 +23,8 @@ WHOSE WORDS. A review record on a public repository can be anybody's, so only a 
 would count is read, judged by the gate's own rule (review_gate.trust_writers):
   - a person's record counts only from an account that may write to the repository now;
   - the automatic reviewer's only with its proof, checked with the gate's key (FACTORY_REVIEWER_KEY), and only the
-    first with that verdict for a commit, as the gate counts it. Without the key, none of the automatic reviewer's records is read.
+    first with that verdict for a commit, as the gate counts it. Without the key, none of the automatic reviewer's
+    records is read, and the run says so (in its output, as a warning, and in the issue when it opens one).
 Each reason is one bounded line in a code span, under a sentence saying whose words they are, and the number of
 lines is bounded too, with a note when there were more (leftovers.plain: no mark, mention, link or heading can come
 out of it). The issue's own words, its title and its request are this program's.
@@ -109,10 +110,25 @@ def send_backs(gh, cfg: dict, start: datetime.datetime, end: datetime.datetime) 
                 link = pr.get("html_url") if str(pr.get("html_url") or "").startswith("https://") else None
                 found.append({"number": pr["number"], "url": link, "when": when, "said": said,
                               "by": "the automatic reviewer" if record.get("author_association") == review_gate.AUTOMATIC else "a person"})
-    return sorted(found, key=lambda s: (s["when"], s["number"])), len(listed) >= MAX_PULLS
+    # Cut short only when the list came back full and its last (least recently updated) pull request was still
+    # touched in or after the week: then older ones may hold send-backs too. Otherwise every one that could was read.
+    full = len(listed) >= MAX_PULLS
+    last = listed[-1] if full and isinstance(listed[-1], dict) else {}
+    return sorted(found, key=lambda s: (s["when"], s["number"])), full and str(last.get("updated_at") or "") >= since
 
 
-def text(period: str, start: datetime.datetime, end: datetime.datetime, found: list[dict], learned: dict | None, cut_short: bool) -> str:
+def unread_automatic(gh, cfg: dict) -> bool:
+    """Does the factory file name an automatic reviewer whose send-backs this run cannot read (it was given no
+    reviewer key, so no record of the reviewer's can be proven)?"""
+    return bool((cfg.get("review") or {}).get("automatic")) and not getattr(gh, "reviewer_key", "")
+
+
+UNREAD = ("The automatic reviewer's send-backs were not read: this run was given no reviewer key (FACTORY_REVIEWER_KEY), "
+          "so none of its records can be proven. Pass the key to the lessons workflow to have them read.")
+
+
+def text(period: str, start: datetime.datetime, end: datetime.datetime, found: list[dict], learned: dict | None, cut_short: bool,
+         unread: bool = False) -> str:
     """The issue's body. The code spans on lines starting `>` are the reviewers' words; every other word is this
     program's."""
     path = (learned or {}).get("file") or "the lessons file"
@@ -127,6 +143,8 @@ def text(period: str, start: datetime.datetime, end: datetime.datetime, found: l
         lines += ["", f"...and {len(found) - MAX_LINES} more send-back{'s' if len(found) - MAX_LINES != 1 else ''} that week, not listed here."]
     if cut_short:
         lines += ["", f"Only the {MAX_PULLS} most recently updated pull requests were read, so there may have been more."]
+    if unread:
+        lines += ["", UNREAD]
     lines += ["", f"**What to do.** Add at most {MOST_LESSONS} lessons to `{path}`. Each is one or two plain sentences that would have "
               "stopped more than one of the send-backs above, and ends with the numbers of the changes it came from, like (#12, #19). "
               "Do not add a lesson the file already holds. If nothing general can be learned from these send-backs, change nothing "
@@ -153,11 +171,14 @@ def run(gh, cfg: dict, now: datetime.datetime) -> tuple[str, int | None]:
     if there:
         return f"week {period} already has issue #{there}", there
     found, cut_short = send_backs(gh, cfg, start, end)
+    unread = unread_automatic(gh, cfg)
     if not found:
-        return f"no change was sent back with a reason in week {period}", None
+        return (f"no change was sent back with a reason by a person in week {period}, and the automatic reviewer's send-backs "
+                "were not read (no reviewer key)" if unread else f"no change was sent back with a reason in week {period}"), None
     learned = reviewer.read_lessons(gh, cfg)
-    made = release.post(gh, "issues", {"title": title(period), "body": text(period, start, end, found, learned, cut_short), "labels": [label]})
-    return f"opened issue #{made['number']} in hopper {takes[0]['id']} with {min(len(found), MAX_LINES)} send-back(s) from week {period}", made["number"]
+    made = release.post(gh, "issues", {"title": title(period), "body": text(period, start, end, found, learned, cut_short, unread), "labels": [label]})
+    return (f"opened issue #{made['number']} in hopper {takes[0]['id']} with {min(len(found), MAX_LINES)} send-back(s) from week {period}"
+            + (", the automatic reviewer's not read (no reviewer key)" if unread else "")), made["number"]
 
 
 def main(argv: list[str] | None = None, env: dict | None = None, gh=None, now: datetime.datetime | None = None) -> int:
@@ -168,6 +189,8 @@ def main(argv: list[str] | None = None, env: dict | None = None, gh=None, now: d
         cfg = config.parse(gh._request("GET", f"contents/{config.FILE}", accept=RAW).decode("utf-8", "replace"))
         said, _ = run(gh, cfg, now or datetime.datetime.now(datetime.timezone.utc))
         print(f"Lessons: {said}.")
+        if "(no reviewer key)" in said:                # the week was read, without the automatic reviewer's send-backs
+            print(f"::warning::{UNREAD}")             # said on the run's page as well, where it is not missed
     except (hoppers.HopperError, config.ConfigError) as e:
         print(f"The factory file cannot be used: {release.one(e)}", file=sys.stderr)
         return 1

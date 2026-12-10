@@ -46,3 +46,15 @@ risk:
   - area: release tooling
     why: CHANGE builds and releases everything else, with credentials that can write to production
     paths: [.github/workflows/**]
+
+# Lessons (optional): a short file of what changes were sent back for, given to every review and every build.
+# Uncomment to name it; create the file on your main branch. See docs/LEARNING_FROM_SEND_BACKS.md. Needs v0.106.0 or later.
+# lessons:
+#   file: docs/LESSONS.md
+#
+# With it, a hopper marked `lessons: true` receives one request for lessons each week (add starter/factory-lessons.yml);
+# it always waits for a person's go-ahead. Needs v0.108.0 or later.
+# hoppers:
+#   - id: lessons
+#     label: lesson
+#     lessons: true

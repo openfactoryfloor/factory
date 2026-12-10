@@ -11,7 +11,7 @@ Each record it posts opens with the standard's **In short** block: one plain sen
 1. **Decides whether a review is wanted.** It stops quietly when the pull request is a draft or closed, when the change needs no review, when the head commit already has a record, or when the author cannot write to the repository. That last rule also covers pull requests opened by bots such as Dependabot: a person reviews those, or starts the reviewer by hand.
 2. **Waits for the tests.** It reads the check names under `uses: checks` in `factory.yml` and waits for them to pass on the head commit. If one fails, it does not review; a failing change is the author's to fix first. Every check run and status reported under a required name has to pass. A check GitHub reports as skipped counts as passed, as it does in GitHub's own branch rules.
 3. **Reads the change** through the GitHub API: the diff of every changed file, and each changed file in full where there is room.
-4. **Asks the model** for a review against your review standard, read from the default branch.
+4. **Asks the model** for a review against your review standard, read from the default branch. When the factory file names a lessons file, it is given that too, after the standard ([learning from send-backs](LEARNING_FROM_SEND_BACKS.md)). Only its first 8,000 characters are given, and the prompt says when it was cut.
 5. **Records the result** as a new comment whose first line is the review marker, then runs the gate so the status updates.
 
 ## What it can and cannot see

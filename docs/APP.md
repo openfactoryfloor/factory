@@ -135,7 +135,7 @@ risk:
     paths: [src/auth/**]
 ```
 
-A change to one of these paths is high risk, and needs a person's review even when the automatic reviewer has passed it (unless you choose otherwise). Fewer, sharper areas are better than many; a small project may have only one, usually its workflows (`.github/workflows/**`). More on choosing them: [setup, step 3](SETUP.md#step-3-write-the-rules).
+The step is done once one area has a `why` of your own: the starter file's example areas begin theirs with `CHANGE` until you fill them in. A change to one of these paths is high risk, and needs a person's review even when the automatic reviewer has passed it (unless you choose otherwise). Fewer, sharper areas are better than many; a small project may have only one, usually its workflows (`.github/workflows/**`). More on choosing them: [setup, step 3](SETUP.md#step-3-write-the-rules).
 
 ### Name a release line
 

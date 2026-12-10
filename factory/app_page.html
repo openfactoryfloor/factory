@@ -3020,13 +3020,13 @@ async function whoIsLooking() {
 }
 // One next step, for an admin of the project only: the first of these its factory file does not have yet, and
 // nothing once it has them all. Read from the factory's shape alone (the factory file), with nothing more asked of
-// GitHub. Each is one sentence, with one link to the part of the public guide that says how.
+// GitHub. Each is one sentence, with one link to the part of the public guide that says how. A risk area counts
+// once its `why` is the project's own: the starter file's examples begin "CHANGE" until they are filled in.
 const GUIDE = "https://openfactoryfloor.org/guides/app/#";
-const STARTER_RISK = ["sign-in", "payments", "stored data", "release tooling"];      // the starter file's example areas (starter/factory.yml)
 const NEXT_STEPS = [
   [s => !(s.front_door || []).some(st => st.kind === "checks"), "name-your-tests", "name your tests", ", so every change on your project's factory floor waits for them."],
   [s => !(s.front_door || []).some(st => st.kind === "review" && st.automatic_reviewer), "turn-on-the-automatic-reviewer", "turn on the automatic reviewer", ", so an ordinary change is reviewed as soon as it arrives."],
-  [s => !(s.risk_areas || []).some(r => !STARTER_RISK.includes(String(r.area).toLowerCase())), "name-what-needs-extra-care", "name what needs extra care", ", so a change there gets a closer review."],
+  [s => !(s.risk_areas || []).some(r => !/^CHANGE\b/.test(String(r.why || "").trim())), "name-what-needs-extra-care", "name what needs extra care", ", so a change there gets a closer review."],
   [s => !(s.lines || []).length && !s.lines_error, "name-a-release-line", "name a release line", ", so your project's factory floor follows each change to release."],
 ];
 function nextStep() {

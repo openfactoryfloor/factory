@@ -276,7 +276,7 @@ def failed_at(jobs: list) -> str | None:
     return names[0] if len(names) == 1 and JOB_NAME.fullmatch(names[0]) and names[0] not in (release.GATE_JOB, "watch") else None
 
 
-def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None:
+def release_events(out: Writer, gh, line: dict, branch: str, limit: int, requests_of=None) -> None:
     """One line's releases, from GitHub's account of the runs of its release workflow: for each run in which the
     factory's gate decided, whether it held, and if it let the release go, how the run ended. Read as the gate
     itself reads them (release.py), by the names of the reusable workflow's jobs."""
@@ -381,7 +381,9 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
                      **({"reason": why} if why else {}))
         watched = apart.get(str(run["id"]))            # a watch in a workflow of its own, which ended badly
         if run.get("conclusion") == "success":
-            out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link, data=where)
+            asked = sorted({n for change in unreleased for n in requests_of(change)}) if requests_of else []
+            out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link,
+                         data={**where, "factory": {"requests": asked}} if asked else where)
             last, unreleased = run["head_sha"], []
             if watched:
                 watch_news(run, shipment, where, *watched)
@@ -392,7 +394,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int) -> None
             watch_news(run, shipment, where, watch_ended(gh, jobs, line["id"]), run.get("updated_at"), link, failed_at(jobs))
 
 
-def export_releases(gh, cfg: dict, limit: int = 20, recorded: str | None = None, settle: int = SETTLE_SECONDS) -> list[dict]:
+def export_releases(gh, cfg: dict, limit: int = 20, recorded: str | None = None, settle: int = SETTLE_SECONDS, requests: bool = False) -> list[dict]:
     """The release events of every line whose entry in the factory file names its `workflow`, from each one's
     `limit` most recent runs, in order of time. Lines that name none, and a `lines` section the release gate
     cannot read, give nothing."""
@@ -409,8 +411,10 @@ def export_releases(gh, cfg: dict, limit: int = 20, recorded: str | None = None,
     except release_gate.GateError:
         return []
     out = Writer(factory, building, recorded)
+    known: dict = {}
+    requests_of = (lambda n: known.setdefault(n, closed_requests(gh, n))) if requests else None      # noqa: E731
     for line in lines:
-        release_events(out, gh, line, branch, max(1, min(limit, MAX_RELEASE_RUNS)))
+        release_events(out, gh, line, branch, max(1, min(limit, MAX_RELEASE_RUNS)), requests_of)
     unique: dict = {}
     for e in out.events:
         if is_time(e["time"]) and e["time"][:19] + "Z" <= settled_until:
@@ -507,6 +511,44 @@ def checks_events(out: Writer, gh, number: int, sha: str, stations: list, start:
                 data={"factory": {"checks": {"failed": failed, "passed": [n for n in names if n not in failed]}}})
 
 
+CLOSING = """query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+  merged mergeCommit { oid }
+  closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner }
+    timelineItems(itemTypes: [CLOSED_EVENT], last: 5) { nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { number } ... on Commit { oid } } } } } } } } } }"""
+MAX_REQUESTS = 10                # requests named for one change
+
+
+def closed_requests(gh, number: int) -> list[int]:
+    """The requests (issues of this repository) that GitHub records as closed by merged pull request `number`: in
+    its closing references (`closingIssuesReferences`: a `Fixes #31` in its description, or an issue linked to it
+    by hand), and closed, by GitHub's own account of the close, by this pull request or its merge commit. Not read
+    from any text: an issue named in a description that this merge did not close, an issue in another repository,
+    and a pull request are all left out. [] when GitHub cannot be asked, or this client cannot ask it (no GraphQL)."""
+    ask = getattr(gh, "graphql", None)
+    owner, _, name = str(getattr(gh, "repo", "")).partition("/")
+    if ask is None or not owner or not name or type(number) is not int:
+        return []
+    try:
+        found = ask(CLOSING, {"owner": owner, "name": name, "number": number})
+        pr = (((found or {}).get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+    except (urllib.error.URLError, OSError, ValueError, AttributeError, TypeError):
+        return []
+    merge = ((pr.get("mergeCommit") or {}).get("oid") or "") if isinstance(pr, dict) else ""
+    if not isinstance(pr, dict) or pr.get("merged") is not True:
+        return []
+    out = []
+    for issue in ((pr.get("closingIssuesReferences") or {}).get("nodes") or [])[:MAX_REQUESTS]:
+        if not isinstance(issue, dict) or type(issue.get("number")) is not int:
+            continue
+        if str((issue.get("repository") or {}).get("nameWithOwner") or "").lower() != gh.repo.lower():
+            continue
+        closers = [((n or {}).get("closer") or {}) for n in ((issue.get("timelineItems") or {}).get("nodes") or []) if isinstance(n, dict)]
+        if any((c.get("__typename") == "PullRequest" and c.get("number") == number) or (c.get("__typename") == "Commit" and merge and c.get("oid") == merge)
+               for c in closers if isinstance(c, dict)):
+            out.append(issue["number"])
+    return sorted(set(out))
+
+
 def lifetime(pr: dict) -> tuple[str, str | None]:
     """(opened, ended): `ended` is when it merged or was last closed, or None while it is open."""
     return pr.get("created_at") or "", pr.get("merged_at") or (pr.get("closed_at") if pr.get("state") == "closed" else None)
@@ -575,7 +617,7 @@ def review_events(out: Writer, gh, number: int, sha: str, station: str, context:
     out.by = None
 
 
-def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str) -> None:
+def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str, requests: bool = False) -> None:
     number, opened = pr["number"], pr.get("created_at")
     review = cfg.get("review") or {}
     automatic, review_station = review.get("automatic"), str(review["station"]) if review.get("station") else None
@@ -619,8 +661,9 @@ def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str) -> N
             if sha == head or sha.lower() in reviewed:
                 review_events(out, gh, number, sha, review_station, context, records, automatic, opened, ended)
     if pr.get("merged_at"):
+        asked = closed_requests(gh, number) if requests else []
         out.add("change.merged", pr["merged_at"], number, head, ("pull request", number, "merged"), actor=actor_of(pr.get("merged_by")),
-                evidence=link, data={"factory": {"merge_commit": pr.get("merge_commit_sha")}})
+                evidence=link, data={"factory": {"merge_commit": pr.get("merge_commit_sha"), **({"requests": asked} if asked else {})}})
     elif pr.get("state") == "closed":
         out.add("change.closed", pr.get("closed_at"), number, head, ("pull request", number, "closed", pr.get("closed_at")), evidence=link)
 
@@ -662,7 +705,8 @@ def head_review_events(gh, cfg: dict, pr: dict, statuses: list[dict], comments: 
 
 
 def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
-           context: str = review_gate.CONTEXT, recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None) -> list[dict]:
+           context: str = review_gate.CONTEXT, recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None,
+           requests: bool = False) -> list[dict]:
     """The events of the named pull requests, or of the `limit` changed most recently (not before `since`), in order
     of time. Only pull requests into the factory file's `branch` are read, when it names one and none is named here.
 
@@ -697,7 +741,7 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
     # of its own, and they are joined in order of number, so the record comes out as if they had been read in turn.
     def one(pr: dict) -> list[dict]:
         mine = Writer(factory, building, recorded)
-        pull_request_events(mine, gh, pr, cfg, context)
+        pull_request_events(mine, gh, pr, cfg, context, requests)
         if made_by is not None:
             made_by.update(mine.made_by)
         return mine.events
@@ -815,7 +859,7 @@ def send_own(set_file: str) -> int:
         gh = sinks.Once(os.environ.get("GITHUB_REPOSITORY") or "", os.environ.get("GITHUB_TOKEN") or "", began + sinks.IN_JOB_READING)
         cfg = config.parse(gh._request("GET", f"contents/{config.FILE}", accept="application/vnd.github.raw+json").decode("utf-8", "replace"))
         with sinks.stop_on_signals():
-            _, said = sinks.own(gh, cfg, os.environ, set_file, began=began)
+            _, said = sinks.own(gh, cfg, os.environ, set_file, began=began, say=lambda line: print(line, flush=True))
     except (Exception, sinks.Stopped, KeyboardInterrupt):      # noqa: BLE001 - never the job's failure
         said = ["The events of this job could not be sent from here; the next sweep sends them."]
     for line in said:
@@ -832,6 +876,8 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--since", default=None, help="leave out pull requests not changed since this UTC time (2026-01-15T00:00:00Z)")
     one.add_argument("--context", default=review_gate.CONTEXT, help="the name of the gate's status (default independent-review)")
     one.add_argument("--releases", action="store_true", help="write the release events of the lines that name their workflow, and no change events")
+    one.add_argument("--requests", action="store_true", help="name in each merge and each release the requests GitHub records as closed by it "
+                                                             "(data.factory.requests; one more request to GitHub for each merged change)")
     steps.add_parser("check", help="read events on standard input and say what is wrong with them")
     out = steps.add_parser("send", help="send the events to each sink the factory file names under `events:` (docs/EVENTS.md)")
     out.add_argument("--pr", type=int, action="append", help="a pull request number, and no releases; may be given more than once")
@@ -887,7 +933,8 @@ def main(argv: list[str] | None = None) -> int:
             print(line, file=sys.stdout if code == 0 else sys.stderr)
         return code
     try:
-        found = export_releases(gh, cfg, max(1, args.limit)) if args.releases else export(gh, cfg, args.pr, max(1, args.limit), args.since, args.context)
+        found = export_releases(gh, cfg, max(1, args.limit), requests=args.requests) if args.releases \
+            else export(gh, cfg, args.pr, max(1, args.limit), args.since, args.context, requests=args.requests)
     except urllib.error.HTTPError as e:
         print(("GitHub has no workflow of the name a line gives, or the token cannot read its runs." if args.releases else
                "GitHub has no such pull request, or the token cannot read it.") if e.code == 404

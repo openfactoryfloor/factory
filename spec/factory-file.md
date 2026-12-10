@@ -230,6 +230,7 @@ Where events are sent, each as it is written in the [event format](event-format.
 | `sink_secret` | The name of a secret that holds the address, in place of `sink`. Use this for a webhook whose address lets anyone post to it |
 | `sign_with` | Optional. The name of a secret holding a key of at least 32 characters: each message then carries `X-Factory-Signature-256`, the HMAC-SHA256 of its body |
 | `only` | Optional. The event types this sink is sent; left out, every type |
+| `as` | Optional. `json` (the default): the event itself. `text`: one plain sentence, `{"text": "..."}`, for a channel; with no `only`, a text sink is sent only what a person must act on or was waiting for. From version 0.111.0. See [plain words, for a channel](../docs/EVENTS.md#plain-words-for-a-channel) |
 
 Each entry gives exactly one of `sink` and `sink_secret`. At most ten sinks. A secret named here is looked up in the sender's environment, or as a `NAME=value` line of the one secret `FACTORY_EVENTS`, which is how the starter workflows hand them over. The gate's and the reviewer's jobs send the events they made at once; a scheduled sweep sends the rest.
 

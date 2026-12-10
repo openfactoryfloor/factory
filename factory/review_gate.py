@@ -368,6 +368,14 @@ class GitHub:
     def get(self, path: str) -> dict | list:
         return json.loads(self._request("GET", path))
 
+    def graphql(self, query: str, variables: dict) -> dict:
+        """One read of GitHub's GraphQL API (for what REST does not say: a pull request's closing references)."""
+        req = urllib.request.Request(f"{API}/graphql", method="POST", data=json.dumps({"query": query, "variables": variables}).encode(),
+                                     headers={"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
+                                              "Content-Type": "application/json", "User-Agent": "review-gate"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read())
+
     def pages(self, path: str, limit: int) -> list:
         out: list = []
         page = 1

@@ -37,7 +37,7 @@ Every event's `id` is worked out from GitHub's own id for the thing the event is
 
 Nothing from the last minute is written, by the clock of the machine running the export. A second that is still going on has not shown everything that happens in it. The next export has what was held back, provided it reads that pull request. `--since` goes by the time GitHub last counted the pull request as updated, which can be a few seconds before the gate's status or a merge was written. Do not use `--since` as a "since my last export" marker set to the time of that export: an event held back then can be skipped for good. Overlap generously (an hour is plenty) and keep one event for each id, or use `--limit`.
 
-Three fields are read as they are at the time of the export and can differ between two exports of the same event: `factory`, which is the factory file's name for the group of repositories and can be edited there; `actor`, because an account can be renamed; and `evidence`, because a review record can be deleted (the gate is then named in its place) and every address changes if the repository is renamed or moved. `check` reports such a pair as an id used for two different events, which is what it is.
+`data.factory.requests` (the requests a merge closed, on `change.merged` and `shipment.landed`) is written only by `send` and `export --requests`, so an export without it gives the same event without that field. Three fields are read as they are at the time of the export and can differ between two exports of the same event: `factory`, which is the factory file's name for the group of repositories and can be edited there; `actor`, because an account can be renamed; and `evidence`, because a review record can be deleted (the gate is then named in its place) and every address changes if the repository is renamed or moved. `check` reports such a pair as an id used for two different events, which is what it is.
 
 A later export can also gain events dated before ones it already gave, when a review record is posted for an earlier commit. Read by id, not by time.
 
@@ -192,6 +192,78 @@ A sink named for the first time is sent what the look-back holds then: the recen
 | The sweep (`factory-events.yml`) | a schedule, by hand, and `workflow_run` after a release or watch run (the default branch's copy of itself; nothing the finished run says is used) | The factory's code | Yes, in its send step |
 
 The step that sends in a job comes after everything that matters there, is `continue-on-error`, and is stopped by GitHub after one minute (it reads GitHub four times, never asking again, and stops beginning sends after 30 seconds, one try of at most ten seconds each): its failure, a sink that is down, or its being stopped leaves the job's conclusion as it was. A pull request, from a fork or from a branch, cannot change these workflows or `factory.yml` (both are read from the default branch), cannot run its own code beside the secret, and cannot see it. A comment, from anyone, starts the gate, whose step then sends only what that run set. A notice claiming a job sent something counts only when signed with a key only the factory's steps can work out, and only for that run's own events; an unsigned or forged one is ignored. What a pull request does is part of the record (it was opened, by whom, what the review said), so it is sent, as everything else in the record is. Whoever can change `factory.yml` on the default branch can choose where events go, which is why that file always needs a high-risk review.
+
+## Plain words, for a channel
+
+From version 0.111.0 a sink may ask for one plain sentence in place of the event, for a channel people read (Slack, Google Chat, Mattermost):
+
+```yaml
+events:
+  - sink_secret: FACTORY_SINK_CHANNEL
+    as: text                      # one sentence for each event; left out (or json), the event itself
+```
+
+The body is then exactly `{"text": "<one sentence>"}` and nothing else, with the same headers as any sink: `X-Factory-Event-Id`, and with `sign_with` the signature of that body.
+
+**Which products take this body as it is.** Checked against each product's own documentation in December 2026. No product has code of its own here.
+
+| Product | Takes `{"text": ...}` as it is? |
+|---|---|
+| Slack incoming webhooks | Yes: the documented body is `{"text": "Hello, world."}`, with `Content-Type: application/json`. A plain address in the text is made a link |
+| Google Chat incoming webhooks | Yes: the documented body is `{"text": "..."}` |
+| Mattermost incoming webhooks | Yes: `{"text": "..."}` with `Content-Type: application/json` |
+| Microsoft Teams (Workflows webhooks) | Not as it is. Office 365 connectors, which took a plain text body, were retired in May 2026. A Workflows webhook posts Adaptive Card or MessageCard payloads; a workflow you build yourself can read the `text` field and post it |
+| Discord webhooks | No: the message goes in `content`, and a body with none of `content`, `embeds`, `components`, `file` or `poll` is refused |
+| Zapier, Make, n8n | They take any JSON. Use the event itself (no `as`) to have every field, or `as: text` for a sentence to pass on |
+
+**What a channel is sent.** With no `only`, a text sink is sent what a person must act on and what they were waiting for, not every status. That is `action.needed`, `shipment.held`, `shipment.landed`, `shipment.rolled_back` and `change.merged`, and a release or watch that went wrong (a `station.finished` on a line that failed or could not tell). Waits for a review, passes, new commits and test results are left out: in a busy project they would drown the rest. `only` names exactly what is sent, except that the types below that say nothing are never sent. These are the sentences, with the numbers made up:
+
+| Event | Sentence (followed by one link) | Sent with no `only` |
+|---|---|---|
+| `action.needed`, a person's review | Change #12 needs a person's review before it can be merged. Please review it. | Yes |
+| `action.needed`, anything else | Change #12 is waiting for a person before it can go on. | Yes |
+| `shipment.held` | A release on the api line is waiting for a person to release it: it carries changes #11 and #12. | Yes |
+| `shipment.landed` | Release api-212 is live on the api line. | Yes |
+| `shipment.landed`, closing a request | Release api-212 is live on the api line. Request #31 is live. | Yes |
+| `shipment.rolled_back` | Release api-212 on the api line was undone: the live system was unwell after it, so the version before it is back. | Yes |
+| `change.merged` | Change #12 was merged. | Yes |
+| `change.merged`, closing requests | Change #12 was merged. It closes requests #31 and #32, which will be live once it is released. | Yes |
+| `station.finished` on a line, stopped before the gate | A release on the api line stopped before the gate, so nothing was released. Someone should look at the run. | Yes |
+| ...the release did not finish | Release api-212 on the api line did not finish. Someone should look at the run. | Yes |
+| ...the undo did not finish | The live system was unwell after release api-212 on the api line, and the undo did not finish. Someone must act now. | Yes |
+| ...there is no undo | The live system was unwell after release api-212 on the api line, and there is no undo, so it is still live. Someone must act now. | Yes |
+| ...released again since | The live system was unwell after release api-212 on the api line, but the line had been released again, so nothing was undone. Someone should look. | Yes |
+| ...the watch could not look | The watch could not look at the live system after release api-212 on the api line. Someone should check it. | Yes |
+| `change.opened` | Change #12 was opened. | No |
+| `change.closed` | Change #12 was closed without being merged. | No |
+| `station.finished`, review passed | Change #12 passed review. | No |
+| ...passed by the automatic reviewer alone | Change #12 passed review by the automatic reviewer alone, because unattended mode is on. | No |
+| ...a status not the gate's | A status that is not the review gate's let change #12 pass. Someone should check who set it. | No |
+| ...sent back | Change #12 was sent back by its review: it needs a new version. | No |
+| ...the review check could not decide | The review check could not decide on change #12. Someone should look at its run. | No |
+| ...the required checks failed | The required checks failed on change #12. | No |
+| `change.updated`, `change.sorted`, `station.entered`, `action.cleared`, `shipment.started`, a review not needed, checks passed | Nothing: never sent to a text sink | |
+
+**Only the factory's words.** A sentence is made of the factory's own words, numbers and one link, and nothing else. It never holds a title, a review's summary, a reason's text, a branch name, a check's name or an account's name. Those are other people's words, and they are never fetched to put in a sentence. An account's name is left out even where the event has one: in Slack an `@` or `<@...>` can notify people.
+- A line's id (from the factory file) is shown only when it is letters, digits and `-`, and otherwise it is "a line". A release's id is the line's id and the run's number.
+- The link goes to the project's own pages on GitHub, built from checked numbers: a change's page; a run's page, only when the event's own link is exactly a run of this project; otherwise the project's Actions page.
+- So no character a channel reads as markup or a mention (`<`, `>`, `&`, `*`, `_`, `~`, `@`, `|`, a backtick) can appear outside the link. A test builds every sentence from events full of such characters and checks this.
+
+**"Request #31 is live."** When a change closes a request in GitHub's own words, its `change.merged` event, and the `shipment.landed` event of the release that carries it, have the request's number in `data.factory.requests`. That covers `Fixes #31` in its description, or an issue linked to it by hand.
+- The number comes from GitHub's GraphQL field `closingIssuesReferences` on the pull request, and counts only when GitHub's own record of the issue's close names this pull request or its merge commit as what closed it, in this repository. Nothing is read from the description itself.
+- So a pull request's author can make the sentence name an issue of this repository that GitHub closed because their change was merged: the same issue GitHub itself says the merge closed.
+- They cannot make it name an issue in another repository, an issue the merge did not close, or a pull request.
+- `send` always asks for it; `export --requests` writes it too, and a plain `export` does not. It is one more request to GitHub for each merged change.
+- The event's id does not change. An export with it and one without it give the same event with and without this one field: see [What stays the same between exports](#what-stays-the-same-between-exports-and-what-does-not).
+
+**Said once, or not at all.** A JSON sink is sent an event at least once; a text sink at most once, because missing one is better than saying it twice.
+- A text sink is never sent anything dated before it was named.
+- With no memory of what was sent, it is sent nothing dated before the last successful run of the sending workflow, less the minute that run held back. When that cannot be read, nothing dated before now. The run says so in a notice, and the status report repeats it under "Sending events".
+- Each sentence is written down in the memory before it is sent, and the memory is kept at once.
+- A send that may have arrived (no answer in time, or the connection broke after it was made) is not tried again and not sent again. A send that surely did not arrive (refused, an error answer, nothing reached) is tried again by the next run.
+- The job and the sweep never both say the same thing to a text sink. Before a job sends to a text sink, it leaves a signed notice, `factory-events-sending`, of what it is about to say, even when that is nothing. The sweep never says what such a notice lists.
+- When the sweep can read no such notice for the run that made an event, it says nothing of that run's events to a text sink. That covers a run that was not read, could not be read, or whose step was cut off before it could leave one.
+- So a status set by the gate's half-hourly sweep, which sends nothing itself, is never told to a channel.
 
 ## What is not built
 

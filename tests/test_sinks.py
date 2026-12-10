@@ -307,7 +307,7 @@ class CutOff(Place):
 class WhenASinkFails(Place):
     def test_a_sink_that_times_out_or_answers_500_is_left_the_step_succeeds_and_the_other_sink_is_served(self):
         for answer, why in ((TimeoutError, "timeout"), (500, "answered-500"), (503, "answered-503"), (429, "answered-429"),
-                            (ConnectionRefusedError, "unreachable"), (OSError("could not reach " + HIDDEN), "unreachable")):
+                            (ConnectionRefusedError, "unreachable"), (OSError("could not reach " + HIDDEN), "cut-off")):
             with self.subTest(answer=answer):
                 self.setUp()
                 got = Receiver({HIDDEN: answer})
@@ -381,7 +381,8 @@ class Entries(Place):
             ("  - sink_secret: 1ABC\n", "entry-refused"),
             (f"  - sink: {ADDRESS}\n    sink_secret: FACTORY_SINK_OPS\n", "entry-refused"),
             ("  - sign_with: FACTORY_SINK_KEY\n", "entry-refused"),
-            (f"  - sink: {ADDRESS}\n    as: text\n", "entry-refused"),
+            (f"  - sink: {ADDRESS}\n    as: html\n", "entry-refused"),
+            (f"  - sink: {ADDRESS}\n    as: [text]\n", "entry-refused"),
             (f"  - sink: {ADDRESS}\n    only: [change.merged, release.done]\n", "entry-refused"),
             (f"  - sink: {ADDRESS}\n    only: change.merged\n", "entry-refused"),
             (f"  - sink: {ADDRESS}\n    sign_with: GITHUB_TOKEN\n", "entry-refused"),
@@ -865,12 +866,12 @@ class InJob(Place):
             asked_runs = []
 
             def get(self, path):
-                if path == "actions/runs/777/jobs?per_page=20":
+                if path == "actions/runs/777/jobs?filter=all&per_page=50":
                     self.asked_runs.append(path)
                     return {"jobs": [{"id": 40}]}
                 if path == "check-runs/40/annotations?per_page=50":
                     return notes
-                if path == "actions/runs/555/jobs?per_page=20":
+                if path == "actions/runs/555/jobs?filter=all&per_page=50":
                     self.asked_runs.append(path)
                     return {"jobs": []}
                 return super().get(path)
@@ -882,7 +883,7 @@ class InJob(Place):
         self.assertFalse(by_job & {h["X-Factory-Event-Id"] for _, _, h, _ in swept})
         total = len(events.export(own_history(), self.cfg, recorded="2026-02-01T00:00:00Z"))
         self.assertEqual(len(swept), 2 * total - sent_by_job)
-        self.assertIn("actions/runs/777/jobs?per_page=20", gh.asked_runs)
+        self.assertIn("actions/runs/777/jobs?filter=all&per_page=50", gh.asked_runs)
         # And once the memory has it all, no run is read again.
         gh.asked_runs.clear()
         sinks.run(gh, self.cfg, self.place, self.ENV, now=NOW, post=got, sleep=lambda s: None)
@@ -901,7 +902,7 @@ class InJob(Place):
 
         class Claims(OwnHub):
             def get(self, path):
-                if path.endswith("/jobs?per_page=20"):
+                if path.endswith("/jobs?filter=all&per_page=50"):
                     return {"jobs": [{"id": int(path.split("/")[2])}]}
                 if path == "check-runs/777/annotations?per_page=50":      # run 777 claims the other run's event too, and says it is run 555
                     return [signed(f"run=777 secret:FACTORY_SINK_OPS={','.join(mine + theirs)}"),
@@ -1030,11 +1031,11 @@ class ForgedNotices(InJob):
     def sweep_with(self, notes):
         class Annotated(OwnHub):
             def get(self, path):
-                if path == "actions/runs/777/jobs?per_page=20":
+                if path == "actions/runs/777/jobs?filter=all&per_page=50":
                     return {"jobs": [{"id": 40}]}
                 if path == "check-runs/40/annotations?per_page=50":
                     return notes
-                if path == "actions/runs/555/jobs?per_page=20":
+                if path == "actions/runs/555/jobs?filter=all&per_page=50":
                     return {"jobs": []}
                 return super().get(path)
         history = own_history()
@@ -1093,7 +1094,7 @@ class ForgedNotices(InJob):
         swept = self.sweep_with(notes)
         self.assertEqual((len(swept.to(HIDDEN)), len(swept.to(ADDRESS))), (total - 1, total - 1))
         self.assertIsNone(sinks.notice_key({}))
-        self.assertEqual(sinks.taken_in_jobs(object(), None, [], {}, [], "2026-02-01T00:00:00Z", None), 0)   # nothing read without the key
+        self.assertEqual(sinks.taken_in_jobs(type("G", (), {"repo": "example/shop"})(), None, [], {}, [], "2026-02-01T00:00:00Z", None), 0)   # nothing read without the key
 
 
 class AfterARelease(Place):

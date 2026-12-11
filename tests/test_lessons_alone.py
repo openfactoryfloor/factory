@@ -456,7 +456,7 @@ class TheBuildersRecordStep(unittest.TestCase):
         import test_builder as bt
         from test_lessons import editing, with_lessons
         asked, old = [], builder.merging
-        builder.merging = lambda gh, opener, cfg, made, item, patch, branch: asked.append((made.get("number"), item, branch))
+        builder.merging = lambda gh, opener, cfg, made, item, patch, branch, pushed: asked.append((made.get("number"), item, branch))
         import test_lessons_hopper as hop
         try:
             work = with_lessons(bt.repo())
@@ -541,10 +541,13 @@ class OnlyTheBuildersOwnPush(unittest.TestCase):
 
     def test_the_builder_vouches_for_exactly_what_it_pushed(self):
         gh = World()
-        builder.merging(gh, World(), config.parse(ON), World().pr(), 5, TheBuilder.PATCH, "main")
+        builder.merging(gh, World(), config.parse(ON), World().pr(), 5, TheBuilder.PATCH, "main", HEAD)
         self.assertEqual(gh.statuses, [(HEAD, "success", check.BUILT_PREFIX + review_gate.difference(gh.files), check.BUILT_CONTEXT)])
+        other = World()                                     # the pull request's head is not the commit this job pushed
+        builder.merging(other, World(), config.parse(ON), World().pr(), 5, TheBuilder.PATCH, "main", "e" * 40)
+        self.assertEqual(other.statuses, [])
 
-    def test_a_new_version_the_builder_pushes_is_vouched_for_and_a_later_push_is_not(self):
+    def revise(self, base_vouched, head_moves=False):
         import subprocess
         import test_builder as bt
         import test_lessons_hopper as hop
@@ -552,11 +555,14 @@ class OnlyTheBuildersOwnPush(unittest.TestCase):
         no_go = hop.builder_tests.RULED.replace("builder:\n  go: factory-go\n", "").replace(
             "bin:\n", "  - id: lessons\n    label: lesson\n    lessons: true\nbin:\n") + hop.BLOCK + "  merge_when_clean: true\n"
         cfg = config.parse(no_go)
+        work = with_lessons(bt.repo())
+        head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        word = {"context": check.BUILT_CONTEXT, "state": "success", "creator": OWN_BOT, "description": check.BUILT_PREFIX + "0" * 64}
 
         class Again(bt.Again):
             def __init__(self, *a, **kw):
                 super().__init__(*a, **kw)
-                self.statuses = []
+                self.statuses, self.now_head = [], None
 
             def set_status(self, sha, state, description, target_url, context="independent-review"):
                 self.statuses.append((sha, context, description))
@@ -564,28 +570,49 @@ class OnlyTheBuildersOwnPush(unittest.TestCase):
             def graphql(self, query, variables):
                 return hop.Answers().graphql(query, variables)
 
+            def get(self, path):
+                if path == "pulls/60" and self.now_head:
+                    return {**super().get(path), "head": {**super().get(path)["head"], "sha": self.now_head}}
+                return super().get(path)
+
             def pages(self, path, limit):
                 if path.startswith("pulls/") and "/files" in path:
                     return [{"filename": PATH, "status": "modified", "patch": "@@\n+- y"}]
+                if path.startswith("commits/") and path.endswith("/statuses"):
+                    return [word] if base_vouched and path.split("/")[1] == head else []
                 return super().pages(path, limit)
 
-        work = with_lessons(bt.repo())
-        head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         gh = Again(bt.built_pr(head=head, item=8), failed=["tests"])
         gh.open_issues = [hop.own_request()]
         result = builder.build(gh, bt.ENV, work, cfg, now=bt.NOW, fetch=lambda *a: None, call=bt.model(edit=editing(("write", PATH, "- y\n"))))
         self.assertEqual(result["action"], "revise")
         subprocess.run(["git", "-C", work, "reset", "-q", "--hard"], check=True)
         old, builder.fetch_branch = builder.fetch_branch, lambda work, branch, environ=None, run=None: None
+
+        def run(c, **k):
+            if "push" in c:
+                gh.now_head = "f" * 40 if head_moves else subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+                return subprocess.CompletedProcess(c, 0, "", "")
+            return subprocess.run(c, **k)
         try:
-            builder.record(gh, result, work, cfg, "main", now=bt.NOW, run_gate=lambda: 0,
-                           run=lambda c, **k: subprocess.CompletedProcess(c, 0, "", "") if "push" in c else subprocess.run(c, **k))
+            builder.record(gh, result, work, cfg, "main", now=bt.NOW, run_gate=lambda: 0, run=run)
         finally:
             builder.fetch_branch = old
-        new_head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        (sha, context, description), = gh.statuses
+        return gh.statuses, head, subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    def test_a_new_version_on_the_builders_own_push_is_vouched_for(self):
+        statuses, head, new_head = self.revise(base_vouched=True)
+        (sha, context, description), = statuses
         self.assertEqual((sha, context), (new_head, check.BUILT_CONTEXT))
         self.assertNotEqual(sha, head)
+
+    def test_a_new_version_on_somebody_elses_push_is_not_vouched_for(self):
+        statuses, _, _ = self.revise(base_vouched=False)           # the head it built on was not the builder's own push
+        self.assertEqual(statuses, [])
+
+    def test_a_head_that_moved_after_the_push_is_not_vouched_for(self):
+        statuses, _, _ = self.revise(base_vouched=True, head_moves=True)
+        self.assertEqual(statuses, [])
 
 
 class F166Remarks(unittest.TestCase):

@@ -292,19 +292,32 @@ def vouch(gh, sha: str, diff: str | None) -> None:
         gh.set_status(sha, "success", BUILT_PREFIX + diff, None, BUILT_CONTEXT)
 
 
+def builders_word(gh, sha: str) -> dict | None:
+    """The newest BUILT_CONTEXT status on commit `sha`, when it is a success written by the workflow's own account (by
+    id and type); None otherwise."""
+    from . import hoppers, release           # (here: loaded only when the switch is on)
+    if not re.fullmatch(r"[0-9a-f]{40}", str(sha or "").lower()):
+        return None
+    try:
+        newest = next((s for s in gh.pages(f"commits/{sha}/statuses", 300) if isinstance(s, dict) and s.get("context") == BUILT_CONTEXT), None)
+    except Exception:                 # noqa: BLE001  not readable is not the builder's word
+        return None
+    creator = (newest or {}).get("creator") or {}
+    ok = bool(newest) and newest.get("state") == "success" and str(newest.get("description") or "").startswith(BUILT_PREFIX) \
+        and creator.get("login") == release.OWN_ACCOUNT and creator.get("type") == "Bot" and creator.get("id") == hoppers.OWN_ACCOUNT_ID
+    return newest if ok else None
+
+
+def pushed_by_builder(gh, sha: str) -> bool:
+    """Did the builder vouch for commit `sha` as its own push (whatever difference it named then)?"""
+    return builders_word(gh, sha) is not None
+
+
 def vouched(gh, sha: str, diff: str | None) -> bool:
     """Did the builder's record job say it pushed exactly this commit with exactly this difference? The newest status
     of BUILT_CONTEXT on the commit, written by the workflow's own account (by id and type), naming this difference."""
-    from . import hoppers, release           # (here: loaded only when the switch is on)
-    if not diff or not re.fullmatch(r"[0-9a-f]{40}", str(sha or "").lower()):
-        return False
-    try:
-        newest = next((s for s in gh.pages(f"commits/{sha}/statuses", 300) if isinstance(s, dict) and s.get("context") == BUILT_CONTEXT), None)
-    except Exception:                 # noqa: BLE001  not readable is not vouched for
-        return False
-    creator = (newest or {}).get("creator") or {}
-    return bool(newest) and newest.get("state") == "success" and newest.get("description") == BUILT_PREFIX + diff \
-        and creator.get("login") == release.OWN_ACCOUNT and creator.get("type") == "Bot" and creator.get("id") == hoppers.OWN_ACCOUNT_ID
+    word = builders_word(gh, sha) if diff else None
+    return word is not None and word.get("description") == BUILT_PREFIX + diff
 
 
 def accepted(gh, cfg: dict, pr: dict, files: list[dict], comments: list[dict], key: str | None) -> bool:

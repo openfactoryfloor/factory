@@ -54,6 +54,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 
 from . import config, hoppers, keep, kept, leftovers, release
 
@@ -76,6 +77,7 @@ WHOLE = 60_000                   # characters of the whole issue body at most: G
 PER_HOUR = 30                    # requests one key may make in an hour
 FLOOD = 60                       # refused keys in a minute, after which a refusal is a 429 (only so that nothing is flooded)
 DUMMY = hashlib.sha256(b"not a key").hexdigest()
+KEPT_DAYS = 90                   # an id is remembered this long; a key's ids go when it is revoked
 
 HOSTED = (409, {"error": "Requests cannot be filed on a hosted floor yet: it has no access of its own to open them with."})
 OFF = (409, {"error": "This server only looks: it was not started to take requests (--intake)."})
@@ -152,8 +154,8 @@ def revoke(place, label: str) -> bool:
 def quoted(text: str) -> list[str]:
     """Somebody's body as quoted rows, each one a Markdown code span (leftovers.plain): nothing in it is acted on.
     No row can close the quote, open a fence, an HTML comment or a mark, mention anybody or link an issue."""
-    rows = []
-    for line in str(text).splitlines()[:ROWS]:
+    rows, every = [], str(text).splitlines()
+    for line in every[:ROWS]:
         line = "".join(ch for ch in line if ch.isprintable() or ch == "\t")
         if not line.strip():
             rows.append(">")
@@ -161,14 +163,34 @@ def quoted(text: str) -> list[str]:
         while line and len(rows) < ROWS:
             rows.append("> " + leftovers.plain(line[:LINE]))
             line = line[LINE:]
-    return rows[:ROWS]
+    if len(every) > ROWS or len(rows) > ROWS:
+        return rows[:ROWS] + ["> `(the rest was cut: a request shows at most 200 rows)`"]
+    return rows
 
 
-def issue_body(source: str, body: str) -> str:
+def request_token(key_hash: str, request_id: str) -> str:
+    """A token for one request (one key, one id), written hidden in its issue, so that a try cut off before it was
+    told the issue's number can find it. Made from the key's hash, not the key; it cannot be turned back into either."""
+    return hashlib.sha256(f"factory-request\x1f{key_hash}\x1f{request_id}".encode()).hexdigest()[:32]
+
+
+def token_line(token: str) -> str:
+    return f"<!-- factory-request {token} -->"
+
+
+def post_once(gh, path: str, body: dict, method: str = "POST") -> bytes:
+    """One request to GitHub, never repeated: the client's usual retries could open a second issue when an answer
+    is lost. (A client without a way to ask once is asked its usual way.)"""
+    once = getattr(gh, "request_once", None)
+    return once(method, path, body) if once else gh._request(method, path, body)
+
+
+def issue_body(source: str, body: str, token: str = "") -> str:
     """The door's mark, exactly hoppers.DOOR, first; where it came from and whose words they are; then their words,
     as many rows as fit in WHOLE characters (a row that would not fit, and every row after it, is left out, and
     that is said)."""
-    lines = [hoppers.DOOR, f"This request came in through the request door from {source}. What follows is their words, not the project's.", ""]
+    lines = [hoppers.DOOR, *([token_line(token)] if token else []),
+             f"This request came in through the request door from `{source}`. What follows is their words, not the project's.", ""]
     size = sum(len(line) + 1 for line in lines)
     rows = quoted(body) if body.strip() else ["> `(nothing more was said)`"]
     for n, row in enumerate(rows):
@@ -258,12 +280,13 @@ class Door:
             asked, why = well_formed(sent)
             if asked is None:
                 return (404, {"error": why}, ()) if why == NO_HOPPER[1]["error"] else (400, {"error": why}, ())
-            ids = (state.get("ids") or {}).get(matched["hash"]) or {}
-            before = ids.get(asked["id"]) if isinstance(ids, dict) else None
-            if type(before) is int:
+            now_ids = self._tidy(state, keys, now)
+            ids = now_ids.setdefault(matched["hash"], {})
+            before = ids.get(asked["id"])
+            if isinstance(before, dict) and type(before.get("n")) is int:
                 # Asked before with this id: the issue opened then, whatever has happened to it since (closed or
                 # deleted). Nothing more is opened.
-                return 200, {"number": before, "url": f"https://github.com/{self.project}/issues/{before}", "already": True}, ()
+                return 200, {"number": before["n"], "url": f"https://github.com/{self.project}/issues/{before['n']}", "already": True}, ()
             try:
                 wanted = hoppers.settings(projects._config(self.project))
             except Exception:                            # noqa: BLE001 - not readable, or not usable: said in fixed words
@@ -272,39 +295,84 @@ class Door:
             if hopper is None:
                 return (*NO_HOPPER, ())
             gh = projects.hubs[self.project]
+            token = request_token(matched["hash"], asked["id"])
+            if isinstance(before, dict) and before.get("opening"):
+                # An earlier try with this id began opening an issue and was cut off before it was told the number
+                # (a restart, a time-out). Look for that issue by the request's token before opening another.
+                found = self._find(gh, hopper["label"], token)
+                if found:
+                    ids[asked["id"]] = {"n": found, "at": now}
+                    self._keep(state)
+                    return 200, {"number": found, "url": f"https://github.com/{self.project}/issues/{found}", "already": True}, ()
             try:
                 if (gh.get("") or {}).get("archived"):
                     return (*ARCHIVED, ())
-                made = json.loads(gh._request("POST", "issues", {"title": issue_title(asked["title"]), "body": issue_body(asked["from"], asked["body"]),
-                                                                  "labels": [hopper["label"]]}))
+                ids[asked["id"]] = {"opening": True, "at": now}       # written down before GitHub is asked
+                self._keep(state)
+                made = json.loads(post_once(gh, "issues", {"title": issue_title(asked["title"]), "body": issue_body(asked["from"], asked["body"], token),
+                                                            "labels": [hopper["label"]]}))
             except urllib.error.HTTPError:
+                ids.pop(asked["id"], None)                   # refused: nothing was opened
+                self._keep(state)
                 return (*REFUSED, ())
             except (urllib.error.URLError, OSError, ValueError):
-                return (*NOT_KNOWN, ())
+                return (*NOT_KNOWN, ())                      # the "opening" record stays: a retry looks for the issue first
             number = made.get("number") if isinstance(made, dict) else None
             if type(number) is not int:
                 return (*NOT_KNOWN, ())
-            # Read back: the rule that keeps a request from starting by itself depends on the mark. An issue that
-            # does not carry it is closed at once, and the caller is told nothing waits.
-            try:
-                back = gh.get(f"issues/{number}")
-            except Exception:                            # noqa: BLE001
-                back = None
-            if not hoppers.came_through_door(back if isinstance(back, dict) else {}):
+            ids[asked["id"]] = {"n": number, "at": now}
+            self._keep(state)
+            # Read back: the rule that keeps a request from starting by itself depends on the mark. Read twice at
+            # most. Closed only when the body WAS read and the mark is truly not in it; when it cannot be read, it is
+            # left (it was sent with the mark) and the answer says it was not checked.
+            back = None
+            for _ in range(2):
                 try:
-                    gh._request("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "not_planned"})
+                    back = gh.get(f"issues/{number}")
+                    break
+                except Exception:                        # noqa: BLE001
+                    back = None
+            checked = isinstance(back, dict) and isinstance(back.get("body"), str)
+            if checked and not hoppers.came_through_door(back):
+                try:
+                    post_once(gh, f"issues/{number}", {"state": "closed", "state_reason": "not_planned"}, method="PATCH")
                 except Exception:                        # noqa: BLE001
                     pass
+                ids.pop(asked["id"], None)                   # not a request that waits: the id may be asked again
+                self._keep(state)
                 return (*UNMARKED, ())
-            state.setdefault("ids", {}).setdefault(matched["hash"], {})[asked["id"]] = number
-            self._keep(state)
             when = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             try:
                 projects.histories[self.project].note({"when": when, "request": number, "step": "requested", "source": asked["from"], "hopper": hopper["id"]})
                 projects.histories[self.project].save()
             except Exception:                            # noqa: BLE001 - the issue is open; the history is a picture of it
                 pass
-            return 201, {"number": number, "url": f"https://github.com/{self.project}/issues/{number}"}, ()
+            return 201, {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", **({} if checked else {"mark_checked": False})}, ()
+
+    @staticmethod
+    def _tidy(state: dict, keys: list[dict], now: float) -> dict:
+        """The ids still remembered: of live keys only, and asked within KEPT_DAYS."""
+        live = {k["hash"] for k in keys}
+        held = state.get("ids") if isinstance(state.get("ids"), dict) else {}
+        state["ids"] = {h: {i: v for i, v in (ids if isinstance(ids, dict) else {}).items()
+                            if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) and now - v["at"] < KEPT_DAYS * 86400}
+                        for h, ids in held.items() if h in live}
+        state["counts"] = {h: v for h, v in (state.get("counts") or {}).items() if h in live}
+        return state["ids"]
+
+    @staticmethod
+    def _find(gh, label: str, token: str) -> int | None:
+        """The issue an earlier, cut-off try opened: among the hopper's newest issues, the one whose body carries
+        this request's token. None when there is none, or they cannot be read."""
+        try:
+            listed = gh.get(f"issues?state=all&labels={urllib.parse.quote(label, safe='')}&sort=created&direction=desc&per_page=100")
+        except Exception:                                # noqa: BLE001
+            return None
+        mark = token_line(token)
+        for one in listed if isinstance(listed, list) else []:
+            if isinstance(one, dict) and type(one.get("number")) is int and mark in str(one.get("body") or ""):
+                return one["number"]
+        return None
 
     def _keep(self, state: dict) -> None:
         try:

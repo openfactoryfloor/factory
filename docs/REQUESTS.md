@@ -12,7 +12,14 @@ The door is on a server on your own machine (or on a machine of the team's) that
 cd "$FACTORY" && .venv/bin/python -m factory.app --intake
 ```
 
-It opens issues with the GitHub access the server already runs with, and with nothing else. A hosted floor answers that it cannot take requests yet: a hosted floor has no person's access for such a call, and the way it would open issues instead is not built.
+It opens issues with the GitHub access the server already runs with, and with nothing else.
+
+**Reaching it from outside.** The server listens on its own machine only (127.0.0.1). A tool on the same machine can call it there. A tool on the internet (Zapier, Make, a hosted form) needs something in front of it that it can reach: a tunnel (such as Cloudflare Tunnel or ngrok) or a reverse proxy on a machine of yours. That front must:
+
+- **Use HTTPS.** The key travels in the `Authorization` header; over plain HTTP anyone on the way can read it and use it.
+- **Pass the request through as it is:** the path `/api/v1/projects/OWNER/REPO/requests`, the `Authorization` header, `Content-Type` and `Content-Length`, and the body.
+- **Add nothing that lets a web page in:** no `Access-Control-Allow-*` headers, and no answer of its own to `OPTIONS`. The door gives no website permission to call it, and the front must not either.
+- **Expose only this path,** if it can: the rest of the app is the floor, for the people who run it. A hosted floor answers that it cannot take requests yet: a hosted floor has no person's access for such a call, and the way it would open issues instead is not built.
 
 ## Keys
 
@@ -37,7 +44,7 @@ A key is 256 random bits, so nobody can guess one, and its SHA-256 hash is all t
 ## Filing a request
 
 ```
-POST http://127.0.0.1:8787/api/v1/projects/example-org/web-app/requests
+POST https://requests.example.com/api/v1/projects/example-org/web-app/requests
 Authorization: Bearer off_intake_...
 Content-Type: application/json
 
@@ -57,6 +64,7 @@ Every answer is JSON:
 | Status | Words (`error`) or body | When |
 |---|---|---|
 | 201 | `{"number": 31, "url": "..."}` | The issue was opened |
+| 201 | `{"number": 31, "url": "...", "mark_checked": false}` | The issue was opened with the mark, and could not be read back to check it, twice. It is left open |
 | 200 | `{"number": 31, "url": "...", "already": true}` | This key has sent this `id` before: the issue opened then, whatever has happened to it since. Nothing more is opened |
 | 400 | What is wrong with what was sent, in words | Not JSON, or a field missing, too long or not plain |
 | 401 | This key is not one this project accepts. | No key, a malformed header, another project's key, an unknown project, or a revoked key: the same answer for each |
@@ -77,13 +85,17 @@ The checks are made in this order: the door is open here; the size; the key; the
 
 **Asked twice, opened once.** The ids each key has sent are kept beside the keys, so they hold across a restart, and requests go through the door one at a time, so two identical requests sent together open one issue. If that issue has since been closed or deleted, the same `id` still answers with it: send a new `id` to file it again.
 
+- Before GitHub is asked, the door writes down that this key and `id` are being opened, and the issue carries a hidden token made from the key's hash and the `id` (`<!-- factory-request ... -->`, not the key, and not reversible). The door asks GitHub to open it once, never again on its own. If the answer is lost (a time-out, a restart), the next request with the same `id` looks for that token among the hopper's newest 100 issues before opening another.
+- What remains: if GitHub opened the issue and it is not among the hopper's newest 100 when the retry comes, or GitHub's list has not caught up, a second issue can be opened. Your tool's own retry after a time-out is safe only with the same `id`.
+- The ids are remembered for 90 days. A key's ids are forgotten when it is revoked: a key made again, even under the same label, is a new key, and its ids start afresh.
+
 ## What the issue says
 
 The title is the request's title, on one line. The body begins with the door's mark, the hidden line `<!-- factory-request-door -->`, and then:
 
-> This request came in through the request door from example-form. What follows is their words, not the project's.
+> This request came in through the request door from `example-form`. What follows is their words, not the project's.
 
-followed by the request's words, each line quoted as code, as [leftovers](HOPPERS.md#a-reviews-leftover-points) quote a reviewer. Nothing in them is acted on: no mention notifies anybody (`@` and `#` are broken), no issue is linked, no HTML or comment is opened, no code fence or quote can be closed, control and right-to-left characters are dropped, and nothing can forge the door's mark or any other of the factory's marks. A long request is cut so that the whole body stays well under GitHub's limit, and the mark, first, is never cut off. The issue carries the hopper's label and no other. After opening it, the app reads it back; if the mark is not there, it closes the issue and says so.
+followed by the request's words (the `from` name in the sentence is set as code), each line quoted as code, as [leftovers](HOPPERS.md#a-reviews-leftover-points) quote a reviewer. Nothing in them is acted on: no mention notifies anybody (`@` and `#` are broken), no issue is linked, no HTML or comment is opened, no code fence or quote can be closed, control and right-to-left characters are dropped, and nothing can forge the door's mark or any other of the factory's marks. A long request is cut so that the whole body stays well under GitHub's limit, and the mark, first, is never cut off; a request of more than 200 lines shows the first 200 and says the rest was cut. The issue carries the hopper's label and no other. After opening it, the app reads it back, twice at most; only if the body was read and the mark is not in it does it close the issue and say so. When it cannot be read, the issue is left (it was sent with the mark), and the answer says it was not checked.
 
 The kept history gains a step, `requested`, with the issue's number, the hopper and the `from` name, so that the floor's replay shows it. The body is never kept, and no key or body is ever written to a log.
 

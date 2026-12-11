@@ -368,6 +368,14 @@ class GitHub:
     def get(self, path: str) -> dict | list:
         return json.loads(self._request("GET", path))
 
+    def request_once(self, method: str, path: str, body: dict | None = None) -> bytes:
+        """One request, never asked again: for a write whose answer, if lost, must not be repeated (intake.py)."""
+        req = urllib.request.Request(f"{API}/repos/{self.repo}/{path}", method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
+                                              "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "review-gate"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.read()
+
     def graphql(self, query: str, variables: dict) -> dict:
         """One read of GitHub's GraphQL API (for what REST does not say: a pull request's closing references)."""
         req = urllib.request.Request(f"{API}/graphql", method="POST", data=json.dumps({"query": query, "variables": variables}).encode(),

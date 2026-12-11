@@ -570,9 +570,6 @@ class TheWorkflow(unittest.TestCase):
         self.assertEqual(set(steps[-1]["env"]), {"GITHUB_TOKEN", "FACTORY_REVIEWER_KEY"})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 # ── the factory's own weekly request needs no go-ahead (0.115.0) ───────────────────────────────────────────────────
 OWN_BOT = {"login": "github-actions[bot]", "type": "Bot", "id": 41898282}
@@ -816,3 +813,14 @@ class AHostileReasonReachesTheBuilderOnlyAsAQuotation(unittest.TestCase):
         self.assertIn("Change no other file.", prompt)
         self.assertIn("merge or remove the least useful lessons so that it fits", prompt)
         self.assertGreater(len(body), builder.TEXT)                                 # the list itself is cut, the request is not
+
+
+def tearDownModule():
+    # The stand-ins raise GitHub's errors with a body to read, and many builds here leave some unclosed. Collected
+    # now, their ResourceWarnings land here, not later in another module's captured standard error.
+    import gc
+    gc.collect()
+
+
+if __name__ == "__main__":
+    unittest.main()

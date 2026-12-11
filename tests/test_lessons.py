@@ -537,5 +537,12 @@ class TheBuilder(unittest.TestCase):
         self.assertIsNone(builder.kept_from_builds(builder_tests.CFG))
 
 
+def tearDownModule():
+    # The stand-ins raise GitHub's errors with a body to read, and many builds here leave some unclosed. Collected
+    # now, their ResourceWarnings land here, not later in another module's captured standard error.
+    import gc
+    gc.collect()
+
+
 if __name__ == "__main__":
     unittest.main()

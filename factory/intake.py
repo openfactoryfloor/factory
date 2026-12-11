@@ -1,0 +1,350 @@
+"""The request door: one route by which another program files a request into a hopper (docs/REQUESTS.md).
+
+    POST /api/v1/projects/OWNER/REPO/requests        {"hopper", "title", "body", "from", "id"}
+    Authorization: Bearer off_intake_...
+
+    .venv/bin/python -m factory.intake key new    --project OWNER/REPO --label zapier-form   # prints the key, once
+    .venv/bin/python -m factory.intake key list   --project OWNER/REPO                       # labels and dates, never a key
+    .venv/bin/python -m factory.intake key revoke --project OWNER/REPO --label zapier-form   # at once
+
+Off unless the app was started with --intake, on a server on a person's own machine, which opens the issue with the
+GitHub access it already runs with and nothing else. A hosted floor answers a fixed 409: there is no person's
+access for such a call, and the hosted service's way (a short-lived token made for the one call) is not built.
+
+THE KEY. `off_intake_` and 43 URL-safe characters: 256 random bits. The prefix is there so that secret scanners can
+recognise one. It belongs to one project and does this one thing; it is not a GitHub token. It is printed once,
+when made, and kept only as the SHA-256 of the whole key: a key of 256 random bits cannot be guessed, so a slow
+hash, which protects passwords people choose, adds nothing. Keys are read afresh on every request, so a revoked
+key is refused at once. Kept with keep.py, as everything else is: the cache directory, or the place --keep names.
+
+THIS DOOR IS NOT THE DECIDING ROUTES' DOOR. Those take a POST only from the app's own page (Host, Origin and the
+X-Factory header) and act as the signed-in person. This route is for another program: it takes the key and
+nothing else, ignores cookies (a signed-in person's session never files a request), and sends no permission to
+other origins (no CORS headers; the server answers no OPTIONS request), so a page on another website cannot use anybody's session.
+
+WHAT IT CAN DO: open one issue, carrying the hopper's label and the door's mark (hoppers.DOOR) as the first line of
+its body. An issue with that mark never starts work by itself: it waits for a person's go-ahead. Nothing here can
+merge, release, give a go-ahead or change a rule.
+
+THE CHECKS, IN ORDER, so that a caller without a valid key learns nothing about which projects or hoppers exist:
+    1. the door is open here (a hosted floor: 409)
+    2. the body's size, before it is read (413)
+    3. the key: one of this project's (401, identical for a wrong key, another project's key, an unknown project and
+       a malformed header; past FLOOD refusals a minute, 429)
+    4. the key's allowance, PER_HOUR an hour (429, with Retry-After)
+    5. what was sent (400)
+    6. asked before, by the same key with the same id: the issue opened then (200)
+    7. the hopper (404), the project archived (409), the factory file (409)
+    8. the issue (201); GitHub refused (502); not known whether it was opened (504)
+
+NEVER WRITTEN anywhere: a key, or a request's body. The history gets a step with the source's name and the issue's
+number (`requested`).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sys
+import threading
+import time
+import urllib.error
+
+from . import config, hoppers, keep, kept, leftovers, release
+
+PREFIX = "off_intake_"
+KEY = re.compile(r"off_intake_[A-Za-z0-9_-]{43}")
+BEARER = re.compile(r"Bearer (off_intake_[A-Za-z0-9_-]{43})")
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
+REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,100}")
+HOPPER_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
+ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")
+KEYS = "intake-keys.json"
+STATE = "intake-state.json"
+LARGEST = 16 * 1024              # bytes of a request's body, refused before it is read
+TITLE = 200                      # characters of a title, on one line
+BODY = 8000                      # characters of a body
+LINE = 280                       # characters of one quoted row: a longer line is cut into rows
+ROWS = 200                       # rows quoted at most
+WHOLE = 60_000                   # characters of the whole issue body at most: GitHub takes 65,536, so the mark is never cut off
+PER_HOUR = 30                    # requests one key may make in an hour
+FLOOD = 60                       # refused keys in a minute, after which a refusal is a 429 (only so that nothing is flooded)
+DUMMY = hashlib.sha256(b"not a key").hexdigest()
+
+HOSTED = (409, {"error": "Requests cannot be filed on a hosted floor yet: it has no access of its own to open them with."})
+OFF = (409, {"error": "This server only looks: it was not started to take requests (--intake)."})
+BAD_KEY = (401, {"error": "This key is not one this project accepts."})
+TOO_LARGE = (413, {"error": "The request is too large, or does not say its size."})
+FLOODED = (429, {"error": "Too many refused requests. Try again in a minute."})
+NO_HOPPER = (404, {"error": "No such hopper."})
+ARCHIVED = (409, {"error": "The project is archived on GitHub: it takes no requests."})
+UNUSABLE = (409, {"error": "The project's factory file cannot be read just now, so nothing was opened."})
+UNMARKED = (502, {"error": "GitHub did not keep the request's mark, so the issue was closed and nothing waits. Nothing more was opened."})
+REFUSED = (502, {"error": "GitHub refused to open the issue, so nothing was opened."})
+NOT_KNOWN = (504, {"error": "GitHub did not answer in time: it is not known whether the issue was opened. Look on GitHub before asking again."})
+ALLOWANCE = {"error": "This key has made its allowance of requests for the hour. Try again later."}
+
+
+class IntakeError(Exception):
+    """A key could not be made, listed or revoked. The message is safe to show."""
+
+
+# ── keys ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+def hashed(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def place_for(project: str, where: str | None = None, environ=os.environ):
+    """Where a project's keys and the door's memory are kept: the place --keep names, or this machine's cache."""
+    return keep.under(keep.keeper(where, environ) if where else keep.Files(kept.cache_dir(environ)), project)
+
+
+def read_json(place, name: str) -> dict:
+    try:
+        text = place.load(name)
+    except keep.KeepError:
+        return {}
+    try:
+        held = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def keys_of(place) -> list[dict]:
+    """The project's live keys: [{"label", "hash", "made"}]."""
+    found = read_json(place, KEYS).get("keys")
+    return [k for k in found if isinstance(k, dict) and isinstance(k.get("hash"), str) and re.fullmatch(r"[0-9a-f]{64}", k["hash"])
+            and isinstance(k.get("label"), str)] if isinstance(found, list) else []
+
+
+def new_key(place, label: str, now: datetime.datetime | None = None) -> str:
+    """Make a key, keep its hash, and give the key back: the only time it is ever seen."""
+    if not LABEL.fullmatch(label or ""):
+        raise IntakeError("A key's label is letters, digits, `.`, `_` and `-`, 40 at most, such as zapier-form.")
+    keys = keys_of(place)
+    if any(k["label"] == label for k in keys):
+        raise IntakeError(f"There is already a key labelled {label}. Revoke it first, or choose another label.")
+    key = PREFIX + secrets.token_urlsafe(32)
+    while not KEY.fullmatch(key):                    # token_urlsafe(32) is 43 characters; made again in the rare other case
+        key = PREFIX + secrets.token_urlsafe(32)
+    made = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    place.save(KEYS, json.dumps({"keys": [*keys, {"label": label, "hash": hashed(key), "made": made}]}))
+    return key
+
+
+def revoke(place, label: str) -> bool:
+    keys = keys_of(place)
+    left = [k for k in keys if k["label"] != label]
+    if len(left) == len(keys):
+        return False
+    place.save(KEYS, json.dumps({"keys": left}))
+    return True
+
+
+# ── the request's words ────────────────────────────────────────────────────────────────────────────────────────────
+def quoted(text: str) -> list[str]:
+    """Somebody's body as quoted rows, each one a Markdown code span (leftovers.plain): nothing in it is acted on.
+    No row can close the quote, open a fence, an HTML comment or a mark, mention anybody or link an issue."""
+    rows = []
+    for line in str(text).splitlines()[:ROWS]:
+        line = "".join(ch for ch in line if ch.isprintable() or ch == "\t")
+        if not line.strip():
+            rows.append(">")
+            continue
+        while line and len(rows) < ROWS:
+            rows.append("> " + leftovers.plain(line[:LINE]))
+            line = line[LINE:]
+    return rows[:ROWS]
+
+
+def issue_body(source: str, body: str) -> str:
+    """The door's mark, exactly hoppers.DOOR, first; where it came from and whose words they are; then their words,
+    as many rows as fit in WHOLE characters (a row that would not fit, and every row after it, is left out, and
+    that is said)."""
+    lines = [hoppers.DOOR, f"This request came in through the request door from {source}. What follows is their words, not the project's.", ""]
+    size = sum(len(line) + 1 for line in lines)
+    rows = quoted(body) if body.strip() else ["> `(nothing more was said)`"]
+    for n, row in enumerate(rows):
+        if size + len(row) + 1 > WHOLE - 80:
+            lines.append("> `(the rest was too long to show here)`")
+            break
+        lines.append(row)
+        size += len(row) + 1
+    return "\n".join(lines) + "\n"
+
+
+def issue_title(title: str) -> str:
+    return release.one(title)[:TITLE] or "A request"
+
+
+def well_formed(sent) -> tuple[dict | None, str]:
+    """(what was asked, or None, why not)."""
+    if not isinstance(sent, dict):
+        return None, "The request must be a JSON object."
+    for name in ("hopper", "title", "body", "from", "id"):
+        if not isinstance(sent.get(name, "" if name == "body" else None), str):
+            return None, f"`{name}` must be text."
+    if not HOPPER_ID.fullmatch(sent["hopper"]):
+        return None, NO_HOPPER[1]["error"]
+    title = " ".join(sent["title"].split())
+    if not title or len(title) > TITLE:
+        return None, f"`title` is one line of 1 to {TITLE} characters."
+    if len(sent.get("body", "")) > BODY:
+        return None, f"`body` is {BODY} characters at most."
+    if not SOURCE.fullmatch(sent["from"].strip()):
+        return None, "`from` is a short name: letters, digits, spaces, `.`, `_` and `-`, 40 at most."
+    if not REQUEST_ID.fullmatch(sent["id"]):
+        return None, "`id` is your own id for this request: letters, digits, `.`, `_`, `:` and `-`, 100 at most."
+    return {"hopper": sent["hopper"], "title": title, "body": sent.get("body", ""), "from": sent["from"].strip(), "id": sent["id"]}, ""
+
+
+# ── the door ───────────────────────────────────────────────────────────────────────────────────────────────────────
+class Door:
+    """The route, for one project on a person's own machine (`hosted`: a fixed 409 for everything). `place` keeps the
+    keys, and `STATE`: each key's requests in the last hour and the ids it has asked with. Both are read and written
+    through keep.py, so they hold across a restart. One process: one request at a time goes through the door (a
+    lock), so two identical requests open one issue. (Nothing here is shared between copies of a server: the route
+    is never on a hosted floor.)"""
+
+    def __init__(self, project: str, place=None, hosted: bool = False, clock=time.time):
+        self.project, self.place, self.hosted, self.clock = project, place, hosted, clock
+        self.lock, self.refused = threading.Lock(), []      # refused: when keys were refused lately (FLOOD)
+
+    def _flooded(self) -> bool:
+        now = self.clock()
+        self.refused = [t for t in self.refused if now - t < 60][-FLOOD:] + [now]
+        return len(self.refused) > FLOOD
+
+    def answer(self, path_project: str, headers, read, projects) -> tuple[int, dict, tuple]:
+        """(status, body, extra headers). `read(n)` reads the request's body. `projects` is the app's Projects:
+        its GitHub client (the server's own access) for this project, its factory file and its kept history."""
+        if self.hosted:
+            return (*HOSTED, ())
+        try:
+            length = int(headers.get("Content-Length") or "-1")
+        except ValueError:
+            length = -1
+        if not 0 <= length <= LARGEST:
+            return (*TOO_LARGE, ())
+        # The key, before anything about any project is looked at. Every refusal here is the same answer, and the
+        # same work: a hash, and a comparison with each of this project's keys.
+        given = BEARER.fullmatch(str(headers.get("Authorization") or "").strip())
+        presented = hashed(given.group(1)) if given else DUMMY
+        keys = keys_of(self.place)
+        matched = next((k for k in keys if hmac.compare_digest(presented, k["hash"])), None)
+        if not given or matched is None or str(path_project).lower() != self.project.lower():
+            return (*(FLOODED if self._flooded() else BAD_KEY), (("WWW-Authenticate", 'Bearer realm="requests"'),))
+        with self.lock:
+            state = read_json(self.place, STATE)
+            now = self.clock()
+            counts = {k: [t for t in v if isinstance(t, (int, float)) and now - t < 3600] for k, v in (state.get("counts") or {}).items() if isinstance(v, list)}
+            mine = counts.get(matched["hash"], [])
+            if len(mine) >= PER_HOUR:
+                return 429, ALLOWANCE, (("Retry-After", str(max(1, int(3600 - (now - min(mine))) + 1))),)
+            counts[matched["hash"]] = mine + [now]
+            state["counts"] = counts
+            self._keep(state)
+            try:
+                sent = json.loads(read(length) or b"null")
+            except (ValueError, UnicodeDecodeError, RecursionError):
+                return 400, {"error": "The request is not JSON."}, ()
+            asked, why = well_formed(sent)
+            if asked is None:
+                return (404, {"error": why}, ()) if why == NO_HOPPER[1]["error"] else (400, {"error": why}, ())
+            ids = (state.get("ids") or {}).get(matched["hash"]) or {}
+            before = ids.get(asked["id"]) if isinstance(ids, dict) else None
+            if type(before) is int:
+                # Asked before with this id: the issue opened then, whatever has happened to it since (closed or
+                # deleted). Nothing more is opened.
+                return 200, {"number": before, "url": f"https://github.com/{self.project}/issues/{before}", "already": True}, ()
+            try:
+                wanted = hoppers.settings(projects._config(self.project))
+            except Exception:                            # noqa: BLE001 - not readable, or not usable: said in fixed words
+                return (*UNUSABLE, ())
+            hopper = next((h for h in (wanted or {}).get("hoppers") or [] if h["id"] == asked["hopper"]), None)
+            if hopper is None:
+                return (*NO_HOPPER, ())
+            gh = projects.hubs[self.project]
+            try:
+                if (gh.get("") or {}).get("archived"):
+                    return (*ARCHIVED, ())
+                made = json.loads(gh._request("POST", "issues", {"title": issue_title(asked["title"]), "body": issue_body(asked["from"], asked["body"]),
+                                                                  "labels": [hopper["label"]]}))
+            except urllib.error.HTTPError:
+                return (*REFUSED, ())
+            except (urllib.error.URLError, OSError, ValueError):
+                return (*NOT_KNOWN, ())
+            number = made.get("number") if isinstance(made, dict) else None
+            if type(number) is not int:
+                return (*NOT_KNOWN, ())
+            # Read back: the rule that keeps a request from starting by itself depends on the mark. An issue that
+            # does not carry it is closed at once, and the caller is told nothing waits.
+            try:
+                back = gh.get(f"issues/{number}")
+            except Exception:                            # noqa: BLE001
+                back = None
+            if not hoppers.came_through_door(back if isinstance(back, dict) else {}):
+                try:
+                    gh._request("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "not_planned"})
+                except Exception:                        # noqa: BLE001
+                    pass
+                return (*UNMARKED, ())
+            state.setdefault("ids", {}).setdefault(matched["hash"], {})[asked["id"]] = number
+            self._keep(state)
+            when = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            try:
+                projects.histories[self.project].note({"when": when, "request": number, "step": "requested", "source": asked["from"], "hopper": hopper["id"]})
+                projects.histories[self.project].save()
+            except Exception:                            # noqa: BLE001 - the issue is open; the history is a picture of it
+                pass
+            return 201, {"number": number, "url": f"https://github.com/{self.project}/issues/{number}"}, ()
+
+    def _keep(self, state: dict) -> None:
+        try:
+            self.place.save(STATE, json.dumps(state, separators=(",", ":")))
+        except keep.KeepError:
+            pass
+
+
+# ── the command ────────────────────────────────────────────────────────────────────────────────────────────────────
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Keys for the request door (docs/REQUESTS.md).")
+    steps = parser.add_subparsers(dest="what", required=True)
+    key = steps.add_parser("key", help="make, list or revoke a key")
+    key.add_argument("action", choices=("new", "list", "revoke"))
+    key.add_argument("--project", required=True, help="OWNER/REPO")
+    key.add_argument("--label", default=None, help="a name for the key, such as zapier-form (new, revoke)")
+    key.add_argument("--keep", default=None, help="where the app keeps things, if it was started with --keep")
+    args = parser.parse_args(argv)
+    try:
+        place = place_for(args.project, args.keep)
+        if args.action == "new":
+            made = new_key(place, args.label or "")
+            print(made)                                  # the key, once, and nothing else on standard output
+            print(f"Made key {args.label} for {args.project}. It is shown this once: put it in the tool that will send requests, as a secret. "
+                  "Only its hash is kept.", file=sys.stderr)
+        elif args.action == "list":
+            keys = keys_of(place)
+            for k in keys:
+                print(f"{k['label']}  made {k.get('made') or 'at an unknown time'}")
+            if not keys:
+                print(f"{args.project} has no keys.")
+        else:
+            if not args.label:
+                raise IntakeError("Which key? Give its --label.")
+            print(f"Revoked {args.label}: it is refused from now on." if revoke(place, args.label) else f"{args.project} has no key labelled {args.label}.")
+    except (IntakeError, keep.KeepError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

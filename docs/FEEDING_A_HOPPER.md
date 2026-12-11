@@ -2,7 +2,7 @@
 
 A [hopper](HOPPERS.md) is where requests wait before anybody works on them. It is fed by GitHub issues: an open issue that carries the hopper's label is waiting in it. So anything that can open a GitHub issue with a label can feed a hopper today, with nothing added to the factory. That covers Zapier, Make, n8n, a form tool with a GitHub step, or a short script.
 
-This page says how to do it, and what the factory then does with what arrives. Read the second half before you turn anything on: whose account opens the issue decides whether work can start on it by itself.
+This page says how to do it, and what the factory then does with what arrives. A tool that should hold no GitHub token can use [the request door](REQUESTS.md) instead: a key of its own, and every request waits for a person. Read the second half before you turn anything on: whose account opens the issue decides whether work can start on it by itself.
 
 ## How to feed one
 
@@ -112,5 +112,4 @@ Had the hopper said `pick_up: agent`, step 5 would not wait for anybody: `exampl
 
 ## What is not built
 
-- A door of the factory's own for requests, with its own key, that never starts work by itself. Until then, this page is the way in.
 - Knowing who filled in a form. GitHub sees only the account that opened the issue, so the rule can only go by that account.

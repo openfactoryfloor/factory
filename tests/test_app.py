@@ -105,7 +105,7 @@ class Answers(unittest.TestCase):
         self.assertEqual((me["login"], me["name"]), ("bob", "Bob"))          # on your own machine, you are whoever the GitHub access is
         self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/access", {})[1]["standing"], "write")
         self.assertEqual(app.answer(Fake(), "/api/v1/projects", {}), (200, {"projects": [{"id": "example/shop"}]}))
-        self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/describe", {}), (200, {"project": "example/shop"}))
+        self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/describe", {}), (200, {"project": "example/shop", "intake": "off"}))
         self.assertEqual(app.answer(Fake(), "/api/v1/projects/example/shop/state?x=1", {})[0], 200)
 
     def test_what_is_not_there_and_what_cannot_be_answered_are_said_plainly(self):

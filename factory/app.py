@@ -78,6 +78,7 @@ ASKED_SECONDS = 900              # how long the same thing is not asked of GitHu
 DECIDE = "decide"                # merge what has passed, release what is held, give a go-ahead: only when the app was started to allow it,
                                  # and only for someone GitHub lets write to the project (decide.py)
 ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin)")
+REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")      # the request door (intake.py), with --intake
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # A hosted server's own address: https, a name (not a bare number), nothing after it. The proxy in front holds the certificate.
 ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?)/?")
@@ -502,7 +503,8 @@ class Projects:
     a database; here there is GitHub, asked afresh when an answer is older than KEPT_SECONDS."""
 
     def __init__(self, tokens: dict[str, str], clock=time.monotonic, hub=None, histories=None, start=None, whoami=None, deciding=False, opener=urllib.request.urlopen, room: Room | None = None,
-                 entry_of=None):
+                 entry_of=None, intake: bool = False):
+        self.intake = bool(intake)   # the request door is open here (--intake): said by describe
         # GitHub is asked through kept.KeptHub: what it said last time is kept on this machine, and it is asked only
         # whether that changed, which GitHub does not count against the login's hourly allowance.
         # What has happened is kept too (history.py), with the last reading whole: the floor shows at once when
@@ -1820,6 +1822,8 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE) -> 
             projects.watch(name)
         # The cost is asked for by its own request alone (the page's "Cost"): nothing else works it out.
         body = getattr(projects, {"cost": "what_it_cost"}.get(route["what"], route["what"]))(name)
+        if route["what"] == "describe":                    # whether this server takes requests through the door (docs/REQUESTS.md); nothing about keys
+            body = {**body, "intake": "on" if getattr(projects, "intake", False) else "off"}
     except NotFound:
         return 404, {"error": "This server does not answer for that project."}
     except SignedOut as e:
@@ -2546,7 +2550,7 @@ def said_page(title: str, words: list[str], ways=AGAIN, go: str = "", keep_floor
 
 
 def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None, site: Site | None = None, callers: Callers | None = None, proxied: bool = True,
-            guide: str = SETUP_GUIDE, not_served: str = "", auto: bool = False, auto_callers=None):
+            guide: str = SETUP_GUIDE, not_served: str = "", auto: bool = False, auto_callers=None, door=None):
     """The request handler. `proxied`: there may be a proxy of ours in front, whose X-Forwarded-For says who is
     calling when the connection comes from where such a proxy is (`caller`). False where whoever hands the request
     over states the caller's address itself (AWS Lambda, on_lambda.py): then no header is ever believed about it.
@@ -2801,7 +2805,24 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 return self._json(code, body, cookie="", more=self._ended())
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), extra)
 
+        def _request_door(self, project: str) -> None:
+            """The request door (intake.py): another program's request, with its own key and nothing else. Before
+            the deciding routes' checks, which it does not use: no cookie is read, no Host or Origin is asked
+            about, and nothing permits another website's page. Nothing of the key or the body is ever logged."""
+            from . import intake                         # loaded only when a request comes to the door
+            if door is None:
+                code, body, more = (*intake.OFF, ())
+            else:
+                try:
+                    code, body, more = door.answer(project, self.headers, self.rfile.read, projects)
+                except Exception:  # noqa: BLE001  whatever went wrong, in fixed words
+                    code, body, more = 500, {"error": "Something went wrong here, so it is not known whether the issue was opened. Look on GitHub before asking again."}, ()
+            self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), tuple(more))
+
         def do_POST(self):                               # noqa: N802
+            requested = REQUESTS.fullmatch(self.path.split("?", 1)[0])
+            if requested:
+                return self._request_door(requested.group("project"))
             # Deciding. Only from this server's own page: the address must be this machine's, the request must say
             # it comes from this page's own origin, and it must carry a header that a page on another website
             # cannot send without asking first (which this server never grants).
@@ -2926,6 +2947,9 @@ def main(argv: list[str] | None = None) -> int:
               f"Let in: those GitHub lets {args.let_in} to {'the project' if len(projects) == 1 else 'a project, to that project'}.", flush=True)
     else:
         print(f"The Open Factory Floor app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
+    if getattr(args, "intake", False):
+        print("The request door is open (--intake): a program with one of this project's keys may file a request, opened with your access, that waits for a person's go-ahead."
+              if not site.hosted and not args.sign_in else "The request door (--intake) is not available on a hosted floor yet: it answers that it is not.", flush=True)
     if site.hosted and made.auto:
         print("Somebody who arrives with no sign-in here is taken to GitHub to sign in by itself (--sign-in-auto on); after a refusal or a sign-out, the button.", flush=True)
     elif site.hosted:
@@ -2977,6 +3001,8 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                         "than once (or GITHUB_REPOSITORIES may hold several, with commas between): one server, several projects, one sign-in.")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--no-open", action="store_true", help="do not open the browser")
+    parser.add_argument("--intake", action="store_true", help="open the request door: another program may file a request into a hopper with a key made by "
+                        "`python -m factory.intake key new`. Each opens one issue, with your access, that waits for a person's go-ahead. On this machine only (docs/REQUESTS.md).")
     parser.add_argument("--decide", action="store_true", help="allow deciding from the page: merging a change that has passed, releasing what a gate holds, giving a request the go-ahead. "
                         "Each is done on GitHub as you, after you confirm it. Without this the app only looks.")
     parser.add_argument("--sign-in", metavar="CLIENT_ID", default="", help="have each person sign in with GitHub (its device flow) and use THEIR access, in place of "
@@ -3227,6 +3253,7 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             stay.forget(keeper, say=lambda text: print(text, file=sys.stderr, flush=True))
 
     def make():
+        from . import intake                             # the request door: loaded here only, so that the app loads nothing more without it
         page = themes.page_for(PAGE.read_bytes(), args.theme)      # classic: the page byte for byte; another: the one place that names the floor's theme
         # (The setup guide is handed on only when it is not the usual one: the handler's own default is that.)
         guide = {"guide": args.setup_guide} if args.setup_guide != SETUP_GUIDE else {}
@@ -3239,12 +3266,13 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
             signins = shared.SignIns(args.sign_in, () if by_records else project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide,
                                      let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True),
                                      **({"listed": True, "reaching": reaching} if by_records else {}), **(sharing or {}))
-            return handler(None, page, signins, site, shared.Callers(table), **how), signins
+            return handler(None, page, signins, site, shared.Callers(table), **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins
         if args.sign_in:
             signins = SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "", history=history, secret=secret,
                               address="https://" + site.host if site.hosted else "", staying=staying, serving=serving)
-            return handler(None, page, signins, site, **how), signins
-        return handler(Projects({project: token}, deciding=args.decide), page, **guide), None
+            return handler(None, page, signins, site, **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins
+        door = {"door": intake.Door(project, intake.place_for(project, args.keep))} if args.intake else {}      # (made exactly as before without it)
+        return handler(Projects({project: token}, deciding=args.decide, **({"intake": True} if args.intake else {})), page, **door, **guide), None
     return Built(args, site, projects, bool(secret), table is not None, make, later, serving=serving, listed=by_records, auto=auto)
 
 

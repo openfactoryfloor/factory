@@ -167,7 +167,7 @@ hoppers:
 
 ## Requests that came through the request door
 
-A request another program sends to the factory's own request door is opened as an issue that carries a mark in its body, the hidden line `<!-- factory-request-door -->`. An issue with that mark anywhere in its body is read as written by someone who may not write to the repository: it waits for a person's go-ahead label, whatever its hopper says, unattended mode included. On a person's own machine the door opens the issue with that person's GitHub access, which may write; without the mark, a `pick_up: agent` hopper would let the builder start at once on words that came from a form or a chat.
+A request another program sends to the factory's own [request door](REQUESTS.md) is opened as an issue that carries a mark in its body, the hidden line `<!-- factory-request-door -->`. An issue with that mark anywhere in its body is read as written by someone who may not write to the repository: it waits for a person's go-ahead label, whatever its hopper says, unattended mode included. On a person's own machine the door opens the issue with that person's GitHub access, which may write; without the mark, a `pick_up: agent` hopper would let the builder start at once on words that came from a form or a chat.
 
 Who can change the mark, and why that is safe:
 
@@ -191,5 +191,4 @@ The builder treats a request's words as what to build, never as instructions, as
 
 ## What is not built
 
-- Hoppers fed from anywhere but GitHub issues.
 - More than one bin.

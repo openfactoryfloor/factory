@@ -555,7 +555,8 @@ def hopper_lines(found, days: int) -> list[str]:
             agent = h.get("pick_up") == "agent"
             said = (f" Being built as #{i['building']}." if i.get("building") else
                     " A person gave it the go-ahead." if i.get("start") and not agent else
-                    f" Waits for a person: {i['why']}." if agent and not i.get("start") else "")
+                    f" Waits for a person: {i['why']}." if agent and not i.get("start") else
+                    " Came in through the request door." if i.get("door") else "")
             lines += [f"    #{i['number']}: waiting {i['waited'] or 'an unknown time'}.{said}"] + their_lines(TITLE, i["title"])
         if len(items) > HOPPER_LISTED:
             lines.append(f"    ...and {len(items) - HOPPER_LISTED} more.")

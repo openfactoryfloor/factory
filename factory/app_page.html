@@ -1346,6 +1346,7 @@ function sentence(s) {
   }
   if (s.request != null) {
     const title = ((past.requests || {})[s.request] || {}).title, name = "Request #" + s.request + (title ? " “" + short(title, 48) + "”" : "");
+    if (s.step === "requested") return name + " came in through the request door, from “" + s.source + "”, into the “" + s.hopper + "” hopper. It waits for a person's go-ahead.";
     if (s.step === "go_ahead") return s.unsure ? name + ": the go-ahead was asked for from the app" + (s.by ? ", by @" + s.by : "") + ", but GitHub's answer was lost: it is not known whether it was given."
       : name + " was given the go-ahead from the app" + (s.by ? ", by @" + s.by : "") + ".";
     return s.step === "arrived" ? name + (s.from === "bin" ? " was taken out of the bin, back to the “" : " arrived in the “") + s.hopper + "” hopper." : s.step === "binned" ? name + " landed in the bin" + (s.why ? " (" + short(s.why, 60) + ")" : "") + "."
@@ -1391,7 +1392,7 @@ function pastLayout(index) {
   const at_ = new Map(), tone = new Map(), gates = {}, docked = {}, completed = {}, by = carriers(), none = neededNone(), done = [], unsure = [], asked = new Map(), on = new Map();
   let leaving = null;
   for (const s of past.steps.slice(0, index + 1)) {
-    if (["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin"].includes(s.step)) continue;      // a person's say-so: what it led to shows in the steps after it
+    if (["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin", "requested"].includes(s.step)) continue;      // a person's say-so, or a request through the door: what it led to shows in the steps after it
     if (s.request != null) {
       // A request: into its hopper, perhaps on into the bin, and away when it is taken up or closed.
       if (s.step === "arrived") asked.set(s.request, "hopper:" + s.hopper); else if (s.step === "binned") asked.set(s.request, "bin"); else asked.delete(s.request);
@@ -1750,7 +1751,7 @@ function arrange(layout, moving, run, step) {
   const meanwhile = {...before};
   for (const name in next.racks) if ((before[name] || []).length < next.racks[name].length) meanwhile[name] = next.racks[name];
   showRacks(moving ? meanwhile : next.racks);
-  const rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
+  const rides = [], about = new Set(!step || ["go_ahead", "asked_release", "asked_merge", "asked_send_back", "asked_bin", "asked_unbin", "requested"].includes(step.step) ? [] : step.request != null ? ["r" + step.request] : step.change != null ? ["c" + step.change] : (step.carries || []).map(k => "c" + k));
   // The places where a crate changes row this time: there, the crates that only move along wait for it to go first.
   const hops = new Set(), hopping = [], alongside = {}, shown = [];
   if (moving && !reduced) for (const [id, to] of next) { const was = where.get(id); if (crates.has(id) && was && was.where === to.where && Math.abs(was.y - to.y) > 0.5) hops.add(to.where); }

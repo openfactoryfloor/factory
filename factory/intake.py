@@ -299,7 +299,15 @@ class Door:
             if isinstance(before, dict) and before.get("opening"):
                 # An earlier try with this id began opening an issue and was cut off before it was told the number
                 # (a restart, a time-out). Look for that issue by the request's token before opening another.
-                found = self._find(gh, hopper["label"], token)
+                try:
+                    me = str(((projects.login() or {}) if hasattr(projects, "login") else {}).get("login") or "")
+                except Exception:                        # noqa: BLE001
+                    me = ""
+                found = self._find(gh, hopper["label"], token, me) if me else None
+                if found is None:
+                    # Whose account the server opens issues as, or the hopper's issues, could not be read: whether
+                    # the earlier try opened one is not known, and another is not opened on a guess.
+                    return (*NOT_KNOWN, ())
                 if found:
                     ids[asked["id"]] = {"n": found, "at": now}
                     self._keep(state)
@@ -311,7 +319,9 @@ class Door:
                 self._keep(state)
                 made = json.loads(post_once(gh, "issues", {"title": issue_title(asked["title"]), "body": issue_body(asked["from"], asked["body"], token),
                                                             "labels": [hopper["label"]]}))
-            except urllib.error.HTTPError:
+            except urllib.error.HTTPError as e:
+                if e.code >= 500:                            # GitHub's own failure: it may have opened it, so the "opening" record stays
+                    return (*NOT_KNOWN, ())
                 ids.pop(asked["id"], None)                   # refused: nothing was opened
                 self._keep(state)
                 return (*REFUSED, ())
@@ -354,25 +364,32 @@ class Door:
         """The ids still remembered: of live keys only, and asked within KEPT_DAYS."""
         live = {k["hash"] for k in keys}
         held = state.get("ids") if isinstance(state.get("ids"), dict) else {}
-        state["ids"] = {h: {i: v for i, v in (ids if isinstance(ids, dict) else {}).items()
+        # (0.113.0 kept a bare issue number for an id: read as one asked now, so that it is kept, not forgotten.)
+        state["ids"] = {h: {i: v for i, v in ((i, {"n": v, "at": now} if type(v) is int else v) for i, v in (ids if isinstance(ids, dict) else {}).items())
                             if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) and now - v["at"] < KEPT_DAYS * 86400}
                         for h, ids in held.items() if h in live}
         state["counts"] = {h: v for h, v in (state.get("counts") or {}).items() if h in live}
         return state["ids"]
 
     @staticmethod
-    def _find(gh, label: str, token: str) -> int | None:
-        """The issue an earlier, cut-off try opened: among the hopper's newest issues, the one whose body carries
-        this request's token. None when there is none, or they cannot be read."""
+    def _find(gh, label: str, token: str, me: str) -> int | None:
+        """The issue an earlier, cut-off try opened: among the hopper's newest issues, an ISSUE (not a pull request)
+        opened by the server's own account `me`, whose body begins with the door's mark and then this request's
+        token line, as the door writes it. A number when found; 0 when there is none; None when they cannot be read.
+        Anybody may copy a token into an issue of theirs: it is believed only in the door's own."""
         try:
             listed = gh.get(f"issues?state=all&labels={urllib.parse.quote(label, safe='')}&sort=created&direction=desc&per_page=100")
         except Exception:                                # noqa: BLE001
             return None
-        mark = token_line(token)
-        for one in listed if isinstance(listed, list) else []:
-            if isinstance(one, dict) and type(one.get("number")) is int and mark in str(one.get("body") or ""):
+        if not isinstance(listed, list):
+            return None
+        start = hoppers.DOOR + "\n" + token_line(token) + "\n"
+        for one in listed:
+            if not isinstance(one, dict) or type(one.get("number")) is not int or "pull_request" in one:
+                continue
+            if str(((one.get("user") or {}).get("login")) or "").lower() == me.lower() and str(one.get("body") or "").replace("\r\n", "\n").startswith(start):
                 return one["number"]
-        return None
+        return 0
 
     def _keep(self, state: dict) -> None:
         try:

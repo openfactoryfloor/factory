@@ -601,8 +601,9 @@ def sending_lines(found) -> list[str]:
         lines.append(f"  The last run that finished well left {left['count']} event{'s' if left['count'] != 1 else ''} for the next run: "
                      + ("it reached its time limit." if left["why"] == "time-limit" else "it reached its limit of events for one sink."))
     if found.get("no_intent"):
-        lines.append(f"  CHANNELS ARE NOT TOLD WHAT THE REVIEW JOBS MAKE: none of the {found['no_intent']} gate or reviewer runs read said what it would tell a channel. "
-                     "Give those workflows the secret FACTORY_EVENTS (`events:` under `secrets:`), or a channel never hears that a change needs a person's review.")
+        lines.append(f"  No review job has told a channel anything yet ({found['no_intent']} gate or reviewer runs read). If you expect it to, check that the "
+                     "gate's and the reviewer's workflows pass the secret FACTORY_EVENTS (`events:` under `secrets:`): without it, a channel never hears "
+                     "that a change needs a person's review.")
     if found.get("text_floor"):
         lines.append(f"  Channels (text sinks) were sent nothing dated before {at(found['text_floor'])}: the memory of what they had been sent was lost, "
                      "and a channel is never told the same thing twice.")

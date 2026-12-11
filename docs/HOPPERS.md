@@ -26,7 +26,7 @@ bin:
   unanswered: 72               # hours a sent-back change may go without a new version before it counts as stuck
 ```
 
-A hopper is a GitHub label you already use, given a name. Nothing has to be created or moved: label an issue and it is in the hopper. An issue carrying two hoppers' labels waits in the first one listed. A hopper may also say `leftovers: true` (below), and another `lessons: true` ([below](#requests-for-lessons)). `bin: {}` takes the three numbers as shown; `bin:` with nothing after it is refused, as a slip.
+A hopper is a GitHub label you already use, given a name. Nothing has to be created or moved: label an issue and it is in the hopper. Anything that can open a GitHub issue with a label (Zapier, Make, n8n, a form, a script) can feed a hopper: [feeding a hopper from other tools](FEEDING_A_HOPPER.md) says how, and why whose account opens the issue decides whether work can start by itself. An issue carrying two hoppers' labels waits in the first one listed. A hopper may also say `leftovers: true` (below), and another `lessons: true` ([below](#requests-for-lessons)). `bin: {}` takes the three numbers as shown; `bin:` with nothing after it is refused, as a slip.
 
 One bin for now. The factory file takes `bin`, not a list, until there is real use to say how bins should be split.
 

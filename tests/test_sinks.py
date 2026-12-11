@@ -1201,6 +1201,7 @@ class Starter(unittest.TestCase):
         self.assertEqual(data["permissions"], {})
         (job,) = data["jobs"].values()
         self.assertEqual(set(job["permissions"].values()), {"read"})
+        self.assertEqual(job["permissions"]["issues"], "read")          # to name the requests a change closed
         steps = job["steps"]
         for step in steps:
             self.assertNotIn("${{", step.get("run", ""))

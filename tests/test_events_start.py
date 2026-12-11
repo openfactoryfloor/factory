@@ -302,6 +302,38 @@ class PassedOver(unittest.TestCase):
                                 {50: "line=api outcome=undone run=1001"})
         self.assertEqual([e["type"] for e in found], ["shipment.started", "shipment.landed"])
 
+    def test_a_full_page_of_jobs_never_overrides_githubs_word(self):
+        """The reviewer's case: a token-started run that failed, a bad tell job, and a page of 100 jobs that left
+        out the failed production job. A failed release must not be counted."""
+        from tests.test_release import GO, LAST, WORKFLOW, Hub
+        from tests import test_release_events as tre
+        filler = [{"name": f"check {n}", "conclusion": "success"} for n in range(100 - len(GO) - 1)]
+        for how in ("timed_out", "cancelled", "failure"):
+            for said in ("failure", "cancelled", "timed_out"):
+                full = [*GO[:2], *filler, tell(how)]            # production (failed) is on the next page, not read
+                self.assertEqual(len(full), release.JOBS_PAGE - 1)
+                page = full + [{"name": "check last", "conclusion": "success"}]
+                self.assertEqual(len(page), release.JOBS_PAGE)
+                run = self.timer_run(said)
+                self.assertEqual(release.concluded(run, page), said, (how, said))
+                self.assertFalse(release.was_release(run, page, "example/shop", "main", WORKFLOW, "api"), (how, said))
+                gh = Hub(runs=[run], jobs={77: page})
+                self.assertIsNone(release.last_release(gh, "api", "main", WORKFLOW, "88"), (how, said))
+                self.assertIsNotNone(release.tried_at_head(gh, "api", "main", WORKFLOW, LAST), (how, said))
+                rgh = tre.Hub([tre.run(1, tre.A, said, event="workflow_dispatch", triggering_actor=BOT)],
+                              {1: [tre.gate(1), tre.go(1), *filler, tell(how), {"name": "check last", "conclusion": "success"}]})
+                self.assertNotIn("shipment.landed", [e["type"] for e in tre.export(rgh)], (how, said))
+                # One job fewer, and every job is provably read: the tell job is passed over.
+                self.assertEqual(release.concluded(run, full), "success", (how, said))
+
+    def test_every_jobs_read_that_the_passing_over_relies_on_asks_for_a_full_page(self):
+        import re as re_
+        for name in ("release.py", "events.py", "watch.py"):
+            text = (ROOT / "factory" / name).read_text()
+            asked = re_.findall(r"/jobs\?per_page=(\d+)", text)
+            self.assertTrue(asked, name)
+            self.assertEqual(set(asked), {str(release.JOBS_PAGE)}, name)
+
     def test_the_tell_jobs_name_is_the_one_the_reusable_workflow_gives(self):
         text = yaml.safe_load((ROOT / ".github/workflows/events-start.yml").read_text())
         self.assertEqual([j["name"] for j in text["jobs"].values()], [release.TELL_JOB])

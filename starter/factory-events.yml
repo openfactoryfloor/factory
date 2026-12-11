@@ -8,7 +8,7 @@
 #
 # A CHANNEL (a sink with `as: text`) IS TOLD THAT A CHANGE NEEDS A PERSON'S REVIEW ONLY BY THE GATE'S AND THE REVIEWER'S
 # OWN JOBS: pass `events: ${{ secrets.FACTORY_EVENTS }}` to both (starter/factory-gate.yml, starter/factory-reviewer.yml).
-# Without it this workflow says so in a warning, and the status report repeats it.
+# Without it, this workflow warns that no review job has told a channel anything yet, and the status report repeats it.
 #
 # The secret FACTORY_EVENTS holds every sink's secret, one `NAME=value` line each, with the names factory.yml gives
 # under `sink_secret` and `sign_with`. The gate and the reviewer starters pass the same secret, and their jobs send

@@ -263,11 +263,16 @@ class JobBase(Place):
 class InJobAndSweep(JobBase):
     """The job and the sweep never both tell a text sink the same thing."""
 
+    STEP = [{"name": sinks.SEND_STEP, "conclusion": "success"}]       # the job's send step ran
+    SINCE = "2026-01-01T00:00:00Z"                                     # when the sinks were named
+
     def sweep(self, notes):
+        steps = self.STEP
+
         class Annotated(OwnHub):
             def get(self, path):
                 if path == "actions/runs/777/jobs?filter=all&per_page=50":
-                    return {"jobs": [{"id": 40}]}
+                    return {"jobs": [{"id": 40, "steps": steps}]}
                 if path == "check-runs/40/annotations?per_page=50":
                     return notes
                 if path == "actions/runs/555/jobs?filter=all&per_page=50":
@@ -279,7 +284,7 @@ class InJobAndSweep(JobBase):
         got = Receiver()
         memory = sinks.Memory(self.place)                 # both sinks named before the change
         for key in ("secret:FACTORY_SINK_OPS", "address:" + hashlib.sha256(b"https://events.example.com/json").hexdigest()[:32]):
-            memory.sink(key, "2026-01-01T00:00:00Z")
+            memory.sink(key, self.SINCE)
         memory.save()
         _, self.lines = sinks.run(Annotated(prs=list(history.prs.values()), statuses=history.statuses, comments=history.comments), self.cfg, self.place,
                                   {**self.ENV, "GITHUB_ACTIONS": "true"}, now=datetime.datetime(2026, 2, 1, tzinfo=datetime.timezone.utc), post=got, sleep=lambda s: None)
@@ -402,19 +407,55 @@ class JobThenTwoSweeps(InJobAndSweep):
 
     def test_a_project_that_does_not_give_its_review_jobs_the_secret_is_told(self):
         self.sweep([])
-        self.assertTrue(any("give those jobs the secret FACTORY_EVENTS" in line for line in self.lines))
+        self.assertTrue(any("No review job has told a channel anything yet" in line and "If you expect it to" in line for line in self.lines))
         notice = [line for line in self.lines if "no-intent=" in line]
         self.assertEqual(len(notice), 1)
         found = sinks.reported(type("A", (), {"get": staticmethod(lambda path: {"workflow_runs": [{"id": 5, "conclusion": "success", "updated_at": "2026-02-01T00:02:00Z"}]}
                                                                   if path.startswith("actions/workflows/") else {"jobs": [{"id": 9}]} if "/jobs" in path
                                                                   else [{"title": "factory-events", "message": notice[0].split("::", 2)[2]}])})())
-        self.assertEqual(found["no_intent"], 2)                                   # the two runs read (777 and 555)
+        self.assertEqual(found["no_intent"], 1)                                   # run 777 only: run 555 has no send step
         from factory import status
-        self.assertIn("CHANNELS ARE NOT TOLD WHAT THE REVIEW JOBS MAKE", " ".join(status.sending_lines(found)))
+        self.assertIn("No review job has told a channel anything yet", " ".join(status.sending_lines(found)))
         self.setUp()
         printed, said, _ = self.own_said()
         self.sweep(self.notes_of(printed + said))
         self.assertFalse(any("no-intent=" in line for line in self.lines))
+
+    def test_no_warning_for_the_gates_timed_runs_or_the_first_sweep_or_with_no_text_sink(self):
+        self.STEP = [{"name": sinks.SEND_STEP, "conclusion": "skipped"}]   # a timed run: its send step is skipped
+        self.sweep([])
+        self.assertFalse(any("no-intent=" in line for line in self.lines))
+        self.setUp()
+        self.STEP = JobThenTwoSweeps.STEP
+        self.SINCE = "2026-01-31T00:00:00Z"                                # the text sink was named after the run
+        self.sweep([])
+        self.assertFalse(any("no-intent=" in line for line in self.lines))
+        self.setUp()
+        self.SINCE = JobThenTwoSweeps.SINCE
+        self.cfg = config.parse(__import__("test_events").RULES + "events:\n  - sink: https://events.example.com/json\n")
+        self.sweep([])
+        self.assertFalse(any("no-intent=" in line for line in self.lines))
+
+    def test_a_review_job_pinned_before_the_send_step_is_named(self):
+        self.STEP = []                                                     # an older version: no such step at all
+        self.sweep([])
+        self.assertFalse(any("no-intent=" in line for line in self.lines))
+        notice = [line for line in self.lines if "no-send-step=" in line]
+        self.assertEqual(len(notice), 1)
+        self.assertTrue(any("may be pinned to a version of Open Factory Floor from before 0.111.0" in line for line in self.lines))
+        found = sinks.reported(type("A", (), {"get": staticmethod(lambda path: {"workflow_runs": [{"id": 5, "conclusion": "success", "updated_at": "2026-02-01T00:02:00Z"}]}
+                                                                  if path.startswith("actions/workflows/") else {"jobs": [{"id": 9}]} if "/jobs" in path
+                                                                  else [{"title": "factory-events", "message": notice[0].split("::", 2)[2]}])})())
+        from factory import status
+        self.assertIn("may be pinned to a version", " ".join(status.sending_lines(found)))
+
+    def test_an_unsent_notice_without_its_intent_frees_nothing(self):
+        printed, got = [], Receiver({HIDDEN: 500})
+        _, said = self.own(own_history(), got, say=printed.append)
+        unsent = [n for n in self.notes_of(printed + said) if n["title"] == "factory-events-unsent"]
+        self.assertTrue(unsent)
+        swept = self.sweep(unsent)                                          # the sending notice is not there
+        self.assertEqual([g for g in swept.got if g[0] == HIDDEN], [])
 
 
 class Uncaught(unittest.TestCase):

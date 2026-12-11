@@ -114,12 +114,14 @@ SAID = re.compile(r"sink=(entry-[0-9]{1,2}|[A-Za-z_][A-Za-z0-9_]{0,99}) failed=(
 LOST = re.compile(r"memory=(missing|unreadable) at=([0-9TZ:-]{20})\Z")
 FLOOR = re.compile(r"text-floor=([0-9TZ:-]{20})\Z")
 NO_INTENT = re.compile(r"no-intent=([0-9]{1,4}) at=([0-9TZ:-]{20})\Z")
+NO_STEP = re.compile(r"no-send-step=([0-9]{1,4}) at=([0-9TZ:-]{20})\Z")
 LEFT = re.compile(r"left=([0-9]{1,7}) why=(time-limit|per-run-limit) at=([0-9TZ:-]{20})\Z")
 
 # Sending from inside the job that made the events (`send --own`): seconds, in a job already running.
 BUNDLE = "FACTORY_EVENTS"        # one secret holding every sink's secrets, a NAME=value line each
 SENT_NOTICE = "factory-events-sent"
 SENDING_NOTICE = "factory-events-sending"   # printed BEFORE a job sends to its text sinks: what it is about to say
+SEND_STEP = "Send the events this run made"   # the step's name in review-gate.yml and reviewer.yml
 UNSENT_NOTICE = "factory-events-unsent"     # printed AFTER: of that, what surely did not arrive (refused, an error answer, not tried)
 IN_JOB_TRIES = 1                 # one try: what a sink does not take now, the next sweep sends
 IN_JOB_WORST = IN_JOB_TRIES * 2 * TIMEOUT          # 10 s: the longest one event to one sink can take in a job
@@ -611,8 +613,12 @@ def told(report: dict, in_actions: bool) -> list[str]:
     if report["skipped"]:
         lines.append(f"{report['skipped']} event{'s' if report['skipped'] != 1 else ''} not sent: not well formed, or too large.")
     if report.get("no_intent"):
-        lines.append(f"None of the {report['no_intent']} gate or reviewer runs read said what it would tell a channel: give those jobs the secret "
-                     "FACTORY_EVENTS (`events:` under `secrets:` in their workflows), or a channel is never told that a change needs a person's review.")
+        lines.append(f"No review job has told a channel anything yet ({report['no_intent']} gate or reviewer runs read). If you expect it to, check that the "
+                     "gate's and the reviewer's workflows pass the secret FACTORY_EVENTS (`events:` under `secrets:`) and run version 0.111.0 or later: "
+                     "without both, a channel is never told that a change needs a person's review.")
+    if report.get("no_step"):
+        lines.append(f"{report['no_step']} gate or reviewer runs read have no step that sends events: they may be pinned to a version of Open Factory "
+                     "Floor from before 0.111.0. Until they are moved on, a channel is never told that a change needs a person's review.")
     if report.get("text_floor"):
         lines.append(f"Channels (text sinks) were sent nothing dated before {report['text_floor']}, as there was no memory of what they had been sent: nothing is said twice.")
     left = sum(report["waiting"].values())
@@ -632,6 +638,8 @@ def told(report: dict, in_actions: bool) -> list[str]:
             lines.append(f"::warning title={NOTICE}::text-floor={report['text_floor']}")
         if report.get("no_intent"):
             lines.append(f"::warning title={NOTICE}::no-intent={report['no_intent']} at={report['as_of']}")
+        if report.get("no_step"):
+            lines.append(f"::warning title={NOTICE}::no-send-step={report['no_step']} at={report['as_of']}")
         if report.get("left") in ("time-limit", "per-run-limit"):
             lines.append(f"::warning title={NOTICE}::left={left} why={report['left']} at={report['as_of']}")
     return lines
@@ -685,7 +693,7 @@ def reported(gh) -> dict | None:
         if good is None:
             found = gh.get(f"actions/workflows/{WORKFLOW}/runs?status=success&per_page=1")
             good = next((r for r in (found.get("workflow_runs") if isinstance(found, dict) else None) or [] if isinstance(r, dict) and type(r.get("id")) is int), None)
-        out = {"run": None, "as_of": None, "failed": [], "memory": None, "left": None, "trouble": trouble, "text_floor": None, "no_intent": 0}
+        out = {"run": None, "as_of": None, "failed": [], "memory": None, "left": None, "trouble": trouble, "text_floor": None, "no_intent": 0, "no_step": 0}
         if good is None:
             return out if trouble else None
         out["run"] = good.get("html_url") if str(good.get("html_url") or "").startswith("https://") else None
@@ -707,6 +715,9 @@ def reported(gh) -> dict | None:
                 quiet = NO_INTENT.match(message)
                 if quiet:
                     out["no_intent"] = int(quiet.group(1))
+                old = NO_STEP.match(message)
+                if old:
+                    out["no_step"] = int(old.group(1))
                 floor = FLOOR.match(message)
                 if floor and events.is_time(floor.group(1)):
                     out["text_floor"] = floor.group(1)
@@ -1000,6 +1011,9 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
         if m and any(not memory.taken(k, e["id"]) for k in keys):
             wanted.setdefault(int(m.group(1)), set()).add(e["id"])
     read, intended, unsent = 0, {}, {}               # intended: {run: {text sink key: ids}} for the runs whose notice was read
+    expected = set()                                 # runs whose send step ran, with events made after a text sink was named
+    stepless = set()                                 # runs with events made after a text sink was named, and no send step at all
+    since = min((((memory.data.get("sinks") or {}).get(k) or {}).get("since") or "9999") for k in text_keys) if text_keys else "9999"
     for ident in sorted(wanted, reverse=True)[:MAX_RUNS_READ] if key else []:
         try:
             jobs = [j for j in (gh.get(f"actions/runs/{ident}/jobs?filter=all&per_page=50") or {}).get("jobs") or []
@@ -1011,6 +1025,13 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
         except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError, AttributeError, TypeError):
             continue
         read += 1
+        stepped = any(isinstance(step, dict) and step.get("name") == SEND_STEP and step.get("conclusion") not in (None, "skipped")
+                      for job in jobs for step in job.get("steps") or [])
+        recent = any(by_id[i]["time"][:19] + "Z" >= since for i in wanted[ident])
+        if stepped and recent:
+            expected.add(ident)
+        if recent and not any(isinstance(step, dict) and step.get("name") == SEND_STEP for job in jobs for step in job.get("steps") or []):
+            stepless.add(ident)
         for note in notes:
             message = str(note.get("message") or "").strip()
             title = note.get("title")
@@ -1037,7 +1058,7 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
                 if ident not in intended or (i in intended[ident].get(k, ()) and not freed):
                     memory.note(k, by_id[i], stamp)
     if seen is not None:
-        seen.update({"runs": read, "said": len(intended)})
+        seen.update({"runs": read, "expected": len(expected), "said": len(expected & set(intended)), "stepless": len(stepless)})
     return read
 
 
@@ -1113,7 +1134,12 @@ def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: 
         report["text_floor"] = floor
         # A text sink, runs of the gate or the reviewer read, and not one of them said what it would tell a channel:
         # those jobs are not given FACTORY_EVENTS, and a channel is never told a review it needs.
-        report["no_intent"] = seen.get("runs", 0) if any(s.text and not s.problem for s in sinks) and seen.get("runs") and not seen.get("said") else 0
+        # Only runs whose send step ran (not the gate's timed runs, whose step is skipped), with events made after a
+        # text sink was named (not the first sweep after one is added), count; it may still be a false alarm.
+        texting = any(s.text and not s.problem for s in sinks)
+        report["no_intent"] = seen.get("expected", 0) if texting and seen.get("expected") and not seen.get("said") else 0
+        # Runs with no send step at all: a gate or reviewer pinned to a version from before the step existed.
+        report["no_step"] = seen.get("stepless", 0) if texting and seen.get("stepless") and not seen.get("said") else 0
     except (Stopped, KeyboardInterrupt):
         memory.save()
         return 1, ["Stopped part-way. What each sink took before then is remembered, and the next run sends the rest."]

@@ -670,7 +670,11 @@ def check_result(result) -> dict:
     found = result.get("difference")
     if found is not None and not (isinstance(found, str) and re.fullmatch(r"[0-9a-f]{64}", found)):
         raise ReviewerError("The result's difference is malformed")
+    check = result.get("lessons_check")
+    if check is not None and not (isinstance(check, dict) and check.get("verdict") in ("clean", "held") and isinstance(check.get("why"), str)):
+        raise ReviewerError("The result's lessons check is malformed")
     return {"action": "review", "head_sha": sha.lower(), "level": result["level"], **numbers, **({"difference": found} if found else {}),
+            **({"lessons_check": {"verdict": check["verdict"], "why": tidy(check["why"], 600)}} if check is not None else {}),
             "areas": lists["areas"][:20], "checks": lists["checks"][:20],
             "model": result.get("model") if isinstance(result.get("model"), str) else "",
             "answer": check_answer(result.get("answer"))}
@@ -684,8 +688,12 @@ def leaks(text: str, environ) -> bool:
 
 # ── the two steps ──────────────────────────────────────────────────────────────────────────────────────────────────
 def review(gh, number: int, environ, force: bool = False, wait_minutes: float = 20, model: str | None = None,
-           ask=ask_claude, wait=wait_for_checks) -> dict:
-    """The review step. Returns the result to hand to the record step; it never raises for an ordinary refusal."""
+           ask=ask_claude, wait=wait_for_checks, check=None) -> dict:
+    """The review step. Returns the result to hand to the record step; it never raises for an ordinary refusal.
+
+    With `lessons.merge_when_clean` on, a pull request that is the factory's own lessons edit (lesson_check.exact_case)
+    is also given the lessons check: the fixed checks, then, only if they pass, one more model call with no tools
+    (`check(prompt)` returns its reply's text), whose verdict the record step signs."""
     decided = plan(gh, number, force)
     out = {"action": "skip", "pr": number, "head_sha": decided["head_sha"], "notice": decided.get("notice", QUIET), "why": decided["why"]}
     if decided["action"] != "review":
@@ -721,6 +729,15 @@ def review(gh, number: int, environ, force: bool = False, wait_minutes: float = 
               "files": change["files"], "in_full": change["in_full"], "checks": checks, "model": model or "", "answer": answer,
               # What was reviewed: the list of changed files, as a hash (review_gate.difference). The record carries it.
               "difference": review_gate.difference(decided["files"])}
+    if config.lessons_merge_when_clean(cfg):
+        from . import lesson_check           # (here: loaded only when the switch is on)
+        case = lesson_check.exact_case(gh, cfg, pr, decided["files"])
+        if case is not None:
+            asked = check or (lambda p: call_claude(p, environ, model, system=lesson_check.SYSTEM, ask=lesson_check.ASK))
+            verdict = (lesson_check.HELD, "; ".join(case["why"])) if case["why"] else lesson_check.judge(
+                decided["files"], config.lessons_file(cfg), case["old"]["text"] if case["old"].get("found") else None, case["new"]["text"],
+                case["issue"].get("body"), standard, asked)
+            result["lessons_check"] = {"verdict": verdict[0], "why": verdict[1]}
     if leaks(json.dumps(result), environ):
         return {**out, "notice": "model-failed", "why": "the answer carried a credential and was thrown away"}
     return result
@@ -773,6 +790,10 @@ def record(gh, number: int, result, context: str = review_gate.CONTEXT, run_gate
     if len(body) > MAX_BODY:
         raise ReviewerError("The record is too long to post, so nothing was recorded: run the reviewer again, or ask a person")
     gh._request("POST", f"issues/{number}/comments", {"body": body})
+    if result.get("lessons_check") and result.get("difference") and config.lessons_merge_when_clean(cfg):
+        from . import lesson_check           # its own signed record, before the gate runs and reads it
+        gh._request("POST", f"issues/{number}/comments", {"body": lesson_check.record(
+            key, gh.repo, number, result["head_sha"], result["difference"], result["lessons_check"]["verdict"], result["lessons_check"]["why"])})
     code = (run_gate or (lambda: review_gate.main(["--pr", str(number), "--context", context])))()
     said = f"Recorded {result['answer']['verdict']} for {result['head_sha'][:7]}"
     if code:

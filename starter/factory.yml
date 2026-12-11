@@ -51,6 +51,7 @@ risk:
 # Uncomment to name it; create the file on your main branch. See docs/LEARNING_FROM_SEND_BACKS.md. Needs v0.106.0 or later.
 # lessons:
 #   file: docs/LESSONS.md
+#   merge_when_clean: true     # a clean lessons edit from the factory's own request merges with no person (read the guide first; v0.117.0)
 #
 # With it, a hopper marked `lessons: true` receives a request for lessons once two new send-backs wait (add starter/factory-lessons.yml);
 # a person edits the file from it by hand, or, with the builder set up (and a `bin.label`: docs/BUILDER.md), the

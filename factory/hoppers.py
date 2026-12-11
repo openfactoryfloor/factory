@@ -256,8 +256,18 @@ def lessons_mark_of(body) -> dict | None:
         covered = daily[2].split(",")
         if len(set(covered)) != len(covered) or not body.endswith(daily[0]):
             return None
+        try:                             # a day that cannot be (2026-02-31) is no mark of the program's
+            datetime.date.fromisoformat(daily[1])
+        except ValueError:
+            return None
         return {"mark": daily[0], "title": daily_title(daily[1], covered), "covered": set(covered), "day": daily[1]}
     if weekly and body.endswith(weekly[0]):
+        try:                             # a week that cannot be (2026-W99) is no mark of the program's
+            start = datetime.datetime.strptime(weekly[1] + "-1", "%G-W%V-%u")
+        except ValueError:
+            return None
+        if start.strftime("%G-W%V") != weekly[1]:
+            return None
         return {"mark": weekly[0], "title": lessons_title(weekly[1]), "week": weekly[1]}
     return None
 

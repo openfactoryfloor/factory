@@ -62,6 +62,7 @@ PASS = "pass"
 FINDINGS = "findings"
 MAX_FILES = 3000                 # GitHub lists at most this many files of a pull request
 DESCRIPTION_LIMIT = 140          # GitHub's limit on a status description
+LESSONS_ACCEPTED = "Lessons check found the factory's own lessons edit clean"     # the start of the status for the exact case (lesson_check.py)
 # Only a record from someone who may write to the repository counts. The comment's `author_association` does not
 # say so: MEMBER is anyone in the organisation, including a member who can only read this repository, and a member
 # whose membership is private is shown to a workflow token as a mere CONTRIBUTOR. So `trust_writers` looks up the
@@ -638,6 +639,15 @@ def evaluate_one(gh: GitHub, pr: dict, cfg: dict, deadline: float | None = None,
                         if c.get("author_association") == AUTOMATIC else c for c in comments]
         committed_at = gh.get(f"commits/{head_sha}")["commit"]["committer"]["date"]
     state, description = decide(tier, head_sha, comments, committed_at, standard, automatic, mode)
+    # THE EXACT CASE (lesson_check.py), only with `lessons.merge_when_clean` on: the factory's own lessons edit, built
+    # by the builder, passing the fixed checks and carrying a proven clean lessons check for this commit and this
+    # difference, counts as reviewed. Never over findings anybody the gate counts has recorded for this commit.
+    if state == "failure" and config.lessons_merge_when_clean(cfg) and mode != PERSON_ALWAYS and len(files) < MAX_FILES \
+            and latest_record(comments, head_sha, committed_at, automatic_passes=True)["verdict"] != FINDINGS:
+        from . import lesson_check       # (here: loaded only when the switch is on)
+        if lesson_check.accepted(gh, cfg, pr, files, comments, getattr(gh, "reviewer_key", "")):
+            state, description = "success", _fit(f"{lesson_check.LESSONS_ACCEPTED}: {head_sha[:7]} may merge with no person "
+                                                 "(lessons.merge_when_clean)")
     return {**base, "tier": tier, "state": state, "description": description, "standard": standard}
 
 

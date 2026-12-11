@@ -349,6 +349,48 @@ def read_comparison(found) -> tuple[bool | None, list | None, bool]:
     return ancestor, files, len(files) >= COMPARE_FILES
 
 
+LESSONS_COMMITS = 100            # commits that changed the lessons file read for one release
+
+
+def lessons_accepted(gh, cfg: dict, last: str, head: str, branch: str) -> bool:
+    """With `lessons.merge_when_clean` on: did every change to the lessons file since the last release come from a
+    pull request merged into `branch` that the review gate let through as the exact case (lesson_check.py)? Each
+    commit since `last` that touched the file must belong to such a pull request, merged into this branch, built by
+    the builder, whose head commit's newest status from the gate (written by the workflow's own account, known by
+    id and type) starts with review_gate.LESSONS_ACCEPTED. Anything that cannot be told is False, and the release
+    holds as it always has."""
+    from . import hoppers                # (here: hoppers reads this module)
+    path = config.lessons_file(cfg)
+    found = gh.get(f"compare/{last}...{head}")
+    in_range = {str(c.get("sha") or "").lower() for c in (found or {}).get("commits") or [] if isinstance(c, dict)}
+    if not in_range or (found or {}).get("total_commits") != len(in_range):
+        return False                     # the list of commits is cut short: cannot tell
+    listed = gh.get(f"commits?sha={head}&path={urllib.parse.quote(path)}&per_page={LESSONS_COMMITS}") or []
+    if not isinstance(listed, list) or len(listed) >= LESSONS_COMMITS:
+        return False                     # a full page may hide a commit in range that was not accepted: cannot tell
+    touching = [str(c.get("sha") or "").lower() for c in listed if isinstance(c, dict)]
+    touching = [sha for sha in touching if sha in in_range]
+    if not touching:
+        return False
+    for sha in touching:
+        pulls = [p for p in gh.get(f"commits/{sha}/pulls") or [] if isinstance(p, dict)]
+        if not any(p.get("merged_at") and (p.get("base") or {}).get("ref") == branch and hoppers.built_for(p, gh.repo) is not None
+                   and gate_accepted(gh, (p.get("head") or {}).get("sha") or "") for p in pulls):
+            return False
+    return True
+
+
+def gate_accepted(gh, sha: str) -> bool:
+    """Is the review gate's newest status on commit `sha` the exact case's, written by the workflow's own account?"""
+    from . import hoppers, review_gate   # (here: both read this module)
+    if not release_gate.SHA.fullmatch(sha or ""):
+        return False
+    newest = next((s for s in gh.pages(f"commits/{sha}/statuses", 300) if isinstance(s, dict) and s.get("context") == review_gate.CONTEXT), None)
+    creator = (newest or {}).get("creator") or {}
+    return bool(newest) and newest.get("state") == "success" and str(newest.get("description") or "").startswith(review_gate.LESSONS_ACCEPTED + ":") \
+        and creator.get("login") == OWN_ACCOUNT and creator.get("type") == "Bot" and creator.get("id") == hoppers.OWN_ACCOUNT_ID
+
+
 def open_actions(gh, line_id: str) -> list[str] | None:
     """The kinds of went-wrong issue now open for this line. None when there are too many open issues to be sure."""
     issues = gh.pages("issues?state=open", MAX_ISSUES)
@@ -405,6 +447,9 @@ def gather(gh, cfg: dict, line: dict, env: dict, beside: dict | None = None) -> 
             facts["last_is_ancestor"], facts["files"], facts["truncated"] = changes(gh, facts["last"], head)
             if facts["files"] is not None and not facts["truncated"]:
                 tier = level(gh, cfg, facts["last"], head, facts["files"], branch)
+                lessons = config.lessons_file(cfg)
+                if config.lessons_merge_when_clean(cfg) and any(lessons in release_gate.names(f) for f in facts["files"]):
+                    facts["lessons_accepted"] = lessons_accepted(gh, cfg, facts["last"], head, branch)
         except Exception as e:  # noqa: BLE001
             notes.append(f"the changes since the last release could not be read ({getattr(e, 'code', type(e).__name__)})")
             facts["files"], facts["truncated"], tier = None, True, None

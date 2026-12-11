@@ -411,9 +411,17 @@ def _lessons(value, review: dict | None) -> dict | None:
         return None
     if not isinstance(value, dict):
         raise ConfigError("lessons must be a mapping with `file`")
-    unknown = sorted((k for k in value if k != "file"), key=str)
+    unknown = sorted((k for k in value if k not in ("file", "merge_when_clean")), key=str)
     if unknown:
         raise ConfigError(f"lessons has a key it does not know: {str(unknown[0])[:40]}")
+    # Off unless the project says so in so many words: a lessons edit from the factory's own request that passes
+    # the fixed checks and the lessons check then merges with no person (lesson_check.py). It needs the automatic
+    # reviewer, whose account and key carry the check's record.
+    clean = value.get("merge_when_clean", False)
+    if type(clean) is not bool:
+        raise ConfigError("lessons.merge_when_clean is true or false")
+    if clean and not (review or {}).get("automatic"):
+        raise ConfigError("lessons.merge_when_clean needs the automatic reviewer (`automatic` on the review station): it makes the lessons check")
     path = _path(value.get("file"), "lessons.file", "docs/LESSONS.md")
     from . import release_gate                 # (here, not above: release_gate reads this module)
     # The name is put into the builder's instructions, so it is held to a plain path's characters: letters, digits,
@@ -424,7 +432,12 @@ def _lessons(value, review: dict | None) -> dict | None:
                           "and at most 200 characters: the name is put into the builder's instructions")
     if path == FILE or path == (review or {}).get("standard"):
         raise ConfigError(f"lessons.file must be a file of its own, not {FILE} or the review standard")
-    return {"file": path}
+    return {"file": path, **({"merge_when_clean": True} if clean else {})}
+
+
+def lessons_merge_when_clean(cfg: dict | None) -> bool:
+    """Does the factory file let a clean lessons edit from the factory's own request merge with no person?"""
+    return bool(((cfg or {}).get("lessons") or {}).get("merge_when_clean"))
 
 
 def lessons_file(cfg: dict | None) -> str | None:

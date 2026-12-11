@@ -94,6 +94,8 @@ DECISIONS = (
     (review_gate.ALONE + ":", PASSED, "review.pass_unattended",
      "Passed by the automatic review alone: unattended mode is on, and without it this change would have needed a person's review"),
     ("Review of ", SENT_BACK, "review.findings", "A review of this commit recorded blocking findings"),
+    (review_gate.LESSONS_ACCEPTED + ":", PASSED, "review.lessons_accepted",
+     "The factory's own lessons edit passed the program's checks and the lessons check: it may merge with no person (lessons.merge_when_clean)"),
     ("Automatic review passed ", PERSON, "review.person_needed", "The automatic review passed; this change also needs a person's review"),
     ("The review record is older than commit ", WAITING, "review.waiting", "Waiting for a review of this commit"),
     (review_gate.OTHER_DIFFERENCE + " ", WAITING, "review.waiting", "Waiting for a review of this commit"),

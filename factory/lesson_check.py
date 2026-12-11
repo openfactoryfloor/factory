@@ -46,6 +46,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import urllib.parse
 
 from . import review_gate, reviewer
 
@@ -284,6 +285,31 @@ def accepted(gh, cfg: dict, pr: dict, files: list[dict], comments: list[dict], k
 def added_lessons(case: dict) -> list[str]:
     """The lessons an edit adds, as lines, for the trail."""
     return [line for line in (added_text(case["old"]["text"] if case["old"].get("found") else None, case["new"]["text"]) or "").split("\n") if line]
+
+
+def gate_required(gh, branch: str) -> bool:
+    """Does GitHub hold every merge into `branch` for the review gate's own status (review_gate.CONTEXT), by branch
+    protection or by a ruleset? Auto-merge waits only for required checks, so only then does an auto-merge wait for
+    the gate, and the gate passes a lessons edit with no person only in the exact case. Anything that cannot be told
+    is False."""
+    quoted = urllib.parse.quote(branch, safe="")
+    try:
+        found = gh.get(f"branches/{quoted}")
+        checks = (((found or {}).get("protection") or {}).get("required_status_checks") or {}) if isinstance(found, dict) else {}
+        if review_gate.CONTEXT in (checks.get("contexts") or []) or any(isinstance(c, dict) and c.get("context") == review_gate.CONTEXT
+                                                                       for c in checks.get("checks") or []):
+            return True
+    except Exception:                 # noqa: BLE001  not readable is not required
+        pass
+    try:
+        rules = gh.get(f"rules/branches/{quoted}")
+    except Exception:                 # noqa: BLE001
+        return False
+    for rule in rules if isinstance(rules, list) else []:
+        wanted = ((rule or {}).get("parameters") or {}).get("required_status_checks") if isinstance(rule, dict) and rule.get("type") == "required_status_checks" else None
+        if any(isinstance(c, dict) and c.get("context") == review_gate.CONTEXT for c in wanted or []):
+            return True
+    return False
 
 
 def auto_merge(gh, pr: dict, cfg: dict) -> tuple[bool, str]:

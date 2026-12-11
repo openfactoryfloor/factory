@@ -365,8 +365,10 @@ def lessons_accepted(gh, cfg: dict, last: str, head: str, branch: str) -> bool:
     in_range = {str(c.get("sha") or "").lower() for c in (found or {}).get("commits") or [] if isinstance(c, dict)}
     if not in_range or (found or {}).get("total_commits") != len(in_range):
         return False                     # the list of commits is cut short: cannot tell
-    touching = [str(c.get("sha") or "").lower() for c in gh.get(f"commits?sha={head}&path={urllib.parse.quote(path)}&per_page={LESSONS_COMMITS}") or []
-                if isinstance(c, dict)]
+    listed = gh.get(f"commits?sha={head}&path={urllib.parse.quote(path)}&per_page={LESSONS_COMMITS}") or []
+    if not isinstance(listed, list) or len(listed) >= LESSONS_COMMITS:
+        return False                     # a full page may hide a commit in range that was not accepted: cannot tell
+    touching = [str(c.get("sha") or "").lower() for c in listed if isinstance(c, dict)]
     touching = [sha for sha in touching if sha in in_range]
     if not touching:
         return False

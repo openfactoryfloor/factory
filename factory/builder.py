@@ -506,8 +506,9 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
         raise BuilderError(f"GitHub would not open the pull request (status {e.code}), so nothing was left behind and the item is still waiting. "
                            + ("Check that the builder's token may open pull requests in this repository." if opener else
                               "Check the repository setting \"Allow GitHub Actions to create and approve pull requests\" (Settings, Actions, General).")) from e
-    if config.lessons_merge_when_clean(cfg) and only_lessons(cfg, picked["hopper"]):
-        merging(gh, opener, cfg, made, number, result["patch"])
+    if config.lessons_merge_when_clean(cfg) and only_lessons(cfg, picked["hopper"]) \
+            and hoppers.own_lessons_request(picked["item"], hoppers.unedited_by(gh)):
+        merging(gh, opener, cfg, made, number, result["patch"], branch)
     # A pull request opened with a workflow's own token starts no other workflow. So the project's checks are
     # started here, by name, and the review gate is run here, as the automatic reviewer's record step runs it.
     # With an account of its own the pull request starts them all itself, and nothing is started here.
@@ -527,16 +528,23 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
     return said + "."
 
 
-def merging(gh, opener, cfg: dict, made: dict, item: int, patch: str) -> None:
+def merging(gh, opener, cfg: dict, made: dict, item: int, patch: str, branch: str = "main") -> None:
     """With `lessons.merge_when_clean` on, for a request from the lessons hopper just opened as pull request `made`:
     ask GitHub to merge it by itself once its required checks pass, and leave the trail. Never raises. Only GitHub's
     own auto-merge is asked, once, with the account that opened the pull request (so that the merge starts the
     project's workflows as anybody's does); when GitHub will not, the pull request says so and waits for a person.
     Whether it then merges with no person is for the review gate to decide: only the exact case passes there
-    (lesson_check.accepted)."""
+    (lesson_check.accepted). So auto-merge is asked for only when GitHub holds every merge into the branch for the
+    gate's status (lesson_check.gate_required): auto-merge waits for required checks only, and the gate's status is
+    for one head commit, so a commit pushed afterwards is not merged until the gate passes that one too. Where the
+    gate is not required, auto-merge is not asked for: it could merge before any check had judged the edit."""
     from . import leftovers, lesson_check    # (here: loaded only when the switch is on)
     number = made.get("number")
-    on, said = lesson_check.auto_merge(opener or gh, made, cfg)
+    if lesson_check.gate_required(gh, branch):
+        on, said = lesson_check.auto_merge(opener or gh, made, cfg)
+    else:
+        on, said = False, (f"the review gate's status ({review_gate.CONTEXT}) is not a required check on {branch}, so an auto-merge "
+                           "would not wait for the lessons check, and none was asked for")
     added = [line[1:] for line in patch.split("\n") if line.startswith("+") and not line.startswith("+++") and line[1:].strip()]
     quoted = [f"> - {leftovers.plain(line)}" for line in added[:lesson_check.MOST_ADDED + 2]]
     try:
@@ -546,7 +554,8 @@ def merging(gh, opener, cfg: dict, made: dict, item: int, patch: str) -> None:
             "as any change to the lessons file does.\n" if on else
             "**This was not set to merge by itself.** GitHub would not switch on auto-merge for it. A person reviews and merges it, as "
             "any change to the lessons file. GitHub said:\n> " + leftovers.plain(said) + "\n\nTo let these merge by themselves, allow "
-            "auto-merge in the repository's settings (Settings, General, Pull Requests) and require at least one check on the branch.\n")})
+            f"auto-merge in the repository's settings (Settings, General, Pull Requests) and make the `{review_gate.CONTEXT}` status a "
+            f"required check on {{branch}}.\n".replace("{branch}", branch))})
         gh._request("POST", f"issues/{item}/comments", {"body": "\n".join([
             f"Built as #{number}. The lessons it adds, as the builder wrote them, shown as plain text:", "", *quoted, "",
             (f"If the lessons check finds them clean they go in with **no person** (`lessons.merge_when_clean`), and #{number} says so; "

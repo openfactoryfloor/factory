@@ -94,6 +94,10 @@ class World:
             return described(self.texts[ref])
         if path.startswith("pulls/60"):
             return self.pr()
+        if path.startswith("branches/"):
+            return self.protection
+        if path.startswith("rules/branches/"):
+            return self.rules
         raise AssertionError(path)
 
     def pages(self, path, limit):
@@ -122,6 +126,8 @@ class World:
         return {"data": {"repository": {"issue": {"lastEditedAt": self.edited, "author": {"__typename": "Bot", "login": "github-actions"}}}}}
 
     automerge_answer = {"data": {"enablePullRequestAutoMerge": {"pullRequest": {"number": 60}}}}
+    protection = {"protected": True, "protection": {"required_status_checks": {"contexts": ["tests", "independent-review"]}}}
+    rules = []
 
     def _request(self, method, path, body=None, accept=None):
         self.posted.append((method, path, body))
@@ -273,6 +279,33 @@ class TheBuilder(unittest.TestCase):
         self.assertIn("go in with **no person**", trail["body"])
         self.assertIn("To undo them after they are in, revert the merge of #60.", trail["body"])
 
+    def test_no_auto_merge_where_the_gate_is_not_a_required_check(self):
+        for why, protection, rules in (("no protection at all", {"protected": False}, []),
+                                       ("other checks only", {"protected": True, "protection": {"required_status_checks": {"contexts": ["tests"]}}}, []),
+                                       ("a ruleset requiring other checks", {"protected": False},
+                                        [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "tests"}]}}]),
+                                       ("protection that cannot be read", None, None)):
+            with self.subTest(why=why):
+                gh, opener = World(), World()
+                if protection is None:
+                    gh.get = (lambda base: lambda path: (_ for _ in ()).throw(urllib.error.HTTPError(path, 403, "no", {}, None))
+                              if path.startswith(("branches/", "rules/")) else base(path))(gh.get)
+                else:
+                    gh.protection, gh.rules = protection, rules
+                builder.merging(gh, opener, config.parse(ON), World().pr(), 5, self.PATCH, "main")
+                self.assertEqual(opener.posted, [])                                        # GitHub is not asked
+                said = gh.posted[0][2]["body"]
+                self.assertIn("**This was not set to merge by itself.**", said)
+                self.assertIn("is not a required check on main", said)
+                self.assertNotIn("go in with **no person**", gh.posted[1][2]["body"])
+
+    def test_a_ruleset_that_requires_the_gate_is_enough(self):
+        gh, opener = World(), World()
+        gh.protection = {"protected": False}
+        gh.rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "independent-review"}]}}]
+        builder.merging(gh, opener, config.parse(ON), World().pr(), 5, self.PATCH, "main")
+        self.assertEqual(len(opener.posted), 1)
+
     def test_a_refusal_is_said_plainly_and_nothing_else_is_tried(self):
         opener = World()
         opener.automerge_answer = {"errors": [{"message": "Auto merge is not allowed for this repository @octocat"}]}
@@ -365,6 +398,23 @@ class TheReleaseFacts(unittest.TestCase):
                 self.assertFalse(self.accepted(world))
 
 
+class ACommitAfterAcceptance(unittest.TestCase):
+    def test_a_commit_pushed_after_the_check_is_not_the_exact_case(self):
+        # Auto-merge waits for the gate's status on the head that merges; the clean record is for the old head.
+        world = World()
+        world.comments = [clean_record(world)]
+        self.assertEqual(gate(world)["state"], "success")
+        moved = World(new=OLD + NEW_LESSON + "\n- Another lesson that nobody checked. (#12, #19)\n")
+        moved.files = [{"filename": PATH, "status": "modified", "sha": "9" * 40, "patch": "@@\n+more"}]
+        moved.comments = [clean_record(world)]                             # the record made for the earlier difference
+        self.assertEqual(gate(moved)["state"], "failure")
+        newer = World()
+        newer.pr = (lambda base: lambda **o: base(**{"head": {"sha": "d" * 40, "ref": "factory/item-5", "repo": {"full_name": REPO}}, **o}))(newer.pr)
+        newer.texts["d" * 40] = newer.texts[HEAD]
+        newer.comments = [clean_record(world)]                             # the record made for the earlier commit
+        self.assertEqual(gate(newer)["state"], "failure")
+
+
 class TheTrail(unittest.TestCase):
     def test_the_status_report_lists_what_went_in_with_no_person(self):
         self.assertTrue(status.lessons_alone([{"reason": {"code": "review.findings"}, "change": {"commit": HEAD}},
@@ -394,24 +444,28 @@ class TheBuildersRecordStep(unittest.TestCase):
         import test_builder as bt
         from test_lessons import editing, with_lessons
         asked, old = [], builder.merging
-        builder.merging = lambda gh, opener, cfg, made, item, patch: asked.append((made.get("number"), item))
+        builder.merging = lambda gh, opener, cfg, made, item, patch, branch: asked.append((made.get("number"), item, branch))
+        import test_lessons_hopper as hop
         try:
             work = with_lessons(bt.repo())
-            result = builder.build(bt.Site(issues=[issue]), bt.ENV, work, cfg, now=bt.NOW, only=issue["number"],
+            result = builder.build(hop.Floor(issues=[issue]), bt.ENV, work, cfg, now=bt.NOW, only=issue["number"],
                                    call=bt.model(edit=editing(("write", PATH, OLD + NEW_LESSON + "\n"))))
             subprocess.run(["git", "-C", work, "reset", "-q", "--hard"], check=True)
-            builder.record(bt.Site(issues=[issue]), result, work, cfg, "main", now=bt.NOW, run_gate=lambda: 0,
+            builder.record(hop.Floor(issues=[issue]), result, work, cfg, "main", now=bt.NOW, run_gate=lambda: 0,
                            run=lambda c, **k: subprocess.CompletedProcess(c, 0, "", "") if "push" in c else subprocess.run(c, **k))
         finally:
             builder.merging = old
         return asked
 
-    def test_with_the_key_and_a_lessons_request_only(self):
+    def test_with_the_key_and_the_factorys_own_request_only(self):
         import test_lessons_hopper as hop
-        on = config.parse(hop.builder_tests.RULED.replace("bin:\n", "  - id: lessons\n    label: lesson\n    lessons: true\nbin:\n")
-                          + hop.BLOCK + "  merge_when_clean: true\n")
-        self.assertEqual(self.record(on, hop.REQUEST), [(60, 5)])
-        self.assertEqual(self.record(hop.WITH_HOPPER, hop.REQUEST), [])                  # the key off
+        no_go = hop.builder_tests.RULED.replace("builder:\n  go: factory-go\n", "").replace(
+            "bin:\n", "  - id: lessons\n    label: lesson\n    lessons: true\nbin:\n") + hop.BLOCK
+        on, with_go = config.parse(no_go + "  merge_when_clean: true\n"), config.parse(hop.builder_tests.RULED.replace(
+            "bin:\n", "  - id: lessons\n    label: lesson\n    lessons: true\nbin:\n") + hop.BLOCK + "  merge_when_clean: true\n")
+        self.assertEqual(self.record(on, hop.own_request()), [(60, 8, "main")])
+        self.assertEqual(self.record(config.parse(no_go), hop.own_request()), [])                     # the key off
+        self.assertEqual(self.record(with_go, hop.REQUEST), [])          # a person's request given the go-ahead: built, never merged alone
 
 
 class AutoMergeAnswers(unittest.TestCase):
@@ -427,6 +481,10 @@ class AutoMergeAnswers(unittest.TestCase):
 
 
 class ReleaseRange(unittest.TestCase):
+    def test_a_full_page_of_lessons_commits_cannot_be_told_and_holds(self):
+        world = Release(touching=[HEAD] + ["6" * 40] * (release.LESSONS_COMMITS - 1))
+        self.assertFalse(release.lessons_accepted(world, config.parse(ON), LAST, HEAD, "main"))
+
     def test_a_commit_before_the_last_release_is_not_asked_about(self):
         world = Release(touching=(HEAD, "7" * 40))                    # the older one is not in the range released
         base = world.get

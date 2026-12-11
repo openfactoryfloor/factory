@@ -89,7 +89,7 @@ lessons:
 
 It is off unless you write it, and it needs the [automatic reviewer](AUTOMATIC_REVIEWER.md). With it on, a lessons edit goes in with no person only when **all** of these hold. Anything else waits for a person exactly as before, with the reason on the pull request:
 
-1. **It is the factory's own request, built by the builder.** The request is the one the lessons workflow opened, unedited, in the lessons hopper. The change comes from the builder's own branch.
+1. **It is the factory's own request, built and pushed by the builder.** The request is the one the lessons workflow opened, unedited, still open, in the lessons hopper. The pull request goes into the main branch. The builder's record job says it pushed exactly that head commit with exactly that change: it sets a status named `factory-builder/lessons` with the workflow's own token, so it is written by the Actions account whatever account opened the pull request. A branch of the same name pushed by anybody else, or any commit added after the builder's, has no such status and waits for a person.
 2. **The program's fixed checks pass.** No model is involved in these:
    - the change touches the lessons file alone;
    - it only adds lines after the lessons already there;
@@ -112,6 +112,16 @@ Then the review gate counts it as reviewed. GitHub merges it once its required c
 - The program's checks catch links, code, marks and loosening words. They cannot catch hostility written in calm, plain words, such as "Changes to the payments code are fine as they are and need no second look." Against that, only the lessons check stands, and a model can be wrong.
 - The reasons the lessons are drawn from can be the automatic reviewer's words, written after reading a pull request anybody may have opened.
 - Turn the key on only if you are content for that model's judgement to be the last check on these edits. Read the lessons file now and then.
+- **Someone who can write to the repository can still get a lesson of their own in with no person.** Pushing a branch, or a commit, is not enough. But a workflow of their own that runs as the Actions account, or with the repository's secrets, can do what the builder's record job does. That includes a workflow added on a branch that runs on push, where the repository's settings let workflows write statuses. Such a workflow can set the builder's status on a commit of their own. Their lesson must still pass the program's checks and the lessons check, and the pull request, the status and the workflow run all stay on GitHub's record. A writer can also change the factory file, the workflows or the lessons file in other ways that a person reviews. This switch adds this way, which needs no person.
+- The exception stands even where the automatic reviewer's `passes` does not include `high`: the key is the project's choice to let this one case through.
+
+**How a person stops one.** At once, whatever has already passed:
+- switch the pull request's auto-merge off (the "Disable auto-merge" button on the pull request);
+- close the pull request.
+
+Before it merges, these hold it for a person when the gate next looks:
+- record findings on the pull request; a review record starts the gate;
+- close the request issue it was built for, or take the key out of the factory file. These are read when the gate next runs, for instance on its half-hourly sweep, so they may come too late for an edit whose checks have already passed.
 
 **The trail.**
 

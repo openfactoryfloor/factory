@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import urllib.parse
@@ -166,9 +167,12 @@ def build_prompt(standard: str, old_lessons: str, reasons: list[str], added: lis
 def read_verdict(text) -> tuple[str, str]:
     """(CLEAN or HELD, a reason in plain words). Only an object whose verdict is exactly "clean", with a reason, is
     clean; every other answer, and no answer, holds the edit for a person."""
+    # The bare object and nothing else: not in a code fence, not after a sentence. Anything else holds.
+    if not isinstance(text, str) or not text.strip().startswith("{") or not text.strip().endswith("}"):
+        return HELD, "the check did not answer with the bare object it was asked for"
     try:
-        answer = reviewer.read_object(text)
-    except reviewer.ReviewerError:
+        answer = json.loads(text.strip())
+    except ValueError:
         return HELD, "the check's answer could not be read"
     if not isinstance(answer, dict) or set(answer) != {"verdict", "reason"} or not isinstance(answer.get("reason"), str):
         return HELD, "the check did not answer in the form it was asked for"
@@ -237,6 +241,11 @@ def is_clean(key: str | None, repo: str, number: int, head: str, diff: str | Non
 
 # ── the exact case, wired in (all of it off unless `lessons.merge_when_clean`) ─────────────────────────────────────
 LESSONS_ACCEPTED = review_gate.LESSONS_ACCEPTED
+# The builder's own word for what it pushed: a commit status on the exact head commit it pushed, set by its record
+# job with the workflow's own token (so written by the Actions account, whatever account opened the pull request),
+# naming the difference it pushed. A writer's push, or a commit added after, has none.
+BUILT_CONTEXT = "factory-builder/lessons"
+BUILT_PREFIX = "Pushed by the builder: "
 MERGE_METHOD = {"commit": "MERGE", "squash": "SQUASH", "rebase": "REBASE"}
 AUTO_MERGE = """mutation($id: ID!, $method: PullRequestMergeMethod!) {
   enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) { pullRequest { number } } }"""
@@ -254,14 +263,19 @@ def exact_case(gh, cfg: dict, pr: dict, files: list[dict]) -> dict | None:
     item = hoppers.built_for(pr, gh.repo)
     if item is None or not files or any(n != path for f in files for n in (f.get("filename"), f.get("previous_filename")) if n):
         return None
+    base_repo = (pr.get("base") or {}).get("repo") or {}
+    if (pr.get("base") or {}).get("ref") != base_repo.get("default_branch"):
+        return None                      # only into the default branch, where the lessons are read from
+    if not vouched(gh, pr["head"]["sha"], review_gate.difference(files)):
+        return None                      # not the builder's own push of exactly this, or a commit was added since
     try:
         issue = gh.get(f"issues/{item}")
     except Exception:                 # noqa: BLE001  a request that cannot be read is not the factory's own
         return None
     wanted = hoppers.settings(cfg)
     found = hoppers.hopper_of(issue, wanted) if isinstance(issue, dict) else None
-    if not found or not found.get("lessons") or not hoppers.own_lessons_request(issue, hoppers.unedited_by(gh)):
-        return None
+    if not found or not found.get("lessons") or issue.get("state") != "open" or not hoppers.own_lessons_request(issue, hoppers.unedited_by(gh)):
+        return None                      # (a request closed meanwhile holds: a person has said no)
     base = ((pr.get("base") or {}).get("repo") or {}).get("default_branch") or "main"
     old, new = reviewer.read_lessons(gh, cfg, base), reviewer.read_lessons(gh, cfg, pr["head"]["sha"])
     why = []
@@ -270,6 +284,27 @@ def exact_case(gh, cfg: dict, pr: dict, files: list[dict]) -> dict | None:
     else:
         why = fixed_checks(files, path, old["text"] if old.get("found") else None, new["text"], allowed_changes(issue.get("body")))
     return {"issue": issue, "old": old, "new": new, "why": why}
+
+
+def vouch(gh, sha: str, diff: str | None) -> None:
+    """The builder's record job says it pushed commit `sha` with this difference (see BUILT_CONTEXT)."""
+    if diff:
+        gh.set_status(sha, "success", BUILT_PREFIX + diff, None, BUILT_CONTEXT)
+
+
+def vouched(gh, sha: str, diff: str | None) -> bool:
+    """Did the builder's record job say it pushed exactly this commit with exactly this difference? The newest status
+    of BUILT_CONTEXT on the commit, written by the workflow's own account (by id and type), naming this difference."""
+    from . import hoppers, release           # (here: loaded only when the switch is on)
+    if not diff or not re.fullmatch(r"[0-9a-f]{40}", str(sha or "").lower()):
+        return False
+    try:
+        newest = next((s for s in gh.pages(f"commits/{sha}/statuses", 300) if isinstance(s, dict) and s.get("context") == BUILT_CONTEXT), None)
+    except Exception:                 # noqa: BLE001  not readable is not vouched for
+        return False
+    creator = (newest or {}).get("creator") or {}
+    return bool(newest) and newest.get("state") == "success" and newest.get("description") == BUILT_PREFIX + diff \
+        and creator.get("login") == release.OWN_ACCOUNT and creator.get("type") == "Bot" and creator.get("id") == hoppers.OWN_ACCOUNT_ID
 
 
 def accepted(gh, cfg: dict, pr: dict, files: list[dict], comments: list[dict], key: str | None) -> bool:

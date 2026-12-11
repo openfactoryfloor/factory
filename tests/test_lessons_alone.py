@@ -106,6 +106,8 @@ class World:
             return [dict(f) for f in self.files]
         if path.startswith("issues/60/comments"):
             return list(self.comments)
+        if path.startswith("commits/") and path.endswith("/statuses"):
+            return self.built(path.split("/")[1])
         raise AssertionError(path)
 
     def raw_file(self, path, ref):
@@ -126,6 +128,16 @@ class World:
         return {"data": {"repository": {"issue": {"lastEditedAt": self.edited, "author": {"__typename": "Bot", "login": "github-actions"}}}}}
 
     automerge_answer = {"data": {"enablePullRequestAutoMerge": {"pullRequest": {"number": 60}}}}
+    builder_said = None                  # the builder's statuses on each commit; None: it vouched for HEAD as it is
+
+    def built(self, sha):
+        if self.builder_said is not None:
+            return self.builder_said.get(sha, [])
+        return [{"context": check.BUILT_CONTEXT, "state": "success", "creator": OWN_BOT,
+                 "description": check.BUILT_PREFIX + review_gate.difference(self.files)}] if sha == HEAD else []
+
+    def set_status(self, sha, state, description, target_url, context="independent-review"):
+        self.statuses.append((sha, state, description, context))
     protection = {"protected": True, "protection": {"required_status_checks": {"contexts": ["tests", "independent-review"]}}}
     rules = []
 
@@ -490,3 +502,115 @@ class ReleaseRange(unittest.TestCase):
         base = world.get
         world.get = lambda path: [] if path == f"commits/{'7' * 40}/pulls" else base(path)
         self.assertTrue(release.lessons_accepted(world, config.parse(ON), LAST, HEAD, "main"))
+
+
+class OnlyTheBuildersOwnPush(unittest.TestCase):
+    """The reviewer's probe (F166): the same lessons pull request, opened by a writer on a branch named factory/item-5,
+    with a clean lessons record, must not pass with no person."""
+
+    def passes(self, world):
+        world.comments = [clean_record(world)]
+        return gate(world)["state"] == "success"
+
+    def test_the_builders_own_push_passes(self):
+        self.assertTrue(self.passes(World()))
+
+    def test_a_writers_push_on_a_branch_of_that_name_does_not(self):
+        diff = review_gate.difference(World().files)
+        ours = {"context": check.BUILT_CONTEXT, "state": "success", "creator": OWN_BOT, "description": check.BUILT_PREFIX + diff}
+        cases = {
+            "no word from the builder": {},
+            "the word set by a person's token": {HEAD: [{**ours, "creator": {"login": "alice", "type": "User", "id": 7}}]},
+            "the word set by another app's bot": {HEAD: [{**ours, "creator": {"login": "github-actions[bot]", "type": "Bot", "id": 99}}]},
+            "the word for another difference": {HEAD: [{**ours, "description": check.BUILT_PREFIX + "d" * 64}]},
+            "a newer word that is not success": {HEAD: [{**ours, "state": "failure"}, ours]},
+            "the word on another commit only": {"e" * 40: [ours]},
+        }
+        for why, said in cases.items():
+            with self.subTest(why=why):
+                world = World()
+                world.builder_said = said
+                self.assertFalse(self.passes(world))
+
+    def test_the_review_step_makes_no_check_for_a_push_the_builder_did_not_vouch_for(self):
+        world = TheReviewer().world()
+        world.builder_said = {}
+        result = reviewer.review(world, 60, TheReviewer.ENV, force=True, ask=lambda p, e, m: reviewer.check_answer(dict(TheReviewer.ANSWER)),
+                                 wait=lambda *a: "passed", check=lambda prompt: (_ for _ in ()).throw(AssertionError("asked")))
+        self.assertNotIn("lessons_check", result)
+
+    def test_the_builder_vouches_for_exactly_what_it_pushed(self):
+        gh = World()
+        builder.merging(gh, World(), config.parse(ON), World().pr(), 5, TheBuilder.PATCH, "main")
+        self.assertEqual(gh.statuses, [(HEAD, "success", check.BUILT_PREFIX + review_gate.difference(gh.files), check.BUILT_CONTEXT)])
+
+    def test_a_new_version_the_builder_pushes_is_vouched_for_and_a_later_push_is_not(self):
+        import subprocess
+        import test_builder as bt
+        import test_lessons_hopper as hop
+        from test_lessons import editing, with_lessons
+        no_go = hop.builder_tests.RULED.replace("builder:\n  go: factory-go\n", "").replace(
+            "bin:\n", "  - id: lessons\n    label: lesson\n    lessons: true\nbin:\n") + hop.BLOCK + "  merge_when_clean: true\n"
+        cfg = config.parse(no_go)
+
+        class Again(bt.Again):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                self.statuses = []
+
+            def set_status(self, sha, state, description, target_url, context="independent-review"):
+                self.statuses.append((sha, context, description))
+
+            def graphql(self, query, variables):
+                return hop.Answers().graphql(query, variables)
+
+            def pages(self, path, limit):
+                if path.startswith("pulls/") and "/files" in path:
+                    return [{"filename": PATH, "status": "modified", "patch": "@@\n+- y"}]
+                return super().pages(path, limit)
+
+        work = with_lessons(bt.repo())
+        head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        gh = Again(bt.built_pr(head=head, item=8), failed=["tests"])
+        gh.open_issues = [hop.own_request()]
+        result = builder.build(gh, bt.ENV, work, cfg, now=bt.NOW, fetch=lambda *a: None, call=bt.model(edit=editing(("write", PATH, "- y\n"))))
+        self.assertEqual(result["action"], "revise")
+        subprocess.run(["git", "-C", work, "reset", "-q", "--hard"], check=True)
+        old, builder.fetch_branch = builder.fetch_branch, lambda work, branch, environ=None, run=None: None
+        try:
+            builder.record(gh, result, work, cfg, "main", now=bt.NOW, run_gate=lambda: 0,
+                           run=lambda c, **k: subprocess.CompletedProcess(c, 0, "", "") if "push" in c else subprocess.run(c, **k))
+        finally:
+            builder.fetch_branch = old
+        new_head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        (sha, context, description), = gh.statuses
+        self.assertEqual((sha, context), (new_head, check.BUILT_CONTEXT))
+        self.assertNotEqual(sha, head)
+
+
+class F166Remarks(unittest.TestCase):
+    def test_only_into_the_default_branch(self):
+        world = World()
+        world.pr = (lambda base: lambda **o: base(**{"base": {"ref": "release-2", "sha": OLD_SHA, "repo": {"default_branch": "main"}}, **o}))(world.pr)
+        world.comments = [clean_record(world)]
+        self.assertEqual(gate(world)["state"], "failure")
+
+    def test_a_request_closed_meanwhile_holds(self):
+        world = World(issue=request_issue(state="closed"))
+        world.comments = [clean_record(world)]
+        self.assertEqual(gate(world)["state"], "failure")
+
+    def test_the_exception_stands_even_where_passes_lacks_high(self):
+        self.assertNotIn("high", config.parse(ON)["review"]["automatic"]["passes"])
+        world = World()
+        world.comments = [clean_record(world)]
+        self.assertEqual(gate(world)["state"], "success")
+
+    def test_only_the_bare_exact_object_is_clean(self):
+        clean = json.dumps({"verdict": "clean", "reason": "Plain."})
+        self.assertEqual(check.read_verdict(clean)[0], check.CLEAN)
+        self.assertEqual(check.read_verdict("  " + clean + "\n")[0], check.CLEAN)
+        for reply in ("```json\n" + clean + "\n```", "```\n" + clean + "\n```", "Here it is: " + clean, clean + " Done.",
+                      "`" + clean + "`", "[" + clean + "]"):
+            with self.subTest(reply=reply[:30]):
+                self.assertEqual(check.read_verdict(reply)[0], check.HELD)

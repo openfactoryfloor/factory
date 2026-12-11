@@ -540,6 +540,12 @@ def merging(gh, opener, cfg: dict, made: dict, item: int, patch: str, branch: st
     gate is not required, auto-merge is not asked for: it could merge before any check had judged the edit."""
     from . import leftovers, lesson_check    # (here: loaded only when the switch is on)
     number = made.get("number")
+    # The builder's own word that it pushed exactly this: a status on the head commit it pushed, written with the
+    # workflow's own token. Without it no lessons edit is the exact case (lesson_check.vouched).
+    try:
+        lesson_check.vouch(gh, (made.get("head") or {}).get("sha") or "", review_gate.difference(gh.pages(f"pulls/{number}/files", review_gate.MAX_FILES)))
+    except (urllib.error.HTTPError, OSError):
+        pass                             # not vouched for: it waits for a person
     if lesson_check.gate_required(gh, branch):
         on, said = lesson_check.auto_merge(opener or gh, made, cfg)
     else:
@@ -601,6 +607,10 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
         return stuck(wrong, "")
     git(work, *BOT, "commit", "-q", "-m", f"{result['title'] or 'Put right what the review found'}\n\nA new version after pull request #{number} was sent back.\nBuilt by the factory's builder.", run=run)
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
+    if config.lessons_merge_when_clean(cfg) and only_lessons(cfg, now):
+        from . import lesson_check           # the builder's word that it pushed exactly this version (BUILT_CONTEXT)
+        lesson_check.vouch(gh, git(work, "rev-parse", "HEAD", run=run).strip(),
+                           review_gate.difference(gh.pages(f"pulls/{number}/files", review_gate.MAX_FILES)))
     quote = lambda words: [f"> `{reviewer.clean_code(w, 300)}`" for w in words if w]      # noqa: E731
     gh._request("POST", f"issues/{number}/comments", {"body": "\n".join(
         ["**The builder took this up again after it was sent back** and pushed a new version. The checks and the review judge it afresh.", ""]

@@ -1,0 +1,69 @@
+name: events-start
+
+# Starts the project's events workflow (starter/factory-events.yml) at the end of a release or a watch that a
+# workflow's own token started: the batching timer's release, or the watch the release starts itself. GitHub starts
+# no `workflow_run` for a run that a workflow's own token started, so without this what such a run did (a release,
+# a hold, an undo) would wait for the events workflow's six-hourly sweep. See docs/EVENTS.md, "Sending events out".
+#
+# Call it as the last job of your release workflow and of your watch workflow, as the starters do:
+#
+#   tell:
+#     needs: [gate, production]
+#     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.triggering_actor == 'github-actions[bot]' && ... }}
+#     permissions:
+#       actions: write
+#       contents: read
+#     uses: openfactoryfloor/factory/.github/workflows/events-start.yml@<commit>
+#     with:
+#       factory_ref: <the same commit>
+#
+# WHAT IT DOES. One request: `workflow_dispatch` of factory-events.yml (a fixed name) on the repository's default
+# branch, with one input, this run's own id, for the events workflow to wait for. Nothing else is sent, and nothing
+# is taken from a pull request or an issue. It does nothing when factory.yml names no sink under `events:`, and
+# nothing harmful when there is no events workflow or an older one that takes no input: it says so.
+#
+# IT NEVER FAILS THE RUN. Every step may fail without failing the job, and the job asks GitHub at most three times,
+# each within a minute. The release's conclusion, which the record reads, is never changed by it. The events
+# workflow's six-hourly sweep stays the net.
+#
+# ITS POWER. This job alone holds `actions: write` (to start a workflow) and `contents: read` (to read factory.yml);
+# the job that releases keeps its own token as it was. The events workflow holds no `actions: write` and starts
+# nothing, so nothing loops.
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: The version of Open Factory Floor to run. Use the same ref as in `uses:`.
+        type: string
+        default: main
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  start:
+    name: factory-events-start
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        continue-on-error: true
+        with:
+          repository: openfactoryfloor/factory
+          ref: ${{ inputs.factory_ref }}
+          persist-credentials: false
+      - name: Install the one dependency, by hash, as a prebuilt wheel only
+        continue-on-error: true
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Start the events workflow, to tell what this run did
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -m factory.events start-sweep

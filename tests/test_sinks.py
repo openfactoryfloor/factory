@@ -1212,9 +1212,10 @@ class Starter(unittest.TestCase):
                 self.assertEqual((step["with"]["repository"], step["with"]["persist-credentials"]), ("openfactoryfloor/factory", False))
         send = [s for s in steps if "factory.events send" in s.get("run", "")]
         self.assertEqual([(s["if"], "--releases" in s["run"]) for s in send],
-                         [("github.event_name != 'workflow_run'", False), ("github.event_name == 'workflow_run'", True)])
+                         [("github.event_name != 'workflow_run' && inputs.after_run == ''", False), ("github.event_name == 'workflow_run' || inputs.after_run != ''", True)])
         for one in send:
-            self.assertEqual(one["env"], {"GITHUB_TOKEN": "${{ github.token }}", "FACTORY_EVENTS": "${{ secrets.FACTORY_EVENTS }}"})
+            self.assertEqual({k: v for k, v in one["env"].items() if k != "AFTER_RUN"}, {"GITHUB_TOKEN": "${{ github.token }}", "FACTORY_EVENTS": "${{ secrets.FACTORY_EVENTS }}"})
+        self.assertEqual(send[1]["env"]["AFTER_RUN"], "${{ inputs.after_run }}")            # a number, checked by the program
         keys = {s["with"]["key"] for s in steps if "actions/cache" in s.get("uses", "")}
         self.assertEqual(keys, {"factory-events-sent-${{ github.run_id }}-${{ github.run_attempt }}"})
         self.assertEqual([s.get("if") for s in steps if "actions/cache/save" in s.get("uses", "")], ["always()"])

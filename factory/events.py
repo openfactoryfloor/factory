@@ -273,7 +273,7 @@ def failed_at(jobs: list) -> str | None:
     automation. None when no job failed, several did, or the name is not plain: then nothing is guessed."""
     names = [str(j.get("name") or "").rsplit(" / ", 1)[-1].strip() for j in jobs if isinstance(j, dict) and j.get("conclusion") == "failure"]
     # The factory's own jobs (its gate, its watch) are not stations of the project's: what they said is read elsewhere.
-    return names[0] if len(names) == 1 and JOB_NAME.fullmatch(names[0]) and names[0] not in (release.GATE_JOB, "watch") else None
+    return names[0] if len(names) == 1 and JOB_NAME.fullmatch(names[0]) and names[0] not in (release.GATE_JOB, "watch", "factory-events-start") else None
 
 
 def release_events(out: Writer, gh, line: dict, branch: str, limit: int, requests_of=None) -> None:
@@ -881,6 +881,8 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--requests", action="store_true", help="name in each merge and each release the requests GitHub records as closed by it "
                                                              "(data.factory.requests; one more request to GitHub for each merged change)")
     steps.add_parser("check", help="read events on standard input and say what is wrong with them")
+    steps.add_parser("start-sweep", help="in a release or watch job started by a workflow's own token: start the events workflow, so that what "
+                                         "this run did is told now (events-start.yml). Never fails")
     out = steps.add_parser("send", help="send the events to each sink the factory file names under `events:` (docs/EVENTS.md)")
     out.add_argument("--pr", type=int, action="append", help="a pull request number, and no releases; may be given more than once")
     out.add_argument("--limit", type=int, default=30, help="how many pull requests, most recently changed first, and release runs of each line (default 30)")
@@ -888,6 +890,8 @@ def main(argv: list[str] | None = None) -> int:
     out.add_argument("--context", default=review_gate.CONTEXT, help="the name of the gate's status (default independent-review)")
     out.add_argument("--keep", default=None, help="where the memory of what was sent is kept: a whole path to a directory, or s3://BUCKET/PREFIX "
                                                    "(default: this machine's cache directory)")
+    out.add_argument("--after-run", default=None, metavar="RUN_ID", help="with --releases: first wait (ten minutes at most) for this run of this "
+                                                                     "repository to finish (the run that started this one: events-start.yml)")
     out.add_argument("--releases", action="store_true", help="send the release events only, waiting first until the newest of them has settled "
                                                              "(for a run started when a release run finished); nothing to send ends at once")
     out.add_argument("--own", default=None, metavar="FILE", help="in a job that set the gate's status: send only the events this run made, "
@@ -895,6 +899,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.step == "send" and args.own:
         return send_own(args.own)
+    if args.step == "start-sweep":
+        from . import sinks
+        try:
+            gh = sinks.Once(os.environ.get("GITHUB_REPOSITORY") or "", os.environ.get("GITHUB_TOKEN") or "", time.monotonic() + 60)
+            said = sinks.start_sweep(gh, os.environ)
+        except Exception:                                # noqa: BLE001 - never the release's or the watch's failure
+            said = "The events workflow could not be started; the six-hourly sweep tells what this run did."
+        print(said)
+        return 0
     if args.step == "check":
         try:
             count, said = check_lines(sys.stdin)
@@ -930,7 +943,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         with sinks.stop_on_signals():
             code, said = sinks.run(gh, cfg, place, os.environ, None if args.releases else args.pr, args.limit, args.since, args.context,
-                                   releases_only=args.releases, wait=time.sleep if args.releases else None)
+                                   releases_only=args.releases, wait=time.sleep if args.releases else None,
+                                   after_run=args.after_run if args.releases else None)
         for line in said:
             print(line, file=sys.stdout if code == 0 else sys.stderr)
         return code

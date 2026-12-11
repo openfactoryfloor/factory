@@ -547,13 +547,13 @@ class OnlyTheBuildersOwnPush(unittest.TestCase):
         builder.merging(other, World(), config.parse(ON), World().pr(), 5, TheBuilder.PATCH, "main", "e" * 40)
         self.assertEqual(other.statuses, [])
 
-    def revise(self, base_vouched, head_moves=False):
+    def revise(self, base_vouched, head_moves=False, key=True, fetched_newer=False, pr_head=None):
         import subprocess
         import test_builder as bt
         import test_lessons_hopper as hop
         from test_lessons import editing, with_lessons
         no_go = hop.builder_tests.RULED.replace("builder:\n  go: factory-go\n", "").replace(
-            "bin:\n", "  - id: lessons\n    label: lesson\n    lessons: true\nbin:\n") + hop.BLOCK + "  merge_when_clean: true\n"
+            "bin:\n", "  - id: lessons\n    label: lesson\n    lessons: true\nbin:\n") + hop.BLOCK + ("  merge_when_clean: true\n" if key else "")
         cfg = config.parse(no_go)
         work = with_lessons(bt.repo())
         head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -582,11 +582,18 @@ class OnlyTheBuildersOwnPush(unittest.TestCase):
                     return [word] if base_vouched and path.split("/")[1] == head else []
                 return super().pages(path, limit)
 
-        gh = Again(bt.built_pr(head=head, item=8), failed=["tests"])
+        gh = Again(bt.built_pr(head=pr_head or head, item=8), failed=["tests"])
         gh.open_issues = [hop.own_request()]
         result = builder.build(gh, bt.ENV, work, cfg, now=bt.NOW, fetch=lambda *a: None, call=bt.model(edit=editing(("write", PATH, "- y\n"))))
+        if pr_head:
+            return result, None, None
         self.assertEqual(result["action"], "revise")
         subprocess.run(["git", "-C", work, "reset", "-q", "--hard"], check=True)
+        if fetched_newer:                      # the record job's fetch brings a commit somebody pushed meanwhile
+            with open(f"{work}/other.txt", "w", encoding="utf-8") as f:
+                f.write("theirs\n")
+            subprocess.run(["git", "-C", work, "add", "-A"], check=True)
+            subprocess.run(["git", "-C", work, "commit", "-q", "-m", "theirs"], check=True)
         old, builder.fetch_branch = builder.fetch_branch, lambda work, branch, environ=None, run=None: None
 
         def run(c, **k):
@@ -610,9 +617,55 @@ class OnlyTheBuildersOwnPush(unittest.TestCase):
         statuses, _, _ = self.revise(base_vouched=False)           # the head it built on was not the builder's own push
         self.assertEqual(statuses, [])
 
+    def test_with_the_key_off_no_word_is_written_for_a_new_version(self):
+        statuses, _, _ = self.revise(base_vouched=True, key=False)
+        self.assertEqual(statuses, [])
+
+    def test_a_fetch_that_brings_another_commit_is_not_vouched_for(self):
+        statuses, _, _ = self.revise(base_vouched=True, fetched_newer=True)
+        self.assertEqual(statuses, [])
+
+    def test_the_build_step_stops_when_the_fetched_branch_is_not_the_one_to_build_on(self):
+        result, _, _ = self.revise(base_vouched=True, pr_head="f" * 40)
+        self.assertEqual(result["action"], "skip")
+        self.assertIn("moved while it was fetched", result["why"])
+
     def test_a_head_that_moved_after_the_push_is_not_vouched_for(self):
         statuses, _, _ = self.revise(base_vouched=True, head_moves=True)
         self.assertEqual(statuses, [])
+
+
+class APersonsNo(unittest.TestCase):
+    """The reviewer's probe (F166B): a person's findings on an earlier version, then the builder's new version with a
+    clean lessons check. It must wait for a person."""
+
+    def findings(self, login="alice", association="COLLABORATOR", sha="e" * 40, signed=False, user_type="User"):
+        body = f"<!-- independent-review sha={sha} verdict=findings -->"
+        if signed:
+            body += "\n" + review_gate.proof_line(KEY, REPO, 60, sha, "findings")
+        return {"id": 800, "created_at": "2026-12-11T07:00:00Z", "user": {"login": login, "type": user_type},
+                "author_association": association, "body": body + "\nNo."}
+
+    def test_a_persons_findings_on_an_earlier_version_end_the_exception(self):
+        world = World()
+        world.comments = [self.findings(), clean_record(world)]
+        self.assertEqual(gate(world)["state"], "failure")
+        world = World()                                      # the same through the app: a person's send-back is findings
+        world.comments = [self.findings(login="alice", association="NONE"), clean_record(world)]      # alice may write
+        self.assertEqual(gate(world)["state"], "failure")
+
+    def test_findings_nobody_the_gate_counts_wrote_do_not(self):
+        world = World()
+        world.comments = [self.findings(login="mallory", association="NONE"), clean_record(world)]    # cannot write
+        self.assertEqual(gate(world)["state"], "success")
+
+    def test_the_automatic_reviewers_findings_on_an_earlier_version_do_not_by_themselves(self):
+        world = World()
+        world.comments = [self.findings(login=BOT, association="NONE", signed=True, user_type="Bot"), clean_record(world)]
+        self.assertEqual(gate(world)["state"], "success")
+        self.assertFalse(check.said_no([{"author_association": review_gate.AUTOMATIC, "body": self.findings()["body"]}]))
+        self.assertTrue(check.said_no([{"author_association": "OWNER", "body": self.findings()["body"]}]))
+        self.assertFalse(check.said_no([{"author_association": "OWNER", "body": self.findings()["body"].replace("findings", "pass", 1)}]))
 
 
 class F166Remarks(unittest.TestCase):

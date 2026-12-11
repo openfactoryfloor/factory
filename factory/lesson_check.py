@@ -1,9 +1,10 @@
 """Checks on a lessons edit built from the factory's own request, before it may go in with no person.
 
 Off unless the factory file says `lessons: {merge_when_clean: true}`. With it on, and only for THE EXACT CASE
-(`accepted`): a pull request the builder built for the factory's own request for lessons (hoppers.own_lessons_request,
-unedited), that passes the fixed checks below and carries a proven clean record of the lessons check for its head
-commit and its present difference, and that no person has recorded findings on:
+(`accepted`): a pull request the builder built and pushed itself (`vouched`) for the factory's own request for
+lessons (hoppers.own_lessons_request, unedited), that passes the fixed checks below and carries a proven clean record
+of the lessons check for its head commit and its present difference, and on which no person the gate counts has
+recorded findings, on any version (`said_no`):
   - the review gate counts it as reviewed (review_gate.evaluate_one, LESSONS_ACCEPTED);
   - the release gate does not hold the next release because of it (release.lessons_accepted);
   - the builder asks GitHub to merge it by itself when its checks pass (GitHub's auto-merge, builder.auto_merge).
@@ -320,9 +321,20 @@ def vouched(gh, sha: str, diff: str | None) -> bool:
     return word is not None and word.get("description") == BUILT_PREFIX + diff
 
 
+def said_no(comments: list[dict]) -> bool:
+    """Has a person the review gate counts recorded findings on this pull request, on any version (`comments` as
+    review_gate.trust_writers marks them)? Then it is out of the exact case for good: the builder's later versions,
+    however clean, wait for a person. The automatic reviewer's findings, or a held lessons check, on an earlier version
+    do not by themselves: no person has said no, and a later version is judged afresh."""
+    return any(c.get("author_association") in review_gate.TRUSTED_ASSOCIATIONS
+               and (review_gate.parse_marker(c.get("body")) or ("", ""))[1] == review_gate.FINDINGS for c in comments)
+
+
 def accepted(gh, cfg: dict, pr: dict, files: list[dict], comments: list[dict], key: str | None) -> bool:
     """THE EXACT CASE in full: exact_case passes, and the pull request carries a proven clean record of the lessons
     check for its head commit and its present difference (is_clean). Anything that cannot be told is False."""
+    if said_no(comments):
+        return False                     # a person said no to this pull request, on any version: a person decides
     case = exact_case(gh, cfg, pr, files)
     if case is None or case["why"]:
         return False

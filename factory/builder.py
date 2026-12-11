@@ -366,6 +366,9 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
     if again:
         pr, number = again["pr"], again["pr"]["number"]
         (fetch or fetch_branch)(work, pr["head"]["ref"], environ)
+        if config.lessons_merge_when_clean(cfg) and only_lessons(cfg, hopper_now(gh, cfg, None, again["item"])) \
+                and git(work, "rev-parse", "HEAD", run=run).strip().lower() != pr["head"]["sha"].lower():
+            return {"action": "skip", "why": f"the branch of pull request #{number} moved while it was fetched: the next run takes it up again"}
         issue = gh.get(f"issues/{again['item']}")
         done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run, cfg, hopper_now(gh, cfg, issue, again["item"]))
         if "skip" in done:
@@ -620,7 +623,8 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
         pushed = git(work, "rev-parse", "HEAD", run=run).strip()
         try:
             now_head = str(((gh.get(f"pulls/{number}") or {}).get("head") or {}).get("sha") or "").lower()
-            if lesson_check.pushed_by_builder(gh, result["base"]) and now_head == pushed.lower():
+            built_on = git(work, "rev-parse", "HEAD~1", run=run).strip().lower()
+            if lesson_check.pushed_by_builder(gh, result["base"]) and built_on == result["base"] and now_head == pushed.lower():
                 lesson_check.vouch(gh, pushed, review_gate.difference(gh.pages(f"pulls/{number}/files", review_gate.MAX_FILES)))
         except (urllib.error.HTTPError, OSError):
             pass                             # not vouched for: it waits for a person

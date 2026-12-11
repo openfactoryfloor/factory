@@ -152,7 +152,7 @@ def hopper_now(gh, cfg: dict, issue: dict | None, number: int) -> str | None:
     now (`issue`, or read here). Asked only when a lessons file is named; None when it cannot be told.
 
     The lessons hopper is given only on the same terms a new item from it may start (hoppers.may_start): the issue
-    carries the go-ahead label (`builder.go`), or it is the factory's own weekly request for lessons, unedited
+    carries the go-ahead label (`builder.go`), or it is the factory's own request for lessons, unedited
     (hoppers.own_lessons_request). The lessons label added to an item already being reworked is not enough."""
     if not config.lessons_file(cfg):
         return None

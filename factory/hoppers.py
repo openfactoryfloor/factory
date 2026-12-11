@@ -31,12 +31,13 @@ is the whole rule, and the report and the builder both ask it:
   - EXCEPT a request that came in through the request door (DOOR, docs/HOPPERS.md): it is read as written by
     someone who may not write, whoever's account opened it, so it waits for a person's go-ahead, whatever its
     hopper says and with unattended mode on. Its words came from another program, not from the project's people.
-  - the hopper marked `lessons: true` waits for a person, with ONE exception: the factory's own weekly request
-    for lessons (lessons.py) starts by itself. It is known as the factory's own when all of these hold
+  - the hopper marked `lessons: true` waits for a person, with ONE exception: the factory's own request for
+    lessons (lessons.py) starts by itself. It is known as the factory's own when all of these hold
     (own_lessons_request): GitHub says its author is the workflow's own account, by numeric id and type, not only
-    by name; its title is exactly the program's title for the week its hidden mark names; its body ends with that
-    mark and carries it once; and GitHub says its title and body were never edited (`lastEditedAt`, asked through
-    GraphQL, as `unedited`). Anything that cannot be told waits for a person. What it cannot rule out: another
+    by name; its body carries one lessons mark, at its end, and its title is exactly the program's title for that
+    mark (lessons_mark_of: the daily mark naming the day and the send-backs it covers, or the weekly mark of
+    0.108.0 to 0.115.0 naming its week); and GitHub says its title and body were never edited (`lastEditedAt`,
+    asked through GraphQL, as `unedited`). Anything that cannot be told waits for a person. What it cannot rule out: another
     workflow of the same repository, which writes as the same account, opening an issue that looks exactly like
     it. Workflows are written by people who may write to the repository.
 
@@ -215,9 +216,13 @@ def came_through_door(issue: dict) -> bool:
 
 
 OWN_ACCOUNT_ID = 41898282       # GitHub's numeric id of release.OWN_ACCOUNT (github-actions[bot]) on github.com
-LESSONS_TITLE = "Lessons from the changes sent back in week {}"
+LESSONS_TITLE = "Lessons from the changes sent back in week {}"            # the weekly request of 0.108.0 to 0.115.0
 LESSONS_MARK = re.compile(r"<!-- factory-lessons period=([0-9]{4}-W[0-9]{2}) -->")
-OWN_LESSONS = "the factory's own weekly request for lessons, unedited: it needs no go-ahead"
+# The daily request (0.116.0): the day it was asked, and the send-backs it covers, each as pull request.comment.
+DAILY_TITLE = "Lessons from {} send-backs, up to {}"
+DAILY_MARK = re.compile(r"<!-- factory-lessons upto=([0-9]{4}-[0-9]{2}-[0-9]{2}) "
+                        r"covered=([1-9][0-9]{0,8}\.[1-9][0-9]{0,14}(?:,[1-9][0-9]{0,8}\.[1-9][0-9]{0,14}){1,29}) -->")
+OWN_LESSONS = "the factory's own request for lessons, unedited: it needs no go-ahead"
 EDITED = '''query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { lastEditedAt author { __typename login } } } }'''
 
@@ -230,18 +235,42 @@ def lessons_title(period: str) -> str:
     return LESSONS_TITLE.format(period)
 
 
+def daily_mark(day: str, covered: list[str]) -> str:
+    return f"<!-- factory-lessons upto={day} covered={','.join(covered)} -->"
+
+
+def daily_title(day: str, covered: list[str]) -> str:
+    return DAILY_TITLE.format(len(covered), day)
+
+
+def lessons_mark_of(body) -> dict | None:
+    """The one lessons mark an issue's body carries, as {"mark", "title", "covered" or "week"}; None when it carries
+    none, more than one, one that is not exactly the program's, or text after it. `covered` is the set of
+    send-backs ("12.345": pull request 12, comment 345) a daily request quoted; `week` the ISO week a weekly one
+    (0.108.0 to 0.115.0) was for."""
+    body = str(body or "").rstrip("\n")
+    if body.count("<!-- factory-lessons") != 1:
+        return None
+    daily, weekly = DAILY_MARK.search(body), LESSONS_MARK.search(body)
+    if daily:
+        covered = daily[2].split(",")
+        if len(set(covered)) != len(covered) or not body.endswith(daily[0]):
+            return None
+        return {"mark": daily[0], "title": daily_title(daily[1], covered), "covered": set(covered), "day": daily[1]}
+    if weekly and body.endswith(weekly[0]):
+        return {"mark": weekly[0], "title": lessons_title(weekly[1]), "week": weekly[1]}
+    return None
+
+
 def own_lessons_request(issue: dict, unedited) -> bool:
-    """Is this the factory's own weekly request for lessons, as the lessons program opened it and unedited since
-    (see the module's notes)? `unedited(number)` asks GitHub whether the issue's title and body were ever edited
+    """Is this the factory's own request for lessons, as the lessons program opened it and unedited since (see the
+    module's notes)? `unedited(number)` asks GitHub whether the issue's title and body were ever edited
     by anyone; without it, or when it cannot tell, the answer is no."""
     user = issue.get("user") or {}
     if user.get("login") != release.OWN_ACCOUNT or user.get("type") != "Bot" or user.get("id") != OWN_ACCOUNT_ID:
         return False
-    body = str(issue.get("body") or "")
-    marks = LESSONS_MARK.findall(body)
-    if len(marks) != 1 or body.count("<!-- factory-lessons") != 1 or not body.rstrip("\n").endswith(lessons_mark(marks[0])):
-        return False
-    if issue.get("title") != lessons_title(marks[0]) or type(issue.get("number")) is not int:
+    found = lessons_mark_of(issue.get("body"))
+    if found is None or issue.get("title") != found["title"] or type(issue.get("number")) is not int:
         return False
     try:
         return unedited is not None and unedited(issue["number"]) is True
@@ -274,8 +303,8 @@ def unedited_by(gh):
 def may_start(issue: dict, hopper: dict, builder: dict, writes, unedited=None) -> tuple[bool, str]:
     """May the builder start on this item without anybody handing it over? (yes or no, why). The whole rule is in
     the module's notes. `writes(login)` says whether that account may write to the repository; `unedited(number)`
-    whether an issue was never edited (unedited_by), asked only for what looks like the factory's own weekly
-    request for lessons."""
+    whether an issue was never edited (unedited_by), asked only for what looks like the factory's own request for
+    lessons."""
     if builder["go"] and builder["go"].lower() in _labels(issue):
         return True, "a person gave it the go-ahead"
     if came_through_door(issue):
@@ -283,7 +312,7 @@ def may_start(issue: dict, hopper: dict, builder: dict, writes, unedited=None) -
     if hopper.get("lessons"):
         if own_lessons_request(issue, unedited):
             return True, OWN_LESSONS
-        return False, "its hopper waits for a person, except for the factory's own weekly request for lessons, unedited"
+        return False, "its hopper waits for a person, except for the factory's own request for lessons, unedited"
     if hopper["pick_up"] != "agent":
         return False, "its hopper waits for a person"
     if own(issue) or writes((issue.get("user") or {}).get("login")):

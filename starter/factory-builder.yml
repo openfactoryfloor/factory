@@ -17,6 +17,8 @@ name: factory-builder
 on:
   schedule:
     - cron: "23 * * * *"         # hourly. Each run builds at most one item, and none while one is in progress.
+    # A builder that builds only the requests for lessons needs no more than daily, shortly after the lessons check:
+    # - cron: "53 6 * * *"
   workflow_dispatch:
     inputs:
       item:

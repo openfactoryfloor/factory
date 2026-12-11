@@ -150,19 +150,19 @@ After each pull request merges, the factory reads the record that passed it, tak
 
 ## Requests for lessons
 
-When the factory file names a lessons file (`lessons.file`), one hopper may say `lessons: true`. Once a week, the changes sent back the week before become **one issue** there, asking for at most three lessons to be added to the file. The whole feature, and how to turn it on, is in [learning from send-backs](LEARNING_FROM_SEND_BACKS.md).
+When the factory file names a lessons file (`lessons.file`), one hopper may say `lessons: true`. Once two or more send-backs are in no earlier request, they become **one issue** there, asking for at most three lessons to be added to the file. The factory checks daily. The whole feature, and how to turn it on, is in [learning from send-backs](LEARNING_FROM_SEND_BACKS.md).
 
 ```yaml
 hoppers:
   - id: lessons
     label: lesson
-    lessons: true              # the week's send-backs become one request for a lesson here
+    lessons: true              # new send-backs become one request for a lesson here
 ```
 
-- **Only the factory's own weekly request starts by itself.** The builder builds the issue the lessons workflow opened with no go-ahead, as long as GitHub says it came from the workflow's own account, carries the program's exact title and hidden mark, and was never edited. Anything else in this hopper waits for a person's `go` label. An older week's weekly issue, still open and unedited, starts the same way. So does an issue that another workflow of this repository opens as the Actions account with the exact title and mark: GitHub cannot tell the two workflows apart, and adding such a workflow takes someone who can write the default branch's workflows. On a GitHub host other than github.com the weekly issue never starts by itself (the Actions account's number differs there); it waits for a go-ahead. `pick_up: agent` is refused on this hopper, and with unattended mode on it is still read as `person`.
+- **Only the factory's own request starts by itself.** The builder builds the issue the lessons workflow opened with no go-ahead, as long as GitHub says it came from the workflow's own account, carries the program's exact title and hidden mark, and was never edited. Anything else in this hopper waits for a person's `go` label. A weekly request opened by 0.108.0 to 0.115.0, still open and unedited, starts the same way. So does an issue that another workflow of this repository opens as the Actions account with the exact title and mark: GitHub cannot tell the two workflows apart, and adding such a workflow takes someone who can write the default branch's workflows. On a GitHub host other than github.com the request never starts by itself (the Actions account's number differs there); it waits for a go-ahead. `pick_up: agent` is refused on this hopper, and with unattended mode on it is still read as `person`.
 - **Its items are the only ones a built change may change the lessons file for,** and they may change nothing else.
 - **Only send-backs the review gate would count are read,** by the gate's own rule, as for the leftovers. Each reason is quoted the same way: one line in a code span, under a sentence saying whose words they are. The automatic reviewer's send-backs need its key, as its remarks do.
-- **Once a week.** A hidden mark carries the week (`2026-W49`). A week that has its issue, open or closed, gets no second one, and a week with no send-back gets none.
+- **One at a time, never twice.** None is opened while one is open. A hidden mark lists the send-backs each request quoted, and none of them is quoted again, whatever became of the request. A single new send-back waits for a second; one older than 30 days is no longer asked about.
 - It needs `issues: write`, with `pull-requests: read` and `contents: read`, and checks out nothing from your repository.
 
 ## Requests that came through the request door

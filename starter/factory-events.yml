@@ -4,7 +4,7 @@
 #   https://github.com/openfactoryfloor/factory/blob/main/docs/EVENTS.md#sending-events-out
 #
 # Replace the placeholder after `ref:` with the full 40-character commit id of the Open Factory Floor version you are
-# adopting: v0.110.0 or later. Use the same one as your gate.
+# adopting: v0.114.0 or later. Use the same one as your gate.
 #
 # A CHANNEL (a sink with `as: text`) IS TOLD THAT A CHANGE NEEDS A PERSON'S REVIEW ONLY BY THE GATE'S AND THE REVIEWER'S
 # OWN JOBS: pass `events: ${{ secrets.FACTORY_EVENTS }}` to both (starter/factory-gate.yml, starter/factory-reviewer.yml).
@@ -24,7 +24,9 @@
 # ends at once; if one is, it waits until that event is a minute old (the record holds back the last minute, as
 # GitHub's lists can run a little behind), then sends the release events and nothing else.
 # GitHub starts no run here for a run a workflow's own token started: the watch the release starts itself, and a
-# release the batching timer starts. What those did is sent by the next of the four daily runs.
+# release the batching timer starts. For those, the starter release and watch workflows' `tell` job starts this
+# workflow by hand (`workflow_dispatch`), handing it the run's id, which it waits for (`after_run`). Without that job,
+# what those runs did is sent by the next of the four daily runs.
 #
 # Otherwise it runs four times a day, one run at a time, only from the default branch; it reads factory.yml from there, never
 # checks out your repository and never runs the code of a pull request. Nothing waits for it, a sink that is down
@@ -45,6 +47,11 @@ on:
   schedule:
     - cron: "47 */6 * * *"     # 00:47, 06:47, 12:47 and 18:47 UTC
   workflow_dispatch:
+    inputs:
+      after_run:
+        description: Left empty by hand. A release or watch run that a workflow's token started (events-start.yml) gives its own id, to be waited for.
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -80,7 +87,7 @@ jobs:
           key: factory-events-sent-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: factory-events-sent-
       - name: Send
-        if: github.event_name != 'workflow_run'
+        if: github.event_name != 'workflow_run' && inputs.after_run == ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_EVENTS: ${{ secrets.FACTORY_EVENTS }}
@@ -89,12 +96,13 @@ jobs:
       # After a release or watch run: the release events only, once the newest has settled. Nothing the finished run
       # says is used: the sender reads every line's runs from GitHub itself.
       - name: Send what the releases did
-        if: github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run' || inputs.after_run != ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_EVENTS: ${{ secrets.FACTORY_EVENTS }}
+          AFTER_RUN: ${{ inputs.after_run }}
         run: |
-          python3 -m factory.events send --releases --keep "$GITHUB_WORKSPACE/.factory-events-sent"
+          python3 -m factory.events send --releases ${AFTER_RUN:+--after-run "$AFTER_RUN"} --keep "$GITHUB_WORKSPACE/.factory-events-sent"
       - name: Keep what was sent
         if: always()
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830   # v4.3.0

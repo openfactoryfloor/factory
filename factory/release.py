@@ -190,6 +190,54 @@ def nothing(jobs, line_id: str) -> bool:
                for j in (jobs if isinstance(jobs, list) else []))
 
 
+JOBS_PAGE = 100                     # the jobs read of a run: one page, GitHub's largest
+TELL_JOB = "factory-events-start"   # the job of .github/workflows/events-start.yml, which only starts the events workflow
+
+
+def telling(job) -> bool:
+    """Is this the job that only starts the events workflow (`<the caller's job> / factory-events-start`)? It runs
+    after a release has ended, decides nothing and releases nothing, so how it ended says nothing about the release."""
+    return isinstance(job, dict) and str(job.get("name") or "").endswith(" / " + TELL_JOB)
+
+
+def may_have_told(run) -> bool:
+    """Could this finished run have ended otherwise than in success only because of the job that starts the events
+    workflow? That job runs only in runs the workflow's own token started (the timer's release, the release's own
+    watch), so other runs are judged by GitHub's conclusion alone, and their jobs need not be read."""
+    return isinstance(run, dict) and run.get("event") == "workflow_dispatch" and run.get("conclusion") in ("failure", "cancelled", "timed_out") \
+        and (run.get("triggering_actor") or {}).get("login") == OWN_ACCOUNT
+
+
+def newest_attempt(run, jobs) -> list:
+    """The jobs of the run's newest attempt, from those of every attempt (all of them, when that cannot be told)."""
+    jobs = [j for j in jobs if isinstance(j, dict)] if isinstance(jobs, list) else []
+    attempt = run.get("run_attempt") if isinstance(run, dict) else None
+    return [j for j in jobs if j.get("run_attempt") == attempt] if type(attempt) is int and any(j.get("run_attempt") == attempt for j in jobs) else jobs
+
+
+def concluded(run, jobs):
+    """How the run ended, passing over the job that only starts the events workflow (`telling`): GitHub's
+    conclusion, except when that job ended otherwise than in success and every other job of the newest attempt
+    succeeded or was skipped (then "success"), or one of them failed (then "failure"). A time limit, a cancel or a
+    lost machine in that job then changes nothing the gate, the record or the watch read.
+
+    `jobs` must be GitHub's list exactly as read, one page of JOBS_PAGE. GitHub's own conclusion is overridden only
+    when every job of the run is provably in it: a full page may have left jobs out (a failed production among
+    them), and then GitHub's word stands, which errs towards not counting a release."""
+    said = run.get("conclusion") if isinstance(run, dict) else None
+    if not isinstance(jobs, list) or len(jobs) >= JOBS_PAGE:
+        return said
+    newest = newest_attempt(run, jobs)
+    if not any(telling(j) and j.get("conclusion") not in ("success", "skipped") for j in newest):
+        return said
+    rest = [j.get("conclusion") for j in newest if not telling(j)]
+    if not rest:
+        return said
+    if all(c in ("success", "skipped") for c in rest):
+        return "success"
+    return "failure" if "failure" in rest else said
+
+
 def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> bool:
     """Is this run, by GitHub's own account of it, a release on this line? (See WHAT IS TRUSTED.) A run in which the
     gate held does not pass: the go job was skipped. Nor does one whose production failed: the run did not succeed.
@@ -198,12 +246,12 @@ def was_release(run, jobs, repo: str, branch: str, path: str, line_id: str) -> b
     if not isinstance(run, dict) or not isinstance(jobs, list):
         return False
     if ((run.get("repository") or {}).get("full_name") != repo or run.get("path") != path or run.get("head_branch") != branch
-            or run.get("event") not in ("push", "workflow_dispatch") or run.get("status") != "completed" or run.get("conclusion") != "success"
+            or run.get("event") not in ("push", "workflow_dispatch") or run.get("status") != "completed" or concluded(run, jobs) != "success"
             or not isinstance(run.get("head_sha"), str) or not release_gate.SHA.fullmatch(run["head_sha"])):
         return False
     attempts: dict = {}
     for j in jobs:
-        if isinstance(j, dict):
+        if isinstance(j, dict) and not telling(j):      # the job that only starts the events workflow: see `concluded`
             attempts.setdefault(j.get("run_attempt"), []).append(j)
     # The attempt in which the gate said go must itself have finished cleanly: every job of it succeeded or was
     # skipped. Otherwise a release whose production failed, run again with the gate now holding (the went-wrong
@@ -275,7 +323,7 @@ def last_release_and_since(gh, line_id: str, branch: str, path: str | None, this
         expected -= 1
         if run not in others:
             continue
-        if run.get("conclusion") == "success" and run.get("head_branch") == branch:
+        if (run.get("conclusion") == "success" or may_have_told(run)) and run.get("head_branch") == branch:
             jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") or {}).get("jobs")
             if was_release(run, jobs, gh.repo, branch, path, line_id):
                 releases.append(run)
@@ -482,8 +530,7 @@ def tried_at_head(gh, line_id: str, branch: str, path: str, head: str) -> dict |
         jobs = (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100&filter=all") or {}).get("jobs")
         if not isinstance(jobs, list) or not all(isinstance(j, dict) for j in jobs):
             raise ValueError("a run's jobs could not be read")
-        attempt = run.get("run_attempt")
-        newest = [j for j in jobs if j.get("run_attempt") == attempt] if type(attempt) is int and any(j.get("run_attempt") == attempt for j in jobs) else jobs
+        newest = newest_attempt(run, jobs)
         if waited(newest, line_id):
             continue
         if was_release(run, jobs, gh.repo, branch, path, line_id):
@@ -491,7 +538,7 @@ def tried_at_head(gh, line_id: str, branch: str, path: str, head: str) -> dict |
         names = {j.get("name"): j.get("conclusion") for j in newest}
         held = any(str(n).endswith(" / " + GATE_JOB) and c == "success" for n, c in names.items()) \
             and not any(str(n).endswith(" / " + go_job(line_id)) and c == "success" for n, c in names.items())
-        return {"run": run["run_number"], "held": held, "conclusion": run.get("conclusion")}
+        return {"run": run["run_number"], "held": held, "conclusion": concluded(run, jobs)}
     return None
 
 

@@ -112,3 +112,18 @@ jobs:
       factory_ref: COMMIT
       line: CHANGE-line-id
       watch: release-watch.yml      # the watch workflow's file name, as `watch:` names it in factory.yml
+
+  # THE FACTORY'S, for sending events (docs/EVENTS.md). A run the batching timer started is not followed by the events
+  # workflow on its own (GitHub starts nothing after a run a workflow's own token started), so this job starts it, to
+  # tell what the run did (released, or held) now and not at the next six-hourly sweep. It runs only then, does
+  # nothing when factory.yml names no sink, and none of its steps can fail it. Should the job itself end badly, the
+  # factory reads the run as if it were not there. It alone has `actions: write`.
+  tell:
+    needs: [gate, production]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.triggering_actor == 'github-actions[bot]' && (needs.gate.outputs.outcome == 'hold' || needs.production.result == 'success' || needs.production.result == 'failure') }}
+    permissions:
+      actions: write
+      contents: read
+    uses: openfactoryfloor/factory/.github/workflows/events-start.yml@COMMIT
+    with:
+      factory_ref: COMMIT

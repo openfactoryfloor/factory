@@ -56,3 +56,18 @@ jobs:
         run: >
           python3 -m factory.watch --line CHANGE-line-id --release-run "$RELEASE_RUN" --minutes 30
           --check "bash scripts/live_check.sh" --undo "bash scripts/undo_release.sh"
+
+  # THE FACTORY'S, for sending events (docs/EVENTS.md). When the watch found the live system unwell (it undid the
+  # release, or could not), and the release started this watch itself (as it does), start the events workflow so that
+  # this is told now: GitHub starts nothing after a run a workflow's own token started. Nothing runs after a watch that
+  # found all well. It does nothing when factory.yml names no sink, and none of its steps can fail it. Should the job
+  # itself end badly, the factory reads the run as if it were not there. It alone has `actions: write`.
+  tell:
+    needs: watch
+    if: ${{ !cancelled() && needs.watch.result == 'failure' && github.triggering_actor == 'github-actions[bot]' }}
+    permissions:
+      actions: write
+      contents: read
+    uses: openfactoryfloor/factory/.github/workflows/events-start.yml@COMMIT
+    with:
+      factory_ref: COMMIT

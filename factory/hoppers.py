@@ -28,6 +28,9 @@ is the whole rule, and the report and the builder both ask it:
   - an item goes ahead when a person has given it the go-ahead label (`builder.go`), whatever its hopper;
   - or when its hopper says `agent` AND it was written by someone who may write to the repository, or by the
     factory itself. Anybody can open an issue; only the project's own people can have one built unasked.
+  - EXCEPT a request that came in through the request door (DOOR, docs/HOPPERS.md): it is read as written by
+    someone who may not write, whoever's account opened it, so it waits for a person's go-ahead, whatever its
+    hopper says and with unattended mode on. Its words came from another program, not from the project's people.
 
 `builder.at_once` is how many items may be in progress at a time. An item is in progress while a pull request
 from its branch (`factory/item-<number>`, in this repository) is open.
@@ -191,11 +194,25 @@ def hopper_of(issue: dict, wanted: dict | None) -> dict | None:
     return next((h for h in (wanted or {}).get("hoppers") or [] if h["label"].lower() in found), None)
 
 
+DOOR = "<!-- factory-request-door -->"
+DOOR_SEEN = re.compile(r"<!--\s*factory-request-door\b", re.I)
+
+
+def came_through_door(issue: dict) -> bool:
+    """Does this issue carry the request door's mark, anywhere in its body? Read broadly on purpose: the mark only
+    ever makes an item wait for a person, so a mark anybody types into their own issue does no harm. Taking it
+    out needs leave to edit the issue's body: its author (the account the door opened it with) or someone who may
+    write to the repository, who could give the go-ahead anyway (docs/HOPPERS.md)."""
+    return bool(DOOR_SEEN.search(str(issue.get("body") or "")))
+
+
 def may_start(issue: dict, hopper: dict, builder: dict, writes) -> tuple[bool, str]:
     """May the builder start on this item without anybody handing it over? (yes or no, why). The whole rule is in
     the module's notes. `writes(login)` says whether that account may write to the repository."""
     if builder["go"] and builder["go"].lower() in _labels(issue):
         return True, "a person gave it the go-ahead"
+    if came_through_door(issue):
+        return False, "it came in through the request door, so it waits for a person's go-ahead"
     if hopper["pick_up"] != "agent":
         return False, "its hopper waits for a person"
     if own(issue) or writes((issue.get("user") or {}).get("login")):

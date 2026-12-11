@@ -33,6 +33,8 @@ This page says how to do it, and what the factory then does with what arrives. R
 
    Zapier, Make and n8n each have a "create issue" step that does the same: pick the repository, map the title and body from your form, and type the label.
 
+**Never let the tool add the go-ahead label.** The go-ahead is a label too (`builder.go`), and the tool's own token can add it; a tool that does, or anyone who has its token, can start a build on any issue's words. Keep the token to opening issues, and leave the go-ahead to people.
+
 **The label only sticks if the account may write to the repository.** GitHub's documentation for [creating an issue](https://docs.github.com/en/rest/issues/issues#create-an-issue) says: "Only users with push access can set labels for new issues. Labels are silently dropped otherwise." (checked 11 December 2026). An issue opened by an account that may not write arrives with no label, so it is in no hopper until a person or a second request adds it.
 
 ## What the factory does with it

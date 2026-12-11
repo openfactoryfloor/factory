@@ -436,6 +436,19 @@ class JobThenTwoSweeps(InJobAndSweep):
         self.sweep([])
         self.assertFalse(any("no-intent=" in line for line in self.lines))
 
+    def test_a_review_job_pinned_before_the_send_step_is_named(self):
+        self.STEP = []                                                     # an older version: no such step at all
+        self.sweep([])
+        self.assertFalse(any("no-intent=" in line for line in self.lines))
+        notice = [line for line in self.lines if "no-send-step=" in line]
+        self.assertEqual(len(notice), 1)
+        self.assertTrue(any("may be pinned to a version of Open Factory Floor from before 0.111.0" in line for line in self.lines))
+        found = sinks.reported(type("A", (), {"get": staticmethod(lambda path: {"workflow_runs": [{"id": 5, "conclusion": "success", "updated_at": "2026-02-01T00:02:00Z"}]}
+                                                                  if path.startswith("actions/workflows/") else {"jobs": [{"id": 9}]} if "/jobs" in path
+                                                                  else [{"title": "factory-events", "message": notice[0].split("::", 2)[2]}])})())
+        from factory import status
+        self.assertIn("may be pinned to a version", " ".join(status.sending_lines(found)))
+
     def test_an_unsent_notice_without_its_intent_frees_nothing(self):
         printed, got = [], Receiver({HIDDEN: 500})
         _, said = self.own(own_history(), got, say=printed.append)

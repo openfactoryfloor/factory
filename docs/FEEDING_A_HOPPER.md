@@ -17,7 +17,7 @@ This page says how to do it, and what the factory then does with what arrives. R
 
    Create the label in the repository too (Issues, Labels, New label).
 
-2. **Give the tool an account and a token.** Make a fine-grained personal access token for that account, for this one repository, with one permission: **Issues: Read and write**. Nothing else is needed to open an issue. Choose whose account it is with care: it decides what happens next (below).
+2. **Give the tool an account and a token.** Make a fine-grained personal access token for that account, for this one repository, with one permission: **Issues: Read and write**. Nothing else is needed to open an issue (GitHub's [permissions for fine-grained tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens), checked 11 December 2026). Choose whose account it is with care: it decides what happens next (below).
 
 3. **Keep the token secret.** Anyone who has it can open, edit, close and comment on this repository's issues as that account. Store it only in the tool's own place for secrets (a Zapier or Make connection, an n8n credential, a secret in your script's host). Never put it in `factory.yml`, in the repository or in any other file someone else can read.
 
@@ -33,7 +33,7 @@ This page says how to do it, and what the factory then does with what arrives. R
 
    Zapier, Make and n8n each have a "create issue" step that does the same: pick the repository, map the title and body from your form, and type the label.
 
-**The label only sticks if the account may write to the repository.** GitHub's own words: "Only users with push access can set labels for new issues. Labels are silently dropped otherwise." An issue opened by an account that may not write arrives with no label, so it is in no hopper until a person adds the label.
+**The label only sticks if the account may write to the repository.** GitHub's documentation for [creating an issue](https://docs.github.com/en/rest/issues/issues#create-an-issue) says: "Only users with push access can set labels for new issues. Labels are silently dropped otherwise." (checked 11 December 2026). An issue opened by an account that may not write arrives with no label, so it is in no hopper until a person or a second request adds it.
 
 ## What the factory does with it
 
@@ -45,12 +45,12 @@ The issue now waits in the hopper. The [status report](STATUS.md) and the [floor
 
 The factory sees only the account that opened the issue. It cannot tell who typed into the form behind it. So for an issue opened by a tool:
 
-| The tool opens the issue as | In a `pick_up: agent` hopper | In a hopper without `pick_up: agent` |
+| The tool opens the issue as | In a hopper that lets an agent start (`pick_up: agent`; or, with unattended mode on, one that says no `pick_up`) | In a hopper that waits for a person (`pick_up: person`; or no `pick_up` while unattended mode is off) |
 |---|---|---|
 | A person on the team (their own token) | **Starts by itself:** the builder works on whatever the form said | Waits for the go-ahead |
 | A machine account with write access | **Starts by itself**, the same | Waits for the go-ahead |
 | A workflow in the repository, with its own token | **Starts by itself:** it counts as the factory's own | Waits for the go-ahead |
-| An account that may not write | Arrives with no label, so it is in no hopper. Once a person labels it, it waits for the go-ahead | Arrives with no label; once labelled, waits |
+| An account that may not write (read or triage) | Arrives with no label, so it is in no hopper. Once labelled, it waits for the go-ahead | Arrives with no label; once labelled, waits |
 
 So a tool that opens issues with a team member's token, or a bot account with write access, into a `pick_up: agent` hopper **will** start the builder on text that came from a form, unread by anyone. The line still judges what is built: tests, review, the release gate. But work starts on a stranger's words, and it costs model time.
 
@@ -60,6 +60,7 @@ Either of these keeps a request from the outside world from starting work by its
 
 - **A hopper of its own that does not let an agent start.** Write `pick_up: person`, not merely leave `pick_up` out. With [unattended mode](UNATTENDED.md) on, a hopper that says nothing is read as `pick_up: agent`; one that says `pick_up: person` always waits. A person reads each request and gives the ones worth building the go-ahead label.
 - **An account that may not write.** Then its issues arrive unlabelled, and a person decides which hopper each goes into. That is triage by hand, and it also keeps work from starting by itself. Even once labelled into a `pick_up: agent` hopper, such an issue waits for the go-ahead.
+- **Safest of all: a machine account with the triage role.** GitHub's [repository roles](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization) let the triage role apply labels (checked 11 December 2026), and the factory does not count triage as writing, so its issues never start work by themselves, whatever the hopper says. Because GitHub drops labels given when the issue is opened by an account that may not push, the tool must add the label in a second request after opening the issue (`POST /repos/OWNER/REPO/issues/NUMBER/labels` with `{"labels": ["request"]}`).
 
 Do not feed outside requests into a hopper that says `pick_up: agent` with an account that may write.
 
@@ -74,11 +75,15 @@ A small company runs `example-org/web-app` and takes feature requests through a 
      - id: outside
        label: request
        pick_up: person
+   bin:
+     label: factory-bin          # the builder needs somewhere to put what it could not build
    builder:
      go: factory-go
    ```
 
-2. They make a machine account, `example-intake`, give it write access to `example-org/web-app` (so the label sticks), and make a fine-grained token for it: this repository only, Issues: Read and write. They paste the token into a Zapier GitHub connection and nowhere else.
+   For step 5 the builder must be set up too: its workflow and its model credential ([the builder](BUILDER.md)). Without it, the go-ahead label marks what a person has chosen, and someone builds it by hand.
+
+2. They make a machine account, `example-intake`, give it write access to `example-org/web-app` (so the label sticks), and make a fine-grained token for it: this repository only, Issues: Read and write. They paste the token into a Zapier GitHub connection and nowhere else. The account's role would let it push code; the token is what limits the tool to issues, so the token, not the role, is the thing to keep narrow and secret.
 
 3. A zap: when the form is sent, create an issue in `example-org/web-app`, with the title from the form's "What would you like?", the body from its "Tell us more", and the label `request`.
 

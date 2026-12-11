@@ -585,7 +585,7 @@ def hopper_lines(found, days: int) -> list[str]:
 
 def sending_lines(found) -> list[str]:
     """What the sending workflow's runs say went wrong (sinks.reported). Nothing when nothing did."""
-    if not isinstance(found, dict) or not (found.get("failed") or found.get("memory") or found.get("left") or found.get("trouble") or found.get("text_floor") or found.get("no_intent")):
+    if not isinstance(found, dict) or not (found.get("failed") or found.get("memory") or found.get("left") or found.get("trouble") or found.get("text_floor") or found.get("no_intent") or found.get("no_step")):
         return []
     at = lambda when: f"{when[:10]} {when[11:16]} UTC" if when else "a time GitHub did not give"      # noqa: E731
     lines = ["", "Sending events"]
@@ -602,8 +602,11 @@ def sending_lines(found) -> list[str]:
                      + ("it reached its time limit." if left["why"] == "time-limit" else "it reached its limit of events for one sink."))
     if found.get("no_intent"):
         lines.append(f"  No review job has told a channel anything yet ({found['no_intent']} gate or reviewer runs read). If you expect it to, check that the "
-                     "gate's and the reviewer's workflows pass the secret FACTORY_EVENTS (`events:` under `secrets:`): without it, a channel never hears "
-                     "that a change needs a person's review.")
+                     "gate's and the reviewer's workflows pass the secret FACTORY_EVENTS (`events:` under `secrets:`) and run 0.111.0 or later: without both, "
+                     "a channel never hears that a change needs a person's review.")
+    if found.get("no_step"):
+        lines.append(f"  {found['no_step']} gate or reviewer runs read have no step that sends events: they may be pinned to a version of Open Factory Floor "
+                     "from before 0.111.0. Until they are moved on, a channel never hears that a change needs a person's review.")
     if found.get("text_floor"):
         lines.append(f"  Channels (text sinks) were sent nothing dated before {at(found['text_floor'])}: the memory of what they had been sent was lost, "
                      "and a channel is never told the same thing twice.")

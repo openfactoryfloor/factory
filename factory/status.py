@@ -585,7 +585,7 @@ def hopper_lines(found, days: int) -> list[str]:
 
 def sending_lines(found) -> list[str]:
     """What the sending workflow's runs say went wrong (sinks.reported). Nothing when nothing did."""
-    if not isinstance(found, dict) or not (found.get("failed") or found.get("memory") or found.get("left") or found.get("trouble")):
+    if not isinstance(found, dict) or not (found.get("failed") or found.get("memory") or found.get("left") or found.get("trouble") or found.get("text_floor") or found.get("no_intent")):
         return []
     at = lambda when: f"{when[:10]} {when[11:16]} UTC" if when else "a time GitHub did not give"      # noqa: E731
     lines = ["", "Sending events"]
@@ -600,6 +600,12 @@ def sending_lines(found) -> list[str]:
     if left:
         lines.append(f"  The last run that finished well left {left['count']} event{'s' if left['count'] != 1 else ''} for the next run: "
                      + ("it reached its time limit." if left["why"] == "time-limit" else "it reached its limit of events for one sink."))
+    if found.get("no_intent"):
+        lines.append(f"  CHANNELS ARE NOT TOLD WHAT THE REVIEW JOBS MAKE: none of the {found['no_intent']} gate or reviewer runs read said what it would tell a channel. "
+                     "Give those workflows the secret FACTORY_EVENTS (`events:` under `secrets:`), or a channel never hears that a change needs a person's review.")
+    if found.get("text_floor"):
+        lines.append(f"  Channels (text sinks) were sent nothing dated before {at(found['text_floor'])}: the memory of what they had been sent was lost, "
+                     "and a channel is never told the same thing twice.")
     if found.get("memory"):
         lines.append("  The last run found no memory of what had been sent" + (" that it could read" if found["memory"] == "unreadable" else "")
                      + ", so each sink was sent its look-back again; a receiver keeps one event for each id.")

@@ -6,6 +6,10 @@
 # Replace the placeholder after `ref:` with the full 40-character commit id of the Open Factory Floor version you are
 # adopting: v0.110.0 or later. Use the same one as your gate.
 #
+# A CHANNEL (a sink with `as: text`) IS TOLD THAT A CHANGE NEEDS A PERSON'S REVIEW ONLY BY THE GATE'S AND THE REVIEWER'S
+# OWN JOBS: pass `events: ${{ secrets.FACTORY_EVENTS }}` to both (starter/factory-gate.yml, starter/factory-reviewer.yml).
+# Without it this workflow says so in a warning, and the status report repeats it.
+#
 # The secret FACTORY_EVENTS holds every sink's secret, one `NAME=value` line each, with the names factory.yml gives
 # under `sink_secret` and `sign_with`. The gate and the reviewer starters pass the same secret, and their jobs send
 # the events they made themselves, at once, in seconds. This sweep sends the rest: releases, holds, merges, test
@@ -58,6 +62,7 @@ jobs:
       statuses: read
       checks: read
       actions: read
+      issues: read          # only to name the requests a change closed ("Request #31 is live.")
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:

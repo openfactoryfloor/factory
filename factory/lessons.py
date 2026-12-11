@@ -108,16 +108,35 @@ def earlier_requests(gh, since: str) -> tuple[list[dict], set[str], list[tuple[s
     return open_ones, covered, weeks
 
 
-def candidates(gh, since: str) -> tuple[list[int], bool]:
+WRITERS_SHOWN = ("OWNER", "MEMBER", "COLLABORATOR")     # how GitHub shows an account that can write here
+
+
+def could_count(c: dict, automatic: dict | None, key: str, repo: str, number: int) -> bool:
+    """May this comment be a record the review gate counts? A cheap test, made with no request, so that nobody else's
+    comments can take a place or cost a request: the automatic reviewer's bot account with its proof for this very
+    change, or an account GitHub shows as able to write here. The gate's own reading (trust_writers, which asks each
+    account's real permission) is still made afterwards on what passes; this only ever leaves records out."""
+    user = c.get("user") or {}
+    if automatic and user.get("login") == automatic["account"] and user.get("type") == "Bot":
+        return review_gate.is_proven(key, repo, number, c.get("body"))
+    return c.get("author_association") in WRITERS_SHOWN and user.get("type") != "Bot"
+
+
+def candidates(gh, cfg: dict, since: str) -> tuple[list[int], bool]:
     """(the pull requests that carry a review record with findings posted since `since`, the most recently sent back
     first, at most MAX_PULLS; whether that could be told in full). Read from the repository's one list of comments,
-    which is used for nothing else: what each record counts for is judged on its pull request's full comments."""
+    which is used for nothing else: what each record counts for is judged on its pull request's full comments.
+    Only a record that could count (could_count) makes a pull request a candidate, so comments from anybody else
+    can neither crowd the real send-backs out of the MAX_PULLS places nor cost a request."""
     listed = gh.pages(f"issues/comments?sort=created&direction=desc&since={urllib.parse.quote(since, safe='')}", MAX_COMMENTS)
+    automatic = (cfg.get("review") or {}).get("automatic")
+    key, repo = getattr(gh, "reviewer_key", ""), getattr(gh, "repo", "")
     newest: dict[int, str] = {}
     for c in listed:
         marker = review_gate.parse_marker(c.get("body")) if isinstance(c, dict) else None
         where = NUMBER.search(str(c.get("html_url") or "")) if marker else None
-        if marker and marker[1] == review_gate.FINDINGS and where and str(c.get("created_at") or "") >= since:
+        if marker and marker[1] == review_gate.FINDINGS and where and str(c.get("created_at") or "") >= since \
+                and could_count(c, automatic, key, repo, int(where[1])):
             number = int(where[1])       # a record on an issue, not a pull request, is nobody's review
             newest[number] = max(newest.get(number, ""), str(c.get("created_at") or ""))
     ordered = sorted(newest, key=lambda n: (newest[n], n), reverse=True)
@@ -129,7 +148,7 @@ def send_backs(gh, cfg: dict, since: str) -> tuple[list[dict], bool]:
     since `since` with a reason in words, that the review gate would count, oldest first. `key` is
     "<pull request>.<comment id>". Each candidate pull request's comments are read in full and judged as the gate
     judges them; only then is the look-back applied."""
-    numbers, whole = candidates(gh, since)
+    numbers, whole = candidates(gh, cfg, since)
     automatic = (cfg.get("review") or {}).get("automatic")
     key, repo = getattr(gh, "reviewer_key", ""), getattr(gh, "repo", "")
     found = []
@@ -138,6 +157,9 @@ def send_backs(gh, cfg: dict, since: str) -> tuple[list[dict], bool]:
         if len(comments) >= MAX_PULL_COMMENTS:
             whole = False                # GitHub's list may be cut: the gate's own reading is not certain here
             continue
+        # Only records that could count are put to the gate's reading: a record from anybody else would not count
+        # anyway, and leaving it out keeps its author from costing a permission request.
+        comments = [c for c in comments if review_gate.parse_marker(c.get("body")) and could_count(c, automatic, key, repo, number)]
         proven = (lambda c, n=number: review_gate.is_proven(key, repo, n, c.get("body"))) if automatic else None
         seen = set()
         for c in sorted(review_gate.trust_writers(gh, comments, automatic, proven), key=lambda c: (c.get("created_at") or "", c.get("id") or 0)):

@@ -42,7 +42,7 @@ hoppers:
 IDS = iter(range(1000, 10**6))
 
 
-def record(n, body_short, verdict="findings", user=None, when=IN_WEEK, sha=SHA, signed_for=None):
+def record(n, body_short, verdict="findings", user=None, when=IN_WEEK, sha=SHA, signed_for=None, association=None):
     """A review record on pull request `n`: a person's (alice may write), or the automatic reviewer's when signed."""
     lines = [f"<!-- independent-review sha={sha} verdict={verdict} -->"]
     if signed_for:
@@ -51,7 +51,8 @@ def record(n, body_short, verdict="findings", user=None, when=IN_WEEK, sha=SHA, 
     ident = next(IDS)
     return {"id": ident, "created_at": when, "updated_at": when, "body": "\n".join(lines),
             "html_url": f"https://github.test/{REPO}/pull/{n}#issuecomment-{ident}",
-            "user": BOT if signed_for else (user or {"login": "alice", "type": "User"}), "author_association": "NONE"}
+            "user": BOT if signed_for else (user or {"login": "alice", "type": "User"}),
+            "author_association": association or ("COLLABORATOR" if user is None and not signed_for else "NONE")}
 
 
 def key(comments):
@@ -391,6 +392,34 @@ class OneRequest(unittest.TestCase):
         run(passed)
         self.assertFalse({"issues/40/comments", "issues/41/comments"} & set(passed.asked))       # nothing to read there
         self.assertIn("Not every send-back of the last 30 days could be read this time", gh.posted[0][2]["body"])
+
+    def test_nobody_else_can_crowd_the_real_send_backs_out_or_cost_requests(self):
+        crowd = {}
+        for n in range(500, 500 + lessons.MAX_PULLS + 20):                       # newer than the real ones, on many changes
+            crowd[n] = [record(n, ["CROWD."], user={"login": f"stranger{n}", "type": "User"}, when="2026-12-06T12:00:00Z"),
+                        record(n, ["CROWD unsigned."], user=BOT, when="2026-12-06T12:00:01Z"),                  # the bot's name, no proof
+                        record(n, ["CROWD bot."], user={"login": "other-app[bot]", "type": "Bot"}, association="COLLABORATOR",
+                               when="2026-12-06T12:00:02Z")]
+        two = self.two()
+        two[12] += [record(12, ["CROWD on a real change."], user={"login": f"visitor{i}", "type": "User"}, when=f"2026-12-05T0{i}:00:00Z")
+                    for i in range(5)]
+        gh = Site({**crowd, **two})
+        said, number = run(gh)
+        self.assertEqual(number, 901, said)
+        self.assertFalse([p for p in gh.asked if p.startswith("collaborators/visitor")])     # no request for their comments either
+        body = gh.posted[0][2]["body"]
+        self.assertNotIn("CROWD", body)
+        self.assertNotIn("Not every send-back", body)
+        read = sorted(p for p in gh.asked if p.startswith("issues/") and p.endswith("/comments"))
+        self.assertEqual(read, ["issues/12/comments", "issues/19/comments"])          # no place, and no request, for the crowd
+        self.assertFalse([p for p in gh.asked if p.startswith("collaborators/stranger")])
+
+    def test_a_record_shown_as_a_collaborators_still_needs_the_real_permission(self):
+        gh = Site({12: [record(12, ["LOST ACCESS."], user={"login": "bob", "type": "User"}, association="COLLABORATOR")],
+                   13: [record(13, ["One."])], 14: [record(14, ["Two."])]})
+        run(gh)
+        self.assertNotIn("LOST ACCESS", gh.posted[0][2]["body"])
+        self.assertIn("collaborators/bob/permission", gh.asked)
 
     def test_a_change_with_more_comments_than_are_read_is_left_out_and_said(self):
         big = [record(30, ["Reason."])] + [{**record(30, ["x"], verdict="pass"), "body": "chatter"} for _ in range(lessons.MAX_PULL_COMMENTS)]

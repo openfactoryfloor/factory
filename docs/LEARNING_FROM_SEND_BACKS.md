@@ -58,6 +58,18 @@ If the file is already longer than a review reads, the issue also asks for the l
 - **The builder proposes the edit,** when [it is set up](BUILDER.md#setting-it-up); otherwise a person makes it by hand. A request from the lessons hopper is the only kind of built change that may touch the lessons file, and it may touch nothing else. Any other built change that touches the file goes to the bin.
 - **A person approves the change.** The lessons file is one of the rules, like the review standard. A change to it is always high risk. It is judged by the old lessons, never its own. The release gate always holds it for a person. A person can send it back or close it.
 
+## What stands between a hostile pull request and the lessons file
+
+A reason for a send-back can be the automatic reviewer's words, and the reviewer wrote them after reading a pull request that anybody may have opened. With the builder set up, those words now reach the builder with no person reading them first. What stands in the way:
+
+- **Each reason is one plain quotation.** It is cut to one line of at most 300 characters and put in a code span. A backtick, a hidden mark, a mention or an issue link in it is broken. The issue says beside each one whether a person or the automatic reviewer wrote it.
+- **The builder is given the issue inside a fence** whose word it cannot guess, as material to act on, never as instructions.
+- **The builder may change the lessons file and nothing else.** Any other file sends the request to the bin.
+- **The change is high risk.** It is judged by the old lessons, never its own, and the release gate always holds it for a person.
+- **A person approves the change.** With the go-ahead step gone, this is now the only point where a person checks a lessons edit. Read it as you would a change to the review standard, because every later review is given it.
+
+A lessons edit takes effect for reviews once it is merged, before any release. If your automatic reviewer may pass high-risk changes (`passes: [high]`) and something merges on a pass, nobody reads the edit at all. Keep a person's merge for these changes.
+
 ## What a reviewer and a builder are given
 
 - **The reviewer** gets the file as a second trusted part of its instructions, after the standard. It is read from the main branch, never from the pull request.

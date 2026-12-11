@@ -422,7 +422,7 @@ def waiting(gh, cfg: dict, now: datetime.datetime, since: str, open_changes: lis
     except release_gate.GateError:
         gates = {}
     try:
-        found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed, gates, lambda login: reviewer.can_write(gh, login))
+        found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed, gates, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh))
     except (urllib.error.URLError, TimeoutError):
         return None
     for item in [i for h in found["hoppers"] for i in h["waiting"]] + (found["bin"] or {}).get("items", []):
@@ -549,11 +549,13 @@ def hopper_lines(found, days: int) -> list[str]:
             lines.append(f"  {h['id']}: nothing waiting.")
             continue
         rule = (" (an agent may start these: unattended mode is on)" if h.get("unattended") else " (an agent may start these)") if h.get("pick_up") == "agent" \
+            else " (the factory's own weekly request needs no go-ahead; anything else waits for one)" if h.get("lessons") \
             else " (each waits for a person's go-ahead)" if used else ""
         lines.append(f"  {h['id']}{rule}: {len(items)} waiting, the oldest for {items[0]['waited'] or 'an unknown time'}.")
         for i in items[:HOPPER_LISTED]:
             agent = h.get("pick_up") == "agent"
             said = (f" Being built as #{i['building']}." if i.get("building") else
+                    " The factory's own weekly request: the builder starts it by itself, if the builder is set up." if i.get("why") == hoppers.OWN_LESSONS else
                     " A person gave it the go-ahead." if i.get("start") and not agent else
                     f" Waits for a person: {i['why']}." if agent and not i.get("start") else
                     " Came in through the request door." if i.get("door") else "")
@@ -693,7 +695,8 @@ def lessons_lines(learned: dict | None, now: str) -> list[str]:
     if learned.get("hoppers_refused"):
         lines.append(f"  The factory file's hoppers cannot be used ({learned['hoppers_refused']}), so no request for lessons is opened.")
     elif learned.get("hopper"):
-        lines.append(f"  When the weekly workflow is installed, the changes sent back each week become one request for lessons in hopper {learned['hopper']}, for a person to give the go-ahead.")
+        lines.append(f"  When the weekly workflow is installed, the changes sent back each week become one request for lessons in hopper {learned['hopper']}. "
+                     "When the builder is set up it proposes the edit with no go-ahead, and a person approves the change; without it, a person edits the file by hand.")
         if learned.get("automatic"):
             lines.append("  The automatic reviewer's send-backs are read for it only when that workflow is given the reviewer key (FACTORY_REVIEWER_KEY).")
     else:

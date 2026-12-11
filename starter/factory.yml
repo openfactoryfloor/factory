@@ -53,8 +53,8 @@ risk:
 #   file: docs/LESSONS.md
 #
 # With it, a hopper marked `lessons: true` receives one request for lessons each week (add starter/factory-lessons.yml);
-# a person edits the file from it by hand, or gives it the builder's go-ahead label when the builder is set up
-# (`builder.go` with a `bin.label`: docs/BUILDER.md). Needs v0.108.0 or later.
+# a person edits the file from it by hand, or, with the builder set up (and a `bin.label`: docs/BUILDER.md), the
+# builder builds it by itself and a person approves the change. Needs v0.108.0 or later; no go-ahead from v0.115.0.
 # hoppers:
 #   - id: lessons
 #     label: lesson

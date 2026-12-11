@@ -380,7 +380,8 @@ class TheStatusReportSaysWhenItWasCut(unittest.TestCase):
         self.assertIsNone(status.lessons_hopper(config.parse(self.RULES)))
         base = {"file": LESSONS, "found": True, "length": 10, "cut": False, "too_long": False, "count": 1, "changed": None, "hopper": "learn", "automatic": True}
         said = " ".join(" ".join(status.lessons_lines(base, "2026-01-16T12:00:00Z")).split())
-        self.assertIn("When the weekly workflow is installed, the changes sent back each week become one request for lessons in hopper learn, for a person to give the go-ahead.", said)
+        self.assertIn("When the weekly workflow is installed, the changes sent back each week become one request for lessons in hopper learn. "
+                      "When the builder is set up it proposes the edit with no go-ahead, and a person approves the change; without it, a person edits the file by hand.", said)
         self.assertIn("only when that workflow is given the reviewer key (FACTORY_REVIEWER_KEY)", said)
         self.assertNotIn("reviewer key", " ".join(status.lessons_lines({**base, "automatic": False}, "2026-01-16T12:00:00Z")))
         self.assertEqual(status.lessons_lines(None, "2026-01-16T12:00:00Z"), [])
@@ -534,6 +535,13 @@ class TheBuilder(unittest.TestCase):
         self.assertFalse(builder.off_limits(LESSONS))
         self.assertEqual(builder.kept_from_builds(BUILT_WITH), LESSONS)
         self.assertIsNone(builder.kept_from_builds(builder_tests.CFG))
+
+
+def tearDownModule():
+    # The stand-ins raise GitHub's errors with a body to read, and many builds here leave some unclosed. Collected
+    # now, their ResourceWarnings land here, not later in another module's captured standard error.
+    import gc
+    gc.collect()
 
 
 if __name__ == "__main__":

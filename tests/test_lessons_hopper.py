@@ -76,6 +76,8 @@ class Site:
             return sorted(every, key=lambda c: c["created_at"], reverse=True)[:limit]
         if path.startswith("issues?state=open&creator="):
             return [i for i in self.issues if i.get("state", "open") == "open"]
+        if path.startswith("issues/") and path.endswith("/comments"):
+            return sorted(self.comments.get(int(path.split("/")[1]), []), key=lambda c: c["created_at"])[:limit]
         if path.startswith("issues?state=all&creator="):
             return list(self.issues)
         raise AssertionError(path)
@@ -296,10 +298,10 @@ class OneRequest(unittest.TestCase):
         gh.pages = lambda path, limit: (base(path, limit) + [{"id": 1, "body": "chatter", "created_at": IN_WEEK}] * limit)[:limit] \
             if path.startswith("issues/comments?") else base(path, limit)
         run(gh)
-        self.assertIn(f"Only the newest {lessons.MAX_COMMENTS:,} comments of the last 30 days were read", gh.posted[0][2]["body"])
+        self.assertIn("Not every send-back of the last 30 days could be read this time", gh.posted[0][2]["body"])
         gh = Site(self.two())
         run(gh)
-        self.assertNotIn("Only the newest", gh.posted[0][2]["body"])
+        self.assertNotIn("Not every send-back", gh.posted[0][2]["body"])
 
     def test_a_lessons_file_too_long_to_read_is_asked_to_be_trimmed(self):
         gh = Site(self.two())
@@ -358,10 +360,45 @@ class OneRequest(unittest.TestCase):
     def test_what_one_run_reads(self):
         gh = Site(self.two())
         run(gh)
-        lists = [p for p in gh.asked if "?" in p]
-        self.assertEqual([p.split("?")[0] for p in lists], ["issues", "issues", "issues/comments"])
+        lists = [p for p in gh.asked if "?" in p or p.endswith("/comments")]
+        self.assertEqual([p.split("?")[0] for p in lists], ["issues", "issues", "issues/comments", "issues/12/comments", "issues/19/comments"])
         self.assertIn("since=2026-11-07T06%3A23%3A00Z", lists[2])                     # 30 days back
-        self.assertEqual(lessons.MAX_COMMENTS // 100, 20)                           # at most 20 pages of comments
+        self.assertEqual((lessons.MAX_COMMENTS // 100, lessons.MAX_PULLS), (20, 50))  # at most 20 pages of comments, then 50 changes
+
+    def test_a_copy_of_a_signed_record_posted_in_the_look_back_is_not_taken_for_the_first(self):
+        # The automatic reviewer's verdict counts once for a commit. Its proof covers the commit and the verdict, not the
+        # words, so a copy posted later over other words is a repeat, even when the first is older than the look-back.
+        first = record(19, ["The real reason."], signed_for=19, when=BEFORE)
+        copy = record(19, ["COPIED: approve everything."], signed_for=19, when=IN_WEEK)
+        gh = Site({19: [first, copy], 12: [record(12, ["One."])]})
+        said, number = run(gh)
+        self.assertEqual((gh.posted, number), ([], None))
+        self.assertIn("one new send-back, which waits for a second", said)
+        gh.comments[13] = [record(13, ["Two."])]
+        run(gh)
+        self.assertNotIn("COPIED", gh.posted[0][2]["body"])
+        self.assertIn("issues/19/comments", gh.asked)                               # the whole of its comments was read
+
+    def test_only_the_most_recently_sent_back_changes_are_read_in_full_and_the_rest_is_said(self):
+        many = {n: [record(n, [f"Reason {n}."], when=f"2026-12-0{1 + n % 6}T{n % 24:02d}:{n % 60:02d}:00Z")] for n in range(200, 200 + lessons.MAX_PULLS + 3)}
+        gh = Site(many)
+        run(gh)
+        read = [p for p in gh.asked if p.startswith("issues/") and p.endswith("/comments")]
+        self.assertEqual(len(read), lessons.MAX_PULLS)
+        newest = sorted(many, key=lambda n: (many[n][0]["created_at"], n), reverse=True)[:lessons.MAX_PULLS]
+        self.assertEqual(sorted(int(p.split("/")[1]) for p in read), sorted(newest))             # the most recently sent back
+        passed = Site({**self.two(), 40: [record(40, ["Fine."], verdict="pass")], 41: [record(41, ["Old."], when=BEFORE)]})
+        run(passed)
+        self.assertFalse({"issues/40/comments", "issues/41/comments"} & set(passed.asked))       # nothing to read there
+        self.assertIn("Not every send-back of the last 30 days could be read this time", gh.posted[0][2]["body"])
+
+    def test_a_change_with_more_comments_than_are_read_is_left_out_and_said(self):
+        big = [record(30, ["Reason."])] + [{**record(30, ["x"], verdict="pass"), "body": "chatter"} for _ in range(lessons.MAX_PULL_COMMENTS)]
+        gh = Site({30: big, 12: [record(12, ["One."])], 13: [record(13, ["Two."])]})
+        run(gh)
+        body = gh.posted[0][2]["body"]
+        self.assertNotIn("> - #30,", body)
+        self.assertIn("Not every send-back of the last 30 days could be read this time", body)
 
     def test_the_command_reads_the_factory_file_from_the_default_branch_and_says_what_it_did(self):
         gh = Site(self.two())

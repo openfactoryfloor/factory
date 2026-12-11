@@ -27,7 +27,11 @@ has seen those. A weekly request of 0.108.0 to 0.115.0 covered its whole week. A
 send-backs; the rest wait, uncovered, for the next request once this one is closed, while inside the look-back.
 
 WHAT IT READS. The repository's comments touched in the look-back (one list, newest first, at most MAX_COMMENTS),
-of which only review records with findings on a pull request are kept. That is a send-back by the independent
+only to find which pull requests carry a review record with findings in the look-back. Each such pull request (at
+most MAX_PULLS, the most recently sent back first) then has ALL its comments read and judged by the review gate's
+own rule, as the gate reads them: the rule that an automatic verdict counts once for a commit needs every earlier
+record, not only those inside the look-back, or a copy of a signed record posted later would be taken for the
+first. That is a send-back by the independent
 review, by the automatic reviewer, and by a person through the app. An item that reached the bin after its
 send-backs ran out is there too. Only records with a reason in words are used: the record's "In short" lines.
 
@@ -57,6 +61,8 @@ from . import config, hoppers, leftovers, release, review_gate, reviewer, status
 LOOK_BACK_DAYS = 30              # a send-back older than this is no longer asked about
 LEAST_NEW = 2                    # a lesson needs a pattern: no request for fewer new send-backs than this
 MAX_COMMENTS = 2000              # comments of the repository read in one run, newest first (20 requests at most)
+MAX_PULLS = 50                   # pull requests whose comments are then read in full (one request for each hundred comments)
+MAX_PULL_COMMENTS = 1000         # comments read on each
 MAX_REQUESTS = 300               # the workflow's own issues read, of each kind, for what earlier requests covered
 MAX_LINES = 30                   # send-backs quoted in one request; the rest wait for the next
 MOST_LESSONS = 3                 # lessons the issue asks for at most
@@ -102,22 +108,36 @@ def earlier_requests(gh, since: str) -> tuple[list[dict], set[str], list[tuple[s
     return open_ones, covered, weeks
 
 
-def send_backs(gh, cfg: dict, since: str) -> tuple[list[dict], bool]:
-    """([{"number", "key", "url", "by", "said", "when"}], whether the list was cut short): every send-back posted
-    since `since` with a reason in words, that the review gate would count, oldest first. `key` is
-    "<pull request>.<comment id>"."""
+def candidates(gh, since: str) -> tuple[list[int], bool]:
+    """(the pull requests that carry a review record with findings posted since `since`, the most recently sent back
+    first, at most MAX_PULLS; whether that could be told in full). Read from the repository's one list of comments,
+    which is used for nothing else: what each record counts for is judged on its pull request's full comments."""
     listed = gh.pages(f"issues/comments?sort=created&direction=desc&since={urllib.parse.quote(since, safe='')}", MAX_COMMENTS)
+    newest: dict[int, str] = {}
+    for c in listed:
+        marker = review_gate.parse_marker(c.get("body")) if isinstance(c, dict) else None
+        where = NUMBER.search(str(c.get("html_url") or "")) if marker else None
+        if marker and marker[1] == review_gate.FINDINGS and where and str(c.get("created_at") or "") >= since:
+            number = int(where[1])       # a record on an issue, not a pull request, is nobody's review
+            newest[number] = max(newest.get(number, ""), str(c.get("created_at") or ""))
+    ordered = sorted(newest, key=lambda n: (newest[n], n), reverse=True)
+    return ordered[:MAX_PULLS], len(listed) < MAX_COMMENTS and len(ordered) <= MAX_PULLS
+
+
+def send_backs(gh, cfg: dict, since: str) -> tuple[list[dict], bool]:
+    """([{"number", "key", "url", "by", "said", "when"}], whether the reading was cut short): every send-back posted
+    since `since` with a reason in words, that the review gate would count, oldest first. `key` is
+    "<pull request>.<comment id>". Each candidate pull request's comments are read in full and judged as the gate
+    judges them; only then is the look-back applied."""
+    numbers, whole = candidates(gh, since)
     automatic = (cfg.get("review") or {}).get("automatic")
     key, repo = getattr(gh, "reviewer_key", ""), getattr(gh, "repo", "")
-    by_pr: dict[int, list[dict]] = {}
-    for c in listed:
-        if not isinstance(c, dict) or type(c.get("id")) is not int or c["id"] <= 0 or not review_gate.parse_marker(c.get("body")):
-            continue
-        where = NUMBER.search(str(c.get("html_url") or ""))
-        if where:                        # a record on an issue, not a pull request, is nobody's review
-            by_pr.setdefault(int(where[1]), []).append(c)
     found = []
-    for number, comments in sorted(by_pr.items()):
+    for number in sorted(numbers):
+        comments = [c for c in gh.pages(f"issues/{number}/comments", MAX_PULL_COMMENTS) if isinstance(c, dict)]
+        if len(comments) >= MAX_PULL_COMMENTS:
+            whole = False                # GitHub's list may be cut: the gate's own reading is not certain here
+            continue
         proven = (lambda c, n=number: review_gate.is_proven(key, repo, n, c.get("body"))) if automatic else None
         seen = set()
         for c in sorted(review_gate.trust_writers(gh, comments, automatic, proven), key=lambda c: (c.get("created_at") or "", c.get("id") or 0)):
@@ -129,12 +149,11 @@ def send_backs(gh, cfg: dict, since: str) -> tuple[list[dict], bool]:
                     continue             # the gate counts an automatic verdict once for a commit: a later one is a repeat
                 seen.add(marker)
             said, when = status.in_short(c.get("body")), str(c.get("created_at") or "")
-            if marker[1] == review_gate.FINDINGS and said and when >= since:
+            if marker[1] == review_gate.FINDINGS and said and when >= since and type(c.get("id")) is int and c["id"] > 0:
                 link = c.get("html_url") if str(c.get("html_url") or "").startswith("https://") else None
                 found.append({"number": number, "key": f"{number}.{c['id']}", "url": link, "when": when, "said": said,
                               "by": "the automatic reviewer" if who == review_gate.AUTOMATIC else "a person"})
-    # Cut short only when the list came back full: the oldest comments of the look-back were then not read.
-    return sorted(found, key=lambda s: (s["when"], s["number"])), len(listed) >= MAX_COMMENTS
+    return sorted(found, key=lambda s: (s["when"], s["number"])), not whole
 
 
 def unread_automatic(gh, cfg: dict) -> bool:
@@ -174,8 +193,9 @@ def text(day: str, taken: list[dict], waiting: int, learned: dict | None, cut_sh
         lines += ["", f"...and {waiting} more send-back{'s' if waiting != 1 else ''}, not listed here: they wait for the next request, "
                   "once this one is closed."]
     if cut_short:
-        lines += ["", f"Only the newest {MAX_COMMENTS:,} comments of the last {LOOK_BACK_DAYS} days were read, so older send-backs may "
-                  "not be in this request."]
+        lines += ["", f"Not every send-back of the last {LOOK_BACK_DAYS} days could be read this time (at most the newest {MAX_COMMENTS:,} "
+                  f"comments, and {MAX_PULLS} changes of {MAX_PULL_COMMENTS:,} comments each), so some may not be in this request. They "
+                  "are asked about later, while inside the look-back."]
     if unread:
         lines += ["", UNREAD]
     return "\n".join(lines) + f"\n\n{hoppers.daily_mark(day, [s['key'] for s in taken])}\n"

@@ -43,7 +43,7 @@ No go-ahead label is needed for this. The builder starts the factory's own reque
 
 ## What happens each day
 
-Every morning the workflow checks, in about a minute and with no model. It reads the repository's comments of the last 30 days in one list (a few requests; at most 20), and keeps only review records with findings that the review gate itself would count, with a reason in words (their **In short** lines). That includes a send-back from the app. It also reads the requests for lessons the factory opened before, to see which send-backs they already covered.
+Every morning the workflow checks, in about a minute and with no model. It reads the repository's comments of the last 30 days in one list (a few requests; at most 20) only to find which changes were sent back. Then it reads all the comments of each of those changes (at most 50, the most recently sent back first) and keeps only review records with findings that the review gate itself would count, read as the gate reads them, with a reason in words (their **In short** lines). That includes a send-back from the app. It also reads the requests for lessons the factory opened before, to see which send-backs they already covered.
 
 It opens **one issue** in the lessons hopper when both hold:
 

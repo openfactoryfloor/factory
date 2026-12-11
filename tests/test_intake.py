@@ -68,6 +68,11 @@ class Projects:
     def _config(self, project):
         return config.parse(self.rules)
 
+    me = {"login": "example-owner"}                  # the account the server's own token is
+
+    def login(self):
+        return self.me
+
 
 class Door(unittest.TestCase):
     def setUp(self):
@@ -250,7 +255,7 @@ class Door(unittest.TestCase):
         hub.request_once = times_out
         projects = Projects(hub)
         self.assertEqual(self.ask(projects=projects)[:2], intake.NOT_KNOWN)
-        listed = [{"number": 31, "body": hub.opened[0]["body"]}, {"number": 30, "body": "something else"}]
+        listed = [{"number": 31, "body": hub.opened[0]["body"], "user": {"login": "Example-Owner"}}, {"number": 30, "body": "something else", "user": {"login": "x"}}]
         real_get = hub.get
         hub.get = lambda path: listed if path.startswith("issues?state=all&labels=bug") else real_get(path)
         code, body, _ = self.ask(projects=projects)
@@ -258,6 +263,76 @@ class Door(unittest.TestCase):
         self.assertEqual(len(hub.opened), 1)                                            # not opened twice
         self.assertNotIn(self.key, hub.opened[0]["body"])
         self.assertNotIn(intake.hashed(self.key), hub.opened[0]["body"])                # the token is neither the key nor its hash
+
+    def cut_off(self, listed, me=Projects.me):
+        """A first try whose answer was lost after GitHub opened the issue; then a retry that sees `listed`
+        (a function of the body the first try sent). (retry's status and body, the hub)"""
+        hub = Hub()
+
+        def times_out(method, path, body=None, accept=None):
+            if not hub.opened:
+                hub.opened.append(body)
+                raise urllib.error.URLError("timed out")
+            return Hub._request(hub, method, path, body)
+        hub.request_once = times_out
+        projects = Projects(hub)
+        projects.me = me
+        self.assertEqual(self.ask(projects=projects)[:2], intake.NOT_KNOWN)
+        real_get = hub.get
+
+        def get(path):
+            if path.startswith("issues?state=all&labels=bug"):
+                found = listed(hub.opened[0]["body"])
+                if isinstance(found, Exception):
+                    raise found
+                return found
+            return real_get(path)
+        hub.get = get
+        code, body, _ = self.ask(projects=projects)
+        return code, body, hub
+
+    def test_a_token_is_believed_only_in_the_doors_own_issue(self):
+        planted = (
+            lambda b: [{"number": 40, "body": b, "user": {"login": "a-stranger"}}],                                   # a stranger copied the body
+            lambda b: [{"number": 41, "body": b, "user": {"login": "example-owner"}, "pull_request": {"url": "x"}}],  # a pull request
+            lambda b: [{"number": 42, "body": "words first\n" + b, "user": {"login": "example-owner"}}],              # the token, not at the start
+            lambda b: [{"number": 43, "body": b.replace(intake.hoppers.DOOR + "\n", ""), "user": {"login": "example-owner"}}],   # no mark before it
+        )
+        for listed in planted:
+            with self.subTest():
+                self.setUp()
+                code, body, hub = self.cut_off(listed)
+                self.assertEqual(code, 201)                                             # not believed: opened anew
+                self.assertEqual(len(hub.opened), 2)
+        self.setUp()
+        code, body, hub = self.cut_off(lambda b: [{"number": 31, "body": b.replace("\n", "\r\n"), "user": {"login": "example-owner"}}])
+        self.assertEqual((code, body["number"], len(hub.opened)), (200, 31, 1))        # the door's own: found
+
+    def test_when_whose_issues_or_the_list_cannot_be_told_nothing_is_opened_on_a_guess(self):
+        for listed, me in ((lambda b: [], None), (lambda b: urllib.error.URLError("down"), Projects.me), (lambda b: {"not": "a list"}, Projects.me)):
+            with self.subTest(me=me):
+                self.setUp()
+                code, body, hub = self.cut_off(listed, me)
+                self.assertEqual((code, body), intake.NOT_KNOWN)
+                self.assertEqual(len(hub.opened), 1)
+
+    def test_a_5xx_from_github_keeps_the_opening_record_and_a_4xx_does_not(self):
+        for answer, kept in ((500, True), (502, True), (422, False), (403, False)):
+            with self.subTest(answer=answer):
+                self.setUp()
+                hub = Hub(refuse=urllib.error.HTTPError("u", answer, "no", {}, io.BytesIO(b"")))
+                self.ask(projects=Projects(hub))
+                state = json.loads((pathlib.Path(self.dir.name) / "example-org" / "web-app" / intake.STATE).read_text())
+                record = state["ids"][intake.hashed(self.key)].get("form-1")
+                self.assertEqual(bool(record and record.get("opening")), kept)
+
+    def test_an_id_kept_by_0_113_0_as_a_bare_number_is_still_read(self):
+        path = pathlib.Path(self.dir.name) / "example-org" / "web-app" / intake.STATE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"ids": {intake.hashed(self.key): {"form-1": 17}}}))
+        code, body, _ = self.ask()
+        self.assertEqual((code, body["number"], body["already"]), (200, 17, True))
+        self.assertEqual(self.projects.hubs[PROJECT].opened, [])
 
     def test_a_try_cut_off_before_github_opened_anything_opens_it_on_the_retry(self):
         hub = Hub()

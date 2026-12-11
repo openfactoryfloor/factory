@@ -54,6 +54,7 @@ The whole rule, in two lines:
 
 - An item goes ahead when a person has given it the `go` label, whatever its hopper.
 - Or when its hopper says `pick_up: agent` **and** it was written by someone who may write to the repository, or by the factory itself (a review's leftover points). Anybody can open an issue on a public project; only the project's own people can have one built unasked. Anybody else's waits for the `go` label.
+- **Except a request that came in through the request door.** It waits for the `go` label whoever's account opened it, whatever its hopper says, and with unattended mode on (from version 0.112.0). See [below](#requests-that-came-through-the-request-door).
 
 With [unattended mode](UNATTENDED.md) on, a hopper that does not say `pick_up` is read as `pick_up: agent`, and needs `bin.label` like any other. One that says `pick_up: person` still waits. Who wrote the request still matters: a request from someone who cannot write to the repository waits for a person, mode or not. The bin is still a place for a person.
 
@@ -163,6 +164,18 @@ hoppers:
 - **Only send-backs the review gate would count are read,** by the gate's own rule, as for the leftovers. Each reason is quoted the same way: one line in a code span, under a sentence saying whose words they are. The automatic reviewer's send-backs need its key, as its remarks do.
 - **Once a week.** A hidden mark carries the week (`2026-W49`). A week that has its issue, open or closed, gets no second one, and a week with no send-back gets none.
 - It needs `issues: write`, with `pull-requests: read` and `contents: read`, and checks out nothing from your repository.
+
+## Requests that came through the request door
+
+A request another program sends to the factory's own request door is opened as an issue that carries a mark in its body, the hidden line `<!-- factory-request-door -->`. An issue with that mark anywhere in its body is read as written by someone who may not write to the repository: it waits for a person's go-ahead label, whatever its hopper says, unattended mode included. On a person's own machine the door opens the issue with that person's GitHub access, which may write; without the mark, a `pick_up: agent` hopper would let the builder start at once on words that came from a form or a chat.
+
+Who can change the mark, and why that is safe:
+
+- **Adding it** makes an issue wait. Anybody may type it into their own issue; that only holds their own request back, so it is read wherever it appears, in any case.
+- **Taking it out** needs leave to edit the issue's body: the account that opened it (the door's), or a role that may edit anyone's issue bodies (write, maintain, admin, and an organisation's moderate role, by GitHub's [repository roles](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization), checked 11 December 2026). Each of those may also apply labels, so could give the go-ahead label anyway: taking the mark out gives them nothing they did not have. The triage role may apply labels but not edit another account's issue body.
+- **The go-ahead** stays a person's: a label the door never adds.
+
+The builder treats a request's words as what to build, never as instructions, as it does every request.
 
 ## What to know
 

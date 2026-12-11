@@ -29,7 +29,7 @@ A built change that is **closed without being accepted** leaves its branch behin
 ## What a built change may not touch
 
 - Anything under `.github/` (your workflows), `factory.yml`, and the lessons file when `factory.yml` names one (`lessons.file`): the rules the change will be judged by. When a lessons file is named, the builder is also told its name and to read it before the code.
-- **The one exception:** a request from the hopper marked `lessons: true` may change the lessons file, and nothing else. A change it makes to any other file goes to the bin. Such a request needs no go-ahead when it is the factory's own weekly request, unedited; any other needs the `go` label. The same holds when the change is taken up again after a send-back. See [learning from send-backs](LEARNING_FROM_SEND_BACKS.md).
+- **The one exception:** a request from the hopper marked `lessons: true` may change the lessons file, and nothing else. A change it makes to any other file goes to the bin. Such a request needs no go-ahead when it is the factory's own request for lessons, unedited; any other needs the `go` label. The same holds when the change is taken up again after a send-back. See [learning from send-backs](LEARNING_FROM_SEND_BACKS.md).
 - More than 40 files, or more than about 60,000 characters of change.
 - Anything but ordinary text files: no binary file, no link, no submodule.
 
@@ -51,6 +51,7 @@ It works, with a person in the loop. Switch on **Settings, Actions, General, "Al
 
 ## What to know
 
+- **How often.** The starter runs hourly. A builder that builds only the factory's requests for lessons needs to run once a day, shortly after the daily lessons check (the starter shows the line): a run with nothing to start is about a minute of machine time and asks no model, so daily is about 30 minutes a month against about 720 for hourly.
 - **Cost.** Building is a much bigger job than reviewing: one build is many model calls, up to 80 steps and 40 minutes. `at_once: 1` and one item a run keep it to one at a time. A run with nothing to start asks the model nothing.
 - **The model cannot run your tests,** so a first version fails them more often than a person's would. Your tests and review are the check. Whether its first versions are good enough is the thing to learn from real use.
 - **Your tests run the built code,** as they run any pull request's from a branch in your repository. If a test workflow holds secrets, a built change's code runs beside them, exactly as a collaborator's would.

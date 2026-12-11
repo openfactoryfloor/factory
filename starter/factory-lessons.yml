@@ -1,7 +1,8 @@
-# Starter: once a week, the changes sent back in the last whole week become one request for a lesson, an issue in
-# the hopper factory.yml marks `lessons: true` (Open Factory Floor's factory/lessons.py and docs/HOPPERS.md).
+# Starter: once a day, as soon as two or more send-backs are in no earlier request for lessons, they become one
+# request for a lesson, an issue in the hopper factory.yml marks `lessons: true` (Open Factory Floor's
+# factory/lessons.py and docs/LEARNING_FROM_SEND_BACKS.md). One request at a time: none while one is open.
 # Copy it to `.github/workflows/factory-lessons.yml` and replace the placeholder after `@` and after `factory_ref:`
-# (the same value, in both places) with the full commit id of the Open Factory Floor version you use (v0.109.0 or
+# (the same value, in both places) with the full commit id of the Open Factory Floor version you use (v0.116.0 or
 # later). In factory.yml, name the lessons file (`lessons.file`) and mark one hopper `lessons: true`.
 # It never checks out or runs anything from the repository, and asks no model.
 
@@ -9,8 +10,8 @@ name: factory-lessons
 
 on:
   schedule:
-    - cron: "23 6 * * 1"         # Mondays, 06:23 UTC: it reads the week that has just ended. Change the time if you like.
-  workflow_dispatch:             # by hand; it still reads the last whole week, and writes nothing if that week has its issue
+    - cron: "23 6 * * *"         # daily, 06:23 UTC, about a minute. Change the time if you like.
+  workflow_dispatch:             # by hand: it asks only about send-backs no earlier request covered, and none while one is open
 
 permissions: {}
 

@@ -374,13 +374,13 @@ class TheStatusReportSaysWhenItWasCut(unittest.TestCase):
             self.assertIsNone(report["lessons"]["changed"], odd)
             self.assertIn(f"On: {LESSONS} holds 1 lesson. The builder", self.said(report))
 
-    def test_where_requests_go_and_what_the_weekly_run_reads(self):
+    def test_where_requests_go_and_what_the_daily_run_reads(self):
         rules = self.RULES + "hoppers:\n  - id: learn\n    label: lesson\n    lessons: true\n"
         self.assertEqual(status.lessons_hopper(config.parse(rules)), "learn")
         self.assertIsNone(status.lessons_hopper(config.parse(self.RULES)))
         base = {"file": LESSONS, "found": True, "length": 10, "cut": False, "too_long": False, "count": 1, "changed": None, "hopper": "learn", "automatic": True}
         said = " ".join(" ".join(status.lessons_lines(base, "2026-01-16T12:00:00Z")).split())
-        self.assertIn("When the weekly workflow is installed, the changes sent back each week become one request for lessons in hopper learn. "
+        self.assertIn("When the lessons workflow is installed, it checks daily, and once two or more new send-backs wait they become one request for lessons in hopper learn. "
                       "When the builder is set up it proposes the edit with no go-ahead, and a person approves the change; without it, a person edits the file by hand.", said)
         self.assertIn("only when that workflow is given the reviewer key (FACTORY_REVIEWER_KEY)", said)
         self.assertNotIn("reviewer key", " ".join(status.lessons_lines({**base, "automatic": False}, "2026-01-16T12:00:00Z")))

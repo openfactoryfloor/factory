@@ -1,12 +1,13 @@
 name: hopper-lessons
 
-# Once a week: the changes sent back in the last whole week become ONE request for a lesson, an issue in the hopper
-# the factory file marks `lessons: true` (factory/lessons.py, docs/HOPPERS.md).
+# Daily: as soon as two or more send-backs of the last 30 days are in no earlier request for lessons, they become ONE
+# request for a lesson, an issue in the hopper the factory file marks `lessons: true` (factory/lessons.py,
+# docs/LEARNING_FROM_SEND_BACKS.md). None while a request is open.
 #
 # Call it from a workflow of your own, on a timer and by hand (starter/factory-lessons.yml).
 #
 # SAFETY. Nothing from the repository is checked out or run: the factory file is read from the default branch
-# through the API. The one thing written is one issue, at most once a week. The reasons quoted in it are other
+# through the API. The one thing written is one issue, at most one open at a time. The reasons quoted in it are other
 # people's words, read only from review records the review gate would count; each is cut to one line and shown as
 # plain text in a code span. Nothing from an issue, a pull request or a review reaches a shell or an expression
 # here. Pin both refs to a full commit id.

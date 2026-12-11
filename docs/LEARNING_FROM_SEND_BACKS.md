@@ -1,10 +1,10 @@
 # Learning from send-backs
 
-When a change is sent back, the builder is told why and tries again. The next request starts fresh, so the same mistake can be made, and sent back, again next week.
+When a change is sent back, the builder is told why and tries again. The next request starts fresh, so the same mistake can be made, and sent back, again tomorrow.
 
-Lessons close that loop. Your repository keeps one short file of lessons, written in plain sentences. The reviewer and the builder are both given it on every run. Once a week, the changes that were sent back become one request to add a lesson. With the builder set up, that request is built by itself, and a person decides whether the change goes in.
+Lessons close that loop. Your repository keeps one short file of lessons, written in plain sentences. The reviewer and the builder are both given it on every run. As soon as two or more new send-backs wait, they become one request to add a lesson: the factory checks every day. With the builder set up, that request is built by itself, and a person decides whether the change goes in.
 
-There is no database and nothing kept outside your repository. The file, the weekly issue and a hidden mark in that issue are the whole memory.
+There is no database and nothing kept outside your repository. The file, the requests for lessons and a hidden mark in each, saying which send-backs it covered, are the whole memory.
 
 ## Turning it on
 
@@ -15,7 +15,7 @@ There is no database and nothing kept outside your repository. The file, the wee
      file: docs/LESSONS.md
    ```
 
-2. **Mark a hopper** for the weekly request, and create its label in the repository ([more on hoppers](HOPPERS.md#requests-for-lessons)):
+2. **Mark a hopper** for the requests, and create its label in the repository ([more on hoppers](HOPPERS.md#requests-for-lessons)):
 
    ```yaml
    hoppers:
@@ -24,11 +24,11 @@ There is no database and nothing kept outside your repository. The file, the wee
        lessons: true
    ```
 
-3. **Add the weekly workflow.** Copy `starter/factory-lessons.yml` to `.github/workflows/factory-lessons.yml` and replace `COMMIT`, in both places, with the commit id of the Open Factory Floor version you use (0.109.0 or later). If you use the [automatic reviewer](AUTOMATIC_REVIEWER.md), uncomment the two lines that pass it the reviewer key. Without the key, the automatic reviewer's send-backs are not read, and the run says so.
+3. **Add the daily workflow.** Copy `starter/factory-lessons.yml` to `.github/workflows/factory-lessons.yml` and replace `COMMIT`, in both places, with the commit id of the Open Factory Floor version you use (0.116.0 or later). If you use the [automatic reviewer](AUTOMATIC_REVIEWER.md), uncomment the two lines that pass it the reviewer key. Without the key, the automatic reviewer's send-backs are not read, and the run says so.
 
 Step 1 alone is useful: reviews and builds are given the file, and you edit it yourself, through a reviewed pull request.
 
-The three steps need no builder. Without one, the weekly issue is a list for a person: they read it, edit the lessons file by hand in an ordinary pull request, and close the issue.
+The three steps need no builder. Without one, each request is a list for a person: they read it, edit the lessons file by hand in an ordinary pull request, and close the issue.
 
 To have the request built, set up [the builder](BUILDER.md): its workflow, and a label for the bin, created in the repository, where it puts what it could not build:
 
@@ -37,24 +37,31 @@ bin:
   label: factory-bin
 ```
 
-No go-ahead label is needed for this. The builder starts the factory's own weekly request by itself and proposes the edit; your part is to approve the change, or send it back.
+No go-ahead label is needed for this. The builder starts the factory's own request by itself and proposes the edit; your part is to approve the change, or send it back.
 
-## What happens each week
+**How often the builder runs.** The builder's starter runs hourly, for the requests your other hoppers let it start. If your builder builds only the requests for lessons, once a day is enough, shortly after the lessons check: the starter shows the line (`53 6 * * *`). A builder run with nothing to start takes about a minute of machine time and asks the model nothing, so daily costs about 30 minutes a month where hourly costs about 720. A run that builds a request costs a model session as well ([the builder's costs](BUILDER.md#what-to-know)).
 
-On Monday morning the workflow reads the week that has just ended. It reads only review records with findings that the review gate itself would count, and only those with a reason in words (their **In short** lines). That includes a send-back from the app.
+## What happens each day
 
-If there was at least one, it opens **one issue** in the lessons hopper. The issue quotes each reason as one plain line, with the change it was about. It asks for at most three lessons:
+Every morning the workflow checks, in about a minute and with no model. It reads the repository's comments of the last 30 days in one list (a few requests; at most 20), and keeps only review records with findings that the review gate itself would count, with a reason in words (their **In short** lines). That includes a send-back from the app. It also reads the requests for lessons the factory opened before, to see which send-backs they already covered.
+
+It opens **one issue** in the lessons hopper when both hold:
+
+- **no request for lessons is open.** One at a time: a new one waits until the last is closed, built or not;
+- **at least two send-backs are in no earlier request.** A lesson needs a pattern, so a single send-back waits for a second. One older than 30 days is no longer asked about.
+
+The issue quotes each reason as one plain line, with the change it was about, at most 30 of them; the rest wait for the next request. It asks for at most three lessons:
 
 - each is one or two sentences that would have stopped more than one of those send-backs;
 - each ends with the numbers of the changes it came from, like `(#12, #19)`;
 - a lesson the file already holds is not added again;
 - if nothing general can be learned, nothing is changed.
 
-If the file is already longer than a review reads, the issue also asks for the least useful lessons to be merged or removed. A week with no send-backs gets no issue, and a week that has its issue never gets a second one.
+If the file is already longer than a review reads, the issue also asks for the least useful lessons to be merged or removed. A quiet project is never asked to learn from nothing, and no send-back is quoted twice.
 
 ## Who decides
 
-- **The factory's own weekly request starts by itself.** When the builder is set up it builds that issue with no go-ahead. Only that issue: one the lessons workflow opened, from the workflow's own account, with its exact title and hidden mark, and never edited since. Anything else in the lessons hopper waits for a person's go-ahead label, and so does the weekly issue once anybody has edited it. An older week's weekly issue, still open and unedited, starts the same way. So does an issue that another workflow of this repository opens as the Actions account with the exact title and mark: GitHub cannot tell the two workflows apart, and adding such a workflow takes someone who can write the default branch's workflows. On a GitHub host other than github.com the weekly issue never starts by itself (the Actions account's number differs there); it waits for a go-ahead. `pick_up: agent` is refused on that hopper, and unattended mode does not change that.
+- **The factory's own request starts by itself.** When the builder is set up it builds that issue with no go-ahead. Only that issue: one the lessons workflow opened, from the workflow's own account, with its exact title and hidden mark, and never edited since. Anything else in the lessons hopper waits for a person's go-ahead label, and so does the factory's own request once anybody has edited it. A weekly request opened by 0.108.0 to 0.115.0, still open and unedited, starts the same way. So does an issue that another workflow of this repository opens as the Actions account with the exact title and mark: GitHub cannot tell the two workflows apart, and adding such a workflow takes someone who can write the default branch's workflows. On a GitHub host other than github.com the request never starts by itself (the Actions account's number differs there); it waits for a go-ahead. `pick_up: agent` is refused on that hopper, and unattended mode does not change that.
 - **The builder proposes the edit,** when [it is set up](BUILDER.md#setting-it-up); otherwise a person makes it by hand. A request from the lessons hopper is the only kind of built change that may touch the lessons file, and it may touch nothing else. Any other built change that touches the file goes to the bin.
 - **A person approves the change.** The lessons file is one of the rules, like the review standard. A change to it is always high risk. It is judged by the old lessons, never its own. The release gate always holds it for a person. A person can send it back or close it.
 
@@ -74,7 +81,7 @@ A lessons edit takes effect for reviews once it is merged, before any release. I
 
 - **The reviewer** gets the file as a second trusted part of its instructions, after the standard. It is read from the main branch, never from the pull request.
 - **The builder** is told the file's name and to read it, with the project's own guidance, before the code. It reads the whole file from its own checkout.
-- **The reviewer reads only the first 8,000 characters.** When the file is longer, the review says so, the status report says so, and the next weekly request asks for a trim. A file over 1 MB is not given to the reviewer at all. The builder still reads it whole, which costs it time on every build.
+- **The reviewer reads only the first 8,000 characters.** When the file is longer, the review says so, the status report says so, and the next request asks for a trim. A file over 1 MB is not given to the reviewer at all. The builder still reads it whole, which costs it time on every build.
 - **A missing or empty file is not an error.** The work goes on without lessons.
 
 The [status report](STATUS.md) says whether lessons are on, how many the file holds, when it last changed, and whether it was cut.
@@ -83,10 +90,13 @@ The [status report](STATUS.md) says whether lessons are on, how many the file ho
 
 - **Only an ordinary file is read.** A folder or a link at that path counts as no file.
 - **Names are kept plain.** `file` may use only letters, digits, `.`, `_`, `-` and `/`. Each part must start with a letter, a digit or `_`, and the path is at most 200 characters. This is because the name is put into the builder's instructions. Versions 0.106.0 and 0.107.0 accepted wider names; from 0.108.0, a factory file naming one is refused until it is renamed.
-- **Whoever may label issues can put a request in the lessons hopper.** That needs triage access on GitHub. Do not give the hopper's label to an issue template, or anyone who opens an issue could file into it. Even then nothing of theirs is built without the go-ahead: only the factory's own unedited weekly issue is.
+- **Whoever may label issues can put a request in the lessons hopper.** That needs triage access on GitHub. Do not give the hopper's label to an issue template, or anyone who opens an issue could file into it. Even then nothing of theirs is built without the go-ahead: only the factory's own unedited request is.
 - **The quoted reasons reach the builder** as part of the request: as plain quotations, inside the request's fence, never as instructions. What the builder writes is still reviewed at high risk.
-- **The weekly issue is found again by its label.** If someone takes the label off, a run by hand that week opens a second one.
-- **Started by hand,** it still reads the last whole week, Monday to Sunday in UTC. It does nothing when started from a branch other than the main one.
+- **What a request covered is in its hidden mark,** as `<change>.<comment>` for each quoted send-back, and is read back from every request the factory's own account opened, whatever its label or state. A request closed unbuilt or put in the bin still covered what it quoted: a person has seen those. Editing a request does not change what it covered, but stops it starting by itself; take the mark out and its send-backs are asked about again.
+- **Runs missed for days lose nothing** inside the 30 days: the next run asks about every send-back no request covered.
+- **A request left open stops new ones.** It waits in the lessons hopper, where the status report lists it, and each run says which one it is waiting on. Close it, built or not, and the next run asks about what has come in since.
+- **Started by hand,** it does the same as on the timer. It does nothing when started from a branch other than the main one.
+- **Coming from the weekly starter (0.108.0 to 0.115.0).** Copy the new starter for the daily check. Until you do, the weekly run uses the new rule once a week: it asks about every uncovered send-back of the last 30 days, and none while a request is open. A weekly request still open blocks new ones until it is closed, and covers its whole week.
 
 ## What is not built
 
@@ -94,4 +104,5 @@ The [status report](STATUS.md) says whether lessons are on, how many the file ho
 - Lessons shared between repositories.
 - Any search or database: a project's lessons are expected to number dozens, short enough to read.
 - Measuring whether lessons lower the number of send-backs.
-- A run straight after an item reaches the bin. Weekly is enough, because a lesson is worth having when it covers more than one send-back.
+- A run straight after a send-back. Daily is soon enough, and a lesson needs two send-backs.
+- The lessons workflow starting the builder itself: that would need a wider permission than the workflow has.

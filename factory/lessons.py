@@ -6,9 +6,10 @@ The factory keeps every send-back and its reason, and a builder is told why its 
 request starts fresh, so the same mistake can be made again. The factory file can name a short lessons file
 (`lessons.file`) that the reviewer and the builder are given on every run. This program is how lessons reach it:
 it reads the changes that were sent back in one week and opens ONE issue, in the hopper the factory file marks
-`lessons: true`, asking for at most three lessons to be added. From there it waits like any other request. A
-person gives it the go-ahead (that hopper always waits for one), the builder proposes the edit, and the reviewer
-judges it at high risk. No lesson reaches the file any other way.
+`lessons: true`, asking for at most three lessons to be added. When the builder is set up it builds this issue by
+itself, with no go-ahead (hoppers.own_lessons_request says how the factory's own issue is known); the reviewer
+judges the change at high risk and a person approves it. Without the builder, a person edits the file by hand.
+No lesson reaches the file any other way.
 
 It runs on a timer, weekly, and by hand (starter/factory-lessons.yml), and always for the last whole week, Monday
 to Sunday in UTC. Whenever it runs in a week, it looks at the same week before.
@@ -65,11 +66,11 @@ def stamp(when: datetime.datetime) -> str:
 
 
 def mark(period: str) -> str:
-    return f"<!-- factory-lessons period={period} -->"
+    return hoppers.lessons_mark(period)
 
 
 def title(period: str) -> str:
-    return f"Lessons from the changes sent back in week {period}"
+    return hoppers.lessons_title(period)
 
 
 def counted_records(gh, cfg: dict, number: int) -> list[dict]:

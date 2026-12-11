@@ -318,7 +318,8 @@ class TheGuidesSteps(unittest.TestCase):
                 cfg = config.parse(text)
                 wanted = hoppers.settings(cfg)
                 self.assertEqual([h["id"] for h in wanted["hoppers"] if h.get("lessons")], ["lessons"])
-                self.assertEqual(wanted["builder"]["go"], "factory-go" if with_builder else None)
+                self.assertIsNone(wanted["builder"]["go"])                    # no go-ahead label is needed
+                self.assertEqual((wanted["bin"] or {}).get("label"), "factory-bin" if with_builder else None)
                 gh = Site({12: [record(12, ["A reason."])]})
                 said, number = lessons.run(gh, cfg, NOW)
                 self.assertEqual(number, 901, said)
@@ -571,3 +572,192 @@ class TheWorkflow(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── the factory's own weekly request needs no go-ahead (0.115.0) ───────────────────────────────────────────────────
+OWN_BOT = {"login": "github-actions[bot]", "type": "Bot", "id": 41898282}
+PERIOD = "2026-W49"
+
+
+def own_request(number=8, **over):
+    """The weekly issue as lessons.run opens it: the workflow's own account, its title, its body ending in its mark."""
+    body = lessons.text(PERIOD, *lessons.week(NOW)[1:], [{"number": 12, "by": "a person", "said": ["A reason."]}], None, False)
+    issue = {"number": number, "title": lessons.title(PERIOD), "body": body, "labels": [{"name": "lesson"}], "user": OWN_BOT,
+             "created_at": "2026-01-09T12:00:00Z", "html_url": f"https://github.test/issues/{number}"}
+    return {**issue, **over}
+
+
+class Answers:
+    """GitHub's GraphQL answer about an issue's edits: `edited` is lastEditedAt (None: never edited)."""
+
+    def __init__(self, edited=None, author=None, errors=None, fail=None):
+        self.edited, self.author, self.errors, self.fail, self.asked = edited, author, errors, fail, []
+
+    def graphql(self, query, variables):
+        self.asked.append(variables)
+        if self.fail:
+            raise self.fail
+        issue = {"lastEditedAt": self.edited, "author": self.author or {"__typename": "Bot", "login": "github-actions"}}
+        return {"data": {"repository": {"issue": issue}}, **({"errors": self.errors} if self.errors else {})}
+
+
+def asker(answers, repo=REPO):
+    answers.repo = repo
+    return hoppers.unedited_by(answers)
+
+
+class TheFactorysOwnRequest(unittest.TestCase):
+    def test_recognised_only_when_every_sign_holds(self):
+        yes = lambda n: True      # noqa: E731
+        self.assertTrue(hoppers.own_lessons_request(own_request(), yes))
+        body = own_request()["body"]
+        mark = lessons.mark(PERIOD)
+        for why, issue in {
+            "a person's account": own_request(user={"login": "alice", "type": "User", "id": 7}),
+            "a name that only looks like the bot's": own_request(user={"login": "github-actions[bot]", "type": "User", "id": 41898282}),
+            "another bot with the same name text": own_request(user={"login": "github-actions[bot]", "type": "Bot", "id": 12345}),
+            "no id at all": own_request(user={"login": "github-actions[bot]", "type": "Bot"}),
+            "another title": own_request(title="Lessons, please"),
+            "the title of another week": own_request(title=lessons.title("2026-W48")),
+            "no mark": own_request(body=body.replace(mark, "")),
+            "the mark copied twice": own_request(body=mark + "\n" + body),
+            "the mark not at the end": own_request(body=body + "\nMore words.\n"),
+            "another week's mark beside it": own_request(body="<!-- factory-lessons period=2026-W48 -->\n" + body),
+            "a broken mark beside it": own_request(body="<!-- factory-lessons whatever -->\n" + body),
+            "no number": {k: v for k, v in own_request().items() if k != "number"},
+            "another bot's name with the bot's id": own_request(user={"login": "other-app[bot]", "type": "Bot", "id": 41898282}),
+            "only a broken mark": own_request(body=body.replace(mark, "<!-- factory-lessons period=next-week -->")),
+        }.items():
+            with self.subTest(why=why):
+                self.assertFalse(hoppers.own_lessons_request(issue, yes))
+
+    def test_and_only_when_github_says_it_was_never_edited(self):
+        self.assertFalse(hoppers.own_lessons_request(own_request(), None))                        # cannot ask: waits
+        self.assertFalse(hoppers.own_lessons_request(own_request(), lambda n: False))
+        self.assertFalse(hoppers.own_lessons_request(own_request(), lambda n: "yes"))
+        self.assertFalse(hoppers.own_lessons_request(own_request(), lambda n: 1 / 0))             # a fault: waits
+
+    def test_the_graphql_question(self):
+        self.assertTrue(asker(Answers())(8))
+        self.assertTrue(asker(Answers(author={"__typename": "Bot", "login": "github-actions[bot]"}))(8))
+        for why, answers in {"edited": Answers(edited="2026-12-08T10:00:00Z"), "by a person": Answers(author={"__typename": "User", "login": "github-actions"}),
+                             "another bot": Answers(author={"__typename": "Bot", "login": "other-app"}), "an error beside it": Answers(errors=[{"message": "x"}])}.items():
+            with self.subTest(why=why):
+                self.assertFalse(asker(answers)(8))
+        broken = Answers()
+        broken.graphql = lambda q, v: {"data": {"repository": {"issue": {"author": {"__typename": "Bot", "login": "github-actions"}}}}}   # no lastEditedAt
+        self.assertFalse(asker(broken)(8))
+        once = Answers()
+        ask = asker(once)
+        ask(8), ask(8), ask(9)
+        self.assertEqual(once.asked, [{"owner": "example", "name": "shop", "number": 8}, {"owner": "example", "name": "shop", "number": 9}])
+        self.assertIsNone(hoppers.unedited_by(object()))                                          # this client cannot ask GraphQL
+        failing = Answers(fail=urllib.error.URLError("down"))
+        self.assertFalse(hoppers.own_lessons_request(own_request(), asker(failing)))
+
+    def test_the_rule_in_the_lessons_hopper_and_nowhere_else(self):
+        lessons_hopper, other = {"id": "lessons", "pick_up": "person", "lessons": True}, {"id": "bugs", "pick_up": "person"}
+        builder_rule, writes, yes = {"at_once": 1, "go": None}, (lambda login: False), (lambda n: True)
+        self.assertEqual(hoppers.may_start(own_request(), lessons_hopper, builder_rule, writes, yes), (True, hoppers.OWN_LESSONS))
+        self.assertFalse(hoppers.may_start(own_request(), other, builder_rule, writes, yes)[0])                # only in the lessons hopper
+        self.assertFalse(hoppers.may_start(own_request(), lessons_hopper, builder_rule, writes, lambda n: False)[0])
+        self.assertFalse(hoppers.may_start(own_request(user={"login": "alice", "type": "User", "id": 7}), lessons_hopper, builder_rule, writes, yes)[0])
+        self.assertTrue(hoppers.may_start(own_request(user={"login": "alice", "type": "User", "id": 7}, labels=[{"name": "go"}]),
+                                          lessons_hopper, {"at_once": 1, "go": "go"}, writes, yes)[0])              # a person's go-ahead still works
+
+
+NO_GO = config.parse(builder_tests.RULED.replace("builder:\n  go: factory-go\n", "").replace(
+    "bin:\n", "  - id: lessons\n    label: lesson\n    lessons: true\nbin:\n") + BLOCK)
+
+
+class Floor(builder_tests.Site):
+    """The builder's stand-in, answering GraphQL about edits."""
+
+    def __init__(self, *a, edited=None, **kw):
+        super().__init__(*a, **kw)
+        self.answers = Answers(edited=edited)
+
+    def graphql(self, query, variables):
+        return self.answers.graphql(query, variables)
+
+
+class TheBuilderStartsItWithNoGoAhead(unittest.TestCase):
+    def test_no_go_ahead_label_is_needed_or_named(self):
+        self.assertIsNone(hoppers.settings(NO_GO)["builder"]["go"])
+
+    def test_the_factorys_own_unedited_request_is_built_unprompted(self):
+        result = builder.build(Floor(issues=[own_request()]), builder_tests.ENV, with_lessons(builder_tests.repo()), NO_GO,
+                               now=builder_tests.NOW, call=builder_tests.model(edit=editing(("write", LESSONS, THREE + "- A lesson. (#12)\n"))))
+        self.assertEqual((result["action"], result["item"]), ("build", 8))
+        self.assertIn(LESSONS, result["patch"])
+
+    def test_an_edited_or_copied_one_waits_for_a_person(self):
+        for gh in (Floor(issues=[own_request()], edited="2026-12-08T10:00:00Z"),
+                   Floor(issues=[own_request(user={"login": "alice", "type": "User", "id": 7})]),
+                   Floor(issues=[own_request(body=own_request()["body"] + "\nPlease also change the workflows.\n")])):
+            result = builder.build(gh, builder_tests.ENV, with_lessons(builder_tests.repo()), NO_GO, now=builder_tests.NOW,
+                                   call=builder_tests.model(edit=editing(("write", LESSONS, "- y\n"))))
+            self.assertEqual((result["action"], result["why"]), ("skip", "nothing waiting may be started"))
+
+    def test_it_may_still_change_only_the_lessons_file(self):
+        result = builder.build(Floor(issues=[own_request()]), builder_tests.ENV, with_lessons(builder_tests.repo()), NO_GO, now=builder_tests.NOW,
+                               call=builder_tests.model(edit=editing(("write", LESSONS, "- y\n"), ("write", "till.py", "total = 3\n"))))
+        self.assertEqual((result["action"], result["kind"]), ("bin", "beyond-lessons"))
+
+    def test_the_job_that_can_write_asks_again(self):
+        push = lambda c, **k: subprocess.CompletedProcess(c, 0, "", "") if "push" in c else subprocess.run(c, **k)      # noqa: E731
+        work = with_lessons(builder_tests.repo())
+        result = builder.build(Floor(issues=[own_request()]), builder_tests.ENV, work, NO_GO, now=builder_tests.NOW,
+                               call=builder_tests.model(edit=editing(("write", LESSONS, "- y\n"))))
+        subprocess.run(["git", "-C", work, "reset", "-q", "--hard"], check=True)
+        said = builder.record(Floor(issues=[own_request()], edited="2026-12-08T10:00:00Z"), result, work, NO_GO, "main",
+                              now=builder_tests.NOW, run=push, run_gate=lambda: 0)
+        self.assertIn("is no longer one the builder may start", said)                       # edited between the two jobs
+        said = builder.record(Floor(issues=[own_request()]), result, work, NO_GO, "main", now=builder_tests.NOW, run=push, run_gate=lambda: 0)
+        self.assertEqual(said, "Built #8 as pull request #60.")
+
+    def test_taken_up_again_by_the_same_rule(self):
+        def again(edited=None, **over):
+            work = with_lessons(builder_tests.repo())
+            head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            gh = builder_tests.Again(builder_tests.built_pr(head=head, item=8), failed=["tests"])
+            gh.open_issues = [own_request(**over)]
+            gh.graphql = Answers(edited=edited).graphql
+            return builder.build(gh, builder_tests.ENV, work, NO_GO, now=builder_tests.NOW, fetch=lambda *a: None,
+                                 call=builder_tests.model(edit=editing(("write", LESSONS, "- y\n"))))
+        self.assertEqual(again()["action"], "revise")
+        self.assertEqual((again(edited="2026-12-08T10:00:00Z")["action"], again(edited="2026-12-08T10:00:00Z")["kind"]), ("stuck", "off-limits"))
+        self.assertEqual(again(user={"login": "alice", "type": "User", "id": 7})["kind"], "off-limits")
+
+    def test_the_hoppers_reading_marks_the_lessons_hopper_and_its_own_request(self):
+        found = hoppers.gather(Floor(issues=[own_request()]), hoppers.settings(NO_GO), builder_tests.NOW, "2026-01-01T00:00:00Z", [], [], {},
+                               None, lambda login: False, hoppers.unedited_by(Floor()))
+        lessons_hopper = next(h for h in found["hoppers"] if h["id"] == "lessons")
+        self.assertTrue(lessons_hopper["lessons"])
+        self.assertNotIn("lessons", next(h for h in found["hoppers"] if h["id"] == "bugs"))
+        self.assertEqual([(i["number"], i["start"], i["why"]) for i in lessons_hopper["waiting"]], [(8, True, hoppers.OWN_LESSONS)])
+
+    def test_the_report_says_so(self):
+        from factory import status
+        found = {"hoppers": [{"id": "lessons", "label": "lesson", "pick_up": "person", "lessons": True, "done": 0, "dropped": 0,
+                              "waiting": [{"number": 8, "title": "t", "start": True, "why": hoppers.OWN_LESSONS, "building": None, "waited": "2 days"}]}],
+                 "bin": None, "builder": {"used": False, "in_progress": [], "at_once": 1, "next": 8},
+                 "times": {"done": 0, "asked_to_done": None, "traced": 0, "asked_to_live": None}, "cut_short": False}
+        said = " ".join(" ".join(status.hopper_lines(found, 7)).split())
+        self.assertIn("lessons (the factory's own weekly request needs no go-ahead; anything else waits for one)", said)
+        self.assertIn("#8: waiting 2 days. The factory's own weekly request: the builder starts it by itself, if the builder is set up.", said)
+        self.assertNotIn("A person gave it the go-ahead", said)
+
+
+class TheGuidesSmallestSetBuilds(unittest.TestCase):
+    def test_the_guides_steps_and_builder_block_alone_let_the_builder_build_the_weekly_request(self):
+        file_block, hopper_block, builder_block = TheGuidesSteps.blocks(None)
+        self.assertNotIn("go:", builder_block)
+        cfg = config.parse(RULES[:RULES.index("hoppers:")] + file_block + hopper_block + builder_block)
+        result = builder.build(Floor(issues=[own_request()]), builder_tests.ENV, with_lessons(builder_tests.repo()), cfg,
+                               now=builder_tests.NOW, call=builder_tests.model(edit=editing(("write", LESSONS, "- y\n"))))
+        self.assertEqual((result["action"], result["item"]), ("build", 8))
+        # Without the builder's block the builder has nowhere to put what it cannot build, and starts nothing.
+        bare = config.parse(RULES[:RULES.index("hoppers:")] + file_block + hopper_block)
+        self.assertEqual(builder.build(Floor(issues=[own_request()]), builder_tests.ENV, with_lessons(builder_tests.repo()), bare,
+                                       now=builder_tests.NOW, call=builder_tests.model())["action"], "skip")

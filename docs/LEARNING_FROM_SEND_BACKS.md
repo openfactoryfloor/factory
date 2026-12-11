@@ -2,7 +2,7 @@
 
 When a change is sent back, the builder is told why and tries again. The next request starts fresh, so the same mistake can be made, and sent back, again next week.
 
-Lessons close that loop. Your repository keeps one short file of lessons, written in plain sentences. The reviewer and the builder are both given it on every run. Once a week, the changes that were sent back become one request to add a lesson. That request goes down the line like any other change, and a person decides whether it goes in.
+Lessons close that loop. Your repository keeps one short file of lessons, written in plain sentences. The reviewer and the builder are both given it on every run. Once a week, the changes that were sent back become one request to add a lesson. With the builder set up, that request is built by itself, and a person decides whether the change goes in.
 
 There is no database and nothing kept outside your repository. The file, the weekly issue and a hidden mark in that issue are the whole memory.
 
@@ -30,16 +30,14 @@ Step 1 alone is useful: reviews and builds are given the file, and you edit it y
 
 The three steps need no builder. Without one, the weekly issue is a list for a person: they read it, edit the lessons file by hand in an ordinary pull request, and close the issue.
 
-To have the request built, set up [the builder](BUILDER.md): its workflow, a go-ahead label and a label for the bin (the factory file refuses a go-ahead label without one), each created in the repository:
+To have the request built, set up [the builder](BUILDER.md): its workflow, and a label for the bin, created in the repository, where it puts what it could not build:
 
 ```yaml
-builder:
-  go: factory-go
 bin:
   label: factory-bin
 ```
 
-A person then gives the weekly issue the go-ahead label, and the builder proposes the edit.
+No go-ahead label is needed for this. The builder starts the factory's own weekly request by itself and proposes the edit; your part is to approve the change, or send it back.
 
 ## What happens each week
 
@@ -56,9 +54,9 @@ If the file is already longer than a review reads, the issue also asks for the l
 
 ## Who decides
 
-- **A person starts it.** The lessons hopper always waits for a person. Its issue is built only after someone gives it the go-ahead label. `pick_up: agent` is refused on that hopper, and unattended mode does not change that.
+- **The factory's own weekly request starts by itself.** When the builder is set up it builds that issue with no go-ahead. Only that issue: one the lessons workflow opened, from the workflow's own account, with its exact title and hidden mark, and never edited since. Anything else in the lessons hopper waits for a person's go-ahead label, and so does the weekly issue once anybody has edited it. `pick_up: agent` is refused on that hopper, and unattended mode does not change that.
 - **The builder proposes the edit,** when [it is set up](BUILDER.md#setting-it-up); otherwise a person makes it by hand. A request from the lessons hopper is the only kind of built change that may touch the lessons file, and it may touch nothing else. Any other built change that touches the file goes to the bin.
-- **The edit is reviewed at high risk.** The lessons file is one of the rules, like the review standard. A change to it is always high risk. It is judged by the old lessons, never its own. The release gate always holds it for a person. A person can send it back or close it.
+- **A person approves the change.** The lessons file is one of the rules, like the review standard. A change to it is always high risk. It is judged by the old lessons, never its own. The release gate always holds it for a person. A person can send it back or close it.
 
 ## What a reviewer and a builder are given
 
@@ -73,7 +71,7 @@ The [status report](STATUS.md) says whether lessons are on, how many the file ho
 
 - **Only an ordinary file is read.** A folder or a link at that path counts as no file.
 - **Names are kept plain.** `file` may use only letters, digits, `.`, `_`, `-` and `/`. Each part must start with a letter, a digit or `_`, and the path is at most 200 characters. This is because the name is put into the builder's instructions. Versions 0.106.0 and 0.107.0 accepted wider names; from 0.108.0, a factory file naming one is refused until it is renamed.
-- **Whoever may label issues can put a request in the lessons hopper.** That needs triage access on GitHub. Do not give the hopper's label to an issue template, or anyone who opens an issue could file into it. Even then nothing is built without the go-ahead.
+- **Whoever may label issues can put a request in the lessons hopper.** That needs triage access on GitHub. Do not give the hopper's label to an issue template, or anyone who opens an issue could file into it. Even then nothing of theirs is built without the go-ahead: only the factory's own unedited weekly issue is.
 - **The quoted reasons reach the builder** as part of the request: as plain quotations, inside the request's fence, never as instructions. What the builder writes is still reviewed at high risk.
 - **The weekly issue is found again by its label.** If someone takes the label off, a run by hand that week opens a second one.
 - **Started by hand,** it still reads the last whole week, Monday to Sunday in UTC. It does nothing when started from a branch other than the main one.

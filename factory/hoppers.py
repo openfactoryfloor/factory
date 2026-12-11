@@ -31,6 +31,14 @@ is the whole rule, and the report and the builder both ask it:
   - EXCEPT a request that came in through the request door (DOOR, docs/HOPPERS.md): it is read as written by
     someone who may not write, whoever's account opened it, so it waits for a person's go-ahead, whatever its
     hopper says and with unattended mode on. Its words came from another program, not from the project's people.
+  - the hopper marked `lessons: true` waits for a person, with ONE exception: the factory's own weekly request
+    for lessons (lessons.py) starts by itself. It is known as the factory's own when all of these hold
+    (own_lessons_request): GitHub says its author is the workflow's own account, by numeric id and type, not only
+    by name; its title is exactly the program's title for the week its hidden mark names; its body ends with that
+    mark and carries it once; and GitHub says its title and body were never edited (`lastEditedAt`, asked through
+    GraphQL, as `unedited`). Anything that cannot be told waits for a person. What it cannot rule out: another
+    workflow of the same repository, which writes as the same account, opening an issue that looks exactly like
+    it. Workflows are written by people who may write to the repository.
 
 `builder.at_once` is how many items may be in progress at a time. An item is in progress while a pull request
 from its branch (`factory/item-<number>`, in this repository) is open.
@@ -206,13 +214,76 @@ def came_through_door(issue: dict) -> bool:
     return bool(DOOR_SEEN.search(str(issue.get("body") or "")))
 
 
-def may_start(issue: dict, hopper: dict, builder: dict, writes) -> tuple[bool, str]:
+OWN_ACCOUNT_ID = 41898282       # GitHub's numeric id of release.OWN_ACCOUNT (github-actions[bot]) on github.com
+LESSONS_TITLE = "Lessons from the changes sent back in week {}"
+LESSONS_MARK = re.compile(r"<!-- factory-lessons period=([0-9]{4}-W[0-9]{2}) -->")
+OWN_LESSONS = "the factory's own weekly request for lessons, unedited: it needs no go-ahead"
+EDITED = '''query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { lastEditedAt author { __typename login } } } }'''
+
+
+def lessons_mark(period: str) -> str:
+    return f"<!-- factory-lessons period={period} -->"
+
+
+def lessons_title(period: str) -> str:
+    return LESSONS_TITLE.format(period)
+
+
+def own_lessons_request(issue: dict, unedited) -> bool:
+    """Is this the factory's own weekly request for lessons, as the lessons program opened it and unedited since
+    (see the module's notes)? `unedited(number)` asks GitHub whether the issue's title and body were ever edited
+    by anyone; without it, or when it cannot tell, the answer is no."""
+    user = issue.get("user") or {}
+    if user.get("login") != release.OWN_ACCOUNT or user.get("type") != "Bot" or user.get("id") != OWN_ACCOUNT_ID:
+        return False
+    body = str(issue.get("body") or "")
+    marks = LESSONS_MARK.findall(body)
+    if len(marks) != 1 or body.count("<!-- factory-lessons") != 1 or not body.rstrip("\n").endswith(lessons_mark(marks[0])):
+        return False
+    if issue.get("title") != lessons_title(marks[0]) or type(issue.get("number")) is not int:
+        return False
+    try:
+        return unedited is not None and unedited(issue["number"]) is True
+    except Exception:                 # noqa: BLE001  whatever went wrong, it was not shown to be unedited
+        return False
+
+
+def unedited_by(gh):
+    """`unedited(number)` for own_lessons_request: True only when GitHub's GraphQL API answers that the issue was
+    never edited (`lastEditedAt` is null) and that its author is the workflow's own bot. None when this client cannot
+    ask GraphQL. Each number is asked once."""
+    ask = getattr(gh, "graphql", None)
+    owner, _, name = str(getattr(gh, "repo", "")).partition("/")
+    if ask is None or not owner or not name:
+        return None
+    seen: dict = {}
+
+    def unedited(number: int) -> bool:
+        if number not in seen:
+            found = ask(EDITED, {"owner": owner, "name": name, "number": number})
+            issue = (((found or {}).get("data") or {}).get("repository") or {}).get("issue") if isinstance(found, dict) else None
+            author = (issue or {}).get("author") or {}
+            seen[number] = bool(isinstance(issue, dict) and not (found or {}).get("errors") and "lastEditedAt" in issue
+                                and issue["lastEditedAt"] is None and author.get("__typename") == "Bot"
+                                and author.get("login") in (release.OWN_ACCOUNT, release.OWN_ACCOUNT.removesuffix("[bot]")))
+        return seen[number]
+    return unedited
+
+
+def may_start(issue: dict, hopper: dict, builder: dict, writes, unedited=None) -> tuple[bool, str]:
     """May the builder start on this item without anybody handing it over? (yes or no, why). The whole rule is in
-    the module's notes. `writes(login)` says whether that account may write to the repository."""
+    the module's notes. `writes(login)` says whether that account may write to the repository; `unedited(number)`
+    whether an issue was never edited (unedited_by), asked only for what looks like the factory's own weekly
+    request for lessons."""
     if builder["go"] and builder["go"].lower() in _labels(issue):
         return True, "a person gave it the go-ahead"
     if came_through_door(issue):
         return False, "it came in through the request door, so it waits for a person's go-ahead"
+    if hopper.get("lessons"):
+        if own_lessons_request(issue, unedited):
+            return True, OWN_LESSONS
+        return False, "its hopper waits for a person, except for the factory's own weekly request for lessons, unedited"
     if hopper["pick_up"] != "agent":
         return False, "its hopper waits for a person"
     if own(issue) or writes((issue.get("user") or {}).get("login")):
@@ -266,7 +337,7 @@ def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now:
 
 
 def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: list[dict], merged: list[dict], landed: dict,
-           lines: dict | None = None, writes=None) -> dict:
+           lines: dict | None = None, writes=None, unedited=None) -> dict:
     """What is waiting in each hopper, what is in the bin, and how long requests took.
 
     Each waiting item says whether the builder may start on it (`start`: True or False, and `why`), or that it
@@ -299,7 +370,7 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         return known[login]
 
     def waits(issue: dict, hopper: dict) -> dict:
-        start, why = may_start(issue, hopper, builder, writer)
+        start, why = may_start(issue, hopper, builder, writer, unedited)
         return _item(issue, start=start, why=why, building=being_built.get(issue["number"]), **({"door": True} if came_through_door(issue) else {}))
 
     for hopper in wanted["hoppers"]:
@@ -324,7 +395,7 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
             if live is not None:
                 live_minutes.append(live)
         out["hoppers"].append({"id": hopper["id"], "label": hopper["label"], "pick_up": hopper.get("pick_up", PICK_UP[0]),
-                               **({"unattended": True} if hopper.get("unattended") else {}),
+                               **({"unattended": True} if hopper.get("unattended") else {}), **({"lessons": True} if hopper.get("lessons") else {}),
                                "waiting": waiting, "done": done, "dropped": dropped})
     ready = sorted((i for h in out["hoppers"] for i in h["waiting"] if i["start"] and not i["building"]), key=lambda i: str(i["since"] or ""))
     out["builder"] = {"at_once": builder["at_once"], "in_progress": sorted(being_built.values()),

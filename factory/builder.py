@@ -151,9 +151,9 @@ def hopper_now(gh, cfg: dict, issue: dict | None, number: int) -> str | None:
     """The id of the hopper item `number` waits in, for a change taken up again: from its issue's labels as they are
     now (`issue`, or read here). Asked only when a lessons file is named; None when it cannot be told.
 
-    The lessons hopper is given only when the issue also carries the go-ahead label (`builder.go`), as a new item
-    from it needs to start at all: a lessons request is never built further without a person's go-ahead, even if
-    the label was added to an item already being reworked."""
+    The lessons hopper is given only on the same terms a new item from it may start (hoppers.may_start): the issue
+    carries the go-ahead label (`builder.go`), or it is the factory's own weekly request for lessons, unedited
+    (hoppers.own_lessons_request). The lessons label added to an item already being reworked is not enough."""
     if not config.lessons_file(cfg):
         return None
     try:
@@ -164,7 +164,7 @@ def hopper_now(gh, cfg: dict, issue: dict | None, number: int) -> str | None:
         return None
     if found and found.get("lessons"):
         go = ((wanted or {}).get("builder") or {}).get("go")
-        if not go or go.lower() not in hoppers._labels(issue):
+        if not (go and go.lower() in hoppers._labels(issue)) and not hoppers.own_lessons_request(issue, hoppers.unedited_by(gh)):
             return None
     return found["id"] if found else None
 
@@ -197,7 +197,7 @@ def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None) -> dict
     pulls = [p for p in gh.pages("pulls?state=open", 300) if isinstance(p, dict)]
     changes = [{"number": p.get("number"), "item": hoppers.built_for(p, gh.repo)} for p in pulls]
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    found = hoppers.gather(gh, wanted, now, stamp, changes, [], {}, None, lambda login: reviewer.can_write(gh, login))
+    found = hoppers.gather(gh, wanted, now, stamp, changes, [], {}, None, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh))
     doing, most = found["builder"]["in_progress"], found["builder"]["at_once"]
     if len(doing) >= most:
         return {"why": f"{len(doing)} item{'s are' if len(doing) != 1 else ' is'} in progress already, and {most} at a time is the limit"}

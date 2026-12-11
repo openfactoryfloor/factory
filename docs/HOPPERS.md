@@ -159,7 +159,7 @@ hoppers:
     lessons: true              # the week's send-backs become one request for a lesson here
 ```
 
-- **It always waits for a person.** `pick_up: agent` is refused on this hopper, and with unattended mode on it is still read as `person`. Its issue is built only after a person gives it the `go` label.
+- **Only the factory's own weekly request starts by itself.** The builder builds the issue the lessons workflow opened with no go-ahead, as long as GitHub says it came from the workflow's own account, carries the program's exact title and hidden mark, and was never edited. Anything else in this hopper waits for a person's `go` label. `pick_up: agent` is refused on this hopper, and with unattended mode on it is still read as `person`.
 - **Its items are the only ones a built change may change the lessons file for,** and they may change nothing else.
 - **Only send-backs the review gate would count are read,** by the gate's own rule, as for the leftovers. Each reason is quoted the same way: one line in a code span, under a sentence saying whose words they are. The automatic reviewer's send-backs need its key, as its remarks do.
 - **Once a week.** A hidden mark carries the week (`2026-W49`). A week that has its issue, open or closed, gets no second one, and a week with no send-back gets none.

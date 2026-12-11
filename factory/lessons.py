@@ -80,14 +80,17 @@ def week_of(name: str) -> tuple[str, str]:
     return stamp(start), stamp(start + datetime.timedelta(days=7))
 
 
-def earlier_requests(gh, since: str) -> tuple[list[dict], set[str], list[tuple[str, str]]]:
-    """(the open requests for lessons, the send-backs earlier requests covered, the weeks weekly ones covered).
-    Read from the issues the workflow's own account opened: every open one, and every one touched since `since`.
-    An issue counts only when GitHub says the workflow's own account wrote it (by id and type) and it carries one
-    lessons mark of the program's own form."""
+def earlier_requests(gh, since: str) -> tuple[list[dict], set[str], list[tuple[str, str]], bool]:
+    """(the open requests for lessons, the send-backs earlier requests covered, the weeks weekly ones covered,
+    whether both lists were read whole). Read from the issues the workflow's own account opened: every open one, and
+    every one touched since `since`. An issue counts only when GitHub says the workflow's own account wrote it (by id
+    and type) and it carries one lessons mark of the program's own form; anything else, a malformed or impossible
+    mark included, is passed over."""
     creator = urllib.parse.quote(release.OWN_ACCOUNT, safe="")
-    listed = gh.pages(f"issues?state=open&creator={creator}", MAX_REQUESTS) + \
-        gh.pages(f"issues?state=all&creator={creator}&since={urllib.parse.quote(since, safe='')}", MAX_REQUESTS)
+    opened = gh.pages(f"issues?state=open&creator={creator}", MAX_REQUESTS)
+    touched = gh.pages(f"issues?state=all&creator={creator}&since={urllib.parse.quote(since, safe='')}", MAX_REQUESTS)
+    whole = len(opened) < MAX_REQUESTS and len(touched) < MAX_REQUESTS
+    listed = opened + touched
     open_ones, covered, weeks, seen = [], set(), [], set()
     for issue in listed:
         if not isinstance(issue, dict) or "pull_request" in issue or issue.get("number") in seen:
@@ -105,7 +108,7 @@ def earlier_requests(gh, since: str) -> tuple[list[dict], set[str], list[tuple[s
             covered |= found["covered"]
         else:
             weeks.append(week_of(found["week"]))
-    return open_ones, covered, weeks
+    return open_ones, covered, weeks, whole
 
 
 WRITERS_SHOWN = ("OWNER", "MEMBER", "COLLABORATOR")     # how GitHub shows an account that can write here
@@ -231,7 +234,12 @@ def run(gh, cfg: dict, now: datetime.datetime) -> tuple[str, int | None]:
     if not takes:
         return "no hopper in the factory file is marked `lessons: true`", None
     since = stamp(now - datetime.timedelta(days=LOOK_BACK_DAYS))
-    open_ones, covered, weeks = earlier_requests(gh, since)
+    open_ones, covered, weeks, whole = earlier_requests(gh, since)
+    if not whole:
+        # Fail safe: a list cut short could hide an open request, or what an earlier one covered. Nothing is asked
+        # rather than something asked twice or beside an open request; the run says why, and a person can look.
+        return (f"more than {MAX_REQUESTS} of the factory's own issues are open or were touched in the last {LOOK_BACK_DAYS} days, so "
+                "whether a request for lessons is open, and what earlier ones covered, cannot be told: nothing is asked"), None
     if open_ones:
         first = min(i["number"] for i in open_ones)
         return f"request #{first} for lessons is still open: nothing new is asked until it is closed", first
@@ -240,7 +248,9 @@ def run(gh, cfg: dict, now: datetime.datetime) -> tuple[str, int | None]:
     unread = unread_automatic(gh, cfg)
     if len(new) < LEAST_NEW:
         said = ("no new send-back" if not new else "one new send-back, which waits for a second") + f" in the last {LOOK_BACK_DAYS} days"
-        return said + (", and the automatic reviewer's send-backs were not read (no reviewer key)" if unread else ""), None
+        return (said + (", and the automatic reviewer's send-backs were not read (no reviewer key)" if unread else "")
+                + (f"; not every send-back could be read (more than {MAX_COMMENTS:,} comments, {MAX_PULLS} changes, or "
+                   f"{MAX_PULL_COMMENTS:,} comments on one change), so some may be found on a later run" if cut_short else "")), None
     taken, day = new[:MAX_LINES], now.astimezone(datetime.timezone.utc).date().isoformat()
     learned = reviewer.read_lessons(gh, cfg)
     made = release.post(gh, "issues", {"title": hoppers.daily_title(day, [s["key"] for s in taken]),

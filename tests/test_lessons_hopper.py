@@ -358,6 +358,45 @@ class OneRequest(unittest.TestCase):
             self.assertEqual((gh.posted, gh.asked, number), ([], [], None))
             self.assertIn(words, said)
 
+    def test_a_malformed_or_impossible_mark_of_its_own_is_passed_over(self):
+        for mark in ("<!-- factory-lessons period=2026-W99 -->", "<!-- factory-lessons period=2026-W00 -->",
+                     "<!-- factory-lessons upto=2026-02-31 covered=12.1,19.2 -->", "<!-- factory-lessons upto=2026-12-07 covered=12.1 -->",
+                     "<!-- factory-lessons period=next-week -->"):
+            with self.subTest(mark=mark):
+                odd = {"number": 77, "title": "Lessons", "body": "x\n\n" + mark, "user": OWN_BOT, "state": "open"}
+                gh = Site(self.two(), issues=[odd])
+                self.assertEqual(run(gh)[1], 901)                       # not taken for an open request, and no crash
+                self.assertIsNone(hoppers.lessons_mark_of(odd["body"]))
+                self.assertFalse(hoppers.own_lessons_request(odd, lambda n: True))
+
+    def test_a_cut_list_of_its_own_issues_asks_nothing_and_says_why(self):
+        gh = Site(self.two())
+        base = gh.pages
+        filler = [{"number": 1000 + i, "title": "x", "body": "x", "user": OWN_BOT, "state": "open"} for i in range(lessons.MAX_REQUESTS)]
+        gh.pages = lambda path, limit: filler[:limit] if path.startswith("issues?state=open&creator=") else base(path, limit)
+        said, number = run(gh)
+        self.assertEqual((gh.posted, number), ([], None))
+        self.assertIn("cannot be told: nothing is asked", said)
+
+    def test_a_cut_reading_of_send_backs_is_said_even_when_nothing_is_opened(self):
+        gh = Site({12: [record(12, ["One."])]})
+        base = gh.pages
+        gh.pages = lambda path, limit: (base(path, limit) + [{"id": 1, "body": "chatter", "created_at": IN_WEEK}] * limit)[:limit] \
+            if path.startswith("issues/comments?") else base(path, limit)
+        said, number = run(gh)
+        self.assertEqual(number, None)
+        self.assertIn("one new send-back, which waits for a second", said)
+        self.assertIn("not every send-back could be read", said)
+        self.assertNotIn("not every send-back", run(Site({12: [record(12, ["One."])]}))[0])
+
+    def test_a_pass_is_never_quoted(self):
+        gh = Site({12: [record(12, ["PASSED-WORDS."], verdict="pass"), record(12, ["Sent back."], when="2026-12-03T11:00:00Z")],
+                   13: [record(13, ["Another."])], 14: [record(14, ["PASSED too."], verdict="pass", signed_for=14)]})
+        run(gh)
+        body = gh.posted[0][2]["body"]
+        self.assertNotIn("PASSED", body)
+        self.assertEqual(sum(1 for ln in body.splitlines() if ln.startswith("> - #")), 2)
+
     def test_what_one_run_reads(self):
         gh = Site(self.two())
         run(gh)

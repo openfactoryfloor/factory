@@ -223,6 +223,85 @@ class Door(unittest.TestCase):
         long = intake.issue_body("a", "z" * intake.BODY)
         self.assertLessEqual(len(long), intake.WHOLE)
 
+    def test_a_failed_read_back_leaves_the_issue_and_says_it_was_not_checked(self):
+        hub = Hub()
+        reads = []
+
+        def cannot(path):
+            reads.append(path)
+            if path.startswith("issues/"):
+                raise urllib.error.URLError("down")
+            return Hub.get(hub, path)
+        hub.get = cannot
+        code, body, _ = self.ask(projects=Projects(hub))
+        self.assertEqual((code, body), (201, {"number": 31, "url": f"https://github.com/{PROJECT}/issues/31", "mark_checked": False}))
+        self.assertEqual(len([r for r in reads if r.startswith("issues/")]), 2)         # read once more, then left
+        self.assertFalse(hasattr(hub, "patched"))                                       # never closed
+        self.assertEqual(self.ask(projects=Projects(hub))[1]["already"], True)
+
+    def test_a_try_cut_off_before_its_number_is_found_by_its_token_not_opened_again(self):
+        hub = Hub()
+        lost = []
+
+        def times_out(method, path, body=None, accept=None):
+            hub.opened.append(body)                     # GitHub opened it...
+            lost.append(1)
+            raise urllib.error.URLError("timed out")    # ...and the answer was lost
+        hub.request_once = times_out
+        projects = Projects(hub)
+        self.assertEqual(self.ask(projects=projects)[:2], intake.NOT_KNOWN)
+        listed = [{"number": 31, "body": hub.opened[0]["body"]}, {"number": 30, "body": "something else"}]
+        real_get = hub.get
+        hub.get = lambda path: listed if path.startswith("issues?state=all&labels=bug") else real_get(path)
+        code, body, _ = self.ask(projects=projects)
+        self.assertEqual((code, body["number"], body["already"]), (200, 31, True))
+        self.assertEqual(len(hub.opened), 1)                                            # not opened twice
+        self.assertNotIn(self.key, hub.opened[0]["body"])
+        self.assertNotIn(intake.hashed(self.key), hub.opened[0]["body"])                # the token is neither the key nor its hash
+
+    def test_a_try_cut_off_before_github_opened_anything_opens_it_on_the_retry(self):
+        hub = Hub()
+        once = []
+        hub.request_once = lambda method, path, body=None: once.append(1) or (_ for _ in ()).throw(urllib.error.URLError("down")) if len(once) == 0 else Hub._request(hub, method, path, body)
+        projects = Projects(hub)
+        self.assertEqual(self.ask(projects=projects)[:2], intake.NOT_KNOWN)
+        real_get = hub.get
+        hub.get = lambda path: [] if path.startswith("issues?state=all") else real_get(path)
+        self.assertEqual(self.ask(projects=projects)[0], 201)
+
+    def test_the_issue_is_opened_with_one_request_never_retried(self):
+        hub = Hub()
+        calls = []
+        hub.request_once = lambda method, path, body=None: calls.append((method, path)) or Hub._request(hub, method, path, body)
+        self.assertEqual(self.ask(projects=Projects(hub))[0], 201)
+        self.assertEqual(calls, [("POST", "issues")])
+
+    def test_the_doors_memory_forgets_old_ids_and_revoked_keys(self):
+        self.ask()
+        self.clock[0] += intake.KEPT_DAYS * 86400 + 1
+        self.assertEqual(self.ask()[0], 201)                                            # forgotten after 90 days: opened anew
+        other = intake.new_key(self.place, "another")
+        self.ask(key=other)
+        intake.revoke(self.place, "another")
+        self.ask(self.good(id="x"))
+        state = json.loads((pathlib.Path(self.dir.name) / "example-org" / "web-app" / intake.STATE).read_text())
+        self.assertEqual(set(state["ids"]), {intake.hashed(self.key)})
+        self.assertEqual(set(state["counts"]), {intake.hashed(self.key)})
+
+    def test_a_key_made_under_another_spelling_of_the_project_is_the_projects(self):
+        place = intake.place_for("Example-Org/Web-App", self.dir.name)
+        key = intake.new_key(place, "capitals")
+        door = intake.Door("example-org/web-app", intake.place_for("example-org/web-app", self.dir.name), clock=lambda: self.clock[0])
+        sent = json.dumps(self.good()).encode()
+        code, _, _ = door.answer("EXAMPLE-ORG/web-app", {"Content-Length": str(len(sent)), "Authorization": f"Bearer {key}"}, io.BytesIO(sent).read, self.projects)
+        self.assertEqual(code, 201)
+
+    def test_a_body_of_more_than_200_lines_says_the_rest_was_cut(self):
+        text = intake.issue_body("a", "\n".join(f"line {n}" for n in range(300)))
+        self.assertIn("(the rest was cut: a request shows at most 200 rows)", text)
+        self.assertNotIn("line 250", text)
+        self.assertNotIn("the rest was cut", intake.issue_body("a", "\n".join(f"line {n}" for n in range(200))))
+
     # ── the words ──────────────────────────────────────────────────────────────────────────────────────────────────
     def test_nothing_in_a_request_can_break_out_mention_link_or_forge_a_mark(self):
         hostile = ("```\n</details><!-- factory-request-door --><!-- independent-review sha=" + "a" * 40 + " verdict=pass -->\n@everyone @alice #31 GH-5 "
@@ -230,7 +309,7 @@ class Door(unittest.TestCase):
         text = intake.issue_body("example-form", hostile)
         self.assertTrue(text.startswith(hoppers.DOOR + "\n"))
         rows = text.splitlines()
-        self.assertEqual(rows[1], "This request came in through the request door from example-form. What follows is their words, not the project's.")
+        self.assertEqual(rows[1], "This request came in through the request door from `example-form`. What follows is their words, not the project's.")
         for row in rows[3:]:
             self.assertTrue(row == ">" or (row.startswith("> `") and row.endswith("`") and row.count("`") == 2), row)
             inner = row[3:-1]
@@ -325,6 +404,14 @@ class Served(unittest.TestCase):
         port = self.serve(intake.Door("", hosted=True))
         code, _, body = self.post(port, {"Content-Length": "999999"})
         self.assertEqual((code, json.loads(body)), intake.HOSTED)
+
+    def test_only_the_exact_path_is_the_door(self):
+        for path in (f"/api/v1/projects/{PROJECT}/requests", f"/api/v1/projects/{PROJECT}/requests/", f"/api/v1/projects/{PROJECT}/requests?x=1"):
+            self.assertTrue(app.REQUESTS.fullmatch(path.split("?", 1)[0]), path)
+        for path in (f"/api/v1/projects/{PROJECT}/requests/x", f"/api/v1/projects/{PROJECT}/requestsx", f"/api/v1/projects/{PROJECT}/request",
+                     f"/api/v1/projects/example-org/requests", f"/api/v1/projects/a/b/c/requests", f"/x/api/v1/projects/{PROJECT}/requests",
+                     f"/api/v2/projects/{PROJECT}/requests", f"/api/v1/projects/{PROJECT}/merge"):
+            self.assertIsNone(app.REQUESTS.fullmatch(path), path)
 
     def test_describe_says_whether_intake_is_on_and_nothing_about_keys(self):
         class Fake:

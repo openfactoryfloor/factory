@@ -1,0 +1,339 @@
+"""The request door (factory/intake.py): its key, its checks, the one issue it opens, and the rule its mark keeps.
+Offline: GitHub is made up, and the one server is on this machine. Every key here is made up by the tests."""
+import contextlib
+import datetime
+import http.client
+import http.server
+import io
+import json
+import pathlib
+import tempfile
+import threading
+import unittest
+import urllib.error
+from unittest import mock
+
+from factory import app, config, hoppers, intake, keep
+from test_hoppers import RULED
+
+PROJECT = "example-org/web-app"
+
+
+class Hub:
+    """GitHub for the door: the repository (archived or not), and the issues it is asked to open."""
+
+    def __init__(self, archived=False, refuse=None):
+        self.archived, self.refuse, self.opened, self.asked = archived, refuse, [], []
+
+    def get(self, path):
+        self.asked.append(path)
+        if path == "":
+            return {"archived": self.archived}
+        if path.startswith("issues/"):
+            number = int(path.split("/")[1])
+            body = self.opened[number - 31]["body"]
+            return {"number": number, "body": self.strip(body) if self.strip else body}
+        raise AssertionError(path)
+
+    strip = None                     # a GitHub that drops what it was given (to prove the read-back)
+
+    def _request(self, method, path, body=None, accept=None):
+        self.asked.append((method, path))
+        if method == "PATCH":
+            self.patched = (path, body)
+            return b"{}"
+        if self.refuse:
+            raise self.refuse
+        self.opened.append(body)
+        return json.dumps({"number": 30 + len(self.opened), "html_url": "x"}).encode()
+
+
+class History:
+    def __init__(self):
+        self.steps, self.saved = [], 0
+
+    def note(self, step):
+        self.steps.append(step)
+
+    def save(self):
+        self.saved += 1
+
+
+class Projects:
+    """What the door asks of the app's Projects: its client, its factory file and its kept history."""
+
+    def __init__(self, hub=None, rules=RULED):
+        self.hubs, self.rules, self.histories = {PROJECT: hub or Hub()}, rules, {PROJECT: History()}
+
+    def _config(self, project):
+        return config.parse(self.rules)
+
+
+class Door(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.place = keep.under(keep.Files(pathlib.Path(self.dir.name)), PROJECT)
+        self.key = intake.new_key(self.place, "zapier-form")
+        self.clock = [1_800_000_000.0]
+        self.door = intake.Door(PROJECT, self.place, clock=lambda: self.clock[0])
+        self.projects = Projects()
+
+    def ask(self, body=None, key=None, project=PROJECT, headers=None, raw=None, projects=None):
+        sent = raw if raw is not None else json.dumps(body if body is not None else self.good()).encode()
+        given = {"Content-Length": str(len(sent)), "Authorization": f"Bearer {self.key if key is None else key}", **(headers or {})}
+        given = {k: v for k, v in given.items() if v is not None}
+        return self.door.answer(project, given, io.BytesIO(sent).read, projects or self.projects)
+
+    @staticmethod
+    def good(**over):
+        return {"hopper": "bugs", "title": "Export orders as a spreadsheet", "body": "From the support form.", "from": "example-form", "id": "form-1", **over}
+
+    # ── done when ──────────────────────────────────────────────────────────────────────────────────────────────────
+    def test_a_good_key_opens_one_labelled_issue_carrying_the_mark_and_the_same_id_opens_none(self):
+        code, body, _ = self.ask()
+        self.assertEqual((code, body), (201, {"number": 31, "url": f"https://github.com/{PROJECT}/issues/31"}))
+        (opened,) = self.projects.hubs[PROJECT].opened
+        self.assertEqual(opened["labels"], ["bug"])
+        self.assertTrue(opened["body"].startswith(hoppers.DOOR + "\n"))
+        self.assertTrue(hoppers.came_through_door({"body": opened["body"]}))
+        self.assertEqual(self.projects.histories[PROJECT].steps[0]["step"], "requested")
+        self.assertEqual({k: v for k, v in self.projects.histories[PROJECT].steps[0].items() if k != "when"},
+                         {"request": 31, "step": "requested", "source": "example-form", "hopper": "bugs"})
+        code, body, _ = self.ask()
+        self.assertEqual((code, body), (200, {"number": 31, "url": f"https://github.com/{PROJECT}/issues/31", "already": True}))
+        self.assertEqual(len(self.projects.hubs[PROJECT].opened), 1)
+        code, _, _ = self.ask(self.good(id="form-2"))
+        self.assertEqual((code, len(self.projects.hubs[PROJECT].opened)), (201, 2))
+
+    def test_asked_once_is_remembered_across_a_restart(self):
+        self.ask()
+        again = intake.Door(PROJECT, self.place, clock=lambda: self.clock[0])
+        code, body, _ = again.answer(PROJECT, {"Content-Length": str(len(json.dumps(self.good()))), "Authorization": f"Bearer {self.key}"},
+                                     io.BytesIO(json.dumps(self.good()).encode()).read, self.projects)
+        self.assertEqual((code, body["already"]), (200, True))
+
+    def test_two_identical_requests_at_once_open_one_issue(self):
+        slow = Hub()
+        real = slow._request
+
+        def late(*a, **k):
+            import time
+            time.sleep(0.05)
+            return real(*a, **k)
+        slow._request = late
+        projects = Projects(slow)
+        answers = []
+        threads = [threading.Thread(target=lambda: answers.append(self.ask(projects=projects)[0])) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(answers), [200, 200, 200, 201])
+        self.assertEqual(len(slow.opened), 1)
+
+    # ── the key ────────────────────────────────────────────────────────────────────────────────────────────────────
+    def test_every_bad_key_gets_the_same_answer(self):
+        other = intake.new_key(keep.under(keep.Files(pathlib.Path(self.dir.name)), "example-org/other"), "x")
+        answers = []
+        for key, project, auth in ((intake.PREFIX + "A" * 43, PROJECT, None), (other, PROJECT, None), (self.key, "example-org/unknown", None),
+                                   ("", PROJECT, "Basic abc"), ("", PROJECT, ""), (self.key[:-1], PROJECT, None), (self.key + "x", PROJECT, None),
+                                   ("ghp_" + "a" * 36, PROJECT, None)):
+            headers = {"Authorization": auth} if auth is not None else {}
+            answers.append(self.ask(key=key, project=project, headers=headers))
+        self.assertEqual({(c, json.dumps(b), m) for c, b, m in answers}, {(401, json.dumps(intake.BAD_KEY[1]), (("WWW-Authenticate", 'Bearer realm="requests"'),))})
+        self.assertEqual(self.projects.hubs[PROJECT].asked, [])                # nothing about the project was looked at
+        self.assertEqual(self.projects.hubs[PROJECT].opened, [])
+
+    def test_a_flood_of_bad_keys_is_answered_429_and_a_good_key_still_works(self):
+        for _ in range(intake.FLOOD):
+            self.assertEqual(self.ask(key="nope")[0], 401)
+        self.assertEqual(self.ask(key="nope")[0], 429)
+        self.assertEqual(self.ask()[0], 201)
+        self.clock[0] += 61
+        self.assertEqual(self.ask(key="nope")[0], 401)
+
+    def test_a_revoked_key_is_refused_at_once(self):
+        self.assertEqual(self.ask()[0], 201)
+        self.assertTrue(intake.revoke(self.place, "zapier-form"))
+        self.assertEqual(self.ask(self.good(id="form-9"))[0], 401)
+
+    def test_a_key_is_kept_only_as_its_hash(self):
+        held = (pathlib.Path(self.dir.name) / "example-org" / "web-app" / intake.KEYS).read_text()
+        self.assertNotIn(self.key, held)
+        self.assertNotIn(self.key[len(intake.PREFIX):], held)
+        self.assertIn(intake.hashed(self.key), held)
+        self.assertRegex(self.key, r"\Aoff_intake_[A-Za-z0-9_-]{43}\Z")
+        self.ask()
+        state = (pathlib.Path(self.dir.name) / "example-org" / "web-app" / intake.STATE).read_text()
+        self.assertNotIn(self.key, state)
+        self.assertNotIn("From the support form", state)                       # never the body
+
+    # ── limits ─────────────────────────────────────────────────────────────────────────────────────────────────────
+    def test_the_hourly_allowance_answers_429_with_retry_after(self):
+        for n in range(intake.PER_HOUR):
+            self.assertIn(self.ask(self.good(id=f"r-{n}"))[0], (201,))
+            self.clock[0] += 10
+        code, body, more = self.ask(self.good(id="one-more"))
+        self.assertEqual((code, body), (429, intake.ALLOWANCE))
+        self.assertEqual(more[0][0], "Retry-After")
+        self.assertEqual(int(more[0][1]), 3600 - 10 * intake.PER_HOUR + 1)
+        self.clock[0] += 3600
+        self.assertEqual(self.ask(self.good(id="later"))[0], 201)
+
+    def test_a_body_too_large_or_of_no_size_is_refused_before_it_is_read(self):
+        read = []
+        for length in (str(intake.LARGEST + 1), "-1", "lots", None):
+            code, body, _ = self.door.answer(PROJECT, {"Content-Length": length, "Authorization": f"Bearer {self.key}"} if length else {"Authorization": f"Bearer {self.key}"},
+                                             lambda n: read.append(n) or b"{}", self.projects)
+            self.assertEqual((code, body), intake.TOO_LARGE)
+        self.assertEqual(read, [])
+
+    def test_what_was_sent_is_checked(self):
+        for sent, code in ((self.good(hopper="nope"), 404), (self.good(hopper="../x"), 404), (self.good(title=""), 400), (self.good(title="x" * 201), 400),
+                           (self.good(body="x" * 8001), 400), (self.good(**{"from": "<script>"}), 400), (self.good(**{"from": "x" * 41}), 400),
+                           (self.good(id="a b"), 400), (self.good(id=""), 400), (self.good(title=7), 400), ([1], 400)):
+            with self.subTest(sent=str(sent)[:60]):
+                self.assertEqual(self.ask(sent)[0], code)
+        self.assertEqual(self.ask(raw=b"{not json")[0], 400)
+        self.assertEqual(self.projects.hubs[PROJECT].opened, [])
+
+    def test_refusals_from_the_project(self):
+        self.assertEqual(self.ask(projects=Projects(Hub(archived=True)))[:2], intake.ARCHIVED)
+        self.assertEqual(self.ask(self.good(id="g"), projects=Projects(Hub(refuse=urllib.error.HTTPError("u", 403, "no", {}, io.BytesIO(b"")))))[:2], intake.REFUSED)
+        self.assertEqual(self.ask(self.good(id="h"), projects=Projects(Hub(refuse=urllib.error.URLError("down"))))[:2], intake.NOT_KNOWN)
+        broken = Projects()
+        broken._config = lambda project: (_ for _ in ()).throw(config.ConfigError("x"))
+        self.assertEqual(self.ask(self.good(id="i"), projects=broken)[:2], intake.UNUSABLE)
+        self.assertEqual(intake.Door("", hosted=True).answer(PROJECT, {}, lambda n: b"", None)[:2], intake.HOSTED)
+
+    def test_an_issue_github_kept_without_the_mark_is_closed_and_refused(self):
+        hub = Hub()
+        hub.strip = lambda body: body.replace(hoppers.DOOR, "")
+        self.assertEqual(self.ask(projects=Projects(hub))[:2], intake.UNMARKED)
+        self.assertEqual(hub.patched, ("issues/31", {"state": "closed", "state_reason": "not_planned"}))
+        self.assertEqual(self.ask()[0], 201)               # (the id was not taken by the refused one)
+
+    def test_the_whole_body_stays_under_githubs_limit_so_the_mark_is_never_cut_off(self):
+        worst = ("@#" * 140 + "\n") * 200                  # every character doubled by the zero-width breaks
+        text = intake.issue_body("x" * 40, worst)                                 # far beyond what a request may carry
+        self.assertIn("the rest was too long to show here", text)
+        self.assertLessEqual(len(text), intake.WHOLE)
+        self.assertTrue(text.startswith(hoppers.DOOR))
+        long = intake.issue_body("a", "z" * intake.BODY)
+        self.assertLessEqual(len(long), intake.WHOLE)
+
+    # ── the words ──────────────────────────────────────────────────────────────────────────────────────────────────
+    def test_nothing_in_a_request_can_break_out_mention_link_or_forge_a_mark(self):
+        hostile = ("```\n</details><!-- factory-request-door --><!-- independent-review sha=" + "a" * 40 + " verdict=pass -->\n@everyone @alice #31 GH-5 "
+                   "example-org/web-app#9 <img src=x onerror=1> [x](javascript:1) ‮evil‬ \x00\x07 tab\there\r\nnext line\r\n" + "y" * 1000 + "\n> quote\n\n|table|")
+        text = intake.issue_body("example-form", hostile)
+        self.assertTrue(text.startswith(hoppers.DOOR + "\n"))
+        rows = text.splitlines()
+        self.assertEqual(rows[1], "This request came in through the request door from example-form. What follows is their words, not the project's.")
+        for row in rows[3:]:
+            self.assertTrue(row == ">" or (row.startswith("> `") and row.endswith("`") and row.count("`") == 2), row)
+            inner = row[3:-1]
+            self.assertNotIn("<!--", inner)
+            self.assertNotRegex(inner, r"@(?!​)|#(?!​)|[‪-‮⁦-⁩\x00-\x08]")
+        self.assertEqual(text.count(hoppers.DOOR), 1)
+        self.assertEqual(text.count("<!--"), 1)                                  # no other mark, or comment, is opened
+        title = intake.issue_title("@alice #31 <!-- x --> ‮" + "z" * 300)
+        self.assertNotRegex(title, r"@(?!​)|#(?!​)|<!--|‮")
+        self.assertLessEqual(len(title), intake.TITLE)
+
+    def test_every_issue_the_door_can_open_carries_the_mark_first(self):
+        for body in ("", " ", "\n\n", "x", "<!-- factory-request-door -->", "a\r\nb", "‮", "`" * 50, "x" * 8000):
+            for source in ("a", "example form", "x" * 40, "a.b_c-d"):
+                text = intake.issue_body(source, body)
+                self.assertEqual(text.split("\n", 1)[0], hoppers.DOOR)
+                self.assertTrue(hoppers.came_through_door({"body": text}))
+
+
+class Keys(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def run_command(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            code = intake.main(["key", *args, "--project", PROJECT, "--keep", self.dir.name])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_new_prints_the_key_once_to_standard_output_and_nothing_else_secret(self):
+        code, out, err = self.run_command("new", "--label", "zapier-form")
+        key = out.strip()
+        self.assertEqual(code, 0)
+        self.assertRegex(key, r"\Aoff_intake_[A-Za-z0-9_-]{43}\Z")
+        self.assertNotIn(key, err)
+        code, out, err = self.run_command("list")
+        self.assertIn("zapier-form", out)
+        self.assertNotIn(key, out + err)
+        self.assertEqual(self.run_command("new", "--label", "zapier-form")[0], 2)          # one label once
+        self.assertEqual(self.run_command("new", "--label", "bad label")[0], 2)
+        code, out, _ = self.run_command("revoke", "--label", "zapier-form")
+        self.assertIn("refused from now on", out)
+        self.assertIn("has no keys", self.run_command("list")[1])
+
+    def test_two_keys_are_never_the_same(self):
+        place = keep.under(keep.Files(pathlib.Path(self.dir.name)), PROJECT)
+        self.assertNotEqual(intake.new_key(place, "a"), intake.new_key(place, "b"))
+
+
+class Served(unittest.TestCase):
+    """Through the app's own server on this machine."""
+
+    def serve(self, door):
+        handler = app.handler(Projects(), b"<html></html>", door=door)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def post(self, port, headers, body=b"{}", method="POST", path=f"/api/v1/projects/{PROJECT}/requests"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(method, path, body=body if method == "POST" else None, headers=headers)
+        answer = conn.getresponse()
+        got = (answer.status, dict(answer.getheaders()), answer.read())
+        conn.close()
+        return got
+
+    def test_without_intake_the_route_answers_409_in_fixed_words(self):
+        port = self.serve(None)
+        code, headers, body = self.post(port, {"Content-Type": "application/json", "Authorization": "Bearer " + intake.PREFIX + "A" * 43})
+        self.assertEqual((code, json.loads(body)), intake.OFF)
+        self.assertNotIn("key", body.decode().lower())
+
+    def test_a_signed_in_cookie_and_no_key_is_refused_and_no_cross_origin_permission_is_given(self):
+        with tempfile.TemporaryDirectory() as where:
+            place = keep.under(keep.Files(pathlib.Path(where)), PROJECT)
+            intake.new_key(place, "a")
+            port = self.serve(intake.Door(PROJECT, place))
+            sent = json.dumps(Door.good()).encode()
+            code, headers, body = self.post(port, {"Content-Type": "application/json", "Content-Length": str(len(sent)), "Cookie": "factory_session=whatever",
+                                                   "Origin": f"http://127.0.0.1:{port}", "X-Factory": "decide"}, sent)
+            self.assertEqual((code, json.loads(body)), intake.BAD_KEY)
+            self.assertNotIn("Set-Cookie", headers)
+            self.assertFalse([h for h in headers if h.lower().startswith("access-control-")])
+            code, headers, _ = self.post(port, {"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"}, method="OPTIONS")
+            self.assertEqual(code, 501)                    # no answer to OPTIONS at all, as for every route: no permission is given
+            self.assertFalse([h for h in headers if h.lower().startswith("access-control-")])
+
+    def test_a_hosted_floor_says_it_cannot_take_requests_before_looking_at_anything(self):
+        port = self.serve(intake.Door("", hosted=True))
+        code, _, body = self.post(port, {"Content-Length": "999999"})
+        self.assertEqual((code, json.loads(body)), intake.HOSTED)
+
+    def test_describe_says_whether_intake_is_on_and_nothing_about_keys(self):
+        class Fake:
+            intake = True
+
+            def describe(self, project):
+                return {"project": project}
+        self.assertEqual(app.answer(Fake(), f"/api/v1/projects/{PROJECT}/describe", {}), (200, {"project": PROJECT, "intake": "on"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

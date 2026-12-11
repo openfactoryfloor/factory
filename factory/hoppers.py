@@ -300,7 +300,7 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
 
     def waits(issue: dict, hopper: dict) -> dict:
         start, why = may_start(issue, hopper, builder, writer)
-        return _item(issue, start=start, why=why, building=being_built.get(issue["number"]))
+        return _item(issue, start=start, why=why, building=being_built.get(issue["number"]), **({"door": True} if came_through_door(issue) else {}))
 
     for hopper in wanted["hoppers"]:
         label = hopper["label"].lower()

@@ -2,7 +2,7 @@
 
 How a factory describes itself, its state and its history, as plain data. [The app](APP.md) is built on it and on nothing else, and so can anything else be: a script, an agent, another page.
 
-Version 1, served by `.venv/bin/python -m factory.app` on your own machine, from inside your copy of Open Factory Floor ([the app](APP.md) says how) (`http://127.0.0.1:8787` unless you say otherwise). Every answer is JSON. It only reads, unless the server was started to allow deciding ([Deciding](#deciding)): then it has five requests that write.
+Version 1, served by `.venv/bin/python -m factory.app` on your own machine, from inside your copy of Open Factory Floor ([the app](APP.md) says how) (`http://127.0.0.1:8787` unless you say otherwise). Every answer is JSON. It only reads, unless the server was started to allow deciding ([Deciding](#deciding)): then it has five requests that write. With `--intake` it also has [the request door](REQUESTS.md), one route by which another program files a request with a key of its own.
 
 ## The three questions
 
@@ -37,6 +37,7 @@ The factory's shape. `version` is 1; a reader should check it before drawing any
 | `bin`, `builder` | The bin's settings and the builder's, or null |
 | `lines_error`, `hoppers_error` | When that part of the factory file cannot be used: why, in Open Factory Floor's own words. The rest is still described |
 | `told_when_a_person_is_needed` | The accounts named for a hold |
+| `intake` | `on` when the server was started with `--intake` and takes requests through [the request door](REQUESTS.md), else `off`. Nothing about keys |
 
 The same answer on its own: `.venv/bin/python -m factory.describe`, from the same copy.
 
@@ -89,6 +90,10 @@ Each answers 200 with what was asked of GitHub (`did`, and the line and what it 
 What was decided is added to the kept history as a step (`asked_release` with `line` and `carries`, `asked_merge` with `change`, or `go_ahead` with `request`; `by` is the login). GitHub's own record is the proof; these say who in the replay.
 
 A hosted server will fill the same two answers from a sign-in with GitHub in place of the machine's own access. Nothing else about the API changes.
+
+## The request door
+
+`POST /api/v1/projects/OWNER/REPO/requests`, with `--intake` on a server on your own machine: another program files one request into a hopper with a key of its own (`Authorization: Bearer off_intake_...`), and one issue is opened that waits for a person's go-ahead. It is deliberately not taken the way the deciding routes are: it ignores cookies, does not ask about `Host`, `Origin` or `X-Factory`, and gives no permission to any other website. [The request door](REQUESTS.md) has the body, every answer and why.
 
 ## Signing in
 

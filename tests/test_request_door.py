@@ -60,5 +60,15 @@ class ReportedAndNotPicked(unittest.TestCase):
         self.assertEqual(builder.pick(Site(issues=[same]), cfg, NOW)["item"]["number"], 3)
 
 
+class InAPersonsHopper(unittest.TestCase):
+    def test_the_report_says_an_item_came_through_the_door_in_a_persons_hopper_too(self):
+        door = issue(5, "Export orders", ["enhancement"], body=DOOR_BODY, user=ALICE)
+        found = report(Site(issues=[door]), RULED)
+        self.assertIn("#5: waiting", status.render(found))
+        self.assertIn("Came in through the request door.", " ".join(status.render(found).split()))
+        plain = issue(5, "Export orders", ["enhancement"], body="Export orders", user=ALICE)
+        self.assertNotIn("request door", status.render(report(Site(issues=[plain]), RULED)))
+
+
 if __name__ == "__main__":
     unittest.main()

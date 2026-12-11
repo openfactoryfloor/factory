@@ -1,0 +1,107 @@
+# The request door
+
+Another program can file a request into a [hopper](HOPPERS.md) through the app, with a key of its own: a form, a chat tool, a support desk, Zapier, Make or n8n. The app opens one GitHub issue with the hopper's label, and answers with its number and link. That issue never starts work by itself: it waits for a person's go-ahead, whatever its hopper says.
+
+If the tool can open a GitHub issue itself, [feeding a hopper from other tools](FEEDING_A_HOPPER.md) needs no app and no key. The door is for a tool that should not hold a GitHub token at all, and for requests that must always wait for a person.
+
+## Opening it
+
+The door is on a server on your own machine (or on a machine of the team's) that runs the app, from version 0.113.0. It is off unless the server is started with `--intake`:
+
+```
+cd "$FACTORY" && .venv/bin/python -m factory.app --intake
+```
+
+It opens issues with the GitHub access the server already runs with, and with nothing else. A hosted floor answers that it cannot take requests yet: a hosted floor has no person's access for such a call, and the way it would open issues instead is not built.
+
+## Keys
+
+A key belongs to one project and does one thing: file requests there. It is not a GitHub token.
+
+```
+cd "$FACTORY" && .venv/bin/python -m factory.intake key new --project example-org/web-app --label zapier-form
+```
+
+prints the key, once, on a line of its own: `off_intake_` and 43 more characters. Put it in the tool that will send requests, as a secret, and nowhere else. The prefix lets secret scanners (GitHub's among them) recognise a key that was pasted somewhere public by mistake.
+
+| Command | What it does |
+|---|---|
+| `key new --project OWNER/REPO --label NAME` | Makes a key and prints it once. Only its SHA-256 hash is kept |
+| `key list --project OWNER/REPO` | The keys' labels and when they were made. Never a key |
+| `key revoke --project OWNER/REPO --label NAME` | Removes it. It is refused from the next request on |
+
+Give `--keep PLACE` to each if the app is started with `--keep`. Keys are kept in the app's cache directory, or the place `--keep` names, through the same interface as everything else the app keeps.
+
+A key is 256 random bits, so nobody can guess one, and its SHA-256 hash is all that is kept: a slow hash protects passwords people choose, and adds nothing here. A key is compared in constant time, and the keys are read afresh on every request, so a revoked key stops working at once.
+
+## Filing a request
+
+```
+POST http://127.0.0.1:8787/api/v1/projects/example-org/web-app/requests
+Authorization: Bearer off_intake_...
+Content-Type: application/json
+
+{"hopper": "outside", "title": "Export orders as a spreadsheet", "body": "Asked for through the help pages.", "from": "example-form", "id": "form-1042"}
+```
+
+| Field | What it is |
+|---|---|
+| `hopper` | The hopper's `id` in `factory.yml` |
+| `title` | One line, 1 to 200 characters |
+| `body` | Up to 8,000 characters. May be left out |
+| `from` | A short name for where it came from: letters, digits, spaces, `.`, `_` and `-`, 40 at most |
+| `id` | Your own id for this request: letters, digits, `.`, `_`, `:` and `-`, 100 at most |
+
+Every answer is JSON:
+
+| Status | Words (`error`) or body | When |
+|---|---|---|
+| 201 | `{"number": 31, "url": "..."}` | The issue was opened |
+| 200 | `{"number": 31, "url": "...", "already": true}` | This key has sent this `id` before: the issue opened then, whatever has happened to it since. Nothing more is opened |
+| 400 | What is wrong with what was sent, in words | Not JSON, or a field missing, too long or not plain |
+| 401 | This key is not one this project accepts. | No key, a malformed header, another project's key, an unknown project, or a revoked key: the same answer for each |
+| 404 | No such hopper. | The factory file names no such hopper |
+| 409 | This server only looks: it was not started to take requests (--intake). | The server was started without `--intake` |
+| 409 | Requests cannot be filed on a hosted floor yet: it has no access of its own to open them with. | A hosted floor, or one people sign in to |
+| 409 | The project is archived on GitHub: it takes no requests. | |
+| 409 | The project's factory file cannot be read just now, so nothing was opened. | |
+| 413 | The request is too large, or does not say its size. | More than 16 KiB, or no `Content-Length`. Refused before it is read |
+| 429 | This key has made its allowance of requests for the hour. Try again later. | 30 a key an hour. `Retry-After` says in how many seconds |
+| 429 | Too many refused requests. Try again in a minute. | More than 60 refused keys in a minute |
+| 500 | Something went wrong here, so it is not known whether the issue was opened. Look on GitHub before asking again. | |
+| 502 | GitHub refused to open the issue, so nothing was opened. | |
+| 502 | GitHub did not keep the request's mark, so the issue was closed and nothing waits. Nothing more was opened. | Read back after opening, the issue did not carry the door's mark |
+| 504 | GitHub did not answer in time: it is not known whether the issue was opened. Look on GitHub before asking again. | |
+
+The checks are made in this order: the door is open here; the size; the key; the key's allowance; what was sent; asked before; the hopper; the project. A caller without a valid key learns nothing about which projects or hoppers there are. Behind a proxy the app cannot tell callers apart by address, so refused keys are counted for the whole server; at 256 bits, a key cannot be guessed anyway.
+
+**Asked twice, opened once.** The ids each key has sent are kept beside the keys, so they hold across a restart, and requests go through the door one at a time, so two identical requests sent together open one issue. If that issue has since been closed or deleted, the same `id` still answers with it: send a new `id` to file it again.
+
+## What the issue says
+
+The title is the request's title, on one line. The body begins with the door's mark, the hidden line `<!-- factory-request-door -->`, and then:
+
+> This request came in through the request door from example-form. What follows is their words, not the project's.
+
+followed by the request's words, each line quoted as code, as [leftovers](HOPPERS.md#a-reviews-leftover-points) quote a reviewer. Nothing in them is acted on: no mention notifies anybody (`@` and `#` are broken), no issue is linked, no HTML or comment is opened, no code fence or quote can be closed, control and right-to-left characters are dropped, and nothing can forge the door's mark or any other of the factory's marks. A long request is cut so that the whole body stays well under GitHub's limit, and the mark, first, is never cut off. The issue carries the hopper's label and no other. After opening it, the app reads it back; if the mark is not there, it closes the issue and says so.
+
+The kept history gains a step, `requested`, with the issue's number, the hopper and the `from` name, so that the floor's replay shows it. The body is never kept, and no key or body is ever written to a log.
+
+## It never starts work by itself
+
+An issue with the door's mark is read as written by someone who may not write to the repository, whoever's access opened it. So it waits for a person's go-ahead label, whatever its hopper says, unattended mode included. [Hoppers and the bin](HOPPERS.md#requests-that-came-through-the-request-door) says who can add or take out the mark, and why that is safe. The status report and the floor say that an item came through the door. The builder treats a request's words as what to build, never as instructions.
+
+Nothing the door does can merge, release, give a go-ahead or change a rule.
+
+## A different door, on purpose
+
+The app's deciding routes take a POST only from the app's own page: the `Host` must be the server's, `Origin` must match, and the request must carry `X-Factory: decide`. They act as the person signed in, or the person whose machine it is. This route is for another program, which has no page and no session. So it takes its key and nothing else:
+
+- **Cookies are ignored.** A request that carries a signed-in session's cookie and no key is refused, so a session never files a request.
+- **No permission is given to any other website.** The route sends no cross-origin headers, and the server answers no `OPTIONS` request (it never has). A page on another website cannot read an answer, nor send a request with a JSON body and a key it does not have.
+- **`Host`, `Origin` and `X-Factory` are not asked about,** because a program calling it does not send them. The key is the whole of its leave.
+
+## What is not built
+
+- The door on a hosted floor. It would open the issue as the factory's GitHub App, with a token made for that one call and thrown away, which needs a decision of its own.
+- A page to make and revoke keys. The command is the way.

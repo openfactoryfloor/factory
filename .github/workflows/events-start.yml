@@ -22,13 +22,17 @@ name: events-start
 # is taken from a pull request or an issue. It does nothing when factory.yml names no sink under `events:`, and
 # nothing harmful when there is no events workflow or an older one that takes no input: it says so.
 #
-# IT NEVER FAILS THE RUN. Every step may fail without failing the job, and the job asks GitHub at most three times,
-# each within a minute. The release's conclusion, which the record reads, is never changed by it. The events
-# workflow's six-hourly sweep stays the net.
+# HOW IT ENDING BADLY IS READ. Every step may fail without failing the job, and each has a short time limit. The
+# job itself can still end otherwise than in success (cancelled, out of time, a lost machine), and then GitHub
+# does not call the whole run a success. So wherever the factory reads how a release or a watch run ended (the
+# gate's "last release", the record, the watch), it passes over this job by its fixed name, factory-events-start
+# (release.concluded): such a run counts as it would have without it. The events workflow's six-hourly sweep stays
+# the net for anything it did not start. A person looking at the run on GitHub still sees it marked as not a success.
 #
 # ITS POWER. This job alone holds `actions: write` (to start a workflow) and `contents: read` (to read factory.yml);
-# the job that releases keeps its own token as it was. The events workflow holds no `actions: write` and starts
-# nothing, so nothing loops.
+# the job that releases keeps its own token as it was. `actions: write` would also let a token cancel or re-run
+# runs, start other workflows and delete caches; the code here does none of that, only the one start. The events
+# workflow holds no `actions: write` and starts nothing, so nothing loops.
 
 on:
   workflow_call:
@@ -36,7 +40,7 @@ on:
       factory_ref:
         description: The version of Open Factory Floor to run. Use the same ref as in `uses:`.
         type: string
-        default: main
+        required: true
 
 permissions:
   actions: write
@@ -46,19 +50,21 @@ jobs:
   start:
     name: factory-events-start
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 8
     permissions:
       actions: write
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         continue-on-error: true
+        timeout-minutes: 2
         with:
           repository: openfactoryfloor/factory
           ref: ${{ inputs.factory_ref }}
           persist-credentials: false
       - name: Install the one dependency, by hash, as a prebuilt wheel only
         continue-on-error: true
+        timeout-minutes: 2
         run: |
           python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
       - name: Start the events workflow, to tell what this run did

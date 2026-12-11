@@ -293,8 +293,10 @@ class RecordHub(tre.Hub):
 
     def get(self, path):
         if path.startswith("actions/workflows/release-watch.yml/runs?"):
-            assert "status=failure" in path and "event=" not in path, path
-            return {"workflow_runs": self.watches}
+            assert "event=" not in path, path
+            how = path.split("status=")[1].split("&")[0]
+            assert how in ("failure", "cancelled", "timed_out"), path
+            return {"workflow_runs": [w for w in self.watches if w.get("conclusion") == how]}
         if path.startswith("actions/runs/") and int(path.split("/")[2]) in self.watch_jobs:
             return {"jobs": self.watch_jobs[int(path.split("/")[2])]}
         return super().get(path)

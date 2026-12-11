@@ -11,7 +11,7 @@ from unittest import mock
 
 import yaml
 
-from factory import config, events, keep, sinks
+from factory import config, events, keep, release, sinks, watch
 import test_release_events as rel
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -160,6 +160,157 @@ class Workflows(unittest.TestCase):
     def test_the_tell_job_is_never_a_station_of_the_record(self):
         self.assertIsNone(events.failed_at([{"name": "tell / factory-events-start", "conclusion": "failure"}]))
 
+
+
+# --- the tell job ending badly changes nothing the gate, the record or the watch read (F162) ---
+
+ENDINGS = ("timed_out", "cancelled", "failure", "skipped", "success")
+BOT = {"login": "github-actions[bot]", "type": "Bot"}
+
+
+def tell(how):
+    return {"name": "tell / " + release.TELL_JOB, "conclusion": how}
+
+
+def run_said(how):
+    """What GitHub may call the whole run when every other job succeeded and the tell job ended so."""
+    return ("success",) if how in ("success", "skipped") else ("failure", "cancelled", "timed_out")
+
+
+class PassedOver(unittest.TestCase):
+    def timer_run(self, said, **over):
+        from tests.test_release import run_of
+        return run_of(event="workflow_dispatch", triggering_actor=BOT, conclusion=said, **over)
+
+    def test_a_timer_release_stays_a_release_however_the_tell_job_ended(self):
+        from tests.test_release import GO, WORKFLOW
+        for how in ENDINGS:
+            for said in run_said(how):
+                run, jobs = self.timer_run(said), [*GO, tell(how)]
+                self.assertEqual(release.concluded(run, jobs), "success", (how, said))
+                self.assertTrue(release.was_release(run, jobs, "example/shop", "main", WORKFLOW, "api"), (how, said))
+
+    def test_a_release_whose_production_failed_is_not_one_whatever_the_tell_job_did(self):
+        from tests.test_release import GO, WORKFLOW
+        failed = [*GO[:2], {"name": "production", "conclusion": "failure"}]
+        for how in ENDINGS:
+            for said in ("failure", "cancelled", "timed_out"):
+                run = self.timer_run(said)
+                self.assertNotEqual(release.concluded(run, [*failed, tell(how)]), "success", (how, said))
+                self.assertFalse(release.was_release(run, [*failed, tell(how)], "example/shop", "main", WORKFLOW, "api"), (how, said))
+        # A production cancelled half way is not a release either, whatever the tell job did.
+        cancelled = [*GO[:2], {"name": "production", "conclusion": "cancelled"}]
+        for how in ENDINGS:
+            self.assertFalse(release.was_release(self.timer_run("cancelled"), [*cancelled, tell(how)], "example/shop", "main", WORKFLOW, "api"), how)
+
+    def test_only_the_tell_job_is_passed_over_and_only_in_the_newest_attempt(self):
+        from tests.test_release import GO
+        run = self.timer_run("failure", run_attempt=2)
+        older = [{**j, "run_attempt": 1} for j in [*GO, tell("success")]]
+        newest = [{**j, "run_attempt": 2} for j in [*GO[:2], {"name": "production", "conclusion": "timed_out"}, tell("timed_out")]]
+        self.assertEqual(release.concluded(run, older + newest), "failure")
+        self.assertEqual(release.concluded(run, [{"name": "other / something-else", "conclusion": "timed_out"}, *GO]), "failure")
+        self.assertEqual(release.concluded(run, [tell("timed_out")]), "failure")      # nothing else to judge by: GitHub's word
+
+    def test_the_gate_finds_a_timer_release_as_its_last_release_however_the_tell_job_ended(self):
+        from tests.test_release import GO, LAST, WORKFLOW, Hub
+        for how in ENDINGS:
+            for said in run_said(how):
+                gh = Hub(runs=[self.timer_run(said)], jobs={77: [*GO, tell(how)]})
+                self.assertEqual(release.last_release(gh, "api", "main", WORKFLOW, "88"), LAST, (how, said))
+                self.assertIsNone(release.tried_at_head(gh, "api", "main", WORKFLOW, LAST), (how, said))
+
+    def test_a_run_no_workflow_token_started_is_judged_by_githubs_word_and_its_jobs_are_not_read(self):
+        from tests.test_release import GO, WORKFLOW, Hub, run_of
+        gh = Hub(runs=[run_of(conclusion="failure")], jobs={77: [*GO, tell("timed_out")]})
+        self.assertIsNone(release.last_release(gh, "api", "main", WORKFLOW, "88"))
+        self.assertFalse(any("/jobs" in p for p in gh.asked))
+        self.assertFalse(release.may_have_told(run_of(conclusion="failure", event="workflow_dispatch", triggering_actor={"login": "bob"})))
+
+    def test_the_record_says_landed_however_the_tell_job_ended(self):
+        from tests import test_release_events as tre
+        for how in ENDINGS:
+            for said in run_said(how):
+                gh = tre.Hub([tre.run(1, tre.A, said, event="workflow_dispatch", triggering_actor=BOT)], {1: [tre.gate(1), tre.go(1), tell(how)]})
+                self.assertEqual([e["type"] for e in tre.export(gh)], ["shipment.started", "shipment.landed"], (how, said))
+
+    def test_what_the_next_release_carried_is_counted_from_a_timer_release_whose_tell_job_ended_badly(self):
+        from tests import test_release_events as tre
+        for how in ("timed_out", "cancelled", "failure"):
+            gh = tre.Hub([tre.run(2, tre.C), tre.run(1, tre.A, "failure", event="workflow_dispatch", triggering_actor=BOT)],
+                         {1: [tre.gate(1), tre.go(1), tell(how)], 2: [tre.gate(2), tre.go(2)]},
+                         commits={f"commits/{tre.A}": tre.message("Fix a thing (#7)"), f"compare/{tre.A}...{tre.C}": {"commits": [tre.message("Fix another (#9)")]}})
+            found = tre.export(gh)
+            self.assertEqual([e.get("carries") for e in found if e["type"] == "shipment.started"], [[7], [9]], how)
+            self.assertNotIn(f"commits/{tre.C}", gh.asked, how)      # counted from the release, not from nothing
+
+    def test_the_record_says_a_failed_release_or_one_failed_before_the_gate_failed_and_never_blames_the_tell_job(self):
+        from tests import test_release_events as tre
+        for how in ENDINGS:
+            gh = tre.Hub([tre.run(1, tre.A, "failure", event="workflow_dispatch", triggering_actor=BOT)],
+                         {1: [tre.gate(1), tre.go(1), {"name": "production", "conclusion": "failure"}, tell(how)]})
+            found = tre.export(gh)
+            self.assertEqual([(e["type"], e.get("station")) for e in found], [("shipment.started", None), ("station.finished", "production")], how)
+            gh = tre.Hub([tre.run(1, tre.A, "failure", event="workflow_dispatch", triggering_actor=BOT)],
+                         {1: [{"name": "release / staging", "conclusion": "failure"}, tell(how)]})
+            self.assertEqual([(e["type"], e.get("station")) for e in tre.export(gh)], [("station.finished", "staging")], how)
+        gh = tre.Hub([tre.run(1, tre.A, "failure", event="workflow_dispatch", triggering_actor=BOT)], {1: [{"name": "release / staging", "conclusion": "skipped"}, tell("failure")]})
+        self.assertEqual(tre.export(gh), [])
+
+    def test_a_newer_timer_release_is_seen_by_the_watch_however_its_tell_job_ended(self):
+        from tests.test_release import GO, Hub, run_of
+        line = {"id": "api", "workflow": "deploy.yml", "watch": "release-watch.yml"}
+        older = run_of(ident=70, when="2026-01-01T00:00:00Z")
+        for how in ENDINGS:
+            for said in run_said(how):
+                newer = run_of(ident=77, when="2026-01-02T00:00:00Z", event="workflow_dispatch", triggering_actor=BOT, conclusion=said)
+                gh = Hub(runs=[older, newer], jobs={70: GO, 77: [*GO, tell(how)]})
+                self.assertTrue(watch.released_after(gh, line, "main", older, ""), (how, said))
+                self.assertIsNotNone(watch.let_go(gh, newer, line, "", True), (how, said))
+
+    def test_a_finished_watch_is_read_as_it_ended_whatever_its_tell_job_did(self):
+        class Jobs:
+            def __init__(self, jobs):
+                self.jobs, self.asked = jobs, []
+
+            def get(self, path):
+                self.asked.append(path)
+                return {"jobs": self.jobs}
+        for watched in ("success", "failure"):
+            for how in ENDINGS:
+                for said in ((watched,) if how in ("success", "skipped") else ("failure", "cancelled", "timed_out")):
+                    run = {"id": 50, "event": "workflow_dispatch", "triggering_actor": BOT, "conclusion": said}
+                    found = watch.watch_concluded(Jobs([{"name": "watch", "conclusion": watched}, tell(how)]), run)
+                    self.assertEqual(found, "failure" if watched == "failure" else (said if said == "success" else "success"), (watched, how, said))
+        # A watch that was itself cancelled stays cancelled; a watch no workflow token started is not read again.
+        run = {"id": 50, "event": "workflow_dispatch", "triggering_actor": BOT, "conclusion": "cancelled"}
+        self.assertEqual(watch.watch_concluded(Jobs([{"name": "watch", "conclusion": "cancelled"}, tell("skipped")]), run), "cancelled")
+        hub = Jobs([])
+        self.assertEqual(watch.watch_concluded(hub, {**run, "event": "workflow_run"}), "cancelled")
+        self.assertEqual(hub.asked, [])
+
+    def test_the_record_reads_an_undo_whose_tell_job_was_cancelled_or_ran_out_of_time(self):
+        from tests.test_watch_apart import Record, watch_run
+        from tests import test_release_events as tre
+        case = Record("test_a_release_undone_by_a_watch_of_its_own_is_released_then_undone")
+        for said in ("failure", "cancelled", "timed_out"):
+            watches = [{**watch_run(50, conclusion=said, event="workflow_dispatch"), "triggering_actor": BOT}]
+            found, _ = case.events([tre.run(1, tre.A)], {1: [tre.gate(1), tre.go(1)]}, watches, {50: "line=api outcome=undone run=1001"})
+            self.assertEqual([e["type"] for e in found], ["shipment.started", "shipment.landed", "shipment.rolled_back"], said)
+        # A cancelled watch run that no workflow token started is not read: it is not this job's doing.
+        found, gh = case.events([tre.run(1, tre.A)], {1: [tre.gate(1), tre.go(1)]}, [watch_run(50, conclusion="cancelled", event="workflow_run")],
+                                {50: "line=api outcome=undone run=1001"})
+        self.assertEqual([e["type"] for e in found], ["shipment.started", "shipment.landed"])
+
+    def test_the_tell_jobs_name_is_the_one_the_reusable_workflow_gives(self):
+        text = yaml.safe_load((ROOT / ".github/workflows/events-start.yml").read_text())
+        self.assertEqual([j["name"] for j in text["jobs"].values()], [release.TELL_JOB])
+        self.assertTrue(text[True]["workflow_call"]["inputs"]["factory_ref"]["required"])
+        self.assertNotIn("default", text[True]["workflow_call"]["inputs"]["factory_ref"])
+        steps = text["jobs"]["start"]["steps"]
+        self.assertTrue(all(isinstance(st.get("timeout-minutes"), int) and st["timeout-minutes"] <= 3 and st.get("continue-on-error") is True for st in steps))
+        for name in ("factory-release.yml", "factory-release-watch.yml"):
+            self.assertIn("tell", yaml.safe_load((ROOT / "starter" / name).read_text())["jobs"], name)
 
 if __name__ == "__main__":
     unittest.main()

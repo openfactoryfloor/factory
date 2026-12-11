@@ -250,10 +250,16 @@ def watches_apart(gh, line: dict, branch: str, limit: int) -> dict:
     on the releasing branch (`workflow_dispatch`, since 0.91.0), and those GitHub started because the release
     workflow finished (`workflow_run`, before), which run the default branch's copy whatever branch the release was
     on. A started watch writes the release run's id into its notice only after proving that run is the release."""
-    listed = gh.get(f"actions/workflows/{line['watch']}/runs?status=failure&per_page={limit}")
+    # A watch that ended badly fails its run; but the job that then starts the events workflow (release.telling) may
+    # itself be cancelled or run out of time, and the run is then not listed as failed. Runs that so ended are read too.
     found: dict = {}
-    for run in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or []:
-        if not isinstance(run, dict) or run.get("conclusion") != "failure" or type(run.get("id")) is not int \
+    listed = []
+    for how in ("failure", "cancelled", "timed_out"):
+        got = gh.get(f"actions/workflows/{line['watch']}/runs?status={how}&per_page={limit}")
+        listed += [r for r in (got.get("workflow_runs") if isinstance(got, dict) else None) or []
+                   if isinstance(r, dict) and r.get("conclusion") == how and (how == "failure" or release.may_have_told(r))]
+    for run in listed:
+        if run.get("conclusion") not in ("failure", "cancelled", "timed_out") or type(run.get("id")) is not int \
                 or not (run.get("event") == "workflow_run" or (run.get("event") == "workflow_dispatch" and run.get("head_branch") == branch)):
             continue
         jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs") or [] if isinstance(j, dict)]
@@ -271,9 +277,10 @@ def failed_at(jobs: list) -> str | None:
     """The one job of a run that failed, by its own name (what follows the last " / "), when there is exactly one
     and its name is plain. The name is the workflow file's, written by someone who may change the repository's
     automation. None when no job failed, several did, or the name is not plain: then nothing is guessed."""
-    names = [str(j.get("name") or "").rsplit(" / ", 1)[-1].strip() for j in jobs if isinstance(j, dict) and j.get("conclusion") == "failure"]
+    # The job that only starts the events workflow (release.telling) ran after the rest had ended: it is not counted.
+    names = [str(j.get("name") or "").rsplit(" / ", 1)[-1].strip() for j in jobs if isinstance(j, dict) and j.get("conclusion") == "failure" and not release.telling(j)]
     # The factory's own jobs (its gate, its watch) are not stations of the project's: what they said is read elsewhere.
-    return names[0] if len(names) == 1 and JOB_NAME.fullmatch(names[0]) and names[0] not in (release.GATE_JOB, "watch", "factory-events-start") else None
+    return names[0] if len(names) == 1 and JOB_NAME.fullmatch(names[0]) and names[0] not in (release.GATE_JOB, "watch") else None
 
 
 def release_events(out: Writer, gh, line: dict, branch: str, limit: int, requests_of=None) -> None:
@@ -323,14 +330,14 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int, request
     for run in sorted(runs, key=lambda r: r["run_number"]):
         jobs, gate, go, nothing = parts(run)
         if not gate:
-            if run.get("conclusion") == "failure" and failed_at(jobs):
+            if release.concluded(run, jobs) == "failure" and failed_at(jobs):
                 wanted.append((since, run["head_sha"]))
             continue
         if nothing:
             since = run["head_sha"]
             continue
         wanted.append((since, run["head_sha"]))
-        if go and run.get("conclusion") == "success":
+        if go and release.concluded(run, jobs) == "success":
             since = run["head_sha"]
     wanted = list(dict.fromkeys(wanted))
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(wanted) or 1)) as pool:
@@ -349,7 +356,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int, request
             # stopped by a station of the project's own (its trial run, say), and that is worth knowing: the work
             # it carried was sent back to wait. Nothing was released, and the gate still counts from where it did.
             broke = failed_at(jobs)
-            if run.get("conclusion") == "failure" and broke:
+            if release.concluded(run, jobs) == "failure" and broke:
                 link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
                 unreleased = carries(last, run["head_sha"])
                 out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "before-gate"), carries=unreleased, evidence=link,
@@ -380,7 +387,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int, request
                      actor={"kind": "person", **({"id": who} if who else {})} if by_hand else {"kind": "system"},
                      **({"reason": why} if why else {}))
         watched = apart.get(str(run["id"]))            # a watch in a workflow of its own, which ended badly
-        if run.get("conclusion") == "success":
+        if release.concluded(run, jobs) == "success":       # the job that only starts this workflow is passed over
             asked = sorted({n for change in unreleased for n in requests_of(change)}) if requests_of else []
             out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link,
                          data={**where, "factory": {"requests": asked}} if asked else where)

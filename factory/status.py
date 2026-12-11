@@ -308,6 +308,9 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 "review_skipped": review_skipped(pr, own),
                 "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)][:30], "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
                 "item": hoppers.built_for(pr, gh.repo),      # the request this was built for, when the builder built it
+                # Let through with no person as the factory's own lessons edit (lessons.merge_when_clean): the gate
+                # said so on its last version.
+                **({"lessons_alone": True} if lessons_alone(own, head) else {}),
                 # The tests of the version that is there now: "passed", "failed" (with the checks' names, which are
                 # the factory file's own), or None when there is no result yet or no checks station.
                 "tests": ("failed" if on_head[-1]["outcome"] == "failed" else "passed") if on_head else None,
@@ -373,6 +376,10 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     out["lines"] = releases.result()                    # begun above, beside the changes; what went wrong there is raised here
     told(progress, "hoppers")
     out["hoppers"] = waiting(gh, cfg, now, since, out["open"], [p for p in closed if p.get("merged_at")], kept)
+    if "lessons" in out and config.lessons_merge_when_clean(cfg):
+        # The trail: lessons edits that went in with no person, apart from those a person approved.
+        out["lessons"]["merge_when_clean"] = True
+        out["lessons"]["alone"] = [{"number": c["number"], "ended": c.get("ended"), "url": c.get("url")} for c in out["accepted"] if c.get("lessons_alone")]
     # Sending events (sinks.py): only when the factory file names a sink, what the newest sending run said.
     if (cfg.get("raw") or {}).get("events"):
         from . import sinks                              # loaded only when a sink is named: nothing more is loaded otherwise
@@ -656,6 +663,14 @@ def last_changed(gh, path: str) -> str | None:
     return when if isinstance(when, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", when) else None
 
 
+def lessons_alone(own: list[dict], head: str) -> bool:
+    """Was this version let through with no person as the factory's own lessons edit (lessons.merge_when_clean)? True
+    when the gate's last word on it is that (events: review.lessons_accepted)."""
+    said = [e for e in own if str((e.get("reason") or {}).get("code") or "").startswith("review.")
+            and str(((e.get("change") or {}).get("commit") or "")).lower() == head]
+    return bool(head) and bool(said) and said[-1]["reason"]["code"] == "review.lessons_accepted"
+
+
 def lessons_hopper(cfg: dict) -> str | None:
     """The id of the hopper requests for lessons go to, or None."""
     try:
@@ -701,6 +716,11 @@ def lessons_lines(learned: dict | None, now: str) -> list[str]:
             lines.append("  The automatic reviewer's send-backs are read for it only when that workflow is given the reviewer key (FACTORY_REVIEWER_KEY).")
     else:
         lines.append("  No hopper is marked `lessons: true`, so no request for lessons is opened: the file changes only by hand.")
+    if learned.get("merge_when_clean"):
+        alone = learned.get("alone") or []
+        lines.append("  A clean lessons edit from the factory's own request merges with no person (lessons.merge_when_clean)"
+                     + (": none in this report's days." if not alone else ". These went in with no person; each is undone by reverting its merge:"))
+        lines += [f"    #{a['number']}, merged {str(a.get('ended') or '')[:10]}, with no person." for a in alone[:LISTED]]
     return lines
 
 

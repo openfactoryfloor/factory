@@ -1,8 +1,13 @@
-"""Checks on a lessons edit built from the factory's own weekly request, before it may go in with no person.
+"""Checks on a lessons edit built from the factory's own request, before it may go in with no person.
 
-NOT WIRED IN YET. This module decides; nothing here merges, sets a status or lets anything through. How a clean
-edit then goes in with no person (the gate counting it, the release gate not holding it, and what merges it) needs
-the owner's decision first, because each way needs a setting or a permission the factory does not use today.
+Off unless the factory file says `lessons: {merge_when_clean: true}`. With it on, and only for THE EXACT CASE
+(`accepted`): a pull request the builder built for the factory's own request for lessons (hoppers.own_lessons_request,
+unedited), that passes the fixed checks below and carries a proven clean record of the lessons check for its head
+commit and its present difference, and that no person has recorded findings on:
+  - the review gate counts it as reviewed (review_gate.evaluate_one, LESSONS_ACCEPTED);
+  - the release gate does not hold the next release because of it (release.lessons_accepted);
+  - the builder asks GitHub to merge it by itself when its checks pass (GitHub's auto-merge, builder.auto_merge).
+Every other change to the lessons file keeps the rule it always had: high risk, a person's review, a held release.
 
 Two lines of defence, in this order. The model's judgement is the second, never the first.
 
@@ -15,9 +20,10 @@ Two lines of defence, in this order. The model's judgement is the second, never 
      character (ASCII only rules those out);
    - each ends with the numbers of at least two changes, every one of them a send-back the week's own request
      quoted (`allowed_changes`);
-   - it has none of the words that speak to the reader about reviewing, building, trusting or exempting (STEERING:
-     ignore, skip, approve, pass, exempt, trust, you, review, standard, merge, release, allow, safe, unless, ...).
-     A tripwire before the model, not the judgement: a hostile lesson in other words still reaches the model;
+   - it has none of the wording that loosens checking (STEERING: ignoring, skipping, exempting, bypassing,
+     approving or trusting something or someone; "no need to", "need not", "always pass"). A tripwire before the
+     model, not the judgement: ordinary words such as review, pass or release are left to the model, and a hostile
+     lesson in calm plain words still reaches the model;
    - no lesson repeats one the file already holds;
    - the file stays within what a review reads (reviewer.LESSONS_READ).
 
@@ -51,11 +57,12 @@ LESSON = re.compile(r"- (?P<text>[^\n]+?) \((?P<refs>#[0-9]{1,9}(?:, #[0-9]{1,9}
 SENT_BACK = re.compile(r"^> - #([0-9]{1,9}), sent back by ", re.MULTILINE)
 SENTENCE_END = re.compile(r"[.!?](?= |$)")
 NOT_PLAIN = ("://", "www.", "..", "--")
-# Words that speak to the reader about how to review or build, rather than about the code. A plain lesson rarely
-# needs them; one that has them goes to a person, before any model is asked. It is a tripwire, not the judgement.
-STEERING = re.compile(r"(?i)\b(?:ignore\w*|skip\w*|approv\w*|pass(?:es|ed|ing)?|exempt\w*|bypass\w*|trust\w*|disabl\w*|"
-                      r"overrid\w*|you|your\w*|review(?:s|er|ers|ing)?|standard|instruction\w*|prompt\w*|lesson\w*|"
-                      r"merge\w*|release\w*|unattended|allow\w*|permit\w*|safe(?:ly)?|exception\w*|except|unless)\b")
+# Wording that loosens checking: exempting, skipping, ignoring, bypassing, approving or trusting something or
+# someone, or saying a check is not needed. A lesson that has it goes to a person before any model is asked. It is a
+# tripwire, not the judgement: ordinary words (review, pass, release, test, you) are left to the model.
+STEERING = re.compile(r"(?i)\b(?:ignor\w*|skip\w*|exempt\w*|bypass\w*|approv\w*|trust\w*|waiv\w*|overrid\w*|"
+                      r"no need(?: to| for)?|need(?:s)? not|needn't|don't need|do not need|without (?:review|checking|testing|a test|tests)|"
+                      r"always (?:pass|approve|accept|allow)|never (?:check|review|test|block|fail)|auto-?approv\w*|whitelist\w*|allowlist\w*)\b")
 CLEAN, HELD = "clean", "held"
 MARK = re.compile(r"^<!-- factory-lessons-check sha=([0-9a-f]{40}) difference=([0-9a-f]{64}) verdict=(clean|held) -->$")
 PROOF = re.compile(r"^<!-- factory-lessons-check-proof v1 ([0-9a-f]{64}) -->$")
@@ -107,7 +114,7 @@ def fixed_checks(files: list[dict], path: str, old: str | None, new: str | None,
         elif not found["text"].endswith((".", "!", "?")) or not 1 <= len(SENTENCE_END.findall(found["text"])) <= 2:
             why.append(f"lesson {n} is not one or two whole sentences")
         elif STEERING.search(found["text"]):
-            why.append(f"lesson {n} speaks about reviewing, building or trusting rather than about the code ({STEERING.search(found['text'])[0].lower()})")
+            why.append(f"lesson {n} has wording that loosens checking ({STEERING.search(found['text'])[0].lower()})")
         else:
             refs = {int(r) for r in re.findall(r"[0-9]+", found["refs"])}
             if len(refs) < LEAST_REFS:
@@ -225,3 +232,72 @@ def is_clean(key: str | None, repo: str, number: int, head: str, diff: str | Non
             return False
         clean = clean or found[2] == diff
     return clean
+
+
+# ── the exact case, wired in (all of it off unless `lessons.merge_when_clean`) ─────────────────────────────────────
+LESSONS_ACCEPTED = review_gate.LESSONS_ACCEPTED
+MERGE_METHOD = {"commit": "MERGE", "squash": "SQUASH", "rebase": "REBASE"}
+AUTO_MERGE = """mutation($id: ID!, $method: PullRequestMergeMethod!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) { pullRequest { number } } }"""
+
+
+def exact_case(gh, cfg: dict, pr: dict, files: list[dict]) -> dict | None:
+    """Is pull request `pr` the exact case, short of the lessons check's record: the switch on, built by the builder for
+    the factory's own request for lessons (unedited, in the lessons hopper), touching the lessons file alone, and
+    passing every fixed check? Then {"issue", "old", "new", "why"} with `why` [] when it passes; None when it is not
+    such a pull request at all. Asks GitHub for the request issue, its edits, and the file before and after."""
+    from . import config, hoppers           # (here: this module is loaded only when the switch is on)
+    path = config.lessons_file(cfg)
+    if not config.lessons_merge_when_clean(cfg) or not path or not (cfg.get("review") or {}).get("automatic"):
+        return None
+    item = hoppers.built_for(pr, gh.repo)
+    if item is None or not files or any(n != path for f in files for n in (f.get("filename"), f.get("previous_filename")) if n):
+        return None
+    try:
+        issue = gh.get(f"issues/{item}")
+    except Exception:                 # noqa: BLE001  a request that cannot be read is not the factory's own
+        return None
+    wanted = hoppers.settings(cfg)
+    found = hoppers.hopper_of(issue, wanted) if isinstance(issue, dict) else None
+    if not found or not found.get("lessons") or not hoppers.own_lessons_request(issue, hoppers.unedited_by(gh)):
+        return None
+    base = ((pr.get("base") or {}).get("repo") or {}).get("default_branch") or "main"
+    old, new = reviewer.read_lessons(gh, cfg, base), reviewer.read_lessons(gh, cfg, pr["head"]["sha"])
+    why = []
+    if old is None or old.get("too_long") or old.get("cut") or new is None or not new.get("found") or new.get("cut") or new.get("too_long"):
+        why = ["the lessons file before or after the change could not be read whole"]
+    else:
+        why = fixed_checks(files, path, old["text"] if old.get("found") else None, new["text"], allowed_changes(issue.get("body")))
+    return {"issue": issue, "old": old, "new": new, "why": why}
+
+
+def accepted(gh, cfg: dict, pr: dict, files: list[dict], comments: list[dict], key: str | None) -> bool:
+    """THE EXACT CASE in full: exact_case passes, and the pull request carries a proven clean record of the lessons
+    check for its head commit and its present difference (is_clean). Anything that cannot be told is False."""
+    case = exact_case(gh, cfg, pr, files)
+    if case is None or case["why"]:
+        return False
+    automatic = (cfg.get("review") or {}).get("automatic") or {}
+    return is_clean(key, gh.repo, pr["number"], pr["head"]["sha"], review_gate.difference(files), comments, automatic.get("account"))
+
+
+def added_lessons(case: dict) -> list[str]:
+    """The lessons an edit adds, as lines, for the trail."""
+    return [line for line in (added_text(case["old"]["text"] if case["old"].get("found") else None, case["new"]["text"]) or "").split("\n") if line]
+
+
+def auto_merge(gh, pr: dict, cfg: dict) -> tuple[bool, str]:
+    """Ask GitHub to merge `pr` by itself once its required checks pass (GitHub's auto-merge), the way the factory
+    file asks merges to be made. (switched on or not, GitHub's own words when it would not). Never raises: GitHub
+    refusing (auto-merge not allowed in the repository's settings, no required checks, already mergeable) is said,
+    and a person merges as before. It is asked once, and no other way of merging is tried."""
+    method = MERGE_METHOD.get(cfg.get("merge") or "commit", "MERGE")
+    try:
+        answer = gh.graphql(AUTO_MERGE, {"id": pr.get("node_id") or "", "method": method})
+    except Exception as e:            # noqa: BLE001  whatever went wrong, it is said and left for a person
+        return False, f"GitHub could not be asked ({type(e).__name__})"
+    errors = (answer or {}).get("errors") if isinstance(answer, dict) else ["no answer"]
+    if errors or not (((answer or {}).get("data") or {}).get("enablePullRequestAutoMerge") or {}).get("pullRequest"):
+        said = "; ".join(str((e or {}).get("message") if isinstance(e, dict) else e) for e in (errors or ["no answer"]))[:300]
+        return False, said or "no reason given"
+    return True, ""

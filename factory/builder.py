@@ -506,6 +506,8 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
         raise BuilderError(f"GitHub would not open the pull request (status {e.code}), so nothing was left behind and the item is still waiting. "
                            + ("Check that the builder's token may open pull requests in this repository." if opener else
                               "Check the repository setting \"Allow GitHub Actions to create and approve pull requests\" (Settings, Actions, General).")) from e
+    if config.lessons_merge_when_clean(cfg) and only_lessons(cfg, picked["hopper"]):
+        merging(gh, opener, cfg, made, number, result["patch"])
     # A pull request opened with a workflow's own token starts no other workflow. So the project's checks are
     # started here, by name, and the review gate is run here, as the automatic reviewer's record step runs it.
     # With an account of its own the pull request starts them all itself, and nothing is started here.
@@ -523,6 +525,35 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
             ([f"could not start {', '.join(failed)} (each needs a `workflow_dispatch:` trigger): start {'them' if len(failed) > 1 else 'it'} by hand"] if failed else [])
             + (["the review gate did not finish: re-run it"] if code else [])) + ".")
     return said + "."
+
+
+def merging(gh, opener, cfg: dict, made: dict, item: int, patch: str) -> None:
+    """With `lessons.merge_when_clean` on, for a request from the lessons hopper just opened as pull request `made`:
+    ask GitHub to merge it by itself once its required checks pass, and leave the trail. Never raises. Only GitHub's
+    own auto-merge is asked, once, with the account that opened the pull request (so that the merge starts the
+    project's workflows as anybody's does); when GitHub will not, the pull request says so and waits for a person.
+    Whether it then merges with no person is for the review gate to decide: only the exact case passes there
+    (lesson_check.accepted)."""
+    from . import leftovers, lesson_check    # (here: loaded only when the switch is on)
+    number = made.get("number")
+    on, said = lesson_check.auto_merge(opener or gh, made, cfg)
+    added = [line[1:] for line in patch.split("\n") if line.startswith("+") and not line.startswith("+++") and line[1:].strip()]
+    quoted = [f"> - {leftovers.plain(line)}" for line in added[:lesson_check.MOST_ADDED + 2]]
+    try:
+        gh._request("POST", f"issues/{number}/comments", {"body": (
+            "**GitHub will merge this by itself** once its required checks pass. The review gate lets it through with no person only "
+            "when the lessons check finds the added lessons clean (`lessons.merge_when_clean`); otherwise it waits for a person's review, "
+            "as any change to the lessons file does.\n" if on else
+            "**This was not set to merge by itself.** GitHub would not switch on auto-merge for it. A person reviews and merges it, as "
+            "any change to the lessons file. GitHub said:\n> " + leftovers.plain(said) + "\n\nTo let these merge by themselves, allow "
+            "auto-merge in the repository's settings (Settings, General, Pull Requests) and require at least one check on the branch.\n")})
+        gh._request("POST", f"issues/{item}/comments", {"body": "\n".join([
+            f"Built as #{number}. The lessons it adds, as the builder wrote them, shown as plain text:", "", *quoted, "",
+            (f"If the lessons check finds them clean they go in with **no person** (`lessons.merge_when_clean`), and #{number} says so; "
+             "if not, a person decides. " if on else "A person decides whether they go in. ")
+            + f"To undo them after they are in, revert the merge of #{number}."])})
+    except urllib.error.HTTPError:
+        pass                             # the trail could not be written; the pull request itself still says what happened
 
 
 def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, start_with_pr, run, run_gate, opener) -> str:

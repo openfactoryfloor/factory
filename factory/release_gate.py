@@ -307,11 +307,15 @@ def split_holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = No
     return _plain([r for r in found if not r.get("judgement")]), _plain([r for r in found if r.get("judgement")])
 
 
-def _all_holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, workflow: str | None = None) -> list[dict]:
+def _all_holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = None, workflow: str | None = None,
+               accepted: str | None = None) -> list[dict]:
     gate, reasons = line["gate"], []
     every = list(dict.fromkeys(n for f in files for n in names(f)))
     fed = {n for f in files if any(risk.first_match(n, line["feeds"]) for n in names(f)) for n in names(f)}
-    rules = [n for n in every if n in rule_files(cfg)]
+    # `accepted`: the lessons file, when every change to it since the last release was the exact case the review
+    # gate let through with no person (release.lessons_accepted, lessons.merge_when_clean). Then it alone neither
+    # holds as a rule nor counts as high risk. Every other rule file, and every other reason, stands.
+    rules = [n for n in every if n in rule_files(cfg) and n != accepted]
     if rules:
         reasons.append(_reason("changed.rules", "the rules that judge changes were themselves changed", rules))
     # When the gate runs in a workflow (the caller says which), a change to any workflow or local action holds,
@@ -349,6 +353,10 @@ def _all_holds(line: dict, cfg: dict, files: list[dict], tier: dict | None = Non
     if tier is None and (cfg.get("review") or {}).get("judge"):
         return reasons + [_reason("risk.unknown", "the repository's judge decides the level of risk, and its answer was not handed over")]
     found = tier if tier is not None else risk.classify(files, cfg) if gate["risk"] else None
+    if found is not None and accepted and isinstance(found.get("reasons"), list):
+        kept = [r for r in found["reasons"] if not (isinstance(r, dict) and r.get("file") == accepted and r.get("rule") == risk.LESSONS_RULE)]
+        if len(kept) != len(found["reasons"]):
+            found = {**found, "reasons": kept, "review": found["review"] if kept else risk.CODE}
     if found is not None:
         given = risk_reasons(found)
         if given is None:
@@ -450,7 +458,8 @@ def _decide(line: dict, cfg: dict, facts: dict, tier: dict | None) -> dict:
         raise ValueError("the release workflow is not named as a plain path")
     # An open problem holds whatever changed. But the person who then decides whether to release by hand is told
     # everything that would have held it anyway: that the held changes touch the release's own scripts, say.
-    found = _all_holds(line, cfg, files, tier, workflow)
+    accepted = config.lessons_file(cfg) if facts.get("lessons_accepted") is True and config.lessons_merge_when_clean(cfg) else None
+    found = _all_holds(line, cfg, files, tier, workflow, accepted)
     kept, judged = _plain([r for r in found if not r.get("judgement")]), _plain([r for r in found if r.get("judgement")])
     if not mode:
         found = blocking + _plain(found)

@@ -319,8 +319,17 @@ def released_after(gh, line: dict, branch: str, run: dict, job: str) -> bool:
              and r.get("head_branch") == branch and r.get("event") in ("push", "workflow_dispatch")]
     # Without a releasing job named, only a run that succeeded can be a release (release.was_release): the others
     # cost no reading.
-    later = [r for r in later if job or r.get("conclusion") == "success"]
+    later = [r for r in later if job or r.get("conclusion") == "success" or release.may_have_told(r)]
     return any(let_go(gh, r, line, job, True) is not None for r in sorted(later, key=key, reverse=True))
+
+
+def watch_concluded(gh, run: dict):
+    """How a finished watch run ended, passing over the job that only starts the events workflow (release.concluded):
+    that job runs after the watch has ended, and its being cancelled or running out of time does not mean the watch
+    watched nothing to the end. Its jobs are read only when that job may have changed GitHub's conclusion."""
+    if not release.may_have_told(run):
+        return run.get("conclusion")
+    return release.concluded(run, (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs") or [])
 
 
 def watched_already(gh, line: dict, branch: str, run: dict, own: str, required: bool) -> dict | None:
@@ -357,7 +366,7 @@ def watched_already(gh, line: dict, branch: str, run: dict, own: str, required: 
         made = stamp(other.get("created_at"))
         if not made or made < began:
             continue
-        if other.get("status") == "completed" and (other.get("conclusion") not in ("success", "failure") or (stamp(other.get("updated_at")) or "") < ended):
+        if other.get("status") == "completed" and (watch_concluded(gh, other) not in ("success", "failure") or (stamp(other.get("updated_at")) or "") < ended):
             continue
         return other
     return None

@@ -83,7 +83,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import __version__, events, keep, review_gate, sentences
+from . import __version__, config, events, keep, review_gate, sentences
 
 MAX_SINKS = 10                   # sinks read from the factory file; more are refused
 TRIES = 3                        # for one event to one sink, before that sink is left for this run
@@ -1063,6 +1063,60 @@ def taken_in_jobs(gh, memory: Memory, found: list[dict], made: dict, sinks: list
 
 
 RELEASE_WAIT_MOST = 90           # seconds `send --releases` may wait for a release's newest event to settle
+AFTER_RUN_MOST = 600             # seconds `send --after-run` waits for the run that started it to finish
+AFTER_RUN_EVERY = 10             # seconds between asks of whether it has
+SWEEP_WORKFLOW = "factory-events.yml"
+
+
+def start_sweep(gh, environ) -> str:
+    """From a release or watch job started by a workflow's own token (the batching timer's release, the watch the
+    release starts): GitHub starts no `workflow_run` for such a run, so the events workflow is started here, by
+    `workflow_dispatch`, handed this run's id to wait for. Only when the factory file names a sink, only the
+    project's own events workflow (SWEEP_WORKFLOW), on the default branch, with nothing taken from a pull request or
+    an issue. Whatever goes wrong is said, never raised: the six-hourly sweep is the net. Returns what to print."""
+    run = str(environ.get("GITHUB_RUN_ID") or "")
+    if not re.fullmatch(r"[0-9]{1,20}", run):
+        return "Not in a GitHub Actions run: nothing to start."
+    try:
+        cfg = config.parse(gh._request("GET", f"contents/{config.FILE}", accept="application/vnd.github.raw+json").decode("utf-8", "replace"))
+    except Exception:                                    # noqa: BLE001
+        return f"{config.FILE} could not be read on the default branch: the events workflow was not started."
+    if not named(cfg):
+        return "The factory file names no sink under `events:`: nothing to tell, and nothing was started."
+    try:
+        branch = str((gh.get("") or {}).get("default_branch") or "")
+    except Exception:                                    # noqa: BLE001
+        branch = ""
+    if not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", branch):
+        return "The repository's default branch could not be read: the events workflow was not started."
+    try:
+        gh._request("POST", f"actions/workflows/{SWEEP_WORKFLOW}/dispatches", {"ref": branch, "inputs": {"after_run": run}})
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return f"There is no {SWEEP_WORKFLOW} on the default branch: nothing was started (docs/EVENTS.md, sending events out)."
+        if e.code == 422:
+            return (f"{SWEEP_WORKFLOW} does not take `after_run`: copy the newer starter/factory-events.yml to have this run's events told now. "
+                    "The six-hourly sweep tells them meanwhile.")
+        return f"GitHub refused to start {SWEEP_WORKFLOW} (HTTP {e.code}); the six-hourly sweep tells what this run did."
+    except Exception:                                    # noqa: BLE001
+        return f"{SWEEP_WORKFLOW} could not be started just now; the six-hourly sweep tells what this run did."
+    return f"Started {SWEEP_WORKFLOW} on {branch}, to tell what run {run} did once it has finished."
+
+
+def finished(gh, run: str, wait, clock=time.monotonic) -> bool:
+    """Wait (AFTER_RUN_MOST seconds at most) until run `run` of this repository has finished. True when it has."""
+    if not re.fullmatch(r"[0-9]{1,20}", str(run or "")):
+        return False
+    began = clock()
+    while True:
+        try:
+            if (gh.get(f"actions/runs/{run}") or {}).get("status") == "completed":
+                return True
+        except Exception:                                # noqa: BLE001 - not known: wait on, within the bound
+            pass
+        if clock() - began + AFTER_RUN_EVERY > AFTER_RUN_MOST:
+            return False
+        wait(AFTER_RUN_EVERY)
 
 
 def releases_waiting(gh, cfg: dict, place, values, now: datetime.datetime, limit: int) -> list[dict]:
@@ -1078,13 +1132,19 @@ def releases_waiting(gh, cfg: dict, place, values, now: datetime.datetime, limit
 
 def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
         context: str | None = None, now: datetime.datetime | None = None, post=None, sleep=None, ticks=None,
-        releases_only: bool = False, wait=None) -> tuple[int, list[str]]:
+        releases_only: bool = False, wait=None, after_run: str | None = None, clock=None) -> tuple[int, list[str]]:
     """`send`, the sweep, from the factory file to the lines it prints: (exit code, lines). With no sink named,
     GitHub is not read and nothing is kept. A sink's failure is not a failure of the command; GitHub's is (code 2),
     and then nothing is sent. What the jobs sent themselves is learnt first (`taken_in_jobs`), and not sent again."""
     values = secret_values(environ)
     if not named(cfg):
         return 0, ["The factory file names no sink under `events:`, so nothing was sent."]
+    if releases_only and wait is not None and after_run:
+        # Started by a release or watch run that was itself started by a workflow's own token: its events are
+        # written from the run once it has finished, so that is waited for first (and the time budget and the
+        # clock start after it).
+        if not finished(gh, after_run, wait, clock or time.monotonic):
+            return 0, [f"Run {str(after_run)[:20]} did not finish within {AFTER_RUN_MOST // 60} minutes; the six-hourly sweep tells what it did."]
     began = (ticks or time.monotonic)()             # the time budget counts reading GitHub too
     now = now or datetime.datetime.now(datetime.timezone.utc)
     made: dict = {}

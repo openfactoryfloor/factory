@@ -99,7 +99,7 @@ What cannot be found out is handed to the rules as not known, which holds, and i
 The gate keeps no record of its own, and believes nobody else's. It asks GitHub for the recent runs of **the workflow it is running in**, and takes the newest earlier one that GitHub says was a release:
 
 - a run of this same workflow file, in this repository, on the releasing branch, started by a push or by hand;
-- that has finished, and **succeeded as a whole**;
+- that has finished, and **succeeded as a whole** (passing over the one job that only starts the events workflow, `factory-events-start`, which runs after the release has ended: see [EVENTS.md](EVENTS.md));
 - in which the job `factory-release-gate-go (<line>)` succeeded, once, beside the gate's own job. That job is part of Open Factory Floor's reusable workflow and runs only when the gate has said go, or that nothing on the line needed releasing. In a run where the gate held, it is skipped.
 
 So a held run is not a release, a run whose production failed is not a release, and a release started by hand is one. Nobody can write a run as they can write a note: GitHub makes it. And nothing in the factory file says which runs count, so a merged change to the settings cannot change it.

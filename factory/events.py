@@ -330,14 +330,14 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int, request
     for run in sorted(runs, key=lambda r: r["run_number"]):
         jobs, gate, go, nothing = parts(run)
         if not gate:
-            if release.concluded(run, jobs) == "failure" and failed_at(jobs):
+            if release.concluded(run, (jobs_of[run["id"]] or {}).get("jobs")) == "failure" and failed_at(jobs):
                 wanted.append((since, run["head_sha"]))
             continue
         if nothing:
             since = run["head_sha"]
             continue
         wanted.append((since, run["head_sha"]))
-        if go and release.concluded(run, jobs) == "success":
+        if go and release.concluded(run, (jobs_of[run["id"]] or {}).get("jobs")) == "success":
             since = run["head_sha"]
     wanted = list(dict.fromkeys(wanted))
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(wanted) or 1)) as pool:
@@ -356,7 +356,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int, request
             # stopped by a station of the project's own (its trial run, say), and that is worth knowing: the work
             # it carried was sent back to wait. Nothing was released, and the gate still counts from where it did.
             broke = failed_at(jobs)
-            if release.concluded(run, jobs) == "failure" and broke:
+            if release.concluded(run, (jobs_of[run["id"]] or {}).get("jobs")) == "failure" and broke:
                 link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
                 unreleased = carries(last, run["head_sha"])
                 out.add_line("station.finished", run.get("updated_at"), line["id"], (run["id"], "before-gate"), carries=unreleased, evidence=link,
@@ -387,7 +387,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int, request
                      actor={"kind": "person", **({"id": who} if who else {})} if by_hand else {"kind": "system"},
                      **({"reason": why} if why else {}))
         watched = apart.get(str(run["id"]))            # a watch in a workflow of its own, which ended badly
-        if release.concluded(run, jobs) == "success":       # the job that only starts this workflow is passed over
+        if release.concluded(run, (jobs_of[run["id"]] or {}).get("jobs")) == "success":       # the job that only starts this workflow is passed over
             asked = sorted({n for change in unreleased for n in requests_of(change)}) if requests_of else []
             out.add_line("shipment.landed", run.get("updated_at"), line["id"], (run["id"], "landed"), shipment=shipment, evidence=link,
                          data={**where, "factory": {"requests": asked}} if asked else where)

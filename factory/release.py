@@ -190,6 +190,7 @@ def nothing(jobs, line_id: str) -> bool:
                for j in (jobs if isinstance(jobs, list) else []))
 
 
+JOBS_PAGE = 100                     # the jobs read of a run: one page, GitHub's largest
 TELL_JOB = "factory-events-start"   # the job of .github/workflows/events-start.yml, which only starts the events workflow
 
 
@@ -218,8 +219,14 @@ def concluded(run, jobs):
     """How the run ended, passing over the job that only starts the events workflow (`telling`): GitHub's
     conclusion, except when that job ended otherwise than in success and every other job of the newest attempt
     succeeded or was skipped (then "success"), or one of them failed (then "failure"). A time limit, a cancel or a
-    lost machine in that job then changes nothing the gate, the record or the watch read."""
+    lost machine in that job then changes nothing the gate, the record or the watch read.
+
+    `jobs` must be GitHub's list exactly as read, one page of JOBS_PAGE. GitHub's own conclusion is overridden only
+    when every job of the run is provably in it: a full page may have left jobs out (a failed production among
+    them), and then GitHub's word stands, which errs towards not counting a release."""
     said = run.get("conclusion") if isinstance(run, dict) else None
+    if not isinstance(jobs, list) or len(jobs) >= JOBS_PAGE:
+        return said
     newest = newest_attempt(run, jobs)
     if not any(telling(j) and j.get("conclusion") not in ("success", "skipped") for j in newest):
         return said

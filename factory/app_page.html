@@ -181,7 +181,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   /* The history bar. */
   #history { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 22px; background: var(--card); border-top: 1px solid var(--rule); }
   #history input[type=range] { flex: 1 1 260px; accent-color: var(--accent); }
-  #when { font: 600 13px var(--mono); min-width: 14ch; }
+  #when { font: 600 13px var(--mono); min-width: 16ch; }
   /* What the step was, in words: two lines at most (its title has all of it), so the bar keeps its height while the history plays. */
   #what { flex: 1 1 100%; font-size: 13.5px; color: var(--ink); min-height: 1.45em; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   @media (max-width: 900px) { #what { min-height: 2.9em; } }
@@ -299,7 +299,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   /* The playback bar, under the map: the page's own history bar, laid out as a clock and a slider. */
   [data-drawing="transit"] #history { position: static; margin: 4px 64px 0; border: 1px solid var(--rule); border-radius: 12px; padding: 8px 16px 6px; gap: 2px 12px; }
   [data-drawing="transit"] #play { min-height: 44px; min-width: 88px; border: 0; border-radius: 8px; background: var(--plate); color: var(--plate-ink); font-weight: 600; }
-  [data-drawing="transit"] #when { font: 600 18px var(--mono); min-width: 0; }
+  [data-drawing="transit"] #when { font: 600 18px var(--mono); min-width: 16ch; }      /* room for "Sun 13 Dec 08:55", so the slider does not shift as a replay crosses into today */
   [data-drawing="transit"] #scrubbox { display: block; position: relative; flex: 1 1 240px; min-width: 160px; height: 58px; }
   [data-drawing="transit"] #live { min-height: 44px; padding: 0 16px; border-radius: 8px; font-weight: 500; } [data-drawing="transit"] #back, [data-drawing="transit"] #fwd { min-height: 44px; min-width: 40px; font-size: 18px; border-radius: 8px; }
   [data-drawing="transit"] #scrub { width: 100%; height: 36px; margin: 0; accent-color: var(--tr-line-main); }
@@ -450,6 +450,16 @@ const PLACES = [[/^Where changes are built$/, () => "built"], [/^The tests$/, ()
   [/^Station (.+) on line (.+)$/, m => "station|" + m[2] + "|" + m[1]], [/^What has been released on line (.+)$/, m => "completed|" + m[1]]];
 const placeFor = label => { for (const [re, to] of PLACES) { const m = re.exec(label); if (m) return to(m); } return null; };
 const whenWords = t => { const d = new Date(t); return d.toLocaleDateString([], {day: "numeric", month: "short"}) + " " + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}); };
+// A moment of the history as the playback bar says it, in the viewer's own time and words: never a bare time unless
+// it is today's, so that a replay of days ago is not taken for today. In full (the clock, and what is read out):
+// "Today 13:29", "Thu 11 Dec 13:29", and the year when it is not this year's, "Thu 11 Dec 2025 13:29". Compact (the
+// slider's two ends, the header): "13:29" today, else "11 Dec 13:29" or "11 Dec 2025 13:29". `now` and `locale` are
+// for the tests: the page leaves them out.
+function dayTime(t, compact, now, locale) {
+  const d = new Date(t), n = now == null ? new Date() : new Date(now), time = d.toLocaleTimeString(locale || [], {hour: "2-digit", minute: "2-digit"});
+  if (d.toDateString() === n.toDateString()) return compact ? time : "Today " + time;
+  return d.toLocaleDateString(locale || [], {weekday: compact ? undefined : "short", day: "numeric", month: "short", year: d.getFullYear() === n.getFullYear() ? undefined : "numeric"}) + " " + time;
+}
 function openAny(k) {
   // A change named in the history: as it is now when the reading still has it, otherwise from what was kept.
   const c = state && [...(state.open || []), ...(state.accepted || []), ...(state.closed || [])].find(x => x.number === k);
@@ -1860,7 +1870,7 @@ document.getElementById("foldall").addEventListener("click", e => {
 });
 function words() {
   const then = at != null && past && past.steps.length, when = document.getElementById("when"), what = document.getElementById("what"), scrub = document.getElementById("scrub");
-  if (then) { const s = past.steps[at]; when.textContent = new Date(s.when).toLocaleString([], {weekday: "short", hour: "2-digit", minute: "2-digit"}); what.textContent = "Step " + (at + 1) + " of " + past.steps.length + ": " + sentence(s); }
+  if (then) { const s = past.steps[at]; when.textContent = dayTime(s.when); what.textContent = "Step " + (at + 1) + " of " + past.steps.length + ": " + sentence(s); }
   else { when.textContent = "now"; what.textContent = past ? (past.steps.length ? plural(past.steps.length, "step") + " recorded since " + new Date(past.from).toLocaleDateString([], {weekday: "long", day: "numeric", month: "short"}) + ". Press play to watch them run, read them below, or click anything in the drawing to see it in full." : "Nothing has happened in the last " + plural(past.days, "day") + ".") : ""; }
   what.title = what.textContent;                           // all of it, where two lines were not enough
   document.getElementById("history").hidden = !past && !loadingNow();      // while loading it holds its place, waiting
@@ -2648,22 +2658,22 @@ function trStepAt(seconds) {
 function transitWords() {
   if (!tr) return;
   const then = at != null && at >= 0 && past && past.steps.length, play = document.getElementById("play");
-  const hm = t => new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}), when = document.getElementById("when"), scrub = document.getElementById("scrub");
+  const when = document.getElementById("when"), scrub = document.getElementById("scrub");
   play.textContent = playing ? "Pause" : "Play";
   const shown = then ? past.steps[at].when : state ? state.as_of : null;
-  when.textContent = shown ? hm(shown) : "";
+  when.textContent = shown ? dayTime(shown) : "";       // always with its day: "Today 13:29", "Thu 11 Dec 13:29"
   const from = document.getElementById("from"), to = document.getElementById("to");
   from.hidden = to.hidden = !past || !past.steps.length;
   if (past && past.steps.length) {
     const span = trTimes();
-    from.textContent = hm(span.from); to.textContent = hm(span.to);
+    from.textContent = dayTime(span.from, true); to.textContent = dayTime(span.to, true);
     scrub.min = "0"; scrub.max = String(Math.round((span.to - span.from) / 1000)); scrub.step = "1";
     scrub.value = String(then ? Math.round((Date.parse(past.steps[at].when) - span.from) / 1000) : scrub.max);
-    scrub.setAttribute("aria-valuetext", then ? "showing " + hm(past.steps[at].when) + ", step " + (at + 1) + " of " + past.steps.length : "now");
+    scrub.setAttribute("aria-valuetext", then ? "showing " + dayTime(past.steps[at].when) + ", step " + (at + 1) + " of " + past.steps.length : "now");
   }
   const showing = document.getElementById("showing"), asof = document.getElementById("asof");
   showing.hidden = !then; asof.hidden = !!then;
-  if (then) { showing.replaceChildren("showing ", el("span", "tr-mono", hm(past.steps[at].when)), " · not live"); showing.title = "Your project as it was then: “Back to now” returns to the present."; }
+  if (then) { showing.replaceChildren("showing ", el("span", "tr-mono", dayTime(past.steps[at].when, true)), " · not live"); showing.title = "Your project as it was then: “Back to now” returns to the present."; }
   trMarks();
 }
 let trMarked = "";
@@ -2693,8 +2703,8 @@ function trMarks() {
   for (const m of marks) { const t = el("span", "tr-tick" + cls(m.s.step)); t.style.left = pos(m.x); t.setAttribute("aria-hidden", "true"); box.append(t); }
   const buttons = groups.map((g, k) => {
     const b = el("button", "tr-mark" + cls(g.kind), g.words); b.type = "button"; b.tabIndex = k ? -1 : 0;
-    b.style.left = pos(g.x); b.title = g.marks.map(m => sentence(m.s)).join("\n");
-    b.setAttribute("aria-label", "Go to " + g.words + ", " + new Date(past.steps[g.step].when).toLocaleString());
+    b.style.left = pos(g.x); b.title = g.marks.map(m => dayTime(m.s.when, true) + ": " + sentence(m.s)).join("\n");
+    b.setAttribute("aria-label", "Go to " + g.words + ", " + dayTime(past.steps[g.step].when));
     b.addEventListener("click", () => jump(g.step));
     b.addEventListener("keydown", e => { const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (!d) return; e.preventDefault(); const next = buttons[(k + d + buttons.length) % buttons.length]; b.tabIndex = -1; next.tabIndex = 0; next.focus(); });
     box.append(b); return b;

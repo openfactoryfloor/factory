@@ -384,7 +384,7 @@ class Looks(unittest.TestCase):
 
     def test_while_the_past_is_shown_the_header_says_so(self):
         words = function("transitWords")
-        self.assertIn('showing.replaceChildren("showing ", el("span", "tr-mono", hm(past.steps[at].when)), " · not live");', words)
+        self.assertIn('showing.replaceChildren("showing ", el("span", "tr-mono", dayTime(past.steps[at].when, true)), " · not live");', words)
         self.assertIn("showing.hidden = !then; asof.hidden = !!then;", words)
         self.assertIn('<span id="showing" hidden></span><span id="asof"></span>', PAGE)
 
@@ -918,6 +918,59 @@ class Moves(unittest.TestCase):
                 self.assertIn("sent back", g["words"], g)
             elif "binned" in g["kinds"]:
                 self.assertIn("binned", g["words"], g)
+
+
+@unittest.skipUnless(NODE, "no node here to run the page's own functions")
+class Dated(unittest.TestCase):
+    """The playback bar never shows a bare time for a moment that is not today's: a replay of days ago was taken for
+    today's. Every time the bar shows or reads out carries its day (dayTime), in the viewer's own time zone."""
+
+    DRIVER = """
+    console.log(JSON.stringify(given.cases.map(c => dayTime(c[0], c[1], c[2], c[3]))));
+    """
+
+    @staticmethod
+    def said(zone, cases):
+        script = function("dayTime") + "\nconst given = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n" + Dated.DRIVER
+        done = subprocess.run([NODE, "-e", script], input=json.dumps({"cases": cases}), capture_output=True, text=True, timeout=60, env={"TZ": zone, "PATH": ""})
+        if done.returncode:
+            raise AssertionError(done.stderr[-3000:])
+        return json.loads(done.stdout)
+
+    def test_today_another_day_and_another_year(self):
+        now = "2026-12-14T15:00:00Z"
+        cases = [[t, compact, now, "en-GB"] for t in ("2026-12-14T13:29:00Z", "2026-12-11T13:29:00Z", "2025-12-11T13:29:00Z") for compact in (False, True)]
+        self.assertEqual(self.said("Europe/London", cases),
+                         ["Today 13:29", "13:29", "Fri 11 Dec 13:29", "11 Dec 13:29", "Thu, 11 Dec 2025 13:29", "11 Dec 2025 13:29"])
+        # In the viewer's own words: the month by name, so the day and the month are never mistaken for each other.
+        # (Only the day is held here: how a 12-hour clock spaces its "PM" differs between versions of Node's ICU.)
+        full, compact = self.said("America/New_York", [["2026-12-11T18:29:00Z", False, now, "en-US"], ["2026-12-11T18:29:00Z", True, now, "en-US"]])
+        self.assertTrue(full.startswith("Fri, Dec 11 01:29"), full)
+        self.assertTrue(compact.startswith("Dec 11 01:29"), compact)
+
+    def test_across_midnight(self):
+        now = "2026-12-14T00:10:00Z"
+        self.assertEqual(self.said("UTC", [["2026-12-13T23:50:00Z", False, now, "en-GB"], ["2026-12-14T00:05:00Z", False, now, "en-GB"], ["2026-12-13T23:50:00Z", True, now, "en-GB"]]),
+                         ["Sun 13 Dec 23:50", "Today 00:05", "13 Dec 23:50"])
+        # Just after the new year, last night is last year's, and says so.
+        self.assertEqual(self.said("UTC", [["2026-12-31T23:50:00Z", False, "2027-01-01T00:30:00Z", "en-GB"]]), ["Thu, 31 Dec 2026 23:50"])
+
+    def test_today_is_the_viewers_own_day(self):
+        # One moment, one reading: in London it was late last night; in Auckland it is earlier today.
+        cases = [["2026-12-13T23:30:00Z", False, "2026-12-14T08:00:00Z", "en-GB"]]
+        self.assertEqual(self.said("Europe/London", cases), ["Sun 13 Dec 23:30"])
+        self.assertEqual(self.said("Pacific/Auckland", cases), ["Today 12:30"])
+
+    def test_the_bar_says_every_moment_with_its_day(self):
+        words = function("transitWords")
+        self.assertNotIn("toLocaleTimeString", words)
+        for said in ('when.textContent = shown ? dayTime(shown) : "";', "from.textContent = dayTime(span.from, true); to.textContent = dayTime(span.to, true);",
+                     '"showing " + dayTime(past.steps[at].when) + ", step "'):
+            self.assertIn(said, words)
+        marks = function("trMarks")
+        self.assertIn('"Go to " + g.words + ", " + dayTime(past.steps[g.step].when)', marks)
+        self.assertIn('dayTime(m.s.when, true) + ": " + sentence(m.s)', marks)
+        self.assertIn("when.textContent = dayTime(s.when);", function("words"))      # the factory drawing's bar too
 
 
 if __name__ == "__main__":

@@ -83,6 +83,9 @@ STARTER_DIFFERENCES = [
 # organisation (docs/AUTOMATIC_REVIEWER.md, "No stored credential"). Copy it to `.github/workflows/factory-reviewer.yml`
 # in your repository, in place of starter/factory-reviewer.yml.
 """),
+    ("""# 40-character commit id of the Open Factory Floor version you are adopting: one later than v0.76.0, to be started as below.
+""", """# 40-character commit id of the Open Factory Floor version you are adopting: v0.119.0 or later.
+"""),
     ("""#   3. One repository secret for the model: CLAUDE_CODE_OAUTH_TOKEN (a Claude subscription, from
 #      `claude setup-token`) or ANTHROPIC_API_KEY. Keep the line below that matches and delete the other.
 """, """#   3. In place of a secret for the model, four repository VARIABLES (Settings, Secrets and variables, Actions,

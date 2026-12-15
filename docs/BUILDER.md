@@ -47,7 +47,7 @@ The starter runs hourly and whenever you start it by hand, optionally for one it
 
 ### A token from a token address
 
-Instead of a stored `FACTORY_BUILDER_TOKEN`, the builder can be handed a short-lived token each time it runs, by an address that someone hosts for you (a hosted Open Factory Floor service can offer one; anybody can run one). It is a second workflow you opt into by its `uses:` line: copy `starter/factory-builder-with-pass.yml` in place of `starter/factory-builder.yml`, and write your address in it. Nothing changes for a project that keeps `builder.yml`.
+Instead of a stored `FACTORY_BUILDER_TOKEN`, the builder can be handed a short-lived token each time it runs, by an address that someone hosts for you (a hosted Open Factory Floor service can offer one; anybody can run one). It is a second workflow you opt into by its `uses:` line (from 0.118.0): copy `starter/factory-builder-with-pass.yml` in place of `starter/factory-builder.yml`, and write your address in it. Nothing changes for a project that keeps `builder.yml`.
 
 `.github/workflows/builder-with-pass.yml` is `builder.yml` with exactly these differences (a test holds them):
 
@@ -65,7 +65,8 @@ The identity token is asked for with the address itself as its audience and sent
 - the repository (by its number) is one it serves, and its owner wants this;
 - the run is on the repository's default branch (`ref`), from the event `schedule` or `workflow_dispatch`, on a GitHub-hosted runner;
 - the calling workflow (`workflow_ref`) is the builder's starter file on that default branch;
-- the job's workflow (`job_workflow_ref`) is this project's `.github/workflows/builder-with-pass.yml`, and `job_workflow_sha` is a release commit of it that the host knows. Trust only commits of this workflow that run their own commit, as point 2 says (never `builder.yml`, whose jobs run whatever `factory_ref` a caller names), and never a commit by its ref alone: a commit id that only a fork holds can be named through this repository's address.
+- a check request (the body `{"check":true}`) has its token verified in full, exactly as a request for a token, is handed nothing, and uses the token up like any other: one use per token, counted;
+- the job's workflow (`job_workflow_ref`) is this project's `.github/workflows/builder-with-pass.yml`, and `job_workflow_sha` is a release commit of it that the host knows. Trust only commits of this workflow that run their own commit, as point 2 says (never `builder.yml`, whose jobs run whatever `factory_ref` a caller names), and never a commit by its ref alone: a commit id that only a fork holds can be named through this repository's address. A copy of the workflow kept anywhere else can leave out the step that finds its own commit, so a host checks the workflow's repository and commit itself, and never takes a token's word that the step ran.
 
 What it hands out should be the least the builder needs: a token for that one repository, with **Contents** and **Pull requests**, read and write (it pushes the `factory/item-<number>` branch and opens the pull request, and with `lessons.merge_when_clean` asks GitHub to merge the lessons edit), lasting at most an hour; never **Workflows**, **Administration** or **Secrets**. Pushing a branch that changed a workflow file is then refused by GitHub itself, on top of the builder's own refusal. Like a stored token, the handed token stays in the job's checkout settings until the job ends.
 

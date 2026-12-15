@@ -19,10 +19,6 @@ name: builder
 # it. Without one it opens the pull request with the workflow's token, which needs the repository setting "Allow
 # GitHub Actions to create and approve pull requests", and GitHub then holds that pull request's own workflow runs
 # until a person approves them, every time. Pin `uses:` and `factory_ref` to the same full commit id.
-#
-# OR A TOKEN ADDRESS (`token_address`, docs/BUILDER.md, "A token from a token address"): the record job asks GitHub for
-# its identity token, with that address as the audience, sends it there and nowhere else, and is handed a short-lived
-# token in return, masked in the log at once. A stored `builder_token` wins when both are given. Off unless set.
 
 on:
   workflow_call:
@@ -45,13 +41,6 @@ on:
         default: ""
       model:
         description: The model to ask, as a full model id. Empty uses the program's default.
-        type: string
-        default: ""
-      token_address:
-        description: >-
-          An https address that hands the builder a short-lived token in exchange for this job's GitHub identity token
-          (docs/BUILDER.md, "A token from a token address"). Write it in your workflow file; never pass it from a run's
-          inputs. Empty, or a builder_token given: not used.
         type: string
         default: ""
     secrets:
@@ -136,9 +125,6 @@ jobs:
       issues: write
       actions: write
       statuses: write
-      id-token: write            # only for a token address: GitHub's identity token for this job, asked for only then
-    env:
-      HAS_BUILDER_TOKEN: ${{ secrets.builder_token != '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
@@ -146,21 +132,11 @@ jobs:
           ref: ${{ inputs.factory_ref }}
           path: factory
           persist-credentials: false
-      - name: Get the builder's token from its token address
-        id: pass
-        # Only with an address and no stored token. It sends this job's identity token to that one address, masks
-        # what comes back, and gives it to the steps below; anything amiss is a warning, and the workflow's own token.
-        if: inputs.token_address != '' && env.HAS_BUILDER_TOKEN != 'true'
-        working-directory: factory
-        env:
-          ADDRESS: ${{ inputs.token_address }}
-        run: |
-          python3 -m factory.builder_pass --address "$ADDRESS"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: work
-          token: ${{ secrets.builder_token || steps.pass.outputs.token || github.token }}       # the branch is pushed as whoever this is
+          token: ${{ secrets.builder_token || github.token }}       # the branch is pushed as whoever this is
       - name: Install PyYAML, by hash, as a prebuilt wheel only
         working-directory: factory
         run: |
@@ -169,7 +145,7 @@ jobs:
         working-directory: factory
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          FACTORY_BUILDER_TOKEN: ${{ secrets.builder_token || steps.pass.outputs.token }}
+          FACTORY_BUILDER_TOKEN: ${{ secrets.builder_token }}
           RESULT: ${{ needs.build.outputs.result }}
           BRANCH: ${{ github.event.repository.default_branch }}
           START: ${{ inputs.start }}

@@ -6,8 +6,7 @@
 # 40-character commit id of the Open Factory Floor version you are adopting (v0.27.0 or later). It also needs:
 #   1. In factory.yml: a hopper that says `pick_up: agent` (or a `builder.go` label) and a `bin.label`.
 #   2. An account for the builder to open pull requests as: a repository secret FACTORY_BUILDER_TOKEN (BUILDER.md
-#      says what kind of token), or, where a host offers one, a `token_address` below instead (BUILDER.md, "A token
-#      from a token address"). Without either, switch on the repository setting "Allow GitHub Actions to create and
+#      says what kind of token). Without it, switch on the repository setting "Allow GitHub Actions to create and
 #      approve pull requests", and expect to approve the tests on every built change by hand.
 #   3. One repository secret for the model: CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. Keep the line that matches.
 #   4. Only without FACTORY_BUILDER_TOKEN: `start`, the file names of your test workflows, each with a
@@ -37,14 +36,12 @@ jobs:
       actions: write
       statuses: write
       checks: read
-      id-token: write            # used only with a token_address; the builder's record job asks for it from the version that has one
     uses: openfactoryfloor/factory/.github/workflows/builder.yml@COMMIT
     with:
       factory_ref: COMMIT
       item: ${{ inputs.item }}
       start: tests.yml
       start_with_pr: factory-reviewer.yml
-      # token_address: https://HOST/PATH     # a host's token address, written here, never taken from a run's inputs
     secrets:
       builder_token: ${{ secrets.FACTORY_BUILDER_TOKEN }}
       claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

@@ -1,0 +1,238 @@
+name: builder-with-pass
+
+# The builder (factory/builder.py, docs/BUILDER.md): picks one waiting item up, has a model build it, and opens a
+# pull request for the line to judge. What it may start is each hopper's rule in the factory file, and nothing else.
+# It merges nothing and releases nothing.
+#
+# Call it from a workflow of your own, on a schedule or by hand (starter/factory-builder.yml).
+#
+# SAFETY. Two jobs with different powers.
+#   build    holds the model's credential and can only READ the repository. The model works on a checkout of the
+#            default branch with file tools only: it can read and edit files there, and cannot run a command or
+#            reach the network. Nothing it writes is run in this job.
+#   record   can push a branch, open a pull request and label an issue, and never holds the model's credential. It
+#            checks the build job's result again, refuses a change that touches .github/ or the factory file, and
+#            asks the hopper's rule again before it writes anything.
+# The workflow's token cannot change workflow files, whatever a patch says.
+#
+# WITH A PASS (docs/BUILDER.md, "A token from a token address"): this is builder.yml, with exactly these differences
+# (tests/test_builder_with_pass.py holds them). In place of a stored `builder_token`, the jobs `ask` and `record`
+# send this job's GitHub identity token to `token_address` and nowhere else; `record` is handed a short-lived token
+# for the account the builder opens pull requests as, masked at once. Both run only this workflow's own commit of
+# Open Factory Floor (no factory_ref), found from the identity token before anything else. No pass, no run: `ask`
+# stops before anything is picked up, and `record` stops rather than go on as the workflow's own token. The caller
+# grants `id-token: write`. Pin `uses:` and `factory_ref` (the build job's) to the same full commit id.
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
+        type: string
+        required: true
+      item:
+        description: Build this item (an issue number) and no other. It must still be one its hopper's rule lets start. Empty takes the next.
+        type: string
+        default: ""
+      start:
+        description: Workflow files to start on the new branch, comma-separated (your tests). Each needs a `workflow_dispatch` trigger.
+        type: string
+        default: ""
+      start_with_pr:
+        description: Workflow files to start with the pull request's number as the input `pr`, comma-separated (the automatic reviewer).
+        type: string
+        default: ""
+      model:
+        description: The model to ask, as a full model id. Empty uses the program's default.
+        type: string
+        default: ""
+      token_address:
+        description: >-
+          The https address that hands the builder a short-lived token in exchange for this job's GitHub identity token
+          (docs/BUILDER.md, "A token from a token address"). Write it in your workflow file; never take it from a run's inputs.
+        type: string
+        required: true
+    secrets:
+      claude_code_oauth_token:
+        description: A Claude subscription token from `claude setup-token`.
+        required: false
+      anthropic_api_key:
+        description: An Anthropic API key. Used in preference to the subscription token when both are given.
+        required: false
+
+permissions: {}
+
+# One build at a time: two at once could pick the same item.
+concurrency:
+  group: factory-builder
+  cancel-in-progress: false
+
+jobs:
+  ask:
+    # Before anything is picked up: is the token address there, and does it say this run will be given a pass? If
+    # not, the run stops here, saying so in one line, and nothing is built.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write            # this job's identity token, for the token address alone (and its own commit)
+    steps:
+      - name: Find this workflow's own commit
+        id: own
+        # Written here, in the workflow file, and run before anything of this project is checked out: GitHub's identity
+        # token for this job, asked for with an audience of its own and sent nowhere, names the workflow file and its
+        # commit (job_workflow_ref, job_workflow_sha). This job runs that commit's code and no other, whatever a caller
+        # passes: there is no factory_ref here.
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, re, sys, urllib.parse, urllib.request
+          url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+          if not url.startswith("https://"):
+              sys.exit("::error::This job needs id-token: write from its caller.")
+          url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"audience": "open-factory-floor-own-commit"})
+          request = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+          value = json.load(urllib.request.urlopen(request, timeout=20))["value"]
+          print("::add-mask::" + value, flush=True)
+          part = value.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+          ref, sha = claims.get("job_workflow_ref") or "", claims.get("job_workflow_sha") or ""
+          if not ref.startswith("openfactoryfloor/factory/.github/workflows/builder-with-pass.yml@") or not re.fullmatch(r"[0-9a-f]{40}", sha):
+              sys.exit("::error::This is not Open Factory Floor's builder-with-pass workflow, so it asks for no pass.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"sha={sha}\n")
+          PY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: openfactoryfloor/factory
+          ref: ${{ steps.own.outputs.sha }}
+          path: factory
+          persist-credentials: false
+      - name: Ask the token address whether this run will be given a pass
+        working-directory: factory
+        env:
+          ADDRESS: ${{ inputs.token_address }}
+        run: |
+          python3 -m factory.builder_pass --check --address "$ADDRESS"
+
+  build:
+    needs: ask
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read               # to see whether a built change's checks failed (needed in a private repository)
+      statuses: read
+    outputs:
+      result: ${{ steps.build.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: openfactoryfloor/factory
+          ref: ${{ inputs.factory_ref }}
+          path: factory
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: work
+          persist-credentials: false
+      - name: Install PyYAML, by hash, as a prebuilt wheel only
+        working-directory: factory
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Install the model's program, by hash, without running install scripts
+        working-directory: factory/reviewer-runtime
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node node_modules/@anthropic-ai/claude-code/install.cjs
+          ./node_modules/.bin/claude --version
+      - name: Build one item
+        id: build
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
+          MODEL: ${{ inputs.model }}
+          ITEM: ${{ inputs.item }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          export PATH="$PWD/reviewer-runtime/node_modules/.bin:$PATH"
+          python3 -m factory.builder build --work "$GITHUB_WORKSPACE/work" --branch "$BRANCH" --out "$RUNNER_TEMP/result.json" \
+            --model "$MODEL" ${ITEM:+--item "$ITEM"}
+          echo "result=$(cat "$RUNNER_TEMP/result.json")" >> "$GITHUB_OUTPUT"
+
+  record:
+    needs: build
+    # GitHub drops a job output that contains a secret, so a result carrying the credential arrives here empty.
+    if: needs.build.outputs.result != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      statuses: write
+      id-token: write            # this job's identity token, for the token address alone (and its own commit)
+    steps:
+      - name: Find this workflow's own commit
+        id: own
+        # Written here, in the workflow file, and run before anything of this project is checked out: GitHub's identity
+        # token for this job, asked for with an audience of its own and sent nowhere, names the workflow file and its
+        # commit (job_workflow_ref, job_workflow_sha). This job runs that commit's code and no other, whatever a caller
+        # passes: there is no factory_ref here.
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, re, sys, urllib.parse, urllib.request
+          url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+          if not url.startswith("https://"):
+              sys.exit("::error::This job needs id-token: write from its caller.")
+          url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"audience": "open-factory-floor-own-commit"})
+          request = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+          value = json.load(urllib.request.urlopen(request, timeout=20))["value"]
+          print("::add-mask::" + value, flush=True)
+          part = value.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+          ref, sha = claims.get("job_workflow_ref") or "", claims.get("job_workflow_sha") or ""
+          if not ref.startswith("openfactoryfloor/factory/.github/workflows/builder-with-pass.yml@") or not re.fullmatch(r"[0-9a-f]{40}", sha):
+              sys.exit("::error::This is not Open Factory Floor's builder-with-pass workflow, so it asks for no pass.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"sha={sha}\n")
+          PY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: openfactoryfloor/factory
+          ref: ${{ steps.own.outputs.sha }}
+          path: factory
+          persist-credentials: false
+      - name: Get the builder's token from its token address
+        id: pass
+        working-directory: factory
+        env:
+          ADDRESS: ${{ inputs.token_address }}
+        run: |
+          python3 -m factory.builder_pass --address "$ADDRESS"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: work
+          token: ${{ steps.pass.outputs.token }}       # the branch is pushed as the account the pass is for
+      - name: Install PyYAML, by hash, as a prebuilt wheel only
+        working-directory: factory
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Open the pull request, or put the item in the bin
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_BUILDER_TOKEN: ${{ steps.pass.outputs.token }}
+          RESULT: ${{ needs.build.outputs.result }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+          START: ${{ inputs.start }}
+          START_WITH_PR: ${{ inputs.start_with_pr }}
+        run: |
+          printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
+          python3 -m factory.builder record --work "$GITHUB_WORKSPACE/work" --branch "$BRANCH" --result "$RUNNER_TEMP/result.json" \
+            --start "$START" --start-with-pr "$START_WITH_PR"

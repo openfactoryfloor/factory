@@ -1,0 +1,45 @@
+# Starter workflow for the builder WITH A PASS: in place of a stored FACTORY_BUILDER_TOKEN, a token address that someone
+# hosts for you hands the builder a short-lived token each run (docs/BUILDER.md, "A token from a token address").
+# Copy it to `.github/workflows/factory-builder.yml` in your repository, in place of starter/factory-builder.yml.
+#   https://github.com/openfactoryfloor/factory/blob/main/docs/BUILDER.md
+#
+# Replace the placeholder after `@` and after `factory_ref:` (the same value, in BOTH places) with the full
+# 40-character commit id of the Open Factory Floor version you are adopting, and HOST/PATH with your token address.
+# It also needs:
+#   1. In factory.yml: a hopper that says `pick_up: agent` (or a `builder.go` label) and a `bin.label`.
+#   2. One repository secret for the model: CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. Keep the line that matches.
+# No FACTORY_BUILDER_TOKEN. If the address cannot give this run a pass, the run stops before anything is picked up.
+
+name: factory-builder
+
+on:
+  schedule:
+    - cron: "23 * * * *"         # hourly. Each run builds at most one item, and none while one is in progress.
+    # A builder that builds only the requests for lessons needs no more than daily, shortly after the lessons check:
+    # - cron: "53 6 * * *"
+  workflow_dispatch:
+    inputs:
+      item:
+        description: Build this item (issue number) and no other. Empty takes the next.
+        default: ""
+
+permissions: {}
+
+jobs:
+  build:
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      statuses: write
+      checks: read
+      id-token: write            # GitHub's identity token for the jobs that ask the token address, and for that alone
+    uses: openfactoryfloor/factory/.github/workflows/builder-with-pass.yml@COMMIT
+    with:
+      factory_ref: COMMIT
+      item: ${{ inputs.item }}
+      token_address: https://HOST/PATH     # written here, never taken from a run's inputs
+    secrets:
+      claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}

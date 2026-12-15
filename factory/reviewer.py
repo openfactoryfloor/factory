@@ -41,6 +41,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.parse
+import urllib.request
 
 from . import config, hoppers, judge, review_gate, risk
 
@@ -53,6 +54,15 @@ TEXT_LIMIT = 600                 # characters kept of each thing the model says
 LIST_LIMITS = {"checked": 12, "blocking": 20, "remarks": 12, "addressed_to_reviewer": 5, "in_short": 10}
 SHORT_LIMIT = 240                # characters of one "In short" line
 CREDENTIALS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")     # in the order the Claude Code CLI prefers them
+# The third way, with no stored credential (docs/AUTOMATIC_REVIEWER.md, "No stored credential"): the Claude Console
+# values, identifiers and not secrets. With the first two set, the claude program trades this job's GitHub identity
+# token for access itself. A stored credential, when there is one, comes first, as it does for the program.
+CONSOLE = ("ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID")
+CONSOLE_NEEDED = CONSOLE[:2]
+IDENTITY_REQUEST = ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")    # there only with id-token: write
+IDENTITY_AUDIENCE = "https://api.anthropic.com"
+IDENTITY_FILE = "ANTHROPIC_IDENTITY_TOKEN_FILE"
+STORED, IDENTITY = "stored", "identity"
 PASSED_CONCLUSIONS = ("success", "neutral", "skipped")
 REFUSED_STATUSES = (401, 403)    # the provider's answer when it will not accept the credential itself
 LESSONS_READ = 8_000             # characters of the lessons file a review is given (read_lessons)
@@ -70,8 +80,17 @@ NOTICES = {
                     "not be used). Run the reviewer again, or ask a person.",
     "credential-missing": "The automatic reviewer is switched on in the factory file but has no way to reach its "
                           "model: neither secret it can use (`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`) is "
-                          "set, or the reviewer workflow does not pass one on. Someone who administers this "
-                          "repository needs to add it. Until then this change needs a person's review.",
+                          "set, nor the Claude Console values for no stored credential, or the reviewer workflow "
+                          "does not pass them on. Someone who administers this repository needs to add one. Until "
+                          "then this change needs a person's review.",
+    "identity-missing": "The automatic reviewer has the Claude Console values for no stored credential, but its "
+                        "workflow cannot get a GitHub identity token. Someone who administers this repository needs "
+                        "to call `reviewer-with-identity.yml` and grant it `id-token: write`. Until then this change "
+                        "needs a person's review.",
+    "identity-refused": "The automatic reviewer has no stored credential, and the Claude Console did not accept this "
+                        "workflow's GitHub identity. Someone who administers the Claude Console organisation needs "
+                        "to check its federation rule for this repository. Until then this change needs a person's "
+                        "review; running the reviewer again will not help.",
     "credential-refused": "The automatic reviewer's model credential was refused: it has expired, been withdrawn, or "
                           "the subscription or account behind it can no longer be used. Someone who administers "
                           "this repository needs to replace the secret. Until then this change needs a person's "
@@ -90,6 +109,14 @@ class NotAsked(ReviewerError):
 
 class CredentialRefused(ReviewerError):
     """The provider would not accept the credential. Asking again cannot help until a person replaces it."""
+
+
+class IdentityMissing(ReviewerError):
+    """The Claude Console values are set, but this job cannot get a GitHub identity token (no id-token: write)."""
+
+
+class IdentityRefused(CredentialRefused):
+    """With no stored credential, the claude program could not trade this job's identity for access."""
 
 
 # ── deciding whether to review ─────────────────────────────────────────────────────────────────────────────────────
@@ -415,13 +442,56 @@ def lessons_part(learned: dict | None) -> list[str]:
 
 
 # ── asking the model ───────────────────────────────────────────────────────────────────────────────────────────────
-def credential(environ) -> tuple[str, str]:
-    """(variable, value) of the one credential handed to the model's program."""
+def credential(environ) -> dict:
+    """How the model is reached: {"way": STORED, "name", "value"}, the one stored credential handed to the model's
+    program; or {"way": IDENTITY, "values"}, the Claude Console values, with no stored credential. Raises
+    ReviewerError when there is neither, and IdentityMissing when the values are there but no identity token can be."""
     for name in CREDENTIALS:
         if environ.get(name):
-            return name, environ[name]
+            return {"way": STORED, "name": name, "value": environ[name]}
+    if all(environ.get(n) for n in CONSOLE_NEEDED):
+        values = {n: environ[n] for n in CONSOLE if environ.get(n)}
+        if not all(re.fullmatch(r"[A-Za-z0-9_-]{1,200}", v) for v in values.values()):
+            raise ReviewerError("A Claude Console value is not an identifier: check the four values the workflow is given")
+        if not all(environ.get(n) for n in IDENTITY_REQUEST):
+            raise IdentityMissing("The Claude Console values are set, but this job cannot get a GitHub identity token: "
+                                  "use the workflow's -with-identity version and grant it id-token: write")
+        return {"way": IDENTITY, "values": values}
     raise ReviewerError("No model credential: add the repository secret CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, "
-                        "and check that the reviewer workflow passes it on")
+                        "or the Claude Console values for no stored credential, and check that the workflow passes them on")
+
+
+def said_way(way: dict, environ) -> str:
+    """The one line a run gives about how its model was reached. It names variables and the rule, never a value."""
+    if way["way"] == STORED:
+        also = " (The Claude Console values are set too; a stored credential comes first.)" if any(environ.get(n) for n in CONSOLE_NEEDED) else ""
+        return f"The model is reached with the stored credential {way['name']}.{also}"
+    return ("The model is reached with no stored credential: this job's GitHub identity, through the Claude Console's "
+            f"federation rule {way['values']['ANTHROPIC_FEDERATION_RULE_ID']}.")
+
+
+def subject(environ) -> str:
+    """This job's identity token's subject, as GitHub makes it by default, for a refusal to name."""
+    return f"repo:{environ.get('GITHUB_REPOSITORY') or 'OWNER/REPO'}:ref:{environ.get('GITHUB_REF') or 'refs/heads/BRANCH'}"
+
+
+def identity_token(environ, opener=urllib.request.urlopen) -> str:
+    """This job's GitHub identity token for the Anthropic audience, asked for now: it lasts about five minutes. It is
+    masked in the run's log at once, and goes only to the file the claude program reads (call_claude)."""
+    url = environ.get(IDENTITY_REQUEST[0]) or ""
+    if not url.startswith("https://"):
+        raise IdentityMissing("This job cannot get a GitHub identity token: grant it id-token: write")
+    url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"audience": IDENTITY_AUDIENCE})
+    asked = urllib.request.Request(url, headers={"Authorization": "Bearer " + environ.get(IDENTITY_REQUEST[1], "")})
+    try:
+        with opener(asked, timeout=20) as answer:
+            value = json.loads(answer.read()).get("value")
+    except (urllib.error.URLError, OSError, ValueError, AttributeError) as e:
+        raise NotAsked("GitHub did not give this job an identity token") from e
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", value):
+        raise NotAsked("GitHub did not give this job an identity token")
+    print("::add-mask::" + value, flush=True)
+    return value
 
 
 ASK = "Review the change given on standard input, as your instructions say."
@@ -435,11 +505,15 @@ WORK_TURNS = 80
 OUT_OF_REACH = ("Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)", "Edit(.git/**)", "Write(.git/**)")
 
 
-def claude_command(binary: str, model: str | None, system: str | None = None, ask: str = ASK, work: bool = False) -> list[str]:
+def claude_command(binary: str, model: str | None, system: str | None = None, ask: str = ASK, work: bool = False,
+                   away: tuple = ()) -> list[str]:
     """One model call with no project settings and no saved session. Ordinarily the model has no tools and one
     turn. With `work` (the builder) it may read and edit files in the directory it is run in, and nothing else:
-    no commands, no network, and only the (empty) user settings, so nothing the directory holds is run as a hook."""
-    command = [binary, "--print", "--output-format", "json", "--tools", WORK_TOOLS if work else "", "--disallowedTools", "mcp__*", *(OUT_OF_REACH if work else ()),
+    no commands, no network, and only the (empty) user settings, so nothing the directory holds is run as a hook.
+    Each directory in `away` (where the identity token is) is refused to it by name, to read and to write."""
+    shut = tuple(f"{verb}(/{d.rstrip('/')}/**)" for d in away for verb in ("Read", "Edit", "Write"))
+    command = [binary, "--print", "--output-format", "json", "--tools", WORK_TOOLS if work else "", "--disallowedTools", "mcp__*",
+               *(OUT_OF_REACH + shut if work else ()),
                "--strict-mcp-config", "--setting-sources", "user" if work else "project,local", "--no-session-persistence",
                "--max-turns", str(WORK_TURNS if work else 1), "--system-prompt", SYSTEM if system is None else system]
     command += ["--permission-mode", "acceptEdits"] if work else []
@@ -474,25 +548,44 @@ def spend(envelope) -> dict | None:
 
 
 def call_claude(prompt: str, environ, model: str | None = None, binary: str = "claude", run=subprocess.run,
-                system: str | None = None, ask: str = ASK, seconds: int = MODEL_SECONDS, work: str | None = None):
+                system: str | None = None, ask: str = ASK, seconds: int = MODEL_SECONDS, work: str | None = None,
+                identity=identity_token):
     """One model call; returns the reply's text. Raises CredentialRefused when the provider would not accept the
     credential, and ReviewerError with a safe message for any other failure. `work` is a directory the model may
     read and edit files in (the builder); without it the model has no tools and runs in an empty directory."""
-    name, value = credential(environ)
-    with tempfile.TemporaryDirectory() as empty:
-        env = {"PATH": environ.get("PATH", ""), "HOME": empty, "LANG": "C.UTF-8", name: value,
+    way, token = credential(environ), None
+    with tempfile.TemporaryDirectory() as empty, tempfile.TemporaryDirectory() as held:
+        env = {"PATH": environ.get("PATH", ""), "HOME": empty, "LANG": "C.UTF-8",
                "DISABLE_UPDATES": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1"}
+        if way["way"] == STORED:
+            env[way["name"]] = way["value"]
+        else:
+            # Fetched now, just before the call, since it lasts minutes. Written to a file of its own in a directory
+            # only this user can open, outside the model's directory and refused to it by name; gone when the call ends.
+            # The model's program is given the file's name and the Console values: never the request variables.
+            token = identity(environ)
+            path = os.path.join(held, "identity-token")
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+                f.write(token)
+            env.update(way["values"])
+            env[IDENTITY_FILE] = path
+        print(said_way(way, environ), file=sys.stderr, flush=True)
         try:
-            done = run(claude_command(binary, model, system, ask, bool(work)), input=prompt, capture_output=True, text=True,
-                       cwd=work or empty, env=env, timeout=seconds)
+            done = run(claude_command(binary, model, system, ask, bool(work), away=(held,) if work else ()), input=prompt,
+                       capture_output=True, text=True, cwd=work or empty, env=env, timeout=seconds)
         except FileNotFoundError as e:
             raise NotAsked("The claude program is not installed") from e
         except subprocess.TimeoutExpired as e:
             raise ReviewerError("The model did not answer in time") from e
+    def refused(why: str) -> str:
+        return (f"With no stored credential, the Claude Console did not accept this job's GitHub identity ({why}): check "
+                f"that its federation rule matches {subject(environ)}")
     try:
         envelope = json.loads(done.stdout)
     except (json.JSONDecodeError, TypeError) as e:
+        if token:                    # the usual reason, with no stored credential (how the program says so is not documented)
+            raise IdentityRefused(refused(f"the claude program gave no answer, exit code {done.returncode}")) from e
         raise ReviewerError(f"The claude program did not return JSON (exit code {done.returncode})") from e
     spent = spend(envelope)
     if spent:                        # for the cost report (docs/COST.md): numbers only, on the run where anyone who can read it can see them
@@ -502,10 +595,12 @@ def call_claude(prompt: str, environ, model: str | None = None, binary: str = "c
         status = envelope.get("api_error_status") if isinstance(envelope, dict) else None
         status = status if isinstance(status, int) and not isinstance(status, bool) else None
         if status in REFUSED_STATUSES:
+            if token:
+                raise IdentityRefused(refused(f"status {status}"))
             raise CredentialRefused(f"The model's provider refused the credential (status {status})")
         raise (NotAsked if status else ReviewerError)(f"The model call failed (exit code {done.returncode}, {kind or 'no reason given'}"
                                                       + (f", status {status})" if status else ")"))
-    if isinstance(envelope.get("result"), str) and leaks(envelope["result"], environ):
+    if isinstance(envelope.get("result"), str) and (leaks(envelope["result"], environ) or (token and token in envelope["result"])):
         raise ReviewerError("The model's answer carried a credential and was thrown away")
     return envelope.get("result")
 
@@ -703,7 +798,8 @@ def review(gh, number: int, environ, force: bool = False, wait_minutes: float = 
     except ReviewerError as e:
         # Said on the pull request, not only in the run: the run is green, and its warning is easy to miss. This is
         # reached only for a change that needs a review, from an author who can write to the repository.
-        return {**out, "notice": "credential-missing", "why": str(e), "warn": True}
+        missing = "identity-missing" if isinstance(e, IdentityMissing) else "credential-missing"
+        return {**out, "notice": missing, "why": str(e), "warn": True}
     cfg, tier, pr = decided["cfg"], decided["tier"], decided["pr_object"]
     checks = required_checks(cfg)
     waited = wait(gh, decided["head_sha"], checks, wait_minutes)
@@ -722,7 +818,8 @@ def review(gh, number: int, environ, force: bool = False, wait_minutes: float = 
     try:
         answer = ask(prompt, environ, model)
     except CredentialRefused as e:
-        return {**out, "notice": "credential-refused", "why": str(e), "warn": True}
+        refused = "identity-refused" if isinstance(e, IdentityRefused) else "credential-refused"
+        return {**out, "notice": refused, "why": str(e), "warn": True}
     except ReviewerError as e:
         return {**out, "notice": "model-failed", "why": str(e)}
     result = {"action": "review", "pr": number, "head_sha": decided["head_sha"], "level": tier["review"], "areas": tier["areas"],

@@ -39,6 +39,24 @@ on:
         description: Workflow files to start with the pull request's number as the input `pr`, comma-separated (the automatic reviewer).
         type: string
         default: ""
+      claude_organization_id:
+        description: >-
+          With no stored credential: the Claude Console organisation id (docs/AUTOMATIC_REVIEWER.md, "No stored
+          credential"). An identifier, not a secret. It needs this workflow's -with-identity version.
+        type: string
+        default: ""
+      claude_service_account_id:
+        description: With no stored credential, the Claude Console service account id (svac_…). An identifier.
+        type: string
+        default: ""
+      claude_federation_rule_id:
+        description: With no stored credential, the Claude Console federation rule id. An identifier.
+        type: string
+        default: ""
+      claude_workspace_id:
+        description: With no stored credential, the Claude Console workspace id (wrkspc_…), when the rule covers several. An identifier.
+        type: string
+        default: ""
       model:
         description: The model to ask, as a full model id. Empty uses the program's default.
         type: string
@@ -104,6 +122,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ inputs.claude_organization_id }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.claude_service_account_id }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.claude_federation_rule_id }}
+          ANTHROPIC_WORKSPACE_ID: ${{ inputs.claude_workspace_id }}
           MODEL: ${{ inputs.model }}
           ITEM: ${{ inputs.item }}
           BRANCH: ${{ github.event.repository.default_branch }}

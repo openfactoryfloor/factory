@@ -14,6 +14,7 @@ import urllib.error
 import yaml
 
 from factory import builder_pass
+from test_with_identity import CONSOLE_IN, ENV_AFTER, ENV_IN
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLAIN = ROOT / ".github/workflows/builder.yml"
@@ -145,6 +146,9 @@ DIFFERENCES = [
     ("""          FACTORY_BUILDER_TOKEN: ${{ secrets.builder_token }}
 """, """          FACTORY_BUILDER_TOKEN: ${{ steps.pass.outputs.token }}
 """),
+    # No Claude Console values: the model's job is never given id-token here (the pass is for the identity token).
+    (CONSOLE_IN, ""),
+    (ENV_AFTER + ENV_IN, ENV_AFTER),
 ]
 
 

@@ -53,7 +53,8 @@ PROBLEMS = {
               "Someone who administers this repository needs to create a new credential and set the secret again."),
     MISSING: ("The automatic reviewer has no model credential",
               "The factory file names an automatic reviewer, but this repository has neither of the secrets it can "
-              "use (`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`), or the workflow does not pass one on.\n\n"
+              "use (`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`), nor the Claude Console values for no stored "
+              "credential, or the workflow does not pass them on.\n\n"
               "Until one is set, no change is reviewed automatically: each one needs a person's review. If the "
               "automatic reviewer is no longer wanted, remove `automatic` from the factory file and this check stops."),
     FAILED: ("The automatic reviewer could not reach its model",
@@ -72,6 +73,21 @@ PROBLEMS = {
           "lasts a year, so it is close to expiring.\n\n"
           "Create a new one, set the secret again, and change `automatic.credential_renewed` in the factory file to "
           "the day you did it. The reviewer keeps working until the old one actually expires."),
+}
+# With no stored credential (reviewer.IDENTITY), the same kinds of issue in words that fit: there is no secret.
+BY_IDENTITY = {
+    REFUSED: ("The automatic reviewer's Claude Console connection has stopped working",
+              "The automatic reviewer has no stored credential, and the Claude Console did not accept the health "
+              "check's GitHub identity.\n\n"
+              "Until it does, no change is reviewed automatically: each one needs a person's review. Nothing merges "
+              "unreviewed because of this.\n\n"
+              "Someone who administers the Claude Console organisation needs to check its federation rule for this "
+              "repository: the run's log names the subject it must match."),
+    MISSING: ("The automatic reviewer cannot get a GitHub identity token",
+              "The Claude Console values for no stored credential are set, but the health check's workflow was not "
+              "given `id-token: write`.\n\n"
+              "Until it is, this check cannot reach the model. Call `reviewer-health-with-identity.yml` and grant it "
+              "`id-token: write`, as for the reviewer."),
 }
 RESOLVED = "A later health check found this problem gone, so this issue is closed."
 STOPPED = "The factory file no longer names an automatic reviewer, so there is nothing to watch and this issue is closed."
@@ -103,6 +119,8 @@ def check(gh, environ, model: str | None = None, call=reviewer.call_claude, paus
     out = {"renewed": automatic.get("credential_renewed"), "read": True}
     try:
         reviewer.credential(environ)
+    except reviewer.IdentityMissing as e:
+        return {**out, "state": MISSING, "why": str(e), "identity": True}
     except reviewer.ReviewerError as e:
         return {**out, "state": MISSING, "why": str(e)}
     why = ""
@@ -110,7 +128,7 @@ def check(gh, environ, model: str | None = None, call=reviewer.call_claude, paus
         try:
             reply = call(PING, environ, model, system=PING_SYSTEM, ask=PING_ASK, seconds=PING_SECONDS)
         except reviewer.CredentialRefused as e:
-            return {**out, "state": REFUSED, "why": str(e)}
+            return {**out, "state": REFUSED, "why": str(e), **({"identity": True} if isinstance(e, reviewer.IdentityRefused) else {})}
         except reviewer.ReviewerError as e:
             why = str(e)
         else:
@@ -135,7 +153,7 @@ def check_result(result) -> dict:
         renewed = datetime.date.fromisoformat(renewed).isoformat() if isinstance(renewed, str) else None
     except ValueError:
         renewed = None
-    return {"state": result["state"], "renewed": renewed, "read": True}
+    return {"state": result["state"], "renewed": renewed, "read": True, **({"identity": True} if result.get("identity") is True else {})}
 
 
 def problems(result: dict, today: datetime.date) -> list[str]:
@@ -180,6 +198,7 @@ def report(gh, result, today: datetime.date | None = None) -> tuple[int, list[st
     found = problems(result, today)
     said = [] if found else ["The automatic reviewer's model credential works."]
     for kind, (title, words) in PROBLEMS.items():
+        title, words = BY_IDENTITY.get(kind, (title, words)) if result.get("identity") else (title, words)
         numbers = existing.get(kind, [])
         if kind in found:
             if numbers:

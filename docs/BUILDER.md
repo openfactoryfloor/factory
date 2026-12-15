@@ -38,12 +38,41 @@ A change that breaks one of these is not used, and the item goes to the bin. The
 ## Setting it up
 
 1. In `factory.yml`, give a hopper `pick_up: agent` (or name a `builder.go` label) and give the bin a `label` ([how](HOPPERS.md#each-hoppers-rule)). Create those labels in the repository.
-2. **Give the builder an account of its own.** Add a repository secret `FACTORY_BUILDER_TOKEN`: a fine-grained personal access token with **Contents** and **Pull requests** set to read and write on this repository, from an account that may write to it. A token of your own works, and the built changes then show as opened by you; an account kept for the purpose keeps them apart from yours. (A GitHub App's token lasts an hour, so it cannot be stored as a secret; the starter has no step that makes a fresh one.)
+2. **Give the builder an account of its own.** Add a repository secret `FACTORY_BUILDER_TOKEN`: a fine-grained personal access token with **Contents** and **Pull requests** set to read and write on this repository, from an account that may write to it. A token of your own works, and the built changes then show as opened by you; an account kept for the purpose keeps them apart from yours. (A GitHub App's token lasts an hour, so it cannot be stored as a secret; a [token address](#a-token-from-a-token-address) can hand the builder a fresh one each run instead.)
 3. Copy `starter/factory-builder.yml` to `.github/workflows/factory-builder.yml` and replace `COMMIT`, in both places, with the commit id of the Open Factory Floor version you use (0.27.0 or later). Coming from an earlier version, also add `checks: read` to the permissions in your copy, as the starter now has: the builder reads a built change's check results, and GitHub refuses the workflow without it.
 4. That is all the builder needs to start your checks: a change opened by its own account starts the workflows you run on a pull request, as anybody's does.
 5. It needs one repository secret for the model, the same one the [automatic reviewer](AUTOMATIC_REVIEWER.md) uses.
 
 The starter runs hourly and whenever you start it by hand, optionally for one item by number. An item named by hand must still be one its hopper's rule lets start.
+
+### A token from a token address
+
+Instead of a stored `FACTORY_BUILDER_TOKEN`, the builder can be handed a short-lived token each time it runs, by an address that someone hosts for you (a hosted Open Factory Floor service can offer one; anybody can run one). Set it in your copy of the starter:
+
+```yaml
+    with:
+      token_address: https://HOST/PATH
+```
+
+Each run, the job that opens the pull request then:
+
+1. asks GitHub for its identity token, with the address itself as the token's audience (the job has `id-token: write`, which the starter gives);
+2. sends that token to the address, and to nowhere else, in one `POST` with the token as `Authorization: Bearer`, following no redirect;
+3. takes the token in the answer (`{"token": "..."}`), masks it in the log before anything else, and uses it exactly where it would use `FACTORY_BUILDER_TOKEN`.
+
+If anything goes wrong (no identity token, the address refusing, an answer of another form) the run says so in a warning and goes on with the workflow's own token, as with no account of its own. A stored `FACTORY_BUILDER_TOKEN` wins when both are set: it is the choice already made in the repository, it does not depend on anyone else's address being up, and the identity token is then never asked for or sent at all.
+
+Write the address in the workflow file on your default branch. Never take it from a manual run's inputs, an issue or a pull request: whoever chose the address would receive your identity token.
+
+**What a token address must check** before it hands anything out, from the identity token alone, once GitHub's signature on it is verified:
+
+- the issuer is `https://token.actions.githubusercontent.com` and the audience is exactly its own address;
+- the token is fresh, and has not been used before;
+- the repository (by its number) is one it serves, and its owner wants this;
+- the run is on the repository's default branch (`ref`), from the event `schedule` or `workflow_dispatch`, on a GitHub-hosted runner;
+- the calling workflow (`workflow_ref`) is the builder's starter file on that default branch, and the job (`job_workflow_ref`) is this project's `.github/workflows/builder.yml` at a release commit it knows, since a commit id in a fork can be named through the parent repository.
+
+What it hands out should be the least the builder needs: a token for that one repository, with **Contents** and **Pull requests**, read and write (it pushes the `factory/item-<number>` branch and opens the pull request, and with `lessons.merge_when_clean` asks GitHub to merge the lessons edit), lasting at most an hour; never **Workflows**, **Administration** or **Secrets**. Pushing a branch that changed a workflow file is then refused by GitHub itself, on top of the builder's own refusal.
 
 ### Without an account of its own
 

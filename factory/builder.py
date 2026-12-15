@@ -180,7 +180,8 @@ class BuilderError(RuntimeError):
 
 def git(work: str, *args: str, feed: str | None = None, run=subprocess.run) -> str:
     """git in `work`, which the model may have edited: it is never handed a credential from this process."""
-    env = {k: v for k, v in os.environ.items() if k not in reviewer.CREDENTIALS + ("GITHUB_TOKEN", "FACTORY_REVIEWER_KEY", "FACTORY_BUILDER_TOKEN")}
+    env = {k: v for k, v in os.environ.items()
+           if k not in reviewer.CREDENTIALS + reviewer.IDENTITY_REQUEST + ("GITHUB_TOKEN", "FACTORY_REVIEWER_KEY", "FACTORY_BUILDER_TOKEN")}
     done = run(["git", "-C", work, *args], input=feed, capture_output=True, text=True, timeout=300, env=env)
     if done.returncode != 0:
         raise BuilderError(f"git {args[0]} failed")

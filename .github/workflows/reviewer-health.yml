@@ -40,6 +40,24 @@ on:
         description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
         type: string
         required: true
+      claude_organization_id:
+        description: >-
+          With no stored credential: the Claude Console organisation id (docs/AUTOMATIC_REVIEWER.md, "No stored
+          credential"). An identifier, not a secret. It needs this workflow's -with-identity version.
+        type: string
+        default: ""
+      claude_service_account_id:
+        description: With no stored credential, the Claude Console service account id (svac_…). An identifier.
+        type: string
+        default: ""
+      claude_federation_rule_id:
+        description: With no stored credential, the Claude Console federation rule id. An identifier.
+        type: string
+        default: ""
+      claude_workspace_id:
+        description: With no stored credential, the Claude Console workspace id (wrkspc_…), when the rule covers several. An identifier.
+        type: string
+        default: ""
       model:
         description: The model to ask, as a full model id. Empty uses the program's default.
         type: string
@@ -70,10 +88,12 @@ jobs:
           persist-credentials: false
       - name: Install PyYAML, by hash, as a prebuilt wheel only
         run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
           python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
       - name: Install the model's program, by hash, without running install scripts
         working-directory: reviewer-runtime
         run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
           npm ci --ignore-scripts --no-audit --no-fund
           node node_modules/@anthropic-ai/claude-code/install.cjs
           ./node_modules/.bin/claude --version
@@ -83,6 +103,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ inputs.claude_organization_id }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.claude_service_account_id }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.claude_federation_rule_id }}
+          ANTHROPIC_WORKSPACE_ID: ${{ inputs.claude_workspace_id }}
           MODEL: ${{ inputs.model }}
         run: |
           export PATH="$PWD/reviewer-runtime/node_modules/.bin:$PATH"
@@ -105,6 +129,7 @@ jobs:
           persist-credentials: false
       - name: Install PyYAML, by hash, as a prebuilt wheel only
         run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
           python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
       - name: Open or close an issue
         env:

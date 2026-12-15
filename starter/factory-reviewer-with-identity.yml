@@ -1,0 +1,64 @@
+# Starter workflow for the automatic reviewer WITH NO STORED CREDENTIAL: its model is reached through a Claude Console
+# organisation (docs/AUTOMATIC_REVIEWER.md, "No stored credential"). Copy it to `.github/workflows/factory-reviewer.yml`
+# in your repository, in place of starter/factory-reviewer.yml.
+# How to set it up, what it can and cannot do, and what it costs:
+#   https://github.com/openfactoryfloor/factory/blob/main/docs/AUTOMATIC_REVIEWER.md
+#
+# Replace the placeholder after `@` and after `factory_ref:` (the same value, in BOTH places) with the full
+# 40-character commit id of the Open Factory Floor version you are adopting: v0.119.0 or later.
+# Use the same one as your gate. It starts when starter/factory-pull-request.yml has finished, so copy that too.
+#
+# It also needs three things outside this file:
+#   1. In factory.yml, under the independent-review station:
+#        automatic:
+#          account: github-actions[bot]
+#   2. A repository secret FACTORY_REVIEWER_KEY, a long random value that signs the reviewer's records:
+#        openssl rand -hex 32 | gh secret set FACTORY_REVIEWER_KEY
+#      and the same secret passed to your gate workflow (see starter/factory-gate.yml).
+#   3. In place of a secret for the model, four repository VARIABLES (Settings, Secrets and variables, Actions,
+#      Variables): ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_SERVICE_ACCOUNT_ID, ANTHROPIC_FEDERATION_RULE_ID and, when
+#      the rule covers several workspaces, ANTHROPIC_WORKSPACE_ID. Your Claude Console administrator makes them.
+#      Leave CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_API_KEY unset: either one, when set, comes first.
+
+name: factory-reviewer
+
+on:
+  workflow_run:
+    workflows: [factory-pull-request]
+    types: [completed]
+  # To start a review by hand: of an outside contribution, or again after a check was re-run.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+      force:
+        description: Review even though the author cannot write to this repository
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+      checks: read
+      id-token: write            # this job's GitHub identity, traded for the model's access by the claude program alone
+    uses: openfactoryfloor/factory/.github/workflows/reviewer-with-identity.yml@COMMIT
+    with:
+      factory_ref: COMMIT
+      pr: ${{ inputs.pr }}
+      force: ${{ inputs.force || false }}
+      claude_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+      claude_service_account_id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+      claude_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+      claude_workspace_id: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+    secrets:
+      reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}
+      claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+      # Only if factory.yml names sinks under `events:` (v0.110.0 or later): sends the events the review made, at once.
+      events: ${{ secrets.FACTORY_EVENTS }}

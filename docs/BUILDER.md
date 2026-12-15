@@ -41,7 +41,7 @@ A change that breaks one of these is not used, and the item goes to the bin. The
 2. **Give the builder an account of its own.** Add a repository secret `FACTORY_BUILDER_TOKEN`: a fine-grained personal access token with **Contents** and **Pull requests** set to read and write on this repository, from an account that may write to it. A token of your own works, and the built changes then show as opened by you; an account kept for the purpose keeps them apart from yours. (A GitHub App's token lasts an hour, so it cannot be stored as a secret; a [token address](#a-token-from-a-token-address) can hand the builder a fresh one each run instead.)
 3. Copy `starter/factory-builder.yml` to `.github/workflows/factory-builder.yml` and replace `COMMIT`, in both places, with the commit id of the Open Factory Floor version you use (0.27.0 or later). Coming from an earlier version, also add `checks: read` to the permissions in your copy, as the starter now has: the builder reads a built change's check results, and GitHub refuses the workflow without it.
 4. That is all the builder needs to start your checks: a change opened by its own account starts the workflows you run on a pull request, as anybody's does.
-5. It needs one repository secret for the model, the same one the [automatic reviewer](AUTOMATIC_REVIEWER.md) uses.
+5. It needs one repository secret for the model, the same one the [automatic reviewer](AUTOMATIC_REVIEWER.md) uses, or [no stored credential](#no-stored-credential-for-the-model).
 
 The starter runs hourly and whenever you start it by hand, optionally for one item by number. An item named by hand must still be one its hopper's rule lets start.
 
@@ -69,6 +69,16 @@ The identity token is asked for with the address itself as its audience and sent
 - the job's workflow (`job_workflow_ref`) is this project's `.github/workflows/builder-with-pass.yml`, and `job_workflow_sha` is a release commit of it that the host knows. Trust only commits of this workflow that run their own commit, as point 2 says (never `builder.yml`, whose jobs run whatever `factory_ref` a caller names), and never a commit by its ref alone: a commit id that only a fork holds can be named through this repository's address. A copy of the workflow kept anywhere else can leave out the step that finds its own commit, so a host checks the workflow's repository and commit itself, and never takes a token's word that the step ran.
 
 What it hands out should be the least the builder needs: a token for that one repository, with **Contents** and **Pull requests**, read and write (it pushes the `factory/item-<number>` branch and opens the pull request, and with `lessons.merge_when_clean` asks GitHub to merge the lessons edit), lasting at most an hour; never **Workflows**, **Administration** or **Secrets**. Pushing a branch that changed a workflow file is then refused by GitHub itself, on top of the builder's own refusal. Like a stored token, the handed token stays in the job's checkout settings until the job ends.
+
+### No stored credential for the model
+
+With a Claude Console organisation, the builder can reach its model with no stored credential, as the reviewer can (from 0.119.0). Your Console administrator connects the workload and makes the rule; it is [the same rule as the reviewer's](AUTOMATIC_REVIEWER.md#the-rule-for-this-project), since the builder too runs on the default branch, on its schedule or by hand. Add [the four values](AUTOMATIC_REVIEWER.md#the-four-values) as repository variables, and leave the model's secrets unset.
+
+In your copy of `starter/factory-builder.yml`, call `builder-with-identity.yml` in place of `builder.yml`, add `id-token: write` to its permissions, and add the four `claude_…` lines under `with:` (they are in the reviewer's guide). `builder-with-identity.yml` is `builder.yml` with that one permission for the build job, which a test holds.
+
+The build job's model reads and edits files in its own directory. The identity token is in a directory outside it, refused to the model by name; the model has no commands and no network, and cannot read another program's environment. A build may take 40 minutes, so read [how long it lasts](AUTOMATIC_REVIEWER.md#how-long-it-lasts).
+
+The builder with a pass cannot use this way: the job that holds its model never has `id-token: write` (point 1 above). With a token address, the model needs a stored credential.
 
 ### Without an account of its own
 

@@ -108,6 +108,8 @@ If both are set, the key is used. The starter workflows pass both names on; a se
 
 Each project uses its own credential in its own repository. Do not run reviews for other people's repositories on your subscription: Anthropic's terms do not allow a subscription to be used on behalf of others.
 
+A team with a Claude Console organisation can store no credential at all: see [no stored credential](#no-stored-credential).
+
 ### 4. Add the workflow
 
 Copy `starter/factory-reviewer.yml` to `.github/workflows/factory-reviewer.yml` and pin it to the same commit id as your gate, in both places: a version later than v0.76.0. It starts, like the gate, when `factory-pull-request.yml` has finished ([why there are two workflows](SETUP.md#step-6-add-the-workflows)), so that file must be there too. No Actions policy is needed on a public repository.
@@ -127,6 +129,94 @@ Copy `starter/factory-reviewer-health.yml` to `.github/workflows/factory-reviewe
 Open a pull request with a small real code change. After its required checks pass, a comment headed "Automatic review" should appear and the `independent-review` status should turn. Then try a change inside a risk area: with `passes: [code]` the status should say the automatic review passed and a person's review is still needed.
 
 If no record appears, look first for a notice on the pull request: a missing model credential and a refused one each get one, in plain words. The reviewer's run is green in both cases, with a warning on it. Otherwise read the reviewer workflow's run; the `Review` step's log says in one line (starting "No review:") why it did not review. A missing reviewer key fails the record job, but only once there is a review to record. If the status turns and later turns back, the gate workflow has not been given the key: the reviewer's own run of the gate has it, and the gate workflow's next run does not.
+
+## No stored credential
+
+A third way to reach the model, from 0.119.0. It suits a team that does not want a credential stored on GitHub, and it needs the team's Claude Console administrator. The claude program trades the review job's GitHub identity token for short-lived access from the Claude Console. Nothing secret is stored on GitHub; a short-lived identity token and the access it is traded for exist only while a model call runs.
+
+### What the administrator creates
+
+At [platform.claude.com/keys/workload-identity](https://platform.claude.com/keys/workload-identity), **Connect workload**, then the **GitHub Actions** tile. This creates an issuer, a service account and a federation rule.
+
+### The rule for this project
+
+Put your organisation or account for ORG, your repository for REPO, and your default branch for `main`:
+
+| Field | Value |
+|---|---|
+| Subject prefix | `repo:ORG/REPO:ref:refs/heads/main` |
+| Audience | `https://api.anthropic.com` |
+| Claims | `{"repository_owner": "ORG", "repository": "ORG/REPO", "ref": "refs/heads/main"}` |
+| Scope | `workspace:developer` |
+| Lifetime | 600 seconds, or longer (see [how long it lasts](#how-long-it-lasts)) |
+
+Why this subject. Every job of the factory that asks the model runs on the default branch, and GitHub names it there:
+
+- The reviewer starts when `factory-pull-request.yml` has finished (`workflow_run`). GitHub runs it on the default branch, so its subject is `repo:ORG/REPO:ref:refs/heads/main`. That is so when a fork's pull request started it too; it then runs the default branch's workflow file and the pinned Open Factory Floor code, and nothing from the pull request runs.
+- Started by hand from the default branch, or by the builder (which starts it there), it has the same subject. So do the health check, the hopper review and the builder, on their schedule or by hand.
+- A pull request's own runs have the subject `repo:ORG/REPO:pull_request`, a fork's included. The rule never matches them, and no job of the factory that asks the model runs on them.
+- Started by hand from another branch, a job names that branch, and the rule does not match. The run says so.
+
+Why the `repository` claim. It holds the rule to this one repository, whatever the subject's form.
+
+Why the `ref` claim. A subject prefix of `repo:ORG/REPO:ref:refs/heads/main` alone also matches a branch called `main-2`, which anyone who can push a branch could make, with a workflow of their own on it. The claim holds the branch to exactly the default branch. Never use `repo:ORG/*`, or a subject with no ref: those match pull request runs, a fork's among them.
+
+Any workflow on the default branch that grants `id-token: write` can use the rule. Keep changes to the default branch behind the gate. A team can narrow it further: GitHub's identity token also names the workflow a job runs (`job_workflow_ref`, such as `openfactoryfloor/factory/.github/workflows/reviewer-with-identity.yml@COMMIT`). If your Console lets you match that claim, matching it lets only the factory's own workflows use the rule.
+
+If your organisation has changed how GitHub writes the subject of its identity tokens, the rule must follow that form instead.
+
+### The four values
+
+They are identifiers, not secrets: add them as repository **variables** (Settings, Secrets and variables, Actions, Variables), or with `gh variable set NAME --body VALUE`.
+
+| Variable | What it is |
+|---|---|
+| `ANTHROPIC_ORGANIZATION_ID` | The Claude Console organisation |
+| `ANTHROPIC_SERVICE_ACCOUNT_ID` | The service account, `svac_…` |
+| `ANTHROPIC_FEDERATION_RULE_ID` | The federation rule |
+| `ANTHROPIC_WORKSPACE_ID` | The workspace, `wrkspc_…`: only when the rule covers several |
+
+Leave `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` unset. Either one, when set, is used first, and the run says so.
+
+### The workflow
+
+Copy `starter/factory-reviewer-with-identity.yml` to `.github/workflows/factory-reviewer.yml`, in place of the plain starter. It differs in three places: it calls `reviewer-with-identity.yml`, grants `id-token: write`, and passes the four variables. `reviewer-with-identity.yml` is `reviewer.yml` with that one permission for the review job (a test holds the two equal), so a caller that grants no `id-token` keeps working as before.
+
+For the health check and the hopper review, make the same three changes in your copy: call `reviewer-health-with-identity.yml` or `hopper-review-with-identity.yml`, add `id-token: write` to its permissions, and add under `with:`:
+
+```yaml
+      claude_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+      claude_service_account_id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+      claude_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+      claude_workspace_id: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+```
+
+Each run says in one line which way it reached the model. When it cannot, the pull request gets a notice in one line, never a review: the workflow was not given `id-token: write`, or the Claude Console did not accept the job's identity. The run's log then names the subject the rule must match.
+
+### What `id-token: write` gives a job
+
+Granting it lets any step of that job ask GitHub for the project's identity, as its default branch, for any audience: not only the Claude Console's. That matters to a project that lets its default branch's identity deploy to a cloud, such as an AWS role or a Google Cloud service account trusting `repo:ORG/REPO:ref:refs/heads/main`. A step of the review job could then reach that cloud too.
+
+What the factory does to narrow it:
+
+- Only the job that asks the model is given it, and only in the `-with-identity` workflows you opt into. The plain workflows never ask for it.
+- Every other step of that job (installing PyYAML and the model's program, `claude --version`) unsets the two variables GitHub hands out identity tokens with, before it runs anything. The checkouts are pinned actions. Only Open Factory Floor's own code, in the model step, asks for a token, and only with the audience `https://api.anthropic.com`.
+- The model's program is never given those variables.
+
+If your cloud trusts your default branch's identity, consider giving that trust a claim the factory's jobs do not have, such as the workflow (`job_workflow_ref`) of your deployments.
+
+### How the identity token is kept
+
+- It is asked for just before each model call, with the audience `https://api.anthropic.com`, and masked in the log at once.
+- It is written to a file of its own, in a directory only the job's user can open, outside the model's directory. The builder's model, which has file tools, is refused that directory and the program's own home directory, by name and by real path. The claude program is given that file's name and the four values. It is not given the variables GitHub uses to hand out identity tokens, nor any other secret.
+- The reviewer's model has no tools: it reads no file and runs nothing. The pull request is never checked out or run; its text reaches the model and nothing else. So nothing in a pull request can read the file, or ask GitHub for a token.
+- The file is deleted when the call ends. An answer that carries the token is thrown away.
+
+### How long it lasts
+
+The identity token lasts about five minutes, and the access the Console gives for it lasts the rule's lifetime. A review may take up to 15 minutes, and a build up to 40. Whether the claude program renews its access during one long call is not documented, so the factory does not count on it. A call that outlasts its access fails partway: a review is not recorded, and the change needs a person or a fresh run; a build leaves nothing. Give the rule a lifetime that covers your longest call.
+
+When a call fails, the run tells the causes apart. Only a refusal at the start of a call (status 401 or 403 within its first minute) says the rule does not match, and that running again will not help. A refusal later in a call is access lapsing, and a crash or an answer of another form is a fault: both say to run again.
 
 ## What it costs
 

@@ -188,7 +188,9 @@ class AfterThePullRequestWorkflow(unittest.TestCase):
         self.assertEqual(set(gate["on"]["workflow_call"]["inputs"]), {"context", "factory_ref", "sweep_limit"})
         self.assertNotIn("required", str(gate["on"]["workflow_call"]["inputs"]))
         reviewer = load(WORKFLOWS / "reviewer.yml")
-        self.assertEqual(set(reviewer["on"]["workflow_call"]["inputs"]), {"factory_ref", "context", "pr", "force", "model", "wait_minutes"})
+        console = {"claude_organization_id", "claude_service_account_id", "claude_federation_rule_id", "claude_workspace_id"}
+        self.assertEqual(set(reviewer["on"]["workflow_call"]["inputs"]), {"factory_ref", "context", "pr", "force", "model", "wait_minutes"} | console)
+        self.assertFalse([n for n in console if reviewer["on"]["workflow_call"]["inputs"][n].get("required")])     # 0.119.0, optional
         self.assertIn("github.event_name != 'workflow_run'", reviewer["jobs"]["review"]["if"])
         leftovers = load(WORKFLOWS / "hopper-leftovers.yml")
         self.assertEqual(leftovers["on"]["workflow_call"]["inputs"]["pr"]["type"], "number")

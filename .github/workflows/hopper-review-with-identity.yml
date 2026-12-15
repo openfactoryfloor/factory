@@ -80,10 +80,12 @@ jobs:
           persist-credentials: false
       - name: Install PyYAML, by hash, as a prebuilt wheel only
         run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
           python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
       - name: Install the model's program, by hash, without running install scripts
         working-directory: reviewer-runtime
         run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
           npm ci --ignore-scripts --no-audit --no-fund
           node node_modules/@anthropic-ai/claude-code/install.cjs
           ./node_modules/.bin/claude --version
@@ -121,6 +123,7 @@ jobs:
           persist-credentials: false
       - name: Install PyYAML, by hash, as a prebuilt wheel only
         run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
           python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
       - name: Leave the suggestions on the items
         env:

@@ -62,6 +62,7 @@ CONSOLE_NEEDED = CONSOLE[:2]
 IDENTITY_REQUEST = ("ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")    # there only with id-token: write
 IDENTITY_AUDIENCE = "https://api.anthropic.com"
 IDENTITY_FILE = "ANTHROPIC_IDENTITY_TOKEN_FILE"
+EXCHANGE_SECONDS = 60            # a refusal later than this into a call is access lapsing, not the rule refusing (not documented)
 STORED, IDENTITY = "stored", "identity"
 PASSED_CONCLUSIONS = ("success", "neutral", "skipped")
 REFUSED_STATUSES = (401, 403)    # the provider's answer when it will not accept the credential itself
@@ -510,8 +511,10 @@ def claude_command(binary: str, model: str | None, system: str | None = None, as
     """One model call with no project settings and no saved session. Ordinarily the model has no tools and one
     turn. With `work` (the builder) it may read and edit files in the directory it is run in, and nothing else:
     no commands, no network, and only the (empty) user settings, so nothing the directory holds is run as a hook.
-    Each directory in `away` (where the identity token is) is refused to it by name, to read and to write."""
-    shut = tuple(f"{verb}(/{d.rstrip('/')}/**)" for d in away for verb in ("Read", "Edit", "Write"))
+    Each directory in `away` (where the identity token is, and the program's own HOME) is refused to it, to read and to
+    write, by the name it was given and by its real path."""
+    named = dict.fromkeys(one.rstrip("/") for d in away for one in (d, os.path.realpath(d)))
+    shut = tuple(f"{verb}(/{d}/**)" for d in named for verb in ("Read", "Edit", "Write"))
     command = [binary, "--print", "--output-format", "json", "--tools", WORK_TOOLS if work else "", "--disallowedTools", "mcp__*",
                *(OUT_OF_REACH + shut if work else ()),
                "--strict-mcp-config", "--setting-sources", "user" if work else "project,local", "--no-session-persistence",
@@ -549,7 +552,7 @@ def spend(envelope) -> dict | None:
 
 def call_claude(prompt: str, environ, model: str | None = None, binary: str = "claude", run=subprocess.run,
                 system: str | None = None, ask: str = ASK, seconds: int = MODEL_SECONDS, work: str | None = None,
-                identity=identity_token):
+                identity=identity_token, clock=time.monotonic):
     """One model call; returns the reply's text. Raises CredentialRefused when the provider would not accept the
     credential, and ReviewerError with a safe message for any other failure. `work` is a directory the model may
     read and edit files in (the builder); without it the model has no tools and runs in an empty directory."""
@@ -572,21 +575,21 @@ def call_claude(prompt: str, environ, model: str | None = None, binary: str = "c
             env[IDENTITY_FILE] = path
         print(said_way(way, environ), file=sys.stderr, flush=True)
         try:
-            done = run(claude_command(binary, model, system, ask, bool(work), away=(held,) if work else ()), input=prompt,
+            # The builder's model has file tools: the token's directory and the program's own HOME (where it may keep
+            # what it was given) are refused to them.
+            began = clock()
+            done = run(claude_command(binary, model, system, ask, bool(work), away=(held, empty) if work else ()), input=prompt,
                        capture_output=True, text=True, cwd=work or empty, env=env, timeout=seconds)
+            took = clock() - began
         except FileNotFoundError as e:
             raise NotAsked("The claude program is not installed") from e
         except subprocess.TimeoutExpired as e:
             raise ReviewerError("The model did not answer in time") from e
-    def refused(why: str) -> str:
-        return (f"With no stored credential, the Claude Console did not accept this job's GitHub identity ({why}): check "
-                f"that its federation rule matches {subject(environ)}")
     try:
         envelope = json.loads(done.stdout)
     except (json.JSONDecodeError, TypeError) as e:
-        if token:                    # the usual reason, with no stored credential (how the program says so is not documented)
-            raise IdentityRefused(refused(f"the claude program gave no answer, exit code {done.returncode}")) from e
-        raise ReviewerError(f"The claude program did not return JSON (exit code {done.returncode})") from e
+        # A crash, or output of another form: not a refusal, whichever way the model is reached. Worth another run.
+        raise ReviewerError(f"The claude program did not return JSON (exit code {done.returncode}): run it again") from e
     spent = spend(envelope)
     if spent:                        # for the cost report (docs/COST.md): numbers only, on the run where anyone who can read it can see them
         print(f"::notice title={SPEND_TITLE}::{json.dumps(spent, sort_keys=True)}", file=sys.stderr, flush=True)
@@ -595,8 +598,14 @@ def call_claude(prompt: str, environ, model: str | None = None, binary: str = "c
         status = envelope.get("api_error_status") if isinstance(envelope, dict) else None
         status = status if isinstance(status, int) and not isinstance(status, bool) else None
         if status in REFUSED_STATUSES:
+            if token and took > EXCHANGE_SECONDS:
+                # Refused after the call had been working a while: the access lapsed partway, not the rule. Run again.
+                raise ReviewerError(f"With no stored credential, the model's access ended partway through a long call (status "
+                                    f"{status} after {int(took) // 60} minutes): run it again; a rule lifetime longer than the call avoids this")
             if token:
-                raise IdentityRefused(refused(f"status {status}"))
+                raise IdentityRefused(f"With no stored credential, the Claude Console did not accept this job's GitHub identity "
+                                      f"(status {status}): check that its federation rule matches {subject(environ)}. Running "
+                                      "again will not help until it does")
             raise CredentialRefused(f"The model's provider refused the credential (status {status})")
         raise (NotAsked if status else ReviewerError)(f"The model call failed (exit code {done.returncode}, {kind or 'no reason given'}"
                                                       + (f", status {status})" if status else ")"))
@@ -777,7 +786,8 @@ def check_result(result) -> dict:
 
 def leaks(text: str, environ) -> bool:
     """True when the text carries a credential this process holds."""
-    held = [environ[n] for n in CREDENTIALS + ("GITHUB_TOKEN", "FACTORY_REVIEWER_KEY", "FACTORY_BUILDER_TOKEN") if len(environ.get(n) or "") >= 8]
+    held = [environ[n] for n in CREDENTIALS + ("GITHUB_TOKEN", "FACTORY_REVIEWER_KEY", "FACTORY_BUILDER_TOKEN", IDENTITY_REQUEST[1])
+            if len(environ.get(n) or "") >= 8]
     return any(v in text for v in held)
 
 

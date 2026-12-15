@@ -144,6 +144,19 @@ class Files(unittest.TestCase):
             self.assertIn(given[0], flow["jobs"][job]["steps"])
             self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", given[0]["env"])          # the stored credential, when given, still
 
+    def test_only_the_model_step_keeps_the_identity_request(self):
+        # Every other step that runs something in the model's job unsets the two variables first, so that only our own
+        # fetch, in the model step, can ask GitHub for an identity token. The checkout steps are pinned actions.
+        unset = "unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+        for name, job in MODEL_JOBS.items():
+            steps = yaml.safe_load((WORKFLOWS / f"{name}-with-identity.yml").read_text())["jobs"][job]["steps"]
+            model = [s for s in steps if "ANTHROPIC_FEDERATION_RULE_ID" in (s.get("env") or {})]
+            for step in steps:
+                if "run" in step and step not in model:
+                    self.assertTrue(step["run"].startswith(unset), (name, step.get("name")))
+                elif "run" not in step:
+                    self.assertRegex(step["uses"], r"^actions/checkout@[0-9a-f]{40}$")
+
     def test_the_builder_with_a_pass_offers_no_identity_to_its_model(self):
         text = (WORKFLOWS / "builder-with-pass.yml").read_text()
         self.assertNotIn("claude_organization_id", text)
@@ -167,6 +180,16 @@ CONSOLE = {"ANTHROPIC_ORGANIZATION_ID": "org-made-up", "ANTHROPIC_FEDERATION_RUL
 ENV = {"PATH": "/bin", "GITHUB_TOKEN": "gh-made-up-1234", "GITHUB_REPOSITORY": "example-org/example-repo",
        "GITHUB_REF": "refs/heads/main", **REQUEST, **CONSOLE}
 ENVELOPE = json.dumps({"is_error": False, "result": "OK"})
+
+
+class Clock:
+    """A clock on which the model's program takes `took` seconds."""
+    def __init__(self, took):
+        self.took, self.at = took, 0.0
+
+    def __call__(self):
+        self.at, now = self.at + self.took, self.at
+        return now
 
 
 class Opener:
@@ -248,25 +271,38 @@ class ThirdWay(unittest.TestCase):
         self.assertIn("a stored credential comes first", err)
         self.assertNotIn("tok-12345678", out + err)
 
-    def test_the_builder_s_model_is_refused_the_token_s_directory(self):
+    def test_the_builder_s_model_is_refused_the_token_s_directory_and_the_program_s_home(self):
         work = os.path.realpath(self.enterContext(__import__("tempfile").TemporaryDirectory()))
         _, seen, *_ = call(work=work)
-        held = os.path.dirname(seen["path"])
-        for verb in ("Read", "Edit", "Write"):
-            self.assertIn(f"{verb}(/{held}/**)", seen["command"])
+        held, home = os.path.dirname(seen["path"]), seen["env"]["HOME"]
+        for place in (held, home, os.path.realpath(held), os.path.realpath(home)):        # by name and by real path
+            for verb in ("Read", "Edit", "Write"):
+                self.assertIn(f"{verb}(/{place}/**)", seen["command"])
+        self.assertNotIn(f"Read(/{work}/**)", seen["command"])
         _, plain, *_ = call()                                           # no tools at all otherwise
         self.assertEqual(plain["command"][plain["command"].index("--tools") + 1], "")
 
-    def test_a_failed_exchange_is_one_plain_line_naming_the_subject(self):
+    def test_a_refusal_is_told_apart_from_a_crash_and_from_access_lapsing(self):
         refused = json.dumps({"is_error": True, "api_error_status": 401, "subtype": "error"})
-        for stdout, code, word in ((refused, 1, "status 401"), ("", 1, "gave no answer, exit code 1")):
-            with self.assertRaises(reviewer.IdentityRefused) as caught:
-                call(stdout=stdout, code=code)
-            line = str(caught.exception)
-            self.assertIn(word, line)
-            self.assertIn("repo:example-org/example-repo:ref:refs/heads/main", line)
-            self.assertNotIn("\n", line)
-            self.assertIsInstance(caught.exception, reviewer.CredentialRefused)    # not worth asking again
+        with self.assertRaises(reviewer.IdentityRefused) as caught:                    # at once: the rule does not match
+            call(stdout=refused, code=1, clock=Clock(5))
+        line = str(caught.exception)
+        self.assertIn("status 401", line)
+        self.assertIn("repo:example-org/example-repo:ref:refs/heads/main", line)
+        self.assertIn("will not help", line)
+        self.assertNotIn("\n", line)
+        self.assertIsInstance(caught.exception, reviewer.CredentialRefused)            # not worth asking again
+        with self.assertRaises(reviewer.ReviewerError) as caught:                      # partway through a long call: run again
+            call(stdout=refused, code=1, clock=Clock(1500))
+        self.assertNotIsInstance(caught.exception, reviewer.CredentialRefused)
+        self.assertIn("ended partway", str(caught.exception))
+        self.assertIn("run it again", str(caught.exception))
+        self.assertNotIn("rule matches", str(caught.exception))
+        with self.assertRaises(reviewer.ReviewerError) as caught:                      # a crash: run again, never "the rule"
+            call(stdout="", code=1)
+        self.assertNotIsInstance(caught.exception, reviewer.CredentialRefused)
+        self.assertIn("run it again", str(caught.exception))
+        self.assertNotIn("rule", str(caught.exception))
         with self.assertRaises(reviewer.ReviewerError) as caught:                      # a stored credential: as before
             call({**ENV, "ANTHROPIC_API_KEY": "key-12345678"}, stdout="")
         self.assertNotIsInstance(caught.exception, reviewer.IdentityRefused)
@@ -278,10 +314,11 @@ class ThirdWay(unittest.TestCase):
         with self.assertRaises(reviewer.IdentityMissing):
             reviewer.identity_token({**ENV, "ACTIONS_ID_TOKEN_REQUEST_URL": "http://actions.example.com/x"}, Opener())
 
-    def test_an_answer_carrying_the_identity_token_is_thrown_away(self):
-        with self.assertRaises(reviewer.ReviewerError) as caught:
-            call(stdout=json.dumps({"is_error": False, "result": "here " + TOKEN}))
-        self.assertIn("thrown away", str(caught.exception))
+    def test_an_answer_carrying_the_identity_token_or_the_request_token_is_thrown_away(self):
+        for held in (TOKEN, REQUEST["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]):
+            with self.assertRaises(reviewer.ReviewerError) as caught:
+                call(stdout=json.dumps({"is_error": False, "result": "here " + held}))
+            self.assertIn("thrown away", str(caught.exception))
 
     def test_git_in_the_builder_s_directory_is_given_no_identity_request(self):
         seen = {}

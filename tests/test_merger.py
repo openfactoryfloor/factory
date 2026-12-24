@@ -284,7 +284,7 @@ def run(setting="everything", decided=None, held=True, gh=None, asker="builder",
             raise raises
         return decided
     with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(text)), \
-            mock.patch.object(merger, "held_for_review", lambda g, b: (held, "" if held else "not held for review")), \
+            mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (held, "" if held else "not held for review")), \
             mock.patch.object(review_gate, "evaluate_one", evaluate):
         m = merger.Merger(gh, asker)
         said = m.one(7)
@@ -374,7 +374,7 @@ class Arming(unittest.TestCase):
         m = merger.Merger(gh, gh.builder(), limit=0)
         text = "spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n"
         with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(text)), \
-                mock.patch.object(merger, "held_for_review", lambda g, b: (True, "")), \
+                mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), \
                 mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: PASSED):
             self.assertIn("left for the next run", m.one(7))
 
@@ -474,7 +474,7 @@ def sweep(gh, setting="everything", **kw):
     out = []
     text = "spec: factory/0.1\nintake: []\n" + (f"merge_by_itself: {setting}\n" if setting else "")
     with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(text)), \
-            mock.patch.object(merger, "held_for_review", lambda g, b: (True, "")), \
+            mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), \
             mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: {**PASSED, "head_sha": pr["head"]["sha"], "state": "pending"}), \
             mock.patch("builtins.print", lambda *a, **k: out.append(" ".join(map(str, a)))):
         code = merger.main(["--sweep", *kw.get("args", [])], env={"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "FACTORY_SWEEP_HOUR": "1",
@@ -596,7 +596,7 @@ class TheRaces(unittest.TestCase):
         gh.pr["auto_merge"] = dict(ARMED)
         text = "spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n"
         with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(text)), \
-                mock.patch.object(merger, "held_for_review", lambda g, b: (True, "")), \
+                mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), \
                 mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: PASSED):
             said = merger.Merger(gh, gh.builder()).one(7, listed)
         self.assertNotIn("unset", " ".join(b["body"] for _, _, b in gh.posted))
@@ -611,7 +611,7 @@ class TheRaces(unittest.TestCase):
             builder = gh.builder()
             text = "spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n"
             with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(text)), \
-                    mock.patch.object(merger, "held_for_review", lambda g, b: (True, "")), \
+                    mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), \
                     mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: PASSED):
                 said = merger.Merger(gh, builder).one(7, listed)
             self.assertEqual(builder.did("enable"), [], change)
@@ -693,7 +693,7 @@ def counted(n, args):
         gh.count += 1
         return config.parse("spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n")
 
-    def held_(g, b):
+    def held_(g, b, a=None):
         gh.count += 4
         return True, ""
 
@@ -725,12 +725,18 @@ class TheCost(unittest.TestCase):
 
 
 class HeldForReview(unittest.TestCase):
+    """v0.120.2: the hold, as an account that does not administer rulesets sees it. Like the real GitHub, this made-up
+    one shows a ruleset's `bypass_actors` only to an administrator (`admin=True`), and to every reader its own
+    `current_user_can_bypass` (`can_bypass`, None: not given)."""
+
     class Rules(GitHub):
-        def __init__(self, rules=None, ruleset=None, protection=None, required=True):
+        def __init__(self, rules=None, ruleset=None, protection=None, required=True, admin=False, can_bypass="never"):
             super().__init__()
             self.rules, self.ruleset, self.protection, self.required = rules, ruleset, protection, required
+            self.admin, self.can_bypass, self.read = admin, can_bypass, []
 
         def get(self, path):
+            self.read.append(path)
             if path.startswith("rules/branches/"):
                 if self.rules is None:
                     raise OSError("not read")
@@ -738,7 +744,10 @@ class HeldForReview(unittest.TestCase):
             if path.startswith("rulesets/"):
                 if self.ruleset is None:
                     raise OSError("not read")
-                return self.ruleset
+                shown = {k: v for k, v in self.ruleset.items() if k != "bypass_actors" or self.admin}     # (as GitHub: administrators alone)
+                if self.can_bypass is not None:
+                    shown["current_user_can_bypass"] = self.can_bypass
+                return shown
             if path.startswith("branches/") and path.endswith("/protection"):
                 if self.protection is None:
                     raise OSError("not read")
@@ -747,34 +756,71 @@ class HeldForReview(unittest.TestCase):
 
     RULE = [{"type": "required_status_checks", "ruleset_id": 9,
              "parameters": {"required_status_checks": [{"context": "independent-review", "integration_id": 15368}]}}]
+    OURS = {"enforcement": "active", "bypass_actors": []}          # our own ruleset, as an administrator would read it
 
-    def held(self, **kw):
-        gh = self.Rules(**kw)
+    def held(self, asker_kw=None, **kw):
+        """(held?, why) with the workflow's token `gh` and, unless asker_kw is False, the builder's account `asker`."""
+        gh = self.Rules(**{**kw, "can_bypass": kw.get("can_bypass", "never")})
+        asker = None if asker_kw is False else self.Rules(**{**kw, **(asker_kw or {})})
         with mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: gh.required):
-            return merger.held_for_review(gh, "main")[0]
+            return merger.held_for_review(gh, "main", asker)
 
-    def test_a_ruleset_nobody_may_bypass_tied_to_actions(self):
-        self.assertTrue(self.held(rules=self.RULE, ruleset={"enforcement": "active", "bypass_actors": []}))
+    def test_our_own_ruleset_as_the_builders_account_sees_it(self):
+        self.assertEqual(self.held(rules=self.RULE, ruleset=self.OURS), (True, ""))       # bypass_actors withheld; "never": held
+        self.assertEqual(self.held(rules=self.RULE, ruleset=self.OURS, admin=True), (True, ""))     # shown, and empty: held
 
-    def test_a_bypassable_rule_or_one_not_read_or_another_source_is_not_trusted(self):
-        self.assertFalse(self.held(rules=self.RULE, ruleset={"enforcement": "active", "bypass_actors": [{"actor_type": "RepositoryRole"}]}))
-        self.assertFalse(self.held(rules=self.RULE, ruleset={"enforcement": "evaluate", "bypass_actors": []}))
-        self.assertFalse(self.held(rules=self.RULE, ruleset={"enforcement": "active"}))           # bypass list not shown: not read
-        self.assertFalse(self.held(rules=self.RULE))                                              # the ruleset not read
-        other = [{**self.RULE[0], "parameters": {"required_status_checks": [{"context": "independent-review", "integration_id": 1}]}}]
-        self.assertFalse(self.held(rules=other, ruleset={"enforcement": "active", "bypass_actors": []}))
-        self.assertFalse(self.held(rules=self.RULE, ruleset={"enforcement": "active", "bypass_actors": []}, required=False))
+    def test_each_fact_missing_is_named(self):
+        cases = {
+            "this account may bypass": (dict(rules=self.RULE, ruleset=self.OURS, can_bypass="always"), "bypass"),
+            "pull requests only": (dict(rules=self.RULE, ruleset=self.OURS, can_bypass="pull_requests_only"), "bypass"),
+            "exempt": (dict(rules=self.RULE, ruleset=self.OURS, can_bypass="exempt"), "bypass"),
+            "a bypass list shown, not empty": (dict(rules=self.RULE, ruleset={"enforcement": "active", "bypass_actors": [{"actor_type": "RepositoryRole"}]},
+                                                    admin=True), "bypass"),
+            "not given is never taken as never": (dict(rules=self.RULE, ruleset=self.OURS, can_bypass=None), "unread"),
+            "the ruleset not read": (dict(rules=self.RULE), "unread"),
+            "not active": (dict(rules=self.RULE, ruleset={"enforcement": "evaluate", "bypass_actors": []}), "active"),
+            "not tied to GitHub Actions": (dict(rules=[{**self.RULE[0], "parameters": {"required_status_checks": [{"context": "independent-review",
+                                                                                                                  "integration_id": 1}]}}], ruleset=self.OURS), "tied"),
+            "tied to no source": (dict(rules=[{**self.RULE[0], "parameters": {"required_status_checks": [{"context": "independent-review"}]}}],
+                                       ruleset=self.OURS), "tied"),
+            "not required": (dict(rules=self.RULE, ruleset=self.OURS, required=False), "required"),
+        }
+        for name, (kw, word) in cases.items():
+            with self.subTest(name=name):
+                held, why = self.held(**kw)
+                self.assertFalse(held)
+                self.assertEqual(why, merger.NOT_HELD[word].format(context="independent-review", branch="main"))
+                self.assertEqual(len(why.splitlines()), 1)
+
+    def test_who_may_bypass_is_read_as_the_builders_account(self):
+        gh, asker = self.Rules(rules=self.RULE, ruleset=self.OURS, can_bypass="always"), self.Rules(rules=self.RULE, ruleset=self.OURS)
+        with mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: True):
+            self.assertEqual(merger.held_for_review(gh, "main", asker), (True, ""))      # the workflow's own bypass is not what counts
+        self.assertIn("rulesets/9", asker.read)
+        self.assertNotIn("rulesets/9", gh.read)
+
+    def test_the_look_after_step_with_no_builders_account_judges_the_rule_alone(self):
+        self.assertEqual(self.held(asker_kw=False, rules=self.RULE, ruleset=self.OURS, can_bypass=None), (True, ""))     # never a take-off for what it cannot see
+        self.assertEqual(self.held(asker_kw=False, rules=self.RULE), (True, ""))       # (rules/branches lists active rules alone)
+        self.assertFalse(self.held(asker_kw=False, rules=self.RULE, ruleset={"enforcement": "disabled"})[0])
+        self.assertFalse(self.held(asker_kw=False, rules=self.RULE, ruleset=self.OURS, required=False)[0])
+        tied_elsewhere = [{**self.RULE[0], "parameters": {"required_status_checks": [{"context": "independent-review", "integration_id": 1}]}}]
+        self.assertFalse(self.held(asker_kw=False, rules=tied_elsewhere, ruleset=self.OURS)[0])
 
     def test_branch_protection_enforced_for_administrators_only(self):
         checks = {"required_status_checks": {"checks": [{"context": "independent-review", "app_id": 15368}]}}
-        self.assertTrue(self.held(rules=[], protection={**checks, "enforce_admins": {"enabled": True}}))
-        self.assertFalse(self.held(rules=[], protection={**checks, "enforce_admins": {"enabled": False}}))
+        self.assertTrue(self.held(rules=[], protection={**checks, "enforce_admins": {"enabled": True}})[0])
+        self.assertFalse(self.held(rules=[], protection={**checks, "enforce_admins": {"enabled": False}})[0])
         no_source = {"required_status_checks": {"contexts": ["independent-review"]}, "enforce_admins": {"enabled": True}}
-        self.assertFalse(self.held(rules=[], protection=no_source))                        # naming no source: not enough
+        self.assertFalse(self.held(rules=[], protection=no_source)[0])                    # naming no source: not enough
+        self.assertEqual(self.held(rules=[], protection=None)[1], merger.NOT_HELD["protection"].format(context="independent-review", branch="main"))
 
-    def test_a_ruleset_naming_no_source_is_not_enough(self):
-        unsourced = [{**self.RULE[0], "parameters": {"required_status_checks": [{"context": "independent-review"}]}}]
-        self.assertFalse(self.held(rules=unsourced, ruleset={"enforcement": "active", "bypass_actors": []}))
+    def test_the_run_says_the_one_fact_on_the_pull_request_line(self):
+        gh = self.Rules(rules=self.RULE, ruleset=self.OURS, can_bypass=None)
+        m = merger.Merger(gh, self.Rules(rules=self.RULE, ruleset=self.OURS, can_bypass="always"))
+        m.default = "main"
+        with mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: True):
+            self.assertEqual(m.held(), (False, merger.NOT_HELD["bypass"].format(context="independent-review", branch="main")))
 
 
 if __name__ == "__main__":

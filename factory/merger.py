@@ -75,6 +75,10 @@ ACCOUNT = "github-actions[bot]"  # the workflow's own account, which writes this
 SAFE = (urllib.error.URLError, OSError, ValueError)
 
 
+class Unlisted(RuntimeError):
+    """The list of open pull requests cannot be read as this tool needs it: the run fails."""
+
+
 def held_for_review(gh, branch: str) -> tuple[bool, str]:
     """May an auto-merge into `branch` be trusted to wait for the gate? (yes, or why not). The gate's own status must be
     required there and, as far as can be read, by a rule nobody may bypass: an active ruleset that requires it with an
@@ -323,6 +327,8 @@ class Merger:
             return f"#{number}: on auto-merge (set at the same time): its intent is there, so the next run confirms it or takes it off"
         said = "; ".join(str((e or {}).get("message") if isinstance(e, dict) else e) for e in (errors or ["no answer"]))[:300]
         self.say(number, "refused", head, said=" ".join(said.split()).replace("@", "@​") or "no reason given")
+        # and its intent closed at once, so that it can never adopt somebody's later auto-merge as its own
+        self.say(number, "unset", head, why="GitHub would not switch it on")
         return f"#{number}: GitHub would not switch on auto-merge: a person merges it"
 
 
@@ -332,6 +338,9 @@ def sweep(gh, merger: Merger, arming: bool, env) -> list[dict]:
     JUDGED of the others that could be set (open, not a draft, into the default branch, not from a fork), in rotation by
     the hour, so that each has its turn without the gate being asked about every one every hour."""
     listed = [p for p in gh.pages("pulls?state=open", SWEEP_MOST) if isinstance(p, dict)]
+    if any("auto_merge" not in p for p in listed):
+        # GitHub's list no longer says which are on auto-merge: never read as "none is", which would leave them all
+        raise Unlisted("GitHub's list of open pull requests does not say which are on auto-merge")
     on = [p for p in listed if p.get("auto_merge") is not None]
     if not arming or not listed:
         return on
@@ -372,7 +381,11 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
         seen = from_run.what_ran(from_run.read_event(env))
         listed = from_run.pulls(gh, seen) if seen else []          # the one pull request the finished run was for
     else:
-        listed = sweep(gh, merger, asker is not None, env)
+        try:
+            listed = sweep(gh, merger, asker is not None, env)
+        except Unlisted as e:
+            print(f"{e}: the run fails")
+            return 1
     if args.no_arming:
         listed = [p for p in listed if p.get("auto_merge") is not None]     # looking after what is set reads nothing else
     numbers = [p["number"] for p in listed]

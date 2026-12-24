@@ -636,6 +636,34 @@ class TheRaces(unittest.TestCase):
             self.assertEqual(flow["concurrency"], {"group": "factory-merger-${{ github.repository }}", "cancel-in-progress": False})
 
 
+class TheLastGuards(unittest.TestCase):
+    def test_a_list_that_does_not_say_which_are_on_auto_merge_fails_the_run(self):
+        gh = Many()
+        real = gh.pages
+
+        def without(path, limit):
+            found = real(path, limit)
+            if path.startswith("pulls?"):
+                for one in found:
+                    one.pop("auto_merge", None)
+            return found
+        gh.pages = without
+        code, out = sweep(gh, args=["--no-arming"])
+        self.assertEqual(code, 1)
+        self.assertIn("does not say which are on auto-merge", out[0])
+
+    def test_a_refusal_closes_its_intent_at_once(self):
+        gh = GitHub()
+        builder = gh.builder()
+        builder.enable_answer = {"errors": [{"message": "Auto merge is not allowed for this repository"}]}
+        run(gh=gh, asker=builder)
+        words = [b["body"].split(" sha=")[0].rsplit(" ", 1)[1] for _, _, b in gh.posted]
+        self.assertEqual(words, ["asking", "refused", "unset"])
+        gh.pr["auto_merge"] = {"enabled_by": {"login": "writer"}}         # a person's own, later
+        said, gh, _, _ = run("nothing", gh=gh)
+        self.assertIn("not by this tool", said)
+
+
 class Counting(Many):
     """GitHub's requests, counted, at what each costs: a list of pull requests one read for each hundred, the factory
     file one, the hold four, the gate eight (as a judged pull request costs the gate today)."""

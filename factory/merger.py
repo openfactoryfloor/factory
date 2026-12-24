@@ -488,8 +488,7 @@ class Merger:
     def arm(self, number: int, head: str, marks) -> str:
         if self.asker is None:
             return f"#{number}: may merge by itself, but this run sets nothing (no builder token or pass here)"
-        if ("refused", head) in marks:
-            return f"#{number}: GitHub refused once for this version already: a person merges it"
+        refused = ("refused", head) in marks     # (v0.120.5: a refusal of auto-merge, never of merging a change ready now)
         if self.left <= 0:
             return f"#{number}: may merge by itself: left for the next run (at most {LIMIT} are set in one)"
         latest, stale = self.fresh(number, head)
@@ -501,6 +500,8 @@ class Merger:
             # v0.120.4: nothing outstanding: GitHub refuses auto-merge then ("is in clean status"), so it is merged at once,
             # at exactly this commit, with the builder's account (which cannot bypass: GitHub still requires the checks)
             return self.merge_now(number, head, method)
+        if refused:                              # auto-merge is never asked twice for one version
+            return f"#{number}: GitHub refused once for this version already: a person merges it"
         try:                                     # its intent, written first: whatever fails after, it knows its own
             self.say(number, "asking", head)
         except SAFE:
@@ -567,13 +568,18 @@ def sweep(gh, merger: Merger, arming: bool, env, hour: int | None = None) -> lis
     return on + could
 
 
-def green_only(gh, listed: list, merger) -> list:
+def green_only(gh, listed: list, merger, env=None) -> list:
     """v0.120.4: for a run with no pull request of its own, of the candidates not on auto-merge at most EVENT_LOOKED (in
     the sweep's rotation) have the gate's own status read, and at most EVENT_JUDGED whose latest `independent-review`
     status, set by GitHub Actions, is already a success are kept to be judged; those on auto-merge are always kept."""
     on = [p for p in listed if p.get("auto_merge") is not None]
     kept = []
-    for pr in [p for p in listed if p.get("auto_merge") is None][:EVENT_LOOKED]:
+    could = [p for p in listed if p.get("auto_merge") is None]
+    if len(could) > EVENT_LOOKED:                # (v0.120.5: in rotation by the minute too, so the hour's runs look at them all)
+        minute = int((env or {}).get("FACTORY_SWEEP_MINUTE") or 0) or int(__import__("time").time() // 60)
+        start = (minute * EVENT_LOOKED) % len(could)
+        could = could[start:] + could[:start]
+    for pr in could[:EVENT_LOOKED]:
         if len(kept) >= EVENT_JUDGED:
             break
         head = str(((pr.get("head") or {}).get("sha")) or "").lower()
@@ -645,7 +651,7 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
                     print("This run has no pull request of its own, and the workflow's hourly allowance is low or not known: "
                           "it looks at no other pull request (the hourly sweep will).")
                     listed = [p for p in listed if p.get("auto_merge") is not None]
-                listed = green_only(gh, listed, merger)          # bounded per run: a status read each, a judgment for one
+                listed = green_only(gh, listed, merger, env)     # bounded per run: a status read each, a judgment for one
                 judging["_listed"] = [p["number"] for p in listed]
             elif args.from_event and isinstance(judged, dict) and isinstance(judged.get("_listed"), list):
                 kept = set(judged["_listed"])                    # the setting step looks only at what the judging step kept

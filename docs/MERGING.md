@@ -47,7 +47,12 @@ It needs all of these:
 
 Branch protection is judged as before: enforced for administrators, its check tied to GitHub Actions.
 
-Observed on 24 December 2026: GitHub does show `current_user_can_bypass: "never"` to an App installation token (a builder's pass) for a ruleset that token cannot bypass. GitHub's documentation does not say so. Observed the same day: GitHub refuses auto-merge on a pull request with nothing outstanding (see [When nothing is left to wait for](#when-nothing-is-left-to-wait-for)).
+Observed on 24 December 2026: GitHub does show `current_user_can_bypass: "never"` to an App installation token (a builder's pass) for a ruleset that token cannot bypass. GitHub's documentation does not say so. Observed the same day: GitHub refuses auto-merge on a pull request with nothing outstanding (see [When nothing is left to wait for](#when-nothing-is-left-to-wait-for)). Also observed on real GitHub, at v0.120.4:
+- the workflow's token is shown `protection.enabled: false` for a branch held by rulesets alone;
+- GitHub's `x-ratelimit-remaining` count comes with each answer;
+- the builder's pass merges at the judged head (a change merged by itself two minutes after its new version was pushed, from a run started by a workflow finishing, nobody touching it).
+
+A `refused` mark records that GitHub would not switch on auto-merge for that version, so auto-merge is never asked again for it. It does not stop a merge at once of that version once it is ready (from 0.120.5).
 
 **What it proves:** the account that asks for the merge, and that GitHub merges as, cannot get past the gate. GitHub requires the gate's status on what it merges, so a change set to merge by itself merges only once its review has passed.
 
@@ -93,7 +98,7 @@ What differs from auto-merge:
 - Its mark on the pull request is `merged`, with the commit.
 - If GitHub refuses the merge (not mergeable after all, a check not green, a conflict), the run says GitHub's reason in one line. It asks nothing more in that run, leaves no "refused" mark, and the next run looks again.
 
-A run started by a workflow finishing with no pull request of its own (on the default branch's push, after a merge) looks at the candidates as the hourly sweep does. It reads the gate's status for at most three of them, and judges at most one whose status, set by GitHub Actions, is already a success. It does this only while at least 600 of the workflow token's 1,000 requests an hour are left, as GitHub's own count says. So such runs add at most about ten reads each, and stop once 400 of the hour's requests are spent. GitHub keeps one waiting run for each group, so such a run may have displaced one that had a pull request; this way nothing that run would have done waits for the next hour.
+A run started by a workflow finishing with no pull request of its own (on the default branch's push, after a merge) looks at the candidates as the hourly sweep does. It reads the gate's status for at most three of them, and judges at most one whose status, set by GitHub Actions, is already a success. It does this only while at least 600 of the workflow token's 1,000 requests an hour are left, as GitHub's own count says. So such a run adds at most about ten reads when it finds nothing to merge. A run that does merge makes about twenty reads of the workflow's token, and a few more with the builder's pass. Such runs stop once 400 of the hour's requests are spent. Each run in an hour starts at another place among the candidates, by the minute, so a green change beyond the first three is not left to the hourly sweep. GitHub keeps one waiting run for each group, so such a run may have displaced one that had a pull request; this way nothing that run would have done waits for the next hour.
 
 ## Who judges the review
 

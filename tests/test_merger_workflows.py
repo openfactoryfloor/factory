@@ -549,6 +549,49 @@ class TheAllowanceRead(unittest.TestCase):
         self.assertEqual(client.remaining, 712)
 
 
+class ARefusalOfAutoMerge(unittest.TestCase):
+    """v0.120.5, as met: v0.120.3 marked a change `refused` when GitHub said "Pull request is in clean status"; that was a
+    refusal of auto-merge, never of merging, so a change ready now is merged at once; auto-merge is never asked twice."""
+    REFUSED = (f"<!-- factory-merger refused sha={HEAD} -->\n**This was not set to merge by itself.** GitHub would not switch on auto-merge "
+               "for it, so a person merges it. GitHub said:\n> Pull request Pull request is in clean status")
+
+    def with_refusal(self, state):
+        gh = GitHub([signed()])
+        gh.state["pr"]["mergeable_state"] = state
+        gh.state["comments"].append(self.REFUSED)                                # (its own mark, by the workflow's account)
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                            inputs={"pr": str(NUMBER)})
+        return gh, said
+
+    def test_clean_now_is_merged_at_once(self):
+        gh, said = self.with_refusal("clean")
+        self.assertEqual(len(gh.state["merged"]), 1, said)
+
+    def test_with_something_outstanding_auto_merge_is_not_asked_again(self):
+        gh, said = self.with_refusal("blocked")
+        self.assertEqual((gh.state["armed"], gh.state["merged"]), ([], []))
+        self.assertIn("GitHub refused once for this version already", said)
+
+
+class EventRunsRotate(unittest.TestCase):
+    def test_the_hours_runs_look_at_every_candidate_by_the_minute(self):
+        listed = [{"number": n, "auto_merge": None, "head": {"sha": f"{n:040x}"}} for n in range(1, 11)]
+
+        class Statuses:
+            looked = []
+
+            def get(self, path):
+                Statuses.looked.append(path.split("/")[1])
+                return []
+        seen = set()
+        for minute in range(1, 5):
+            Statuses.looked = []
+            merger.green_only(Statuses(), listed, None, {"FACTORY_SWEEP_MINUTE": str(minute)})
+            self.assertLessEqual(len(Statuses.looked), merger.EVENT_LOOKED)
+            seen |= set(Statuses.looked)
+        self.assertEqual(len(seen), 10)                                          # four runs in four minutes have looked at all ten
+
+
 class DisplacedRuns(unittest.TestCase):
     """GitHub keeps one waiting run a group: a by-hand run for #2 was displaced by three runs started by workflows
     finishing on main's push, each with no pull request of its own. Each of those now looks at the candidates as a

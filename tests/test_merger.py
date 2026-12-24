@@ -617,6 +617,19 @@ class TheRaces(unittest.TestCase):
             self.assertEqual(builder.did("enable"), [], change)
             self.assertIn("nothing asked", said, change)
 
+    def test_every_run_first_looks_after_every_pull_request_on_auto_merge(self):
+        # GitHub keeps one run waiting per group, and a later one replaces it, so a run for one pull request can be
+        # dropped: every run's first step therefore looks after all of them, whatever started it (both workflows).
+        for path in (PLAIN, WITH_PASS):
+            steps = yaml.safe_load(path.read_text())["jobs"]["merge"]["steps"]
+            look = next(s for s in steps if s.get("name", "").startswith("Look after"))
+            self.assertEqual(look["run"].strip().splitlines()[-1], "python3 -m factory.merger --sweep --no-arming")
+            self.assertNotIn("PR", look["env"])
+        # and that step, run for whatever pull request, takes off another one on auto-merge that needs it
+        gh = Many()                                                        # #1 armed for an earlier version
+        code, out = sweep(gh, args=["--no-arming"])
+        self.assertTrue(out[0].startswith("#1: taken off"))
+
     def test_every_run_is_one_at_a_time_for_the_repository(self):
         for path in (PLAIN, WITH_PASS):
             flow = yaml.safe_load(path.read_text())

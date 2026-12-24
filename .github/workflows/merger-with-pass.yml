@@ -90,18 +90,16 @@ jobs:
           unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
           python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
       - name: Look after what is set to merge by itself (the workflow's own token)
-        # First, and with no builder's token: whatever is set and should not be is taken off, even when no builder's
-        # token or pass can be had. A run that cannot take something off fails.
+        # First, in EVERY run whatever started it, and with no builder's token: every pull request on auto-merge (the
+        # list says which) that should not be is taken off, even when no builder's token or pass can be had. So a run
+        # that GitHub dropped from the queue (one waits; a later one replaces it) loses no taking-off: whichever run
+        # comes next does it. A run that cannot take something off fails.
         working-directory: factory
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR: ${{ inputs.pr }}
-          SWEEP: ${{ inputs.sweep && '1' || '' }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
-          if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR" --no-arming
-          elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep --no-arming
-          else python3 -m factory.merger --from-event --no-arming; fi
+          python3 -m factory.merger --sweep --no-arming
       - name: Get the builder's token from its token address (after what is set has been looked after)
         id: pass
         working-directory: factory

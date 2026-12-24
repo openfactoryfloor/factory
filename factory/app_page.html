@@ -706,7 +706,8 @@ function openChange(c) {
   // A change that has passed everything and waits for a person can be merged from here, when deciding is allowed.
   const tested = (shape.front_door || []).some(st => st.kind === "checks"), waits = c.stands === "ready" && !c.draft && !c.clashes && (!tested || c.tests === "passed"),
     atMerge = !c.draft && (c.stands === "ready" || c.stands === "person");      // come as far as a person's decision
-  drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.clashes ? "Passed review, but it clashes with what has been merged since: it cannot be merged until it is brought up to date" : c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null], ["For", c.waited],
+  drawer(c.title || "Change #" + c.number, [["Change", "#" + c.number + (c.draft ? " (a draft)" : "")], ["Where it stands now", c.clashes ? "Passed review, but it clashes with what has been merged since: it cannot be merged until it is brought up to date" : c.stands ? standLabel(c.stands) : c.ended ? "Accepted" : null],
+    ["Merging", c.merges_by_itself === true ? "It will merge by itself once its required checks pass" : c.merges_by_itself === false ? "It waits for a person to merge it" : null], ["For", c.waited],
     ["Tests", c.tests === "failed" ? "Failed: " + (c.tests_failed || []).join(", ") : c.tests === "passed" ? "Passed" : c.stands && (shape.front_door || []).some(st => st.kind === "checks") ? "Not reported yet for this version" : null],
     ["Sent back", c.sent_back ? plural(c.sent_back, "time") + (c.by ? ", last by " + c.by : "") : null], ["The review says", c.in_short, true],
     ["Author", c.author ? "@" + c.author : null], ["Built by the builder", c.item ? "For request #" + c.item : null]], c.url,

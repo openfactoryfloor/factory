@@ -359,6 +359,12 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 found = gh.get(f"pulls/{pr['number']}")
                 item["clashes"] = True if isinstance(found, dict) and found.get("mergeable") is False and found.get("mergeable_state") == "dirty" else \
                     False if isinstance(found, dict) and found.get("mergeable") is True else None
+                # 0.120.0 (docs/MERGING.md): set to merge by itself (GitHub's own auto-merge, by anyone), or, where the
+                # factory file asks for merging by itself, waiting for a person to merge it all the same
+                if isinstance(found, dict) and found.get("auto_merge") is not None:
+                    item["merges_by_itself"] = True
+                elif config.merge_by_itself(cfg) != "nothing":
+                    item["merges_by_itself"] = False
             except urllib.error.HTTPError as e:
                 if e.code != 404:
                     raise
@@ -762,6 +768,10 @@ def render(report: dict) -> str:
             lines += [f"  #{c['number']}: {how_long}{who}{times}."] + their_lines(TITLE, c["title"])
             if c.get("passed_alone"):
                 lines.append("      Passed by the automatic review alone: unattended mode is on.")
+            if c.get("merges_by_itself") is True:
+                lines.append("      It will merge by itself once its required checks pass.")
+            elif c.get("merges_by_itself") is False:
+                lines.append("      It waits for a person to merge it.")
             if c.get("clashes"):
                 lines.append("      It clashes with what has been merged since: it cannot be merged until it is brought up to date.")
             if c.get("tests") == "failed":

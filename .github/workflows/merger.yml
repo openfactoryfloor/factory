@@ -1,0 +1,75 @@
+name: merger
+
+# Merging by itself (factory/merger.py, docs/MERGING.md): once a pull request's review has passed, asks GitHub's own
+# auto-merge, once for its head commit, as the factory file's `merge_by_itself` says (everything, ordinary or nothing;
+# nothing when not set). GitHub then merges only when every check the default branch requires has passed on that
+# commit, the review gate's status among them; where that status is not required, nothing is asked.
+#
+# Call it from a workflow in your own repository (starter/factory-merger.yml is one to copy), started when the gate
+# or the automatic reviewer has finished, and on a schedule as a sweep.
+#
+# SAFETY. It asks with the builder's account (`builder_token`), never with the workflow's own token: a merge made with
+# the workflow's token starts no workflow, so the release after a merge would not run. Nothing here checks out or runs
+# a pull request. It never merges, approves or bypasses anything. Pin `uses:` and `factory_ref` to the same full commit id.
+
+on:
+  workflow_call:
+    inputs:
+      factory_ref:
+        description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
+        type: string
+        required: true
+      pr:
+        description: Pull request number, when started by hand. Leave empty otherwise.
+        type: string
+        default: ""
+      sweep:
+        description: Look at the open pull requests (a scheduled run).
+        type: boolean
+        default: false
+    secrets:
+      builder_token:
+        description: >-
+          The builder's token (docs/BUILDER.md): the account whose request for auto-merge makes the merge, so that the
+          workflows that follow a merge start. The job that asks alone receives it.
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: factory-merger-${{ inputs.pr || github.event.workflow_run.head_sha || 'sweep' }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: openfactoryfloor/factory
+          ref: ${{ inputs.factory_ref }}
+          path: factory
+          persist-credentials: false
+      - name: Install PyYAML, by hash, as a prebuilt wheel only
+        working-directory: factory
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Ask GitHub to merge by itself, where the factory file says so
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_BUILDER_TOKEN: ${{ secrets.builder_token }}
+          PR: ${{ inputs.pr }}
+          SWEEP: ${{ inputs.sweep && '1' || '' }}
+        run: |
+          if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR"
+          elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep
+          else python3 -m factory.merger --from-event; fi

@@ -514,3 +514,25 @@ class Main(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MergingByItself(unittest.TestCase):
+    """0.120.0 (docs/MERGING.md): a change set to merge by itself, and one that waits for a person to merge it, said so."""
+    def told(self, one, rules=RULES):
+        class Asked(Hub):
+            def get(self, path):
+                found = super().get(path)
+                return {**found, **one} if path == "pulls/12" else found
+        report = status.gather(Asked([pull(12)], statuses={A: [gate_status("2026-01-15T12:10:00Z", "success", PASS)]}), config.parse(rules), 7, NOW)
+        return report["open"][0].get("merges_by_itself"), status.render(report)
+
+    def test_said_only_where_it_is_so(self):
+        armed, said = self.told({"auto_merge": {"merge_method": "merge"}})
+        self.assertIs(armed, True)
+        self.assertIn("It will merge by itself once its required checks pass.", said)
+        armed, said = self.told({}, RULES + "merge_by_itself: ordinary\n")
+        self.assertIs(armed, False)
+        self.assertIn("It waits for a person to merge it.", said)
+        armed, said = self.told({})                                                    # the setting not named: as before
+        self.assertIsNone(armed)
+        self.assertNotIn("merge it.", said)

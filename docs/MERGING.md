@@ -16,7 +16,7 @@ A `factory.yml` that does not name it is `nothing`, and everything works exactly
 
 ## How it works
 
-`starter/factory-merger.yml` starts `.github/workflows/merger.yml` whenever your pull request workflow, your gate or your automatic reviewer finishes, and once an hour as a sweep. The sweep looks at every open pull request; it sets at most 20 newly in one run, and never limits what it takes off.
+`starter/factory-merger.yml` starts `.github/workflows/merger.yml` whenever your pull request workflow, your gate or your automatic reviewer finishes, and once an hour as a sweep. The sweep reads the list of open pull requests, which says which are on auto-merge: it looks after every one on auto-merge, and asks the gate about at most 10 of the others in one run, in turn by the hour, so each has its turn. A run started when the gate or the reviewer finished looks at that one pull request. It sets at most 20 newly in one run, and never limits what it takes off. One hourly sweep costs about 100 requests of the workflow's allowance, however many pull requests are open.
 
 Each run first looks after what it has set, with the workflow's own token alone, and only then asks for anything new, with the builder's account.
 
@@ -26,7 +26,7 @@ It asks GitHub's own auto-merge, once for each head commit, and only when all of
 - the gate's decision for the head commit is a pass, and the head is still that commit when it asks (GitHub is told to expect that commit);
 - the pull request is open, not a draft, into the default branch, and from a branch of this repository, never a fork;
 - it is not set to merge by itself already;
-- the gate's status, `independent-review`, is a required check on the default branch, by a rule that, as far as can be read, nobody may bypass: an active ruleset with an empty bypass list, or branch protection enforced for administrators. Tie that check to GitHub Actions as its source (in a ruleset, "GitHub Actions" beside the check's name), so no other app's status of the same name counts. Where any of this cannot be read, nothing is asked.
+- the gate's status, `independent-review`, is a required check on the default branch, by a rule that, as far as can be read, nobody may bypass: an active ruleset with an empty bypass list, or branch protection enforced for administrators. The check must be tied to GitHub Actions as its source, so no other app's status of the same name counts: in a ruleset's "Require status checks to pass", choose GitHub Actions as the source of `independent-review`; in branch protection, choose it beside the check's name. A rule that names no source is not enough, and the run says so. Where any of this cannot be read, nothing is asked.
 
 GitHub then merges it only when every check the default branch requires has passed on that commit. Where the gate's status is not required, an auto-merge would not wait for any review, so nothing is asked, and the run says so in one line.
 
@@ -46,7 +46,7 @@ Without the builder's account the merger sets nothing new, and says so; what it 
 
 The merger keeps one rule, on every run: a pull request it set to merge by itself never stays set unless the setting and the gate would set it now, for its present head commit. Whatever cannot be confirmed counts as not set.
 
-What it set is told by its own comments alone: one saying it asked, with none after it saying it took it off. Who GitHub says switched an auto-merge on is never what decides.
+What it set is told by its own comments alone. Before it asks GitHub, it writes one saying it is setting it (for that commit); once GitHub has switched it on, one saying so. While the latest of them says it is setting or set it, with none after saying it took it off, the auto-merge is its own. Who GitHub says switched it on is never what decides. So no order of failures leaves one it does not know: switched on and nothing written after, it is its own by its first comment, and the next run confirms it or takes it off; that comment written and nothing switched on, the next run tidies it. Deleting the merger's comment on a pull request hands its auto-merge to whoever deleted it: the merger then leaves it alone.
 
 - **A new version is pushed.** GitHub keeps auto-merge on for a new commit from someone who can write, and merges once the required checks pass on it. The gate judges the new commit again, so an earlier pass never counts for it. The merger, started when the pull request workflow finishes, takes it off auto-merge until the new version's own review has passed, then sets it again (with `ordinary`, only if the new version is judged ordinary). The pull request workflow usually finishes long before a review of the new version can pass, but that is not a guarantee: a version that passed its review before the merger saw it would merge.
 - **A finding is recorded.** The gate's status fails, so GitHub will not merge it; the merger also takes it off on its next run.
@@ -62,9 +62,12 @@ Every failure counts as not set:
 - A pull request set for another version is taken off before anything else is asked.
 - One set for this version whose gate cannot be read is taken off.
 - Taking off is done with the workflow's own token, and with the builder's where GitHub will not, and counts only when GitHub's answer says so and the pull request, read again, is off auto-merge. Otherwise the run fails, and the next one tries again.
-- An auto-merge it switched on is marked with a comment in the same run; when the answer cannot be read, or the comment cannot be written, it is taken off again in that run, so nothing of the merger's is left on without its comment.
+- When its first comment cannot be written, nothing is asked. When GitHub's answer to switching it on cannot be read and it is on, it is taken off in that run.
+- A run whose taking off failed goes no further: it does not set anything new in that run (in either workflow, the setting step comes after, and does not run).
 - One pull request that cannot be looked at never stops the others: the run looks at the rest, then fails.
 - With the token address unreachable, the with-pass workflow has looked after what it set before it asks for a pass; the run then fails.
+
+Not proven against GitHub: that the workflow's own token, with `pull-requests: write`, may switch auto-merge off. GitHub documents that people with write access may disable auto-merge, not which tokens may. Where it may not, the builder's token is used; with neither, the run fails, and says so.
 
 ## What each setting means for safety
 

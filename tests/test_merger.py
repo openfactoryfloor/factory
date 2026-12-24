@@ -309,7 +309,9 @@ class Arming(unittest.TestCase):
         (variables,) = [v for q, v in builder.asked if "enable" in q]
         self.assertEqual(variables, {"id": "PR_7", "method": "SQUASH", "head": SHA})
         self.assertEqual(gh.did("enable"), [])
-        self.assertTrue(gh.posted[0][2]["body"].startswith(f"<!-- factory-merger asked sha={SHA} -->"))
+        bodies = [b["body"] for _, _, b in gh.posted]
+        self.assertTrue(bodies[0].startswith(f"<!-- factory-merger asking sha={SHA} -->"))    # its intent, before GitHub is asked
+        self.assertTrue(bodies[1].startswith(f"<!-- factory-merger asked sha={SHA} -->"))
         said, gh, _, builder = run(gh=gh)                                 # now set, for this head: kept
         self.assertIn("kept", said)
         self.assertEqual(builder.did("enable"), [])
@@ -343,7 +345,7 @@ class Arming(unittest.TestCase):
         builder.enable_answer = {"errors": [{"message": "Auto merge is not allowed for this repository @someone"}]}
         said, gh, _, builder = run(gh=gh, asker=builder)
         self.assertIn("a person merges it", said)
-        body = gh.posted[0][2]["body"]
+        body = gh.posted[1][2]["body"]
         self.assertTrue(body.startswith(f"<!-- factory-merger refused sha={SHA} -->"))
         self.assertNotIn("@someone", body)
         run(gh=gh, asker=builder)
@@ -359,8 +361,8 @@ class Arming(unittest.TestCase):
             return {"errors": [{"message": "Pull request is already enabled for auto merge"}]}
         builder.graphql = already
         said, gh, _, _ = run(gh=gh, asker=builder)
-        self.assertIn("another run", said)
-        self.assertEqual(gh.posted, [])
+        self.assertIn("set at the same time", said)
+        self.assertNotIn("refused", " ".join(b["body"] for _, _, b in gh.posted))
 
     def test_no_builder_token_sets_nothing_and_says_so(self):
         said, gh, m, _ = run(asker=None)
@@ -475,7 +477,8 @@ def sweep(gh, setting="everything", **kw):
             mock.patch.object(merger, "held_for_review", lambda g, b: (True, "")), \
             mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: {**PASSED, "head_sha": pr["head"]["sha"], "state": "pending"}), \
             mock.patch("builtins.print", lambda *a, **k: out.append(" ".join(map(str, a)))):
-        code = merger.main(["--sweep", *kw.get("args", [])], env={"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", **kw.get("env", {})}, gh=gh, asker=kw.get("asker"))
+        code = merger.main(["--sweep", *kw.get("args", [])], env={"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "FACTORY_SWEEP_HOUR": "1",
+                                                                  **kw.get("env", {})}, gh=gh, asker=kw.get("asker"))
     return code, out
 
 
@@ -485,7 +488,7 @@ class Many(GitHub):
         super().__init__()
         self.prs = {n: {**self.pr, "number": n, "node_id": f"PR_{n}"} for n in range(1, 41)}
         self.prs[1] = {**self.prs[1], "head": {"sha": NEW, "repo": {"id": 1}}, "auto_merge": dict(ARMED)}
-        self.fail_on = None
+        self.fail_on, self.reads = None, 0
 
     def get(self, path):
         if path.startswith("pulls/"):
@@ -496,9 +499,12 @@ class Many(GitHub):
         return super().get(path)
 
     def pages(self, path, limit):
+        self.reads += 1
         if path.startswith("pulls?"):
-            return [{"number": n} for n in sorted(self.prs, reverse=True)][:limit]
+            return [dict(self.prs[n]) for n in sorted(self.prs, reverse=True)][:limit]
         n = int(path.split("/")[1])
+        if n == self.fail_on:
+            raise OSError("made up")
         return [{"user": {"login": "github-actions[bot]", "type": "Bot"}, "body": ASKED}] if n == 1 else []
 
     def graphql(self, query, variables):
@@ -513,16 +519,17 @@ class Many(GitHub):
 class TheSweep(unittest.TestCase):
     def test_forty_open_the_oldest_armed_is_looked_after(self):
         gh = Many()
-        code, out = sweep(gh)
-        self.assertEqual(len(out), 41)                                    # every one, and the no-token line
-        self.assertTrue(any(line.startswith("#1: taken off") for line in out))
+        code, out = sweep(gh, args=["--no-arming"])
+        self.assertEqual(len(out), 1)                                     # the one on auto-merge, alone
+        self.assertTrue(out[0].startswith("#1: taken off"))
         self.assertIsNone(gh.prs[1]["auto_merge"])
         self.assertEqual(code, 0)
 
     def test_one_pull_request_failing_never_stops_the_sweep_and_the_run_fails(self):
         gh = Many()
+        gh.prs[20] = {**gh.prs[20], "auto_merge": dict(ARMED)}
         gh.fail_on = 20
-        code, out = sweep(gh)
+        code, out = sweep(gh, args=["--no-arming"])
         self.assertEqual(code, 1)
         self.assertIn("#20: could not be looked at", " ".join(out))
         self.assertTrue(any(line.startswith("#1: taken off") for line in out))
@@ -532,6 +539,114 @@ class TheSweep(unittest.TestCase):
         code, out = sweep(gh, args=["--no-arming"])
         self.assertTrue(any(line.startswith("#1: taken off") for line in out))
         self.assertEqual(code, 0)
+
+
+class TheIntentFirst(unittest.TestCase):
+    """Its intent is written before GitHub is asked, so no order of failures leaves an auto-merge it does not know."""
+    def test_switched_on_and_nothing_after_written_is_confirmed_next_run(self):
+        gh = GitHub()
+        builder = gh.builder()
+        real = gh._request
+
+        def once_then_fail(method, path, body):
+            if "asked sha=" in body["body"]:
+                raise OSError("made up")                               # its confirmation lost
+            real(method, path, body)
+        gh._request = once_then_fail
+        said, gh, m, _ = run(gh=gh, asker=builder)
+        self.assertIsNotNone(gh.pr["auto_merge"])
+        self.assertTrue(m.failed)
+        gh._request = real
+        said, gh, _, _ = run(gh=gh)                                       # next run: its own, by its intent; confirmed
+        self.assertIn("confirmed", said)
+        self.assertTrue(gh.posted[-1][2]["body"].startswith(f"<!-- factory-merger asked sha={SHA} -->"))
+
+    def test_switched_on_the_job_died_and_it_would_not_be_set_now_is_taken_off(self):
+        gh = GitHub({"auto_merge": dict(ARMED)}, comments=[f"<!-- factory-merger asking sha={SHA} -->\nx"])
+        said, gh, _, _ = run("nothing", gh=gh)
+        self.assertIn("taken off", said)
+        self.assertIsNone(gh.pr["auto_merge"])
+
+    def test_its_intent_with_nothing_switched_on_is_tidied_then_set_afresh(self):
+        gh = GitHub(comments=[f"<!-- factory-merger asking sha={SHA} -->\nx"])     # the job died before GitHub was asked
+        said, gh, _, builder = run(gh=gh)
+        bodies = [b["body"] for _, _, b in gh.posted]
+        self.assertTrue(bodies[0].startswith(f"<!-- factory-merger unset sha={SHA} -->"))
+        self.assertIn("set to merge by itself", said)
+
+    def test_a_persons_auto_merge_after_a_tidied_intent_is_theirs(self):
+        gh = GitHub({"auto_merge": {"enabled_by": {"login": "writer"}}},
+                    comments=[f"<!-- factory-merger asking sha={SHA} -->\nx", f"<!-- factory-merger unset sha={SHA} -->\nx"])
+        said, gh, _, _ = run("nothing", gh=gh)
+        self.assertIn("not by this tool", said)
+
+    def test_its_intent_not_written_nothing_is_asked(self):
+        gh = GitHub()
+        gh.post_fails = True
+        said, gh, m, builder = run(gh=gh)
+        self.assertIn("nothing is asked", said)
+        self.assertEqual(builder.did("enable"), [])
+        self.assertIsNone(gh.pr["auto_merge"])
+
+
+class Counting(Many):
+    """GitHub's requests, counted, at what each costs: a list of pull requests one read for each hundred, the factory
+    file one, the hold four, the gate eight (as a judged pull request costs the gate today)."""
+    def __init__(self, n):
+        GitHub.__init__(self)
+        self.prs = {k: {**self.pr, "number": k, "node_id": f"PR_{k}"} for k in range(1, n + 1)}
+        self.fail_on, self.reads, self.count = None, 0, 0
+
+    def get(self, path):
+        self.count += 1
+        return super().get(path)
+
+    def pages(self, path, limit):
+        found = super().pages(path, limit)
+        self.count += max(1, -(-len(found) // 100))
+        return found
+
+    def graphql(self, query, variables):
+        self.count += 1
+        return super().graphql(query, variables)
+
+
+def counted(n, args):
+    gh = Counting(n)
+
+    def config_(g, b):
+        gh.count += 1
+        return config.parse("spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n")
+
+    def held_(g, b):
+        gh.count += 4
+        return True, ""
+
+    def gate_(g, pr, cfg):
+        gh.count += 8
+        return {**PASSED, "head_sha": pr["head"]["sha"], "state": "pending"}
+    with mock.patch.object(review_gate, "load_config", config_), mock.patch.object(merger, "held_for_review", held_), \
+            mock.patch.object(review_gate, "evaluate_one", gate_), mock.patch("builtins.print", lambda *a, **k: None):
+        merger.main(args, env={"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "FACTORY_SWEEP_HOUR": "1"}, gh=gh, asker=gh.builder())
+    return gh.count
+
+
+class TheCost(unittest.TestCase):
+    """The requests one hourly sweep costs, both its steps, for 0, 10, 50 and 200 open pull requests none on auto-merge:
+    the taking-off step reads the list alone; the arming step judges at most JUDGED, so its cost stops growing."""
+    def test_held(self):
+        for n, off, on in ((0, 1, 1), (10, 1, 97), (50, 1, 97), (200, 2, 98)):
+            with self.subTest(n=n):
+                self.assertEqual(counted(n, ["--sweep", "--no-arming"]), off)
+                self.assertEqual(counted(n, ["--sweep"]), on)
+
+    def test_the_rotation_gives_each_its_turn(self):
+        seen = set()
+        gh = Counting(50)
+        for hour in range(1, 6):
+            got = merger.sweep(gh, merger.Merger(gh, gh), True, {"FACTORY_SWEEP_HOUR": str(hour)})
+            seen |= {p["number"] for p in got}
+        self.assertEqual(seen, set(range(1, 51)))
 
 
 class HeldForReview(unittest.TestCase):
@@ -576,9 +691,15 @@ class HeldForReview(unittest.TestCase):
         self.assertFalse(self.held(rules=self.RULE, ruleset={"enforcement": "active", "bypass_actors": []}, required=False))
 
     def test_branch_protection_enforced_for_administrators_only(self):
-        checks = {"required_status_checks": {"contexts": ["independent-review"]}}
+        checks = {"required_status_checks": {"checks": [{"context": "independent-review", "app_id": 15368}]}}
         self.assertTrue(self.held(rules=[], protection={**checks, "enforce_admins": {"enabled": True}}))
         self.assertFalse(self.held(rules=[], protection={**checks, "enforce_admins": {"enabled": False}}))
+        no_source = {"required_status_checks": {"contexts": ["independent-review"]}, "enforce_admins": {"enabled": True}}
+        self.assertFalse(self.held(rules=[], protection=no_source))                        # naming no source: not enough
+
+    def test_a_ruleset_naming_no_source_is_not_enough(self):
+        unsourced = [{**self.RULE[0], "parameters": {"required_status_checks": [{"context": "independent-review"}]}}]
+        self.assertFalse(self.held(rules=unsourced, ruleset={"enforcement": "active", "bypass_actors": []}))
 
 
 if __name__ == "__main__":

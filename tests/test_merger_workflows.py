@@ -108,7 +108,7 @@ def resolve(value: str, *, secrets: dict, repo_secrets: dict, inputs: dict, buil
     raise AssertionError(expr)
 
 
-def run_workflow(workflow: str, starter: str, gh: GitHub, *, repo_secrets: dict, inputs: dict) -> str:
+def run_workflow(workflow: str, starter: str, gh: GitHub, *, repo_secrets: dict, inputs: dict, event: str = "workflow_dispatch") -> str:
     """Every merger command of the workflow, in order, each with its own step's environment and nothing else. -> what
     they printed."""
     secrets = caller_secrets(starter)
@@ -117,10 +117,23 @@ def run_workflow(workflow: str, starter: str, gh: GitHub, *, repo_secrets: dict,
             mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), contextlib.redirect_stdout(out):
         for env, script in steps(workflow):
             filled = {k: resolve(v, secrets=secrets, repo_secrets=repo_secrets, inputs=inputs, builder="made-up-builder-token") for k, v in env.items()}
-            filled = {**filled, "GITHUB_REPOSITORY": REPO, "RUNNER_TEMP": temp}
+            # (what the runner itself gives every step: the repository, its temporary folder, and the event that started the run)
+            filled = {**filled, "GITHUB_REPOSITORY": REPO, "RUNNER_TEMP": temp, "GITHUB_EVENT_NAME": event,
+                      "GITHUB_EVENT_PATH": event_file(temp, event), "FACTORY_SWEEP_HOUR": "7"}
             for argv in commands(script, filled):
                 merger.main(argv, env=filled, gh=gh, asker=gh.builder() if filled.get("FACTORY_BUILDER_TOKEN") else None)
     return out.getvalue()
+
+
+def event_file(temp: str, event: str) -> str:
+    """The event's payload, as GitHub writes it for a run: for `workflow_run`, the pull request workflow that finished."""
+    import json
+    path = os.path.join(temp, "event.json")
+    body = ({"workflow_run": {"event": "pull_request", "head_sha": HEAD, "head_branch": "feature", "display_title": "pull request opened",
+                              "head_repository": {"id": 1, "owner": {"login": "example-org"}}}} if event == "workflow_run" else {})
+    with open(path, "w") as f:
+        json.dump(body, f)
+    return path
 
 
 def commands(script: str, env: dict) -> list:
@@ -158,6 +171,42 @@ class TheRealShape(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 self.assertEqual(len(gh.state["armed"]), 1, said)
                 self.assertEqual(gh.state["armed"][0]["head"], HEAD)
+
+    def test_every_way_a_run_starts_sets_it_on_both_workflows(self):
+        """By hand (a pull request number), on the schedule (the sweep) and when a workflow finishes (the event)."""
+        for workflow, starter in (("merger-with-pass.yml", "factory-merger-with-pass.yml"), ("merger.yml", "factory-merger.yml")):
+            for inputs, event in (({"pr": str(NUMBER)}, "workflow_dispatch"), ({"sweep": True}, "schedule"), ({}, "workflow_run")):
+                gh = GitHub([signed()])
+                said = run_workflow(workflow, starter, gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs=inputs, event=event)
+                with self.subTest(workflow=workflow, event=event):
+                    self.assertEqual(len(gh.state["armed"]), 1, said)
+                    self.assertNotIn("its review was not judged in this run", said)
+
+    def test_the_judging_step_never_says_nothing_is_set(self):
+        gh = GitHub([signed()])
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs={"sweep": True},
+                            event="schedule")
+        self.assertNotIn("No builder token or pass", said)
+
+    def test_no_record_at_all_is_said_so_not_a_missing_key(self):
+        gh = GitHub([])
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={}, inputs={"pr": str(NUMBER)})
+        self.assertIn("there is no review record for this version", said)
+        self.assertNotIn("reviewer key was not given", said)
+
+    def test_both_steps_keep_to_the_judging_steps_hour(self):
+        gh = GitHub([signed()])
+        with tempfile.TemporaryDirectory() as temp:
+            judged = os.path.join(temp, "judged.json")
+            env = {"GITHUB_REPOSITORY": REPO, "GITHUB_TOKEN": "t", "FACTORY_REVIEWER_KEY": KEY, "FACTORY_SWEEP_HOUR": "7"}
+            with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(RULES)), \
+                    mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), contextlib.redirect_stdout(io.StringIO()):
+                merger.main(["--sweep", "--judge-only", "--judge-into", judged], env=env, gh=gh)
+                hours = []
+                real = merger.sweep
+                with mock.patch.object(merger, "sweep", lambda *a, **k: (hours.append(a[4] if len(a) > 4 else k.get("hour")), real(*a, **k))[1]):
+                    merger.main(["--sweep", "--judged", judged], env={**env, "FACTORY_SWEEP_HOUR": "8", "FACTORY_BUILDER_TOKEN": "b"}, gh=gh, asker=gh.builder())
+            self.assertEqual(hours, [7])                                           # the next hour's clock never changes what was judged
 
     def test_without_the_key_it_is_not_set_and_says_why_in_plain_words(self):
         gh = GitHub([signed()])

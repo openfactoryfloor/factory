@@ -257,14 +257,24 @@ class Merger:
                 return None
             return found
         decided = review_gate.evaluate_one(self.gh, pr, self.cfg)
-        if not getattr(self.gh, "reviewer_key", "") and self.cfg.get("review") and (self.cfg["review"] or {}).get("automatic"):
-            decided = {**decided, "no_key": True}
+        automatic = (self.cfg.get("review") or {}).get("automatic") if self.cfg.get("review") else None
+        if decided.get("state") != "success" and not getattr(self.gh, "reviewer_key", "") and automatic and self._proof_there(pr, automatic):
+            decided = {**decided, "no_key": True}       # (only where a record of the automatic reviewer's, with its proof, is there)
         if self.judging is not None:
             self.judging[number] = {"head_sha": str(decided.get("head_sha") or "").lower(), "state": decided.get("state"),
                                     "base_ref": base.get("ref"), "base_sha": base.get("sha"),
                                     "description": decided.get("description") or "", "no_key": bool(decided.get("no_key")),
                                     "tier": {"review": (decided.get("tier") or {}).get("review"), "areas": (decided.get("tier") or {}).get("areas") or []}}
         return decided
+
+    def _proof_there(self, pr: dict, automatic: dict) -> bool:
+        """Is there a record of the automatic reviewer's, carrying its proof, that only the key could have counted?"""
+        try:
+            comments = self.gh.pages(f"issues/{pr.get('number')}/comments", 10_000)
+        except Exception:  # noqa: BLE001
+            return False
+        return any((c.get("user") or {}).get("login") == automatic.get("account") and
+                   any(review_gate.PROOF.match(line.strip()) for line in (c.get("body") or "").split("\n")) for c in comments)
 
     @staticmethod
     def why_not_reviewed(decided: dict) -> str:
@@ -386,7 +396,7 @@ class Merger:
             return f"#{number}: on auto-merge already (set meanwhile): left as it is"
         if self.judged is not None:              # (v0.120.3: and the base it was judged against, read fresh)
             judged = self.judged.get(str(number)) or {}
-            if judged.get("base_sha") != (latest.get("base") or {}).get("sha"):
+            if judged.get("base_sha") != (latest.get("base") or {}).get("sha") or judged.get("base_ref") != (latest.get("base") or {}).get("ref"):
                 return f"#{number}: its base moved while it was looked at: nothing asked (the next run judges it again)"
         self.left -= 1
         try:                                     # its intent, written first: whatever fails after, it knows its own
@@ -426,7 +436,7 @@ class Merger:
         return f"#{number}: GitHub would not switch on auto-merge: a person merges it"
 
 
-def sweep(gh, merger: Merger, arming: bool, env) -> list[dict]:
+def sweep(gh, merger: Merger, arming: bool, env, hour: int | None = None) -> list[dict]:
     """What one sweep looks at, from the list of open pull requests (one read for each hundred, which says which are on
     auto-merge): every one on auto-merge, always, so nothing set is ever left; and, when it may set anything, at most
     JUDGED of the others that could be set (open, not a draft, into the default branch, not from a fork), in rotation by
@@ -443,10 +453,15 @@ def sweep(gh, merger: Merger, arming: bool, env) -> list[dict]:
              and ((p.get("head") or {}).get("repo") or {}).get("id") == ((p.get("base") or {}).get("repo") or {}).get("id")]
     could.sort(key=lambda p: p["number"])
     if len(could) > JUDGED:
-        hour = int(env.get("FACTORY_SWEEP_HOUR") or 0) or int(__import__("time").time() // 3600)
+        hour = hour if hour is not None else sweep_hour(env)
         start = (hour * JUDGED) % len(could)
         could = (could[start:] + could[:start])[:JUDGED]
     return on + could
+
+
+def sweep_hour(env) -> int:
+    """The hour of the sweep's rotation (v0.120.3: one for both steps of a run, the judging step's, kept in its file)."""
+    return int(env.get("FACTORY_SWEEP_HOUR") or 0) or int(__import__("time").time() // 3600)
 
 
 def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
@@ -476,7 +491,7 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
         asker = None
     elif asker is None and token:
         asker = review_gate.GitHub(env["GITHUB_REPOSITORY"], token)
-    if asker is None and not args.no_arming:
+    if asker is None and not args.no_arming and not args.judge_only:
         print("No builder token or pass: nothing is set to merge by itself (that is asked with the builder's account, never the "
               "workflow's own token). What is set already is still looked after.")
     merger = Merger(gh, asker, limit=args.limit, judged=judged, judging=judging)
@@ -487,7 +502,11 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
         listed = from_run.pulls(gh, seen) if seen else []          # the one pull request the finished run was for
     else:
         try:
-            listed = sweep(gh, merger, asker is not None, env)
+            # (v0.120.3: the judging step lists as the step that sets will, and both use the judging step's hour)
+            hour = judged.get("_hour") if isinstance(judged, dict) and type(judged.get("_hour")) is int else sweep_hour(env)
+            listed = sweep(gh, merger, asker is not None or args.judge_only, env, hour)
+            if args.judge_only and judging is not None:
+                judging["_hour"] = hour
         except Unlisted as e:
             print(f"{e}: the run fails")
             return 1

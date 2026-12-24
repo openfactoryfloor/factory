@@ -32,8 +32,9 @@ It sets one only when all of these hold, each read now:
   - the setting allows it for this change's level of risk, as the gate judges it (review_gate.evaluate_one);
   - the gate's decision for the head commit is a pass, and the head is still that commit when asked (and GitHub is
     told to expect that commit: `expectedHeadOid`);
-  - the gate's status is a required check on the default branch that, as far as can be read, nobody may bypass
-    (held_for_review); where that cannot be read, nothing is set;
+  - the gate's status is a required check on the default branch, tied to GitHub Actions, in an active rule the
+    builder's account cannot bypass (v0.120.2, held_for_review; docs/MERGING.md, "What the hold test proves"); where
+    that cannot be read, nothing is set;
   - it is open, not a draft, into the default branch, from a branch of this repository (never a fork), by an author
     who can write to it;
   - it is not on auto-merge already.
@@ -79,43 +80,86 @@ class Unlisted(RuntimeError):
     """The list of open pull requests cannot be read as this tool needs it: the run fails."""
 
 
-def held_for_review(gh, branch: str) -> tuple[bool, str]:
-    """May an auto-merge into `branch` be trusted to wait for the gate? (yes, or why not). The gate's own status must be
-    required there and, as far as can be read, by a rule nobody may bypass: an active ruleset that requires it with an
-    empty bypass list, tied to GitHub Actions where it names a source; or the branch's protection, enforced for
-    administrators too. Anything that cannot be read is no."""
+# v0.120.2 (docs/MERGING.md, "What the hold test proves"): why a hold is not trusted, one fact each, in fixed words
+NOT_HELD = {
+    "required": "the review gate's status ({context}) is not a required check on {branch}",
+    "tied": "the rule that requires the review gate's status on {branch} does not take it from GitHub Actions",
+    "active": "the ruleset that requires the review gate's status on {branch} is not active",
+    "bypass": "the builder's account may bypass the ruleset that requires the review gate's status on {branch}",
+    "unread": "whether the builder's account may bypass the ruleset that requires the review gate's status on {branch} could not be read",
+    "protection": ("the branch protection that requires the review gate's status on {branch} could not be read as enforced for "
+                   "administrators, its check's source GitHub Actions"),
+}
+_WORST = ("unread", "bypass", "active", "tied")       # which fact to name when several rulesets each fall short
+
+
+def held_for_review(gh, branch: str, asker=None) -> tuple[bool, str]:
+    """May an auto-merge into `branch` be trusted to wait for the gate? (yes, or why not, one fact). v0.120.2: decided
+    from what an account that does not administer rulesets CAN see (GitHub shows a ruleset's `bypass_actors` only to
+    those with write access to it). The gate's own status must be required on the default branch by an ACTIVE rule
+    (`rules/branches`, which lists active rules alone) tied to GitHub Actions, in a ruleset that, read with `asker`
+    (the builder's account, the one that asks for the merge and that GitHub merges as), says
+    `current_user_can_bypass: "never"`, exactly; where it shows `bypass_actors`, that list must be empty too. Or, as
+    before, branch protection enforced for administrators, its check's source GitHub Actions. Anything not read is no.
+
+    With no `asker` (the step that only looks after what is set, with the workflow's own token): the facts of the rule
+    itself alone (required, active, tied); who may bypass is the arming step's to read, with the builder's account."""
+    context = review_gate.CONTEXT
     if not lesson_check.gate_required(gh, branch):
-        return False, f"the review gate's status ({review_gate.CONTEXT}) is not a required check on {branch}"
+        return False, NOT_HELD["required"].format(context=context, branch=branch)
     quoted = urllib.parse.quote(branch, safe="")
     try:
         rules = gh.get(f"rules/branches/{quoted}")
     except Exception:                    # noqa: BLE001  not read: not trusted
         rules = None
+    found = []                           # each ruleset's shortfall, as NOT_HELD's word
     for rule in rules if isinstance(rules, list) else []:
         wanted = ((rule or {}).get("parameters") or {}).get("required_status_checks") if isinstance(rule, dict) and rule.get("type") == "required_status_checks" else None
-        check = next((c for c in wanted or [] if isinstance(c, dict) and c.get("context") == review_gate.CONTEXT), None)
-        if check is None or type(rule.get("ruleset_id")) is not int:
+        check = next((c for c in wanted or [] if isinstance(c, dict) and c.get("context") == context), None)
+        if check is None:
             continue
         if check.get("integration_id") != ACTIONS_APP:
-            continue                         # tied to no source, or another: not to be trusted for merging by itself
-        try:
-            ruleset = gh.get(f"rulesets/{rule['ruleset_id']}")
-        except Exception:                # noqa: BLE001
+            found.append("tied")         # tied to no source, or another: not to be trusted for merging by itself
             continue
-        if isinstance(ruleset, dict) and ruleset.get("enforcement") == "active" and ruleset.get("bypass_actors") == []:
+        if type(rule.get("ruleset_id")) is not int:
+            found.append("unread")
+            continue
+        found.append(_ruleset(gh, asker, rule["ruleset_id"]))
+        if found[-1] == "":
             return True, ""
     try:
-        found = gh.get(f"branches/{quoted}/protection")
+        protection = gh.get(f"branches/{quoted}/protection")
     except Exception:                    # noqa: BLE001
-        found = None
-    checks = (found or {}).get("required_status_checks") if isinstance(found, dict) else None
+        protection = None
+    checks = (protection or {}).get("required_status_checks") if isinstance(protection, dict) else None
     if isinstance(checks, dict) and (any(
-            isinstance(c, dict) and c.get("context") == review_gate.CONTEXT and c.get("app_id") == ACTIONS_APP for c in checks.get("checks") or [])) \
-            and ((found.get("enforce_admins") or {}).get("enabled") is True):
+            isinstance(c, dict) and c.get("context") == context and c.get("app_id") == ACTIONS_APP for c in checks.get("checks") or [])) \
+            and ((protection.get("enforce_admins") or {}).get("enabled") is True):
         return True, ""
-    return False, (f"the rule that requires the review gate's status on {branch} could not be read as one nobody may bypass and "
-                   "tied to GitHub Actions as its source (a ruleset with no bypass list, or branch protection enforced for "
-                   "administrators, its check's source GitHub Actions)")
+    word = next((w for w in _WORST if w in found), None)
+    return False, NOT_HELD[word or "protection"].format(context=context, branch=branch)
+
+
+def _ruleset(gh, asker, number: int) -> str:
+    """"" when the ruleset `number` holds as the arming needs; else NOT_HELD's word. Read with the builder's account
+    (`asker`), whose own `current_user_can_bypass` is what counts; with none, with the workflow's token, for the rule's
+    own facts alone."""
+    try:
+        ruleset = (asker or gh).get(f"rulesets/{number}")
+    except Exception:                    # noqa: BLE001
+        return "unread" if asker is not None else ""     # (no asker: `rules/branches` lists active rules alone)
+    if not isinstance(ruleset, dict):
+        return "unread" if asker is not None else ""
+    if ruleset.get("enforcement") != "active":
+        return "active"
+    if asker is None:
+        return ""
+    if "bypass_actors" in ruleset and ruleset["bypass_actors"] != []:
+        return "bypass"
+    said = ruleset.get("current_user_can_bypass")
+    if said is None:
+        return "unread"                  # never taken as "never"
+    return "" if said == "never" else "bypass"
 
 
 class Merger:
@@ -127,7 +171,7 @@ class Merger:
 
     def held(self) -> tuple[bool, str]:
         if self._held is None:
-            self._held = held_for_review(self.gh, self.default)
+            self._held = held_for_review(self.gh, self.default, self.asker)     # (v0.120.2: who may bypass, read as the builder's account)
         return self._held
 
     def writes(self, login: str) -> bool:

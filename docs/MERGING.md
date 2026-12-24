@@ -26,13 +26,40 @@ It asks GitHub's own auto-merge, once for each head commit, and only when all of
 - the gate's decision for the head commit is a pass, and the head is still that commit when it asks (GitHub is told to expect that commit);
 - the pull request is open, not a draft, into the default branch, and from a branch of this repository, never a fork;
 - it is not set to merge by itself already;
-- the gate's status, `independent-review`, is a required check on the default branch, by a rule that, as far as can be read, nobody may bypass: an active ruleset with an empty bypass list, or branch protection enforced for administrators. The check must be tied to GitHub Actions as its source, so no other app's status of the same name counts: in a ruleset's "Require status checks to pass", choose GitHub Actions as the source of `independent-review`; in branch protection, choose it beside the check's name. A rule that names no source is not enough, and the run says so. Where any of this cannot be read, nothing is asked.
+- the gate's status, `independent-review`, is a required check on the default branch, by an active ruleset that the builder's account cannot bypass, or by branch protection enforced for administrators. The check must be tied to GitHub Actions as its source, so no other app's status of the same name counts: in a ruleset's "Require status checks to pass", choose GitHub Actions as the source of `independent-review`; in branch protection, choose it beside the check's name. A rule that names no source is not enough, and the run says so. Where any of this cannot be read, nothing is asked. What this proves is set out in [What the hold test proves](#what-the-hold-test-proves).
 
 GitHub then merges it only when every check the default branch requires has passed on that commit. Where the gate's status is not required, an auto-merge would not wait for any review, so nothing is asked, and the run says so in one line.
 
 It never merges anything itself, never approves, and never bypasses a rule. When GitHub will not switch on auto-merge, it says why in one comment, and a person merges as before. It merges the way `merge:` says (a merge commit when it says nothing).
 
 It leaves one short comment for what it did: set to merge by itself, or waiting for a person to merge (a high-risk change with `ordinary`), or not set (GitHub's reason). Your factory status and the floor show a change set to merge by itself, and one waiting for a person to merge it, as such.
+
+## What the hold test proves
+
+Before it asks for anything, the merger checks that GitHub will hold the change for the gate. From 0.120.2 it decides from what the builder's account can see, because GitHub shows a ruleset's bypass list only to those who may administer rulesets. The builder's account is the one that asks GitHub to merge, and the one GitHub merges as.
+
+It needs all of these:
+
+- **The rule:** GitHub's list of the active rules on the default branch requires `independent-review`.
+- **Its source:** the check is tied to GitHub Actions.
+- **Active:** the ruleset that holds it is active.
+- **The builder's account cannot bypass it:** read with the builder's own token, the ruleset says `current_user_can_bypass: "never"`, exactly. If the answer does not say, that is not taken as "never". Where the ruleset does show its bypass list, the list must also be empty.
+
+Branch protection is judged as before: enforced for administrators, its check tied to GitHub Actions.
+
+**What it proves:** the account that asks for the merge, and that GitHub merges as, cannot get past the gate. GitHub requires the gate's status on what it merges, so a change set to merge by itself merges only once its review has passed.
+
+**What it does not prove:** that no other account can bypass the rule. Only those who administer the repository can see that. It is acceptable here because the merger's merge is made by the account that cannot bypass. Any other bypass is a person's own act, which they could make without the merger.
+
+When it does not ask, its line names the one fact that was missing:
+
+- the check is not required;
+- the rule does not take it from GitHub Actions;
+- the ruleset is not active;
+- the builder's account may bypass it;
+- whether the builder's account may bypass it could not be read.
+
+The step that only looks after what is set has the workflow's own token alone. It judges the rule's own facts (required, tied, active) and leaves "who may bypass" to the step that sets, which reads it as the builder's account.
 
 ## What it needs
 

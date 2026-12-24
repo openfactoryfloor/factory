@@ -7,27 +7,38 @@ pass, as the factory file's `merge_by_itself` says.
     nothing      none (the default): every change is merged by a person, as before
 
 It never merges, never approves and never bypasses anything. It only asks GitHub's own auto-merge, once for a head
-commit, and GitHub then merges only when every check the default branch requires has passed on that commit. So it asks
-for nothing where the gate's own status (review_gate.CONTEXT) is not a required check (lesson_check.gate_required):
-there an auto-merge would not wait for any review.
+commit, and GitHub then merges only when every check the default branch requires has passed on that commit.
 
-It asks with the builder's token (FACTORY_BUILDER_TOKEN) or the builder's pass, never with the workflow's own token: a
-merge made with the workflow's token starts no workflow, so the release that follows a merge would not run. Everything
-else (reading, the one comment) is the workflow's own token.
+TWO TOKENS. Everything but switching auto-merge on is done with the workflow's own token: reading, its comments, and
+taking a pull request off auto-merge (falling back to the builder's token where GitHub will not). Switching it on is
+asked with the builder's account (FACTORY_BUILDER_TOKEN, or the builder's pass), never with the workflow's own token:
+a merge made with the workflow's token starts no workflow, so the release that follows a merge would not run. So with
+no builder token, or a token address that cannot be reached, everything already set is still looked after.
 
-For one pull request it asks only when all of these hold, each read now:
+WHAT IS ITS OWN is told by its own marks alone: a pull request it asked for (an `asked` comment of the workflow account)
+and has not taken off since (no later `unset`). Whoever GitHub says enabled an auto-merge is not asked: the builder's
+own auto-merge for a lessons edit (lessons.merge_when_clean), and a person's, carry no mark of this tool, and are left
+as they are, at every setting. An auto-merge it switched on is marked in the same run; if the mark cannot be written,
+it is taken off again at once, so that nothing of its own is ever left on and unmarked.
+
+THE RULE, on every run and for every pull request it owns: it stays set only if this tool would set it now, for its
+present head commit. A new version, a finding, the setting lowered, the gate no longer required or no longer read: all
+take it off. Every failure fails towards not set: a disarm GitHub does not confirm, or one that cannot be attempted,
+fails the run, and the next one tries again.
+
+It sets one only when all of these hold, each read now:
   - the setting allows it for this change's level of risk, as the gate judges it (review_gate.evaluate_one);
   - the gate's decision for the head commit is a pass, and the head is still that commit when asked (and GitHub is
     told to expect that commit: `expectedHeadOid`);
+  - the gate's status is a required check on the default branch that, as far as can be read, nobody may bypass
+    (held_for_review); where that cannot be read, nothing is set;
   - it is open, not a draft, into the default branch, from a branch of this repository (never a fork), by an author
     who can write to it;
-  - it is not set to merge by itself already.
-A pull request it set never stays set unless it would set it now, for that head (class Merger): a new version, a
-finding, the setting lowered, the gate no longer required, all take it off auto-merge, confirmed, on the next run.
+  - it is not on auto-merge already.
 
-    python3 -m factory.merger --pr 12
-    python3 -m factory.merger --from-event        # started by workflow_run: the pull request the finished run was for
-    python3 -m factory.merger --sweep [--limit N]
+    python3 -m factory.merger --pr 12 [--no-arming]
+    python3 -m factory.merger --from-event [--no-arming]   # started by workflow_run: the pull request the finished run was for
+    python3 -m factory.merger --sweep [--limit N] [--no-arming]     # every open pull request; at most N newly set
 """
 from __future__ import annotations
 
@@ -36,10 +47,13 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 
 from . import config, from_run, lesson_check, review_gate, reviewer, risk
 
-LIMIT = 20                       # pull requests looked at by one sweep, at most
+LIMIT = 20                       # pull requests newly set to merge by itself in one run, at most (never a bound on taking off)
+SWEEP_MOST = 3000                # open pull requests a sweep reads, at most (all of them, in practice)
+ACTIONS_APP = 15368              # GitHub Actions: the source a required gate status should be tied to
 MARK = "<!-- factory-merger {word} sha={sha}{by} -->"
 MARKED = re.compile(r"<!-- factory-merger (asked|waiting|refused|unset) sha=([0-9a-f]{40})(?: by=([A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,60}))? -->")
 DISABLE = """mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { number } } }"""
@@ -53,57 +67,77 @@ SAID = {
     "refused": "**This was not set to merge by itself.** GitHub would not switch on auto-merge for it, so a person merges it. GitHub said:\n> {said}",
     "unset": "**No longer set to merge by itself**, at {short}: {why}. It is asked again only once it may merge by itself.",
 }
-VIEWER = "query { viewer { login } }"
 ACCOUNT = "github-actions[bot]"  # the workflow's own account, which writes this tool's comments
+SAFE = (urllib.error.URLError, OSError, ValueError)
+
+
+def held_for_review(gh, branch: str) -> tuple[bool, str]:
+    """May an auto-merge into `branch` be trusted to wait for the gate? (yes, or why not). The gate's own status must be
+    required there and, as far as can be read, by a rule nobody may bypass: an active ruleset that requires it with an
+    empty bypass list, tied to GitHub Actions where it names a source; or the branch's protection, enforced for
+    administrators too. Anything that cannot be read is no."""
+    if not lesson_check.gate_required(gh, branch):
+        return False, f"the review gate's status ({review_gate.CONTEXT}) is not a required check on {branch}"
+    quoted = urllib.parse.quote(branch, safe="")
+    try:
+        rules = gh.get(f"rules/branches/{quoted}")
+    except Exception:                    # noqa: BLE001  not read: not trusted
+        rules = None
+    for rule in rules if isinstance(rules, list) else []:
+        wanted = ((rule or {}).get("parameters") or {}).get("required_status_checks") if isinstance(rule, dict) and rule.get("type") == "required_status_checks" else None
+        check = next((c for c in wanted or [] if isinstance(c, dict) and c.get("context") == review_gate.CONTEXT), None)
+        if check is None or type(rule.get("ruleset_id")) is not int:
+            continue
+        if check.get("integration_id") not in (None, ACTIONS_APP):
+            continue                         # tied to another source: not the gate's
+        try:
+            ruleset = gh.get(f"rulesets/{rule['ruleset_id']}")
+        except Exception:                # noqa: BLE001
+            continue
+        if isinstance(ruleset, dict) and ruleset.get("enforcement") == "active" and ruleset.get("bypass_actors") == []:
+            return True, ""
+    try:
+        found = gh.get(f"branches/{quoted}/protection")
+    except Exception:                    # noqa: BLE001
+        found = None
+    checks = (found or {}).get("required_status_checks") if isinstance(found, dict) else None
+    if isinstance(checks, dict) and (review_gate.CONTEXT in (checks.get("contexts") or []) or any(
+            isinstance(c, dict) and c.get("context") == review_gate.CONTEXT and c.get("app_id") in (None, ACTIONS_APP) for c in checks.get("checks") or [])) \
+            and ((found.get("enforce_admins") or {}).get("enabled") is True):
+        return True, ""
+    return False, (f"the rule that requires the review gate's status on {branch} could not be read as one nobody may bypass "
+                   "(a ruleset with no bypass list, or branch protection enforced for administrators)")
 
 
 class Merger:
-    """THE RULE, on every run and for every pull request looked at: a pull request this tool set to merge by itself (its
-    auto-merge enabled by the builder's account) never stays so unless the setting and the gate would set it now, for
-    this head commit. Anything that cannot be confirmed fails towards not set: an unknown account, an answer that cannot
-    be read, a disarm GitHub does not confirm (the run then fails, so the next one tries again, and no mark is left)."""
-
-    def __init__(self, gh, asker):
-        self.gh, self.asker, self.cfg, self.default, self.setting = gh, asker, None, None, "nothing"
+    def __init__(self, gh, asker=None, limit: int = LIMIT):
+        self.gh, self.asker, self.left = gh, asker, limit
+        self.cfg, self.default, self.setting = None, None, "nothing"
         self.failed = False
-        self._login = None
 
-    def builder_login(self) -> str | None:
-        """The builder's account, as GitHub names it to its own token (None: not known, so nothing is armed)."""
-        if self._login is None:
-            try:
-                answer = self.asker.graphql(VIEWER, {})
-                login = (((answer or {}).get("data") or {}).get("viewer") or {}).get("login")
-            except (urllib.error.URLError, OSError, ValueError):
-                login = None
-            self._login = login if isinstance(login, str) and login else ""
-        return self._login or None
-
+    # ── its own marks ──────────────────────────────────────────────────────────────────────────────────────────────
     def marks(self, number: int) -> list[tuple[str, str]]:
         """This tool's own marks on the pull request, oldest first: (word, sha). Only comments of the workflow account
-        count: no person can write as it, and a workflow that could is one somebody who can write put on the default
-        branch. A mark can only ever make this tool take a pull request off auto-merge, never keep or set one it would
-        not set now, so a mark written by anybody else could do no more than that. The account each `asked` was made
-        with is kept too (self.armers)."""
-        out, self.armers = [], set()
-        for c in self.gh.pages(f"issues/{number}/comments", 1000):
+        count, which no person can write as (a workflow somebody who can write put on the default branch could). A mark
+        makes this tool look after an auto-merge, so a forged one could make it take somebody's own off, never keep or
+        set one it would not set now."""
+        out = []
+        for c in self.gh.pages(f"issues/{number}/comments", 10_000):
             user = c.get("user") or {}
             if user.get("login") != ACCOUNT or user.get("type") != "Bot":
                 continue
             found = MARKED.match(c.get("body") or "")
             if found:
                 out.append((found.group(1), found.group(2)))
-                if found.group(1) == "asked" and found.group(3):
-                    self.armers.add(found.group(3))
         return out
 
-    def say(self, number: int, word: str, sha: str, by: str = "", **fill) -> None:
-        body = MARK.format(word=word, sha=sha, by=f" by={by}" if by else "") + "\n" + SAID[word].format(short=sha[:7], setting=self.setting, **fill) + "\n"
+    def say(self, number: int, word: str, sha: str, **fill) -> None:
+        body = MARK.format(word=word, sha=sha, by="") + "\n" + SAID[word].format(short=sha[:7], setting=self.setting, **fill) + "\n"
         self.gh._request("POST", f"issues/{number}/comments", {"body": body})
 
+    # ── what it would do now ───────────────────────────────────────────────────────────────────────────────────────
     def should(self, pr: dict, head: str) -> tuple[bool, str, dict | None]:
-        """Would the setting and the gate set this pull request to merge by itself now, at `head`? (yes, why not, the
-        gate's decision when it was asked)."""
+        """Would the setting and the gate set this pull request to merge by itself now, at `head`?"""
         base_repo, head_repo = ((pr.get("base") or {}).get("repo") or {}), ((pr.get("head") or {}).get("repo") or {})
         if self.setting == "nothing":
             return False, "merge_by_itself is nothing (or not set)", None
@@ -117,9 +151,9 @@ class Merger:
             return False, "its head commit cannot be read", None
         if not reviewer.can_write(self.gh, ((pr.get("user") or {}).get("login")) or ""):
             return False, "its author cannot write to the repository", None
-        if not lesson_check.gate_required(self.gh, self.default):
-            return False, (f"the review gate's status ({review_gate.CONTEXT}) is not a required check on {self.default}, so an "
-                           "auto-merge would not wait for its review"), None
+        held, why = held_for_review(self.gh, self.default)
+        if not held:
+            return False, why, None
         decided = review_gate.evaluate_one(self.gh, pr, self.cfg)
         if str(decided.get("head_sha") or "").lower() != head or decided.get("state") != "success":
             return False, "its review has not passed on this version", decided
@@ -127,96 +161,110 @@ class Merger:
             return False, "it is a high-risk change, and merge_by_itself is ordinary", decided
         return True, "", decided
 
-    def disarm(self, number: int, pr: dict, head: str, why: str) -> str:
-        """Off auto-merge, confirmed by GitHub's answer and by reading the pull request again; marked only then."""
+    # ── taking off ─────────────────────────────────────────────────────────────────────────────────────────────────
+    def _disabled(self, client, pr: dict) -> bool:
         try:
-            answer = self.asker.graphql(DISABLE, {"id": pr.get("node_id") or ""})
-        except (urllib.error.URLError, OSError, ValueError):
-            answer = None
-        done = isinstance(answer, dict) and not answer.get("errors") and \
+            answer = client.graphql(DISABLE, {"id": pr.get("node_id") or ""})
+        except SAFE:
+            return False
+        return isinstance(answer, dict) and not answer.get("errors") and \
             bool(((answer.get("data") or {}).get("disablePullRequestAutoMerge") or {}).get("pullRequest"))
-        if done:
-            try:
-                done = self.gh.get(f"pulls/{number}").get("auto_merge") is None
-            except (urllib.error.URLError, OSError, ValueError):
-                done = False
+
+    def disarm(self, number: int, pr: dict, head: str, why: str) -> str:
+        """Off auto-merge, with the workflow's own token, else the builder's; confirmed by GitHub's answer and by reading
+        the pull request again, and marked only then. Not confirmed: the run fails, with no mark, and the next tries again."""
+        done = False
+        for client in (self.gh, self.asker):
+            if client is None:
+                continue
+            if self._disabled(client, pr):
+                try:
+                    done = self.gh.get(f"pulls/{number}").get("auto_merge") is None
+                except SAFE:
+                    done = False
+                if done:
+                    break
         if not done:
-            self.failed = True                   # no mark: the next run tries again
+            self.failed = True
             return f"#{number}: COULD NOT take it off auto-merge ({why}): the run fails, and the next one tries again"
         try:
             self.say(number, "unset", head, why=why)
-        except (urllib.error.URLError, OSError, ValueError):
-            return f"#{number}: taken off auto-merge ({why}); its note could not be written"     # off all the same
+        except SAFE:
+            self.failed = True                   # off, but its mark not written: the run says so, and fails
+            return f"#{number}: taken off auto-merge ({why}); its mark could not be written"
         return f"#{number}: taken off auto-merge ({why})"
 
+    # ── one pull request ───────────────────────────────────────────────────────────────────────────────────────────
     def one(self, number: int) -> str:
-        """Looks at one pull request: keeps, sets or takes off its auto-merge, as the rule above says. -> one line."""
+        """Looks at one pull request: keeps, sets or takes off its own auto-merge, as the rule above says. -> one line."""
         pr = self.gh.get(f"pulls/{number}")
         head = str(((pr.get("head") or {}).get("sha")) or "").lower()
-        base_repo = ((pr.get("base") or {}).get("repo") or {})
         if self.cfg is None:                     # the factory file on the default branch, read once a run
-            self.default = base_repo.get("default_branch") or "main"
+            self.default = (((pr.get("base") or {}).get("repo") or {}).get("default_branch")) or "main"
             try:
                 self.cfg = review_gate.load_config(self.gh, self.default)
                 self.setting = config.merge_by_itself(self.cfg)
-            except config.ConfigError as e:
-                self.cfg, self.setting = {}, "nothing"                  # a file that cannot be used: as `nothing` ({e})
-        login = self.builder_login()
+            except config.ConfigError:
+                self.cfg, self.setting = {}, "nothing"                  # a file that cannot be used: as `nothing`
         armed = pr.get("auto_merge") is not None
-        by = (((pr.get("auto_merge") or {}).get("enabled_by") or {}).get("login")) or ""
-        self.armers = set()
         marks = self.marks(number) if armed or self.setting != "nothing" else []
         asked = [sha for word, sha in marks if word == "asked"]
-        # outstanding: this tool's latest word on its own auto-merge is that it asked (no `unset` after it)
         latest = next((word for word, _ in reversed(marks) if word in ("asked", "unset")), None)
-        outstanding = latest == "asked"
-        # Ours: enabled by the builder's account now, or by an account this tool asked with here, or (whatever GitHub
-        # says, or does not say, of who enabled it) asked for by this tool and not since taken off. Only an auto-merge
-        # nothing of ours shows we switched on is somebody else's.
-        ours = armed and ((login is not None and by == login) or (by and by in self.armers) or outstanding)
+        ours = armed and latest == "asked"       # asked for by this tool, and not taken off since: its own, alone
         if armed and not ours:
-            return f"#{number}: set to merge by itself by {by or 'someone'}, not by this tool: left as it is"
-        if ours and not (asked and asked[-1] == head):
+            return f"#{number}: on auto-merge, but not by this tool (no mark of its own): left as it is"
+        if ours and asked[-1] != head:
             return self.disarm(number, pr, head, "it was set for another version")     # at once, before anything is asked
         try:
             want, why, decided = self.should(pr, head) if self.cfg else (False, "the factory file cannot be used", None)
         except Exception as e:  # noqa: BLE001  whatever went wrong deciding, it is not left set
             want, why, decided = False, f"what the gate decides could not be read ({type(e).__name__})", None
         if ours:
-            if want:
-                return f"#{number}: set to merge by itself, for this version: kept"
-            return self.disarm(number, pr, head, why)
+            return f"#{number}: set to merge by itself, for this version: kept" if want else self.disarm(number, pr, head, why)
         if not want:
-            if decided is not None and self.setting == "ordinary" and why.startswith("it is a high-risk") and ("waiting", head) not in marks:
+            if decided is not None and why.startswith("it is a high-risk") and ("waiting", head) not in marks:
                 self.say(number, "waiting", head, areas=", ".join((decided.get("tier") or {}).get("areas") or []) or "high risk")
             return f"#{number}: {why}: nothing asked"
-        if not login:
-            return f"#{number}: the builder's account cannot be told, so nothing is asked"
+        return self.arm(number, head, marks)
+
+    def arm(self, number: int, head: str, marks) -> str:
+        if self.asker is None:
+            return f"#{number}: may merge by itself, but this run sets nothing (no builder token or pass here)"
         if ("refused", head) in marks:
             return f"#{number}: GitHub refused once for this version already: a person merges it"
+        if self.left <= 0:
+            return f"#{number}: may merge by itself: left for the next run (at most {LIMIT} are set in one)"
         latest = self.gh.get(f"pulls/{number}")
         if str(((latest.get("head") or {}).get("sha")) or "").lower() != head:
             return f"#{number}: a new version came while it was looked at: nothing asked"
+        if latest.get("auto_merge") is not None:
+            return f"#{number}: on auto-merge already (set meanwhile): left as it is"
+        self.left -= 1
         method = lesson_check.MERGE_METHOD.get(self.cfg.get("merge") or "commit", "MERGE")
         try:
-            answer = self.asker.graphql(ENABLE, {"id": pr.get("node_id") or "", "method": method, "head": head})
-        except (urllib.error.URLError, OSError, ValueError) as e:
+            answer = self.asker.graphql(ENABLE, {"id": latest.get("node_id") or "", "method": method, "head": head})
+        except SAFE:
             answer = None
-            said = f"GitHub could not be asked ({type(e).__name__})"
         errors = (answer or {}).get("errors") if isinstance(answer, dict) else None
-        if isinstance(answer, dict) and not errors and ((answer.get("data") or {}).get("enablePullRequestAutoMerge") or {}).get("pullRequest"):
+        set_now = isinstance(answer, dict) and not errors and bool(((answer.get("data") or {}).get("enablePullRequestAutoMerge") or {}).get("pullRequest"))
+        if set_now:
             try:
-                self.say(number, "asked", head, by=login)
-            except (urllib.error.URLError, OSError, ValueError):
-                return self.disarm(number, latest, head, "its mark could not be written")     # never armed without its mark
+                self.say(number, "asked", head)
+            except SAFE:
+                return self.disarm(number, latest, head, "its mark could not be written")     # never left on unmarked
             return f"#{number}: set to merge by itself once its required checks pass"
-        if answer is None:
-            # the outcome is not known: whatever GitHub did, it is not left on
+        # Not confirmed. A lost answer, or another run at the same time, may have left it on: read it again.
+        try:
             now = self.gh.get(f"pulls/{number}")
-            if now.get("auto_merge") is not None:
-                return self.disarm(number, now, head, "GitHub's answer to the request could not be read")
+        except SAFE:
+            now = None
+        if answer is None or now is None:
+            if now is None or now.get("auto_merge") is not None:
+                return self.disarm(number, now or latest, head, "GitHub's answer to switching it on could not be read")     # it may be this run's own
             self.failed = True
-            return f"#{number}: {said}: nothing set, and the next run tries again"
+            return f"#{number}: GitHub could not be asked: nothing set, and the next run tries again"
+        if now.get("auto_merge") is not None:
+            return f"#{number}: on auto-merge already (set by another run at the same time): left as it is"
         said = "; ".join(str((e or {}).get("message") if isinstance(e, dict) else e) for e in (errors or ["no answer"]))[:300]
         self.say(number, "refused", head, said=" ".join(said.split()).replace("@", "@​") or "no reason given")
         return f"#{number}: GitHub would not switch on auto-merge: a person merges it"
@@ -229,23 +277,26 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
     which.add_argument("--pr", type=int)
     which.add_argument("--from-event", action="store_true")
     which.add_argument("--sweep", action="store_true")
-    parser.add_argument("--limit", type=int, default=LIMIT)
+    parser.add_argument("--limit", type=int, default=LIMIT, help="pull requests newly set in one run, at most")
+    parser.add_argument("--no-arming", action="store_true", help="look after what is set, and set nothing")
     args = parser.parse_args(argv)
     gh = gh or review_gate.GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
     token = env.get("FACTORY_BUILDER_TOKEN") or ""
-    if asker is None:
-        if not token:
-            print("No builder token or pass: merging by itself is asked with the builder's account, never the workflow's own token. Nothing asked.")
-            return 0
+    if args.no_arming:
+        asker = None
+    elif asker is None and token:
         asker = review_gate.GitHub(env["GITHUB_REPOSITORY"], token)
-    merger = Merger(gh, asker)
+    if asker is None and not args.no_arming:
+        print("No builder token or pass: nothing is set to merge by itself (that is asked with the builder's account, never the "
+              "workflow's own token). What is set already is still looked after.")
+    merger = Merger(gh, asker, limit=args.limit)
     if args.pr is not None:
         numbers = [args.pr]
     elif args.from_event:
         seen = from_run.what_ran(from_run.read_event(env))
         numbers = [p["number"] for p in from_run.pulls(gh, seen)] if seen else []
     else:
-        numbers = [p["number"] for p in gh.pages("pulls?state=open", args.limit)][:args.limit]
+        numbers = [p["number"] for p in gh.pages("pulls?state=open", SWEEP_MOST)]      # every one: what is set is never left
     for number in numbers:
         try:
             print(merger.one(number))

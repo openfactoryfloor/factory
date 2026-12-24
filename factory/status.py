@@ -225,6 +225,22 @@ def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str, pr
         return dict(zip(numbers, pool.map(one, numbers)))
 
 
+def merger_said(gh, number: int, head: str | None) -> str | None:
+    """0.120.0: the merger's own latest word (factory/merger.py's mark, from the workflow account) on this commit, or None."""
+    from . import merger                 # (here: loaded only when merging by itself is asked for)
+    try:
+        comments = gh.pages(f"issues/{number}/comments", 10_000)
+    except urllib.error.HTTPError:
+        return None
+    said = None
+    for c in comments if isinstance(comments, list) else []:
+        user = c.get("user") or {}
+        found = merger.MARKED.match(c.get("body") or "") if user.get("login") == merger.ACCOUNT and user.get("type") == "Bot" else None
+        if found and found.group(2) == (head or ""):
+            said = found.group(1)
+    return said
+
+
 def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, context: str = review_gate.CONTEXT,
            keep_events: bool = False, remembered: dict | None = None, progress=None) -> dict:
     """Everything the report says, as plain data. With `keep_events`, each change also carries the events it was
@@ -359,12 +375,14 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 found = gh.get(f"pulls/{pr['number']}")
                 item["clashes"] = True if isinstance(found, dict) and found.get("mergeable") is False and found.get("mergeable_state") == "dirty" else \
                     False if isinstance(found, dict) and found.get("mergeable") is True else None
-                # 0.120.0 (docs/MERGING.md): set to merge by itself (GitHub's own auto-merge, by anyone), or, where the
-                # factory file asks for merging by itself, waiting for a person to merge it all the same
+                # 0.120.0 (docs/MERGING.md): a passed change set to merge by itself (GitHub's own auto-merge, by
+                # anyone); or, where the factory file asks for merging by itself, one the merger has said waits for a
+                # person to merge it (its own mark for this commit: high risk with `ordinary`, or GitHub refused), else
+                # one not set yet. Never "waits for a person" without the merger having said so.
                 if isinstance(found, dict) and found.get("auto_merge") is not None:
                     item["merges_by_itself"] = True
                 elif config.merge_by_itself(cfg) != "nothing":
-                    item["merges_by_itself"] = False
+                    item["merges_by_itself"] = "person" if merger_said(gh, pr["number"], item["head"]) in ("waiting", "refused") else "not_yet"
             except urllib.error.HTTPError as e:
                 if e.code != 404:
                     raise
@@ -770,8 +788,10 @@ def render(report: dict) -> str:
                 lines.append("      Passed by the automatic review alone: unattended mode is on.")
             if c.get("merges_by_itself") is True:
                 lines.append("      It will merge by itself once its required checks pass.")
-            elif c.get("merges_by_itself") is False:
+            elif c.get("merges_by_itself") == "person":
                 lines.append("      It waits for a person to merge it.")
+            elif c.get("merges_by_itself") == "not_yet":
+                lines.append("      It is not set to merge by itself yet.")
             if c.get("clashes"):
                 lines.append("      It clashes with what has been merged since: it cannot be merged until it is brought up to date.")
             if c.get("tests") == "failed":

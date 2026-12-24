@@ -14,10 +14,10 @@ SPEC_PREFIX = "factory/0."
 REVIEW = "independent-review"
 BOT_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\[bot\]")
 AUTOMATIC_LEVELS = ("code", "high")      # the levels an automatic reviewer's pass can be allowed to count for
-MERGE = ("commit", "squash", "rebase")
+MERGE = ("commit", "squash", "rebase")   # how the app merges a change for a person, when the file says (`merge:`)
 # 0.120.0 (docs/MERGING.md): which reviewed changes GitHub is asked to merge by themselves (factory/merger.py). Not given:
 # nothing, so a file without it reads exactly as before.
-MERGE_BY_ITSELF = ("everything", "ordinary", "nothing")   # how the app merges a change for a person, when the file says (`merge:`)
+MERGE_BY_ITSELF = ("everything", "ordinary", "nothing")
 # Unattended mode (docs/UNATTENDED.md): people out of the loop. The key says "dangerously" on purpose, and the
 # acknowledgement is this sentence and no other. The file is refused if it is not given word for word.
 UNATTENDED = "dangerously_unattended"

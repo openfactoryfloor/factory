@@ -52,7 +52,8 @@ OWN_COMMIT = '''      - name: Find this workflow's own commit
           ref: ${{ steps.own.outputs.sha }}
           path: factory
           persist-credentials: false
-      - name: Get the builder's token from its token address
+'''
+PASS_STEP = '''      - name: Get the builder's token from its token address (after what is set has been looked after)
         id: pass
         working-directory: factory
         env:
@@ -63,14 +64,16 @@ OWN_COMMIT = '''      - name: Find this workflow's own commit
 DIFFERENCES = [
     ("name: merger\n", "name: merger-with-pass\n"),
     ("""# SAFETY. It asks with the builder's account (`builder_token`), never with the workflow's own token: a merge made with
-# the workflow's token starts no workflow, so the release after a merge would not run. Nothing here checks out or runs
-# a pull request. It never merges, approves or bypasses anything. Pin `uses:` and `factory_ref` to the same full commit id.
+# the workflow's token starts no workflow, so the release after a merge would not run. Taking things off is done first,
+# with the workflow's own token alone. Nothing here checks out or runs a pull request. It never merges, approves or
+# bypasses anything. Pin `uses:` and `factory_ref` to the same full commit id.
 """, """# WITH A PASS: this is merger.yml with exactly these differences (tests/test_merger.py holds them). In place of a stored
 # `builder_token`, the job sends its GitHub identity token to `token_address` and nowhere else, and is handed a
 # short-lived token for the builder's account, masked at once (factory/builder_pass.py). It runs only this workflow's
-# own commit of Open Factory Floor, found from the identity token before anything else: there is no factory_ref. No
-# pass, no run. The caller grants `id-token: write`. Nothing here checks out or runs a pull request. It never merges,
-# approves or bypasses anything.
+# own commit of Open Factory Floor, found from the identity token before anything else: there is no factory_ref. What
+# is set is looked after first, with the workflow's own token, so a token address that cannot be reached stops only the
+# setting of new ones (and fails the run). The caller grants `id-token: write`. Nothing here checks out or runs a pull
+# request. It never merges, approves or bypasses anything.
 """),
     ("""      factory_ref:
         description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
@@ -100,7 +103,17 @@ DIFFERENCES = [
       id-token: write            # this job's identity token, for the token address alone (and its own commit)
     steps:
 """ + OWN_COMMIT),
-    ("          FACTORY_BUILDER_TOKEN: ${{ secrets.builder_token }}\n", "          FACTORY_BUILDER_TOKEN: ${{ steps.pass.outputs.token }}\n"),
+    ("""      - name: Ask GitHub to merge by itself, where the factory file says so (the builder's account)
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_BUILDER_TOKEN: ${{ secrets.builder_token }}
+""", PASS_STEP + """      - name: Ask GitHub to merge by itself, where the factory file says so (the builder's account)
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_BUILDER_TOKEN: ${{ steps.pass.outputs.token }}
+"""),
 ]
 STARTER_DIFFERENCES = [
     ("""# Starter workflow for merging by itself. Copy it to `.github/workflows/factory-merger.yml` in your repository.
@@ -148,9 +161,11 @@ class TheFiles(unittest.TestCase):
         flow = yaml.safe_load(PLAIN.read_text())
         self.assertNotIn("id-token", flow["jobs"]["merge"]["permissions"])
         self.assertNotIn("contents: write", PLAIN.read_text())
-        env = flow["jobs"]["merge"]["steps"][-1]["env"]
-        self.assertEqual(env["FACTORY_BUILDER_TOKEN"], "${{ secrets.builder_token }}")
-        self.assertEqual(env["GITHUB_TOKEN"], "${{ github.token }}")
+        look, ask = flow["jobs"]["merge"]["steps"][-2:]
+        self.assertEqual(ask["env"]["FACTORY_BUILDER_TOKEN"], "${{ secrets.builder_token }}")
+        self.assertEqual(ask["env"]["GITHUB_TOKEN"], "${{ github.token }}")
+        self.assertNotIn("FACTORY_BUILDER_TOKEN", look["env"])            # looking after what is set: the workflow's token alone
+        self.assertIn("--no-arming", look["run"])
 
     def test_the_pass_one_runs_its_own_commit_only(self):
         flow = yaml.safe_load(WITH_PASS.read_text())
@@ -159,6 +174,10 @@ class TheFiles(unittest.TestCase):
         self.assertEqual(steps[1]["with"]["ref"], "${{ steps.own.outputs.sha }}")
         self.assertNotIn("inputs.factory_ref", WITH_PASS.read_text())                 # (named only in its note: none here)
         self.assertEqual(flow["jobs"]["merge"]["permissions"]["id-token"], "write")
+        names = [s.get("name", "") for s in steps]
+        self.assertLess(names.index("Look after what is set to merge by itself (the workflow's own token)"),
+                        next(i for i, n in enumerate(names) if n.startswith("Get the builder's token")))     # before any pass is asked for
+        self.assertNotIn("FACTORY_BUILDER_TOKEN", steps[names.index("Look after what is set to merge by itself (the workflow's own token)")]["env"])
 
 
 # THE SETTING
@@ -185,16 +204,34 @@ class TheSetting(unittest.TestCase):
 
 SHA, NEW = "a" * 40, "b" * 40
 BUILDER = "builder-account"
-OURS = {"enabled_by": {"login": BUILDER}}
+ARMED = {"enabled_by": {"login": BUILDER}}
+ASKED = f"<!-- factory-merger asked sha={SHA} -->\nx"
+UNSET = f"<!-- factory-merger unset sha={SHA} -->\nx"
 
 
 class GitHub:
-    """GitHub, made up: one pull request, its comments, and the GraphQL calls (as the builder's account)."""
-    def __init__(self, pr=None, comments=(), login=BUILDER):
-        self.pr = {"number": 7, "state": "open", "draft": False, "node_id": "PR_7", "auto_merge": None, "user": {"login": "writer"},
-                   "base": {"ref": "main", "repo": {"id": 1, "default_branch": "main"}}, "head": {"sha": SHA, "repo": {"id": 1}}, **(pr or {})}
-        self.comments, self.posted, self.asked, self.login = list(comments), [], [], login
-        self.disable_answer, self.enable_answer, self.enable_raises, self.post_fails, self.stays_armed = None, None, False, False, False
+    """GitHub, made up: one pull request, its comments, and the GraphQL calls (as whoever holds this client)."""
+    def __init__(self, pr=None, comments=(), shared=None, may_disable=True):
+        self.state = shared if shared is not None else {
+            "pr": {"number": 7, "state": "open", "draft": False, "node_id": "PR_7", "auto_merge": None, "user": {"login": "writer"},
+                   "base": {"ref": "main", "repo": {"id": 1, "default_branch": "main"}}, "head": {"sha": SHA, "repo": {"id": 1}}, **(pr or {})},
+            "comments": list(comments), "posted": []}
+        self.asked, self.may_disable = [], may_disable
+        self.disable_answer = self.enable_answer = None
+        self.enable_raises = self.post_fails = self.stays_armed = False
+
+    @property
+    def pr(self):
+        return self.state["pr"]
+
+    @property
+    def posted(self):
+        return self.state["posted"]
+
+    def builder(self, **kw):
+        """The builder's account on the same made-up GitHub."""
+        other = GitHub(shared=self.state, **kw)
+        return other
 
     def get(self, path):
         if path.startswith("collaborators/"):
@@ -203,30 +240,30 @@ class GitHub:
         return dict(self.pr)
 
     def pages(self, path, limit):
-        return [{"user": {"login": "github-actions[bot]", "type": "Bot"}, "body": b} for b in self.comments]
+        return [{"user": {"login": "github-actions[bot]", "type": "Bot"}, "body": b} for b in self.state["comments"]]
 
     def _request(self, method, path, body):
         if self.post_fails:
             raise OSError("made up")
-        self.posted.append((method, path, body))
-        self.comments.append(body["body"])
+        self.state["posted"].append((method, path, body))
+        self.state["comments"].append(body["body"])
 
     def graphql(self, query, variables):
         self.asked.append((query, variables))
-        if "viewer" in query:
-            return {"data": {"viewer": {"login": self.login}}} if self.login else {"errors": ["no"]}
         if "disablePullRequestAutoMerge" in query:
+            if not self.may_disable:
+                return {"errors": [{"message": "Resource not accessible by integration"}]}
             if self.disable_answer is not None:
                 return self.disable_answer
             if not self.stays_armed:
                 self.pr["auto_merge"] = None
             return {"data": {"disablePullRequestAutoMerge": {"pullRequest": {"number": 7}}}}
         if self.enable_raises:
-            self.pr["auto_merge"] = dict(OURS)
+            self.pr["auto_merge"] = dict(ARMED)
             raise OSError("made up")
         if self.enable_answer is not None:
             return self.enable_answer
-        self.pr["auto_merge"] = dict(OURS)
+        self.pr["auto_merge"] = dict(ARMED)
         return {"data": {"enablePullRequestAutoMerge": {"pullRequest": {"number": 7}}}}
 
     def did(self, word):
@@ -236,237 +273,312 @@ class GitHub:
 PASSED = {"head_sha": SHA, "state": "success", "tier": {"review": risk.CODE, "areas": []}}
 
 
-def run(setting="everything", decided=None, required=True, gh=None, merge=None):
+def run(setting="everything", decided=None, held=True, gh=None, asker="builder", merge=None, raises=None):
     gh = gh or GitHub()
+    asker = gh.builder() if asker == "builder" else asker
     text = "spec: factory/0.1\nintake: []\n" + (f"merge_by_itself: {setting}\n" if setting else "") + (f"merge: {merge}\n" if merge else "")
     decided = decided if decided is not None else {**PASSED, "head_sha": gh.pr["head"]["sha"]}
+
+    def evaluate(g, pr, cfg):
+        if raises:
+            raise raises
+        return decided
     with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(text)), \
-            mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: required), \
-            mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: decided):
-        m = merger.Merger(gh, gh)
+            mock.patch.object(merger, "held_for_review", lambda g, b: (held, "" if held else "not held for review")), \
+            mock.patch.object(review_gate, "evaluate_one", evaluate):
+        m = merger.Merger(gh, asker)
         said = m.one(7)
-    return said, gh, m
+    return said, gh, m, asker
 
 
 def armed_for(sha=SHA, head=SHA, **pr):
     """A pull request this tool set to merge by itself for `sha`, its head now `head`."""
-    return GitHub({"head": {"sha": head, "repo": {"id": 1}}, "auto_merge": dict(OURS), **pr}, comments=[f"<!-- factory-merger asked sha={sha} -->\nx"])
+    return GitHub({"head": {"sha": head, "repo": {"id": 1}}, "auto_merge": dict(ARMED), **pr}, comments=[f"<!-- factory-merger asked sha={sha} -->\nx"])
 
 
 class Arming(unittest.TestCase):
     def test_nothing_by_default_and_with_nothing(self):
         for setting in (None, "nothing"):
-            said, gh, _ = run(setting)
+            said, gh, _, builder = run(setting)
             self.assertIn("nothing", said)
-            self.assertEqual((gh.did("enable"), gh.posted), ([], []))
+            self.assertEqual((builder.did("enable"), gh.posted), ([], []))
 
-    def test_asks_once_as_the_builder_for_the_judged_head(self):
-        said, gh, _ = run(merge="squash")
+    def test_asks_once_as_the_builder_for_the_judged_head_never_with_the_workflow_token(self):
+        said, gh, _, builder = run(merge="squash")
         self.assertIn("set to merge by itself", said)
-        (variables,) = [v for q, v in gh.asked if "enable" in q]
+        (variables,) = [v for q, v in builder.asked if "enable" in q]
         self.assertEqual(variables, {"id": "PR_7", "method": "SQUASH", "head": SHA})
-        self.assertTrue(gh.posted[0][2]["body"].startswith(f"<!-- factory-merger asked sha={SHA} by={BUILDER} -->"))     # who asked, kept
-        said, gh, _ = run(gh=gh)                                          # now set, for this head: kept
+        self.assertEqual(gh.did("enable"), [])
+        self.assertTrue(gh.posted[0][2]["body"].startswith(f"<!-- factory-merger asked sha={SHA} -->"))
+        said, gh, _, builder = run(gh=gh)                                 # now set, for this head: kept
         self.assertIn("kept", said)
-        self.assertEqual(len(gh.did("enable")), 1)
+        self.assertEqual(builder.did("enable"), [])
 
     def test_never_where_the_rule_would_not(self):
-        cases = [({"required": False}, "not a required check"), ({"decided": {**PASSED, "state": "failure"}}, "has not passed"),
+        cases = [({"held": False}, "not held"), ({"decided": {**PASSED, "state": "failure"}}, "has not passed"),
                  ({"decided": {**PASSED, "head_sha": NEW}}, "has not passed")]
         for kw, word in cases:
-            said, gh, _ = run(**kw)
+            said, gh, _, builder = run(**kw)
             self.assertIn(word, said)
-            self.assertEqual(gh.did("enable"), [])
+            self.assertEqual(builder.did("enable"), [])
         for pr in ({"draft": True}, {"head": {"sha": SHA, "repo": {"id": 2}}}, {"base": {"ref": "other", "repo": {"id": 1, "default_branch": "main"}}},
                    {"state": "closed"}, {"user": {"login": "dependabot[bot]"}}):
-            said, gh, _ = run(gh=GitHub(pr))
-            self.assertEqual(gh.did("enable"), [], pr)
+            said, gh, _, builder = run(gh=GitHub(pr))
+            self.assertEqual(builder.did("enable"), [], pr)
 
     def test_ordinary_never_sets_a_high_risk_change_and_says_it_waits(self):
         decided = {**PASSED, "tier": {"review": risk.HIGH, "areas": ["release tooling"]}}
-        said, gh, _ = run("ordinary", decided)
+        said, gh, _, builder = run("ordinary", decided)
         self.assertIn("high-risk", said)
-        self.assertEqual(gh.did("enable"), [])
+        self.assertEqual(builder.did("enable"), [])
         self.assertIn("release tooling", gh.posted[0][2]["body"])
         run("ordinary", decided, gh=gh)
-        self.assertEqual(len(gh.posted), 1)                               # said once for this version
-        said, gh, _ = run("everything", decided)
-        self.assertEqual(len(gh.did("enable")), 1)
+        self.assertEqual(len(gh.posted), 1)
+        said, gh, _, builder = run("everything", decided)
+        self.assertEqual(len(builder.did("enable")), 1)
 
     def test_a_refusal_is_one_comment_never_a_mention_and_not_asked_again(self):
         gh = GitHub()
-        gh.enable_answer = {"errors": [{"message": "Auto merge is not allowed for this repository @someone"}]}
-        said, gh, _ = run(gh=gh)
+        builder = gh.builder()
+        builder.enable_answer = {"errors": [{"message": "Auto merge is not allowed for this repository @someone"}]}
+        said, gh, _, builder = run(gh=gh, asker=builder)
         self.assertIn("a person merges it", said)
         body = gh.posted[0][2]["body"]
         self.assertTrue(body.startswith(f"<!-- factory-merger refused sha={SHA} -->"))
         self.assertNotIn("@someone", body)
-        run(gh=gh)
-        self.assertEqual(len(gh.did("enable")), 1)
+        run(gh=gh, asker=builder)
+        self.assertEqual(len(builder.did("enable")), 1)
 
-    def test_the_builders_account_not_known_sets_nothing(self):
-        said, gh, _ = run(gh=GitHub(login=None))
-        self.assertIn("cannot be told", said)
-        self.assertEqual(gh.did("enable"), [])
+    def test_two_runs_at_once_never_say_would_not_of_one_on_auto_merge(self):
+        gh = GitHub()
+        builder = gh.builder()
+
+        def already(query, variables):
+            builder.asked.append((query, variables))
+            gh.pr["auto_merge"] = dict(ARMED)                             # the other run's
+            return {"errors": [{"message": "Pull request is already enabled for auto merge"}]}
+        builder.graphql = already
+        said, gh, _, _ = run(gh=gh, asker=builder)
+        self.assertIn("another run", said)
+        self.assertEqual(gh.posted, [])
+
+    def test_no_builder_token_sets_nothing_and_says_so(self):
+        said, gh, m, _ = run(asker=None)
+        self.assertIn("sets nothing", said)
+        self.assertFalse(m.failed)
+
+    def test_at_most_the_limit_are_newly_set_in_one_run(self):
+        gh = GitHub()
+        m = merger.Merger(gh, gh.builder(), limit=0)
+        text = "spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n"
+        with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(text)), \
+                mock.patch.object(merger, "held_for_review", lambda g, b: (True, "")), \
+                mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: PASSED):
+            self.assertIn("left for the next run", m.one(7))
+
+
+class WhatIsItsOwn(unittest.TestCase):
+    """Its own marks alone tell what is its own: never the account that enabled an auto-merge."""
+    def test_the_builders_lessons_auto_merge_is_left_alone_at_every_setting(self):
+        for setting in (None, "nothing", "ordinary", "everything"):
+            gh = GitHub({"auto_merge": dict(ARMED), "head": {"sha": NEW, "repo": {"id": 1}}})     # the builder's own, no mark of ours
+            said, gh, _, builder = run(setting, {**PASSED, "head_sha": NEW, "tier": {"review": risk.HIGH, "areas": ["lessons"]}}, gh=gh)
+            self.assertIn("not by this tool", said, setting)
+            self.assertEqual((gh.did("disable"), builder.did("disable"), gh.posted), ([], [], []), setting)
+            self.assertIsNotNone(gh.pr["auto_merge"])
+
+    def test_a_persons_own_after_this_tool_took_its_own_off(self):
+        gh = GitHub({"auto_merge": {"enabled_by": {"login": "writer"}}, "head": {"sha": NEW, "repo": {"id": 1}}}, comments=[ASKED, UNSET])
+        said, gh, _, _ = run("nothing", gh=gh)
+        self.assertIn("not by this tool", said)
+        self.assertEqual(gh.did("disable"), [])
+
+    def test_ours_by_an_outstanding_ask_whoever_github_says_enabled_it(self):
+        for enabled in ({}, {"enabled_by": None}, {"enabled_by": {"login": "somebody-else"}}, dict(ARMED)):
+            gh = GitHub({"auto_merge": enabled, "head": {"sha": NEW, "repo": {"id": 1}}}, comments=[ASKED])
+            said, gh, _, _ = run("everything", gh=gh)
+            self.assertIn("taken off", said, enabled)
 
     def test_only_the_workflow_accounts_marks_count(self):
-        gh = armed_for(sha=NEW)
-        gh.pages = lambda path, limit: [{"user": {"login": "mallory", "type": "User"}, "body": f"<!-- factory-merger asked sha={SHA} -->"}]
-        said, gh, _ = run(gh=gh)                                          # a mark from somebody else: no help
+        gh = GitHub({"auto_merge": dict(ARMED), "head": {"sha": NEW, "repo": {"id": 1}}})
+        gh.pages = lambda path, limit: [{"user": {"login": "mallory", "type": "User"}, "body": ASKED}]
+        said, gh, _, _ = run(gh=gh)
+        self.assertIn("not by this tool", said)                          # somebody's comment is no mark of ours
+
+    def test_switched_on_but_unmarked_is_taken_off_in_the_same_run(self):
+        gh = GitHub()
+        gh.post_fails = True
+        said, gh, m, _ = run(gh=gh)
+        self.assertIsNone(gh.pr["auto_merge"])
+        self.assertTrue(m.failed)                                         # (its own mark of taking it off could not be written either)
+
+    def test_an_enable_whose_answer_was_lost_is_taken_off(self):
+        gh = GitHub()
+        builder = gh.builder()
+        builder.enable_raises = True
+        said, gh, _, _ = run(gh=gh, asker=builder)
         self.assertIn("taken off", said)
+        self.assertIsNone(gh.pr["auto_merge"])
 
 
 class NeverLeftSetWhenItWouldNotBeSetNow(unittest.TestCase):
-    """The rule: a pull request this tool set never stays set unless the setting and the gate would set it now."""
     def off(self, said, gh):
         self.assertIn("taken off auto-merge", said)
         self.assertIsNone(gh.pr["auto_merge"])
         self.assertTrue(gh.posted[-1][2]["body"].startswith(f"<!-- factory-merger unset sha={gh.pr['head']['sha']} -->"))
 
-    def test_a_new_version_either_setting(self):
+    def test_a_new_version_either_setting_off_before_the_gate_is_asked(self):
         for setting in ("everything", "ordinary"):
-            gh = armed_for(head=NEW)
-            said, gh, _ = run(setting, {**PASSED, "head_sha": NEW, "state": "pending"}, gh=gh)
+            said, gh, _, _ = run(setting, raises=RuntimeError("never asked"), gh=armed_for(head=NEW))
             self.off(said, gh)
 
     def test_a_new_version_that_passed_is_set_again_by_the_next_run(self):
         gh = armed_for(head=NEW)
-        said, gh, _ = run("everything", {**PASSED, "head_sha": NEW}, gh=gh)    # set for SHA, head NEW: off first
+        said, gh, _, _ = run("everything", {**PASSED, "head_sha": NEW}, gh=gh)
         self.off(said, gh)
-        said, gh, _ = run("everything", {**PASSED, "head_sha": NEW}, gh=gh)    # then set for NEW
+        said, gh, _, _ = run("everything", {**PASSED, "head_sha": NEW}, gh=gh)
         self.assertIn("set to merge by itself", said)
 
-    def test_the_setting_lowered_to_nothing(self):
-        said, gh, _ = run("nothing", gh=armed_for())
-        self.off(said, gh)
-
-    def test_ordinary_and_now_high_risk(self):
-        said, gh, _ = run("ordinary", {**PASSED, "tier": {"review": risk.HIGH, "areas": ["x"]}}, gh=armed_for())
-        self.off(said, gh)
-
-    def test_a_finding_recorded(self):
-        said, gh, _ = run(decided={**PASSED, "state": "failure"}, gh=armed_for())
-        self.off(said, gh)
-
-    def test_the_gate_no_longer_required(self):
-        said, gh, _ = run(required=False, gh=armed_for())
-        self.off(said, gh)
-
-    def test_set_by_the_builder_with_no_mark_of_this_tools(self):
-        gh = GitHub({"auto_merge": dict(OURS)})                           # (its mark was never written)
-        said, gh, _ = run(gh=gh)
-        self.off(said, gh)
-
-    def test_a_persons_own_auto_merge_is_theirs(self):
-        # this tool asked once, then took it off; a person then switched it on themselves: theirs
-        gh = GitHub({"auto_merge": {"enabled_by": {"login": "writer"}}, "head": {"sha": NEW, "repo": {"id": 1}}},
-                    comments=[f"<!-- factory-merger asked sha={SHA} by={BUILDER} -->\nx", f"<!-- factory-merger unset sha={SHA} -->\nx"])
-        said, gh, _ = run("nothing", gh=gh)
-        self.assertIn("not by this tool", said)
-        self.assertEqual(gh.did("disable"), [])
-
-    def test_ours_by_the_account_it_asked_with_even_when_the_builders_account_has_changed(self):
-        gh = GitHub({"auto_merge": {"enabled_by": {"login": "old-builder"}}, "head": {"sha": NEW, "repo": {"id": 1}}},
-                    comments=[f"<!-- factory-merger asked sha={SHA} by=old-builder -->\nx", f"<!-- factory-merger unset sha={SHA} -->\nx"])
-        said, gh, _ = run("nothing", gh=gh)
-        self.off(said, gh)
-
-    def test_ours_by_an_outstanding_ask_whatever_github_says_of_who_enabled_it(self):
-        for enabled in ({}, {"enabled_by": None}, {"enabled_by": {"login": "somebody-else"}}):
-            gh = GitHub({"auto_merge": enabled, "head": {"sha": NEW, "repo": {"id": 1}}}, comments=[f"<!-- factory-merger asked sha={SHA} -->\nx"])
-            said, gh, _ = run("everything", gh=gh)
+    def test_the_setting_lowered_ordinary_and_high_a_finding_not_held_or_the_gate_unread(self):
+        for kw in ({"setting": "nothing"}, {"setting": "ordinary", "decided": {**PASSED, "tier": {"review": risk.HIGH, "areas": ["x"]}}},
+                   {"decided": {**PASSED, "state": "failure"}}, {"held": False}, {"raises": RuntimeError("gate")}):
+            said, gh, _, _ = run(gh=armed_for(), **kw)
             self.off(said, gh)
 
-    def test_account_not_known_and_this_tool_asked_here_counts_as_ours(self):
-        gh = armed_for()
-        gh.login = None
-        said, gh, _ = run("nothing", gh=gh)
+    def test_taken_off_with_the_workflows_own_token_first_and_the_builders_where_github_will_not(self):
+        said, gh, _, builder = run("nothing", gh=armed_for(), asker=None)  # no builder token at all
         self.off(said, gh)
+        self.assertEqual(len(gh.did("disable")), 1)
+        gh = armed_for()
+        gh.may_disable = False
+        said, gh, _, builder = run("nothing", gh=gh)
+        self.off(said, gh)
+        self.assertEqual(len(builder.did("disable")), 1)
 
-
-class EveryFailureFailsTowardsNotSet(unittest.TestCase):
     def test_a_disarm_github_does_not_confirm_fails_the_run_and_leaves_no_mark(self):
-        for how in ("errors", "stays"):
-            gh = armed_for(head=NEW)
-            if how == "errors":
-                gh.disable_answer = {"errors": [{"message": "no"}]}
+        for how in ("refused", "stays"):
+            gh = armed_for()
+            if how == "refused":
+                gh.may_disable = False
             else:
                 gh.stays_armed = True
-            said, gh, m = run(gh=gh, decided={**PASSED, "head_sha": NEW, "state": "pending"})
+            said, gh, m, _ = run("nothing", gh=gh, asker=None)
             self.assertIn("COULD NOT", said, how)
             self.assertTrue(m.failed)
             self.assertEqual(gh.posted, [], how)
 
-    def test_an_enable_whose_outcome_is_unknown_is_taken_off(self):
-        gh = GitHub()
-        gh.enable_raises = True
-        said, gh, _ = run(gh=gh)
-        self.assertIn("taken off", said)
-        self.assertIsNone(gh.pr["auto_merge"])
 
-    def test_set_but_its_mark_cannot_be_written_is_taken_off(self):
-        gh = GitHub()
-        gh.post_fails = True
-        said, gh, m = run(gh=gh)
-        self.assertIsNone(gh.pr["auto_merge"])
-        self.assertTrue(m.failed or "taken off" in said)
+def sweep(gh, setting="everything", **kw):
+    out = []
+    text = "spec: factory/0.1\nintake: []\n" + (f"merge_by_itself: {setting}\n" if setting else "")
+    with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(text)), \
+            mock.patch.object(merger, "held_for_review", lambda g, b: (True, "")), \
+            mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: {**PASSED, "head_sha": pr["head"]["sha"], "state": "pending"}), \
+            mock.patch("builtins.print", lambda *a, **k: out.append(" ".join(map(str, a)))):
+        code = merger.main(["--sweep", *kw.get("args", [])], env={"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", **kw.get("env", {})}, gh=gh, asker=kw.get("asker"))
+    return code, out
 
-    def test_a_disarm_never_waits_for_the_gate(self):
-        gh = armed_for(head=NEW)
-        def broken(g, pr, cfg):
-            raise RuntimeError("the gate could not be read")
-        with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse("spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n")), \
-                mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: True), mock.patch.object(review_gate, "evaluate_one", broken):
-            said = merger.Merger(gh, gh).one(7)
-        self.assertIn("taken off", said)                                  # off at once: another version than it was set for
 
-    def test_a_gate_that_cannot_be_read_takes_off_one_set_for_this_version(self):
-        gh = armed_for()
-        def broken(g, pr, cfg):
-            raise RuntimeError("the gate could not be read")
-        with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse("spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n")), \
-                mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: True), mock.patch.object(review_gate, "evaluate_one", broken):
-            said = merger.Merger(gh, gh).one(7)
-        self.assertIn("taken off", said)
-        self.assertIn("could not be read", gh.posted[-1][2]["body"])
+class Many(GitHub):
+    """Forty open pull requests; the oldest armed by this tool for an earlier version."""
+    def __init__(self):
+        super().__init__()
+        self.prs = {n: {**self.pr, "number": n, "node_id": f"PR_{n}"} for n in range(1, 41)}
+        self.prs[1] = {**self.prs[1], "head": {"sha": NEW, "repo": {"id": 1}}, "auto_merge": dict(ARMED)}
+        self.fail_on = None
 
-    def test_one_pull_request_failing_never_stops_the_sweep(self):
-        class Two(GitHub):
-            def get(self, path):
-                if path == "pulls/8":
-                    raise OSError("made up")
-                return super().get(path)
+    def get(self, path):
+        if path.startswith("pulls/"):
+            n = int(path.split("/")[1])
+            if n == self.fail_on:
+                raise OSError("made up")
+            return dict(self.prs[n])
+        return super().get(path)
 
-            def pages(self, path, limit):
-                return [{"number": 8}, {"number": 7}] if path.startswith("pulls?") else super().pages(path, limit)
-        gh = Two({"head": {"sha": NEW, "repo": {"id": 1}}, "auto_merge": dict(OURS)}, comments=[f"<!-- factory-merger asked sha={SHA} -->\nx"])
-        out = []
-        with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse("spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n")), \
-                mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: True), \
-                mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: {**PASSED, "head_sha": NEW, "state": "pending"}), \
-                mock.patch("builtins.print", lambda *a, **k: out.append(" ".join(map(str, a)))):
-            code = merger.main(["--sweep"], env={"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t"}, gh=gh, asker=gh)
-        self.assertEqual(code, 1)
-        self.assertIn("#8: could not be looked at", out[0])
-        self.assertIn("#7: taken off", out[1])                            # the next one looked at all the same
+    def pages(self, path, limit):
+        if path.startswith("pulls?"):
+            return [{"number": n} for n in sorted(self.prs, reverse=True)][:limit]
+        n = int(path.split("/")[1])
+        return [{"user": {"login": "github-actions[bot]", "type": "Bot"}, "body": ASKED}] if n == 1 else []
 
-    def test_the_run_fails_when_a_disarm_did(self):
-        gh = armed_for(head=NEW)
-        gh.disable_answer = {"errors": [{"message": "no"}]}
-        out = []
-        with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse("spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n")), \
-                mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: True), \
-                mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: {**PASSED, "head_sha": NEW, "state": "pending"}), \
-                mock.patch("builtins.print", lambda *a, **k: out.append(" ".join(map(str, a)))):
-            code = merger.main(["--pr", "7"], env={"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t"}, gh=gh, asker=gh)
-        self.assertEqual(code, 1)
+    def graphql(self, query, variables):
+        self.asked.append((query, variables))
+        self.prs[int(variables["id"].split("_")[1])]["auto_merge"] = None
+        return {"data": {"disablePullRequestAutoMerge": {"pullRequest": {"number": 1}}}}
 
-    def test_no_builder_token_asks_nothing(self):
-        out = []
-        with mock.patch("builtins.print", lambda *a, **k: out.append(" ".join(map(str, a)))):
-            code = merger.main(["--pr", "7"], env={"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t"}, gh=GitHub())
+    def _request(self, method, path, body):
+        self.state["posted"].append((method, path, body))
+
+
+class TheSweep(unittest.TestCase):
+    def test_forty_open_the_oldest_armed_is_looked_after(self):
+        gh = Many()
+        code, out = sweep(gh)
+        self.assertEqual(len(out), 41)                                    # every one, and the no-token line
+        self.assertTrue(any(line.startswith("#1: taken off") for line in out))
+        self.assertIsNone(gh.prs[1]["auto_merge"])
         self.assertEqual(code, 0)
-        self.assertIn("never the workflow's own token", out[0])
+
+    def test_one_pull_request_failing_never_stops_the_sweep_and_the_run_fails(self):
+        gh = Many()
+        gh.fail_on = 20
+        code, out = sweep(gh)
+        self.assertEqual(code, 1)
+        self.assertIn("#20: could not be looked at", " ".join(out))
+        self.assertTrue(any(line.startswith("#1: taken off") for line in out))
+
+    def test_no_builder_token_still_takes_off(self):
+        gh = Many()
+        code, out = sweep(gh, args=["--no-arming"])
+        self.assertTrue(any(line.startswith("#1: taken off") for line in out))
+        self.assertEqual(code, 0)
+
+
+class HeldForReview(unittest.TestCase):
+    class Rules(GitHub):
+        def __init__(self, rules=None, ruleset=None, protection=None, required=True):
+            super().__init__()
+            self.rules, self.ruleset, self.protection, self.required = rules, ruleset, protection, required
+
+        def get(self, path):
+            if path.startswith("rules/branches/"):
+                if self.rules is None:
+                    raise OSError("not read")
+                return self.rules
+            if path.startswith("rulesets/"):
+                if self.ruleset is None:
+                    raise OSError("not read")
+                return self.ruleset
+            if path.startswith("branches/") and path.endswith("/protection"):
+                if self.protection is None:
+                    raise OSError("not read")
+                return self.protection
+            return super().get(path)
+
+    RULE = [{"type": "required_status_checks", "ruleset_id": 9,
+             "parameters": {"required_status_checks": [{"context": "independent-review", "integration_id": 15368}]}}]
+
+    def held(self, **kw):
+        gh = self.Rules(**kw)
+        with mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: gh.required):
+            return merger.held_for_review(gh, "main")[0]
+
+    def test_a_ruleset_nobody_may_bypass_tied_to_actions(self):
+        self.assertTrue(self.held(rules=self.RULE, ruleset={"enforcement": "active", "bypass_actors": []}))
+
+    def test_a_bypassable_rule_or_one_not_read_or_another_source_is_not_trusted(self):
+        self.assertFalse(self.held(rules=self.RULE, ruleset={"enforcement": "active", "bypass_actors": [{"actor_type": "RepositoryRole"}]}))
+        self.assertFalse(self.held(rules=self.RULE, ruleset={"enforcement": "evaluate", "bypass_actors": []}))
+        self.assertFalse(self.held(rules=self.RULE, ruleset={"enforcement": "active"}))           # bypass list not shown: not read
+        self.assertFalse(self.held(rules=self.RULE))                                              # the ruleset not read
+        other = [{**self.RULE[0], "parameters": {"required_status_checks": [{"context": "independent-review", "integration_id": 1}]}}]
+        self.assertFalse(self.held(rules=other, ruleset={"enforcement": "active", "bypass_actors": []}))
+        self.assertFalse(self.held(rules=self.RULE, ruleset={"enforcement": "active", "bypass_actors": []}, required=False))
+
+    def test_branch_protection_enforced_for_administrators_only(self):
+        checks = {"required_status_checks": {"contexts": ["independent-review"]}}
+        self.assertTrue(self.held(rules=[], protection={**checks, "enforce_admins": {"enabled": True}}))
+        self.assertFalse(self.held(rules=[], protection={**checks, "enforce_admins": {"enabled": False}}))
 
 
 if __name__ == "__main__":

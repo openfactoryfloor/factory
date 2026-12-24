@@ -517,12 +517,18 @@ if __name__ == "__main__":
 
 
 class MergingByItself(unittest.TestCase):
-    """0.120.0 (docs/MERGING.md): a change set to merge by itself, and one that waits for a person to merge it, said so."""
-    def told(self, one, rules=RULES):
+    """0.120.0 (docs/MERGING.md): a passed change set to merge by itself, one the merger said waits for a person to merge
+    it, and one not set yet, each said as it is; "waits for a person" never without the merger's own word."""
+    def told(self, one, rules=RULES, said=None):
         class Asked(Hub):
             def get(self, path):
                 found = super().get(path)
                 return {**found, **one} if path == "pulls/12" else found
+
+            def pages(self, path, limit):
+                if path == "issues/12/comments" and said:
+                    return [{"user": {"login": "github-actions[bot]", "type": "Bot"}, "body": f"<!-- factory-merger {said} sha={A} -->\nx"}]
+                return super().pages(path, limit)
         report = status.gather(Asked([pull(12)], statuses={A: [gate_status("2026-01-15T12:10:00Z", "success", PASS)]}), config.parse(rules), 7, NOW)
         return report["open"][0].get("merges_by_itself"), status.render(report)
 
@@ -530,9 +536,13 @@ class MergingByItself(unittest.TestCase):
         armed, said = self.told({"auto_merge": {"merge_method": "merge"}})
         self.assertIs(armed, True)
         self.assertIn("It will merge by itself once its required checks pass.", said)
-        armed, said = self.told({}, RULES + "merge_by_itself: ordinary\n")
-        self.assertIs(armed, False)
+        armed, said = self.told({}, RULES + "merge_by_itself: ordinary\n", said="waiting")
+        self.assertEqual(armed, "person")
         self.assertIn("It waits for a person to merge it.", said)
+        armed, said = self.told({}, RULES + "merge_by_itself: everything\n")
+        self.assertEqual(armed, "not_yet")
+        self.assertIn("It is not set to merge by itself yet.", said)
+        self.assertNotIn("waits for a person", said)
         armed, said = self.told({})                                                    # the setting not named: as before
         self.assertIsNone(armed)
-        self.assertNotIn("merge it.", said)
+        self.assertNotIn("merge by itself", said)

@@ -9,8 +9,9 @@ name: merger
 # or the automatic reviewer has finished, and on a schedule as a sweep.
 #
 # SAFETY. It asks with the builder's account (`builder_token`), never with the workflow's own token: a merge made with
-# the workflow's token starts no workflow, so the release after a merge would not run. Nothing here checks out or runs
-# a pull request. It never merges, approves or bypasses anything. Pin `uses:` and `factory_ref` to the same full commit id.
+# the workflow's token starts no workflow, so the release after a merge would not run. Taking things off is done first,
+# with the workflow's own token alone. Nothing here checks out or runs a pull request. It never merges, approves or
+# bypasses anything. Pin `uses:` and `factory_ref` to the same full commit id.
 
 on:
   workflow_call:
@@ -62,7 +63,20 @@ jobs:
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
           python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
-      - name: Ask GitHub to merge by itself, where the factory file says so
+      - name: Look after what is set to merge by itself (the workflow's own token)
+        # First, and with no builder's token: whatever is set and should not be is taken off, even when no builder's
+        # token or pass can be had. A run that cannot take something off fails.
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SWEEP: ${{ inputs.sweep && '1' || '' }}
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
+          if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR" --no-arming
+          elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep --no-arming
+          else python3 -m factory.merger --from-event --no-arming; fi
+      - name: Ask GitHub to merge by itself, where the factory file says so (the builder's account)
         working-directory: factory
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -70,6 +84,7 @@ jobs:
           PR: ${{ inputs.pr }}
           SWEEP: ${{ inputs.sweep && '1' || '' }}
         run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
           if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR"
           elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep
           else python3 -m factory.merger --from-event; fi

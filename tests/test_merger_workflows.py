@@ -216,5 +216,45 @@ class TheRealShape(unittest.TestCase):
         self.assertIn("its review was not judged in this run at this version", out.getvalue())
 
 
+class BoundToTheBase(unittest.TestCase):
+    """The scan of 0.120.3: a judgment is for one head AND one base. By the gate's own rule a review is for a head commit
+    (with the difference it was made for, where the gate checks it), so a base that moved after the review leaves it
+    standing; but a base that moved, or a retarget, between this run's judging and setting is judged again next run."""
+
+    def armed_after(self, change):
+        gh = GitHub([signed()])
+        with tempfile.TemporaryDirectory() as temp:
+            judged = os.path.join(temp, "judged.json")
+            env = {"GITHUB_REPOSITORY": REPO, "GITHUB_TOKEN": "t", "FACTORY_REVIEWER_KEY": KEY}
+            out = io.StringIO()
+            with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(RULES)), \
+                    mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), contextlib.redirect_stdout(out):
+                merger.main(["--pr", str(NUMBER), "--judge-only", "--judge-into", judged], env=env, gh=gh)
+                change(gh)
+                merger.main(["--pr", str(NUMBER), "--judged", judged], env={**env, "FACTORY_BUILDER_TOKEN": "b"}, gh=gh, asker=gh.builder())
+        return gh.state["armed"], out.getvalue()
+
+    def test_the_same_base_is_set(self):
+        self.assertEqual(len(self.armed_after(lambda gh: None)[0]), 1)
+
+    def test_a_base_moved_or_retargeted_since_it_was_judged_is_not(self):
+        def moved(gh):
+            gh.state["pr"]["base"] = {**gh.state["pr"]["base"], "sha": "3" * 40}
+
+        def retargeted(gh):
+            gh.state["pr"]["base"] = {**gh.state["pr"]["base"], "ref": "release"}
+        for change in (moved, retargeted):
+            armed, said = self.armed_after(change)
+            with self.subTest(change=change.__name__):
+                self.assertEqual(armed, [])
+
+    def test_a_base_that_moved_after_the_review_leaves_it_standing_as_the_gate_says(self):
+        gh = GitHub([signed()])
+        gh.state["pr"]["base"] = {**gh.state["pr"]["base"], "sha": "4" * 40}       # main moved since the review: the record is for the head
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                            inputs={"pr": str(NUMBER)})
+        self.assertEqual(len(gh.state["armed"]), 1, said)
+
+
 if __name__ == "__main__":
     unittest.main()

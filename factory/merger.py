@@ -247,14 +247,21 @@ class Merger:
         evaluate_one with the reviewer key where it was given; or, in the step that holds the pass, what the judging
         step of this same run decided at exactly this head (None: not judged at it)."""
         number = str(pr.get("number"))
+        base = pr.get("base") or {}
         if self.judged is not None:
             found = self.judged.get(number)
-            return found if isinstance(found, dict) and found.get("head_sha") == head else None
+            # (bound to the base too, as read here: a change retargeted, or its base moved, since it was judged is judged again
+            # by the next run, never taken from this one's judgment; the gate's own rule decides what a moved base means)
+            if not isinstance(found, dict) or found.get("head_sha") != head or found.get("base_ref") != base.get("ref") \
+                    or not found.get("base_sha") or found.get("base_sha") != base.get("sha"):
+                return None
+            return found
         decided = review_gate.evaluate_one(self.gh, pr, self.cfg)
         if not getattr(self.gh, "reviewer_key", "") and self.cfg.get("review") and (self.cfg["review"] or {}).get("automatic"):
             decided = {**decided, "no_key": True}
         if self.judging is not None:
             self.judging[number] = {"head_sha": str(decided.get("head_sha") or "").lower(), "state": decided.get("state"),
+                                    "base_ref": base.get("ref"), "base_sha": base.get("sha"),
                                     "description": decided.get("description") or "", "no_key": bool(decided.get("no_key")),
                                     "tier": {"review": (decided.get("tier") or {}).get("review"), "areas": (decided.get("tier") or {}).get("areas") or []}}
         return decided
@@ -377,6 +384,10 @@ class Merger:
             return f"#{number}: a new version came while it was looked at: nothing asked"
         if latest.get("auto_merge") is not None:
             return f"#{number}: on auto-merge already (set meanwhile): left as it is"
+        if self.judged is not None:              # (v0.120.3: and the base it was judged against, read fresh)
+            judged = self.judged.get(str(number)) or {}
+            if judged.get("base_sha") != (latest.get("base") or {}).get("sha"):
+                return f"#{number}: its base moved while it was looked at: nothing asked (the next run judges it again)"
         self.left -= 1
         try:                                     # its intent, written first: whatever fails after, it knows its own
             self.say(number, "asking", head)
@@ -490,7 +501,8 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
             try:
                 merger.load(pr)
                 head = str(((pr.get("head") or {}).get("sha")) or "").lower()
-                if merger.cfg and merger.setting != "nothing" and re.fullmatch(r"[0-9a-f]{40}", head):
+                into_default = (pr.get("base") or {}).get("ref") == merger.default and pr.get("state") == "open" and not pr.get("draft")
+                if merger.cfg and merger.setting != "nothing" and into_default and re.fullmatch(r"[0-9a-f]{40}", head):
                     merger.review(pr, head)
             except Exception as e:  # noqa: BLE001  not judged: the step that sets asks nothing for it
                 print(f"#{pr.get('number')}: could not be judged ({type(e).__name__}): nothing is asked for it this run")

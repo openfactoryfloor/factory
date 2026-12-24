@@ -76,6 +76,8 @@ Pass the key from your merger workflow:
       reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}
 ```
 
+Each judgment is for one head commit and one base: the base branch and its commit as read when it was judged. A change retargeted, or one whose base moved, between the judging and the setting of one run is not set by that run, and the next run judges it again. A base that moved after the review was recorded is judged by the gate's own rule: a record is for its head commit, and, where the gate checks it, for the difference it was made for. So a change reviewed before its default branch moved still counts if the gate says so, and the merger is never weaker than the gate.
+
 Without the key, the automatic reviewer's records do not count for merging by itself, and the run says so: "the automatic reviewer's proof could not be checked: the reviewer key was not given to the merger". People's records count as before.
 
 When a review does not count, the run says why, in plain words:

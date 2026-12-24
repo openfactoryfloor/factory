@@ -6,6 +6,8 @@ Every change that touches code is reviewed by someone other than its author befo
 
 A reviewer who did not write the change. When agents do the work, the reviewer is a fresh agent that is given the diff and this standard, not the author's reasoning or conclusions.
 
+**A sole maintainer and the factory's own settings.** When a tool writes a change to the factory's own settings at the maintainer's request (for example, one line of `factory.yml`), the maintainer did not write it and may review it themselves. Their record says who or what wrote the change and that they read every changed line, and they post it from their own account with `by=person`.
+
 ## What the reviewer checks
 
 1. **It does what it says.** Read the diff against the pull request's description. Say so when the change does something the description does not mention; whether that blocks is decided by the test below.

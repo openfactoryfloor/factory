@@ -1,0 +1,121 @@
+name: merger-with-pass
+
+# Merging by itself (factory/merger.py, docs/MERGING.md): once a pull request's review has passed, asks GitHub's own
+# auto-merge, once for its head commit, as the factory file's `merge_by_itself` says (everything, ordinary or nothing;
+# nothing when not set). GitHub then merges only when every check the default branch requires has passed on that
+# commit, the review gate's status among them; where that status is not required, nothing is asked.
+#
+# Call it from a workflow in your own repository (starter/factory-merger.yml is one to copy), started when the gate
+# or the automatic reviewer has finished, and on a schedule as a sweep.
+#
+# WITH A PASS: this is merger.yml with exactly these differences (tests/test_merger.py holds them). In place of a stored
+# `builder_token`, the job sends its GitHub identity token to `token_address` and nowhere else, and is handed a
+# short-lived token for the builder's account, masked at once (factory/builder_pass.py). It runs only this workflow's
+# own commit of Open Factory Floor, found from the identity token before anything else: there is no factory_ref. What
+# is set is looked after first, with the workflow's own token, so a token address that cannot be reached stops only the
+# setting of new ones (and fails the run). The caller grants `id-token: write`. Nothing here checks out or runs a pull
+# request. It never merges, approves or bypasses anything.
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        description: Pull request number, when started by hand. Leave empty otherwise.
+        type: string
+        default: ""
+      sweep:
+        description: Look at the open pull requests (a scheduled run).
+        type: boolean
+        default: false
+      token_address:
+        description: >-
+          The https address that hands the builder's account a short-lived token in exchange for this job's GitHub
+          identity token (docs/BUILDER.md, "A token from a token address"). Write it in your workflow file.
+        type: string
+        required: true
+
+permissions: {}
+
+# One at a time for the whole repository, so that a sweep and a run for one pull request never overlap. (GitHub keeps
+# at most one waiting behind the one running; a later one replaces it, and the hourly sweep catches up what that drops.)
+concurrency:
+  group: factory-merger-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      checks: read
+      statuses: read
+      id-token: write            # this job's identity token, for the token address alone (and its own commit)
+    steps:
+      - name: Find this workflow's own commit
+        id: own
+        # Written here, in the workflow file, and run before anything of this project is checked out: GitHub's identity
+        # token for this job, asked for with an audience of its own and sent nowhere, names the workflow file and its
+        # commit (job_workflow_ref, job_workflow_sha). This job runs that commit's code and no other, whatever a caller
+        # passes: there is no factory_ref here.
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, re, sys, urllib.parse, urllib.request
+          url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+          if not url.startswith("https://"):
+              sys.exit("::error::This job needs id-token: write from its caller.")
+          url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"audience": "open-factory-floor-own-commit"})
+          request = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+          value = json.load(urllib.request.urlopen(request, timeout=20))["value"]
+          print("::add-mask::" + value, flush=True)
+          part = value.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+          ref, sha = claims.get("job_workflow_ref") or "", claims.get("job_workflow_sha") or ""
+          if not ref.startswith("openfactoryfloor/factory/.github/workflows/merger-with-pass.yml@") or not re.fullmatch(r"[0-9a-f]{40}", sha):
+              sys.exit("::error::This is not Open Factory Floor's merger-with-pass workflow, so it asks for no pass.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"sha={sha}\n")
+          PY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: openfactoryfloor/factory
+          ref: ${{ steps.own.outputs.sha }}
+          path: factory
+          persist-credentials: false
+      - name: Install PyYAML, by hash, as a prebuilt wheel only
+        working-directory: factory
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
+          python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
+      - name: Look after what is set to merge by itself (the workflow's own token)
+        # First, in EVERY run whatever started it, and with no builder's token: every pull request on auto-merge (the
+        # list says which) that should not be is taken off, even when no builder's token or pass can be had. So a run
+        # that GitHub dropped from the queue (one waits; a later one replaces it) loses no taking-off: whichever run
+        # comes next does it. A run that cannot take something off fails.
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
+          python3 -m factory.merger --sweep --no-arming
+      - name: Get the builder's token from its token address (after what is set has been looked after)
+        id: pass
+        working-directory: factory
+        env:
+          ADDRESS: ${{ inputs.token_address }}
+        run: |
+          python3 -m factory.builder_pass --address "$ADDRESS"
+      - name: Ask GitHub to merge by itself, where the factory file says so (the builder's account)
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_BUILDER_TOKEN: ${{ steps.pass.outputs.token }}
+          PR: ${{ inputs.pr }}
+          SWEEP: ${{ inputs.sweep && '1' || '' }}
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR"
+          elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep
+          else python3 -m factory.merger --from-event; fi

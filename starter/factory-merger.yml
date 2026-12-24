@@ -1,0 +1,43 @@
+# Starter workflow for merging by itself. Copy it to `.github/workflows/factory-merger.yml` in your repository.
+# What it does, and what each setting means for safety:
+#   https://github.com/openfactoryfloor/factory/blob/main/docs/MERGING.md
+#
+# Replace the placeholder after `@` and after `factory_ref:` (the same value, in BOTH places) with the full
+# 40-character commit id of the Open Factory Floor version you are adopting (v0.120.0 or later). It also needs:
+#   1. In factory.yml: `merge_by_itself: everything` or `merge_by_itself: ordinary`. Without it, it asks nothing.
+#   2. The review gate's status, `independent-review`, a required check on your default branch, and "Allow auto-merge"
+#      switched on (Settings, General, Pull Requests). Without them, it asks nothing and says why.
+#   3. A repository secret FACTORY_BUILDER_TOKEN, the builder's account (docs/BUILDER.md): it asks for each merge.
+# Keep the names in `workflows:` the `name:` of your pull request, gate and reviewer workflows.
+
+name: factory-merger
+
+on:
+  workflow_run:
+    workflows: [factory-pull-request, factory-gate, factory-reviewer]
+    types: [completed]
+  schedule:
+    - cron: "41 * * * *"         # hourly, a sweep: what a finished run did not start
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+
+permissions: {}
+
+jobs:
+  merge:
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      checks: read
+      statuses: read
+    uses: openfactoryfloor/factory/.github/workflows/merger.yml@COMMIT
+    with:
+      factory_ref: COMMIT
+      pr: ${{ inputs.pr }}
+      sweep: ${{ github.event_name == 'schedule' }}
+    secrets:
+      builder_token: ${{ secrets.FACTORY_BUILDER_TOKEN }}

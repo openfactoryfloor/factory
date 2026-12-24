@@ -15,6 +15,9 @@ REVIEW = "independent-review"
 BOT_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\[bot\]")
 AUTOMATIC_LEVELS = ("code", "high")      # the levels an automatic reviewer's pass can be allowed to count for
 MERGE = ("commit", "squash", "rebase")   # how the app merges a change for a person, when the file says (`merge:`)
+# 0.120.0 (docs/MERGING.md): which reviewed changes GitHub is asked to merge by themselves (factory/merger.py). Not given:
+# nothing, so a file without it reads exactly as before.
+MERGE_BY_ITSELF = ("everything", "ordinary", "nothing")
 # Unattended mode (docs/UNATTENDED.md): people out of the loop. The key says "dangerously" on purpose, and the
 # acknowledgement is this sentence and no other. The file is refused if it is not given word for word.
 UNATTENDED = "dangerously_unattended"
@@ -356,6 +359,10 @@ def parse(text: str) -> dict:
     if merge is not None and (not isinstance(merge, str) or merge not in MERGE):
         raise ConfigError(f"merge must be one of: {', '.join(MERGE)} (how the app merges a change)")
 
+    by_itself = raw.get("merge_by_itself")
+    if by_itself is not None and (not isinstance(by_itself, str) or by_itself not in MERGE_BY_ITSELF):
+        raise ConfigError(f"merge_by_itself must be one of: {', '.join(MERGE_BY_ITSELF)}")
+
     review = None
     intake = raw["intake"] if raw.get("intake") is not None else []
     if not isinstance(intake, list):
@@ -397,7 +404,14 @@ def parse(text: str) -> dict:
     lessons = _lessons(raw.get("lessons"), review)
     if lessons:
         out["lessons"] = lessons             # only when named: a factory file without the key reads exactly as before
+    if by_itself and by_itself != "nothing":
+        out["merge_by_itself"] = by_itself   # likewise
     return out
+
+
+def merge_by_itself(cfg: dict) -> str:
+    """Which reviewed changes are asked to merge by themselves: everything, ordinary or nothing (docs/MERGING.md)."""
+    return cfg.get("merge_by_itself") or "nothing"
 
 
 def _lessons(value, review: dict | None) -> dict | None:

@@ -589,6 +589,40 @@ class TheIntentFirst(unittest.TestCase):
         self.assertIsNone(gh.pr["auto_merge"])
 
 
+class TheRaces(unittest.TestCase):
+    def test_an_intent_is_never_tidied_away_from_one_switched_on_meanwhile(self):
+        gh = GitHub(comments=[f"<!-- factory-merger asking sha={SHA} -->\nx"])
+        listed = dict(gh.pr)                                              # listed before another run switched it on
+        gh.pr["auto_merge"] = dict(ARMED)
+        text = "spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n"
+        with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(text)), \
+                mock.patch.object(merger, "held_for_review", lambda g, b: (True, "")), \
+                mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: PASSED):
+            said = merger.Merger(gh, gh.builder()).one(7, listed)
+        self.assertNotIn("unset", " ".join(b["body"] for _, _, b in gh.posted))
+        self.assertIn("confirmed", said)                                  # its own, by its intent
+
+    def test_a_stale_listing_never_arms(self):
+        for change in ({"state": "closed"}, {"draft": True}, {"base": {"ref": "other", "repo": {"id": 1, "default_branch": "main"}}},
+                       {"head": {"sha": SHA, "repo": {"id": 2}}}, {"head": {"sha": NEW, "repo": {"id": 1}}}):
+            gh = GitHub()
+            listed = dict(gh.pr)
+            gh.pr.update(change)                                          # what GitHub says now
+            builder = gh.builder()
+            text = "spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n"
+            with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(text)), \
+                    mock.patch.object(merger, "held_for_review", lambda g, b: (True, "")), \
+                    mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: PASSED):
+                said = merger.Merger(gh, builder).one(7, listed)
+            self.assertEqual(builder.did("enable"), [], change)
+            self.assertIn("nothing asked", said, change)
+
+    def test_every_run_is_one_at_a_time_for_the_repository(self):
+        for path in (PLAIN, WITH_PASS):
+            flow = yaml.safe_load(path.read_text())
+            self.assertEqual(flow["concurrency"], {"group": "factory-merger-${{ github.repository }}", "cancel-in-progress": False})
+
+
 class Counting(Many):
     """GitHub's requests, counted, at what each costs: a list of pull requests one read for each hundred, the factory
     file one, the hold four, the gate eight (as a judged pull request costs the gate today)."""

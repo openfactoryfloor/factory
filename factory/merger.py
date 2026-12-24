@@ -238,11 +238,18 @@ class Merger:
         if armed and not ours:
             return f"#{number}: on auto-merge, but not by this tool (no mark of its own): left as it is"
         if not armed and latest is not None and latest[0] == "asking":
-            try:                                 # its intent, and nothing on: tidied, so no later auto-merge is taken for its own
-                self.say(number, "unset", latest[1], why="GitHub did not switch it on")
-            except SAFE:
-                self.failed = True
-            latest = ("unset", latest[1])
+            # Its intent, and nothing on: tidied, so that no later auto-merge is taken for its own. Read again first: a
+            # run that has just switched it on makes it its own, never tidied away.
+            fresh = self.gh.get(f"pulls/{number}")
+            if fresh.get("auto_merge") is not None:
+                pr, armed, ours = fresh, True, True
+                head = str(((fresh.get("head") or {}).get("sha")) or "").lower()
+            else:
+                try:
+                    self.say(number, "unset", latest[1], why="GitHub did not switch it on")
+                except SAFE:
+                    self.failed = True
+                latest = ("unset", latest[1])
         if ours and latest[1] != head:
             return self.disarm(number, pr, head, "it was set for another version")     # at once, before anything is asked
         try:
@@ -273,6 +280,12 @@ class Merger:
         if self.left <= 0:
             return f"#{number}: may merge by itself: left for the next run (at most {LIMIT} are set in one)"
         latest = self.gh.get(f"pulls/{number}")
+        # Read fresh, just before asking: still open, not a draft, into the default branch, and the head repository
+        # and commit the ones judged (the listing it was judged from may be older). GitHub is told the commit too.
+        base_repo, head_repo = ((latest.get("base") or {}).get("repo") or {}), ((latest.get("head") or {}).get("repo") or {})
+        if latest.get("state") != "open" or latest.get("draft") or (latest.get("base") or {}).get("ref") != self.default \
+                or type(head_repo.get("id")) is not int or head_repo.get("id") != base_repo.get("id"):
+            return f"#{number}: no longer open into {self.default} from this repository, or now a draft: nothing asked"
         if str(((latest.get("head") or {}).get("sha")) or "").lower() != head:
             return f"#{number}: a new version came while it was looked at: nothing asked"
         if latest.get("auto_merge") is not None:

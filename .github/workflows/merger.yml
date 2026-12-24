@@ -37,8 +37,10 @@ on:
 
 permissions: {}
 
+# One at a time for the whole repository, so that a sweep and a run for one pull request never overlap. (GitHub keeps
+# at most one waiting behind the one running; a later one replaces it, and the hourly sweep catches up what that drops.)
 concurrency:
-  group: factory-merger-${{ inputs.pr || github.event.workflow_run.head_sha || 'sweep' }}
+  group: factory-merger-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:

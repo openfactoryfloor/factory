@@ -48,9 +48,11 @@ The merger keeps one rule, on every run: a pull request it set to merge by itsel
 - **A finding is recorded.** The gate's status fails, so GitHub will not merge it; the merger also takes it off on its next run.
 - **The setting is lowered** (to `nothing`, or to `ordinary` for a high-risk change): taken off on its next run, at the latest within the hour.
 - **The gate's status stops being required.** Taken off on its next run. Until then GitHub may merge it as soon as its other requirements are met: remove auto-merge from open pull requests yourself before you remove that rule.
-- **A person switched auto-merge on themselves.** That is theirs: the merger leaves it as it is.
+- **A person switched auto-merge on themselves.** That is theirs, and the merger leaves it as it is, but only when nothing of the merger's shows that it switched it on: its auto-merge is the merger's when it was enabled by the builder's account, or by the account the merger's own comment says it asked with, or (whatever GitHub says of who enabled it) when the merger asked and has not since taken it off.
 
-Every failure counts as not set. When GitHub does not confirm that a pull request is off auto-merge, the run fails and the next one tries again. When the answer to switching it on cannot be read, or its comment cannot be written, it is taken off again. When the builder's account cannot be told, nothing is set.
+The merger's comments count only from the workflow account, which no person can write as. A comment could only ever make it take a pull request off auto-merge, never keep or set one it would not set now.
+
+Every failure counts as not set. A pull request set for another version is taken off before anything else is asked; one set for this version whose gate cannot be read is taken off. When GitHub does not confirm that a pull request is off auto-merge, the run fails and the next one tries again. When the answer to switching it on cannot be read, or its comment cannot be written, it is taken off again. When the builder's account cannot be told, nothing is set. One pull request that cannot be looked at never stops the others: the run looks at the rest, then fails.
 
 ## What each setting means for safety
 

@@ -40,8 +40,8 @@ import urllib.error
 from . import config, from_run, lesson_check, review_gate, reviewer, risk
 
 LIMIT = 20                       # pull requests looked at by one sweep, at most
-MARK = "<!-- factory-merger {word} sha={sha} -->"
-MARKED = re.compile(r"<!-- factory-merger (asked|waiting|refused|unset) sha=([0-9a-f]{40}) -->")
+MARK = "<!-- factory-merger {word} sha={sha}{by} -->"
+MARKED = re.compile(r"<!-- factory-merger (asked|waiting|refused|unset) sha=([0-9a-f]{40})(?: by=([A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,60}))? -->")
 DISABLE = """mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { number } } }"""
 ENABLE = """mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) {
   enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head}) { pullRequest { number } } }"""
@@ -80,8 +80,12 @@ class Merger:
         return self._login or None
 
     def marks(self, number: int) -> list[tuple[str, str]]:
-        """This tool's own marks on the pull request, oldest first: (word, sha). Only comments of the workflow account."""
-        out = []
+        """This tool's own marks on the pull request, oldest first: (word, sha). Only comments of the workflow account
+        count: no person can write as it, and a workflow that could is one somebody who can write put on the default
+        branch. A mark can only ever make this tool take a pull request off auto-merge, never keep or set one it would
+        not set now, so a mark written by anybody else could do no more than that. The account each `asked` was made
+        with is kept too (self.armers)."""
+        out, self.armers = [], set()
         for c in self.gh.pages(f"issues/{number}/comments", 1000):
             user = c.get("user") or {}
             if user.get("login") != ACCOUNT or user.get("type") != "Bot":
@@ -89,10 +93,12 @@ class Merger:
             found = MARKED.match(c.get("body") or "")
             if found:
                 out.append((found.group(1), found.group(2)))
+                if found.group(1) == "asked" and found.group(3):
+                    self.armers.add(found.group(3))
         return out
 
-    def say(self, number: int, word: str, sha: str, **fill) -> None:
-        body = MARK.format(word=word, sha=sha) + "\n" + SAID[word].format(short=sha[:7], setting=self.setting, **fill) + "\n"
+    def say(self, number: int, word: str, sha: str, by: str = "", **fill) -> None:
+        body = MARK.format(word=word, sha=sha, by=f" by={by}" if by else "") + "\n" + SAID[word].format(short=sha[:7], setting=self.setting, **fill) + "\n"
         self.gh._request("POST", f"issues/{number}/comments", {"body": body})
 
     def should(self, pr: dict, head: str) -> tuple[bool, str, dict | None]:
@@ -158,17 +164,28 @@ class Merger:
         login = self.builder_login()
         armed = pr.get("auto_merge") is not None
         by = (((pr.get("auto_merge") or {}).get("enabled_by") or {}).get("login")) or ""
+        self.armers = set()
         marks = self.marks(number) if armed or self.setting != "nothing" else []
         asked = [sha for word, sha in marks if word == "asked"]
-        # Ours: enabled by the builder's account; or, that account not known, any auto-merge this tool asked for here
-        ours = armed and (by == login if login else bool(asked))
+        # outstanding: this tool's latest word on its own auto-merge is that it asked (no `unset` after it)
+        latest = next((word for word, _ in reversed(marks) if word in ("asked", "unset")), None)
+        outstanding = latest == "asked"
+        # Ours: enabled by the builder's account now, or by an account this tool asked with here, or (whatever GitHub
+        # says, or does not say, of who enabled it) asked for by this tool and not since taken off. Only an auto-merge
+        # nothing of ours shows we switched on is somebody else's.
+        ours = armed and ((login is not None and by == login) or (by and by in self.armers) or outstanding)
         if armed and not ours:
             return f"#{number}: set to merge by itself by {by or 'someone'}, not by this tool: left as it is"
-        want, why, decided = self.should(pr, head) if self.cfg else (False, "the factory file cannot be used", None)
+        if ours and not (asked and asked[-1] == head):
+            return self.disarm(number, pr, head, "it was set for another version")     # at once, before anything is asked
+        try:
+            want, why, decided = self.should(pr, head) if self.cfg else (False, "the factory file cannot be used", None)
+        except Exception as e:  # noqa: BLE001  whatever went wrong deciding, it is not left set
+            want, why, decided = False, f"what the gate decides could not be read ({type(e).__name__})", None
         if ours:
-            if want and asked and asked[-1] == head:
+            if want:
                 return f"#{number}: set to merge by itself, for this version: kept"
-            return self.disarm(number, pr, head, why or "it was set for another version")
+            return self.disarm(number, pr, head, why)
         if not want:
             if decided is not None and self.setting == "ordinary" and why.startswith("it is a high-risk") and ("waiting", head) not in marks:
                 self.say(number, "waiting", head, areas=", ".join((decided.get("tier") or {}).get("areas") or []) or "high risk")
@@ -189,7 +206,7 @@ class Merger:
         errors = (answer or {}).get("errors") if isinstance(answer, dict) else None
         if isinstance(answer, dict) and not errors and ((answer.get("data") or {}).get("enablePullRequestAutoMerge") or {}).get("pullRequest"):
             try:
-                self.say(number, "asked", head)
+                self.say(number, "asked", head, by=login)
             except (urllib.error.URLError, OSError, ValueError):
                 return self.disarm(number, latest, head, "its mark could not be written")     # never armed without its mark
             return f"#{number}: set to merge by itself once its required checks pass"
@@ -230,7 +247,11 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
     else:
         numbers = [p["number"] for p in gh.pages("pulls?state=open", args.limit)][:args.limit]
     for number in numbers:
-        print(merger.one(number))
+        try:
+            print(merger.one(number))
+        except Exception as e:  # noqa: BLE001  one pull request that fails never stops the others being looked at
+            merger.failed = True
+            print(f"#{number}: could not be looked at ({type(e).__name__}): the run fails, and the next one tries again")
     if not numbers:
         print("No pull request to look at.")
     return 1 if merger.failed else 0

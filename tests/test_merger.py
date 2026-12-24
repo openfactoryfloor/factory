@@ -265,7 +265,7 @@ class Arming(unittest.TestCase):
         self.assertIn("set to merge by itself", said)
         (variables,) = [v for q, v in gh.asked if "enable" in q]
         self.assertEqual(variables, {"id": "PR_7", "method": "SQUASH", "head": SHA})
-        self.assertTrue(gh.posted[0][2]["body"].startswith(f"<!-- factory-merger asked sha={SHA} -->"))
+        self.assertTrue(gh.posted[0][2]["body"].startswith(f"<!-- factory-merger asked sha={SHA} by={BUILDER} -->"))     # who asked, kept
         said, gh, _ = run(gh=gh)                                          # now set, for this head: kept
         self.assertIn("kept", said)
         self.assertEqual(len(gh.did("enable")), 1)
@@ -358,11 +358,24 @@ class NeverLeftSetWhenItWouldNotBeSetNow(unittest.TestCase):
         self.off(said, gh)
 
     def test_a_persons_own_auto_merge_is_theirs(self):
+        # this tool asked once, then took it off; a person then switched it on themselves: theirs
         gh = GitHub({"auto_merge": {"enabled_by": {"login": "writer"}}, "head": {"sha": NEW, "repo": {"id": 1}}},
-                    comments=[f"<!-- factory-merger asked sha={SHA} -->\nx"])
+                    comments=[f"<!-- factory-merger asked sha={SHA} by={BUILDER} -->\nx", f"<!-- factory-merger unset sha={SHA} -->\nx"])
         said, gh, _ = run("nothing", gh=gh)
         self.assertIn("not by this tool", said)
         self.assertEqual(gh.did("disable"), [])
+
+    def test_ours_by_the_account_it_asked_with_even_when_the_builders_account_has_changed(self):
+        gh = GitHub({"auto_merge": {"enabled_by": {"login": "old-builder"}}, "head": {"sha": NEW, "repo": {"id": 1}}},
+                    comments=[f"<!-- factory-merger asked sha={SHA} by=old-builder -->\nx", f"<!-- factory-merger unset sha={SHA} -->\nx"])
+        said, gh, _ = run("nothing", gh=gh)
+        self.off(said, gh)
+
+    def test_ours_by_an_outstanding_ask_whatever_github_says_of_who_enabled_it(self):
+        for enabled in ({}, {"enabled_by": None}, {"enabled_by": {"login": "somebody-else"}}):
+            gh = GitHub({"auto_merge": enabled, "head": {"sha": NEW, "repo": {"id": 1}}}, comments=[f"<!-- factory-merger asked sha={SHA} -->\nx"])
+            said, gh, _ = run("everything", gh=gh)
+            self.off(said, gh)
 
     def test_account_not_known_and_this_tool_asked_here_counts_as_ours(self):
         gh = armed_for()
@@ -397,6 +410,45 @@ class EveryFailureFailsTowardsNotSet(unittest.TestCase):
         said, gh, m = run(gh=gh)
         self.assertIsNone(gh.pr["auto_merge"])
         self.assertTrue(m.failed or "taken off" in said)
+
+    def test_a_disarm_never_waits_for_the_gate(self):
+        gh = armed_for(head=NEW)
+        def broken(g, pr, cfg):
+            raise RuntimeError("the gate could not be read")
+        with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse("spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n")), \
+                mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: True), mock.patch.object(review_gate, "evaluate_one", broken):
+            said = merger.Merger(gh, gh).one(7)
+        self.assertIn("taken off", said)                                  # off at once: another version than it was set for
+
+    def test_a_gate_that_cannot_be_read_takes_off_one_set_for_this_version(self):
+        gh = armed_for()
+        def broken(g, pr, cfg):
+            raise RuntimeError("the gate could not be read")
+        with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse("spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n")), \
+                mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: True), mock.patch.object(review_gate, "evaluate_one", broken):
+            said = merger.Merger(gh, gh).one(7)
+        self.assertIn("taken off", said)
+        self.assertIn("could not be read", gh.posted[-1][2]["body"])
+
+    def test_one_pull_request_failing_never_stops_the_sweep(self):
+        class Two(GitHub):
+            def get(self, path):
+                if path == "pulls/8":
+                    raise OSError("made up")
+                return super().get(path)
+
+            def pages(self, path, limit):
+                return [{"number": 8}, {"number": 7}] if path.startswith("pulls?") else super().pages(path, limit)
+        gh = Two({"head": {"sha": NEW, "repo": {"id": 1}}, "auto_merge": dict(OURS)}, comments=[f"<!-- factory-merger asked sha={SHA} -->\nx"])
+        out = []
+        with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse("spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n")), \
+                mock.patch.object(merger.lesson_check, "gate_required", lambda g, b: True), \
+                mock.patch.object(review_gate, "evaluate_one", lambda g, pr, cfg: {**PASSED, "head_sha": NEW, "state": "pending"}), \
+                mock.patch("builtins.print", lambda *a, **k: out.append(" ".join(map(str, a)))):
+            code = merger.main(["--sweep"], env={"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t"}, gh=gh, asker=gh)
+        self.assertEqual(code, 1)
+        self.assertIn("#8: could not be looked at", out[0])
+        self.assertIn("#7: taken off", out[1])                            # the next one looked at all the same
 
     def test_the_run_fails_when_a_disarm_did(self):
         gh = armed_for(head=NEW)

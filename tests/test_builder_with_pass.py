@@ -283,6 +283,41 @@ class TheExchange(unittest.TestCase):
         self.assertIn("id-token: write", said)
 
 
+# v0.120.1: a token of GitHub's real installation form, as met on 24 December 2026: `ghs_`, then 386 characters with dots
+# and dashes among letters, digits and underscores (390 in all). Made up.
+REAL_FORM = "ghs_" + ("aB3_x.Yz-9" * 39)[:386]
+
+
+class TheRealForm(unittest.TestCase):
+    def test_a_390_character_token_with_dots_and_dashes_is_taken_masked_whole_and_handed_on_in_one_line(self):
+        self.assertEqual((len(REAL_FORM), "." in REAL_FORM, "-" in REAL_FORM), (390, True, True))
+        code, said, output, opener = run(opener=Opener((200, {"token": REAL_FORM, "expires_at": "2026-12-24T13:00:00Z"})))
+        self.assertEqual(code, 0, said)
+        self.assertEqual(output, f"token={REAL_FORM}\n")                       # one line, the whole value
+        masks = [one for one in said.splitlines() if one.startswith("::add-mask::")]
+        self.assertIn(f"::add-mask::{REAL_FORM}", masks)                          # masked as ONE value, never in parts
+        self.assertEqual(said.count(REAL_FORM), 1)                                # and shown nowhere but in its own mask line
+        self.assertEqual([one for one in masks if REAL_FORM in one and one != f"::add-mask::{REAL_FORM}"], [])
+
+    def test_only_githubs_form_one_line_and_within_its_bound(self):
+        good = ("ghs_" + "a" * 16, "ghs_" + "a" * 4092, REAL_FORM)
+        bad = ("ghs_" + "a" * 15, "ghs_" + "a" * 4093, "ghu_" + "a" * 36, "a" * 40, "ghs_" + "a" * 20 + " b", "ghs_" + "a" * 20 + "\nx",
+               "ghs_" + "a" * 20 + "\t", "ghs_" + "a" * 20 + "\x00", "ghs_" + "a" * 20 + "/", "ghs_" + "a" * 20 + "=", "ghs_" + "é" * 20, "")
+        for token in good:
+            self.assertTrue(builder_pass.TOKEN.fullmatch(token), len(token))
+        for token in bad:
+            with self.subTest(token=token[:30]):
+                self.assertIsNone(builder_pass.TOKEN.fullmatch(token))
+                code, said, output, opener = run(opener=Opener((200, {"token": token})))
+                self.assertEqual((code, output), (1, ""))
+                if token:
+                    self.assertNotIn("::add-mask::" + token, said)                # refused before it is masked or handed on
+
+    def test_the_merger_with_a_pass_takes_it_by_the_same_code(self):
+        flow = (ROOT / ".github" / "workflows" / "merger-with-pass.yml").read_text()
+        self.assertIn('python3 -m factory.builder_pass --address "$ADDRESS"', flow)
+
+
 class Redirect(http.server.BaseHTTPRequestHandler):
     def do_POST(self):          # noqa: N802
         self.send_response(307)

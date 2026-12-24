@@ -40,12 +40,17 @@ It leaves one short comment for what it did: set to merge by itself, or waiting 
 
 Without the builder's account the merger asks nothing, and says so.
 
-## A new version after it was set
+## When things change after it was set
 
-GitHub's auto-merge stays on when someone who can write to the repository pushes a new commit, and merges once the required checks pass on the new one. The gate judges each new commit again, so a pass for an earlier version never merges a later one.
+The merger keeps one rule, on every run: a pull request it set to merge by itself (its auto-merge switched on by the builder's account) never stays set unless the setting and the gate would set it now, for its present head commit. Whatever cannot be confirmed counts as not set.
 
-- With `everything`, that is all: the new version merges by itself once its own review passes.
-- With `ordinary`, a new version could be a riskier one. So the merger takes it off auto-merge as soon as it sees a new version, and asks again only once the new version is judged ordinary and its review has passed. A pull request workflow that finishes starts the merger, which is usually long before a review of the new version can pass. It is not a guarantee: with `passes: [code, high]` (the automatic reviewer's pass counting for high-risk changes), a new high-risk version that passed its review before the merger saw it would merge. With `passes: [code]` it could not, as a high-risk change then needs a person's review first.
+- **A new version is pushed.** GitHub keeps auto-merge on for a new commit from someone who can write, and merges once the required checks pass on it. The gate judges the new commit again, so an earlier pass never counts for it. The merger, started when the pull request workflow finishes, takes it off auto-merge until the new version's own review has passed, then sets it again (with `ordinary`, only if the new version is judged ordinary). The pull request workflow usually finishes long before a review of the new version can pass, but that is not a guarantee: a version that passed its review before the merger saw it would merge.
+- **A finding is recorded.** The gate's status fails, so GitHub will not merge it; the merger also takes it off on its next run.
+- **The setting is lowered** (to `nothing`, or to `ordinary` for a high-risk change): taken off on its next run, at the latest within the hour.
+- **The gate's status stops being required.** Taken off on its next run. Until then GitHub may merge it as soon as its other requirements are met: remove auto-merge from open pull requests yourself before you remove that rule.
+- **A person switched auto-merge on themselves.** That is theirs: the merger leaves it as it is.
+
+Every failure counts as not set. When GitHub does not confirm that a pull request is off auto-merge, the run fails and the next one tries again. When the answer to switching it on cannot be read, or its comment cannot be written, it is taken off again. When the builder's account cannot be told, nothing is set.
 
 ## What each setting means for safety
 

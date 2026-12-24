@@ -17,9 +17,10 @@ What it does, in this order, and nothing else:
    ACTIONS_ID_TOKEN_REQUEST_TOKEN (the job needs `id-token: write`). It is masked in the log at once.
 3. IT IS SENT TO THE ADDRESS and to nowhere else: one POST, the identity token as `Authorization: Bearer`, an empty
    body (or, with --check, exactly `{"check":true}`). A redirect is never followed.
-4. THE ANSWER. A token: 200 and {"token": TOKEN, ...}, with a token of plain letters, digits and underscores, 20 to
-   255 of them, masked in the log BEFORE anything else is done with it, then written as the step's output `token`
-   ($GITHUB_OUTPUT, for the job's later steps alone). A check: 200 and exactly {"ready": true}, and nothing written.
+4. THE ANSWER. A token: 200 and {"token": TOKEN, ...}, with a token of GitHub's installation form, `ghs_` and then
+   16 to 4092 letters, digits, underscores, dots and dashes (v0.120.1: GitHub's real ones are far longer than 255 and
+   hold dots and dashes; see TOKEN), one line with no space, masked in the log WHOLE, as one value, BEFORE anything
+   else is done with it, then written as the step's output `token` ($GITHUB_OUTPUT, for the job's later steps alone). A check: 200 and exactly {"ready": true}, and nothing written.
 
 ANYTHING ELSE (no address, an address of another form, no identity token to be had, the address refusing or not
 answering, an answer of another form) STOPS THE RUN: one line, `::error::`, in fixed words, and exit 1. It never goes
@@ -37,7 +38,11 @@ import urllib.parse
 import urllib.request
 
 LONGEST_ADDRESS = 500
-TOKEN = re.compile(r"[A-Za-z0-9_]{20,255}")
+# v0.120.1: GitHub's real installation tokens, as a token address hands them on, are `ghs_` and then a long value of
+# letters, digits, `_`, `.` and `-` (one was 390 characters on 24 December 2026; the earlier 255-character bound refused
+# every one). The bound, 4096 in all, is generous above that and well inside what the answer (LARGEST_ANSWER), a step's
+# output and an HTTP Authorization header take; the form is still one unbroken line: no space, no control character.
+TOKEN = re.compile(r"ghs_[A-Za-z0-9_.\-]{16,4092}")
 IDENTITY = re.compile(r"[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
 TIMEOUT = 20                     # seconds, for each request
 LARGEST_ANSWER = 64 * 1024

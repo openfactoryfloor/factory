@@ -38,7 +38,10 @@ class GitHub:
                                        "user": {"login": "owner-person"}, "mergeable_state": "blocked",
                                        "base": {"ref": "main", "sha": "1" * 40, "repo": {"id": 1, "default_branch": "main"}},
                                        "head": {"sha": HEAD, "repo": {"id": 1}}},
-                                "comments": comments, "armed": [], "merged": []}
+                                "comments": comments, "armed": [], "merged": [],
+                                # the default branch's rules: our own ruleset, which the builder's account cannot bypass
+                                "rules": [{"type": "pull_request", "ruleset_id": 9}, {"type": "required_status_checks", "ruleset_id": 9}],
+                                "rulesets": {9: {"enforcement": "active", "current_user_can_bypass": "never"}}, "protected": False}
         self.repo = REPO
 
     def builder(self):
@@ -53,6 +56,17 @@ class GitHub:
             return dict(self.state["pr"])
         if path.startswith("commits/"):
             return {"commit": {"committer": {"date": "2026-12-24T09:00:00Z"}}}
+        if path == "rules/branches/main":
+            return list(self.state["rules"])
+        if path == "branches/main":
+            return {"name": "main", "protected": self.state["protected"]}
+        if path.startswith("rulesets/"):
+            found = self.state["rulesets"].get(int(path.split("/")[1]))
+            if found is None:
+                raise urllib.error.HTTPError(path, 404, "Not Found", None, None)
+            return dict(found)
+        if path == "branches/main/protection":
+            raise urllib.error.HTTPError(path, 403, "Forbidden", None, None)       # (shown to administrators alone)
         raise AssertionError(path)
 
     def pages(self, path, limit):
@@ -378,6 +392,54 @@ class AlreadyClean(unittest.TestCase):
         gh.state["pr"]["head"] = {**gh.state["pr"]["head"], "sha": "6" * 40}       # a new version, not reviewed
         run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs={"pr": str(NUMBER)})
         self.assertEqual(gh.state["merged"], [])
+
+
+class EveryRuleBeforeAMergeAtOnce(unittest.TestCase):
+    """The scan of 0.120.4: a merge at once is checked by GitHub against every rule for the merging account, so that
+    account must be unable to bypass any rule on the default branch; and the pull request is read fresh just before."""
+
+    def run_clean(self, change):
+        gh = AlreadyClean.clean(None)
+        change(gh)
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs={"pr": str(NUMBER)})
+        return gh, said
+
+    def test_another_ruleset_the_account_may_bypass_or_one_unread_stops_it(self):
+        def bypassable(gh):
+            gh.state["rules"].append({"type": "required_status_checks", "ruleset_id": 10})
+            gh.state["rulesets"][10] = {"enforcement": "active", "current_user_can_bypass": "always"}
+
+        def unread(gh):
+            gh.state["rules"].append({"type": "required_status_checks", "ruleset_id": 11})
+
+        def not_given(gh):
+            gh.state["rulesets"][9] = {"enforcement": "active"}
+
+        def protected(gh):
+            gh.state["protected"] = True                                         # its protection not readable as enforced for administrators
+        for change in (bypassable, unread, not_given, protected):
+            gh, said = self.run_clean(change)
+            with self.subTest(change=change.__name__):
+                self.assertEqual(gh.state["merged"], [])
+                self.assertIn("ready to merge, but it is not merged directly", said)
+                self.assertIn("a person merges it", said)
+
+    def test_read_fresh_just_before_the_merge_whichever_way_it_was_reached(self):
+        gh = AlreadyClean.clean(None)
+        real = GitHub.get
+        reads = []
+
+        def moving(self, path):
+            found = real(self, path)
+            if path == f"pulls/{NUMBER}":
+                reads.append(path)
+                if len(reads) >= 4:                                               # a new version arrives just before the merge
+                    found = {**found, "head": {**found["head"], "sha": "6" * 40}}
+            return found
+        with mock.patch.object(GitHub, "get", moving):
+            said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                                inputs={"pr": str(NUMBER)})
+        self.assertEqual(gh.state["merged"], [], said)
 
 
 class DisplacedRuns(unittest.TestCase):

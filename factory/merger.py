@@ -295,10 +295,65 @@ class Merger:
             return "its review has open findings"
         return f"its review has not passed on this version ({said})" if said else "its review has not passed on this version"
 
+    def fresh(self, number: int, head: str) -> tuple[dict | None, str]:
+        """The pull request read fresh, just before anything is asked or merged, and "" when it is still as judged: open,
+        not a draft, into the default branch, from this repository, at the head judged, on no auto-merge, against the
+        base judged; else (it, the line that says why nothing is asked). v0.120.4: one rule, before every request."""
+        latest = self.gh.get(f"pulls/{number}")
+        base_repo, head_repo = ((latest.get("base") or {}).get("repo") or {}), ((latest.get("head") or {}).get("repo") or {})
+        if latest.get("state") != "open" or latest.get("draft") or (latest.get("base") or {}).get("ref") != self.default \
+                or type(head_repo.get("id")) is not int or head_repo.get("id") != base_repo.get("id"):
+            return latest, f"#{number}: no longer open into {self.default} from this repository, or now a draft: nothing asked"
+        if str(((latest.get("head") or {}).get("sha")) or "").lower() != head:
+            return latest, f"#{number}: a new version came while it was looked at: nothing asked"
+        if latest.get("auto_merge") is not None:
+            return latest, f"#{number}: on auto-merge already (set meanwhile): left as it is"
+        if self.judged is not None:              # (v0.120.3: and the base it was judged against, read fresh)
+            judged = self.judged.get(str(number)) or {}
+            if judged.get("base_sha") != (latest.get("base") or {}).get("sha") or judged.get("base_ref") != (latest.get("base") or {}).get("ref"):
+                return latest, f"#{number}: its base moved while it was looked at: nothing asked (the next run judges it again)"
+        return latest, ""
+
+    def bound_by_every_rule(self) -> tuple[bool, str]:
+        """v0.120.4: may the builder's account merge directly, with no waiting state? A direct merge is checked by GitHub
+        against every rule on the default branch for that account, so that account must be unable to bypass ANY of
+        them: every ruleset that applies (`rules/branches`) read with it says `current_user_can_bypass: "never"` and is
+        active; branch protection, where the branch is protected, is enforced for administrators. Not read: no."""
+        quoted = urllib.parse.quote(self.default or "main", safe="")
+        try:
+            rules = self.gh.get(f"rules/branches/{quoted}")
+            branch = self.gh.get(f"branches/{quoted}")
+        except Exception:                    # noqa: BLE001
+            return False, "the rules on the default branch could not be read"
+        ids = sorted({r.get("ruleset_id") for r in rules if isinstance(r, dict)} if isinstance(rules, list) else {None})
+        if not isinstance(rules, list) or any(type(one) is not int for one in ids):
+            return False, "the rules on the default branch could not be read"
+        for one in ids:
+            try:
+                ruleset = self.asker.get(f"rulesets/{one}")
+            except Exception:                # noqa: BLE001
+                return False, "a ruleset on the default branch could not be read as the builder's account"
+            if not isinstance(ruleset, dict) or ruleset.get("enforcement") != "active" or ruleset.get("current_user_can_bypass") != "never":
+                return False, "the builder's account may bypass a rule on the default branch (or it could not be read)"
+        if not isinstance(branch, dict) or branch.get("protected") is not False:
+            try:
+                found = self.gh.get(f"branches/{quoted}/protection")
+            except Exception:                # noqa: BLE001
+                found = None
+            if not (isinstance(found, dict) and (found.get("enforce_admins") or {}).get("enabled") is True):
+                return False, "the default branch's protection could not be read as enforced for administrators"
+        return True, ""
+
     def merge_now(self, number: int, head: str, method: str) -> str:
         """v0.120.4: the merge itself, once, as the builder's account, at exactly `head` (`sha`), the way `merge:` says. Its
         mark `merged` only once GitHub says it merged. Refused: GitHub's reason said, nothing marked, and left for the next
         run (never asked again in this one)."""
+        _, stale = self.fresh(number, head)      # (read again just before, whichever way it was reached)
+        if stale:
+            return stale
+        bound, why = self.bound_by_every_rule()
+        if not bound:
+            return f"#{number}: ready to merge, but it is not merged directly: {why}; a person merges it"
         body = {"sha": head, "merge_method": MERGE_METHODS.get(method, "merge")}
         try:
             answer = json.loads(self.asker.request_once("PUT", f"pulls/{number}/merge", body) or b"{}")
@@ -416,21 +471,9 @@ class Merger:
             return f"#{number}: GitHub refused once for this version already: a person merges it"
         if self.left <= 0:
             return f"#{number}: may merge by itself: left for the next run (at most {LIMIT} are set in one)"
-        latest = self.gh.get(f"pulls/{number}")
-        # Read fresh, just before asking: still open, not a draft, into the default branch, and the head repository
-        # and commit the ones judged (the listing it was judged from may be older). GitHub is told the commit too.
-        base_repo, head_repo = ((latest.get("base") or {}).get("repo") or {}), ((latest.get("head") or {}).get("repo") or {})
-        if latest.get("state") != "open" or latest.get("draft") or (latest.get("base") or {}).get("ref") != self.default \
-                or type(head_repo.get("id")) is not int or head_repo.get("id") != base_repo.get("id"):
-            return f"#{number}: no longer open into {self.default} from this repository, or now a draft: nothing asked"
-        if str(((latest.get("head") or {}).get("sha")) or "").lower() != head:
-            return f"#{number}: a new version came while it was looked at: nothing asked"
-        if latest.get("auto_merge") is not None:
-            return f"#{number}: on auto-merge already (set meanwhile): left as it is"
-        if self.judged is not None:              # (v0.120.3: and the base it was judged against, read fresh)
-            judged = self.judged.get(str(number)) or {}
-            if judged.get("base_sha") != (latest.get("base") or {}).get("sha") or judged.get("base_ref") != (latest.get("base") or {}).get("ref"):
-                return f"#{number}: its base moved while it was looked at: nothing asked (the next run judges it again)"
+        latest, stale = self.fresh(number, head)
+        if stale:
+            return stale
         self.left -= 1
         method = lesson_check.MERGE_METHOD.get(self.cfg.get("merge") or "commit", "MERGE")
         if latest.get("mergeable_state") == "clean":

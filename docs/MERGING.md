@@ -78,7 +78,12 @@ Every check of the arming comes first:
 - not a fork;
 - the run's limit.
 
-GitHub itself still requires the gate's status, and every other required check, on that commit for the builder's account, which cannot bypass them.
+Two more checks come just before the merge:
+
+- The pull request is read again, and must still be as judged: open, not a draft, into the default branch, from this repository, at the judged head, on no auto-merge, against the judged base.
+- Every rule on the default branch must hold for the builder's account. Every ruleset that applies must be active and, read with the builder's account, say `current_user_can_bypass: "never"`. Where the branch is protected, the protection must be readable as enforced for administrators.
+
+If either is not so, it is not merged directly, and a person merges it. GitHub then checks the merge against every rule for the builder's account, which cannot bypass any of them. That is why every rule is read, and not only the one that requires the gate: GitHub's word "clean" is not documented to take bypass into account, so it is not relied on for that.
 
 What differs from auto-merge:
 

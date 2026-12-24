@@ -751,6 +751,11 @@ class HeldForReview(unittest.TestCase):
             self.rules, self.ruleset, self.protection, self.required = rules, ruleset, protection, required
             self.admin, self.can_bypass, self.read = admin, can_bypass, []
 
+        def pages(self, path, limit):              # (v0.120.4: the rules read page by page, as GitHub hands them)
+            if path.startswith("rules/branches/"):
+                return self.get(path)
+            return super().pages(path, limit)
+
         def get(self, path):
             self.read.append(path)
             if path.startswith("rules/branches/"):

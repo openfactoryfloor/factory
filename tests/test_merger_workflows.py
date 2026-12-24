@@ -57,7 +57,7 @@ class GitHub:
         if path.startswith("commits/"):
             return {"commit": {"committer": {"date": "2026-12-24T09:00:00Z"}}}
         if path == "rules/branches/main":
-            return list(self.state["rules"])
+            return list(self.state["rules"])[:30]                                # (as GitHub: one page, thirty, when read as one)
         if path == "branches/main":
             return {"name": "main", "protected": self.state["protected"]}
         if path.startswith("rulesets/"):
@@ -77,6 +77,8 @@ class GitHub:
                      "body": body} for i, body in enumerate(self.state["comments"])]
         if path.startswith("pulls?state=open"):
             return [dict(self.state["pr"])]
+        if path == "rules/branches/main":                                       # (as GitHub: a hundred a page, every page read)
+            return list(self.state["rules"])[:limit]
         raise AssertionError(path)
 
     def request_once(self, method, path, body):
@@ -417,7 +419,17 @@ class EveryRuleBeforeAMergeAtOnce(unittest.TestCase):
 
         def protected(gh):
             gh.state["protected"] = True                                         # its protection not readable as enforced for administrators
-        for change in (bypassable, unread, not_given, protected):
+
+        def beyond_the_first_page(gh):                                           # a bypassable ruleset on the second page of rules
+            gh.state["rules"] += [{"type": "required_status_checks", "ruleset_id": 9}] * 120 + [{"type": "deletion", "ruleset_id": 12}]
+            gh.state["rulesets"][12] = {"enforcement": "active", "current_user_can_bypass": "always"}
+
+        def too_many_to_read(gh):
+            gh.state["rules"] += [{"type": "required_status_checks", "ruleset_id": 9}] * merger.RULES_MOST
+
+        def not_a_rule(gh):
+            gh.state["rules"].append("rubbish")
+        for change in (bypassable, unread, not_given, protected, beyond_the_first_page, too_many_to_read, not_a_rule):
             gh, said = self.run_clean(change)
             with self.subTest(change=change.__name__):
                 self.assertEqual(gh.state["merged"], [])
@@ -440,6 +452,23 @@ class EveryRuleBeforeAMergeAtOnce(unittest.TestCase):
             said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
                                 inputs={"pr": str(NUMBER)})
         self.assertEqual(gh.state["merged"], [], said)
+
+
+class TheFreshReadComesLast(unittest.TestCase):
+    def test_a_base_that_moves_while_the_rules_are_read_stops_the_merge(self):
+        gh = AlreadyClean.clean(None)
+        real = GitHub.get
+
+        def moving(self, path):
+            import traceback
+            if path.startswith("rulesets/") and any(f.name == "bound_by_every_rule" for f in traceback.extract_stack()):
+                self.state["pr"]["base"] = {**self.state["pr"]["base"], "sha": "3" * 40}     # main moves while every rule is read for the merge
+            return real(self, path)
+        with mock.patch.object(GitHub, "get", moving):
+            said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                                inputs={"pr": str(NUMBER)})
+        self.assertEqual(gh.state["merged"], [], said)
+        self.assertIn("its base moved while it was looked at", said)
 
 
 class DisplacedRuns(unittest.TestCase):

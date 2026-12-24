@@ -112,10 +112,7 @@ def held_for_review(gh, branch: str, asker=None) -> tuple[bool, str]:
     if not lesson_check.gate_required(gh, branch):
         return False, NOT_HELD["required"].format(context=context, branch=branch)
     quoted = urllib.parse.quote(branch, safe="")
-    try:
-        rules = gh.get(f"rules/branches/{quoted}")
-    except Exception:                    # noqa: BLE001  not read: not trusted
-        rules = None
+    rules = all_rules(gh, quoted)        # (v0.120.4: every page; not read whole: None, not trusted)
     found = []                           # each ruleset's shortfall, as NOT_HELD's word
     for rule in rules if isinstance(rules, list) else []:
         wanted = ((rule or {}).get("parameters") or {}).get("required_status_checks") if isinstance(rule, dict) and rule.get("type") == "required_status_checks" else None
@@ -142,6 +139,21 @@ def held_for_review(gh, branch: str, asker=None) -> tuple[bool, str]:
         return True, ""
     word = next((w for w in _WORST if w in found), None)
     return False, NOT_HELD[word or "protection"].format(context=context, branch=branch)
+
+
+RULES_MOST = 1000                # rules on one branch read at most; with more, they are not read whole, and nothing is trusted
+
+
+def all_rules(gh, quoted: str) -> list | None:
+    """Every active rule on the branch (`rules/branches/BRANCH`, every page), or None when they cannot be read whole: a
+    failed read, more than RULES_MOST, or an entry that is not a rule's mapping."""
+    try:
+        rules = gh.pages(f"rules/branches/{quoted}", RULES_MOST + 1)
+    except Exception:                    # noqa: BLE001
+        return None
+    if not isinstance(rules, list) or len(rules) > RULES_MOST or any(not isinstance(r, dict) for r in rules):
+        return None
+    return rules
 
 
 def _ruleset(gh, asker, number: int) -> str:
@@ -320,10 +332,12 @@ class Merger:
         them: every ruleset that applies (`rules/branches`) read with it says `current_user_can_bypass: "never"` and is
         active; branch protection, where the branch is protected, is enforced for administrators. Not read: no."""
         quoted = urllib.parse.quote(self.default or "main", safe="")
+        rules = all_rules(self.gh, quoted)       # (every page: a rule not read is never taken for one that holds)
         try:
-            rules = self.gh.get(f"rules/branches/{quoted}")
             branch = self.gh.get(f"branches/{quoted}")
         except Exception:                    # noqa: BLE001
+            branch = None
+        if rules is None or branch is None:
             return False, "the rules on the default branch could not be read"
         ids = sorted({r.get("ruleset_id") for r in rules if isinstance(r, dict)} if isinstance(rules, list) else {None})
         if not isinstance(rules, list) or any(type(one) is not int for one in ids):
@@ -348,12 +362,12 @@ class Merger:
         """v0.120.4: the merge itself, once, as the builder's account, at exactly `head` (`sha`), the way `merge:` says. Its
         mark `merged` only once GitHub says it merged. Refused: GitHub's reason said, nothing marked, and left for the next
         run (never asked again in this one)."""
-        _, stale = self.fresh(number, head)      # (read again just before, whichever way it was reached)
-        if stale:
-            return stale
         bound, why = self.bound_by_every_rule()
         if not bound:
             return f"#{number}: ready to merge, but it is not merged directly: {why}; a person merges it"
+        _, stale = self.fresh(number, head)      # (read again LAST, just before the merge, whichever way it was reached)
+        if stale:
+            return stale
         body = {"sha": head, "merge_method": MERGE_METHODS.get(method, "merge")}
         try:
             answer = json.loads(self.asker.request_once("PUT", f"pulls/{number}/merge", body) or b"{}")

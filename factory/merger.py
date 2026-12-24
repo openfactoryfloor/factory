@@ -46,6 +46,7 @@ It sets one only when all of these hold, each read now:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -163,8 +164,11 @@ def _ruleset(gh, asker, number: int) -> str:
 
 
 class Merger:
-    def __init__(self, gh, asker=None, limit: int = LIMIT):
+    def __init__(self, gh, asker=None, limit: int = LIMIT, judged: dict | None = None, judging: dict | None = None):
         self.gh, self.asker, self.left = gh, asker, limit
+        # v0.120.3: the review judged afresh, at the exact head, by a step that holds the reviewer key and no pass
+        # (`judging`, written); the step that holds the pass reads what it judged (`judged`) and judges nothing itself
+        self.judged, self.judging = judged, judging
         self.cfg, self.default, self.setting = None, None, "nothing"
         self.failed = False
         self._held, self._writers = None, {}     # read once a run: the hold, and who can write
@@ -229,12 +233,47 @@ class Merger:
         held, why = self.held()
         if not held:
             return False, why, None
-        decided = review_gate.evaluate_one(self.gh, pr, self.cfg)
+        decided = self.review(pr, head)
+        if decided is None:
+            return False, "its review was not judged in this run at this version", None
         if str(decided.get("head_sha") or "").lower() != head or decided.get("state") != "success":
-            return False, "its review has not passed on this version", decided
+            return False, self.why_not_reviewed(decided), decided
         if self.setting == "ordinary" and (decided.get("tier") or {}).get("review") == risk.HIGH:
             return False, "it is a high-risk change, and merge_by_itself is ordinary", decided
         return True, "", decided
+
+    def review(self, pr: dict, head: str) -> dict | None:
+        """The review gate's decision for this pull request at `head`, made afresh (F170: never a stale green): here, by
+        evaluate_one with the reviewer key where it was given; or, in the step that holds the pass, what the judging
+        step of this same run decided at exactly this head (None: not judged at it)."""
+        number = str(pr.get("number"))
+        if self.judged is not None:
+            found = self.judged.get(number)
+            return found if isinstance(found, dict) and found.get("head_sha") == head else None
+        decided = review_gate.evaluate_one(self.gh, pr, self.cfg)
+        if not getattr(self.gh, "reviewer_key", "") and self.cfg.get("review") and (self.cfg["review"] or {}).get("automatic"):
+            decided = {**decided, "no_key": True}
+        if self.judging is not None:
+            self.judging[number] = {"head_sha": str(decided.get("head_sha") or "").lower(), "state": decided.get("state"),
+                                    "description": decided.get("description") or "", "no_key": bool(decided.get("no_key")),
+                                    "tier": {"review": (decided.get("tier") or {}).get("review"), "areas": (decided.get("tier") or {}).get("areas") or []}}
+        return decided
+
+    @staticmethod
+    def why_not_reviewed(decided: dict) -> str:
+        """Why a review does not count, in plain words (v0.120.3)."""
+        said = decided.get("description") or ""
+        if decided.get("no_key") and decided.get("state") != "success":
+            return "the automatic reviewer's proof could not be checked: the reviewer key was not given to the merger"
+        if said.startswith("No independent review recorded"):
+            return "there is no review record for this version"
+        if said.startswith("Review is for") or said.startswith("The review record is older"):
+            return "its review record is for another version"
+        if said.startswith(review_gate.OTHER_DIFFERENCE):
+            return "the change differs from what was reviewed"
+        if " has open findings" in said:
+            return "its review has open findings"
+        return f"its review has not passed on this version ({said})" if said else "its review has not passed on this version"
 
     # ── taking off ─────────────────────────────────────────────────────────────────────────────────────────────────
     def _disabled(self, client, pr: dict) -> bool:
@@ -408,8 +447,19 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
     which.add_argument("--sweep", action="store_true")
     parser.add_argument("--limit", type=int, default=LIMIT, help="pull requests newly set in one run, at most")
     parser.add_argument("--no-arming", action="store_true", help="look after what is set, and set nothing")
+    # v0.120.3: the judging step (reviewer key, no pass) and the step that holds the pass read the same judgments
+    parser.add_argument("--judge-into", default="", help="judge each pull request afresh and keep what was decided in this file")
+    parser.add_argument("--judge-only", action="store_true", help="with --judge-into: judge as the step that sets would, set and take off nothing")
+    parser.add_argument("--judged", default="", help="what this run's judging step decided, in place of judging here")
     args = parser.parse_args(argv)
     gh = gh or review_gate.GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
+    # (always from the environment, so that a test runs it exactly as the workflow does: tests/test_merger_workflows.py)
+    gh.reviewer_key = env.get("FACTORY_REVIEWER_KEY", "") if not args.judged else ""
+    judging = _read_judged(args.judge_into) if args.judge_into else None
+    judged = _read_judged(args.judged) if args.judged else None
+    if args.judged and judged is None:
+        print("What this run's judging step decided cannot be read: nothing is set to merge by itself.")
+        judged = {}
     token = env.get("FACTORY_BUILDER_TOKEN") or ""
     if args.no_arming:
         asker = None
@@ -418,7 +468,7 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
     if asker is None and not args.no_arming:
         print("No builder token or pass: nothing is set to merge by itself (that is asked with the builder's account, never the "
               "workflow's own token). What is set already is still looked after.")
-    merger = Merger(gh, asker, limit=args.limit)
+    merger = Merger(gh, asker, limit=args.limit, judged=judged, judging=judging)
     if args.pr is not None:
         listed = [gh.get(f"pulls/{args.pr}")]
     elif args.from_event:
@@ -432,6 +482,21 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
             return 1
     if args.no_arming:
         listed = [p for p in listed if p.get("auto_merge") is not None]     # looking after what is set reads nothing else
+    if args.judge_only:
+        if judging is None:
+            print("--judge-only needs --judge-into")
+            return 1
+        for pr in listed:                                # as the step that sets would look at them: judged, nothing done
+            try:
+                merger.load(pr)
+                head = str(((pr.get("head") or {}).get("sha")) or "").lower()
+                if merger.cfg and merger.setting != "nothing" and re.fullmatch(r"[0-9a-f]{40}", head):
+                    merger.review(pr, head)
+            except Exception as e:  # noqa: BLE001  not judged: the step that sets asks nothing for it
+                print(f"#{pr.get('number')}: could not be judged ({type(e).__name__}): nothing is asked for it this run")
+        _write_judged(args.judge_into, judging)
+        print(f"Judged {len(judging)} pull request(s) for the step that sets.")
+        return 0
     numbers = [p["number"] for p in listed]
     for pr in listed:
         try:
@@ -441,7 +506,27 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
             print(f"#{pr.get('number')}: could not be looked at ({type(e).__name__}): the run fails, and the next one tries again")
     if not numbers:
         print("No pull request to look at.")
+    if judging is not None:
+        _write_judged(args.judge_into, judging)
     return 1 if merger.failed else 0
+
+
+def _read_judged(path: str) -> dict | None:
+    """The judgments kept in `path` by this run's judging step: {number: {head_sha, state, ...}}; {} when there is no
+    file yet; None when it is there but cannot be read (then nothing is set)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            found = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def _write_judged(path: str, judged: dict) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(judged, f, sort_keys=True)
 
 
 if __name__ == "__main__":

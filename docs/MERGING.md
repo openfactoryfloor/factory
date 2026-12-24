@@ -47,6 +47,8 @@ It needs all of these:
 
 Branch protection is judged as before: enforced for administrators, its check tied to GitHub Actions.
 
+Observed on 24 December 2026: GitHub does show `current_user_can_bypass: "never"` to an App installation token (a builder's pass) for a ruleset that token cannot bypass. GitHub's documentation does not say so.
+
 **What it proves:** the account that asks for the merge, and that GitHub merges as, cannot get past the gate. GitHub requires the gate's status on what it merges, so a change set to merge by itself merges only once its review has passed.
 
 **What it does not prove:** that no other account can bypass the rule. Only those who administer the repository can see that. It is acceptable here because the merger's merge is made by the account that cannot bypass. Any other bypass is a person's own act, which they could make without the merger.
@@ -60,6 +62,29 @@ When it does not ask, its line names the one fact that was missing:
 - whether the builder's account may bypass it could not be read.
 
 The step that only looks after what is set has the workflow's own token alone. It judges the rule's own facts (required, tied, active) and leaves "who may bypass" to the step that sets, which reads it as the builder's account.
+
+## Who judges the review
+
+The merger judges each change's review afresh, at its exact head commit, by the gate's own rules. It never relies on a status left from earlier.
+
+The automatic reviewer's records count only with its proof checked, and that needs the reviewer key, `FACTORY_REVIEWER_KEY`. From 0.120.3 the merger's first step receives it as the secret `reviewer_key`. That step holds the workflow's own token and no builder's token or pass. It looks after what is set, judges each change the next step may set, and keeps what it decided in a file. The step that holds the builder's token or pass reads that file and judges nothing itself. It sets a change only at exactly the head commit that was judged.
+
+Pass the key from your merger workflow:
+
+```yaml
+    secrets:
+      reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}
+```
+
+Without the key, the automatic reviewer's records do not count for merging by itself, and the run says so: "the automatic reviewer's proof could not be checked: the reviewer key was not given to the merger". People's records count as before.
+
+When a review does not count, the run says why, in plain words:
+
+- there is no review record for this version;
+- its review record is for another version;
+- the change differs from what was reviewed;
+- its review has open findings;
+- the automatic reviewer's proof could not be checked: the reviewer key was not given to the merger.
 
 ## What it needs
 

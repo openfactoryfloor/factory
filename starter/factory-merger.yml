@@ -41,3 +41,4 @@ jobs:
       sweep: ${{ github.event_name == 'schedule' }}
     secrets:
       builder_token: ${{ secrets.FACTORY_BUILDER_TOKEN }}
+      reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}       # the automatic reviewer's key, where there is one (v0.120.3)

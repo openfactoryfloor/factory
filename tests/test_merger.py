@@ -83,6 +83,12 @@ DIFFERENCES = [
     ("""        type: boolean
         default: false
     secrets:
+      reviewer_key:
+        description: >-
+          The automatic reviewer's key (FACTORY_REVIEWER_KEY, docs/AUTOMATIC_REVIEWER.md), so that its records are checked
+          as the gate checks them. Only the step that judges, which holds no builder's token, receives it. Without it,
+          the automatic reviewer's records do not count here, and people's records count as before.
+        required: false
       builder_token:
         description: >-
           The builder's token (docs/BUILDER.md): the account whose request for auto-merge makes the merge, so that the
@@ -96,6 +102,13 @@ DIFFERENCES = [
           identity token (docs/BUILDER.md, "A token from a token address"). Write it in your workflow file.
         type: string
         required: true
+    secrets:
+      reviewer_key:
+        description: >-
+          The automatic reviewer's key (FACTORY_REVIEWER_KEY, docs/AUTOMATIC_REVIEWER.md), so that its records are checked
+          as the gate checks them. Only the step that judges, which holds no builder's token, receives it. Without it,
+          the automatic reviewer's records do not count here, and people's records count as before.
+        required: false
 """),
     ("""      statuses: read
     steps:
@@ -139,8 +152,7 @@ STARTER_DIFFERENCES = [
     with:
       token_address: https://HOST/PATH     # written here, never taken from a run's inputs
 """),
-    ("""    secrets:
-      builder_token: ${{ secrets.FACTORY_BUILDER_TOKEN }}
+    ("""      builder_token: ${{ secrets.FACTORY_BUILDER_TOKEN }}
 """, ""),
 ]
 
@@ -623,8 +635,10 @@ class TheRaces(unittest.TestCase):
         for path in (PLAIN, WITH_PASS):
             steps = yaml.safe_load(path.read_text())["jobs"]["merge"]["steps"]
             look = next(s for s in steps if s.get("name", "").startswith("Look after"))
-            self.assertEqual(look["run"].strip().splitlines()[-1], "python3 -m factory.merger --sweep --no-arming")
-            self.assertNotIn("PR", look["env"])
+            # (v0.120.3: then it judges, for the step that sets; its first command looks after every one, whatever started it)
+            commands = [one.strip() for one in look["run"].strip().splitlines() if "factory.merger" in one]
+            self.assertEqual(commands[0], 'python3 -m factory.merger --sweep --no-arming --judge-into "$RUNNER_TEMP/judged.json"')
+            self.assertTrue(all("--judge-only" in one for one in commands[1:]))
         # and that step, run for whatever pull request, takes off another one on auto-merge that needs it
         gh = Many()                                                        # #1 armed for an earlier version
         code, out = sweep(gh, args=["--no-arming"])

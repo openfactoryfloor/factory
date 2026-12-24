@@ -33,6 +33,13 @@ on:
           identity token (docs/BUILDER.md, "A token from a token address"). Write it in your workflow file.
         type: string
         required: true
+    secrets:
+      reviewer_key:
+        description: >-
+          The automatic reviewer's key (FACTORY_REVIEWER_KEY, docs/AUTOMATIC_REVIEWER.md), so that its records are checked
+          as the gate checks them. Only the step that judges, which holds no builder's token, receives it. Without it,
+          the automatic reviewer's records do not count here, and people's records count as before.
+        required: false
 
 permissions: {}
 
@@ -97,9 +104,16 @@ jobs:
         working-directory: factory
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FACTORY_REVIEWER_KEY: ${{ secrets.reviewer_key }}     # v0.120.3: to check the automatic reviewer's proof, in this step alone
+          PR: ${{ inputs.pr }}
+          SWEEP: ${{ inputs.sweep && '1' || '' }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
-          python3 -m factory.merger --sweep --no-arming
+          # then each pull request the step below may set, judged afresh at its head, for that step to read (it judges none)
+          python3 -m factory.merger --sweep --no-arming --judge-into "$RUNNER_TEMP/judged.json"
+          if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR" --judge-only --judge-into "$RUNNER_TEMP/judged.json"
+          elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep --judge-only --judge-into "$RUNNER_TEMP/judged.json"
+          else python3 -m factory.merger --from-event --judge-only --judge-into "$RUNNER_TEMP/judged.json"; fi
       - name: Get the builder's token from its token address (after what is set has been looked after)
         id: pass
         working-directory: factory
@@ -116,6 +130,6 @@ jobs:
           SWEEP: ${{ inputs.sweep && '1' || '' }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
-          if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR"
-          elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep
-          else python3 -m factory.merger --from-event; fi
+          if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR" --judged "$RUNNER_TEMP/judged.json"
+          elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep --judged "$RUNNER_TEMP/judged.json"
+          else python3 -m factory.merger --from-event --judged "$RUNNER_TEMP/judged.json"; fi

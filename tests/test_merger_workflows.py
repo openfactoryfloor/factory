@@ -1,0 +1,309 @@
+"""The merger run exactly as its workflows run it (v0.120.3; docs/MERGING.md, "Who judges the review"): each step's
+commands and environment are read from .github/workflows/merger.yml and merger-with-pass.yml, the secrets and inputs
+from the starter caller files, so a test can never give the merger something the real workflow does not. Against a
+made-up GitHub serving the real shape met on 24 December 2026: one changed file (a code change, not high risk), the automatic reviewer's signed passing
+record, the gate green. Nothing leaves the machine."""
+import contextlib
+import io
+import os
+import pathlib
+import re
+import shlex
+import tempfile
+import unittest
+import urllib.error
+from unittest import mock
+
+import yaml
+
+from factory import config, merger, review_gate
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+REPO, NUMBER, HEAD = "example-org/shop", 2, "9" * 40
+KEY = "k" * 64                                             # a made-up FACTORY_REVIEWER_KEY
+BOT = "github-actions[bot]"
+RULES = ("spec: factory/0.1\nintake:\n  - station: qa\n    uses: independent-review\n    automatic: {account: 'github-actions[bot]'}\n"
+         "merge_by_itself: everything\n")
+
+
+def signed(verdict="pass", sha=HEAD, key=KEY):
+    return f"<!-- independent-review sha={sha} verdict={verdict} -->\n{review_gate.proof_line(key, REPO, NUMBER, sha, verdict)}\nAutomatic review"
+
+
+class GitHub:
+    """GitHub, made up, as the merger and the gate's own evaluate_one read it, for one pull request."""
+
+    def __init__(self, comments, shared=None):
+        self.state = shared or {"pr": {"number": NUMBER, "state": "open", "draft": False, "node_id": "PR_2", "auto_merge": None,
+                                       "user": {"login": "owner-person"}, "mergeable_state": "clean",
+                                       "base": {"ref": "main", "sha": "1" * 40, "repo": {"id": 1, "default_branch": "main"}},
+                                       "head": {"sha": HEAD, "repo": {"id": 1}}},
+                                "comments": comments, "armed": []}
+        self.repo = REPO
+
+    def builder(self):
+        return GitHub(None, shared=self.state)
+
+    def get(self, path):
+        if path.startswith("collaborators/"):
+            if path.startswith("collaborators/owner-person/"):
+                return {"permission": "admin"}
+            raise urllib.error.HTTPError(path, 404, "Not Found", None, None)     # (as GitHub: the workflow's bot is no collaborator)
+        if path == f"pulls/{NUMBER}":
+            return dict(self.state["pr"])
+        if path.startswith("commits/"):
+            return {"commit": {"committer": {"date": "2026-12-24T09:00:00Z"}}}
+        raise AssertionError(path)
+
+    def pages(self, path, limit):
+        if path == f"pulls/{NUMBER}/files":
+            return [{"filename": "src/app.py", "status": "added", "sha": "2" * 40}]
+        if path == f"issues/{NUMBER}/comments":
+            return [{"id": i, "user": {"login": BOT, "type": "Bot"}, "author_association": "NONE", "created_at": "2026-12-24T09:05:00Z",
+                     "body": body} for i, body in enumerate(self.state["comments"])]
+        if path.startswith("pulls?state=open"):
+            return [dict(self.state["pr"])]
+        raise AssertionError(path)
+
+    def _request(self, method, path, body):
+        self.state["comments"].append(body["body"])
+
+    def graphql(self, query, variables):
+        if "enablePullRequestAutoMerge" in query:
+            self.state["pr"]["auto_merge"] = {"enabled_by": {"login": "builder"}}
+            self.state["armed"].append(variables)
+            return {"data": {"enablePullRequestAutoMerge": {"pullRequest": {"number": NUMBER}}}}
+        return {"data": {"disablePullRequestAutoMerge": {"pullRequest": {"number": NUMBER}}}}
+
+
+def steps(workflow: str) -> list:
+    """The workflow's steps that run the merger: (env, the run script)."""
+    flow = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text())
+    return [(step.get("env") or {}, step["run"]) for step in flow["jobs"]["merge"]["steps"] if "factory.merger" in (step.get("run") or "")]
+
+
+def caller_secrets(starter: str) -> dict:
+    flow = yaml.safe_load((ROOT / "starter" / starter).read_text())
+    return next(iter(flow["jobs"].values())).get("secrets") or {}
+
+
+def resolve(value: str, *, secrets: dict, repo_secrets: dict, inputs: dict, builder: str) -> str:
+    """One `${{ … }}` value, as GitHub would fill it for this made-up run."""
+    found = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", str(value))
+    if not found:
+        return str(value)
+    expr = found.group(1)
+    if expr == "github.token":
+        return "made-up-workflow-token"
+    if expr in ("steps.pass.outputs.token", "secrets.builder_token"):
+        return builder
+    if expr.startswith("secrets."):
+        passed = secrets.get(expr.split(".", 1)[1])
+        inner = re.fullmatch(r"\$\{\{\s*secrets\.(\w+)\s*\}\}", str(passed or ""))
+        return repo_secrets.get(inner.group(1), "") if inner else ""
+    if expr == "inputs.pr":
+        return inputs.get("pr", "")
+    if expr == "inputs.sweep && '1' || ''":
+        return "1" if inputs.get("sweep") else ""
+    raise AssertionError(expr)
+
+
+def run_workflow(workflow: str, starter: str, gh: GitHub, *, repo_secrets: dict, inputs: dict, event: str = "workflow_dispatch") -> str:
+    """Every merger command of the workflow, in order, each with its own step's environment and nothing else. -> what
+    they printed."""
+    secrets = caller_secrets(starter)
+    out = io.StringIO()
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(RULES)), \
+            mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), contextlib.redirect_stdout(out):
+        for env, script in steps(workflow):
+            filled = {k: resolve(v, secrets=secrets, repo_secrets=repo_secrets, inputs=inputs, builder="made-up-builder-token") for k, v in env.items()}
+            # (what the runner itself gives every step: the repository, its temporary folder, and the event that started the run)
+            filled = {**filled, "GITHUB_REPOSITORY": REPO, "RUNNER_TEMP": temp, "GITHUB_EVENT_NAME": event,
+                      "GITHUB_EVENT_PATH": event_file(temp, event), "FACTORY_SWEEP_HOUR": "7"}
+            for argv in commands(script, filled):
+                merger.main(argv, env=filled, gh=gh, asker=gh.builder() if filled.get("FACTORY_BUILDER_TOKEN") else None)
+    return out.getvalue()
+
+
+def event_file(temp: str, event: str) -> str:
+    """The event's payload, as GitHub writes it for a run: for `workflow_run`, the pull request workflow that finished."""
+    import json
+    path = os.path.join(temp, "event.json")
+    body = ({"workflow_run": {"event": "pull_request", "head_sha": HEAD, "head_branch": "feature", "display_title": "pull request opened",
+                              "head_repository": {"id": 1, "owner": {"login": "example-org"}}}} if event == "workflow_run" else {})
+    with open(path, "w") as f:
+        json.dump(body, f)
+    return path
+
+
+def commands(script: str, env: dict) -> list:
+    """The merger commands a step's script runs, as the shell would choose them (its `if`/`elif`/`else` on PR and SWEEP)."""
+    chosen, taken = [], False
+    for line in script.splitlines():
+        line = line.strip()
+        found = re.match(r"(if|elif) \[ -n \"\$(\w+)\" \]; then (.*)", line)
+        if found:
+            found = (found.group(1), found.group(2), re.sub(r"\$(\w+)", lambda m: env.get(m.group(1), ""), found.group(3)))
+        else:
+            line = re.sub(r"\$(\w+)", lambda m: env.get(m.group(1), ""), line)     # (each variable, as the shell fills it)
+        if found:
+            if not taken and env.get(found[1]):
+                chosen.append(found[2]); taken = True
+            continue
+        found = re.match(r"else (.*?); fi$", line)
+        if found:
+            if not taken:
+                chosen.append(found.group(1))
+            taken = False
+            continue
+        if line.startswith("python3 -m factory.merger"):
+            chosen.append(line)
+    return [shlex.split(one)[3:] for one in chosen]
+
+
+class TheRealShape(unittest.TestCase):
+    """The run met for real: an automatic reviewer's signed pass, the gate green, merging by itself chosen."""
+
+    def test_the_automatic_reviewers_pass_counts_and_it_is_set_with_the_key_given(self):
+        for workflow, starter in (("merger-with-pass.yml", "factory-merger-with-pass.yml"), ("merger.yml", "factory-merger.yml")):
+            gh = GitHub([signed()])
+            said = run_workflow(workflow, starter, gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs={"pr": str(NUMBER)})
+            with self.subTest(workflow=workflow):
+                self.assertEqual(len(gh.state["armed"]), 1, said)
+                self.assertEqual(gh.state["armed"][0]["head"], HEAD)
+
+    def test_every_way_a_run_starts_sets_it_on_both_workflows(self):
+        """By hand (a pull request number), on the schedule (the sweep) and when a workflow finishes (the event)."""
+        for workflow, starter in (("merger-with-pass.yml", "factory-merger-with-pass.yml"), ("merger.yml", "factory-merger.yml")):
+            for inputs, event in (({"pr": str(NUMBER)}, "workflow_dispatch"), ({"sweep": True}, "schedule"), ({}, "workflow_run")):
+                gh = GitHub([signed()])
+                said = run_workflow(workflow, starter, gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs=inputs, event=event)
+                with self.subTest(workflow=workflow, event=event):
+                    self.assertEqual(len(gh.state["armed"]), 1, said)
+                    self.assertNotIn("its review was not judged in this run", said)
+
+    def test_the_judging_step_never_says_nothing_is_set(self):
+        gh = GitHub([signed()])
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs={"sweep": True},
+                            event="schedule")
+        self.assertNotIn("No builder token or pass", said)
+
+    def test_no_record_at_all_is_said_so_not_a_missing_key(self):
+        gh = GitHub([])
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={}, inputs={"pr": str(NUMBER)})
+        self.assertIn("there is no review record for this version", said)
+        self.assertNotIn("reviewer key was not given", said)
+
+    def test_both_steps_keep_to_the_judging_steps_hour(self):
+        gh = GitHub([signed()])
+        with tempfile.TemporaryDirectory() as temp:
+            judged = os.path.join(temp, "judged.json")
+            env = {"GITHUB_REPOSITORY": REPO, "GITHUB_TOKEN": "t", "FACTORY_REVIEWER_KEY": KEY, "FACTORY_SWEEP_HOUR": "7"}
+            with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(RULES)), \
+                    mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), contextlib.redirect_stdout(io.StringIO()):
+                merger.main(["--sweep", "--judge-only", "--judge-into", judged], env=env, gh=gh)
+                hours = []
+                real = merger.sweep
+                with mock.patch.object(merger, "sweep", lambda *a, **k: (hours.append(a[4] if len(a) > 4 else k.get("hour")), real(*a, **k))[1]):
+                    merger.main(["--sweep", "--judged", judged], env={**env, "FACTORY_SWEEP_HOUR": "8", "FACTORY_BUILDER_TOKEN": "b"}, gh=gh, asker=gh.builder())
+            self.assertEqual(hours, [7])                                           # the next hour's clock never changes what was judged
+
+    def test_without_the_key_it_is_not_set_and_says_why_in_plain_words(self):
+        gh = GitHub([signed()])
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={}, inputs={"pr": str(NUMBER)})
+        self.assertEqual(gh.state["armed"], [])
+        self.assertIn("the automatic reviewer's proof could not be checked: the reviewer key was not given to the merger", said)
+
+    def test_the_key_is_given_only_to_the_step_that_holds_no_builders_token(self):
+        for workflow in ("merger-with-pass.yml", "merger.yml"):
+            for env, _ in steps(workflow):
+                with self.subTest(workflow=workflow, env=sorted(env)):
+                    self.assertFalse("FACTORY_REVIEWER_KEY" in env and "FACTORY_BUILDER_TOKEN" in env)
+            self.assertTrue(any("FACTORY_REVIEWER_KEY" in env for env, _ in steps(workflow)))
+        for starter in ("factory-merger-with-pass.yml", "factory-merger.yml"):
+            self.assertEqual(caller_secrets(starter).get("reviewer_key"), "${{ secrets.FACTORY_REVIEWER_KEY }}")
+
+    def test_a_persons_record_counts_with_no_key(self):
+        person = f"<!-- independent-review sha={HEAD} verdict=pass by=person -->\nReviewed"
+        gh = GitHub([])
+        real = gh.pages
+
+        def pages(path, limit):
+            found = real(path, limit)
+            if path == f"issues/{NUMBER}/comments":
+                found = found + [{"id": 9, "user": {"login": "owner-person", "type": "User"}, "author_association": "OWNER",
+                                  "created_at": "2026-12-24T09:06:00Z", "body": person}]
+            return found
+        gh.pages = pages
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={}, inputs={"pr": str(NUMBER)})
+        self.assertEqual(len(gh.state["armed"]), 1, said)
+
+    def test_the_reasons_in_plain_words(self):
+        why = merger.Merger.why_not_reviewed
+        self.assertEqual(why({"state": "failure", "description": f"No independent review recorded for {HEAD[:7]}"}),
+                         "there is no review record for this version")
+        self.assertEqual(why({"state": "failure", "description": f"Review is for 1234567, head is {HEAD[:7]}: review again"}),
+                         "its review record is for another version")
+        self.assertEqual(why({"state": "failure", "description": f"{review_gate.OTHER_DIFFERENCE} {HEAD[:7]} was made for another difference"}),
+                         "the change differs from what was reviewed")
+        self.assertEqual(why({"state": "failure", "description": "x", "no_key": True}),
+                         "the automatic reviewer's proof could not be checked: the reviewer key was not given to the merger")
+
+    def test_the_step_that_sets_judges_nothing_itself_and_holds_to_the_head_judged(self):
+        gh = GitHub([signed()])
+        with tempfile.TemporaryDirectory() as temp:
+            judged = os.path.join(temp, "judged.json")
+            with open(judged, "w") as f:
+                f.write('{"2": {"head_sha": "%s", "state": "success", "tier": {"review": "code", "areas": []}}}' % ("8" * 40))
+            out = io.StringIO()
+            with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(RULES)), \
+                    mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), \
+                    mock.patch.object(review_gate, "evaluate_one", lambda *a, **k: self.fail("judged here")), contextlib.redirect_stdout(out):
+                merger.main(["--pr", str(NUMBER), "--judged", judged], env={"GITHUB_REPOSITORY": REPO, "GITHUB_TOKEN": "t", "FACTORY_BUILDER_TOKEN": "b"},
+                            gh=gh, asker=gh.builder())
+        self.assertEqual(gh.state["armed"], [])
+        self.assertIn("its review was not judged in this run at this version", out.getvalue())
+
+
+class BoundToTheBase(unittest.TestCase):
+    """The scan of 0.120.3: a judgment is for one head AND one base. By the gate's own rule a review is for a head commit
+    (with the difference it was made for, where the gate checks it), so a base that moved after the review leaves it
+    standing; but a base that moved, or a retarget, between this run's judging and setting is judged again next run."""
+
+    def armed_after(self, change):
+        gh = GitHub([signed()])
+        with tempfile.TemporaryDirectory() as temp:
+            judged = os.path.join(temp, "judged.json")
+            env = {"GITHUB_REPOSITORY": REPO, "GITHUB_TOKEN": "t", "FACTORY_REVIEWER_KEY": KEY}
+            out = io.StringIO()
+            with mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(RULES)), \
+                    mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), contextlib.redirect_stdout(out):
+                merger.main(["--pr", str(NUMBER), "--judge-only", "--judge-into", judged], env=env, gh=gh)
+                change(gh)
+                merger.main(["--pr", str(NUMBER), "--judged", judged], env={**env, "FACTORY_BUILDER_TOKEN": "b"}, gh=gh, asker=gh.builder())
+        return gh.state["armed"], out.getvalue()
+
+    def test_the_same_base_is_set(self):
+        self.assertEqual(len(self.armed_after(lambda gh: None)[0]), 1)
+
+    def test_a_base_moved_or_retargeted_since_it_was_judged_is_not(self):
+        def moved(gh):
+            gh.state["pr"]["base"] = {**gh.state["pr"]["base"], "sha": "3" * 40}
+
+        def retargeted(gh):
+            gh.state["pr"]["base"] = {**gh.state["pr"]["base"], "ref": "release"}
+        for change in (moved, retargeted):
+            armed, said = self.armed_after(change)
+            with self.subTest(change=change.__name__):
+                self.assertEqual(armed, [])
+
+    def test_a_base_that_moved_after_the_review_leaves_it_standing_as_the_gate_says(self):
+        gh = GitHub([signed()])
+        gh.state["pr"]["base"] = {**gh.state["pr"]["base"], "sha": "4" * 40}       # main moved since the review: the record is for the head
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                            inputs={"pr": str(NUMBER)})
+        self.assertEqual(len(gh.state["armed"]), 1, said)
+
+
+if __name__ == "__main__":
+    unittest.main()

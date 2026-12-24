@@ -83,7 +83,9 @@ Two more checks come just before the merge:
 - The pull request is read again, and must still be as judged: open, not a draft, into the default branch, from this repository, at the judged head, on no auto-merge, against the judged base.
 - Every rule on the default branch must hold for the builder's account. Every ruleset that applies must be active and, read with the builder's account, say `current_user_can_bypass: "never"`. Where the branch is protected, the protection must be readable as enforced for administrators.
 
-If either is not so, it is not merged directly, and a person merges it. GitHub then checks the merge against every rule for the builder's account, which cannot bypass any of them. That is why every rule is read, and not only the one that requires the gate: GitHub's word "clean" is not documented to take bypass into account, so it is not relied on for that.
+If either is not so, it is not merged directly, and a person merges it. A ruleset of the organisation's, which a repository's token cannot read, is such a case: the run says "ready to merge, but it is not merged directly: a ruleset on the default branch could not be read as the builder's account; a person merges it".
+
+Your tests hold a merge only if they are required checks on the default branch: listing them under `testing` in `factory.yml` is not enough, because GitHub waits only for the checks your rules require. GitHub then checks the merge against every rule for the builder's account, which cannot bypass any of them. That is why every rule is read, and not only the one that requires the gate: GitHub's word "clean" is not documented to take bypass into account, so it is not relied on for that.
 
 What differs from auto-merge:
 
@@ -91,7 +93,7 @@ What differs from auto-merge:
 - Its mark on the pull request is `merged`, with the commit.
 - If GitHub refuses the merge (not mergeable after all, a check not green, a conflict), the run says GitHub's reason in one line. It asks nothing more in that run, leaves no "refused" mark, and the next run looks again.
 
-A run started by a workflow finishing with no pull request of its own (on the default branch's push, after a merge) looks at the candidates as the hourly sweep does, bounded the same way. GitHub keeps one waiting run for each group, so such a run may have displaced one that had a pull request; this way nothing that run would have done waits for the next hour.
+A run started by a workflow finishing with no pull request of its own (on the default branch's push, after a merge) looks at the candidates as the hourly sweep does. It reads the gate's status for at most three of them, and judges at most one whose status, set by GitHub Actions, is already a success. It does this only while at least 600 of the workflow token's 1,000 requests an hour are left, as GitHub's own count says. So such runs add at most about ten reads each, and stop once 400 of the hour's requests are spent. GitHub keeps one waiting run for each group, so such a run may have displaced one that had a pull request; this way nothing that run would have done waits for the next hour.
 
 ## Who judges the review
 

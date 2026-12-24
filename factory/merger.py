@@ -57,6 +57,10 @@ from . import config, from_run, lesson_check, review_gate, reviewer, risk
 
 LIMIT = 20                       # pull requests newly set to merge by itself in one run, at most (never a bound on taking off)
 JUDGED = 10                      # pull requests not on auto-merge that one sweep asks the gate about, at most, in rotation
+# v0.120.4, a run started by a workflow finishing with no pull request of its own: of the sweep's candidates, at most
+# EVENT_LOOKED have their gate status read (one read each), and at most EVENT_JUDGED of those already green are judged
+EVENT_LOOKED, EVENT_JUDGED = 3, 1
+EVENT_RESERVE = 600              # ... and only while at least this much of the token's hourly allowance (1,000) is left
 SWEEP_MOST = 3000                # open pull requests a sweep reads, at most (all of them, in practice)
 ACTIONS_APP = 15368              # GitHub Actions: the source a required gate status should be tied to
 MARK = "<!-- factory-merger {word} sha={sha}{by} -->"
@@ -339,9 +343,9 @@ class Merger:
             branch = None
         if rules is None or branch is None:
             return False, "the rules on the default branch could not be read"
-        ids = sorted({r.get("ruleset_id") for r in rules if isinstance(r, dict)} if isinstance(rules, list) else {None})
-        if not isinstance(rules, list) or any(type(one) is not int for one in ids):
-            return False, "the rules on the default branch could not be read"
+        ids = sorted({r.get("ruleset_id") for r in rules}, key=str)
+        if any(type(one) is not int for one in ids):
+            return False, "a rule on the default branch names no ruleset, so who may bypass it cannot be read"
         for one in ids:
             try:
                 ruleset = self.asker.get(f"rulesets/{one}")
@@ -349,7 +353,10 @@ class Merger:
                 return False, "a ruleset on the default branch could not be read as the builder's account"
             if not isinstance(ruleset, dict) or ruleset.get("enforcement") != "active" or ruleset.get("current_user_can_bypass") != "never":
                 return False, "the builder's account may bypass a rule on the default branch (or it could not be read)"
-        if not isinstance(branch, dict) or branch.get("protected") is not False:
+        protection = branch.get("protection") if isinstance(branch, dict) else None
+        # (as a non-administrator reads it: `protection.enabled` exactly false is no classic protection, whatever
+        # `protected` says (a branch held by rulesets alone reads "protected": true); anything else must read as enforced)
+        if not (isinstance(protection, dict) and protection.get("enabled") is False):
             try:
                 found = self.gh.get(f"branches/{quoted}/protection")
             except Exception:                # noqa: BLE001
@@ -560,6 +567,26 @@ def sweep(gh, merger: Merger, arming: bool, env, hour: int | None = None) -> lis
     return on + could
 
 
+def green_only(gh, listed: list, merger) -> list:
+    """v0.120.4: for a run with no pull request of its own, of the candidates not on auto-merge at most EVENT_LOOKED (in
+    the sweep's rotation) have the gate's own status read, and at most EVENT_JUDGED whose latest `independent-review`
+    status, set by GitHub Actions, is already a success are kept to be judged; those on auto-merge are always kept."""
+    on = [p for p in listed if p.get("auto_merge") is not None]
+    kept = []
+    for pr in [p for p in listed if p.get("auto_merge") is None][:EVENT_LOOKED]:
+        if len(kept) >= EVENT_JUDGED:
+            break
+        head = str(((pr.get("head") or {}).get("sha")) or "").lower()
+        try:
+            statuses = gh.get(f"commits/{head}/statuses")
+        except Exception:                # noqa: BLE001  not read: not judged in this run
+            continue
+        latest = next((s for s in statuses if isinstance(s, dict) and s.get("context") == review_gate.CONTEXT), None) if isinstance(statuses, list) else None
+        if latest and latest.get("state") == "success" and (latest.get("creator") or {}).get("login") == ACCOUNT:
+            kept.append(pr)
+    return on + kept
+
+
 def sweep_hour(env) -> int:
     """The hour of the sweep's rotation (v0.120.3: one for both steps of a run, the judging step's, kept in its file)."""
     return int(env.get("FACTORY_SWEEP_HOUR") or 0) or int(__import__("time").time() // 3600)
@@ -611,6 +638,18 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
             listed = sweep(gh, merger, asker is not None or args.judge_only, env, hour)
             if args.judge_only and judging is not None:
                 judging["_hour"] = hour
+            if args.from_event and args.judge_only and judging is not None:
+                left = getattr(gh, "remaining", None)
+                if type(left) is not int or left < EVENT_RESERVE:
+                    # bounded per hour too: once 400 of the token's 1,000 an hour are spent, such runs look at none
+                    print("This run has no pull request of its own, and the workflow's hourly allowance is low or not known: "
+                          "it looks at no other pull request (the hourly sweep will).")
+                    listed = [p for p in listed if p.get("auto_merge") is not None]
+                listed = green_only(gh, listed, merger)          # bounded per run: a status read each, a judgment for one
+                judging["_listed"] = [p["number"] for p in listed]
+            elif args.from_event and isinstance(judged, dict) and isinstance(judged.get("_listed"), list):
+                kept = set(judged["_listed"])                    # the setting step looks only at what the judging step kept
+                listed = [p for p in listed if p.get("auto_merge") is not None or p["number"] in kept]
         except Unlisted as e:
             print(f"{e}: the run fails")
             return 1
@@ -630,7 +669,7 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
             except Exception as e:  # noqa: BLE001  not judged: the step that sets asks nothing for it
                 print(f"#{pr.get('number')}: could not be judged ({type(e).__name__}): nothing is asked for it this run")
         _write_judged(args.judge_into, judging)
-        print(f"Judged {len(judging)} pull request(s) for the step that sets.")
+        print(f"Judged {len([k for k in judging if not k.startswith('_')])} pull request(s) for the step that sets.")
         return 0
     numbers = [p["number"] for p in listed]
     for pr in listed:

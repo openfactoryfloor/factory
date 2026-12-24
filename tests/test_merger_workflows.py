@@ -41,8 +41,14 @@ class GitHub:
                                 "comments": comments, "armed": [], "merged": [],
                                 # the default branch's rules: our own ruleset, which the builder's account cannot bypass
                                 "rules": [{"type": "pull_request", "ruleset_id": 9}, {"type": "required_status_checks", "ruleset_id": 9}],
-                                "rulesets": {9: {"enforcement": "active", "current_user_can_bypass": "never"}}, "protected": False}
+                                "rulesets": {9: {"enforcement": "active", "current_user_can_bypass": "never"}},
+                                # (as real GitHub reads a branch held by rulesets alone, 24 December 2026: "protected": true, its classic
+                                # protection not enabled, and its protection read "404 Branch not protected")
+                                "classic": False,
+                                # the gate's own status on the head, set by GitHub Actions
+                                "statuses": [{"context": "independent-review", "state": "success", "creator": {"login": BOT}}]}
         self.repo = REPO
+        self.remaining = 950                     # (as GitHub's x-ratelimit-remaining says, of the workflow token's 1,000 an hour)
 
     def builder(self):
         return GitHub(None, shared=self.state)
@@ -54,19 +60,24 @@ class GitHub:
             raise urllib.error.HTTPError(path, 404, "Not Found", None, None)     # (as GitHub: the workflow's bot is no collaborator)
         if path == f"pulls/{NUMBER}":
             return dict(self.state["pr"])
+        if path.startswith("commits/") and path.endswith("/statuses"):
+            return list(self.state["statuses"])
         if path.startswith("commits/"):
             return {"commit": {"committer": {"date": "2026-12-24T09:00:00Z"}}}
         if path == "rules/branches/main":
             return list(self.state["rules"])[:30]                                # (as GitHub: one page, thirty, when read as one)
         if path == "branches/main":
-            return {"name": "main", "protected": self.state["protected"]}
+            return {"name": "main", "protected": True, "protection": {"enabled": self.state["classic"], "required_status_checks": {
+                "checks": [], "contexts": [], "enforcement_level": "non_admins" if self.state["classic"] else "off"}}}
         if path.startswith("rulesets/"):
             found = self.state["rulesets"].get(int(path.split("/")[1]))
             if found is None:
                 raise urllib.error.HTTPError(path, 404, "Not Found", None, None)
             return dict(found)
         if path == "branches/main/protection":
-            raise urllib.error.HTTPError(path, 403, "Forbidden", None, None)       # (shown to administrators alone)
+            if not self.state["classic"]:
+                raise urllib.error.HTTPError(path, 404, "Not Found", None, io.BytesIO(b'{"message": "Branch not protected"}'))
+            raise urllib.error.HTTPError(path, 403, "Forbidden", None, None)       # (classic protection: shown to administrators alone)
         raise AssertionError(path)
 
     def pages(self, path, limit):
@@ -418,7 +429,10 @@ class EveryRuleBeforeAMergeAtOnce(unittest.TestCase):
             gh.state["rulesets"][9] = {"enforcement": "active"}
 
         def protected(gh):
-            gh.state["protected"] = True                                         # its protection not readable as enforced for administrators
+            gh.state["classic"] = True                                           # classic protection, not readable as enforced for administrators
+
+        def no_ruleset(gh):
+            gh.state["rules"].append({"type": "required_status_checks"})        # (say, one GitHub lists with no ruleset id)
 
         def beyond_the_first_page(gh):                                           # a bypassable ruleset on the second page of rules
             gh.state["rules"] += [{"type": "required_status_checks", "ruleset_id": 9}] * 120 + [{"type": "deletion", "ruleset_id": 12}]
@@ -429,7 +443,7 @@ class EveryRuleBeforeAMergeAtOnce(unittest.TestCase):
 
         def not_a_rule(gh):
             gh.state["rules"].append("rubbish")
-        for change in (bypassable, unread, not_given, protected, beyond_the_first_page, too_many_to_read, not_a_rule):
+        for change in (bypassable, unread, not_given, protected, beyond_the_first_page, too_many_to_read, not_a_rule, no_ruleset):
             gh, said = self.run_clean(change)
             with self.subTest(change=change.__name__):
                 self.assertEqual(gh.state["merged"], [])
@@ -469,6 +483,70 @@ class TheFreshReadComesLast(unittest.TestCase):
                                 inputs={"pr": str(NUMBER)})
         self.assertEqual(gh.state["merged"], [], said)
         self.assertIn("its base moved while it was looked at", said)
+
+
+class TheRealBranch(unittest.TestCase):
+    def test_a_branch_held_by_rulesets_alone_is_merged_directly_and_the_hold_holds(self):
+        gh = AlreadyClean.clean(None)                                            # the made-up GitHub's default: rulesets alone
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                            inputs={"pr": str(NUMBER)})
+        self.assertEqual(len(gh.state["merged"]), 1, said)
+
+    def test_the_plain_reason_for_a_rule_with_no_ruleset(self):
+        gh = AlreadyClean.clean(None)
+        gh.state["rules"].append({"type": "required_status_checks"})
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                            inputs={"pr": str(NUMBER)})
+        self.assertIn("a rule on the default branch names no ruleset, so who may bypass it cannot be read", said)
+
+
+class TheEventSweepsCost(unittest.TestCase):
+    """A run with no pull request of its own reads a gate status for at most EVENT_LOOKED candidates and judges at most
+    EVENT_JUDGED already green."""
+
+    def test_bounded_and_green_only(self):
+        gh = GitHub([signed()])
+        gh.state["statuses"] = [{"context": "independent-review", "state": "failure", "creator": {"login": BOT}}]
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                            inputs={}, event="workflow_run_push")
+        self.assertIn("Judged 0 pull request(s)", said)                          # not green: not judged, no reads of the gate's
+        self.assertEqual(gh.state["armed"], [])
+        gh.state["statuses"] = [{"context": "independent-review", "state": "success", "creator": {"login": "someone-else"}}]
+        run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs={}, event="workflow_run_push")
+        self.assertEqual(gh.state["armed"], [])                                  # a status not set by GitHub Actions counts for nothing
+        self.assertEqual((merger.EVENT_LOOKED, merger.EVENT_JUDGED, merger.EVENT_RESERVE), (3, 1, 600))
+
+    def test_bounded_per_hour_by_the_tokens_own_allowance(self):
+        for left in (599, None):
+            real = GitHub.__init__
+
+            def low(self, comments, shared=None, left=left):
+                real(self, comments, shared)
+                self.remaining = left
+            with mock.patch.object(GitHub, "__init__", low):
+                gh2 = GitHub([signed()])
+                gh2.state["pr"]["mergeable_state"] = "clean"
+                said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh2, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                                    inputs={}, event="workflow_run_push")
+            with self.subTest(left=left):
+                self.assertEqual(gh2.state["merged"], [], said)
+                self.assertIn("hourly allowance is low or not known", said)
+
+
+class TheAllowanceRead(unittest.TestCase):
+    def test_the_real_client_keeps_githubs_count_of_what_is_left(self):
+        class Answer(io.BytesIO):
+            headers = {"x-ratelimit-remaining": "712"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        client = review_gate.GitHub(REPO, "made-up")
+        with mock.patch("urllib.request.urlopen", lambda req, timeout=60: Answer(b"[]")):
+            client.get("pulls?state=open")
+        self.assertEqual(client.remaining, 712)
 
 
 class DisplacedRuns(unittest.TestCase):

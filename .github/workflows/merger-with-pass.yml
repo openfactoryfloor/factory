@@ -14,7 +14,7 @@ name: merger-with-pass
 # own commit of Open Factory Floor, found from the identity token before anything else: there is no factory_ref. What
 # is set is looked after first, with the workflow's own token, so a token address that cannot be reached stops only the
 # setting of new ones (and fails the run). The caller grants `id-token: write`. Nothing here checks out or runs a pull
-# request. It never merges, approves or bypasses anything.
+# request. It never approves or bypasses anything; it merges only through GitHub, which requires every check.
 
 on:
   workflow_call:

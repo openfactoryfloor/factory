@@ -356,6 +356,8 @@ class GitHub:
         for attempt in range(1, ATTEMPTS + 1):
             try:
                 with urllib.request.urlopen(req, timeout=60) as resp:
+                    left = (resp.headers or {}).get("x-ratelimit-remaining") if hasattr(resp, "headers") else None
+                    self.remaining = int(left) if isinstance(left, str) and left.isdigit() else None     # (v0.120.4: this hour's allowance left)
                     return resp.read()
             except urllib.error.HTTPError as e:
                 if attempt == ATTEMPTS or e.code not in (403, 429, 500, 502, 503, 504):

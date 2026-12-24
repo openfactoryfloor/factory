@@ -65,15 +65,15 @@ DIFFERENCES = [
     ("name: merger\n", "name: merger-with-pass\n"),
     ("""# SAFETY. It asks with the builder's account (`builder_token`), never with the workflow's own token: a merge made with
 # the workflow's token starts no workflow, so the release after a merge would not run. Taking things off is done first,
-# with the workflow's own token alone. Nothing here checks out or runs a pull request. It never merges, approves or
-# bypasses anything. Pin `uses:` and `factory_ref` to the same full commit id.
+# with the workflow's own token alone. Nothing here checks out or runs a pull request. It never approves or bypasses
+# anything; it merges only through GitHub, which requires every check. Pin `uses:` and `factory_ref` to the same full commit id.
 """, """# WITH A PASS: this is merger.yml with exactly these differences (tests/test_merger.py holds them). In place of a stored
 # `builder_token`, the job sends its GitHub identity token to `token_address` and nowhere else, and is handed a
 # short-lived token for the builder's account, masked at once (factory/builder_pass.py). It runs only this workflow's
 # own commit of Open Factory Floor, found from the identity token before anything else: there is no factory_ref. What
 # is set is looked after first, with the workflow's own token, so a token address that cannot be reached stops only the
 # setting of new ones (and fails the run). The caller grants `id-token: write`. Nothing here checks out or runs a pull
-# request. It never merges, approves or bypasses anything.
+# request. It never approves or bypasses anything; it merges only through GitHub, which requires every check.
 """),
     ("""      factory_ref:
         description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
@@ -275,6 +275,8 @@ class GitHub:
             raise OSError("made up")
         if self.enable_answer is not None:
             return self.enable_answer
+        if self.pr.get("mergeable_state") == "clean":          # (v0.120.4: as GitHub: nothing outstanding, no auto-merge)
+            return {"errors": [{"type": "UNPROCESSABLE", "message": "Pull request Pull request is in clean status"}]}
         self.pr["auto_merge"] = dict(ARMED)
         return {"data": {"enablePullRequestAutoMerge": {"pullRequest": {"number": 7}}}}
 
@@ -748,6 +750,11 @@ class HeldForReview(unittest.TestCase):
             super().__init__()
             self.rules, self.ruleset, self.protection, self.required = rules, ruleset, protection, required
             self.admin, self.can_bypass, self.read = admin, can_bypass, []
+
+        def pages(self, path, limit):              # (v0.120.4: the rules read page by page, as GitHub hands them)
+            if path.startswith("rules/branches/"):
+                return self.get(path)
+            return super().pages(path, limit)
 
         def get(self, path):
             self.read.append(path)

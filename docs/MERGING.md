@@ -30,7 +30,7 @@ It asks GitHub's own auto-merge, once for each head commit, and only when all of
 
 GitHub then merges it only when every check the default branch requires has passed on that commit. Where the gate's status is not required, an auto-merge would not wait for any review, so nothing is asked, and the run says so in one line.
 
-It never merges anything itself, never approves, and never bypasses a rule. When GitHub will not switch on auto-merge, it says why in one comment, and a person merges as before. It merges the way `merge:` says (a merge commit when it says nothing).
+It never approves and never bypasses a rule. It asks GitHub's own auto-merge, or, when nothing is left to wait for, asks GitHub to merge at that exact commit (GitHub still requires every check). When GitHub will not switch on auto-merge for another reason, it says why in one comment, and a person merges as before. It merges the way `merge:` says (a merge commit when it says nothing).
 
 It leaves one short comment for what it did: set to merge by itself, or waiting for a person to merge (a high-risk change with `ordinary`), or not set (GitHub's reason). Your factory status and the floor show a change set to merge by itself, and one waiting for a person to merge it, as such.
 
@@ -47,7 +47,7 @@ It needs all of these:
 
 Branch protection is judged as before: enforced for administrators, its check tied to GitHub Actions.
 
-Observed on 24 December 2026: GitHub does show `current_user_can_bypass: "never"` to an App installation token (a builder's pass) for a ruleset that token cannot bypass. GitHub's documentation does not say so.
+Observed on 24 December 2026: GitHub does show `current_user_can_bypass: "never"` to an App installation token (a builder's pass) for a ruleset that token cannot bypass. GitHub's documentation does not say so. Observed the same day: GitHub refuses auto-merge on a pull request with nothing outstanding (see [When nothing is left to wait for](#when-nothing-is-left-to-wait-for)).
 
 **What it proves:** the account that asks for the merge, and that GitHub merges as, cannot get past the gate. GitHub requires the gate's status on what it merges, so a change set to merge by itself merges only once its review has passed.
 
@@ -62,6 +62,31 @@ When it does not ask, its line names the one fact that was missing:
 - whether the builder's account may bypass it could not be read.
 
 The step that only looks after what is set has the workflow's own token alone. It judges the rule's own facts (required, tied, active) and leaves "who may bypass" to the step that sets, which reads it as the builder's account.
+
+## When nothing is left to wait for
+
+GitHub refuses to switch on auto-merge for a pull request that already meets every requirement. Its words, met on 24 December 2026, were "Pull request Pull request is in clean status". That is the usual case, because the merger runs when the gate has just gone green.
+
+So, from 0.120.4, when the pull request it has just read again says `mergeable_state: clean`, the merger merges it at once. It does this with the builder's account, at exactly the head commit that was judged (`sha` on GitHub's merge), the way `merge:` says. If that state was not yet worked out when read, GitHub's refusal of auto-merge saying the pull request is clean is taken as the same signal.
+
+Every check of the arming comes first:
+
+- the setting;
+- the judgment at this head and base;
+- the hold test;
+- the author;
+- not a fork;
+- the run's limit.
+
+GitHub itself still requires the gate's status, and every other required check, on that commit for the builder's account, which cannot bypass them.
+
+What differs from auto-merge:
+
+- There is no waiting state to take off.
+- Its mark on the pull request is `merged`, with the commit.
+- If GitHub refuses the merge (not mergeable after all, a check not green, a conflict), the run says GitHub's reason in one line. It asks nothing more in that run, leaves no "refused" mark, and the next run looks again.
+
+A run started by a workflow finishing with no pull request of its own (on the default branch's push, after a merge) looks at the candidates as the hourly sweep does, bounded the same way. GitHub keeps one waiting run for each group, so such a run may have displaced one that had a pull request; this way nothing that run would have done waits for the next hour.
 
 ## Who judges the review
 

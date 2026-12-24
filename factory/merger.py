@@ -6,7 +6,7 @@ pass, as the factory file's `merge_by_itself` says.
     ordinary     a change the gate judges ordinary (code); never a high-risk one, which waits for a person to merge
     nothing      none (the default): every change is merged by a person, as before
 
-It never merges, never approves and never bypasses anything. It only asks GitHub's own auto-merge, once for a head
+It never approves and never bypasses anything. It asks GitHub's own auto-merge (v0.120.4: or, already clean, GitHub's merge at that exact head), once for a head
 commit, and GitHub then merges only when every check the default branch requires has passed on that commit.
 
 TWO TOKENS. Everything but switching auto-merge on is done with the workflow's own token: reading, its comments, and
@@ -60,7 +60,7 @@ JUDGED = 10                      # pull requests not on auto-merge that one swee
 SWEEP_MOST = 3000                # open pull requests a sweep reads, at most (all of them, in practice)
 ACTIONS_APP = 15368              # GitHub Actions: the source a required gate status should be tied to
 MARK = "<!-- factory-merger {word} sha={sha}{by} -->"
-MARKED = re.compile(r"<!-- factory-merger (asking|asked|waiting|refused|unset) sha=([0-9a-f]{40})(?: by=([A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,60}))? -->")
+MARKED = re.compile(r"<!-- factory-merger (asking|asked|waiting|refused|unset|merged) sha=([0-9a-f]{40})(?: by=([A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,60}))? -->")
 DISABLE = """mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { pullRequest { number } } }"""
 ENABLE = """mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) {
   enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head}) { pullRequest { number } } }"""
@@ -72,6 +72,9 @@ SAID = {
                "`merge_by_itself: ordinary` merges only ordinary changes by themselves.",
     "refused": "**This was not set to merge by itself.** GitHub would not switch on auto-merge for it, so a person merges it. GitHub said:\n> {said}",
     "unset": "**No longer set to merge by itself**, at {short}: {why}. It is asked again only once it may merge by itself.",
+    # v0.120.4: already clean, GitHub will not set auto-merge (nothing to wait for): merged at once, at that exact commit
+    "merged": "**Merged by itself** at {short}, as `merge_by_itself: {setting}` in factory.yml says: its review had passed and every "
+              "required check had passed on this version, so GitHub merged it at once with the builder's account.",
 }
 ACCOUNT = "github-actions[bot]"  # the workflow's own account, which writes this tool's comments
 SAFE = (urllib.error.URLError, OSError, ValueError)
@@ -292,6 +295,36 @@ class Merger:
             return "its review has open findings"
         return f"its review has not passed on this version ({said})" if said else "its review has not passed on this version"
 
+    def merge_now(self, number: int, head: str, method: str) -> str:
+        """v0.120.4: the merge itself, once, as the builder's account, at exactly `head` (`sha`), the way `merge:` says. Its
+        mark `merged` only once GitHub says it merged. Refused: GitHub's reason said, nothing marked, and left for the next
+        run (never asked again in this one)."""
+        body = {"sha": head, "merge_method": MERGE_METHODS.get(method, "merge")}
+        try:
+            answer = json.loads(self.asker.request_once("PUT", f"pulls/{number}/merge", body) or b"{}")
+        except urllib.error.HTTPError as e:
+            try:
+                reason = str(json.loads(e.read() or b"{}").get("message") or "")[:200]
+            except (ValueError, AttributeError, OSError):
+                reason = ""
+            return f"#{number}: GitHub would not merge it now ({' '.join(reason.split()) or f'status {e.code}'}): left for the next run"
+        except SAFE:
+            try:                                     # the answer lost: whether it merged is read, never asked again
+                merged = self.gh.get(f"pulls/{number}").get("merged") is True
+            except SAFE:
+                merged = False
+            if not merged:
+                self.failed = True
+                return f"#{number}: GitHub's answer to merging it could not be read: the next run looks again"
+            answer = {"merged": True}
+        if not (isinstance(answer, dict) and answer.get("merged") is True):
+            return f"#{number}: GitHub did not merge it now: left for the next run"
+        try:
+            self.say(number, "merged", head)
+        except SAFE:
+            self.failed = True
+        return f"#{number}: merged by itself at {head[:7]}"
+
     # ── taking off ─────────────────────────────────────────────────────────────────────────────────────────────────
     def _disabled(self, client, pr: dict) -> bool:
         try:
@@ -399,12 +432,16 @@ class Merger:
             if judged.get("base_sha") != (latest.get("base") or {}).get("sha") or judged.get("base_ref") != (latest.get("base") or {}).get("ref"):
                 return f"#{number}: its base moved while it was looked at: nothing asked (the next run judges it again)"
         self.left -= 1
+        method = lesson_check.MERGE_METHOD.get(self.cfg.get("merge") or "commit", "MERGE")
+        if latest.get("mergeable_state") == "clean":
+            # v0.120.4: nothing outstanding: GitHub refuses auto-merge then ("is in clean status"), so it is merged at once,
+            # at exactly this commit, with the builder's account (which cannot bypass: GitHub still requires the checks)
+            return self.merge_now(number, head, method)
         try:                                     # its intent, written first: whatever fails after, it knows its own
             self.say(number, "asking", head)
         except SAFE:
             self.failed = True
             return f"#{number}: its mark could not be written, so nothing is asked"
-        method = lesson_check.MERGE_METHOD.get(self.cfg.get("merge") or "commit", "MERGE")
         try:
             answer = self.asker.graphql(ENABLE, {"id": latest.get("node_id") or "", "method": method, "head": head})
         except SAFE:
@@ -430,10 +467,17 @@ class Merger:
         if now.get("auto_merge") is not None:
             return f"#{number}: on auto-merge (set at the same time): its intent is there, so the next run confirms it or takes it off"
         said = "; ".join(str((e or {}).get("message") if isinstance(e, dict) else e) for e in (errors or ["no answer"]))[:300]
+        if now.get("mergeable_state") == "clean" or "clean status" in said.lower():
+            # (v0.120.4: became clean meanwhile, or GitHub's state was not yet worked out when read: GitHub's refusal says so)
+            self.say(number, "unset", head, why="it was ready to merge, so it is merged at once")
+            return self.merge_now(number, head, method)
         self.say(number, "refused", head, said=" ".join(said.split()).replace("@", "@​") or "no reason given")
         # and its intent closed at once, so that it can never adopt somebody's later auto-merge as its own
         self.say(number, "unset", head, why="GitHub would not switch it on")
         return f"#{number}: GitHub would not switch on auto-merge: a person merges it"
+
+
+MERGE_METHODS = {"MERGE": "merge", "SQUASH": "squash", "REBASE": "rebase"}
 
 
 def sweep(gh, merger: Merger, arming: bool, env, hour: int | None = None) -> list[dict]:
@@ -500,7 +544,10 @@ def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:
     elif args.from_event:
         seen = from_run.what_ran(from_run.read_event(env))
         listed = from_run.pulls(gh, seen) if seen else []          # the one pull request the finished run was for
-    else:
+    if (args.sweep or (args.from_event and not listed)) and not args.pr:
+        # v0.120.4: a run started by a workflow finishing with no pull request of its own (main's push, a merge) may have
+        # displaced a waiting run that had one (GitHub keeps one waiting run a group): it looks at the candidates as a
+        # sweep does, bounded the same way, so nothing a displaced run would have set waits for the next hour
         try:
             # (v0.120.3: the judging step lists as the step that sets will, and both use the judging step's hour)
             hour = judged.get("_hour") if isinstance(judged, dict) and type(judged.get("_hour")) is int else sweep_hour(env)

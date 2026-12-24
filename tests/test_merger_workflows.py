@@ -35,10 +35,10 @@ class GitHub:
 
     def __init__(self, comments, shared=None):
         self.state = shared or {"pr": {"number": NUMBER, "state": "open", "draft": False, "node_id": "PR_2", "auto_merge": None,
-                                       "user": {"login": "owner-person"}, "mergeable_state": "clean",
+                                       "user": {"login": "owner-person"}, "mergeable_state": "blocked",
                                        "base": {"ref": "main", "sha": "1" * 40, "repo": {"id": 1, "default_branch": "main"}},
                                        "head": {"sha": HEAD, "repo": {"id": 1}}},
-                                "comments": comments, "armed": []}
+                                "comments": comments, "armed": [], "merged": []}
         self.repo = REPO
 
     def builder(self):
@@ -65,11 +65,25 @@ class GitHub:
             return [dict(self.state["pr"])]
         raise AssertionError(path)
 
+    def request_once(self, method, path, body):
+        """The REST merge, as GitHub answers it: merged only when clean and at exactly the head given."""
+        import json
+        pr = self.state["pr"]
+        if method != "PUT" or path != f"pulls/{NUMBER}/merge":
+            raise AssertionError((method, path))
+        if pr.get("mergeable_state") != "clean" or body.get("sha") != pr["head"]["sha"]:
+            raise urllib.error.HTTPError(path, 405, "Method Not Allowed", None, io.BytesIO(json.dumps({"message": "Pull Request is not mergeable"}).encode()))
+        self.state["merged"].append(dict(body))
+        pr.update(state="closed", merged=True)
+        return json.dumps({"merged": True, "message": "Pull Request successfully merged", "sha": "5" * 40}).encode()
+
     def _request(self, method, path, body):
         self.state["comments"].append(body["body"])
 
     def graphql(self, query, variables):
         if "enablePullRequestAutoMerge" in query:
+            if self.state["pr"].get("mergeable_state") == "clean":       # (as GitHub: nothing to wait for, so no auto-merge)
+                return {"errors": [{"type": "UNPROCESSABLE", "message": "Pull request Pull request is in clean status"}]}
             self.state["pr"]["auto_merge"] = {"enabled_by": {"login": "builder"}}
             self.state["armed"].append(variables)
             return {"data": {"enablePullRequestAutoMerge": {"pullRequest": {"number": NUMBER}}}}
@@ -118,7 +132,7 @@ def run_workflow(workflow: str, starter: str, gh: GitHub, *, repo_secrets: dict,
         for env, script in steps(workflow):
             filled = {k: resolve(v, secrets=secrets, repo_secrets=repo_secrets, inputs=inputs, builder="made-up-builder-token") for k, v in env.items()}
             # (what the runner itself gives every step: the repository, its temporary folder, and the event that started the run)
-            filled = {**filled, "GITHUB_REPOSITORY": REPO, "RUNNER_TEMP": temp, "GITHUB_EVENT_NAME": event,
+            filled = {**filled, "GITHUB_REPOSITORY": REPO, "RUNNER_TEMP": temp, "GITHUB_EVENT_NAME": "workflow_run" if event.startswith("workflow_run") else event,
                       "GITHUB_EVENT_PATH": event_file(temp, event), "FACTORY_SWEEP_HOUR": "7"}
             for argv in commands(script, filled):
                 merger.main(argv, env=filled, gh=gh, asker=gh.builder() if filled.get("FACTORY_BUILDER_TOKEN") else None)
@@ -130,7 +144,10 @@ def event_file(temp: str, event: str) -> str:
     import json
     path = os.path.join(temp, "event.json")
     body = ({"workflow_run": {"event": "pull_request", "head_sha": HEAD, "head_branch": "feature", "display_title": "pull request opened",
-                              "head_repository": {"id": 1, "owner": {"login": "example-org"}}}} if event == "workflow_run" else {})
+                              "head_repository": {"id": 1, "owner": {"login": "example-org"}}}} if event == "workflow_run" else
+            # a workflow that finished on main's push: about no pull request
+            {"workflow_run": {"event": "push", "head_sha": "7" * 40, "head_branch": "main", "display_title": "Merge pull request #1",
+                              "head_repository": {"id": 1, "owner": {"login": "example-org"}}}} if event == "workflow_run_push" else {})
     with open(path, "w") as f:
         json.dump(body, f)
     return path
@@ -303,6 +320,80 @@ class BoundToTheBase(unittest.TestCase):
         said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
                             inputs={"pr": str(NUMBER)})
         self.assertEqual(len(gh.state["armed"]), 1, said)
+
+
+class AlreadyClean(unittest.TestCase):
+    """v0.120.4: GitHub refuses auto-merge on a pull request with nothing outstanding ("Pull request Pull request is in
+    clean status", met for real on 24 December 2026): it is merged at once, at exactly its head, with the builder's account."""
+
+    def clean(self):
+        gh = GitHub([signed()])
+        gh.state["pr"]["mergeable_state"] = "clean"
+        return gh
+
+    def test_clean_is_merged_directly_and_something_outstanding_is_set_on_both_workflows_every_way(self):
+        for workflow, starter in (("merger-with-pass.yml", "factory-merger-with-pass.yml"), ("merger.yml", "factory-merger.yml")):
+            for inputs, event in (({"pr": str(NUMBER)}, "workflow_dispatch"), ({"sweep": True}, "schedule"), ({}, "workflow_run")):
+                gh = self.clean()
+                said = run_workflow(workflow, starter, gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs=inputs, event=event)
+                with self.subTest(workflow=workflow, event=event, state="clean"):
+                    self.assertEqual(gh.state["merged"], [{"sha": HEAD, "merge_method": "merge"}], said)
+                    self.assertEqual(gh.state["armed"], [])
+                    self.assertTrue(any(f"factory-merger merged sha={HEAD}" in one for one in gh.state["comments"]))
+                gh = GitHub([signed()])                                               # blocked: something outstanding
+                run_workflow(workflow, starter, gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs=inputs, event=event)
+                with self.subTest(workflow=workflow, event=event, state="blocked"):
+                    self.assertEqual((len(gh.state["armed"]), gh.state["merged"]), (1, []))
+
+    def test_github_saying_clean_only_in_its_refusal_is_merged_too(self):
+        gh = self.clean()
+        real = gh.get
+
+        def stale_state(path):                                                    # GitHub's state not yet worked out when read
+            found = real(path)
+            return {**found, "mergeable_state": "unknown"} if path == f"pulls/{NUMBER}" else found
+        gh.get = stale_state
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                            inputs={"pr": str(NUMBER)})
+        self.assertEqual(len(gh.state["merged"]), 1, said)
+
+    def test_a_refused_merge_is_said_plainly_and_left_for_the_next_run(self):
+        gh = self.clean()
+        tries = []
+
+        def refuse(self, method, path, body):                                    # (the builder's client: the same made-up GitHub)
+            tries.append(path)
+            raise urllib.error.HTTPError(path, 405, "no", None, io.BytesIO(b'{"message": "Required status check \\"tests\\" is expected."}'))
+        with mock.patch.object(GitHub, "request_once", refuse):
+            said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                                inputs={"pr": str(NUMBER)})
+        self.assertEqual(len(tries), 1)                                           # never asked again in the run
+        self.assertIn('GitHub would not merge it now (Required status check "tests" is expected.): left for the next run', said)
+        self.assertFalse(any("factory-merger refused" in one for one in gh.state["comments"]))     # the next run may try again
+        run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs={"pr": str(NUMBER)})
+        self.assertEqual(len(gh.state["merged"]), 1)
+
+    def test_never_at_another_head(self):
+        gh = self.clean()
+        gh.state["pr"]["head"] = {**gh.state["pr"]["head"], "sha": "6" * 40}       # a new version, not reviewed
+        run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs={"pr": str(NUMBER)})
+        self.assertEqual(gh.state["merged"], [])
+
+
+class DisplacedRuns(unittest.TestCase):
+    """GitHub keeps one waiting run a group: a by-hand run for #2 was displaced by three runs started by workflows
+    finishing on main's push, each with no pull request of its own. Each of those now looks at the candidates as a
+    sweep does, so the displaced run's work is done by them."""
+
+    def test_three_event_runs_with_no_pull_request_do_what_the_displaced_one_would_have(self):
+        gh = GitHub([signed()])
+        gh.state["pr"]["mergeable_state"] = "clean"
+        outs = []
+        for _ in range(3):
+            outs.append(run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                                     inputs={}, event="workflow_run_push"))
+        self.assertEqual(len(gh.state["merged"]), 1, outs)                      # the first merged it; the others find it closed
+        self.assertFalse(any("Judged 0" in one for one in outs[:1]))
 
 
 if __name__ == "__main__":

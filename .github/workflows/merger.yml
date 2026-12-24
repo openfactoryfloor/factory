@@ -10,8 +10,8 @@ name: merger
 #
 # SAFETY. It asks with the builder's account (`builder_token`), never with the workflow's own token: a merge made with
 # the workflow's token starts no workflow, so the release after a merge would not run. Taking things off is done first,
-# with the workflow's own token alone. Nothing here checks out or runs a pull request. It never merges, approves or
-# bypasses anything. Pin `uses:` and `factory_ref` to the same full commit id.
+# with the workflow's own token alone. Nothing here checks out or runs a pull request. It never approves or bypasses
+# anything; it merges only through GitHub, which requires every check. Pin `uses:` and `factory_ref` to the same full commit id.
 
 on:
   workflow_call:

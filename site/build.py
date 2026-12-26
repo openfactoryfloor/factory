@@ -66,7 +66,7 @@ HOSTED_AT = {
     "form": "Amazon's London region (United Kingdom)",
     "floor": "Amazon's London region (United Kingdom)",
     "floor_log": "14 days",
-    "mailbox": f"{PLACEHOLDER}: the name of the provider of the business email that receives the form's messages",
+    "mailbox": "Google",
 }
 DRAFT_NOTICE = ('<div class="wrap"><aside class="note" id="draft" aria-labelledby="draft-title"><span class="mk work" aria-hidden="true"></span>'
                 '<div><h2 id="draft-title">DRAFT: not yet in force</h2><p>This page is a draft. Some of its facts (who provides the service, '

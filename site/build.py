@@ -4,7 +4,8 @@
     python3 site/build.py [--out site/out]
 
 writes `site/out/org/` (openfactoryfloor.org: what it is, how to start, every guide, how to contribute) and
-`site/out/com/` (openfactoryfloor.com: hosted floors are coming, and a form to say you are interested).
+`site/out/com/` (openfactoryfloor.com: the hosted service, the way to its account pages, a form to write to us, and its terms of use and
+privacy notice).
 
 The guides are made from docs/*.md and README.md in this repository at the time of the build, so there is one copy of
 each to keep right. A link between guides becomes a link between the site's pages; a link to any other file of the
@@ -38,10 +39,39 @@ SRC = HERE / "src"
 NAME = "Open Factory Floor"
 ORG, COM = "https://openfactoryfloor.org", "https://openfactoryfloor.com"
 REPO = "https://github.com/openfactoryfloor/factory"
+ACCOUNT = "https://account.openfactoryfloor.com"           # the hosted service's account pages: sign in with GitHub, add projects
 BRANCH = "main"
 MAKERS = "https://theaiengineers.co.uk"
 CREDIT = (f'{NAME} is an open-source project created by <a href="{MAKERS}" rel="noopener">The AI Engineers</a> for the community.')
 LEFT_OUT = {"EARLY_REVIEW_HISTORY.md"}                   # kept in the repository as a record; not a guide
+
+# Who provides the hosted service, said on the .com's terms of use and privacy notice (the pages whose first lines say
+# `legal: yes`), each where a page says {{provider:KEY}}. THIS IS THE ONE PLACE THEY ARE WRITTEN. While every value
+# still begins with PLACEHOLDER, those pages are built as a DRAFT: a notice saying so at the top, not indexed, and
+# left out of the sitemap, and the build says so when it ends. Fill in every value (and take PLACEHOLDER off each)
+# to make them final. A block filled in part stops the build.
+PLACEHOLDER = "TO BE FILLED"
+PROVIDER = {
+    "name": "Compton Media Limited",
+    "address": "52A St John Street, Ashbourne, Derbyshire, DE6 1GH, United Kingdom",
+    "number": "05149929",
+    "registered": "England and Wales",
+    "dated": "12 January 2027",
+}
+# Where the hosted service's parts keep what they keep, and who receives the form's email: facts a deployment
+# setting decides, not the code, so each is written here as read from the live deployment, where a page says
+# {{where:KEY}}. While any value still begins with PLACEHOLDER, the same two pages are drafts, as above.
+HOSTED_AT = {
+    "sites": "Amazon's London region (United Kingdom)",
+    "form": "Amazon's London region (United Kingdom)",
+    "floor": "Amazon's London region (United Kingdom)",
+    "floor_log": "14 days",
+    "mailbox": "Google",
+}
+DRAFT_NOTICE = ('<div class="wrap"><aside class="note" id="draft" aria-labelledby="draft-title"><span class="mk work" aria-hidden="true"></span>'
+                '<div><h2 id="draft-title">DRAFT: not yet in force</h2><p>This page is a draft. Some of its facts (who provides the service, '
+                'or where things are held) are still to be filled in, and until they are, nothing on this page applies.</p></div>'
+                '</aside></div>\n')
 
 # How the guides are grouped on the index, in order. A guide in docs/ that is named nowhere here is still built,
 # and listed under "More": a new guide is never left off the site.
@@ -117,6 +147,25 @@ MARK = ('<svg class="mark" width="26" height="26" viewBox="0 0 26 26" fill="none
 
 class Broken(Exception):
     """The build cannot go on: a link leads nowhere, or cannot be written for the site."""
+
+
+def provider_is_draft(provider: dict | None = None) -> bool:
+    """True while every value of PROVIDER is still a placeholder; False once every one is filled in. Anything between
+    stops the build: half a provider is never published as if it were final."""
+    provider = PROVIDER if provider is None else provider
+    unfilled = [key for key, value in provider.items() if not str(value).strip() or str(value).strip().startswith(PLACEHOLDER)]
+    if unfilled and len(unfilled) < len(provider):
+        raise Broken(f"PROVIDER in site/build.py is filled in only in part: {', '.join(sorted(unfilled))} still to be filled in.")
+    return bool(unfilled)
+
+
+def unfilled(values: dict) -> bool:
+    return any(not str(value).strip() or str(value).strip().startswith(PLACEHOLDER) for value in values.values())
+
+
+def legal_is_draft() -> bool:
+    """True while PROVIDER or HOSTED_AT holds a placeholder: the terms and the privacy notice are then drafts."""
+    return provider_is_draft() or unfilled(HOSTED_AT)
 
 
 def guide_slug(source: str) -> str:
@@ -306,7 +355,7 @@ def top(site: str, path: str) -> str:
         tag = ""
     else:
         ways = []
-        aside = f'<li><a href="{ORG}/">The open-source project</a></li><li><a class="button primary small" href="/#register">Register interest</a></li>'
+        aside = f'<li><a href="{ORG}/">The open-source project</a></li><li><a href="/#register">Write to us</a></li><li><a class="button primary small" href="{ACCOUNT}">Sign in with GitHub</a></li>'
         tag = '<span class="tag">Hosted</span>'
     items = []
     for href, words in ways:
@@ -322,9 +371,10 @@ def bottom(site: str, script: str | None = None) -> str:
     if site == "org":
         links = [(COM + "/", "Rather have it hosted? openfactoryfloor.com"), (REPO, "Source on GitHub"), ("/guides/", "All the guides"),
                  (f"{REPO}/blob/{BRANCH}/LICENSE", "Apache 2.0 licence"), ("/llms.txt", "For AI agents: llms.txt"),
-                 (COM + "/privacy/", "Privacy")]          # the one privacy page covers both sites, the .org's logs among them
+                 (COM + "/privacy/", "Privacy notice"), (COM + "/terms/", "Terms of use")]   # the one privacy notice covers both sites, the .org's logs among them
     else:
-        links = [(ORG + "/", "It is open source: run it yourself for free at openfactoryfloor.org"), (REPO, "Source on GitHub"), ("/privacy/", "Privacy")]
+        links = [(ORG + "/", "It is open source: run it yourself for free at openfactoryfloor.org"), (REPO, "Source on GitHub"),
+                 ("/privacy/", "Privacy notice"), ("/terms/", "Terms of use")]
     items = "".join(f'<li><a href="{href}"{" rel=" + chr(34) + "noopener" + chr(34) if href.startswith(REPO) else ""}>{words}</a></li>' for href, words in links)
     tail = f'\n<script src="/{script}" defer></script>' if script else ""
     return (f'<footer class="bottom"><div class="wrap"><p class="credit">{CREDIT}</p><ul class="bottom-links">{items}</ul>'
@@ -718,6 +768,14 @@ class Filler:
                 return f"{REPO}/{'tree' if full.is_dir() else 'blob'}/{BRANCH}/{arg}"
             if what in ("org", "com"):
                 return (ORG if what == "org" else COM) + "/" + (arg or "").lstrip("/")
+            if what == "provider":                             # who provides the hosted service (PROVIDER, above)
+                if arg not in PROVIDER:
+                    raise Broken(f"site/src/{name}: PROVIDER in site/build.py has no {arg}.")
+                return html.escape(PROVIDER[arg])
+            if what == "where":                                # where a part of the hosted service keeps things (HOSTED_AT, above)
+                if arg not in HOSTED_AT:
+                    raise Broken(f"site/src/{name}: HOSTED_AT in site/build.py has no {arg}.")
+                return html.escape(HOSTED_AT[arg])
             if what == "guides":
                 return self.listing()
             if what == "form":
@@ -754,10 +812,10 @@ class Filler:
 <div class="field"><label for="f-name">Your name</label><input id="f-name" name="name" type="text" autocomplete="name" required maxlength="120"></div>
 <div class="field"><label for="f-email">Your email address</label><input id="f-email" name="email" type="email" autocomplete="email" required maxlength="200" inputmode="email"></div>
 <div class="field"><label for="f-org">Project or organisation <span class="hint">(if you like)</span></label><input id="f-org" name="organisation" type="text" autocomplete="organization" maxlength="200"></div>
-<div class="field"><label for="f-message">What would you use a hosted floor for?</label><textarea id="f-message" name="message" required maxlength="5000" rows="5"></textarea></div>
+<div class="field"><label for="f-message">Your message</label><textarea id="f-message" name="message" required maxlength="5000" rows="5"></textarea></div>
 <div class="trap" aria-hidden="true"><label for="f-website">Leave this empty</label><input id="f-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
 <p id="needs-script" class="needs-script">This form needs JavaScript to send. Nothing you type is sent anywhere until you press the button.</p>
-<div class="form-end"><button type="submit" disabled>Register my interest</button></div>
+<div class="form-end"><button type="submit" disabled>Send my message</button></div>
 <p id="said" class="said" role="status" aria-live="polite" tabindex="-1"></p>
 </form>"""
 
@@ -881,7 +939,7 @@ def llms_txt(guides: Guides, metas: list[dict]) -> str:
     out += [f"- [{'Home' if m['path'] == '/' else m['title']}]({md(m['path'])}): {m['description']}" for m in ordered]
     out += ["", "## Optional", "",
             f"- [Every guide in one file]({ORG}/llms-full.txt): the Markdown of every guide above, in the same order, each under its own address.",
-            f"- [Hosted floors]({COM}/llms.txt): hosted floors are coming at openfactoryfloor.com, for whoever would rather not run it themselves.", ""]
+            f"- [Hosted floors]({COM}/llms.txt): the hosted service at openfactoryfloor.com, for whoever would rather not run it themselves: sign in with GitHub and add a project, free for now.", ""]
     return "\n".join(out)
 
 
@@ -904,11 +962,11 @@ def com_llms_txt(metas: list[dict]) -> str:
     """The .com's /llms.txt: what this site is, in a few lines, and the way to the .org's."""
     pages = sorted(metas, key=lambda m: m["path"])
     out = [f"# {NAME}: hosted floors", "",
-           f"> openfactoryfloor.com is where hosted floors of {NAME} are coming: a project's factory floor at its own address, signed "
-           "in with GitHub, with nothing to run yourself. For now it is a page with a form to register interest, and a page saying "
-           "what happens to what is typed in it.", "",
+           f"> openfactoryfloor.com is {NAME}'s hosted service: sign in with GitHub at {ACCOUNT}, add a project to your factory, "
+           "and see your project's factory floor, with nothing to run yourself. It is free for now. This site has a form to write to us, "
+           "the terms of use of the hosted service, and a privacy notice saying what is kept and why.", "",
            f"{NAME} itself is free and open source, and runs in your own GitHub repository on GitHub Actions. What it is, how to set "
-           "it up, and every guide are on the open-source site. The form is for a person to send, about their own project.", "",
+           "it up, and every guide are on the open-source site. The form is for a person to send.", "",
            "## The open-source project", "",
            f"- [{NAME} for AI agents]({ORG}/llms.txt): what it is, how to start, and every guide, in Markdown.", "",
            "## This site", ""]
@@ -963,6 +1021,7 @@ def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
     js = f"form.{fingerprint(js_bytes)}.js"
     guides = Guides()
     filler = Filler(guides)
+    draft = legal_is_draft()
     sites: dict[str, dict[str, bytes]] = {"org": {}, "com": {}}
     listed: dict[str, list[str]] = {"org": [], "com": []}
     hand: dict[str, list[tuple[str, dict, str]]] = {"org": [], "com": []}      # each indexed hand-written page: (its file in site/src, its meta, its HTML)
@@ -989,13 +1048,20 @@ def build(out: pathlib.Path) -> dict[str, dict[str, bytes]]:
                     for file, data, _ in filler.clips[drawn.group(2)]:
                         files[file] = data
             index = meta.get("index", "yes") != "no"
+            legal = meta.get("legal", "no") == "yes"
+            if legal and site != "com":
+                raise Broken(f"site/src/{name}: only the .com's pages say who provides the hosted service.")
+            if legal and draft:                                # PROVIDER not yet filled in: a draft, said at the top, and kept out of search
+                filled = DRAFT_NOTICE + filled
             script = js if "{{form}}" in body else None
             if script:
                 files[js] = js_bytes
             markdown = md_address(meta["path"]) if index and site == "org" else None
-            files[file_for(meta["path"])] = page(site, meta["path"], meta["title"], meta["description"], filled, css, index, script, markdown).encode()
-            if index:
+            searched = index and not (legal and draft)
+            files[file_for(meta["path"])] = page(site, meta["path"], meta["title"], meta["description"], filled, css, searched, script, markdown).encode()
+            if searched:
                 listed[site].append(meta["path"])
+            if index:
                 hand[site].append((name, meta, filled))
     for source in guides.sources:
         path, main = guide_page(guides, source)
@@ -1089,6 +1155,9 @@ def main(argv: list[str] | None = None) -> int:
     for site, files in sites.items():
         pages = sum(1 for n in files if n.endswith(".html"))
         print(f"{site}: {pages} pages, {len(files)} files, in {pathlib.Path(args.out) / site}")
+    if legal_is_draft():
+        print("DRAFT: the .com's terms of use and privacy notice were built as drafts, because PROVIDER or HOSTED_AT in site/build.py is not yet "
+              "filled in. They say DRAFT at their top and are kept out of search until it is.", file=sys.stderr)
     return 0
 
 

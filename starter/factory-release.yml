@@ -115,7 +115,7 @@ jobs:
 
   # THE FACTORY'S, for sending events (docs/EVENTS.md). A run the batching timer started is not followed by the events
   # workflow on its own (GitHub starts nothing after a run a workflow's own token started), so this job starts it, to
-  # tell what the run did (released, or held) now and not at the next six-hourly sweep. It runs only then, does
+  # tell what the run did (released, or held) now and not at the next daily sweep. It runs only then, does
   # nothing when factory.yml names no sink, and none of its steps can fail it. Should the job itself end badly, the
   # factory reads the run as if it were not there. It alone has `actions: write`.
   tell:

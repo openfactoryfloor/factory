@@ -11,6 +11,14 @@
 #      switched on (Settings, General, Pull Requests). Without them, it asks nothing and says why.
 #   3. No FACTORY_BUILDER_TOKEN: the token address hands the builder's account a token for each run.
 # Keep the names in `workflows:` the `name:` of your pull request, gate and reviewer workflows.
+#
+# MINUTES (docs/COST.md#minutes). On a private repository each run is billed as at least one minute. It starts when the
+# pull request workflow, the gate or the reviewer has finished: about three runs for each version of a change, and one
+# when a pull request closes or merges (a merge may change the rules, and every run first looks after every pull
+# request on auto-merge). It does not start (the job's `if:`) after a run that did nothing at all (skipped). The
+# sweep, once a day (about 30 minutes a month), covers what no run starts: the setting lowered or the gate's rule
+# taken away with no merge, a run dropped from GitHub's queue. Hourly ("41 * * * *") is about 720 minutes a month. To
+# look after everything at once, run it by hand for any pull request.
 
 name: factory-merger
 
@@ -19,7 +27,7 @@ on:
     workflows: [factory-pull-request, factory-gate, factory-reviewer]
     types: [completed]
   schedule:
-    - cron: "41 * * * *"         # hourly, a sweep: what a finished run did not start
+    - cron: "41 5 * * *"         # daily, 05:41 UTC, a sweep: what a finished run did not start
   workflow_dispatch:
     inputs:
       pr:
@@ -30,6 +38,8 @@ permissions: {}
 
 jobs:
   merge:
+    # Not after a run that did nothing at all (docs/COST.md#minutes): GitHub still says such a run finished. Anything else runs.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped'
     permissions:
       contents: read
       pull-requests: write

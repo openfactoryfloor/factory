@@ -1073,7 +1073,7 @@ def start_sweep(gh, environ) -> str:
     release starts): GitHub starts no `workflow_run` for such a run, so the events workflow is started here, by
     `workflow_dispatch`, handed this run's id to wait for. Only when the factory file names a sink, only the
     project's own events workflow (SWEEP_WORKFLOW), on the default branch, with nothing taken from a pull request or
-    an issue. Whatever goes wrong is said, never raised: the six-hourly sweep is the net. Returns what to print."""
+    an issue. Whatever goes wrong is said, never raised: the scheduled sweep is the net. Returns what to print."""
     run = str(environ.get("GITHUB_RUN_ID") or "")
     if not re.fullmatch(r"[0-9]{1,20}", run):
         return "Not in a GitHub Actions run: nothing to start."
@@ -1096,10 +1096,10 @@ def start_sweep(gh, environ) -> str:
             return f"There is no {SWEEP_WORKFLOW} on the default branch: nothing was started (docs/EVENTS.md, sending events out)."
         if e.code == 422:
             return (f"{SWEEP_WORKFLOW} does not take `after_run`: copy the newer starter/factory-events.yml to have this run's events told now. "
-                    "The six-hourly sweep tells them meanwhile.")
-        return f"GitHub refused to start {SWEEP_WORKFLOW} (HTTP {e.code}); the six-hourly sweep tells what this run did."
+                    "The scheduled sweep tells them meanwhile.")
+        return f"GitHub refused to start {SWEEP_WORKFLOW} (HTTP {e.code}); the scheduled sweep tells what this run did."
     except Exception:                                    # noqa: BLE001
-        return f"{SWEEP_WORKFLOW} could not be started just now; the six-hourly sweep tells what this run did."
+        return f"{SWEEP_WORKFLOW} could not be started just now; the scheduled sweep tells what this run did."
     return f"Started {SWEEP_WORKFLOW} on {branch}, to tell what run {run} did once it has finished."
 
 
@@ -1144,7 +1144,7 @@ def run(gh, cfg: dict, place, environ, numbers: list[int] | None = None, limit: 
         # written from the run once it has finished, so that is waited for first (and the time budget and the
         # clock start after it).
         if not finished(gh, after_run, wait, clock or time.monotonic):
-            return 0, [f"Run {str(after_run)[:20]} did not finish within {AFTER_RUN_MOST // 60} minutes; the six-hourly sweep tells what it did."]
+            return 0, [f"Run {str(after_run)[:20]} did not finish within {AFTER_RUN_MOST // 60} minutes; the scheduled sweep tells what it did."]
     began = (ticks or time.monotonic)()             # the time budget counts reading GitHub too
     now = now or datetime.datetime.now(datetime.timezone.utc)
     made: dict = {}

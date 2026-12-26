@@ -33,7 +33,7 @@ Hoppers and the bin. Where requests wait before they become a change, and where 
 
 Seeing the factory. `.venv/bin/python -m factory.app` opens a page on your own machine that draws the factory as a factory: hoppers as funnels, a conveyor through the tests and the review, a return belt for work sent back, a barrier gate on each release line, the bin, and each change as a crate. It shows today's work and replays the last week's history. It looks and changes nothing, and is built on an API by which the factory describes itself and its state. See [docs/APP.md](docs/APP.md) and [docs/API.md](docs/API.md).
 
-What it costs. `.venv/bin/python -m factory.cost` says what a project's factory cost to run over the last days: the machine minutes of every workflow, and what the model calls spent, at list prices. See [docs/COST.md](docs/COST.md).
+What it costs. `.venv/bin/python -m factory.cost` says what a project's factory cost to run over the last days: the machine minutes of every workflow, and what the model calls spent, at list prices. See [docs/COST.md](docs/COST.md), which also says what each starter costs in billed minutes on a private repository ([minutes](docs/COST.md#minutes)).
 
 Unattended mode. For a project that chooses it, one block in `factory.yml` takes people out of the loop: every station still runs and every change is still reviewed, but the automatic reviewer's pass counts at every level of risk and the release gate's holds for a person's judgement are lifted. It must be acknowledged in a fixed sentence, a person must review the change that turns it on, and while it is on every view of the factory says so. See [docs/UNATTENDED.md](docs/UNATTENDED.md).
 

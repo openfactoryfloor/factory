@@ -95,6 +95,72 @@ A workflow file named `factory…` under a name the factory does not know (`fact
 - **A short history is kept.** Each time a fresh report is made, a small dated summary of it is kept with the app's history: the day, the totals, and the rows by how each change ended. Not the workflows, and not any change. One is kept for a day (a later report the same day takes its place), and the last ninety. The window shows them as a small chart and a table, so you can see how the cost has moved. Each is a report of the seven days up to its date, so neighbouring ones overlap: they are for comparing, not for adding up. A history begins the first time "Cost" is pressed, and has a row only for the days it was.
 - [The API](API.md#cost) gives the same answer as data.
 
+## Minutes
+
+On a public repository GitHub's standard machines cost nothing. On a private one, every job that starts a machine is billed, each rounded up to a whole minute, against the plan's included minutes: 2,000 a month on GitHub Free. A job skipped by its `if:` starts no machine and is not billed. So the starters count **jobs**, not seconds. From 0.122.0 nothing a starter does when nothing is happening comes near that allowance.
+
+**Idle, a month of 30 days, with nothing happening.** Billed minutes per starter:
+
+| Starter | Before 0.122.0 | From 0.122.0 | What it does on its schedule |
+|---|---|---|---|
+| `factory-gate.yml` | 1,440 (every half hour) | 30 (daily) | Judges the open pull requests again: a status left by a change of base while runs were skipped, a status judged by rules since changed, a pull request with no status |
+| `factory-merger.yml`, `factory-merger-with-pass.yml` | 720 (hourly) | 30 (daily) | Looks after every pull request on auto-merge: the setting lowered, the gate's rule taken away, a run dropped from GitHub's queue; and judges a few others in turn |
+| `factory-builder.yml`, `factory-builder-with-pass.yml` | 720 (hourly) | 30 (daily) | Builds the next item, if one may start |
+| `factory-events.yml` | 120 to 240 (four a day) | 30 to 60 (daily) | Sends what no job sent itself |
+| `factory-lessons.yml` | 30 (daily) | 30 | Turns send-backs into a request for a lesson |
+| `factory-hopper-review.yml` | about 4 (weekly) | about 4 | A model's suggestions for the hoppers |
+| `factory-reviewer-health.yml` | 1 (monthly) | 1 | Checks the reviewer's credential |
+| `factory-pull-request.yml`, `factory-reviewer.yml`, `factory-leftovers.yml`, `factory-release.yml`, `factory-release-watch.yml` | 0 | 0 | Nothing on a schedule |
+| **Gate and merger alone** | **2,160** | **60** | |
+| **Every starter** | **about 3,000 to 3,200** | **about 155 to 185** | |
+
+**For each version of an ordinary change** (a pull request opened or pushed to, the automatic reviewer passing it, merging by itself on). Billed jobs, each at least a minute:
+
+| Workflow | Before 0.122.0 | From 0.122.0 |
+|---|---|---|
+| `factory-pull-request.yml` | 1 | 1 |
+| `factory-gate.yml`, after it | 1 | 1 |
+| `factory-reviewer.yml`: finding the pull request, the review (about 4 minutes), the record | 1 + 4 + 1 | 1 + 4 + 1 |
+| `factory-leftovers.yml` | 0 (its `if:`) | 0 |
+| `factory-merger.yml`, after the pull request workflow | 1 | 1 |
+| ... after the gate run that workflow started | 1 | 1 |
+| ... after the reviewer | 1 | 1 |
+| **In all** | **11** | **11** |
+
+Nothing here is cut: each of these runs can be the one that sets, merges or takes off a change. The merger's run after the gate is the one that merges a change at once when it needs no review (or already has its record) and auto-merge is switched off in the repository, or GitHub would not switch it on before the gate had posted.
+
+With the reviewer that posts as an App (`factory-reviewer-with-identity.yml`), its record starts the gate once more, and the merger after it: 2 more either way.
+
+**Other things that happen to a pull request.** Billed jobs:
+
+| What happened | Before 0.122.0 | From 0.122.0 |
+|---|---|---|
+| A comment that holds no review record (a remark, a bot's report) | 2 (gate, merger) | 0 |
+| A comment that holds, or held, a record (written, edited or deleted) | 2 | 2 |
+| Its title, description or base edited | 6 | 4 (pull request workflow, gate, the merger after each) |
+| Closed or merged | 7 | 3 (pull request workflow, leftovers, merger) |
+
+A change merged after one version, with one remark, then costs about 14 billed minutes in place of about 20, and the month's idle runs about 60 in place of about 2,160. The merger runs after every close because a merge may change the rules (lower `merge_by_itself`, tighten what counts as risky): that run is what takes a change already set to merge by itself off within minutes, before GitHub merges it under the old rules. The run's title says only "closed", for a merge and a close alike, so it cannot be skipped for a close alone.
+
+**Making a schedule more frequent.** Each starter's `schedule:` line says what it costs and gives the more frequent line. More frequent puts the rare cases right sooner, at the cost shown. Each can also be run at once by hand (Actions, the workflow, "Run workflow"), and the gate looks at one pull request again when somebody comments `independent-review` on it.
+
+**What a job's `if:` skips, and why it never skips a run that safety depends on.** Each one skips only what the event itself shows cannot change anything. When unsure it runs:
+
+- **The gate, on a comment** (in `review-gate.yml`, so it comes with the version you pin): it runs only when the comment's text, or its text before an edit, holds `independent-review` or `factory-lessons-check`, in any letters. The gate reads only comments whose first line begins `<!-- independent-review` or `<!-- factory-lessons-check`, so every comment it could count, or stop counting, starts it. A deleted comment's event carries its text, so deleting a record starts it too.
+- **The gate, after a pull request closed** (the pull request workflow's run title, a hint): a closed pull request is not judged. One fewer open pull request on a commit can only make that commit's status better, so skipping can only leave it stricter. A false title is no worse than a fork stopping its own copy of the pull request workflow, which it can already do.
+- **The reviewer, after an edit or a close** (in `reviewer.yml` and `reviewer-with-identity.yml`): it already did nothing then. A false title only leaves a version unreviewed, so not passed.
+- **The merger** (in the starter): only not after a run that did nothing at all (skipped): a gate run for a comment with no record, a gate or reviewer run after a close or an edit. Such a run set nothing, and the event behind it starts the merger by another way where it matters: the pull request workflow's run for that same close or edit, which the merger always follows. A failed or cancelled run is never skipped.
+
+Not changed: a skip instruction such as `[skip ci]` still stops the pull request workflow, and with it the gate. A version with no gate status cannot merge.
+
+**What now waits up to a day.** The daily sweeps leave three things longer than the half-hourly gate sweep did, up to a day instead of half an hour:
+
+- a status judged by rules a merge has since changed on the default branch (`factory.yml`, the review standard, the risk rules);
+- a status passed on the record of a reviewer whose write access has since been taken away;
+- a status left standing when a pull request's base was changed while its runs were skipped (`[skip ci]`).
+
+The merger is not fooled by any of these: it judges every change afresh before it sets or merges one, and takes off what no longer holds on its next run (after every close or merge, too). **A person pressing merge goes by the green status.** Where that matters, comment `independent-review` on the pull request to have it judged again at once, run the gate by hand (Actions, factory-gate, Run workflow) after changing the rules, or make the gate's sweep more frequent: hourly (`"11 * * * *"`) is about 720 minutes a month on a private repository, every half hour (`"11,41 * * * *"`) about 1,440. On a public repository any of these is free.
+
 ## What it does not do
 
 - It does not know what a project actually pays: the plan, included minutes, discounts and a subscription's price are not GitHub's to tell.

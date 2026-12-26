@@ -28,10 +28,11 @@ answering, an answer of another form) STOPS THE RUN: one line, `::error::`, in f
 on as the workflow's own token. Neither token is ever printed. The standard library alone.
 
 THE MERGER (v0.120.6, `--for merger`, .github/workflows/merger-with-pass.yml alone): its run has already looked after
-what is set, with the workflow's own token, before it asks. A pass REFUSED (the address answers 400 to 499, as when the
-owner has not switched the merger's pass on) ends its asking quietly: one plain line, no `::error::`, exit 0, no token,
-and the step's output `given=no`, so the step that would set new ones does not run. Anything else above still stops
-the run, in the merger's own words. The builder's behaviour is unchanged.
+what is set, with the workflow's own token, before it asks. A pass REFUSED with 403 (the owner has not switched the
+merger's pass on) or 429 (asked too often) ends its asking quietly: one plain line, no `::error::`, exit 0, no token,
+and the step's output `given=no`, so the step that would set new ones does not run. Anything else above, any other
+refusal included (v0.122.0: a mistyped address, a rejected token, a malformed request), still stops the run, in the
+merger's own words, so that a broken setup never looks like a pass merely switched off. The builder's behaviour is unchanged.
 """
 from __future__ import annotations
 
@@ -60,8 +61,13 @@ class PassError(Exception):
     """Why no token: a fixed sentence, never anything from an answer."""
 
 
+QUIET = (403, 429)               # v0.122.0: the refusals that mean "not given now" (switched off, or asked too often)
+
+
 class Refused(PassError):
-    """v0.120.6: the address answered, and said no (400 to 499): for the merger, a pass not given, not a fault."""
+    """v0.120.6: the address answered, and said no: for the merger, a pass not given, not a fault. v0.122.0: only 403
+    (not switched on) and 429 (asked too often); any other answer (a mistyped address, a rejected token, a malformed
+    request) is a broken setup, and stays loud."""
 
     def __init__(self, status: int):
         super().__init__(f"The token address refused (status {status}).")
@@ -125,7 +131,7 @@ def _ask(address: str, body: bytes, environ, opener, out):
     except PassError:
         raise
     except urllib.error.HTTPError as e:
-        if 400 <= int(e.code) <= 499:
+        if int(e.code) in QUIET:
             raise Refused(int(e.code)) from None
         raise PassError(f"The token address refused (status {int(e.code)}).") from None
     except Exception:  # noqa: BLE001

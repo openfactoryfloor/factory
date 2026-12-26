@@ -43,7 +43,7 @@ A change that breaks one of these is not used, and the item goes to the bin. The
 4. That is all the builder needs to start your checks: a change opened by its own account starts the workflows you run on a pull request, as anybody's does.
 5. It needs one repository secret for the model, the same one the [automatic reviewer](AUTOMATIC_REVIEWER.md) uses, or [no stored credential](#no-stored-credential-for-the-model).
 
-The starter runs hourly and whenever you start it by hand, optionally for one item by number. An item named by hand must still be one its hopper's rule lets start.
+The starter runs once a day (hourly before 0.122.0) and whenever you start it by hand, optionally for one item by number. An item named by hand must still be one its hopper's rule lets start.
 
 ### A token from a token address
 
@@ -86,7 +86,7 @@ It works, with a person in the loop. Switch on **Settings, Actions, General, "Al
 
 ## What to know
 
-- **How often.** The starter runs hourly. A builder that builds only the factory's requests for lessons needs to run once a day, shortly after the daily lessons check (the starter shows the line): a run with nothing to start is about a minute of machine time and asks no model, so daily is about 30 minutes a month against about 720 for hourly.
+- **How often.** The starter runs once a day, shortly after the daily lessons check. A run with nothing to start is about a minute of machine time and asks no model, but on a private repository it is billed: daily is about 30 minutes a month, hourly about 720 ([every starter's minutes](COST.md#minutes)). While items are waiting, start a build by hand (Actions, factory-builder, Run workflow), or use the hourly line the starter shows.
 - **Cost.** Building is a much bigger job than reviewing: one build is many model calls, up to 80 steps and 40 minutes. `at_once: 1` and one item a run keep it to one at a time. A run with nothing to start asks the model nothing.
 - **The model cannot run your tests,** so a first version fails them more often than a person's would. Your tests and review are the check. Whether its first versions are good enough is the thing to learn from real use.
 - **Your tests run the built code,** as they run any pull request's from a branch in your repository. If a test workflow holds secrets, a built change's code runs beside them, exactly as a collaborator's would.

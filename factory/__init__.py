@@ -1,3 +1,3 @@
 """Open Factory Floor: run a repository as a software factory. See README.md and spec/."""
 
-__version__ = "0.120.6"
+__version__ = "0.122.0"

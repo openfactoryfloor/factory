@@ -315,7 +315,53 @@ class TheRealForm(unittest.TestCase):
 
     def test_the_merger_with_a_pass_takes_it_by_the_same_code(self):
         flow = (ROOT / ".github" / "workflows" / "merger-with-pass.yml").read_text()
-        self.assertIn('python3 -m factory.builder_pass --address "$ADDRESS"', flow)
+        self.assertIn('python3 -m factory.builder_pass --for merger --address "$ADDRESS"', flow)
+
+
+class TheMergersPass(unittest.TestCase):
+    """v0.120.6: met on a real project, 26 December 2026: the token address refused the merger's pass (status 403, its
+    owner had not switched it on), and every finished workflow's merger run failed red, in the builder's words."""
+
+    def test_a_refused_pass_ends_the_mergers_asking_green_in_one_plain_line(self):
+        for status in (403, 429):                     # (v0.122.0: these two alone: not switched on, asked too often)
+            with self.subTest(status=status):
+                code, said, output, opener = run("--for", "merger", opener=Opener((status, {})))
+                self.assertEqual((code, output), (0, "given=no\n"))
+                lines = [one for one in said.splitlines() if not one.startswith("::add-mask::")]
+                self.assertEqual(lines, [f"Nothing new is set to merge by itself this run: the merger's pass was not given (refused, "
+                                         f"status {status}). What was set already has been looked after."])
+
+    def test_a_real_fault_still_stops_the_mergers_run_in_its_own_words(self):
+        # v0.122.0: any other refusal is a broken setup (a mistyped address, a rejected token, a malformed request)
+        for answer in ((400, {}), (401, {}), (404, {}), (405, {}), (422, {}), (500, {}), (503, {}), (200, OSError("down")),
+                       (200, {"token": "short"}), (200, b"not json")):
+            with self.subTest(answer=answer):
+                code, said, output, opener = run("--for", "merger", opener=Opener(answer))
+                self.assertEqual((code, output), (1, ""))
+                errors = [one for one in said.splitlines() if one.startswith("::error::")]
+                self.assertEqual(len(errors), 1)
+                self.assertTrue(errors[0].startswith("::error::Merger: no pass from the token address, so nothing new is set"), errors[0])
+                self.assertNotIn("Builder", said)
+        code, said, output, opener = run("--for", "merger", environ={"ACTIONS_ID_TOKEN_REQUEST_URL": "", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": ""})
+        self.assertEqual((code, output, opener.asked), (1, "", []))
+
+    def test_the_builders_own_refusal_is_as_before(self):
+        for args in ((), ("--for", "builder"), ("--check",)):
+            with self.subTest(args=args):
+                code, said, output, opener = run(*args, opener=Opener((403, {})))
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn("::error::Builder: no pass from the token address, so nothing is built or recorded this run. "
+                              "The token address refused (status 403).", said)
+
+    def test_the_merger_sets_nothing_new_after_a_refusal(self):
+        flow = yaml.safe_load((ROOT / ".github" / "workflows" / "merger-with-pass.yml").read_text())
+        steps = flow["jobs"]["merge"]["steps"]
+        names = [one.get("name", "") for one in steps]
+        asking = steps[names.index("Ask GitHub to merge by itself, where the factory file says so (the builder's account)")]
+        self.assertEqual(asking["if"], "steps.pass.outputs.given != 'no'")
+        # the last of the merger's own steps; after it only v0.123.0's ask for an update, which sets nothing
+        self.assertEqual(names.index("Ask GitHub to merge by itself, where the factory file says so (the builder's account)"), len(steps) - 2)
+        self.assertIn("factory.update_ask", steps[-1]["run"])
 
 
 class Redirect(http.server.BaseHTTPRequestHandler):

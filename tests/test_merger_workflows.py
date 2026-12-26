@@ -67,6 +67,8 @@ class GitHub:
         if path == "rules/branches/main":
             return list(self.state["rules"])[:30]                                # (as GitHub: one page, thirty, when read as one)
         if path == "branches/main":
+            if self.state.get("shown"):                                         # (v0.120.6: the branch's own answer, as given)
+                return self.state["shown"]
             return {"name": "main", "protected": True, "protection": {"enabled": self.state["classic"], "required_status_checks": {
                 "checks": [], "contexts": [], "enforcement_level": "non_admins" if self.state["classic"] else "off"}}}
         if path.startswith("rulesets/"):
@@ -149,13 +151,15 @@ def resolve(value: str, *, secrets: dict, repo_secrets: dict, inputs: dict, buil
     raise AssertionError(expr)
 
 
-def run_workflow(workflow: str, starter: str, gh: GitHub, *, repo_secrets: dict, inputs: dict, event: str = "workflow_dispatch") -> str:
+def run_workflow(workflow: str, starter: str, gh: GitHub, *, repo_secrets: dict, inputs: dict, event: str = "workflow_dispatch",
+                 real_hold: bool = False) -> str:
     """Every merger command of the workflow, in order, each with its own step's environment and nothing else. -> what
     they printed."""
     secrets = caller_secrets(starter)
     out = io.StringIO()
     with tempfile.TemporaryDirectory() as temp, mock.patch.object(review_gate, "load_config", lambda g, b: config.parse(RULES)), \
-            mock.patch.object(merger, "held_for_review", lambda g, b, a=None: (True, "")), contextlib.redirect_stdout(out):
+            mock.patch.object(merger, "held_for_review", merger.held_for_review if real_hold else lambda g, b, a=None: (True, "")), \
+            contextlib.redirect_stdout(out):
         for env, script in steps(workflow):
             filled = {k: resolve(v, secrets=secrets, repo_secrets=repo_secrets, inputs=inputs, builder="made-up-builder-token") for k, v in env.items()}
             # (what the runner itself gives every step: the repository, its temporary folder, and the event that started the run)
@@ -606,6 +610,57 @@ class DisplacedRuns(unittest.TestCase):
                                      inputs={}, event="workflow_run_push"))
         self.assertEqual(len(gh.state["merged"]), 1, outs)                      # the first merged it; the others find it closed
         self.assertFalse(any("Judged 0" in one for one in outs[:1]))
+
+
+class ClassicProtectionAsTheBranchShowsIt(unittest.TestCase):
+    """v0.120.6: a real project, 26 December 2026, held by classic branch protection alone (no rulesets): required checks
+    `unit-tests` and `independent-review`, both from GitHub Actions, enforced for administrators. Its administrators'
+    answer (`branches/main/protection`) is refused to the workflow's token and to the builder's pass alike, so every run
+    said the protection could not be read. What the branch's own answer showed them, trimmed, is served here."""
+
+    SHOWN = {"name": "main", "protected": True, "protection": {"enabled": True, "required_status_checks": {
+        "enforcement_level": "everyone", "contexts": ["unit-tests", "independent-review"],
+        "checks": [{"context": "unit-tests", "app_id": 15368}, {"context": "independent-review", "app_id": 15368}]}}}
+
+    def project(self, level="everyone", clean=True):
+        gh = GitHub([signed()])
+        gh.state.update(rules=[], rulesets={}, classic=True,
+                        shown={**self.SHOWN, "protection": {**self.SHOWN["protection"], "required_status_checks": {
+                            **self.SHOWN["protection"]["required_status_checks"], "enforcement_level": level}}})
+        if clean:
+            gh.state["pr"]["mergeable_state"] = "clean"
+        return gh
+
+    def test_the_real_project_merges_by_itself_on_both_workflows(self):
+        for workflow, starter in (("merger-with-pass.yml", "factory-merger-with-pass.yml"), ("merger.yml", "factory-merger.yml")):
+            gh = self.project()
+            said = run_workflow(workflow, starter, gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs={"pr": str(NUMBER)}, real_hold=True)
+            with self.subTest(workflow=workflow, state="clean"):
+                self.assertEqual(gh.state["merged"], [{"sha": HEAD, "merge_method": "merge"}], said)
+                self.assertNotIn("could not be read as enforced for administrators", said)
+            gh = self.project(clean=False)
+            said = run_workflow(workflow, starter, gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY}, inputs={"pr": str(NUMBER)}, real_hold=True)
+            with self.subTest(workflow=workflow, state="blocked"):
+                self.assertEqual((len(gh.state["armed"]), gh.state["merged"]), (1, []), said)
+
+    def test_enforced_for_non_administrators_only_sets_nothing_and_says_so(self):
+        gh = self.project(level="non_admins")
+        said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                            inputs={"pr": str(NUMBER)}, real_hold=True)
+        self.assertEqual((gh.state["armed"], gh.state["merged"]), ([], []))
+        self.assertIn(merger.NOT_HELD["everyone"].format(context="independent-review", branch="main") + ": nothing asked", said)
+
+    def test_before_a_merge_at_once_the_branch_is_read_the_same_way(self):
+        """The every-rule test alone (the hold mocked as held): what the branch shows must hold there too."""
+        for level, merged in (("everyone", True), ("non_admins", False)):
+            gh = self.project(level=level)
+            said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
+                                inputs={"pr": str(NUMBER)})
+            with self.subTest(level=level):
+                self.assertEqual(bool(gh.state["merged"]), merged, said)
+                if not merged:
+                    self.assertIn("ready to merge, but it is not merged directly: " +
+                                  merger.NOT_HELD["everyone"].format(context="independent-review", branch="main") + "; a person merges it", said)
 
 
 if __name__ == "__main__":

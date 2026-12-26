@@ -97,6 +97,11 @@ NOT_HELD = {
     "unread": "whether the builder's account may bypass the ruleset that requires the review gate's status on {branch} could not be read",
     "protection": ("the branch protection that requires the review gate's status on {branch} could not be read as enforced for "
                    "administrators, its check's source GitHub Actions"),
+    # v0.120.6: classic protection judged from the branch's own answer, where its administrators' answer is not shown
+    "unshown": "the branch protection on {branch} could not be read, from its administrators' answer or from the branch's own",
+    "off": "the branch's own answer does not show branch protection switched on for {branch}",
+    "everyone": "the branch's own answer does not show the required checks on {branch} enforced for everyone, administrators too",
+    "classic_tied": "the branch's own answer does not show the review gate's status ({context}) required on {branch} from GitHub Actions",
 }
 _WORST = ("unread", "bypass", "active", "tied")       # which fact to name when several rulesets each fall short
 
@@ -108,7 +113,8 @@ def held_for_review(gh, branch: str, asker=None) -> tuple[bool, str]:
     (`rules/branches`, which lists active rules alone) tied to GitHub Actions, in a ruleset that, read with `asker`
     (the builder's account, the one that asks for the merge and that GitHub merges as), says
     `current_user_can_bypass: "never"`, exactly; where it shows `bypass_actors`, that list must be empty too. Or, as
-    before, branch protection enforced for administrators, its check's source GitHub Actions. Anything not read is no.
+    before, branch protection enforced for administrators, its check's source GitHub Actions (v0.120.6: where that is not
+    shown, as the branch's own answer shows it: branch_shows). Anything not read is no.
 
     With no `asker` (the step that only looks after what is set, with the workflow's own token): the facts of the rule
     itself alone (required, active, tied); who may bypass is the arming step's to read, with the builder's account."""
@@ -136,13 +142,45 @@ def held_for_review(gh, branch: str, asker=None) -> tuple[bool, str]:
         protection = gh.get(f"branches/{quoted}/protection")
     except Exception:                    # noqa: BLE001
         protection = None
-    checks = (protection or {}).get("required_status_checks") if isinstance(protection, dict) else None
-    if isinstance(checks, dict) and (any(
-            isinstance(c, dict) and c.get("context") == context and c.get("app_id") == ACTIONS_APP for c in checks.get("checks") or [])) \
-            and ((protection.get("enforce_admins") or {}).get("enabled") is True):
-        return True, ""
+    if isinstance(protection, dict):     # (its administrators' answer, where it is shown: judged as before)
+        checks = protection.get("required_status_checks")
+        if isinstance(checks, dict) and (any(
+                isinstance(c, dict) and c.get("context") == context and c.get("app_id") == ACTIONS_APP for c in checks.get("checks") or [])) \
+                and ((protection.get("enforce_admins") or {}).get("enabled") is True):
+            return True, ""
+        shown = "protection"
+    else:                                # v0.120.6: not shown (it needs administration access): the branch's own answer
+        try:
+            shown = branch_shows(gh.get(f"branches/{quoted}"))
+        except Exception:                # noqa: BLE001
+            shown = "unshown"
+        if shown == "":
+            return True, ""
     word = next((w for w in _WORST if w in found), None)
-    return False, NOT_HELD[word or "protection"].format(context=context, branch=branch)
+    return False, NOT_HELD[word or shown].format(context=context, branch=branch)
+
+
+def branch_shows(branch) -> str:
+    """v0.120.6 (docs/MERGING.md, "Classic branch protection"): "" when the branch's own answer (`branches/BRANCH`, which
+    GitHub shows to any reader) shows classic protection holding the gate's status for every account; else NOT_HELD's
+    word for the first fact missing. Held only if `protection.enabled` is exactly true, its required checks'
+    `enforcement_level` is exactly "everyone" (administrators too: what "do not allow bypassing the above settings"
+    reads as), and its `checks` require the gate's own context from GitHub Actions' app id exactly. Anything missing,
+    of another type or different is no. Used only where the administrators' answer (`branches/BRANCH/protection`) is
+    not shown."""
+    protection = branch.get("protection") if isinstance(branch, dict) else None
+    if not isinstance(protection, dict):
+        return "unshown"
+    if protection.get("enabled") is not True:
+        return "off"
+    checks = protection.get("required_status_checks")
+    if not isinstance(checks, dict) or checks.get("enforcement_level") != "everyone":
+        return "everyone"
+    listed = checks.get("checks")
+    if not isinstance(listed, list) or not any(isinstance(c, dict) and c.get("context") == review_gate.CONTEXT
+                                                and type(c.get("app_id")) is int and c["app_id"] == ACTIONS_APP for c in listed):
+        return "classic_tied"
+    return ""
 
 
 RULES_MOST = 1000                # rules on one branch read at most; with more, they are not read whole, and nothing is trusted
@@ -334,7 +372,8 @@ class Merger:
         """v0.120.4: may the builder's account merge directly, with no waiting state? A direct merge is checked by GitHub
         against every rule on the default branch for that account, so that account must be unable to bypass ANY of
         them: every ruleset that applies (`rules/branches`) read with it says `current_user_can_bypass: "never"` and is
-        active; branch protection, where the branch is protected, is enforced for administrators. Not read: no."""
+        active; branch protection, where the branch is protected, is enforced for administrators (v0.120.6: where
+        that answer is not shown, as the branch's own answer shows it: branch_shows). Not read: no."""
         quoted = urllib.parse.quote(self.default or "main", safe="")
         rules = all_rules(self.gh, quoted)       # (every page: a rule not read is never taken for one that holds)
         try:
@@ -361,8 +400,13 @@ class Merger:
                 found = self.gh.get(f"branches/{quoted}/protection")
             except Exception:                # noqa: BLE001
                 found = None
-            if not (isinstance(found, dict) and (found.get("enforce_admins") or {}).get("enabled") is True):
-                return False, "the default branch's protection could not be read as enforced for administrators"
+            if isinstance(found, dict):          # (its administrators' answer, where it is shown: judged as before)
+                if (found.get("enforce_admins") or {}).get("enabled") is not True:
+                    return False, "the default branch's protection could not be read as enforced for administrators"
+            else:                                # v0.120.6: not shown: the branch's own answer, read as the hold test reads it
+                shown = branch_shows(branch)
+                if shown:
+                    return False, NOT_HELD[shown].format(context=review_gate.CONTEXT, branch=self.default or "main")
         return True, ""
 
     def merge_now(self, number: int, head: str, method: str) -> str:
@@ -594,8 +638,11 @@ def green_only(gh, listed: list, merger, env=None) -> list:
 
 
 def sweep_hour(env) -> int:
-    """The hour of the sweep's rotation (v0.120.3: one for both steps of a run, the judging step's, kept in its file)."""
-    return int(env.get("FACTORY_SWEEP_HOUR") or 0) or int(__import__("time").time() // 3600)
+    """The place of the sweep's rotation (v0.120.3: one for both steps of a run, the judging step's, kept in its file).
+    v0.122.0: counted at the schedule's own spacing (review_gate.sweep_period), hourly where that cannot be read, so
+    that a daily sweep moves on by one a day, never by 24, which with some numbers of candidates came back to the
+    same ten for ever."""
+    return int(env.get("FACTORY_SWEEP_HOUR") or 0) or int(__import__("time").time() // review_gate.sweep_period(env, 3600))
 
 
 def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:

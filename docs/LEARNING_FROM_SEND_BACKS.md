@@ -39,7 +39,7 @@ bin:
 
 No go-ahead label is needed for this. The builder starts the factory's own request by itself and proposes the edit; your part is to approve the change, or send it back.
 
-**How often the builder runs.** The builder's starter runs hourly, for the requests your other hoppers let it start. If your builder builds only the requests for lessons, once a day is enough, shortly after the lessons check: the starter shows the line (`53 6 * * *`). A builder run with nothing to start takes about a minute of machine time and asks the model nothing, so daily costs about 30 minutes a month where hourly costs about 720. A run that builds a request costs a model session as well ([the builder's costs](BUILDER.md#what-to-know)).
+**How often the builder runs.** The builder's starter runs once a day, shortly after the lessons check (`53 6 * * *`), which is enough for the requests for lessons. A builder run with nothing to start takes about a minute of machine time and asks the model nothing, so daily costs about 30 minutes a month where hourly (the line the starter shows) costs about 720. A run that builds a request costs a model session as well ([the builder's costs](BUILDER.md#what-to-know)).
 
 ## What happens each day
 
@@ -122,7 +122,7 @@ Then the review gate counts it as reviewed. GitHub merges it once its required c
 Before it merges, these hold it for a person when the gate next looks:
 - record findings on the pull request; a review record starts the gate. Findings from a person the gate counts end the exception for that pull request for good: every later version the builder pushes waits for a person too. (The automatic reviewer's findings, or a held lessons check, on an earlier version do not: no person has said no, and a later version is judged afresh.)
 - set a newer `factory-builder/lessons` status on its head that is not the builder's, for instance with the API: that withdraws the builder's word;
-- close the request issue it was built for, or take the key out of the factory file. These are read when the gate next runs, for instance on its half-hourly sweep, so they may come too late for an edit whose checks have already passed.
+- close the request issue it was built for, or take the key out of the factory file. These are read when the gate next runs, for instance on its daily sweep, so they may come too late for an edit whose checks have already passed.
 
 **The trail.**
 

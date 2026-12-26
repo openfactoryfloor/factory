@@ -3,7 +3,7 @@ name: events-start
 # Starts the project's events workflow (starter/factory-events.yml) at the end of a release or a watch that a
 # workflow's own token started: the batching timer's release, or the watch the release starts itself. GitHub starts
 # no `workflow_run` for a run that a workflow's own token started, so without this what such a run did (a release,
-# a hold, an undo) would wait for the events workflow's six-hourly sweep. See docs/EVENTS.md, "Sending events out".
+# a hold, an undo) would wait for the events workflow's scheduled sweep. See docs/EVENTS.md, "Sending events out".
 #
 # Call it as the last job of your release workflow and of your watch workflow, as the starters do:
 #
@@ -26,7 +26,7 @@ name: events-start
 # job itself can still end otherwise than in success (cancelled, out of time, a lost machine), and then GitHub
 # does not call the whole run a success. So wherever the factory reads how a release or a watch run ended (the
 # gate's "last release", the record, the watch), it passes over this job by its fixed name, factory-events-start
-# (release.concluded): such a run counts as it would have without it. The events workflow's six-hourly sweep stays
+# (release.concluded): such a run counts as it would have without it. The events workflow's scheduled sweep stays
 # the net for anything it did not start. A person looking at the run on GitHub still sees it marked as not a success.
 #
 # ITS POWER. This job alone holds `actions: write` (to start a workflow) and `contents: read` (to read factory.yml);

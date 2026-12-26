@@ -1082,7 +1082,7 @@ class Legal(unittest.TestCase):
         for words in ("Amazon's London region (United Kingdom)", "sign-ins, histories and log: Example region three",
                       "the sending of its email: Example region two", "pages and their access logs: Example region one",
                       "handled outside the UK", "GitHub is in the United States", "provided by Example Mail Ltd",
-                      "each line is deleted 21 days after it is written", "__Host-factory_session", "__Host-factory_signin"):
+                      "Each line is deleted 21 days after it is written", "__Host-factory_session", "__Host-factory_signin"):
             self.assertIn(words, text)
         with self.assertRaisesRegex(build.Broken, "HOSTED_AT in site/build.py has no nowhere"):
             build.Filler(build.Guides(), {}, {}, {})("x.html", "{{where:nowhere}}")
@@ -1129,14 +1129,19 @@ class Legal(unittest.TestCase):
                       "we remove the setup app again straight after the press", "The AI reviewer is an aid, and can be wrong",
                       "Merging by itself is your choice, at your risk", "We do not promise that it will always be available",
                       "Nothing in these terms limits or excludes our liability for death or personal injury",
-                      "governed by the law of England and Wales", "the form on openfactoryfloor.com", "Changes to these terms"):
+                      "governed by the law of England and Wales", "the form on openfactoryfloor.com", "Changes to these terms",
+                      # automatic updates are said before they are switched on, true whether or not the choice is offered yet
+                      'Where you choose "Keep my factory up to date by itself"', "this one can change your workflow files",
+                      "we never review or merge it", "where it offers its deciding buttons"):
             self.assertIn(words, text)
 
     def test_the_privacy_notice_says_what_uk_gdpr_needs(self):
         text = self.text(built(), "privacy/index.html")
         for words in ("we are the controller", "our lawful bases", "Amazon Web Services", "GitHub", "London region",
                       "until 90 days after it is removed", "Each line is deleted 30 days after it is written", "__Host-signup",
-                      "Information Commissioner's Office", "Your rights", "We never ask for it, see it or store it"):
+                      "Information Commissioner's Office", "Your rights", "We never ask for it, see it or store it",
+                      "Where you choose to keep your factory up to date by itself", "a record of the latest update tried", "That record is deleted 90 days after the update was last tried",
+                      "never a sign-in, a cookie or a token"):
             self.assertIn(words, text)
         for never in ("Stripe", "card", "newsletter"):
             self.assertNotIn(never, text)

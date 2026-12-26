@@ -266,7 +266,7 @@ class Whole(unittest.TestCase):
     def test_the_settings_are_checked(self):
         clock = Clock()
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(watch.main(["--line", "api", "--check", "c", "--release-job", "x"], {}, looks(W), clock, clock.sleep, Apart()), 2)
+            # (v0.124.0: --release-job is taken without --release-run too: the job whose success counts a later run as a release)
             self.assertEqual(watch.main(["--line", "api", "--check", "c", "--release-run", "abc"], {}, looks(W), clock, clock.sleep, Apart()), 2)
 
 

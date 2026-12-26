@@ -20,24 +20,27 @@ from tests.test_watch_start import started
 NOW = datetime.datetime(2026, 1, 15, 12, 0, 0, tzinfo=datetime.timezone.utc)
 
 
-class Runs(Hub):
-    """The made-up GitHub of the watch tests, also serving this watch's own run (88)."""
+RECENT_JOBS = [{"name": "production", "conclusion": "success", "completed_at": "2026-01-15T11:50:00Z", "run_attempt": 1}]
 
-    def __init__(self, *a, created="2026-01-15T11:50:00Z", **k):
+
+class Runs(Hub):
+    """The made-up GitHub of the watch tests, also serving this watch's own run's jobs (88), every attempt."""
+
+    def __init__(self, *a, jobs=RECENT_JOBS, **k):
         super().__init__(*a, **k)
-        self.created = created
+        self.own_jobs = jobs
 
     def get(self, path):
-        if path == "actions/runs/88":
-            if self.created is None:
+        if path.startswith("actions/runs/88/jobs"):
+            if self.own_jobs is None:
                 raise OSError("down")
-            return {"id": 88, "created_at": self.created, "updated_at": self.created}
+            return {"jobs": self.own_jobs}
         return super().get(path)
 
 
-def inline(look, *more, attempt=None, created="2026-01-15T11:50:00Z", number=None):
+def inline(look, *more, attempt=None, jobs=RECENT_JOBS, number=None):
     """The watch as a job of the release workflow. Returns (exit code, the hub, what it said)."""
-    gh = Runs(rules=RULES, created=created)
+    gh = Runs(rules=RULES, jobs=jobs)
     with tempfile.TemporaryDirectory() as tmp:
         env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "88",
                "GITHUB_STEP_SUMMARY": os.path.join(tmp, "sum")}
@@ -139,17 +142,40 @@ class AReRun(unittest.TestCase):
     """GitHub's "Re-run failed jobs" and "Re-run all jobs" both run the watch's job again, in a new attempt of the same
     run (GITHUB_RUN_ATTEMPT 2 or more), perhaps days later."""
 
-    def test_as_a_job_of_the_release_a_re_run_long_after_does_nothing(self):
+    OLD = [{"name": "production", "conclusion": "success", "completed_at": "2026-01-12T09:00:00Z", "run_attempt": 1},
+           {"name": "watch", "conclusion": "failure", "completed_at": "2026-01-12T09:40:00Z", "run_attempt": 1}]
+
+    def test_as_a_job_of_the_release_a_re_run_of_the_watch_alone_long_after_does_nothing_and_holds_nothing(self):
         look = looks(N, N, W, W)
-        code, gh, said = inline(look, "--undo", "undo-it", attempt="2", created="2026-01-12T09:00:00Z")
+        code, gh, said = inline(look, "--undo", "undo-it", attempt="2", jobs=self.OLD)
         self.assertEqual((code, look.calls, gh.sent), (1, [], []))
-        self.assertIn("NOTHING IS BEING WATCHED", said)
+        self.assertIn("NOTHING IS BEING WATCHED: nothing was released again", said)
         self.assertNotIn("::notice", said)
 
-    def test_a_re_run_whose_age_cannot_be_read_does_nothing(self):
+    def test_re_run_all_jobs_long_after_released_again_and_that_release_is_watched(self):
+        """The run was made days ago; "Re-run all jobs" released again five minutes ago: watched, as any release."""
+        again = self.OLD + [{"name": "production", "conclusion": "success", "completed_at": "2026-01-15T11:55:00Z", "run_attempt": 2}]
         look = looks(W)
-        code, gh, said = inline(look, attempt="3", created=None)
-        self.assertEqual((code, look.calls), (1, []))
+        code, gh, said = inline(look, attempt="2", jobs=again)
+        self.assertEqual(code, 0)
+        self.assertTrue(look.calls)
+
+    def test_the_releasing_job_named_is_the_one_that_dates_it(self):
+        mixed = self.OLD + [{"name": "notify", "conclusion": "success", "completed_at": "2026-01-15T11:55:00Z", "run_attempt": 2}]
+        code, gh, said = inline(looks(W), "--release-job", "production", attempt="2", jobs=mixed)
+        self.assertEqual(code, 1)                                         # production itself last ran days ago
+        code, gh, said = inline(looks(W), attempt="2", jobs=mixed)
+        self.assertEqual(code, 0)                                         # (with no name, the last job that succeeded)
+
+    def test_a_re_run_that_cannot_be_dated_is_refused_and_told_so_the_line_is_held(self):
+        for jobs in (None, [], [{"name": "production", "conclusion": "failure", "completed_at": "2026-01-15T11:55:00Z"}]):
+            look = looks(W)
+            code, gh, said = inline(look, attempt="3", jobs=jobs)
+            with self.subTest(jobs=jobs):
+                self.assertEqual((code, look.calls), (1, []))
+                self.assertEqual(len(gh.sent), 1)                         # the watch-failed issue, which holds the line
+                self.assertIn("could not be read, so the watch did not look", gh.sent[0][2]["body"])
+                self.assertIn(f"::notice title={watch.NOTICE}::line=api outcome=lost", said)
 
     def test_a_re_run_soon_after_watches_as_before_and_a_first_attempt_is_unchanged(self):
         for attempt in ("2", None, "1"):
@@ -183,6 +209,27 @@ class AReRun(unittest.TestCase):
 
 
 class NeverOverALaterRelease(unittest.TestCase):
+    def test_a_later_run_that_released_nothing_never_stops_an_undo(self):
+        """Finished, a later run counts only as a release (its releasing job succeeded, or `release.was_release`);
+        still going, only if it is releasing. A run whose production failed, was cancelled or held changed nothing."""
+        runs = [{"id": 90, "run_number": 42, "head_branch": "main", "event": "push", "status": "completed"},
+                {"id": 91, "run_number": 43, "head_branch": "main", "event": "push", "status": "in_progress"}]
+        seen = []
+        with mock.patch.object(watch, "release_runs", lambda gh, line: runs), \
+                mock.patch.object(watch, "let_go", lambda gh, r, line, job, finished: seen.append((r["id"], finished))):
+            self.assertFalse(watch.released_since(None, {"id": "api"}, "main", 41, "production"))
+        self.assertEqual(seen, [(90, True), (91, False)])
+
+    def test_finished_with_its_releasing_job_failed_it_is_not_a_release(self):
+        from tests.test_watch_apart import LINE, Apart as Hub2, done
+        failed = done(ident=90, run_number=42, conclusion="failure")
+        jobs = [{"name": "production", "conclusion": "failure", "status": "completed"}]
+        gh = Hub2(runs=[failed], jobs={90: jobs})
+        line = LINE
+        self.assertFalse(watch.released_since(gh, line, "main", 41, "production"))
+        gh = Hub2(runs=[done(ident=90, run_number=42)], jobs={90: [{"name": "production", "conclusion": "success", "status": "completed"}]})
+        self.assertTrue(watch.released_since(gh, line, "main", 41, "production"))
+
     def test_as_a_job_of_the_release_it_asks_whether_the_line_was_released_again(self):
         with mock.patch.object(watch, "released_since", return_value=True) as asked, mock.patch.dict(watch.release.__dict__):
             line = {"id": "api", "workflow": "release.yml", "gate": {}}

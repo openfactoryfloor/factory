@@ -59,7 +59,7 @@ PASS_STEP = '''      - name: Get the builder's token from its token address (aft
         env:
           ADDRESS: ${{ inputs.token_address }}
         run: |
-          python3 -m factory.builder_pass --address "$ADDRESS"
+          python3 -m factory.builder_pass --for merger --address "$ADDRESS"
 '''
 DIFFERENCES = [
     ("name: merger\n", "name: merger-with-pass\n"),
@@ -72,8 +72,9 @@ DIFFERENCES = [
 # short-lived token for the builder's account, masked at once (factory/builder_pass.py). It runs only this workflow's
 # own commit of Open Factory Floor, found from the identity token before anything else: there is no factory_ref. What
 # is set is looked after first, with the workflow's own token, so a token address that cannot be reached stops only the
-# setting of new ones (and fails the run). The caller grants `id-token: write`. Nothing here checks out or runs a pull
-# request. It never approves or bypasses anything; it merges only through GitHub, which requires every check.
+# setting of new ones (and fails the run); one that refuses the pass ends the run there, green, in one line (v0.120.6).
+# The caller grants `id-token: write`. Nothing here checks out or runs a pull request. It never approves or bypasses
+# anything; it merges only through GitHub, which requires every check.
 """),
     ("""      factory_ref:
         description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
@@ -122,6 +123,7 @@ DIFFERENCES = [
           GITHUB_TOKEN: ${{ github.token }}
           FACTORY_BUILDER_TOKEN: ${{ secrets.builder_token }}
 """, PASS_STEP + """      - name: Ask GitHub to merge by itself, where the factory file says so (the builder's account)
+        if: steps.pass.outputs.given != 'no'      # (v0.120.6: the pass refused: nothing new is set, and the run is green)
         working-directory: factory
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -746,9 +748,10 @@ class HeldForReview(unittest.TestCase):
     `current_user_can_bypass` (`can_bypass`, None: not given)."""
 
     class Rules(GitHub):
-        def __init__(self, rules=None, ruleset=None, protection=None, required=True, admin=False, can_bypass="never"):
+        def __init__(self, rules=None, ruleset=None, protection=None, required=True, admin=False, can_bypass="never", branch=None):
             super().__init__()
             self.rules, self.ruleset, self.protection, self.required = rules, ruleset, protection, required
+            self.branch = branch                   # (v0.120.6: the branch's own answer, `branches/main`; None: not read)
             self.admin, self.can_bypass, self.read = admin, can_bypass, []
 
         def pages(self, path, limit):              # (v0.120.4: the rules read page by page, as GitHub hands them)
@@ -773,6 +776,10 @@ class HeldForReview(unittest.TestCase):
                 if self.protection is None:
                     raise OSError("not read")
                 return self.protection
+            if path == "branches/main":
+                if self.branch is None:
+                    raise OSError("not read")
+                return self.branch
             return super().get(path)
 
     RULE = [{"type": "required_status_checks", "ruleset_id": 9,
@@ -834,7 +841,61 @@ class HeldForReview(unittest.TestCase):
         self.assertFalse(self.held(rules=[], protection={**checks, "enforce_admins": {"enabled": False}})[0])
         no_source = {"required_status_checks": {"contexts": ["independent-review"]}, "enforce_admins": {"enabled": True}}
         self.assertFalse(self.held(rules=[], protection=no_source)[0])                    # naming no source: not enough
-        self.assertEqual(self.held(rules=[], protection=None)[1], merger.NOT_HELD["protection"].format(context="independent-review", branch="main"))
+        # (v0.120.6: its administrators' answer not shown, and the branch's own not read either: that is the one fact named)
+        self.assertEqual(self.held(rules=[], protection=None)[1], merger.NOT_HELD["unshown"].format(context="independent-review", branch="main"))
+
+    # v0.120.6: what a non-administrator was shown on a real project held by classic protection, 26 December 2026
+    # (`GET branches/main`, trimmed), its administrators' answer refused to both the workflow's token and the builder's pass
+    SHOWN = {"name": "main", "protected": True, "protection": {"enabled": True, "required_status_checks": {
+        "enforcement_level": "everyone", "contexts": ["unit-tests", "independent-review"],
+        "checks": [{"context": "unit-tests", "app_id": 15368}, {"context": "independent-review", "app_id": 15368}]}}}
+
+    def shown(self, **changed):
+        branch = {**self.SHOWN, "protection": {**self.SHOWN["protection"], "required_status_checks": {
+            **self.SHOWN["protection"]["required_status_checks"], **changed.pop("checks", {})}}}
+        branch["protection"].update(changed)
+        return branch
+
+    def test_classic_protection_as_the_branch_shows_it_where_its_administrators_answer_is_refused(self):
+        self.assertEqual(self.held(rules=[], protection=None, branch=self.SHOWN), (True, ""))
+        self.assertEqual(self.held(asker_kw=False, rules=[], protection=None, branch=self.SHOWN), (True, ""))
+
+    def test_each_fact_the_branch_does_not_show_is_named(self):
+        actions = lambda **c: [{"context": "independent-review", "app_id": 15368, **c}]     # noqa: E731
+        cases = {
+            "not enabled": (self.shown(enabled=False), "off"),
+            "enabled not a boolean": (self.shown(enabled="true"), "off"),
+            "enabled missing": ({"protected": True, "protection": {"required_status_checks": self.SHOWN["protection"]["required_status_checks"]}}, "off"),
+            "no protection shown": ({"protected": True}, "unshown"),
+            "protection of another type": ({"protected": True, "protection": ["enabled"]}, "unshown"),
+            "the branch not an object": (["main"], "unshown"),
+            "enforced for non-administrators only": (self.shown(checks={"enforcement_level": "non_admins"}), "everyone"),
+            "enforcement off": (self.shown(checks={"enforcement_level": "off"}), "everyone"),
+            "enforcement in other letters": (self.shown(checks={"enforcement_level": "Everyone"}), "everyone"),
+            "enforcement missing": (self.shown(checks={"enforcement_level": None}), "everyone"),
+            "required checks missing": (self.shown(required_status_checks=None), "everyone"),
+            "the gate named in contexts alone": (self.shown(checks={"checks": [{"context": "unit-tests", "app_id": 15368}]}), "classic_tied"),
+            "the gate from another app": (self.shown(checks={"checks": actions(app_id=1)}), "classic_tied"),
+            "the gate from no app": (self.shown(checks={"checks": actions(app_id=None)}), "classic_tied"),
+            "the app id as text": (self.shown(checks={"checks": actions(app_id="15368")}), "classic_tied"),
+            "the app id a float": (self.shown(checks={"checks": actions(app_id=15368.0)}), "classic_tied"),
+            "checks of another type": (self.shown(checks={"checks": {"independent-review": 15368}}), "classic_tied"),
+        }
+        for name, (branch, word) in cases.items():
+            with self.subTest(name=name):
+                held, why = self.held(rules=[], protection=None, branch=branch)
+                self.assertFalse(held)
+                self.assertEqual(why, merger.NOT_HELD[word].format(context="independent-review", branch="main"))
+                self.assertEqual(len(why.splitlines()), 1)
+
+    def test_the_administrators_answer_where_shown_is_judged_as_before_whatever_the_branch_shows(self):
+        checks = {"required_status_checks": {"checks": [{"context": "independent-review", "app_id": 15368}]}}
+        found = self.held(rules=[], protection={**checks, "enforce_admins": {"enabled": False}}, branch=self.SHOWN)
+        self.assertEqual(found, (False, merger.NOT_HELD["protection"].format(context="independent-review", branch="main")))
+
+    def test_a_rulesets_shortfall_is_still_the_fact_named(self):
+        held, why = self.held(rules=self.RULE, ruleset=self.OURS, can_bypass="always", protection=None, branch=self.shown(enabled=False))
+        self.assertEqual((held, why), (False, merger.NOT_HELD["bypass"].format(context="independent-review", branch="main")))
 
     def test_the_run_says_the_one_fact_on_the_pull_request_line(self):
         gh = self.Rules(rules=self.RULE, ruleset=self.OURS, can_bypass=None)

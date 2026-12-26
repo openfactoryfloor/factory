@@ -114,7 +114,17 @@ On a public repository GitHub's standard machines cost nothing. On a private one
 | **Gate and merger alone** | **2,160** | **60** | |
 | **Every starter** | **about 3,000 to 3,200** | **about 155 to 185** | |
 
-**Asking for updates** (`update_address` in `factory-merger-with-pass.yml`, from v0.123.0; [merging](MERGING.md#asking-for-updates)) is one more step in the merger's own scheduled job, not a job or run of its own. It adds no billed job and nothing to the figures above, only a few seconds within that job's minute. With `update_address` empty, as in the starter, the step does not run.
+**Asking for updates** (`update_address` in `factory-merger-with-pass.yml`, from v0.123.0; [merging](MERGING.md#asking-for-updates)) is one more step in the merger's own scheduled job, not a job or run of its own. It adds no billed job, and usually a second or two within that job's minute; at most about a minute. With `update_address` empty, as in the starter, the step does not run.
+
+**For each release that is watched.** The watch after a release (`watch:` on a line, [the watch](WATCH.md)) holds a machine while it waits between its looks, unless it [waits behind a wait timer](WATCH.md#waiting-without-holding-a-machine) (from 0.124.0). Billed minutes for one release, with the starter's 30 minutes and a look every 5:
+
+| How the watch waits | Billed minutes | Jobs | Where it can be used |
+|---|---|---|---|
+| On its machine (`factory-release-watch.yml`, the default) | about 31 to 35 | 1 | Everywhere |
+| Behind a wait timer (`factory-release-watch-wait-timer.yml`) | about 7 to 8 | 7 (the first look and six more), and one more only if a look did not run | Public repositories, and private ones on GitHub Pro, Team or Enterprise |
+| Behind an environment with no timer, or a shorter one | about 36 to 40: each look waits the rest on its machine, and says so | 7 | Anywhere, but it costs more than the default: give the environment its timer, or use the default |
+
+A look that is not "well" is followed up a minute later on the same machine either way, and the undo runs on it: those minutes are the same in both. The release gate's own wait for a watch that is still going (up to `watch_wait_minutes`) still holds a machine.
 
 **For each version of an ordinary change** (a pull request opened or pushed to, the automatic reviewer passing it, merging by itself on). Billed jobs, each at least a minute:
 

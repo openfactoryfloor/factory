@@ -204,6 +204,35 @@ What to know:
 - **A cloud role the watch assumes must trust the releasing branch.** The watch now runs from the releasing branch, started by `workflow_dispatch`, where before it ran from the default branch, started by `workflow_run`. If the role's trust names a branch (an OIDC subject such as `repo:OWNER/REPO:ref:refs/heads/main`) it must be the releasing branch's; if it names the event, it must allow `workflow_dispatch`. Let it trust only that branch: anyone who can write can start the watch on another branch with a workflow file of their own, and that run must not get the role.
 - **A watch started some other way is not a new way to undo.** Without the checks above, anyone who could start the watch could have it watch an old release and undo it during an unrelated fault. With them, the most a hostile start can do is watch the newest release within its first hour, which the release's own watch is already doing: the later of the two stands down.
 
+## Waiting without holding a machine
+
+From 0.124.0 a watch in a workflow of its own can wait between its looks behind a GitHub environment with a wait timer. A job waiting for an environment's timer holds no machine and is not billed. So the watch becomes a first look and a chain of short jobs, one after another, one look each. On a private repository a 30-minute watch is then about 7 to 8 billed minutes instead of 31 to 35 ([minutes](COST.md#minutes)). The default, the watch that waits on its machine, is unchanged for everyone who does not choose this.
+
+**GitHub offers wait timers on public repositories on every plan, and on private repositories only on GitHub Pro, Team and Enterprise.** On GitHub Free a private repository cannot have one: keep the default there.
+
+**To choose it** (two things):
+
+1. Copy `starter/factory-release-watch-wait-timer.yml` to `.github/workflows/release-watch.yml` in place of `starter/factory-release-watch.yml`, and fill it in the same way (`COMMIT` after `ref:`, `CHANGE-line-id`, and your set-up for reaching the live system, in both the `watch` and `looks` jobs). Keep its `run-name:` line exactly. The line in `factory.yml` still says `watch: release-watch.yml`.
+2. **The owner, on GitHub:** Settings, Environments, New environment. Name it `factory-watch-wait`. Tick "Wait timer" and set it to 5 minutes, the watch's `--every`. Add no required reviewers and no branch rules. Save.
+
+`--legs` must be `--minutes` divided by `--every`, rounded up (30 / 5 = 6), and the `looks` job's `look:` list must run from 1 to it. Change all three together. The watch refuses to start, red, if they do not agree.
+
+**How it runs.**
+
+- The first job proves the release and looks at once, exactly as the default does.
+- Each later look waits for the environment's timer, then looks at the time the default would have: K looks of `--every` after the watch began, and the last at `--minutes`.
+- A look that is not "well" is followed up a minute later on the same machine, as before. So one bad look never ends the watch, and a doubt is settled without waiting five minutes.
+- The last look, well, ends the watch well.
+- Whatever ends the watch ends it exactly as the default does: the same notice the record reads, the same `watch-failed` issue that holds the line, and the undo, run once. The gate waits for the watch's run while it is waiting behind a timer, as for any unfinished run.
+
+**When something is wrong with it.**
+
+- **The environment is missing, or has no timer, or a shorter one.** GitHub makes a missing environment by itself, with no timer, so the looks would come back to back. Each look that starts before its time says so in a warning (`factory-watch-wait`) and waits the rest on its machine. The watch is then never shorter than it says, but it is billed as before, and more.
+- **The timer is longer than `--every`, or the environment asks for a person's approval.** The looks are further apart than the watch says, and each late look says so in a warning.
+- **A look crashes, runs out of time, is cancelled by GitHub, or never starts** (an approval refused, say). The looks after it are stopped, and the `ended` job tells it as a watch that failed: the `watch-failed` issue, which holds the line, and the notice `lost`. It is never told as well. Nothing is undone, since nothing is known to be wrong.
+- **`--legs` does not agree with `--minutes` and `--every`, or the looks cannot be handed what the first job proved.** The watch says NOTHING IS BEING WATCHED, and its run is red.
+- **A person cancels the run.** It is cancelled, as with the default, and nothing more is told.
+
 ## Before 0.91.0: started by `workflow_run`
 
 Until version 0.91.0 the watch workflow started on `workflow_run`, when the release workflow finished. **GitHub does not start a `workflow_run` workflow for a run that a workflow's own token started**, so a release started by the batching timer (or by any other workflow's own token) went out, passed, and was never watched, and nothing said so. A release started by a merge or by a person was watched.

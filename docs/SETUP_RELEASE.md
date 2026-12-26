@@ -95,7 +95,7 @@ If the two scripts need to reach the live system, the watch workflow needs the s
 
 **Try the undo before you rely on it**, somewhere a mistake costs little. With one environment there is nowhere else, and nothing to put back until there have been two releases: the test at the end of step 7 is then its first real run, so do not skip it.
 
-How the watch decides, and every setting: [the watch](WATCH.md).
+How the watch decides, and every setting: [the watch](WATCH.md). On a private repository the watch holds a machine for its 30 minutes, about 31 to 35 billed minutes a release. On a public repository, or a private one on GitHub Pro, Team or Enterprise, it can wait behind a wait timer instead, for about 7 to 8: copy `starter/factory-release-watch-wait-timer.yml` in place of the watch starter, and **the owner** makes the environment `factory-watch-wait` with a 5-minute wait timer ([how](WATCH.md#waiting-without-holding-a-machine)).
 
 ## Step 6. Merge, and release once by hand
 

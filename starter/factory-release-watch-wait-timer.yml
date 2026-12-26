@@ -1,0 +1,155 @@
+name: release-watch
+run-name: watch after release run ${{ inputs.release_run }}      # keep exactly: a watch knows another on the same release by it
+
+# Starter watch for after a release, WAITING BEHIND A WAIT TIMER (docs/WATCH.md, "Waiting without holding a machine").
+# It is starter/factory-release-watch.yml with one difference: between its looks it waits behind a GitHub environment
+# with a wait timer, which holds no machine, instead of sleeping on one. A 30-minute watch is then about 8 billed
+# minutes on a private repository, not 30 to 35. Copy it to `.github/workflows/release-watch.yml` IN PLACE OF the
+# other. Replace every CHANGE, and the placeholder after `ref:` under `repository: openfactoryfloor/factory` with the
+# same full commit id as in release.yml. Name this file on the line in factory.yml: `watch: release-watch.yml`.
+#
+# THE ONE THING TO DO ON GITHUB: Settings, Environments, New environment, name it `factory-watch-wait`; tick "Wait
+# timer" and set it to 5 minutes (the watch's --every); add no required reviewers; save. GitHub offers wait timers on
+# public repositories on every plan, and on private ones only on GitHub Pro, Team and Enterprise: on GitHub Free a
+# private repository cannot have one, so keep starter/factory-release-watch.yml there.
+#
+# If the environment is missing (GitHub then makes it, with no timer) or its timer is shorter, each look says so in
+# a warning and waits the rest on its machine, so the watch is never shorter than it says: correct, but billed as
+# before. A look that crashes, runs out of time or is never started is told as a watch that failed (the `ended` job),
+# never as well. The watch's answer lands where it always does: the notice the record reads, the `watch-failed`
+# issue that holds the line, the undo, run once.
+#
+# --legs must be --minutes divided by --every, rounded up (30 / 5 = 6), and the `look:` list below must run from 1
+# to it. Change all three together. The watch refuses to start, red, if they do not agree.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_run:
+        description: The id of the release run to watch. The release workflow gives it; for any other run the watch does nothing.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  watch:                           # proves the release and looks at once
+    runs-on: ubuntu-latest
+    timeout-minutes: 40             # the first look and its follow-ups, the undo's time, ten for the release run to finish, and ten
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    outputs:
+      go: ${{ steps.look.outputs.go }}
+      state: ${{ steps.look.outputs.state }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4. Your scripts, from the releasing branch: no `ref:`
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: openfactoryfloor/factory
+          ref: COMMIT
+          path: .factory
+          persist-credentials: false
+      - name: Install the factory's one dependency, by hash
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r .factory/requirements.txt
+      # CHANGE: if your scripts need to reach your live system (a cloud role, a token), set that up here, and in `looks`.
+      - name: Watch the live system; undo the release if it goes wrong
+        id: look
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .factory
+          RELEASE_RUN: ${{ inputs.release_run }}
+        run: >
+          python3 -m factory.watch --line CHANGE-line-id --release-run "$RELEASE_RUN" --minutes 30 --every 5 --legs 6
+          --check "bash scripts/live_check.sh" --undo "bash scripts/undo_release.sh"
+
+  looks:                           # one look each, one after another, each behind the environment's wait timer
+    needs: watch
+    if: needs.watch.outputs.go == 'yes'
+    environment: factory-watch-wait
+    runs-on: ubuntu-latest
+    timeout-minutes: 35             # a top-up wait of --every if there is no timer, the follow-ups, the undo's time, and ten
+    strategy:
+      max-parallel: 1
+      fail-fast: true               # a look that ends the watch, or crashes, stops the looks after it
+      matrix:
+        look: [1, 2, 3, 4, 5, 6]
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4. Your scripts, from the releasing branch: no `ref:`
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: openfactoryfloor/factory
+          ref: COMMIT
+          path: .factory
+          persist-credentials: false
+      - name: Install the factory's one dependency, by hash
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r .factory/requirements.txt
+      # CHANGE: the same set-up as in `watch`, if your scripts need one.
+      - name: Look again; undo the release if it goes wrong
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .factory
+          RELEASE_RUN: ${{ inputs.release_run }}
+          STATE: ${{ needs.watch.outputs.state }}
+          LOOK: ${{ matrix.look }}
+        run: >
+          python3 -m factory.watch --line CHANGE-line-id --release-run "$RELEASE_RUN" --minutes 30 --every 5 --legs 6
+          --leg "$LOOK" --state "$STATE"
+          --check "bash scripts/live_check.sh" --undo "bash scripts/undo_release.sh"
+
+  ended:                           # only when the looks did not all succeed: a look that ended the watch has told; anything else is told here
+    needs: [watch, looks]
+    if: ${{ !cancelled() && needs.watch.outputs.go == 'yes' && needs.looks.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+      checks: read                  # to read the notice a look left
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+        with:
+          repository: openfactoryfloor/factory
+          ref: COMMIT
+          path: .factory
+          persist-credentials: false
+      - name: Install the factory's one dependency, by hash
+        run: |
+          python3 -m pip install --require-hashes --only-binary :all: -r .factory/requirements.txt
+      - name: Tell a person if the looks did not all run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .factory
+          RELEASE_RUN: ${{ inputs.release_run }}
+          STATE: ${{ needs.watch.outputs.state }}
+        run: >
+          python3 -m factory.watch --line CHANGE-line-id --release-run "$RELEASE_RUN" --minutes 30 --every 5 --legs 6
+          --legs-ended --state "$STATE" --check "bash scripts/live_check.sh"
+
+  # THE FACTORY'S, for sending events (docs/EVENTS.md). When the watch found the live system unwell (it undid the
+  # release, or could not), and the release started this watch itself (as it does), start the events workflow so that
+  # this is told now: GitHub starts nothing after a run a workflow's own token started. Nothing runs after a watch that
+  # found all well. It does nothing when factory.yml names no sink, and none of its steps can fail it. Should the job
+  # itself end badly, the factory reads the run as if it were not there. It alone has `actions: write`.
+  tell:
+    needs: [watch, looks, ended]
+    if: ${{ !cancelled() && (needs.watch.result == 'failure' || needs.looks.result == 'failure' || needs.ended.result == 'failure') && github.triggering_actor == 'github-actions[bot]' }}
+    permissions:
+      actions: write
+      contents: read
+    uses: openfactoryfloor/factory/.github/workflows/events-start.yml@COMMIT
+    with:
+      factory_ref: COMMIT

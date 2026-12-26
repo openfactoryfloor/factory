@@ -58,6 +58,27 @@ anyone who can write may start it too, with any run id, such a watch first prove
 two watches on one release the later stands down (`watched_already`). A watch started by `workflow_run` (the wiring
 before 0.91.0) works as before.
 
+WAITING BEHIND A WAIT TIMER (v0.124.0, `--legs`; starter/factory-release-watch-wait-timer.yml; docs/WATCH.md,
+"Waiting without holding a machine"). A watch in a workflow of its own may wait between its looks behind a GitHub
+environment with a wait timer, which holds no machine, in place of sleeping on one. The workflow is then a first
+job and a chain of `--legs` jobs, one after another, one look each:
+
+  the first job   proves the release and looks at once, exactly as above; doubts are followed up in the same job.
+                  Still watching: it hands on what it proved and when the watch began (`go=yes` and `state`), and
+                  ends green with no notice.
+  each leg        (`--leg K`) is started by GitHub once the environment's timer has run, and looks at the time the
+                  watch would have (K looks of `--every` after it began; the last at `--minutes`). If GitHub started
+                  it sooner (no timer, or a shorter one: an environment that does not exist is made by GitHub with
+                  none), it says so loudly and sleeps on its machine until then, so the watch is never shorter than
+                  it says. A doubt is followed up a minute later in the same leg, as above. The last leg, well,
+                  ends the watch well.
+  the last job    (`--legs-ended`) runs only when the legs did not all succeed: when a leg ended the watch (it went
+                  wrong, or could not tell) it has already told a person and left its notice, and nothing more is
+                  done; otherwise (a leg that crashed, ran out of time, was cancelled, or was never started) the
+                  watch did not finish, and that is told as a watch that failed.
+
+Whatever ends the watch ends it exactly as above: the same issue, the same notice, the same undo, run once.
+
 IT DOES NOT FIX THE BRANCH. After an undo the branch still holds the change that went wrong, and the next release
 would send it out again. The issue says so, and holds the line until a person closes it.
 """
@@ -434,8 +455,15 @@ def title(line_id: str) -> str:
 NOT_CHECKED = "not checked"
 
 
-def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = ()) -> tuple[list[str], str]:
-    """What happened this time, and what a person should do about it: all of it the factory's own words."""
+def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = (),
+             unfinished: bool = False) -> tuple[list[str], str]:
+    """What happened this time, and what a person should do about it: all of it the factory's own words. `unfinished`:
+    a watch waiting behind a wait timer whose looks did not all run (v0.124.0)."""
+    if unfinished:
+        saw = (f"After `{head[:7]}` was released, the watch's looks did not all run to the end: one crashed, ran out of time, was cancelled, "
+               "or was never started (an environment that asks for a person's approval, refused).")
+        return ([f"**What happened:** {saw} ({run_url})", "**Nothing was undone,** since nothing is known to be wrong. But the release was not watched for all its minutes."],
+                "look at the run to see which look did not run and why, check the live system yourself, then close this issue.")
     if outcome == WENT_WRONG:
         saw = (f"After `{head[:7]}` was released, failures on the live system rose, at more than one look." if risen else
                f"After `{head[:7]}` was released, the project's own check of the live system said it was not well, more than once.")
@@ -456,9 +484,10 @@ def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str
     return [f"**What happened:** {saw} ({run_url})", *[f"- {release.one(r)}" for r in risen][:20], undone + now], do
 
 
-def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = (), holds: bool = True) -> str:
+def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = (), holds: bool = True,
+         unfinished: bool = False) -> str:
     """The issue's body. `holds`: whether the line's gate has the rule that makes this issue hold later releases."""
-    what, do = happened(head, run_url, outcome, undo, after, risen)
+    what, do = happened(head, run_url, outcome, undo, after, risen, unfinished)
     stopped = (f"**What is stopped:** every unattended release of line `{line_id}`, while this issue is open." if holds else
                f"**What is stopped:** NOTHING. Line `{line_id}`'s gate has no `open_action: {KIND}` rule in the factory file, so later merges are still released unattended. Add the rule.")
     nothing = ("**If you do nothing:** nothing more is released on this line without a person starting it." if holds else
@@ -467,9 +496,9 @@ def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, 
                       f"**What to do:** {do}", "", release.wrong_mark(line_id, KIND), ""])
 
 
-def again(head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = ()) -> str:
+def again(head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = (), unfinished: bool = False) -> str:
     """The comment on an issue that is already open: what happened THIS time, which may not be what the issue says."""
-    what, do = happened(head, run_url, outcome, undo, after, risen)
+    what, do = happened(head, run_url, outcome, undo, after, risen, unfinished)
     return "\n".join(["**It happened again.** This time:", "", *what, f"**What to do:** {do}"])
 
 
@@ -532,6 +561,68 @@ def prove(gh, env: dict, line: dict, branch: str, run_id: str, job: str, clock, 
     return of, 0, ""
 
 
+# --- waiting behind a wait timer (`--legs`, v0.124.0) ---
+
+TOP_UP = "factory-watch-wait"     # the title of the warning a leg leaves when GitHub started it before its time
+LEG_EARLY = 30                    # seconds a leg may start before its time without being topped up
+FIELDS = ("id", "number", "head", "at", "url")
+
+
+def handed_on(text_in) -> dict | None:
+    """What the first job proved and handed on (`state`), or None when it is not exactly that shape."""
+    try:
+        state = json.loads(text_in) if isinstance(text_in, str) else None
+    except (ValueError, RecursionError):
+        return None
+    of = state.get("of") if isinstance(state, dict) else None
+    began = state.get("began") if isinstance(state, dict) else None
+    if not isinstance(of, dict) or set(of) != set(FIELDS) or type(of["id"]) is not int or type(of["number"]) is not int \
+            or not isinstance(of["head"], str) or not release_gate.SHA.fullmatch(of["head"]) or not isinstance(of["at"], str) \
+            or not isinstance(of["url"], str) or type(began) not in (int, float) or not 1e9 < began < 1e11:
+        return None
+    return {"of": of, "began": float(began)}
+
+
+def leg_time(began: float, leg: int, legs: int, every: float, minutes: float) -> float:
+    """When leg `leg` of `legs` should look: `leg` looks of `every` minutes after the watch began, the last at
+    `minutes`, so that a watch that ends well has watched for all of its minutes."""
+    return began + (minutes * 60 if leg == legs else min(leg * every, minutes) * 60)
+
+
+def wait_for_leg(due: float, every: float, wall=time.time, sleep=time.sleep) -> None:
+    """A leg started before its time (no wait timer, or a shorter one) says so and waits here, on its machine; one
+    started much later than its time says that too. Either way it then looks."""
+    early = due - wall()
+    if early > LEG_EARLY:
+        print(f"::warning title={TOP_UP}::This look was started {early / 60:.1f} minutes before its time: the environment it waits "
+              "behind has no wait timer, or a shorter one than --every. It waits here on its machine instead, so the watch is as long as it "
+              "says, but this machine time is billed. Give the environment a wait timer of --every minutes (docs/WATCH.md).", flush=True)
+        sleep(early)
+    elif -early > every * 60 + 120:
+        print(f"::warning title={TOP_UP}::This look was started {-early / 60:.1f} minutes after its time: the environment's wait timer is "
+              "longer than --every, or the environment asks for a person's approval. The looks are further apart than the watch says.", flush=True)
+
+
+def legs_ended_by_a_look(gh, run_id: str, line_id: str) -> bool | None:
+    """Did a job of this run end the watch itself (a failed job carrying the watch's notice for this line)? None when
+    it cannot be read, which the caller takes as no."""
+    try:
+        jobs = (gh.get(f"actions/runs/{run_id}/jobs?per_page=100&filter=latest") or {}).get("jobs")
+        if not isinstance(jobs, list):
+            return None
+        for job in jobs:
+            if not isinstance(job, dict) or job.get("conclusion") != "failure" or type(job.get("id")) is not int:
+                continue
+            notes = gh.get(f"check-runs/{job['id']}/annotations?per_page=50")
+            for note in notes if isinstance(notes, list) else []:
+                said = str((note or {}).get("message") or "").strip()
+                if (note or {}).get("title") == NOTICE and said.startswith(f"line={line_id} outcome="):
+                    return True
+        return False
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock=time.monotonic, sleep=time.sleep, gh=None, count=read_counts,
          now=lambda: datetime.datetime.now(datetime.timezone.utc)) -> int:
     parser = argparse.ArgumentParser(description="Watch the live system after a release; undo the release if it goes wrong.")
@@ -550,6 +641,11 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
     parser.add_argument("--undo-seconds", type=int, default=900, help="how long the undo may take")
     parser.add_argument("--release-run", default=None, help="when the watch runs in a workflow of its own: the id of the release run to watch (given empty, nothing is watched)")
     parser.add_argument("--release-job", default="", help="with --release-run: the name of your job that does the releasing; the run is watched if that job succeeded")
+    # v0.124.0: waiting behind a wait timer (see the module's notes)
+    parser.add_argument("--legs", type=int, default=0, help="the number of jobs that each wait behind the environment's timer and look once")
+    parser.add_argument("--leg", type=int, default=0, help="this job is leg N of --legs")
+    parser.add_argument("--state", default="", help="with --leg or --legs-ended: what the first job handed on")
+    parser.add_argument("--legs-ended", action="store_true", help="the job after the legs, run when they did not all succeed")
     args = parser.parse_args(argv)
     env = dict(os.environ) if env is None else env
     if not release_gate.LINE_ID.fullmatch(args.line):
@@ -561,6 +657,15 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
         print("The watch needs --check or --counts, and its settings in range (--minutes up to 360, --every up to 60, --confirm and --lost 1 to 10, "
               "--rate-floor under 1, --rate-multiple 1 or more).", file=sys.stderr)
         return 2
+    if args.legs or args.leg or args.legs_ended:
+        wanted = -(-args.minutes // args.every)          # a look every --every minutes, the last at --minutes
+        if args.release_run is None or not 1 <= args.legs <= 72 or args.legs != wanted or not 0 <= args.leg <= args.legs \
+                or (args.leg and args.legs_ended) or (bool(args.leg) and not args.state):
+            print(f"Waiting behind a wait timer needs --release-run, --legs equal to --minutes divided by --every rounded up ({wanted:g} here), "
+                  "and, for a leg, what the first job handed on (--state). NOTHING IS BEING WATCHED.", file=sys.stderr)
+            return 2
+    if args.leg or args.legs_ended:
+        return later_job(args, env, look, clock, sleep, gh, count, now)
     of = line = branch = None
     if args.release_run is None:
         # A mistyped --line would otherwise be found only when the watch fails and its issue cannot be written.
@@ -616,6 +721,52 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
                 return 0
         print(f"Watching the release of {of['head'][:7]} (run {of['number']} of {line['workflow']}), which went out at {of['at']}.", flush=True)
         EXTRA.update({"FACTORY_RELEASE_RUN": str(of["id"]), "FACTORY_RELEASE_HEAD": of["head"], "FACTORY_RELEASED_AT": of["at"]})
+    return conclude(args, env, look, clock, sleep, gh, count, of, line, branch, now().timestamp(), first=True)
+
+
+def later_job(args, env, look, clock, sleep, gh, count, now) -> int:
+    """A leg (`--leg K`), or the job after the legs (`--legs-ended`), of a watch that waits behind a wait timer. What
+    the first job proved is taken as it handed it on, in this same run; nothing is proved again."""
+    state = handed_on(args.state)
+    of = state["of"] if state else None
+    try:
+        gh, _, line, branch = release.setup(env, args.line, gh=gh)
+    except Exception as e:  # noqa: BLE001  without the line nothing can be undone or told: the run fails, and says so
+        print(f"The factory file could not be read for this look ({type(e).__name__}: {release.one(e)}). NOTHING MORE IS BEING WATCHED.", file=sys.stderr)
+        return 1                                     # (a leg: the job after the legs tells a person)
+    if args.legs_ended:
+        if of is not None and legs_ended_by_a_look(gh, env.get("GITHUB_RUN_ID") or "", args.line):
+            print("A look ended the watch, and has told what it found. Nothing more to do.")
+            return 0
+        return unfinished(args, env, gh, of)
+    if state is None:
+        print("What the first job handed on cannot be read. NOTHING MORE IS BEING WATCHED.", file=sys.stderr)
+        return 1                                     # (the job after the legs then tells a person)
+    EXTRA.update({"FACTORY_RELEASE_RUN": str(of["id"]), "FACTORY_RELEASE_HEAD": of["head"], "FACTORY_RELEASED_AT": of["at"]})
+    wait_for_leg(leg_time(state["began"], args.leg, args.legs, args.every, args.minutes), args.every, lambda: now().timestamp(), sleep)
+    print(f"Look {args.leg} of {args.legs} after the first, watching the release of {of['head'][:7]} (run {of['number']}).", flush=True)
+    return conclude(args, env, look, clock, sleep, gh, count, of, line, branch, state["began"], leg=args.leg)
+
+
+def unfinished(args, env, gh, of) -> int:
+    """The watch's looks did not all run: told as a watch that failed (the same issue, which holds the line, and the
+    same notice, `lost`), never as well. Nothing is undone: nothing is known to be wrong."""
+    number = tell(env, args.line, lambda head, run_url, holds=True: text(args.line, head, run_url, LOST, None, None, (), holds, unfinished=True),
+                  lambda head, run_url: again(head, run_url, LOST, None, None, (), unfinished=True), gh, of)
+    said = (f"## Watch after release, line {args.line}: COULD NOT WATCH\n\nThe watch's looks did not all run to the end (one crashed, ran out "
+            "of time, was cancelled, or was never started), so the release was not watched for all its minutes. Nothing was undone.\n\n"
+            + (f"A person is told in issue #{number}.\n" if number else "**The issue that tells a person could not be written.**\n"))
+    print(said)
+    print(f"::notice title={NOTICE}::line={args.line} outcome=lost" + (f" run={of['id']}" if of else ""), flush=True)
+    if env.get("GITHUB_STEP_SUMMARY"):
+        with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write(said)
+    return 1
+
+
+def conclude(args, env, look, clock, sleep, gh, count, of, line, branch, began, first=False, leg=0) -> int:
+    """Looks, and ends the watch as the module's notes say. With --legs: the first job and each leg look one round
+    (a doubt followed up until it is settled); only a round that settles the watch, or the last leg's, ends it."""
     risen: list[str] = []
 
     def one_look() -> str:
@@ -632,10 +783,24 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
                 return NOT_WELL
         return look(args.check, args.check_seconds) if args.check.strip() else WELL
 
-    outcome, looks = watch(one_look, args.minutes, args.every, args.confirm, args.lost, clock, sleep)
+    rounds = args.legs and leg < args.legs        # the first job, or a leg before the last: one round only
+    outcome, looks = watch(one_look, 0 if args.legs else args.minutes, args.every, args.confirm, args.lost, clock, sleep)
     why = tuple(risen)
+    if outcome == FINE and rounds:
+        if first:
+            state = json.dumps({"of": {k: of[k] for k in FIELDS}, "began": began}, sort_keys=True)
+            if not env.get("GITHUB_OUTPUT"):
+                print("There is no step output to hand the watch on in.", file=sys.stderr)
+                return unfinished(args, env, gh, of)
+            with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                fh.write(f"go=yes\nstate={state}\n")
+        print(f"Look {leg} of {args.legs} after the first: well. The watch goes on behind the environment's wait timer." if leg else
+              f"The first look: well. The watch goes on in {args.legs} more looks, each behind the environment's wait timer.", flush=True)
+        return 0
     if outcome == FINE:
-        said = f"## Watch after release, line {args.line}: WELL\n\nThe watch ended with the live system well, after {looks} looks over {args.minutes:g} minutes.\n"
+        said = (f"## Watch after release, line {args.line}: WELL\n\nThe watch ended with the live system well, after {looks} looks over {args.minutes:g} minutes.\n"
+                if not args.legs else f"## Watch after release, line {args.line}: WELL\n\nThe watch ended with the live system well, after its {args.legs + 1} "
+                f"looks over {args.minutes:g} minutes, each waiting behind the environment's wait timer.\n")
         undo = after = None
     else:
         undo = after = None

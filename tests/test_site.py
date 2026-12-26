@@ -1132,7 +1132,8 @@ class Legal(unittest.TestCase):
                       "governed by the law of England and Wales", "the form on openfactoryfloor.com", "Changes to these terms",
                       # automatic updates are said before they are switched on, true whether or not the choice is offered yet
                       'Where you choose "Keep my factory up to date by itself"', "this one can change your workflow files",
-                      "we never review or merge it", "where it offers its deciding buttons"):
+                      "we never review or merge it", "where it offers its deciding buttons", "nobody can bypass it", "it never changes or removes a rule of yours",
+                      "we read the checks on your recent pull requests"):
             self.assertIn(words, text)
 
     def test_the_privacy_notice_says_what_uk_gdpr_needs(self):
@@ -1140,7 +1141,7 @@ class Legal(unittest.TestCase):
         for words in ("we are the controller", "our lawful bases", "Amazon Web Services", "GitHub", "London region",
                       "until 90 days after it is removed", "Each line is deleted 30 days after it is written", "__Host-signup",
                       "Information Commissioner's Office", "Your rights", "We never ask for it, see it or store it",
-                      "Where you choose to keep your factory up to date by itself", "a record of the latest update tried", "That record is deleted 90 days after the update was last tried",
+                      "Where you choose to keep your factory up to date by itself", "a record of the latest update tried", "That record is deleted 90 days after the update was last tried", "Where our setup app makes a rule on your repository that requires your tests",
                       "never a sign-in, a cookie or a token"):
             self.assertIn(words, text)
         for never in ("Stripe", "card", "newsletter"):

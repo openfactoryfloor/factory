@@ -1140,7 +1140,7 @@ class Legal(unittest.TestCase):
         for words in ("we are the controller", "our lawful bases", "Amazon Web Services", "GitHub", "London region",
                       "until 90 days after it is removed", "Each line is deleted 30 days after it is written", "__Host-signup",
                       "Information Commissioner's Office", "Your rights", "We never ask for it, see it or store it",
-                      "Where you choose to keep your factory up to date by itself", "a record of the latest update tried",
+                      "Where you choose to keep your factory up to date by itself", "a record of the latest update tried", "That record is deleted 90 days after the update was last tried",
                       "never a sign-in, a cookie or a token"):
             self.assertIn(words, text)
         for never in ("Stripe", "card", "newsletter"):

@@ -19,7 +19,6 @@ intake:
 lines:
   - id: api
     feeds: [api/**]
-    workflow: deploy.yml           # (v0.124.0: the watch looks for later releases before an undo, in the line's release workflow)
     stations:
       - gate:
           unattended: true
@@ -111,7 +110,7 @@ class Whole(unittest.TestCase):
         gh = gh or Hub(rules=RULES)
         clock = Clock()
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "88", "GITHUB_RUN_NUMBER": "1000",
+            env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "88",
                    "GITHUB_STEP_SUMMARY": os.path.join(tmp, "sum")}
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -250,7 +249,7 @@ class WholeWithCounts(Whole):
         count = lambda command, timeout: answers.pop(0) if len(answers) > 1 else answers[0]      # noqa: E731
         gh, clock, look = Hub(rules=RULES), Clock(), look or looks(W)
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "88", "GITHUB_RUN_NUMBER": "1000", "GITHUB_STEP_SUMMARY": os.path.join(tmp, "s")}
+            env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "88", "GITHUB_STEP_SUMMARY": os.path.join(tmp, "s")}
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
                 code = watch.main(["--line", "api", "--counts", "count-it", *more], env, look, clock, clock.sleep, gh, count)
         return code, gh, look, out.getvalue()

@@ -178,7 +178,7 @@ class WatchNotice(unittest.TestCase):
         for look, more, said in ((looks(W), [], "well"), (looks(N, N, W, W), ["--undo", "u"], "undone"), (looks(N, N, N, N), ["--undo", "u"], "undo-failed"),
                                  (looks(N), [], "not-undone"), (looks(U), [], "lost")):
             clock, out = Clock(), io.StringIO()
-            env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "88", "GITHUB_RUN_NUMBER": "1000"}
+            env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "88"}
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 watch.main(["--line", "api", "--check", "c", *more], env, look, clock, clock.sleep, ReleaseHub(rules=WATCH_RULES))
             # (v0.124.0: an undo is also said to be starting, in a notice of its own title, before it starts)

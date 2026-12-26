@@ -332,7 +332,7 @@ Like everything else here they are worked out from what GitHub already holds: th
 | ...only because [unattended mode](UNATTENDED.md) is on | The same `shipment.started`, with `reason.code` `gate.unattended`. (Told by a step of the reusable workflow, `factory-released-unattended`, from version 0.84.0) |
 | ...and the whole run then succeeded | `shipment.landed`, at the time the run ended |
 | ...and [the watch](WATCH.md) undid the release | `shipment.rolled_back`, `reason.code` `watch.undone` |
-| ...and the watch failed some other way | `station.finished` for station `watch`: `failed` with `watch.undo_failed`, `watch.not_undone`, `watch.superseded` (the line had been released again, so nothing was undone), `watch.undo_held` (from 0.124.0: whether the release was still the one live could not be told, so nothing was undone), or `error` with `watch.lost` |
+| ...and the watch failed some other way | `station.finished` for station `watch`: `failed` with `watch.undo_failed`, `watch.not_undone` or `watch.superseded` (the line had been released again, so nothing was undone), or `error` with `watch.lost` |
 | ...and the run failed with no word from a watch | `station.finished` for station `release`, `failed`, `release.failed` |
 
 When the line names a `watch` workflow of its own ([the watch](WATCH.md), "A workflow of its own"), the release run has finished before the watch ends. A release the watch then undoes is recorded as both: `shipment.landed` when the run finished, and `shipment.rolled_back` (or the `station.finished` above) when the watch ended, with the watch's run as `evidence`. The status report then gives the release before as the last one released.

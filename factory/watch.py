@@ -85,7 +85,6 @@ BAD_CODE = 10                   # the check's "not well". Not 1, which a crash g
 SOON = 60                       # seconds before looking again after a look that was not "well"
 SKIPPED = "skipped"             # the undo was not run: a later release has gone out since
 STOPPED = "stopped"             # v0.124.0: the undo was started, and the job was stopped (cancelled, out of time) before it ended
-HELD = "held"                   # v0.124.0: not run: whether the release watched is still the one live could not be told
 UNDOING = "factory-watch-undoing"     # v0.124.0: the title of the notice said just before an undo starts (events.py reads it back)
 EXTRA: dict = {}                # handed to the project's commands beside the job's own environment (see main)
 LATER_RUNS = 20                 # how many later runs of the release workflow are looked through before an undo
@@ -264,79 +263,12 @@ def the_release(gh, line: dict, branch: str, run_id: str, job: str, run: dict | 
     return {"id": run["id"], "number": run["run_number"], "head": run["head_sha"], "at": at, "url": url}
 
 
-JOB_PAGES = 10                   # pages of a run's jobs read at most (100 a page); more is "cannot tell"
-NONE, RELEASED, UNKNOWN = "none", "released", "unknown"
-
-
-def every_job(gh, run_id) -> list | None:
-    """Every job of run `run_id`, of every attempt, page by page; None when they cannot all be read (a failed read,
-    an answer of another shape, more than JOB_PAGES pages, or fewer listed than GitHub's own count)."""
-    found: list = []
-    try:
-        for page in range(1, JOB_PAGES + 1):
-            got = gh.get(f"actions/runs/{run_id}/jobs?per_page=100&filter=all&page={page}")
-            jobs = got.get("jobs") if isinstance(got, dict) else None
-            if not isinstance(jobs, list) or any(not isinstance(j, dict) for j in jobs):
-                return None
-            found += jobs
-            total = got.get("total_count")
-            if len(jobs) < 100:
-                return found if type(total) is not int or total <= len(found) else None
-    except Exception:  # noqa: BLE001
-        return None
-    return None                                       # (more pages than are read: not known to be every job)
-
-
-def one_later_run(gh, run: dict, line: dict, job: str) -> str:
-    """Did this later run of the release workflow release on the line? RELEASED when it did or may (it is going and
-    its releasing job, or the gate, has not shown that it will not); NONE only when its own jobs show it did not; UNKNOWN
-    when they cannot be read or classified. The stricter reading (NONE although the gate said go) is taken only with
-    a releasing job named, from that job's own conclusion."""
-    jobs = every_job(gh, run["id"])
-    if jobs is None:
-        return UNKNOWN
-    finished = run.get("status") == "completed"
-    if job:
-        named = [j for j in jobs if j.get("name") == job]
-        if any(j.get("conclusion") == "success" or j.get("status") != "completed" for j in named):
-            return RELEASED                               # it released, or is under way and may yet
-        if named and finished:
-            return NONE                                   # its releasing job, in every attempt, did not release
-        return UNKNOWN                                    # no such job, or the run is going with none under way yet
-    attempts = by_attempt(jobs)
-    gated = [of_one for of_one in attempts if any(str(j.get("name") or "").endswith(" / " + release.GATE_JOB) for j in of_one)]
-    if any(release.went(of_one, line["id"]) for of_one in gated):
-        return RELEASED                                   # the gate said go in an attempt: it may have released
-    if gated and len(gated) == len(attempts) and finished:
-        return NONE                                       # the gate decided in every attempt, and never said go
-    return UNKNOWN                                        # an attempt with no gate job to read, or still going without go yet
-
-
-def later_release(gh, line: dict, branch: str, number: int, job: str) -> tuple[str, str]:
-    """Before an undo (v0.124.0: the watch undoes by itself only when it positively knows the release it watched is
-    still the one live for its line): (RELEASED | NONE | UNKNOWN, what could not be told). Every later run of the
-    release workflow on the branch, started by a push or by hand, is judged by itself; one that released or may have
-    is RELEASED; one that cannot be judged, a list of runs that cannot be read, or one that may leave later runs out,
-    is UNKNOWN; NONE only when every later run is shown not to have released."""
-    try:
-        listed = gh.get(f"actions/workflows/{line['workflow']}/runs?per_page=100")
-        runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
-    except Exception:  # noqa: BLE001
-        runs = None
-    if not isinstance(runs, list) or any(not isinstance(r, dict) or type(r.get("id")) is not int or type(r.get("run_number")) is not int for r in runs):
-        return UNKNOWN, "GitHub's list of the release workflow's runs could not be read"
-    later = [r for r in runs if r["run_number"] > number]
-    mine = [r for r in later if r.get("head_branch") == branch and r.get("event") in ("push", "workflow_dispatch")]
-    told = [one_later_run(gh, r, line, job) for r in sorted(mine, key=lambda r: r["run_number"], reverse=True)[:LATER_RUNS]]
-    if RELEASED in told:
-        return RELEASED, ""
-    if len(runs) >= 100 and min(r["run_number"] for r in runs) > number + 1:
-        return UNKNOWN, "there have been more runs of the release workflow since this release than one page of GitHub's list holds"
-    if len(mine) > LATER_RUNS:
-        return UNKNOWN, f"there have been more than {LATER_RUNS} later runs of the release workflow, more than are read"
-    if UNKNOWN in told:
-        return UNKNOWN, "a later run of the release workflow could not be read, or its jobs could not tell whether it released"
-    return NONE, ""
+def released_since(gh, line: dict, branch: str, number: int, job: str) -> bool:
+    """Has the line been released again, or is it being, by a later run than number `number`? Asked just before an
+    undo: putting back what was there before THIS release would take a later one away with it. A failure to read
+    raises; the caller then undoes, since a release known to be wrong is the surer harm."""
+    later = [r for r in release_runs(gh, line) if r["run_number"] > number and r.get("head_branch") == branch and r.get("event") in ("push", "workflow_dispatch")]
+    return any(let_go(gh, r, line, job, False) is not None for r in sorted(later, key=lambda r: r["run_number"])[-LATER_RUNS:])
 
 
 # --- when the release workflow starts the watch itself (`workflow_dispatch`, docs/WATCH.md) ---
@@ -504,14 +436,8 @@ def title(line_id: str) -> str:
 NOT_CHECKED = "not checked"
 
 
-def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = (),
-             unwatched: str = "", held: str = "") -> tuple[list[str], str]:
-    """What happened this time, and what a person should do about it: all of it the factory's own words. `unwatched`
-    (v0.124.0): why a release that may have just gone out was not watched at all."""
-    if unwatched:
-        return ([f"**What happened:** After `{head[:7]}` was released, {unwatched}. ({run_url})",
-                 "**Nothing was undone,** since nothing was looked at. But the release was not watched."],
-                "check the live system yourself, start a new release if one is wanted, then close this issue.")
+def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = ()) -> tuple[list[str], str]:
+    """What happened this time, and what a person should do about it: all of it the factory's own words."""
     if outcome == WENT_WRONG:
         saw = (f"After `{head[:7]}` was released, failures on the live system rose, at more than one look." if risen else
                f"After `{head[:7]}` was released, the project's own check of the live system said it was not well, more than once.")
@@ -519,13 +445,10 @@ def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str
                   SKIPPED: "**Nothing was undone:** the line was released again while this release was being watched, and putting back what was there "
                            "before would have taken the later release away too. What is live now is the later release, which may still hold what went wrong.",
                   WELL: "**The release was undone:** the project's undo command ran and finished.",
-                  HELD: "**Nothing was undone:** the watch could not tell whether this release is still the one live on the line"
-                        + (f" ({held})" if held else "") + ", and an undo would put back what was there before it. The release is still live, "
-                        "unless a later one replaced it. A person decides whether to undo.",
                   STOPPED: "**The undo was started, and the job was stopped before it ended** (cancelled, or out of time). What is live now is NOT "
                            "KNOWN: the undo may have finished, stopped part-way, or not begun its work.",
                   }.get(undo, "**The undo did not finish.** The project's undo command was run and failed or ran out of time. What is live now is not known.")
-        now = "" if undo in (None, SKIPPED, STOPPED, HELD) else {WELL: " Checked again afterwards, the live system was well.", NOT_WELL: " Checked again afterwards, the live system was STILL NOT WELL.",
+        now = "" if undo in (None, SKIPPED, STOPPED) else {WELL: " Checked again afterwards, the live system was well.", NOT_WELL: " Checked again afterwards, the live system was STILL NOT WELL.",
                                        NOT_CHECKED: " The counts are of everything since the release, so they cannot say whether it is well now: look yourself.",
                                        }.get(after, " Whether the live system is well now could not be told.")
         do = ("look at the run, and at the live system. The branch still holds the change that went wrong, so the next release would send it out again: "
@@ -537,10 +460,9 @@ def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str
     return [f"**What happened:** {saw} ({run_url})", *[f"- {release.one(r)}" for r in risen][:20], undone + now], do
 
 
-def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = (), holds: bool = True,
-         unwatched: str = "", held: str = "") -> str:
+def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = (), holds: bool = True) -> str:
     """The issue's body. `holds`: whether the line's gate has the rule that makes this issue hold later releases."""
-    what, do = happened(head, run_url, outcome, undo, after, risen, unwatched, held)
+    what, do = happened(head, run_url, outcome, undo, after, risen)
     stopped = (f"**What is stopped:** every unattended release of line `{line_id}`, while this issue is open." if holds else
                f"**What is stopped:** NOTHING. Line `{line_id}`'s gate has no `open_action: {KIND}` rule in the factory file, so later merges are still released unattended. Add the rule.")
     nothing = ("**If you do nothing:** nothing more is released on this line without a person starting it." if holds else
@@ -549,10 +471,9 @@ def text(line_id: str, head: str, run_url: str, outcome: str, undo: str | None, 
                       f"**What to do:** {do}", "", release.wrong_mark(line_id, KIND), ""])
 
 
-def again(head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = (), unwatched: str = "",
-          held: str = "") -> str:
+def again(head: str, run_url: str, outcome: str, undo: str | None, after: str | None, risen: tuple = ()) -> str:
     """The comment on an issue that is already open: what happened THIS time, which may not be what the issue says."""
-    what, do = happened(head, run_url, outcome, undo, after, risen, unwatched, held)
+    what, do = happened(head, run_url, outcome, undo, after, risen)
     return "\n".join(["**It happened again.** This time:", "", *what, f"**What to do:** {do}"])
 
 
@@ -620,7 +541,7 @@ class Stopped(Exception):
 
 
 class Guard:
-    """From just before an undo is decided until the issue and the final notice are written (v0.124.0). GitHub stops a
+    """v0.124.0: from just before an undo is decided until the issue and the final notice are written. GitHub stops a
     job it cancels, or whose time is up, by signalling it and ending it a few seconds later. Inside `run` (the undo, the
     look after it) a signal ends that command at once (STOPPED); anywhere else it is only noted, so that the issue and
     the notice are written in those seconds and say what is known. The handlers before are put back on the way out."""
@@ -666,81 +587,6 @@ class Guard:
             self.armed = False
 
 
-def undone_before(gh, run_id: str, attempt: int, line_id: str) -> bool | None:
-    """Did an earlier attempt of this run start an undo (its notice that an undo was starting, or that the watch
-    undid, or that the undo did not finish)? None when that cannot be read."""
-    jobs = every_job(gh, run_id)
-    if jobs is None:
-        return None
-    if any(type(job.get("id")) is not int or type(job.get("run_attempt")) is not int for job in jobs):
-        return None                                       # (a job whose attempt cannot be read: not known)
-    try:
-        for job in jobs:
-            if job["run_attempt"] >= attempt:
-                continue
-            notes = gh.get(f"check-runs/{job['id']}/annotations?per_page=50")
-            if not isinstance(notes, list):
-                return None
-            for note in notes:
-                said = str((note or {}).get("message") or "").strip()
-                title = (note or {}).get("title")
-                if not said.startswith(f"line={line_id} "):
-                    continue
-                if title == UNDOING or (title == NOTICE and re.search(r"outcome=(undone|undo-failed)\b", said)):
-                    return True
-    except Exception:  # noqa: BLE001
-        return None
-    return False
-
-
-def released_at(gh, run_id: str, job: str, line_id: str) -> str | None:
-    """When run `run_id` last released, for a watch that is one of its own jobs (v0.124.0): with `job`, the latest
-    `completed_at` of that job where it succeeded, in any attempt; without, that of the gate's go job for this line in
-    the latest attempt in which the gate said go (release.went). None when that cannot be read, or there is none:
-    never from any other job, which may have run long after the release (an earlier attempt's watch, say)."""
-    jobs = every_job(gh, run_id)
-    if jobs is None:
-        return None
-    if job:
-        times = [stamp(j.get("completed_at")) for j in jobs if j.get("name") == job and j.get("conclusion") == "success"]
-    else:
-        go = " / " + release.go_job(line_id)
-        times = [stamp(j.get("completed_at")) for of_one in by_attempt(jobs) if release.went(of_one, line_id)
-                 for j in of_one if str(j.get("name") or "").endswith(go) and j.get("conclusion") == "success"]
-    times = [t for t in times if t]
-    return max(times) if times else None
-
-
-def unwatched(env, args, gh, why: str) -> int:
-    """A release that may have just gone out is not watched: told in the `watch-failed` issue, which holds the line,
-    with the notice `lost`; never refused in silence."""
-    number = tell(env, args.line, lambda head, run_url, holds=True: text(args.line, head, run_url, LOST, None, None, (), holds, unwatched=why),
-                  lambda head, run_url: again(head, run_url, LOST, None, None, (), unwatched=why), gh)
-    print(f"A person is told in issue #{number}." if number else "**The issue that tells a person could not be written.**")
-    print(f"::notice title={NOTICE}::line={args.line} outcome=lost", flush=True)
-    return 1
-
-
-UNDATED = "when the release was made could not be read"
-
-
-def too_old(gh, path, field: str, now, found=None) -> str:
-    """For a re-run of the watch: why it is too late to watch ("" when it is not). The time is that of `field` in
-    GitHub's account of `path` (or `found`, already read); later than RECENT minutes ago, or not to be read, is too
-    late: a watch must never look at, conclude on or undo anything on the strength of a release long past."""
-    try:
-        run = found if found is not None else gh.get(path)
-        when = stamp(run.get(field)) if isinstance(run, dict) else None
-    except Exception:  # noqa: BLE001
-        when = None
-    if not when:
-        return UNDATED
-    age = now() - datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
-    if age > datetime.timedelta(minutes=RECENT):
-        return f"the release was made {int(age.total_seconds() // 60)} minutes ago, longer than the {RECENT} minutes in which a watch may start"
-    return ""
-
-
 def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock=time.monotonic, sleep=time.sleep, gh=None, count=read_counts,
          now=lambda: datetime.datetime.now(datetime.timezone.utc)) -> int:
     parser = argparse.ArgumentParser(description="Watch the live system after a release; undo the release if it goes wrong.")
@@ -758,8 +604,7 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
     parser.add_argument("--check-seconds", type=int, default=120, help="how long one look may take")
     parser.add_argument("--undo-seconds", type=int, default=900, help="how long the undo may take")
     parser.add_argument("--release-run", default=None, help="when the watch runs in a workflow of its own: the id of the release run to watch (given empty, nothing is watched)")
-    parser.add_argument("--release-job", default="", help="the name of your job that does the releasing: with --release-run the run is watched if that job "
-                        "succeeded; in either form it is the job whose success counts a later run as a release before an undo")
+    parser.add_argument("--release-job", default="", help="with --release-run: the name of your job that does the releasing; the run is watched if that job succeeded")
     args = parser.parse_args(argv)
     env = dict(os.environ) if env is None else env
     if not release_gate.LINE_ID.fullmatch(args.line):
@@ -772,39 +617,18 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
               "--rate-floor under 1, --rate-multiple 1 or more).", file=sys.stderr)
         return 2
     of = line = branch = None
-    again_run = str(env.get("GITHUB_RUN_ATTEMPT") or "1") != "1"      # v0.124.0: a re-run of the watch's job
     if args.release_run is None:
         # A mistyped --line would otherwise be found only when the watch fails and its issue cannot be written.
         try:
-            gh, _, line, branch = release.setup(env, args.line, gh=gh)
+            release.setup(env, args.line, gh=gh)
         except release_gate.GateError as e:
             print(f"The factory file does not bear this watch out: {release.one(e)}", file=sys.stderr)
             return 2
         except Exception as e:  # noqa: BLE001  not being able to read it now is no reason not to watch
             print(f"(the factory file could not be read before the watch: {type(e).__name__}; watching all the same)", flush=True)
-        if args.release_job:
-            # v0.124.0: the job named must be one of this run's, or nothing said about releases can be trusted
-            own = every_job(gh, env.get("GITHUB_RUN_ID") or "") if gh is not None else None
-            if own is None or not any(j.get("name") == args.release_job for j in own):
-                why = ("this run's jobs could not be read, so whether `--release-job` names one of them could not be told" if own is None else
-                       "`--release-job` names no job of this run")
-                print(f"{why[0].upper() + why[1:]}. NOTHING IS BEING WATCHED; a person is told, and the line is held.", file=sys.stderr)
-                return unwatched(env, args, gh, why + ", so the watch did not look")
-        if again_run:
-            # v0.124.0: dated from when this run last released (its releasing job, or its last job that succeeded, in
-            # whichever attempt ran it), not from when the run was made: "Re-run all jobs" releases again, and that
-            # fresh release is watched; a re-run of the watch alone, long after, is not
-            when = released_at(gh, env.get("GITHUB_RUN_ID") or "", args.release_job, args.line) if gh is not None else None
-            if when is None:
-                print("This is a re-run of the watch, and when this run last released could not be told. NOTHING IS BEING WATCHED; "
-                      "a person is told, and the line is held.", file=sys.stderr)
-                return unwatched(env, args, gh, "this run was run again, and when it last released could not be told (from `--release-job`, "
-                                 "or without it from the gate's go job), so the watch did not look")
-            age = now() - datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
-            if age > datetime.timedelta(minutes=RECENT):
-                print(f"This is a re-run of the watch alone, and this run last released {int(age.total_seconds() // 60)} minutes ago, longer than the "
-                      f"{RECENT} minutes in which a watch may start. NOTHING IS BEING WATCHED: nothing was released again, so nothing is held.", file=sys.stderr)
-                return 1
+    if args.release_job and args.release_run is None:
+        print("--release-job goes with --release-run.", file=sys.stderr)
+        return 2
     if args.release_run is not None:
         # Started by the release workflow's own job, or by anyone else who may start a workflow by hand: everything
         # is proved first (prove). Started by GitHub when the release workflow finished (the wiring before 0.91.0):
@@ -829,14 +653,6 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
                     return code
             else:
                 released_by = gh.get(f"actions/runs/{args.release_run}")
-                if again_run:                       # v0.124.0: a re-run long after the release looks at nothing
-                    stale = too_old(gh, None, "updated_at", now, released_by)
-                    if stale == UNDATED:
-                        print(f"This is a re-run of the watch, and {stale}. NOTHING IS BEING WATCHED; a person is told, and the line is held.", file=sys.stderr)
-                        return unwatched(env, args, gh, "the watch was run again, and when the release was made could not be read, so the watch did not look")
-                    if stale:
-                        print(f"This is a re-run of the watch, and {stale}. NOTHING IS BEING WATCHED.", file=sys.stderr)
-                        return 1
                 of = the_release(gh, line, branch, args.release_run, args.release_job, released_by)
         except Exception as e:  # noqa: BLE001  nothing is known about the release, so nothing is watched: the run fails, which is how a person sees it
             print(f"The release to watch could not be read ({type(e).__name__}: {release.one(e)}). NOTHING IS BEING WATCHED.", file=sys.stderr)
@@ -881,29 +697,16 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
             undo = after = None
         else:
             undo = after = None
-            held_why = ""
             if outcome == WENT_WRONG and args.undo.strip():
-                # v0.124.0: the watch undoes by itself only when it positively knows that the release it watched is still the
-                # one live for its line. Whenever that cannot be told, it does not undo, and a person is told why.
-                number = of["number"] if of else int(env["GITHUB_RUN_NUMBER"]) if str(env.get("GITHUB_RUN_NUMBER") or "").isdigit() else None
-                attempt = int(env["GITHUB_RUN_ATTEMPT"]) if str(env.get("GITHUB_RUN_ATTEMPT") or "1").isdigit() and env.get("GITHUB_RUN_ATTEMPT") else 1
-                prior = undone_before(gh, env.get("GITHUB_RUN_ID") or "", attempt, args.line) if attempt > 1 and gh is not None else (None if attempt > 1 else False)
-                if prior is not False:
-                    state, unsure = UNKNOWN, ("an earlier attempt of this run already ran the undo, and running it again could put back an older version still"
-                                              if prior else "whether an earlier attempt of this run already ran the undo could not be read")
-                elif number is None or not line or not line.get("workflow") or gh is None:
-                    state, unsure = UNKNOWN, ("the line names no release `workflow` in the factory file, so later releases could not be looked for"
-                                              if line is not None and gh is not None and number is not None and not line.get("workflow") else
-                                              "the factory file, or this run's number, could not be read, so later releases could not be looked for")
-                else:
-                    state, unsure = later_release(gh, line, branch, number, args.release_job)
-                if state == RELEASED:
+                again_since = False
+                if of:
+                    try:
+                        again_since = released_since(gh, line, branch, of["number"], args.release_job)
+                    except Exception as e:  # noqa: BLE001  a release known to be wrong is the surer harm: undo
+                        print(f"Whether the line has been released again since could not be found out ({type(e).__name__}); undoing.", flush=True)
+                if again_since:
                     print("The release has gone wrong, but the line has been released again since. The undo is NOT run.", flush=True)
                     undo = SKIPPED
-                elif state == UNKNOWN:
-                    print(f"The release has gone wrong, but whether it is still the one live could not be told: {unsure}. The undo is NOT run; "
-                          "a person decides.", flush=True)
-                    undo, held_why = HELD, unsure
                 else:
                     print("The release has gone wrong. Running the undo.", flush=True)
                     # v0.124.0: said before the undo starts, so that a job lost part-way is read as an undo that did not finish
@@ -913,12 +716,11 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
                     after = (guard.run(look, args.check, args.check_seconds) if args.check.strip() else NOT_CHECKED) if undo != STOPPED else None
                     after = None if after == STOPPED else after
                     print(f"after the undo: {after}", flush=True)
-            number = tell(env, args.line, lambda head, run_url, holds=True: text(args.line, head, run_url, outcome, undo, after, why, holds, held=held_why),
-                          lambda head, run_url: again(head, run_url, outcome, undo, after, why, held=held_why), gh, of)
+            number = tell(env, args.line, lambda head, run_url, holds=True: text(args.line, head, run_url, outcome, undo, after, why, holds),
+                          lambda head, run_url: again(head, run_url, outcome, undo, after, why), gh, of)
             words = "WENT WRONG" if outcome == WENT_WRONG else "COULD NOT WATCH"
             what = ("nothing was undone (no undo command)" if outcome == WENT_WRONG and undo is None else
                     "nothing was undone: the line has been released again since" if undo == SKIPPED else
-                    f"nothing was undone: whether this release is still the one live could not be told ({held_why}); a person decides" if undo == HELD else
                     "the undo was started and the job was stopped before it ended: what is live now is not known" if undo == STOPPED else
                     f"the undo {'finished' if undo == WELL else 'DID NOT FINISH'}; afterwards the live system was: {after}" if outcome == WENT_WRONG else
                     "the live system could not be looked at; nothing was undone")
@@ -927,8 +729,7 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
         print(said)
         # One line GitHub keeps beside the job, which the record reads back (events.py): what the watch concluded.
         ended = ("well" if outcome == FINE else "lost" if outcome == LOST else
-                 "not-undone" if undo is None else "superseded" if undo == SKIPPED else "undo-held" if undo == HELD else
-                 "undone" if undo == WELL else "undo-failed")     # (STOPPED: undo-failed)
+                 "not-undone" if undo is None else "superseded" if undo == SKIPPED else "undone" if undo == WELL else "undo-failed")
         print(f"::notice title={NOTICE}::line={args.line} outcome={ended}" + (f" run={of['id']}" if of else ""), flush=True)
         if env.get("GITHUB_STEP_SUMMARY"):
             with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:

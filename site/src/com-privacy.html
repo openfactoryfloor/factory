@@ -25,28 +25,40 @@ description: Who is responsible for your data, what the hosted service, the inte
 <li><strong>If our setup app could not be removed</strong> after a press, the number of that installation and the GitHub name of the account it is on, kept for up to 30 days so that we can check again.</li>
 <li><strong>Short-lived counts</strong> (how many sign-ins, presses and checks were begun in an hour, some of them under your GitHub number) so that the service can keep to its limits. They are deleted by themselves within a few hours.</li>
 </ul>
-<p><strong>What we never keep:</strong></p>
+<p><strong>What the account pages never keep</strong> (the factory floor is different: below):</p>
 <ul>
 <li><strong>Your GitHub sign-in.</strong> The access GitHub gives us when you sign in or press a button is used within that one request, then handed back to GitHub to be cancelled. It is never stored or logged.</li>
 <li><strong>Your AI credential.</strong> You keep it as a secret in your own GitHub repository. We never ask for it, see it or store it.</li>
 <li><strong>Your code.</strong> We read some of your repository's files through GitHub when a page needs them (such as the factory's own settings file), but we do not keep copies of your code.</li>
-<li><strong>Your IP address.</strong> The service does not read, keep or log it, and the access logs that the hosting could keep are not turned on.</li>
+<li><strong>Your IP address.</strong> The account pages do not read, keep or log it, and the access logs that their hosting could keep are not turned on.</li>
 </ul>
-<p><strong>The service's own log</strong> holds only fixed words saying what happened (such as "added" or "refused"), GitHub's numbers for the repository and its owner, and the answer given: never a name, an IP address, a cookie or a sign-in. Amazon Web Services adds its own lines for each run (when it started and ended, and how long it took). Each line is deleted 30 days after it is written.</p>
-<p><strong>Cookies.</strong> The account pages set three cookies, all needed for signing in, and nothing else: no analytics or advertising cookies.</p>
+<p><strong>The account pages' own log</strong> holds only fixed words saying what happened (such as "added" or "refused"), GitHub's numbers for the repository and its owner, and the answer given: never a name, an IP address, a cookie or a sign-in. Amazon Web Services adds its own lines for each run (when it started and ended, and how long it took). Each line is deleted 30 days after it is written.</p>
+<p><strong>Cookies.</strong> The account pages and the factory floor set only cookies needed for signing in: no analytics or advertising cookies. The account pages set three:</p>
 <ul>
 <li><code>__Host-signup</code>: a random number that keeps you signed in, for at most a day.</li>
 <li><code>__Host-signup-attempt</code>: a random number that ties GitHub's answer to the browser that asked, while you sign in, for 10 minutes.</li>
 <li><code>__Host-signup-before</code>: the word "yes", the same for everybody, saying only that this browser has signed in before, so that it can be signed in again by itself. It lasts 90 days from your last sign-in and is removed when you sign out.</li>
 </ul>
-<p><strong>The factory floor.</strong> A project's factory floor has a sign-in of its own with GitHub. While you are signed in there it keeps your GitHub name and your GitHub sign-in, locked with a key only it can use, for up to a week; and, to limit how often sign-ins can be begun, a scrambled form (a hash) of your IP address, for ten minutes. For each project it keeps a history of what went along its line, such as pull request titles and what was reviewed, sent back or merged, which can include the GitHub names of the people involved. That history is not deleted when a project is removed from your factory: ask us, and we will delete it.</p>
+<p>Your project's factory floor sets its own:</p>
+<ul>
+<li><code>__Host-factory_session</code>: a random number that keeps you signed in there, for as long as that sign-in lasts (up to a week).</li>
+<li><code>__Host-factory_signin</code>: a random number that ties GitHub's answer to the browser that asked, while you sign in, for 10 minutes.</li>
+<li><code>__Host-factory_auto</code>, only where the factory floor signs people in by itself: a fixed word, the same for everybody, saying whether this browser may be sent to GitHub to sign in by itself now; for at most a week.</li>
+</ul>
+<p><strong>The factory floor.</strong> Your project's factory floor has a sign-in of its own with GitHub, and keeps more than the account pages do:</p>
+<ul>
+<li><strong>While you are signed in there:</strong> your GitHub name and your GitHub sign-in, locked with a key only it can use, for up to a week.</li>
+<li><strong>To limit how often sign-ins can be begun:</strong> a scrambled form (a hash) of your IP address, for ten minutes.</li>
+<li><strong>For each project:</strong> a history of what went along its line, such as pull request titles and what was reviewed, sent back or merged, which can include the GitHub names of the people involved. It is kept with no end date, and is not deleted when a project is removed from your factory. Ask us through <a href="/#register">the form</a>, and we will delete it.</li>
+<li><strong>Its own log:</strong> each line is deleted {{where:floor_log}} after it is written.</li>
+</ul>
 
 <h2 id="form">The form</h2>
 <ul>
 <li><strong>What is sent:</strong> your name, your email address, your project or organisation if you give one, and your message. Nothing is sent until you press the button.</li>
-<li><strong>Where it goes:</strong> it is emailed once, through Amazon SES (Amazon Web Services' email service), to the people who run Open Factory Floor, and is kept in that mailbox. Your email address is set as the one to reply to.</li>
+<li><strong>Where it goes:</strong> it is emailed once, through Amazon SES (Amazon Web Services' email service), to the people who run Open Factory Floor, and is received in our own business email, provided by {{where:mailbox}}. Your email address is set as the one to reply to.</li>
 <li><strong>What it is used for:</strong> to answer you, and nothing else. It is not given to anybody, sold, or added to any other list.</li>
-<li><strong>What is not kept:</strong> nothing else is stored, apart from a count of how many messages the form has sent this hour and today (so that it can stop at a limit), which holds nothing about you and is removed by itself within a few days. The small program that sends the email keeps no copy, and its log records only that a message of a certain size was sent, or why one was not: never your message, and never an email address.</li>
+<li><strong>What is not kept:</strong> nothing else is stored, apart from a count of how many messages the form has sent this hour and today (so that it can stop at a limit), which holds nothing about you and is removed by itself within a few days. The small program that sends the email keeps no copy, and its log records only that a message of a certain size was sent, or why one was not: never your message, and never an email address. Each line of that log is deleted 90 days after it is written.</li>
 <li><strong>To have it removed:</strong> send another message through the form, from the same email address, asking for that, and we will delete what we hold.</li>
 </ul>
 
@@ -70,18 +82,28 @@ description: Who is responsible for your data, what the hosted service, the inte
 
 <h2 id="others">Who else handles it</h2>
 <ul>
-<li><strong>Amazon Web Services</strong> hosts the service and the sites for us, and sends the form's email. It acts on our instructions. The account pages, and what they keep, are in Amazon's London region (United Kingdom). The sites are delivered from Amazon's locations around the world, nearest to whoever asks.</li>
-<li><strong>GitHub</strong> is where you sign in, and where everything we do for you is done. GitHub decides for itself what it keeps about your GitHub account, under its own privacy statement; it is not acting for us. GitHub is based in the United States.</li>
+<li><strong>Amazon Web Services</strong> hosts the service and the sites for us, and sends the form's email. It acts on our instructions.</li>
+<li><strong>{{where:mailbox}}</strong> provides our business email, where the form's messages are received.</li>
+<li><strong>GitHub</strong> is where you sign in, and where everything we do for you is done. GitHub decides for itself what it keeps about your GitHub account, under its own privacy statement; it is not acting for us.</li>
 <li><strong>Your AI provider</strong> is your own choice and your own relationship. The automatic reviewer runs in your own GitHub repository with your own credential, so what it sends to your AI provider goes from GitHub to them, not through us.</li>
 </ul>
 <p>We do not sell personal data, and we do not give it to anybody else, unless the law requires us to.</p>
+
+<h2 id="where">Where it is held, and outside the UK</h2>
+<ul>
+<li><strong>The account pages</strong>, and all they keep and log: Amazon's London region (United Kingdom).</li>
+<li><strong>The factory floor's</strong> sign-ins, histories and log: {{where:floor}}.</li>
+<li><strong>The form's</strong> function, its counts, its log and the sending of its email: {{where:form}}.</li>
+<li><strong>The sites'</strong> pages and their access logs: {{where:sites}}. But the sites are delivered through Amazon's network of locations around the world, from whichever is nearest to you, so your IP address and the other details of each request are handled outside the UK when the location that serves you is.</li>
+<li><strong>GitHub</strong> is in the United States. When you sign in with GitHub, or we act on your GitHub for you, what GitHub handles is handled by GitHub, in the United States and wherever else it works, under its own terms.</li>
+</ul>
 
 <h2 id="rights">Your rights</h2>
 <p>You can ask us for a copy of what we hold about you, to correct it, to delete it, to limit what we do with it, to object to what we do with it on the basis of our legitimate interests, and to have it in a form you can take elsewhere. To ask, use <a href="/#register">the form</a>, and say that it is about your data. You can remove your projects and sign out on the account pages at any time, and remove our GitHub App from your GitHub account's settings.</p>
 <p>If you are unhappy with how we have used your data, you can complain to the Information Commissioner's Office, the UK's data protection regulator: <a href="https://ico.org.uk/make-a-complaint/" rel="noopener">ico.org.uk/make-a-complaint</a>. We would like the chance to put it right first.</p>
 
 <h2 id="changes">Changes to this notice</h2>
-<p>When what we keep changes, this notice changes first. This version takes effect on {{provider:dated}}.</p>
+<p>When what we keep changes, this notice changes first. This version takes effect on {{provider:dated}}, and applies from the day you first use the service or the sites if that is earlier.</p>
 
 <p><a href="/">Back to hosted floors</a> · <a href="/terms/">Terms of use</a> · <a href="{{org}}">The open-source project</a></p>
 </article>

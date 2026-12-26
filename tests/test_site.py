@@ -183,7 +183,7 @@ class Built(unittest.TestCase):
             self.assertIn('property="og:title"', text, name)
             self.assertIn('<html lang="en-GB">', text, name)
             self.assertEqual(text.count("<h1"), 1, f"{site}/{name}: one main heading")
-            if name == "404.html" or (site == "com" and name in LEGAL and build.provider_is_draft()):
+            if name == "404.html" or (site == "com" and name in LEGAL and build.legal_is_draft()):
                 self.assertIn('content="noindex"', text)
                 self.assertNotIn('rel="canonical"', text)
                 if name in LEGAL:
@@ -1018,6 +1018,9 @@ class Privacy(unittest.TestCase):
 FILLED = {"name": "Example Provider Ltd", "address": "1 Example Street, Exampletown, EX1 1EX", "number": "00000000",
           "registered": "England and Wales", "dated": "1 January 2027"}
 UNFILLED = {key: f"{build.PLACEHOLDER}: {key}" for key in FILLED}
+WHERE = {"sites": "Example region one", "form": "Example region two", "floor": "Example region three", "floor_log": "21 days",
+         "mailbox": "Example Mail Ltd"}
+WHERE_UNFILLED = {key: f"{build.PLACEHOLDER}: {key}" for key in WHERE}
 
 
 class Legal(unittest.TestCase):
@@ -1027,8 +1030,9 @@ class Legal(unittest.TestCase):
     def text(self, sites, name):
         return html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", sites["com"][name].decode())))
 
-    def build_with(self, provider):
-        with tempfile.TemporaryDirectory() as out, mock.patch.dict(build.PROVIDER, provider):
+    def build_with(self, provider, where=None):
+        where = WHERE if where is None else where
+        with tempfile.TemporaryDirectory() as out, mock.patch.dict(build.PROVIDER, provider), mock.patch.dict(build.HOSTED_AT, where):
             return build.build(pathlib.Path(out))
 
     def test_every_page_of_both_sites_links_to_both(self):
@@ -1062,17 +1066,33 @@ class Legal(unittest.TestCase):
         import io
         for provider, drafts in ((UNFILLED, True), (FILLED, False)):
             said, printed = io.StringIO(), io.StringIO()
-            with tempfile.TemporaryDirectory() as out, mock.patch.dict(build.PROVIDER, provider), contextlib.redirect_stderr(said), contextlib.redirect_stdout(printed):
+            with tempfile.TemporaryDirectory() as out, mock.patch.dict(build.PROVIDER, provider), mock.patch.dict(build.HOSTED_AT, WHERE), contextlib.redirect_stderr(said), contextlib.redirect_stdout(printed):
                 self.assertEqual(build.main(["--out", out]), 0)
             self.assertEqual("DRAFT: the .com's terms of use and privacy notice were built as drafts" in said.getvalue(), drafts)
 
-    def test_as_published_the_pages_are_final(self):
-        """PROVIDER is filled in (26 December 2026): the pages published from main say no DRAFT and are indexed."""
+    def test_where_things_are_held_unfilled_keeps_the_pages_drafts(self):
+        sites = self.build_with(FILLED, {**WHERE, "floor": WHERE_UNFILLED["floor"]})
+        for name in LEGAL:
+            self.assertIn("DRAFT: not yet in force", sites["com"][name].decode(), name)
+        text = self.text(sites, "privacy/index.html")
+        self.assertIn(f"sign-ins, histories and log: {build.PLACEHOLDER}: floor", text)
+
+    def test_where_things_are_held_is_said(self):
+        text = self.text(self.build_with(FILLED), "privacy/index.html")
+        for words in ("Amazon's London region (United Kingdom)", "sign-ins, histories and log: Example region three",
+                      "the sending of its email: Example region two", "pages and their access logs: Example region one",
+                      "handled outside the UK", "GitHub is in the United States", "provided by Example Mail Ltd",
+                      "each line is deleted 21 days after it is written", "__Host-factory_session", "__Host-factory_signin"):
+            self.assertIn(words, text)
+        with self.assertRaisesRegex(build.Broken, "HOSTED_AT in site/build.py has no nowhere"):
+            build.Filler(build.Guides(), {}, {}, {})("x.html", "{{where:nowhere}}")
+
+    def test_as_published_the_provider_is_filled_in(self):
+        """PROVIDER is filled in (26 December 2026). The pages are final once HOSTED_AT is too."""
         self.assertFalse(build.provider_is_draft())
         for name in LEGAL:
             page = built()["com"][name].decode()
-            self.assertNotIn("DRAFT", page, name)
-            self.assertIn(f'<link rel="canonical" href="{build.COM}/{name[: -len("index.html")]}">', page, name)
+            self.assertEqual("DRAFT" in page, build.legal_is_draft(), name)
             self.assertIn("hosted service is provided by Compton Media Limited, a company registered in England and Wales with company number 05149929",
                           self.text(built(), name), name)
 

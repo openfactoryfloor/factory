@@ -181,9 +181,13 @@ class WatchNotice(unittest.TestCase):
             env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "88"}
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 watch.main(["--line", "api", "--check", "c", *more], env, look, clock, clock.sleep, ReleaseHub(rules=WATCH_RULES))
-            line = [x for x in out.getvalue().split("\n") if x.startswith("::notice ")]
+            # (v0.124.0: an undo is also said to be starting, in a notice of its own title, before it starts)
+            line = [x for x in out.getvalue().split("\n") if x.startswith(f"::notice title={watch.NOTICE}::")]
             self.assertEqual(line, [f"::notice title={watch.NOTICE}::line=api outcome={said}"])
             self.assertTrue(events.WATCH_SAID.match(line[0].split("::", 2)[2]))
+            undoing = [x for x in out.getvalue().split("\n") if x.startswith(f"::notice title={watch.UNDOING}::")]
+            self.assertEqual(undoing, [f"::notice title={watch.UNDOING}::line=api outcome=undoing"] if "--undo" in more and said != "not-undone" else [])
+            self.assertTrue(all(events.WATCH_SAID.match(x.split("::", 2)[2]) for x in undoing))
 
 
 class InTheReport(unittest.TestCase):

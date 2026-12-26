@@ -56,7 +56,7 @@ A job in your release workflow, after production. It needs whatever your two com
   watch:
     needs: production
     runs-on: ubuntu-latest
-    timeout-minutes: 60                                  # --minutes plus the undo's time (--undo-seconds, 15 minutes unless said) plus ten: if GitHub stops the job, nothing is undone and nobody is told
+    timeout-minutes: 60                                  # --minutes plus the undo's time (--undo-seconds, 15 minutes unless said) plus ten: if GitHub stops the job while it looks, nothing is undone and nobody is told
     permissions: {contents: read, issues: write}
     steps:
       - uses: actions/checkout@<commit>                     # your own repository, for your two scripts
@@ -106,6 +106,9 @@ The issue says what happened, whether the release was undone, whether the live s
 - **The check's token.** Your commands run with the job's environment, the GitHub token included, as any step of your own would.
 - **If the issue cannot be written** the job still fails, and the run's summary says so.
 - **The watch leaves one notice on its job** (`factory-watch`), saying how it ended. The record reads it back, so that a release the watch undid is recorded as undone.
+- **An undo is said to be starting before it starts** (from 0.124.0): a notice of its own, `factory-watch-undoing`. From then until the issue and the watch's final notice are written, a stop that GitHub signals (a cancel, or the job's time limit: GitHub signals first and ends the job a few seconds later) is caught. During the undo it ends the undo's wait at once, and the issue says "The undo was started, and the job was stopped before it ended (cancelled, or out of time). What is live now is NOT KNOWN", with the notice `undo-failed`. During the look after the undo, that look is given up, and the issue says the release was undone and whether the live system is well now could not be told. While the issue is being written, the stop is only noted, so the writing goes on. **What is guaranteed:** if the issue and the notice can be written in the few seconds GitHub leaves, they are; if the machine is lost, or GitHub ends the job before they are written, the record still reads the notice that the undo was starting as an undo that did not finish. So an undo, once begun, is never read as "nothing was undone". Only those last cases leave no issue: look at a watch run that ends without one. This changes nothing about when the watch undoes.
+
+**A shorter watch costs less** on a private repository, where the watch's job is billed for every minute it holds its machine. Thirty minutes, the starter's, is about 31 to 35 billed minutes for each release; fifteen about 16 to 19; ten about 11 to 14 ([minutes](COST.md#minutes)). `--every` alone saves nothing: the machine is held throughout. A short watch catches what breaks at once, and misses what takes time to show (a nightly job, failures that build up slowly, a cache that runs out). With `--counts` a short watch sees fewer calls, so a rise may not reach `--min-errors` in time: lower it with the minutes. Keep 30 or more where faults take time to show.
 
 ## A workflow of its own
 

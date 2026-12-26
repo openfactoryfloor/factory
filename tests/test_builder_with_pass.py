@@ -359,7 +359,9 @@ class TheMergersPass(unittest.TestCase):
         names = [one.get("name", "") for one in steps]
         asking = steps[names.index("Ask GitHub to merge by itself, where the factory file says so (the builder's account)")]
         self.assertEqual(asking["if"], "steps.pass.outputs.given != 'no'")
-        self.assertEqual(names.index("Ask GitHub to merge by itself, where the factory file says so (the builder's account)"), len(steps) - 1)
+        # the last of the merger's own steps; after it only v0.123.0's ask for an update, which sets nothing
+        self.assertEqual(names.index("Ask GitHub to merge by itself, where the factory file says so (the builder's account)"), len(steps) - 2)
+        self.assertIn("factory.update_ask", steps[-1]["run"])
 
 
 class Redirect(http.server.BaseHTTPRequestHandler):

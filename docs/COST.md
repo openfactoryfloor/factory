@@ -114,6 +114,8 @@ On a public repository GitHub's standard machines cost nothing. On a private one
 | **Gate and merger alone** | **2,160** | **60** | |
 | **Every starter** | **about 3,000 to 3,200** | **about 155 to 185** | |
 
+**Asking for updates** (`update_address` in `factory-merger-with-pass.yml`, from v0.123.0; [merging](MERGING.md#asking-for-updates)) is one more step in the merger's own scheduled job, not a job or run of its own. It adds no billed job and nothing to the figures above, only a few seconds within that job's minute. With `update_address` empty, as in the starter, the step does not run.
+
 **For each version of an ordinary change** (a pull request opened or pushed to, the automatic reviewer passing it, merging by itself on). Billed jobs, each at least a minute:
 
 | Workflow | Before 0.122.0 | From 0.122.0 |

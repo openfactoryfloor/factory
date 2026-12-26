@@ -50,6 +50,7 @@ jobs:
     uses: openfactoryfloor/factory/.github/workflows/merger-with-pass.yml@COMMIT
     with:
       token_address: https://HOST/PATH     # written here, never taken from a run's inputs
+      update_address: ""                   # optional (v0.123.0): an address that opens updates of your factory's files for you; empty asks nothing
       pr: ${{ inputs.pr }}
       sweep: ${{ github.event_name == 'schedule' }}
     secrets:

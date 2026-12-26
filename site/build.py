@@ -4,7 +4,8 @@
     python3 site/build.py [--out site/out]
 
 writes `site/out/org/` (openfactoryfloor.org: what it is, how to start, every guide, how to contribute) and
-`site/out/com/` (openfactoryfloor.com: hosted floors are coming, and a form to say you are interested).
+`site/out/com/` (openfactoryfloor.com: the hosted service, the way to its account pages, a form to write to us, and its terms of use and
+privacy notice).
 
 The guides are made from docs/*.md and README.md in this repository at the time of the build, so there is one copy of
 each to keep right. A link between guides becomes a link between the site's pages; a link to any other file of the
@@ -38,6 +39,7 @@ SRC = HERE / "src"
 NAME = "Open Factory Floor"
 ORG, COM = "https://openfactoryfloor.org", "https://openfactoryfloor.com"
 REPO = "https://github.com/openfactoryfloor/factory"
+ACCOUNT = "https://account.openfactoryfloor.com"           # the hosted service's account pages: sign in with GitHub, add projects
 BRANCH = "main"
 MAKERS = "https://theaiengineers.co.uk"
 CREDIT = (f'{NAME} is an open-source project created by <a href="{MAKERS}" rel="noopener">The AI Engineers</a> for the community.')
@@ -50,11 +52,11 @@ LEFT_OUT = {"EARLY_REVIEW_HISTORY.md"}                   # kept in the repositor
 # to make them final. A block filled in part stops the build.
 PLACEHOLDER = "TO BE FILLED"
 PROVIDER = {
-    "name": f"{PLACEHOLDER}: the provider's legal name",
-    "address": f"{PLACEHOLDER}: the provider's registered address",
-    "number": f"{PLACEHOLDER}: the provider's company number",
-    "registered": f"{PLACEHOLDER}: where the company is registered (for example, England and Wales)",
-    "dated": f"{PLACEHOLDER}: the date these pages take effect",
+    "name": "Compton Media Limited",
+    "address": "52A St John Street, Ashbourne, Derbyshire, DE6 1GH, United Kingdom",
+    "number": "05149929",
+    "registered": "England and Wales",
+    "dated": "12 January 2027",
 }
 DRAFT_NOTICE = ('<div class="wrap"><aside class="note" id="draft" aria-labelledby="draft-title"><span class="mk work" aria-hidden="true"></span>'
                 '<div><h2 id="draft-title">DRAFT: not yet in force</h2><p>This page is a draft. Who provides the service, its registered '
@@ -334,7 +336,7 @@ def top(site: str, path: str) -> str:
         tag = ""
     else:
         ways = []
-        aside = f'<li><a href="{ORG}/">The open-source project</a></li><li><a class="button primary small" href="/#register">Register interest</a></li>'
+        aside = f'<li><a href="{ORG}/">The open-source project</a></li><li><a href="/#register">Write to us</a></li><li><a class="button primary small" href="{ACCOUNT}">Sign in with GitHub</a></li>'
         tag = '<span class="tag">Hosted</span>'
     items = []
     for href, words in ways:
@@ -787,10 +789,10 @@ class Filler:
 <div class="field"><label for="f-name">Your name</label><input id="f-name" name="name" type="text" autocomplete="name" required maxlength="120"></div>
 <div class="field"><label for="f-email">Your email address</label><input id="f-email" name="email" type="email" autocomplete="email" required maxlength="200" inputmode="email"></div>
 <div class="field"><label for="f-org">Project or organisation <span class="hint">(if you like)</span></label><input id="f-org" name="organisation" type="text" autocomplete="organization" maxlength="200"></div>
-<div class="field"><label for="f-message">What would you use a hosted floor for?</label><textarea id="f-message" name="message" required maxlength="5000" rows="5"></textarea></div>
+<div class="field"><label for="f-message">Your message</label><textarea id="f-message" name="message" required maxlength="5000" rows="5"></textarea></div>
 <div class="trap" aria-hidden="true"><label for="f-website">Leave this empty</label><input id="f-website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
 <p id="needs-script" class="needs-script">This form needs JavaScript to send. Nothing you type is sent anywhere until you press the button.</p>
-<div class="form-end"><button type="submit" disabled>Register my interest</button></div>
+<div class="form-end"><button type="submit" disabled>Send my message</button></div>
 <p id="said" class="said" role="status" aria-live="polite" tabindex="-1"></p>
 </form>"""
 
@@ -914,7 +916,7 @@ def llms_txt(guides: Guides, metas: list[dict]) -> str:
     out += [f"- [{'Home' if m['path'] == '/' else m['title']}]({md(m['path'])}): {m['description']}" for m in ordered]
     out += ["", "## Optional", "",
             f"- [Every guide in one file]({ORG}/llms-full.txt): the Markdown of every guide above, in the same order, each under its own address.",
-            f"- [Hosted floors]({COM}/llms.txt): hosted floors are coming at openfactoryfloor.com, for whoever would rather not run it themselves.", ""]
+            f"- [Hosted floors]({COM}/llms.txt): the hosted service at openfactoryfloor.com, for whoever would rather not run it themselves: sign in with GitHub and add a project, free for now.", ""]
     return "\n".join(out)
 
 
@@ -937,11 +939,11 @@ def com_llms_txt(metas: list[dict]) -> str:
     """The .com's /llms.txt: what this site is, in a few lines, and the way to the .org's."""
     pages = sorted(metas, key=lambda m: m["path"])
     out = [f"# {NAME}: hosted floors", "",
-           f"> openfactoryfloor.com is where hosted floors of {NAME} are coming: a project's factory floor at its own address, signed "
-           "in with GitHub, with nothing to run yourself. For now it is a page with a form to register interest, the terms of use "
-           "of the hosted service, and a privacy notice saying what is kept and why.", "",
+           f"> openfactoryfloor.com is {NAME}'s hosted service: sign in with GitHub at {ACCOUNT}, add a project to your factory, "
+           "and see your project's factory floor, with nothing to run yourself. It is free for now. This site has a form to write to us, "
+           "the terms of use of the hosted service, and a privacy notice saying what is kept and why.", "",
            f"{NAME} itself is free and open source, and runs in your own GitHub repository on GitHub Actions. What it is, how to set "
-           "it up, and every guide are on the open-source site. The form is for a person to send, about their own project.", "",
+           "it up, and every guide are on the open-source site. The form is for a person to send.", "",
            "## The open-source project", "",
            f"- [{NAME} for AI agents]({ORG}/llms.txt): what it is, how to start, and every guide, in Markdown.", "",
            "## This site", ""]

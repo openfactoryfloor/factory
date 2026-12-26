@@ -972,7 +972,7 @@ class Privacy(unittest.TestCase):
     def test_the_page_says_what_is_logged_and_never_that_nothing_is(self):
         page = self.page()
         for words in ("your IP address", "the page asked for", "the page that linked there", "the description your browser or program gives of itself",
-                      "Never cookies", "No cookies", "not shared with anybody or sold", "never joined with messages sent through the form"):
+                      "Never cookies", "No cookies", "not given to anybody or sold", "never joined with messages sent through the form"):
             self.assertIn(words, page)
         for never in ("keep no record", "not switched on", "No analytics,", "neither site collects"):
             self.assertNotIn(never, page)
@@ -1017,6 +1017,7 @@ class Privacy(unittest.TestCase):
 
 FILLED = {"name": "Example Provider Ltd", "address": "1 Example Street, Exampletown, EX1 1EX", "number": "00000000",
           "registered": "England and Wales", "dated": "1 January 2027"}
+UNFILLED = {key: f"{build.PLACEHOLDER}: {key}" for key in FILLED}
 
 
 class Legal(unittest.TestCase):
@@ -1046,9 +1047,7 @@ class Legal(unittest.TestCase):
                 self.assertIn(f"{{{{provider:{key}}}}}", body, (name, key))
 
     def test_unfilled_the_pages_say_draft_and_are_kept_out_of_search(self):
-        if not build.provider_is_draft():
-            self.skipTest("PROVIDER is filled in")
-        sites = built()
+        sites = self.build_with(UNFILLED)
         for name in LEGAL:
             page = sites["com"][name].decode()
             self.assertIn('<h2 id="draft-title">DRAFT: not yet in force</h2>', page, name)
@@ -1058,15 +1057,24 @@ class Legal(unittest.TestCase):
             self.assertNotIn("/" + name[: -len("index.html")] + "<", sites["com"]["sitemap.xml"].decode(), name)
         self.assertNotIn("DRAFT", sites["com"]["index.html"].decode())
 
-    def test_the_build_says_when_it_made_drafts(self):
-        if not build.provider_is_draft():
-            self.skipTest("PROVIDER is filled in")
+    def test_the_build_says_when_it_made_drafts_and_only_then(self):
         import contextlib
         import io
-        said, printed = io.StringIO(), io.StringIO()
-        with tempfile.TemporaryDirectory() as out, contextlib.redirect_stderr(said), contextlib.redirect_stdout(printed):
-            self.assertEqual(build.main(["--out", out]), 0)
-        self.assertIn("DRAFT: the .com's terms of use and privacy notice were built as drafts", said.getvalue())
+        for provider, drafts in ((UNFILLED, True), (FILLED, False)):
+            said, printed = io.StringIO(), io.StringIO()
+            with tempfile.TemporaryDirectory() as out, mock.patch.dict(build.PROVIDER, provider), contextlib.redirect_stderr(said), contextlib.redirect_stdout(printed):
+                self.assertEqual(build.main(["--out", out]), 0)
+            self.assertEqual("DRAFT: the .com's terms of use and privacy notice were built as drafts" in said.getvalue(), drafts)
+
+    def test_as_published_the_pages_are_final(self):
+        """PROVIDER is filled in (26 December 2026): the pages published from main say no DRAFT and are indexed."""
+        self.assertFalse(build.provider_is_draft())
+        for name in LEGAL:
+            page = built()["com"][name].decode()
+            self.assertNotIn("DRAFT", page, name)
+            self.assertIn(f'<link rel="canonical" href="{build.COM}/{name[: -len("index.html")]}">', page, name)
+            self.assertIn("hosted service is provided by Compton Media Limited, a company registered in England and Wales with company number 05149929",
+                          self.text(built(), name), name)
 
     def test_filled_in_the_pages_are_final_and_say_who_provides_it(self):
         sites = self.build_with(FILLED)
@@ -1083,7 +1091,7 @@ class Legal(unittest.TestCase):
 
     def test_a_provider_filled_in_part_stops_the_build(self):
         with self.assertRaisesRegex(build.Broken, r"filled in only in part: address, dated, number, registered"):
-            self.build_with({"name": "Example Provider Ltd"})
+            self.build_with({**UNFILLED, "name": "Example Provider Ltd"})
         with self.assertRaisesRegex(build.Broken, r"filled in only in part: number"):
             self.build_with({**FILLED, "number": " "})
 

@@ -1,4 +1,4 @@
-// The "register your interest" form on openfactoryfloor.com. It sends what is typed, as JSON, to this same site
+// The form for writing to us on openfactoryfloor.com. It sends what is typed, as JSON, to this same site
 // (/api/contact, which CloudFront passes to hosting/contact/handler.py), and says in the page what came of it.
 // Nothing typed is put in the page's address, kept in the browser, or sent anywhere else.
 (function () {
@@ -46,7 +46,7 @@
     }).then(function (result) {
       if (result.ok && result.data && result.data.ok === true) {
         form.reset();
-        say("Thank you. Your message was sent, and we will write when hosted floors are ready.", true);
+        say("Thank you. Your message was sent, and we will write back.", true);
       } else {
         var why = result.data && typeof result.data.error === "string" && result.data.error.length < 200 ? result.data.error : "";
         say(why ? "Your message could not be sent, and it was not kept: " + why : failed, false);

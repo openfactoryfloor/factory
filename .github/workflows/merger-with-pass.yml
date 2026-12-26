@@ -36,8 +36,8 @@ on:
         required: true
       update_address:
         description: >-
-          Optional (v0.121.0): an https address that someone hosting your factory gives you, written in your workflow
-          file. In each hourly sweep, once the merger's own work is done, the job's GitHub identity token is sent to it
+          Optional (v0.123.0): an https address that someone hosting your factory gives you, written in your workflow
+          file. In each scheduled sweep (daily in the starter), once the merger's own work is done, the job's GitHub identity token is sent to it
           and it is asked whether an update of your factory's own files is waiting; if one is, the address opens it as a
           pull request, which your own review and tests then judge (docs/MERGING.md, "Asking for updates"). It never fails
           the run. Empty: nothing is asked.
@@ -54,7 +54,7 @@ on:
 permissions: {}
 
 # One at a time for the whole repository, so that a sweep and a run for one pull request never overlap. (GitHub keeps
-# at most one waiting behind the one running; a later one replaces it, and the hourly sweep catches up what that drops.)
+# at most one waiting behind the one running; a later one replaces it, and the daily sweep catches up what that drops.)
 concurrency:
   group: factory-merger-${{ github.repository }}
   cancel-in-progress: false
@@ -144,8 +144,8 @@ jobs:
           if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR" --judged "$RUNNER_TEMP/judged.json"
           elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep --judged "$RUNNER_TEMP/judged.json"
           else python3 -m factory.merger --from-event --judged "$RUNNER_TEMP/judged.json"; fi
-      - name: Ask whether an update of the factory's own files is waiting (the hourly sweep; never fails the run)
-        # v0.121.0, last, after the merger's own work: only in the scheduled sweep, only where `update_address` is written,
+      - name: Ask whether an update of the factory's own files is waiting (the scheduled sweep; never fails the run)
+        # v0.123.0, last, after the merger's own work: only in the scheduled sweep, only where `update_address` is written,
         # and never failing the run. It sends this job's identity token to that address and nowhere else, and is handed
         # nothing: an update, if one is waiting, is opened by the address as a pull request like any other.
         if: ${{ !cancelled() && inputs.sweep && inputs.update_address != '' }}

@@ -638,8 +638,11 @@ def green_only(gh, listed: list, merger, env=None) -> list:
 
 
 def sweep_hour(env) -> int:
-    """The hour of the sweep's rotation (v0.120.3: one for both steps of a run, the judging step's, kept in its file)."""
-    return int(env.get("FACTORY_SWEEP_HOUR") or 0) or int(__import__("time").time() // 3600)
+    """The place of the sweep's rotation (v0.120.3: one for both steps of a run, the judging step's, kept in its file).
+    v0.122.0: counted at the schedule's own spacing (review_gate.sweep_period), hourly where that cannot be read, so
+    that a daily sweep moves on by one a day, never by 24, which with some numbers of candidates came back to the
+    same ten for ever."""
+    return int(env.get("FACTORY_SWEEP_HOUR") or 0) or int(__import__("time").time() // review_gate.sweep_period(env, 3600))
 
 
 def main(argv: list[str] | None = None, env=None, gh=None, asker=None) -> int:

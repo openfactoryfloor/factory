@@ -1,9 +1,9 @@
-"""ASKING FOR AN UPDATE (v0.121.0; docs/MERGING.md, "Asking for updates"), for the workflow
-.github/workflows/merger-with-pass.yml alone, in its hourly sweep:
+"""ASKING FOR AN UPDATE (v0.123.0; docs/MERGING.md, "Asking for updates"), for the workflow
+.github/workflows/merger-with-pass.yml alone, in its scheduled sweep (daily in the starter):
 
     python3 -m factory.update_ask --address https://HOST/PATH
 
-Somebody who hosts a factory for you may give you an update address. Once an hour, the sweep asks it whether an update
+Somebody who hosts a factory for you may give you an update address. At each scheduled sweep (once a day in the starter), it asks whether an update
 of your factory's own files is waiting. If one is, the address itself opens it as an ordinary pull request in your
 repository, which your own review and tests then judge, and which merges, or not, by your own rules. Nothing here ever
 writes anything.

@@ -1,4 +1,4 @@
-"""Asking for an update (factory/update_ask.py, the last step of .github/workflows/merger-with-pass.yml, v0.121.0):
+"""Asking for an update (factory/update_ask.py, the last step of .github/workflows/merger-with-pass.yml, v0.123.0):
 one POST of the job's identity token to the update address and nowhere else, handed nothing, and never failing the
 run. Nothing leaves the machine: GitHub's token service and the address are made up."""
 import io
@@ -135,3 +135,15 @@ class OnlyEverythingAsks(unittest.TestCase):
             opener = Opener()
             self.assertEqual(run(opener, environ), (0, ""))
             self.assertEqual(opener.sent, [])
+
+
+class ItsCost(unittest.TestCase):
+    def test_one_step_in_the_mergers_existing_job_and_the_guide_says_so(self):
+        flow = yaml.safe_load((ROOT / ".github/workflows/merger-with-pass.yml").read_text())
+        self.assertEqual(list(flow["jobs"]), ["merge"])                              # no job of its own
+        self.assertIn("factory.update_ask", flow["jobs"]["merge"]["steps"][-1]["run"])
+        starter = yaml.safe_load((ROOT / "starter/factory-merger-with-pass.yml").read_text())
+        self.assertEqual(len(starter[True]["schedule"]), 1)                          # no schedule of its own
+        guide = (ROOT / "docs/COST.md").read_text(encoding="utf-8")
+        self.assertIn("**Asking for updates**", guide)
+        self.assertIn("one more step in the merger's own scheduled job, not a job or run of its own", guide)

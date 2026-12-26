@@ -142,7 +142,10 @@ class AfterThePullRequestWorkflow(unittest.TestCase):
         allowed = {"if": ("github.event.workflow_run.display_title == 'pull request closed'",
                           "github.event_name == 'workflow_run'", "github.event_name != 'workflow_run'"),
                    "group": ("github.event.workflow_run.head_sha",)}
-        allowed["if"] += ("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",)
+        allowed["if"] += ("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+                          # v0.122.0: the run's title compared, as a hint, to skip a run that cannot change anything
+                          "github.event.workflow_run.display_title != 'pull request closed'",
+                          "github.event.workflow_run.display_title != 'pull request edited'")
         for path in AFTER + CALLED:
             for where, text in strings(load(path)):
                 if "workflow_run" not in text or where[-1] in ("workflows", "description"):
@@ -199,10 +202,12 @@ class AfterThePullRequestWorkflow(unittest.TestCase):
 
 
 class Sweep(unittest.TestCase):
-    def test_the_starter_and_this_repository_sweep_every_half_hour_and_by_hand(self):
-        for path in (ROOT / "starter/factory-gate.yml", WORKFLOWS / "gate.yml"):
+    def test_the_starter_sweeps_daily_this_public_repository_every_half_hour_and_both_by_hand(self):
+        # v0.122.0: the starter daily, to spare a private repository's minutes (docs/COST.md#minutes); this public
+        # repository's own gate, which costs nothing, keeps its half-hourly sweep
+        for path, cron in ((ROOT / "starter/factory-gate.yml", "11 5 * * *"), (WORKFLOWS / "gate.yml", "11,41 * * * *")):
             on = load(path)["on"]
-            self.assertEqual(on["schedule"], [{"cron": "11,41 * * * *"}], path.name)
+            self.assertEqual(on["schedule"], [{"cron": cron}], path.name)
             self.assertIn("workflow_dispatch", on, path.name)
 
     def test_the_reusable_gate_sweeps_only_on_a_schedule_or_by_hand_and_can_only_set_statuses(self):

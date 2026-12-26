@@ -14,9 +14,11 @@ name: factory-builder
 
 on:
   schedule:
-    - cron: "23 * * * *"         # hourly. Each run builds at most one item, and none while one is in progress.
-    # A builder that builds only the requests for lessons needs no more than daily, shortly after the lessons check:
-    # - cron: "53 6 * * *"
+    - cron: "53 6 * * *"         # daily, 06:53 UTC, shortly after the lessons check. Each run builds at most one item.
+    # MINUTES (docs/COST.md#minutes): on a private repository a run with nothing to build is still billed as a minute, so
+    # daily is about 30 minutes a month and hourly about 720. While items are waiting, build one at once by hand
+    # (Actions, factory-builder, Run workflow), or run it hourly instead, and none while one is in progress:
+    # - cron: "23 * * * *"
   workflow_dispatch:
     inputs:
       item:

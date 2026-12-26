@@ -1193,7 +1193,7 @@ class Starter(unittest.TestCase):
         data = yaml.safe_load((ROOT / "starter/factory-events.yml").read_text(encoding="utf-8"))
         on = data.pop(True)
         self.assertEqual(set(on), {"schedule", "workflow_dispatch", "workflow_run"})       # never a pull request's trigger
-        self.assertEqual(on["schedule"], [{"cron": "47 */6 * * *"}])
+        self.assertEqual(on["schedule"], [{"cron": "47 6 * * *"}])         # v0.122.0: daily (docs/COST.md#minutes)
         # After a release or a watch only: never the gate, the reviewer or the builder, whose jobs send their own.
         self.assertEqual(on["workflow_run"], {"workflows": ["release", "release-watch"], "types": ["completed"]})
         self.assertNotIn("github.event.workflow_run", (ROOT / "starter/factory-events.yml").read_text(encoding="utf-8"))

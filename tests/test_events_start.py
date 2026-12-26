@@ -70,7 +70,7 @@ class StartSweep(unittest.TestCase):
             raise RuntimeError("anything")
         with mock.patch.object(sinks, "Once", broken), mock.patch.dict("os.environ", {"GITHUB_RUN_ID": "1"}, clear=True), mock.patch("builtins.print") as said:
             self.assertEqual(events.main(["start-sweep"]), 0)
-        self.assertIn("six-hourly sweep", said.call_args[0][0])
+        self.assertIn("scheduled sweep", said.call_args[0][0])
 
 
 class WaitForTheRun(unittest.TestCase):

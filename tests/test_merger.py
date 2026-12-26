@@ -105,8 +105,8 @@ DIFFERENCES = [
         required: true
       update_address:
         description: >-
-          Optional (v0.121.0): an https address that someone hosting your factory gives you, written in your workflow
-          file. In each hourly sweep, once the merger's own work is done, the job's GitHub identity token is sent to it
+          Optional (v0.123.0): an https address that someone hosting your factory gives you, written in your workflow
+          file. In each scheduled sweep (daily in the starter), once the merger's own work is done, the job's GitHub identity token is sent to it
           and it is asked whether an update of your factory's own files is waiting; if one is, the address opens it as a
           pull request, which your own review and tests then judge (docs/MERGING.md, "Asking for updates"). It never fails
           the run. Empty: nothing is asked.
@@ -139,8 +139,8 @@ DIFFERENCES = [
           FACTORY_BUILDER_TOKEN: ${{ steps.pass.outputs.token }}
 """),
 ]
-UPDATE_STEP = '''      - name: Ask whether an update of the factory's own files is waiting (the hourly sweep; never fails the run)
-        # v0.121.0, last, after the merger's own work: only in the scheduled sweep, only where `update_address` is written,
+UPDATE_STEP = '''      - name: Ask whether an update of the factory's own files is waiting (the scheduled sweep; never fails the run)
+        # v0.123.0, last, after the merger's own work: only in the scheduled sweep, only where `update_address` is written,
         # and never failing the run. It sends this job's identity token to that address and nowhere else, and is handed
         # nothing: an update, if one is waiting, is opened by the address as a pull request like any other.
         if: ${{ !cancelled() && inputs.sweep && inputs.update_address != '' }}
@@ -177,7 +177,7 @@ STARTER_DIFFERENCES = [
     uses: openfactoryfloor/factory/.github/workflows/merger-with-pass.yml@COMMIT
     with:
       token_address: https://HOST/PATH     # written here, never taken from a run's inputs
-      update_address: ""                   # optional (v0.121.0): an address that opens updates of your factory's files for you; empty asks nothing
+      update_address: ""                   # optional (v0.123.0): an address that opens updates of your factory's files for you; empty asks nothing
 """),
     ("""      builder_token: ${{ secrets.FACTORY_BUILDER_TOKEN }}
 """, ""),
@@ -193,7 +193,7 @@ def made(text: str, differences) -> str:
 
 class TheFiles(unittest.TestCase):
     def test_with_pass_is_merger_with_exactly_these_differences(self):
-        self.assertEqual(WITH_PASS.read_text(), made(PLAIN.read_text(), DIFFERENCES) + UPDATE_STEP)     # (v0.121.0: and the ask, last)
+        self.assertEqual(WITH_PASS.read_text(), made(PLAIN.read_text(), DIFFERENCES) + UPDATE_STEP)     # (v0.123.0: and the ask, last)
         self.assertEqual(STARTER_WITH_PASS.read_text(), made(STARTER.read_text(), STARTER_DIFFERENCES))
 
     def test_the_plain_one_asks_for_no_identity_and_holds_only_the_builder_token(self):

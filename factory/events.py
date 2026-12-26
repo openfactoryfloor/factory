@@ -914,7 +914,7 @@ def main(argv: list[str] | None = None) -> int:
             gh = sinks.Once(os.environ.get("GITHUB_REPOSITORY") or "", os.environ.get("GITHUB_TOKEN") or "", time.monotonic() + 60)
             said = sinks.start_sweep(gh, os.environ)
         except Exception:                                # noqa: BLE001 - never the release's or the watch's failure
-            said = "The events workflow could not be started; the six-hourly sweep tells what this run did."
+            said = "The events workflow could not be started; the scheduled sweep tells what this run did."
         print(said)
         return 0
     if args.step == "check":

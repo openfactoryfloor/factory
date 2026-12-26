@@ -118,7 +118,12 @@ permissions: {}
 
 jobs:
   find:
-    if: github.event_name == 'workflow_run' && inputs.pr == ''
+    # v0.122.0 (docs/COST.md#minutes): not for the pull request workflow's runs whose title says a pull request was edited or
+    # closed, which `--skip edited,closed` below passes over anyway, so that they start no machine at all. The title is
+    # a hint a fork could write: believed falsely, it only leaves a version unreviewed, and so not passed.
+    if: >-
+      github.event_name == 'workflow_run' && inputs.pr == ''
+      && github.event.workflow_run.display_title != 'pull request edited' && github.event.workflow_run.display_title != 'pull request closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

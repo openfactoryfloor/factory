@@ -21,8 +21,9 @@ name: review-gate
 #       with:
 #         factory_ref: <the same commit>
 #
-# The review record is a pull request comment, so the status is recomputed when a comment is written as well as
-# when a commit is pushed.
+# The review record is a pull request comment, so the status is recomputed when a comment that holds, or held, a
+# record is written, edited or deleted, as well as when a commit is pushed. (v0.122.0: other comments start nothing.
+# To have the gate look at one pull request again at once, comment `independent-review` on it.)
 #
 # TWO WAYS TO BE STARTED. When a pull request is opened or changed, a caller can start this from `workflow_run`
 # (the pull request workflow has finished) or, as before, from `pull_request_target`. GitHub will not start
@@ -88,10 +89,24 @@ concurrency:
 
 jobs:
   gate:
-    # Comments on plain issues are not this job's business.
+    # Comments on plain issues are not this job's business. v0.122.0 (docs/COST.md#minutes): nor are two kinds of run that
+    # cannot change any status, so they start no machine and bill no minute on a private repository:
+    #   - a comment that neither holds nor held a review record or a lessons check. The gate reads only comments
+    #     whose first line begins `<!-- independent-review` or `<!-- factory-lessons-check`; so it runs whenever the
+    #     comment's text, or for an edit its text before (`changes.body.from`), holds either name anywhere, in any
+    #     letters (`contains` ignores case). A deleted comment's event carries its text, so deleting a record runs it.
+    #     Anything else, such as the merger's own marks, a person's remark, a bot's report, changes nothing it reads.
+    #   - the pull request workflow's run for a pull request CLOSED (its title, a hint a fork could write). A closed
+    #     pull request is not judged, and one fewer open pull request can only make a shared commit's worst result
+    #     better, never worse; so skipping can only leave a status stricter than it would be. A false title is no
+    #     worse than a fork stopping its copy of that workflow, which it can already do.
+    # Unsure is RUN: anything that is not exactly one of these runs as before.
     if: >-
-      github.event_name == 'pull_request_target' || github.event_name == 'workflow_run' || github.event.issue.pull_request
-      || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      github.event_name == 'pull_request_target' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.display_title != 'pull request closed')
+      || (github.event.issue.pull_request && (contains(github.event.comment.body, 'independent-review')
+      || contains(github.event.comment.body, 'factory-lessons-check') || contains(github.event.changes.body.from, 'independent-review')
+      || contains(github.event.changes.body.from, 'factory-lessons-check')))
     runs-on: ubuntu-latest
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 20 || 5 }}
     steps:

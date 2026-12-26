@@ -761,7 +761,7 @@ def chosen(groups: dict[str, list[dict]], limit: int, slot: int) -> list[str]:
     """Which commits a sweep judges, at most `limit`. All of them when there are no more than that. Otherwise half
     are the commits whose pull requests changed most recently (a new push whose runs were skipped, a change of
     base), and the rest are taken in turn from every commit, in the order of their ids, starting at a place that
-    moves on by that many with each sweep (`slot` counts sweeps): so every commit is reached within
+    moves on by that many with each sweep (`slot` counts sweeps, at the schedule's own spacing: sweep_period): so every commit is reached within
     len(groups) / (limit - limit // 2) sweeps, whatever order anybody arranges the changes in."""
     if len(groups) <= limit:
         return list(groups)
@@ -776,6 +776,55 @@ def chosen(groups: dict[str, list[dict]], limit: int, slot: int) -> list[str]:
         if sha not in picked:
             picked.append(sha)
     return picked
+
+
+SWEEP_SECONDS = 1800             # between sweeps, where the schedule that started a run cannot be read (as before 0.122.0)
+
+
+def sweep_period(env=None, default: int = SWEEP_SECONDS) -> int:
+    """v0.122.0: the seconds between scheduled sweeps, from the cron line that started this run (GitHub writes it in
+    the event, as `schedule`), so that a sweep's turn moves on by one with each sweep whatever the schedule. Counted
+    in half hours, a daily sweep moved its turn on by 48 a day, and with some numbers of open pull requests came back
+    to the same few for ever. Not started by a schedule, or a line this does not read: `default`, as before."""
+    env = os.environ if env is None else env
+    if env.get("GITHUB_EVENT_NAME") != "schedule" or not env.get("GITHUB_EVENT_PATH"):
+        return default
+    try:
+        with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+            line = (json.load(f) or {}).get("schedule")
+    except (OSError, ValueError, AttributeError):
+        return default
+    runs = cron_runs_a_week(line) if isinstance(line, str) else 0
+    return max(60, 7 * 86400 // runs) if runs else default
+
+
+def cron_runs_a_week(line: str) -> int:
+    """How many times a week a five-field cron line runs; 0 for a line not read here (a day of the month or a month
+    other than `*`, names in place of numbers, anything else)."""
+    fields = line.split()
+    if len(fields) != 5 or fields[2] != "*" or fields[3] != "*":
+        return 0
+    return _cron_count(fields[0], 0, 59) * _cron_count(fields[1], 0, 23) * _cron_count(fields[4], 0, 7, wrap=7)
+
+
+def _cron_count(field: str, low: int, high: int, wrap: int = 0) -> int:
+    """How many values one cron field takes, or 0 when it is not of the plain forms (`*`, `N`, `A-B`, `*/S`, `N/S`,
+    `A-B/S`, and lists of them). `wrap`: the day of the week, where 7 is Sunday, as 0 is."""
+    values = set()
+    for part in field.split(","):
+        found = re.fullmatch(r"(\*|\d+)(?:-(\d+))?(?:/(\d+))?", part)
+        if not found or (found.group(1) == "*" and found.group(2)):
+            return 0
+        if found.group(1) == "*":
+            start, end = low, high
+        else:
+            start = int(found.group(1))
+            end = int(found.group(2)) if found.group(2) else (high if found.group(3) else start)
+        step = int(found.group(3) or 1)
+        if step < 1 or start < low or end > high or start > end:
+            return 0
+        values.update(v % wrap if wrap else v for v in range(start, end + 1, step))
+    return len(values)
 
 
 def sweep(gh, args, now=None) -> int:
@@ -798,7 +847,7 @@ def sweep(gh, args, now=None) -> int:
     groups: dict[str, list[dict]] = {}
     for p in listed:
         groups.setdefault(p["head"]["sha"].lower(), []).append(p)
-    picked = chosen(groups, args.limit, int((now or time.time)() // 1800))
+    picked = chosen(groups, args.limit, int((now or time.time)() // sweep_period()))     # (v0.122.0: one a sweep, at any spacing)
     if len(picked) < len(groups):
         print(f"{len(groups)} commits are the head of an open pull request: {len(picked)} are judged this time, the "
               "most recently changed and the next in turn of all of them.")

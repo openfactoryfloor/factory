@@ -26,15 +26,15 @@
 # GitHub starts no run here for a run a workflow's own token started: the watch the release starts itself, and a
 # release the batching timer starts. For those, the starter release and watch workflows' `tell` job starts this
 # workflow by hand (`workflow_dispatch`), handing it the run's id, which it waits for (`after_run`). Without that job,
-# what those runs did is sent by the next of the four daily runs.
+# what those runs did is sent by the next daily run.
 #
-# Otherwise it runs four times a day, one run at a time, only from the default branch; it reads factory.yml from there, never
+# Otherwise it runs once a day, one run at a time, only from the default branch; it reads factory.yml from there, never
 # checks out your repository and never runs the code of a pull request. Nothing waits for it, a sink that is down
 # never makes it fail, and it stops beginning sends after nine minutes, well inside the job's 15.
 #
-# MINUTES. Free on a public repository. On a private one each run is billed as whole minutes. The four a day: about
-# 1 to 2 each (setting up, reading the 30 most recent pull requests and the releases, sending), so about 120 to 240
-# a month. Daily ("47 6 * * *") is 30 to 60, with merges told up to a day late; hourly is 720 to 1,440. After a
+# MINUTES. Free on a public repository. On a private one each run is billed as whole minutes. Once a day: about 1 to 2
+# (setting up, reading the 30 most recent pull requests and the releases, sending), so about 30 to 60 a month, with
+# merges told up to a day late. Four times a day ("47 */6 * * *") is 120 to 240; hourly is 720 to 1,440. After a
 # release or watch run: about 2 minutes when it released, held or undid something (setting up, under a minute's
 # wait, a few requests); 1 minute, the least GitHub bills, when it did nothing to tell.
 
@@ -45,7 +45,7 @@ on:
     workflows: [release, release-watch]     # CHANGE: the `name:` of every line's release and watch workflows
     types: [completed]
   schedule:
-    - cron: "47 */6 * * *"     # 00:47, 06:47, 12:47 and 18:47 UTC
+    - cron: "47 6 * * *"       # daily, 06:47 UTC (docs/COST.md#minutes)
   workflow_dispatch:
     inputs:
       after_run:

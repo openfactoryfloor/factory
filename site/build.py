@@ -62,10 +62,10 @@ PROVIDER = {
 # setting decides, not the code, so each is written here as read from the live deployment, where a page says
 # {{where:KEY}}. While any value still begins with PLACEHOLDER, the same two pages are drafts, as above.
 HOSTED_AT = {
-    "sites": f"{PLACEHOLDER}: the AWS region of the sites' storage and of their access logs",
-    "form": f"{PLACEHOLDER}: the AWS region of the form's function, its counts and its email sending",
-    "floor": f"{PLACEHOLDER}: the AWS region of the factory floor's storage and log",
-    "floor_log": f"{PLACEHOLDER}: how long the factory floor's log keeps each line, as its log group is set (for example, 14 days)",
+    "sites": "Amazon's London region (United Kingdom)",
+    "form": "Amazon's London region (United Kingdom)",
+    "floor": "Amazon's London region (United Kingdom)",
+    "floor_log": "14 days",
     "mailbox": f"{PLACEHOLDER}: the name of the provider of the business email that receives the form's messages",
 }
 DRAFT_NOTICE = ('<div class="wrap"><aside class="note" id="draft" aria-labelledby="draft-title"><span class="mk work" aria-hidden="true"></span>'

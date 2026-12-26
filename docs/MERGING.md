@@ -45,7 +45,7 @@ It needs all of these:
 - **Active:** the ruleset that holds it is active.
 - **The builder's account cannot bypass it:** read with the builder's own token, the ruleset says `current_user_can_bypass: "never"`, exactly. If the answer does not say, that is not taken as "never". Where the ruleset does show its bypass list, the list must also be empty.
 
-Branch protection is judged as before: enforced for administrators, its check tied to GitHub Actions.
+Branch protection is judged as before: enforced for administrators, its check tied to GitHub Actions. Where GitHub does not show that, see [Classic branch protection](#classic-branch-protection).
 
 Observed on 24 December 2026: GitHub does show `current_user_can_bypass: "never"` to an App installation token (a builder's pass) for a ruleset that token cannot bypass. GitHub's documentation does not say so. Observed the same day: GitHub refuses auto-merge on a pull request with nothing outstanding (see [When nothing is left to wait for](#when-nothing-is-left-to-wait-for)). Also observed on real GitHub, at v0.120.4:
 - the workflow's token is shown `protection.enabled: false` for a branch held by rulesets alone;
@@ -64,7 +64,43 @@ When it does not ask, its line names the one fact that was missing:
 - the rule does not take it from GitHub Actions;
 - the ruleset is not active;
 - the builder's account may bypass it;
-- whether the builder's account may bypass it could not be read.
+- whether the builder's account may bypass it could not be read;
+- for classic branch protection, the fact the branch's own answer does not show (below).
+
+### Classic branch protection
+
+GitHub shows a branch's protection settings (`branches/BRANCH/protection`) only to a token with administration access. Neither the workflow's own token nor a builder's pass has that. Where the answer is shown, it is judged as before: enforced for administrators, its check tied to GitHub Actions.
+
+From 0.120.6, where it is refused or cannot be read, the merger reads the branch's own answer (`branches/BRANCH`), which any reader is shown. That holds the change for the gate only if all of these are exactly so:
+
+- `protection.enabled` is `true`;
+- `protection.required_status_checks.enforcement_level` is `"everyone"`, so the required checks bind administrators too;
+- `protection.required_status_checks.checks` lists `independent-review` with GitHub Actions' app id, `15368`.
+
+Anything missing, of another type or different is not held, and the run names the first fact missing:
+
+- the branch's own answer does not show branch protection switched on;
+- the branch's own answer does not show the required checks enforced for everyone, administrators too;
+- the branch's own answer does not show the review gate's status required from GitHub Actions;
+- the branch protection could not be read, from its administrators' answer or from the branch's own.
+
+Before a merge at once, the every-rule check reads the branch in the same way. So a project with ordinary branch protection does not have to turn it into a ruleset.
+
+Observed on 26 December 2026, on a real project held by classic protection alone: required checks `unit-tests` and `independent-review`, both from GitHub Actions, enforced for administrators, no approving reviews required. Its protection settings were refused to the workflow's token and to the builder's pass, so every run said the protection "could not be read as enforced for administrators". The branch's own answer, trimmed, was:
+
+```
+"protected": true,
+"protection": {"enabled": true, "required_status_checks": {"enforcement_level": "everyone", "contexts": ["unit-tests", "independent-review"], "checks": [{"context": "unit-tests", "app_id": 15368}, {"context": "independent-review", "app_id": 15368}]}}
+```
+
+**What the branch's answer does not show,** and why the guarantee still holds:
+
+- **Who may skip required pull requests** ("allow specified actors to bypass required pull requests"). That lets those actors push without a pull request. It does not lift required status checks, and the merger only merges a pull request, through GitHub's merge, which checks them.
+- **Push restrictions, "lock branch", linear history, signed commits, force pushes and deletions.** Each of these only narrows who may change the branch, or how. None lets a merge past a required check. The merger never pushes.
+- **"Do not allow bypassing the above settings" itself** (`enforce_admins`). The branch's answer shows it only as `enforcement_level`. GitHub documents the values `off`, `non_admins` and `everyone`, but does not say in so many words that `everyone` is that setting. On the real project above, enforced for administrators, it read `everyone`. This one reading is what the classic case relies on: with `everyone`, neither an administrator nor a role allowed to bypass protection can merge past the check. `non_admins` is not enough, because the builder's account may be an administrator's token.
+- **Required approving reviews.** Not read; the gate is the review that counts.
+
+GitHub also checks required status checks itself when a pull request is merged with a token that cannot bypass them, such as a pass for an App that is not a bypass actor. That is a second line of defence, not what the merger relies on: the merger cannot tell from what it reads whether the builder's account is an administrator, so it asks for `everyone` whatever the account is.
 
 The step that only looks after what is set has the workflow's own token alone. It judges the rule's own facts (required, tied, active) and leaves "who may bypass" to the step that sets, which reads it as the builder's account.
 
@@ -156,7 +192,7 @@ Every failure counts as not set:
 - When its first comment cannot be written, nothing is asked. When GitHub's answer to switching it on cannot be read and it is on, it is taken off in that run.
 - A run whose taking off failed goes no further: it does not set anything new in that run (in either workflow, the setting step comes after, and does not run).
 - One pull request that cannot be looked at never stops the others: the run looks at the rest, then fails.
-- With the token address unreachable, the with-pass workflow has looked after what it set before it asks for a pass; the run then fails.
+- With the token address unreachable, the with-pass workflow has looked after what it set before it asks for a pass; the run then fails. From 0.120.6, a token address that refuses the pass (it answers 400 to 499, for example while the owner has not switched the merger's pass on) is not a failure: the run ends green, sets nothing new, and says "Nothing new is set to merge by itself this run: the merger's pass was not given (refused, status 403). What was set already has been looked after." An answer of the wrong form, or a server error, still fails the run, in the merger's own words.
 
 Not proven against GitHub: that the workflow's own token, with `pull-requests: write`, may switch auto-merge off. GitHub documents that people with write access may disable auto-merge, not which tokens may. Where it may not, the builder's token is used; with neither, the run fails, and says so.
 

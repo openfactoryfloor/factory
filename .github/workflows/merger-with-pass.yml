@@ -13,8 +13,9 @@ name: merger-with-pass
 # short-lived token for the builder's account, masked at once (factory/builder_pass.py). It runs only this workflow's
 # own commit of Open Factory Floor, found from the identity token before anything else: there is no factory_ref. What
 # is set is looked after first, with the workflow's own token, so a token address that cannot be reached stops only the
-# setting of new ones (and fails the run). The caller grants `id-token: write`. Nothing here checks out or runs a pull
-# request. It never approves or bypasses anything; it merges only through GitHub, which requires every check.
+# setting of new ones (and fails the run); one that refuses the pass ends the run there, green, in one line (v0.120.6).
+# The caller grants `id-token: write`. Nothing here checks out or runs a pull request. It never approves or bypasses
+# anything; it merges only through GitHub, which requires every check.
 
 on:
   workflow_call:
@@ -120,8 +121,9 @@ jobs:
         env:
           ADDRESS: ${{ inputs.token_address }}
         run: |
-          python3 -m factory.builder_pass --address "$ADDRESS"
+          python3 -m factory.builder_pass --for merger --address "$ADDRESS"
       - name: Ask GitHub to merge by itself, where the factory file says so (the builder's account)
+        if: steps.pass.outputs.given != 'no'      # (v0.120.6: the pass refused: nothing new is set, and the run is green)
         working-directory: factory
         env:
           GITHUB_TOKEN: ${{ github.token }}

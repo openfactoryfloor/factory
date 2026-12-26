@@ -3,6 +3,7 @@
 
     python3 -m factory.builder_pass --address https://HOST/PATH            the record job: be handed the token
     python3 -m factory.builder_pass --check --address https://HOST/PATH    the ask job: will this run be given one?
+    python3 -m factory.builder_pass --for merger --address https://HOST/PATH   the merger (merger-with-pass.yml): see THE MERGER
 
 The workflow runs it only from its own commit of this project (its step `own`, written in the workflow file, finds
 that commit from the job's identity token before anything else and checks it out; there is no factory_ref there).
@@ -25,6 +26,12 @@ What it does, in this order, and nothing else:
 ANYTHING ELSE (no address, an address of another form, no identity token to be had, the address refusing or not
 answering, an answer of another form) STOPS THE RUN: one line, `::error::`, in fixed words, and exit 1. It never goes
 on as the workflow's own token. Neither token is ever printed. The standard library alone.
+
+THE MERGER (v0.120.6, `--for merger`, .github/workflows/merger-with-pass.yml alone): its run has already looked after
+what is set, with the workflow's own token, before it asks. A pass REFUSED (the address answers 400 to 499, as when the
+owner has not switched the merger's pass on) ends its asking quietly: one plain line, no `::error::`, exit 0, no token,
+and the step's output `given=no`, so the step that would set new ones does not run. Anything else above still stops
+the run, in the merger's own words. The builder's behaviour is unchanged.
 """
 from __future__ import annotations
 
@@ -51,6 +58,14 @@ CHECK = b'{"check":true}'
 
 class PassError(Exception):
     """Why no token: a fixed sentence, never anything from an answer."""
+
+
+class Refused(PassError):
+    """v0.120.6: the address answered, and said no (400 to 499): for the merger, a pass not given, not a fault."""
+
+    def __init__(self, status: int):
+        super().__init__(f"The token address refused (status {status}).")
+        self.status = status
 
 
 def checked(address) -> str:
@@ -110,6 +125,8 @@ def _ask(address: str, body: bytes, environ, opener, out):
     except PassError:
         raise
     except urllib.error.HTTPError as e:
+        if 400 <= int(e.code) <= 499:
+            raise Refused(int(e.code)) from None
         raise PassError(f"The token address refused (status {int(e.code)}).") from None
     except Exception:  # noqa: BLE001
         raise PassError("The token address did not answer.") from None
@@ -141,6 +158,7 @@ def main(argv=None, environ=os.environ, opener=_open, out=None) -> int:
     parser = argparse.ArgumentParser(prog="factory.builder_pass")
     parser.add_argument("--address", required=True)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--for", dest="whose", choices=("builder", "merger"), default="builder")
     args = parser.parse_args(argv)
     try:
         if args.check:
@@ -151,7 +169,18 @@ def main(argv=None, environ=os.environ, opener=_open, out=None) -> int:
         if not path:
             raise PassError("There is no step output to hand the token on in.")
     except PassError as e:
-        print(f"::error::Builder: no pass from the token address, so nothing is built or recorded this run. {e}", file=out or sys.stdout)
+        if isinstance(e, Refused) and args.whose == "merger" and not args.check:
+            path = environ.get("GITHUB_OUTPUT") or ""
+            if path:                                     # (the step that would set new ones then does not run)
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write("given=no\n")
+            print(f"Nothing new is set to merge by itself this run: the merger's pass was not given (refused, status {e.status}). "
+                  "What was set already has been looked after.", file=out or sys.stdout)
+            return 0
+        if args.whose == "merger":
+            print(f"::error::Merger: no pass from the token address, so nothing new is set to merge by itself this run. {e}", file=out or sys.stdout)
+        else:
+            print(f"::error::Builder: no pass from the token address, so nothing is built or recorded this run. {e}", file=out or sys.stdout)
         return 1
     with open(path, "a", encoding="utf-8") as f:
         f.write(f"token={token}\n")

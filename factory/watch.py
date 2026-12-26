@@ -84,6 +84,8 @@ FINE, WENT_WRONG, LOST = "fine", "went wrong", "lost"
 BAD_CODE = 10                   # the check's "not well". Not 1, which a crash gives
 SOON = 60                       # seconds before looking again after a look that was not "well"
 SKIPPED = "skipped"             # the undo was not run: a later release has gone out since
+STOPPED = "stopped"             # v0.124.0: the undo was started, and the job was stopped (cancelled, out of time) before it ended
+UNDOING = "factory-watch-undoing"     # v0.124.0: the title of the notice said just before an undo starts (events.py reads it back)
 EXTRA: dict = {}                # handed to the project's commands beside the job's own environment (see main)
 LATER_RUNS = 20                 # how many later runs of the release workflow are looked through before an undo
 
@@ -443,8 +445,10 @@ def happened(head: str, run_url: str, outcome: str, undo: str | None, after: str
                   SKIPPED: "**Nothing was undone:** the line was released again while this release was being watched, and putting back what was there "
                            "before would have taken the later release away too. What is live now is the later release, which may still hold what went wrong.",
                   WELL: "**The release was undone:** the project's undo command ran and finished.",
+                  STOPPED: "**The undo was started, and the job was stopped before it ended** (cancelled, or out of time). What is live now is NOT "
+                           "KNOWN: the undo may have finished, stopped part-way, or not begun its work.",
                   }.get(undo, "**The undo did not finish.** The project's undo command was run and failed or ran out of time. What is live now is not known.")
-        now = "" if undo in (None, SKIPPED) else {WELL: " Checked again afterwards, the live system was well.", NOT_WELL: " Checked again afterwards, the live system was STILL NOT WELL.",
+        now = "" if undo in (None, SKIPPED, STOPPED) else {WELL: " Checked again afterwards, the live system was well.", NOT_WELL: " Checked again afterwards, the live system was STILL NOT WELL.",
                                        NOT_CHECKED: " The counts are of everything since the release, so they cannot say whether it is well now: look yourself.",
                                        }.get(after, " Whether the live system is well now could not be told.")
         do = ("look at the run, and at the live system. The branch still holds the change that went wrong, so the next release would send it out again: "
@@ -532,6 +536,53 @@ def prove(gh, env: dict, line: dict, branch: str, run_id: str, job: str, clock, 
     return of, 0, ""
 
 
+class Stopped(Exception):
+    """GitHub is stopping the job (it was cancelled, or ran out of time): it signals first, then ends it."""
+
+
+def undo_once(look, command: str, seconds: int) -> str:
+    """The undo, run once. If GitHub stops the job meanwhile (a cancel or the job's time limit: GitHub signals the
+    process, then ends it a few seconds later), the answer is STOPPED, at once, so that what is written in those
+    seconds says the undo's end is not known, never that nothing was undone. Further signals are then ignored, so
+    the telling is not itself cut short by them."""
+    def stop(signum, frame):              # noqa: ARG001
+        raise Stopped()
+    kept = {}
+    for one in (signal.SIGTERM, signal.SIGINT):
+        try:
+            kept[one] = signal.signal(one, stop)
+        except (ValueError, OSError):        # (not the main thread: no handler, as before)
+            pass
+    try:
+        return look(command, seconds)
+    except Stopped:
+        for one in kept:
+            signal.signal(one, signal.SIG_IGN)
+        kept.clear()
+        print("GitHub is stopping this job while the undo runs. What it has done is NOT KNOWN.", flush=True)
+        return STOPPED
+    finally:
+        for one, was in kept.items():
+            signal.signal(one, was)
+
+
+def too_old(gh, path, field: str, now, found=None) -> str:
+    """For a re-run of the watch: why it is too late to watch ("" when it is not). The time is that of `field` in
+    GitHub's account of `path` (or `found`, already read); later than RECENT minutes ago, or not to be read, is too
+    late: a watch must never look at, conclude on or undo anything on the strength of a release long past."""
+    try:
+        run = found if found is not None else gh.get(path)
+        when = stamp(run.get(field)) if isinstance(run, dict) else None
+    except Exception:  # noqa: BLE001
+        when = None
+    if not when:
+        return "when the release was made could not be read"
+    age = now() - datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+    if age > datetime.timedelta(minutes=RECENT):
+        return f"the release was made {int(age.total_seconds() // 60)} minutes ago, longer than the {RECENT} minutes in which a watch may start"
+    return ""
+
+
 def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock=time.monotonic, sleep=time.sleep, gh=None, count=read_counts,
          now=lambda: datetime.datetime.now(datetime.timezone.utc)) -> int:
     parser = argparse.ArgumentParser(description="Watch the live system after a release; undo the release if it goes wrong.")
@@ -562,15 +613,21 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
               "--rate-floor under 1, --rate-multiple 1 or more).", file=sys.stderr)
         return 2
     of = line = branch = None
+    again_run = str(env.get("GITHUB_RUN_ATTEMPT") or "1") != "1"      # v0.124.0: a re-run of the watch's job
     if args.release_run is None:
         # A mistyped --line would otherwise be found only when the watch fails and its issue cannot be written.
         try:
-            release.setup(env, args.line, gh=gh)
+            gh, _, line, branch = release.setup(env, args.line, gh=gh)
         except release_gate.GateError as e:
             print(f"The factory file does not bear this watch out: {release.one(e)}", file=sys.stderr)
             return 2
         except Exception as e:  # noqa: BLE001  not being able to read it now is no reason not to watch
             print(f"(the factory file could not be read before the watch: {type(e).__name__}; watching all the same)", flush=True)
+        if again_run:
+            stale = too_old(gh, f"actions/runs/{env.get('GITHUB_RUN_ID') or ''}", "created_at", now)
+            if stale:
+                print(f"This is a re-run of the watch, and {stale}. NOTHING IS BEING WATCHED: start a new release, or watch by hand.", file=sys.stderr)
+                return 1
     if args.release_job and args.release_run is None:
         print("--release-job goes with --release-run.", file=sys.stderr)
         return 2
@@ -598,6 +655,11 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
                     return code
             else:
                 released_by = gh.get(f"actions/runs/{args.release_run}")
+                if again_run:                       # v0.124.0: a re-run long after the release looks at nothing
+                    stale = too_old(gh, None, "updated_at", now, released_by)
+                    if stale:
+                        print(f"This is a re-run of the watch, and {stale}. NOTHING IS BEING WATCHED.", file=sys.stderr)
+                        return 1
                 of = the_release(gh, line, branch, args.release_run, args.release_job, released_by)
         except Exception as e:  # noqa: BLE001  nothing is known about the release, so nothing is watched: the run fails, which is how a person sees it
             print(f"The release to watch could not be read ({type(e).__name__}: {release.one(e)}). NOTHING IS BEING WATCHED.", file=sys.stderr)
@@ -641,9 +703,11 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
         undo = after = None
         if outcome == WENT_WRONG and args.undo.strip():
             again_since = False
-            if of:
+            # v0.124.0: a watch that runs as a job of the release workflow asks the same question, of its own run
+            number = of["number"] if of else int(env["GITHUB_RUN_NUMBER"]) if str(env.get("GITHUB_RUN_NUMBER") or "").isdigit() else None
+            if number is not None and line and line.get("workflow") and gh is not None:
                 try:
-                    again_since = released_since(gh, line, branch, of["number"], args.release_job)
+                    again_since = released_since(gh, line, branch, number, args.release_job)
                 except Exception as e:  # noqa: BLE001  a release known to be wrong is the surer harm: undo
                     print(f"Whether the line has been released again since could not be found out ({type(e).__name__}); undoing.", flush=True)
             if again_since:
@@ -651,15 +715,18 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
                 undo = SKIPPED
             else:
                 print("The release has gone wrong. Running the undo.", flush=True)
-                undo = look(args.undo, args.undo_seconds)
-                print(f"undo: {'done' if undo == WELL else 'DID NOT FINISH'}", flush=True)
-                after = look(args.check, args.check_seconds) if args.check.strip() else NOT_CHECKED
+                # v0.124.0: said before the undo starts, so that a job lost part-way is read as an undo that did not finish
+                print(f"::notice title={UNDOING}::line={args.line} outcome=undoing" + (f" run={of['id']}" if of else ""), flush=True)
+                undo = undo_once(look, args.undo, args.undo_seconds)
+                print(f"undo: {'done' if undo == WELL else 'STOPPED PART-WAY' if undo == STOPPED else 'DID NOT FINISH'}", flush=True)
+                after = (look(args.check, args.check_seconds) if args.check.strip() else NOT_CHECKED) if undo != STOPPED else None
                 print(f"after the undo: {after}", flush=True)
         number = tell(env, args.line, lambda head, run_url, holds=True: text(args.line, head, run_url, outcome, undo, after, why, holds),
                       lambda head, run_url: again(head, run_url, outcome, undo, after, why), gh, of)
         words = "WENT WRONG" if outcome == WENT_WRONG else "COULD NOT WATCH"
         what = ("nothing was undone (no undo command)" if outcome == WENT_WRONG and undo is None else
                 "nothing was undone: the line has been released again since" if undo == SKIPPED else
+                "the undo was started and the job was stopped before it ended: what is live now is not known" if undo == STOPPED else
                 f"the undo {'finished' if undo == WELL else 'DID NOT FINISH'}; afterwards the live system was: {after}" if outcome == WENT_WRONG else
                 "the live system could not be looked at; nothing was undone")
         said = (f"## Watch after release, line {args.line}: {words}\n\nAfter {looks} looks: {what}.\n\n"
@@ -667,7 +734,7 @@ def main(argv: list[str] | None = None, env: dict | None = None, look=run, clock
     print(said)
     # One line GitHub keeps beside the job, which the record reads back (events.py): what the watch concluded.
     ended = ("well" if outcome == FINE else "lost" if outcome == LOST else
-             "not-undone" if undo is None else "superseded" if undo == SKIPPED else "undone" if undo == WELL else "undo-failed")
+             "not-undone" if undo is None else "superseded" if undo == SKIPPED else "undone" if undo == WELL else "undo-failed")     # (STOPPED: undo-failed)
     print(f"::notice title={NOTICE}::line={args.line} outcome={ended}" + (f" run={of['id']}" if of else ""), flush=True)
     if env.get("GITHUB_STEP_SUMMARY"):
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:

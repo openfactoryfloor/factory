@@ -231,17 +231,26 @@ def carried(gh, last: str | None, head: str) -> list[int]:
 def watch_ended(gh, jobs: list, line_id: str, of_run: bool = False):
     """What the watch concluded in a run that failed, from the notice it left on its job. None when no job has one.
     With `of_run`, the answer is (what it concluded, the id of the release run it says it watched)."""
+    # v0.124.0: a job GitHub stopped (cancelled, out of time) is read too, and an undo said to be starting with no word
+    # of how the watch ended is an undo that did not finish: never "nothing was undone"
+    undoing = None
     for job in jobs:
-        if job.get("conclusion") != "failure" or type(job.get("id")) is not int:
+        if job.get("conclusion") not in ("failure", "cancelled", "timed_out") or type(job.get("id")) is not int:
             continue
         try:
             notes = gh.get(f"check-runs/{job['id']}/annotations?per_page=50")
         except urllib.error.HTTPError:
             continue
         for note in notes if isinstance(notes, list) else []:
-            m = WATCH_SAID.match(str((note or {}).get("message") or "").strip()) if (note or {}).get("title") == watch.NOTICE else None
-            if m and m.group(1) == line_id:
+            title = (note or {}).get("title")
+            m = WATCH_SAID.match(str((note or {}).get("message") or "").strip()) if title in (watch.NOTICE, watch.UNDOING) else None
+            if not m or m.group(1) != line_id:
+                continue
+            if title == watch.NOTICE:
                 return (m.group(2), m.group(3)) if of_run else m.group(2)
+            undoing = undoing or ("undo-failed", m.group(3))
+    if undoing:
+        return undoing if of_run else undoing[0]
     return None
 
 

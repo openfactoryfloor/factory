@@ -123,9 +123,11 @@ On a public repository GitHub's standard machines cost nothing. On a private one
 | `factory-reviewer.yml`: finding the pull request, the review (about 4 minutes), the record | 1 + 4 + 1 | 1 + 4 + 1 |
 | `factory-leftovers.yml` | 0 (its `if:`) | 0 |
 | `factory-merger.yml`, after the pull request workflow | 1 | 1 |
-| ... after the gate run that workflow started | 1 | 0 |
+| ... after the gate run that workflow started | 1 | 1 |
 | ... after the reviewer | 1 | 1 |
-| **In all** | **11** | **10** |
+| **In all** | **11** | **11** |
+
+Nothing here is cut: each of these runs can be the one that sets, merges or takes off a change. The merger's run after the gate is the one that merges a change at once when it needs no review (or already has its record) and auto-merge is switched off in the repository, or GitHub would not switch it on before the gate had posted.
 
 With the reviewer that posts as an App (`factory-reviewer-with-identity.yml`), its record starts the gate once more, and the merger after it: 2 more either way.
 
@@ -135,10 +137,10 @@ With the reviewer that posts as an App (`factory-reviewer-with-identity.yml`), i
 |---|---|---|
 | A comment that holds no review record (a remark, a bot's report) | 2 (gate, merger) | 0 |
 | A comment that holds, or held, a record (written, edited or deleted) | 2 | 2 |
-| Its title, description or base edited | 6 | 3 (pull request workflow, gate, merger) |
-| Closed or merged | 7 | 2 (pull request workflow, leftovers) |
+| Its title, description or base edited | 6 | 4 (pull request workflow, gate, the merger after each) |
+| Closed or merged | 7 | 3 (pull request workflow, leftovers, merger) |
 
-A change merged after one version, with one remark, then costs about 12 billed minutes in place of about 20, and the month's idle runs about 60 in place of about 2,160.
+A change merged after one version, with one remark, then costs about 14 billed minutes in place of about 20, and the month's idle runs about 60 in place of about 2,160. The merger runs after every close because a merge may change the rules (lower `merge_by_itself`, tighten what counts as risky): that run is what takes a change already set to merge by itself off within minutes, before GitHub merges it under the old rules. The run's title says only "closed", for a merge and a close alike, so it cannot be skipped for a close alone.
 
 **Making a schedule more frequent.** Each starter's `schedule:` line says what it costs and gives the more frequent line. More frequent puts the rare cases right sooner, at the cost shown. Each can also be run at once by hand (Actions, the workflow, "Run workflow"), and the gate looks at one pull request again when somebody comments `independent-review` on it.
 
@@ -147,9 +149,17 @@ A change merged after one version, with one remark, then costs about 12 billed m
 - **The gate, on a comment** (in `review-gate.yml`, so it comes with the version you pin): it runs only when the comment's text, or its text before an edit, holds `independent-review` or `factory-lessons-check`, in any letters. The gate reads only comments whose first line begins `<!-- independent-review` or `<!-- factory-lessons-check`, so every comment it could count, or stop counting, starts it. A deleted comment's event carries its text, so deleting a record starts it too.
 - **The gate, after a pull request closed** (the pull request workflow's run title, a hint): a closed pull request is not judged. One fewer open pull request on a commit can only make that commit's status better, so skipping can only leave it stricter. A false title is no worse than a fork stopping its own copy of the pull request workflow, which it can already do.
 - **The reviewer, after an edit or a close** (in `reviewer.yml` and `reviewer-with-identity.yml`): it already did nothing then. A false title only leaves a version unreviewed, so not passed.
-- **The merger** (in the starter): not after a run that did nothing at all (skipped), not after a pull request closed, and not after a gate run that the pull request workflow started, because the merger already starts when that same pull request workflow finishes. It still starts after the pull request workflow for every other kind of run (a new version, a change of base), after the reviewer, and after a gate run started by a comment. Each of its runs first looks after every pull request on auto-merge, so any of them takes off what should not stay set. Each test in the `if:` names a workflow by its starter name: rename a workflow and that test no longer matches, so the merger runs.
+- **The merger** (in the starter): only not after a run that did nothing at all (skipped): a gate run for a comment with no record, a gate or reviewer run after a close or an edit. Such a run set nothing, and the event behind it starts the merger by another way where it matters: the pull request workflow's run for that same close or edit, which the merger always follows. A failed or cancelled run is never skipped.
 
 Not changed: a skip instruction such as `[skip ci]` still stops the pull request workflow, and with it the gate. A version with no gate status cannot merge.
+
+**What now waits up to a day.** The daily sweeps leave three things longer than the half-hourly gate sweep did, up to a day instead of half an hour:
+
+- a status judged by rules a merge has since changed on the default branch (`factory.yml`, the review standard, the risk rules);
+- a status passed on the record of a reviewer whose write access has since been taken away;
+- a status left standing when a pull request's base was changed while its runs were skipped (`[skip ci]`).
+
+The merger is not fooled by any of these: it judges every change afresh before it sets or merges one, and takes off what no longer holds on its next run (after every close or merge, too). **A person pressing merge goes by the green status.** Where that matters, comment `independent-review` on the pull request to have it judged again at once, run the gate by hand (Actions, factory-gate, Run workflow) after changing the rules, or make the gate's sweep more frequent: hourly (`"11 * * * *"`) is about 720 minutes a month on a private repository, every half hour (`"11,41 * * * *"`) about 1,440. On a public repository any of these is free.
 
 ## What it does not do
 

@@ -61,7 +61,7 @@ def evaluate(expression: str, context: dict):
         return token
 
     def truthy(v):
-        return v not in (None, False, 0, "")
+        return v not in (None, False, 0, "") and not (isinstance(v, float) and v != v)
 
     def lookup(path):
         if path in ("true", "false", "null"):
@@ -96,10 +96,30 @@ def evaluate(expression: str, context: dict):
             return lookup(value)
         raise ValueError(f"cannot read {peek()}")
 
+    def number(v):
+        """GitHub's coercion to a number, for values of different kinds: null 0, a boolean 1 or 0, text by its
+        number (empty text 0), anything else not a number."""
+        if v is None:
+            return 0.0
+        if isinstance(v, bool):
+            return 1.0 if v else 0.0
+        if isinstance(v, (int, float)):
+            return float(v)
+        if isinstance(v, str):
+            if v.strip() == "":
+                return 0.0
+            try:
+                return float(v.strip())
+            except ValueError:
+                return float("nan")
+        return float("nan")
+
     def same(a, b):
         if isinstance(a, str) and isinstance(b, str):
             return a.lower() == b.lower()
-        return type(a) is type(b) and a == b
+        if type(a) is type(b) and not isinstance(a, (str, int, float, bool)) and a is not None:
+            return a is b                     # (objects and arrays: the same one only)
+        return number(a) == number(b)         # (NaN equals nothing)
 
     def compared():
         left = primary()
@@ -142,6 +162,14 @@ class TheEvaluator(unittest.TestCase):
         self.assertFalse(evaluate("x || y", {}))
         with self.assertRaises(ValueError):
             evaluate("a === b", {})
+
+    def test_values_of_different_kinds_are_coerced_as_github_does(self):
+        self.assertTrue(evaluate("a.missing == ''", {}))              # null and empty text are both 0
+        self.assertFalse(evaluate("a.missing != ''", {}))
+        self.assertTrue(evaluate("a == '1'", {"a": True}))
+        self.assertFalse(evaluate("a == 'skipped'", {}))              # null against text that is no number: NaN
+        self.assertTrue(evaluate("a != 'skipped'", {}))
+        self.assertFalse(evaluate("a == b", {"a": {"k": 1}, "b": {"k": 1}}))
 
 
 # ── the gate on a comment, and after the pull request workflow ───────────────────────────────────────────────────────
@@ -251,6 +279,10 @@ def finished(name, title=None, event="pull_request", conclusion="success"):
 
 
 class TheMerger(unittest.TestCase):
+    """v0.122.0, after review: the merger skips only a run that did nothing at all. A close or a merge is always followed
+    (a merge may change the rules, and that run takes off what no longer holds), and so is every gate run (the run
+    after the gate is the one that merges a change at once when auto-merge is off in the repository)."""
+
     def condition(self, path):
         return load(path)["jobs"]["merge"]["if"]
 
@@ -259,58 +291,39 @@ class TheMerger(unittest.TestCase):
             on = load(path)["on"]
             self.assertEqual(on["workflow_run"], {"workflows": ["factory-pull-request", "factory-gate", "factory-reviewer"], "types": ["completed"]})
         self.assertEqual(*(self.condition(p) for p in MERGERS))
+        self.assertEqual(self.condition(MERGERS[0]), "github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped'")
 
-    def test_it_runs_after_everything_that_can_change_what_it_looks_after(self):
-        cases = [
-            finished("factory-pull-request", "pull request synchronize"),         # a new version: take off, judge
-            finished("factory-pull-request", "pull request edited"),              # a change of base
-            finished("factory-pull-request", "pull request opened"),
-            finished("factory-pull-request", "pull request reopened"),
-            finished("factory-pull-request", "pull request ready_for_review"),
-            finished("factory-pull-request", "a title nobody expects"),
-            finished("factory-pull-request", None),
-            finished("factory-pull-request", "pull request synchronize", conclusion="failure"),
-            finished("factory-reviewer", "anything", event="workflow_run"),        # a review recorded, and the gate run
-            finished("factory-reviewer", "anything", event="workflow_dispatch"),
-            finished("factory-gate", "a comment", event="issue_comment"),          # a person's record or finding
-            finished("factory-gate", "a sweep", event="schedule"),
-            finished("factory-gate", "by hand", event="workflow_dispatch"),
-            finished("factory-gate", "old way", event="pull_request_target"),
-            finished("factory-gate", "failed", event="issue_comment", conclusion="failure"),
-            finished("factory-gate", "cancelled", event="issue_comment", conclusion="cancelled"),
-            finished("my-renamed-gate", "x", event="workflow_run"),                # renamed: never matched, so it runs
-            finished("my-renamed-pull-request-workflow", "pull request closed"),
-            {"github": {"event_name": "schedule", "event": {}}},
-            {"github": {"event_name": "workflow_dispatch", "event": {}}},
-        ]
+    def test_it_runs_after_every_run_that_did_anything(self):
+        cases = [finished("factory-pull-request", f"pull request {action}") for action in
+                 ("opened", "synchronize", "edited", "reopened", "ready_for_review", "closed")]       # closed: a merge, too
+        cases += [finished("factory-pull-request", None), finished("factory-pull-request", "pull request closed", conclusion="failure"),
+                  finished("factory-gate", "after the pull request workflow", event="workflow_run"),
+                  finished("factory-gate", "a comment", event="issue_comment"),
+                  finished("factory-gate", "a sweep", event="schedule"),
+                  finished("factory-gate", "failed", event="issue_comment", conclusion="failure"),
+                  finished("factory-gate", "cancelled", event="workflow_run", conclusion="cancelled"),
+                  finished("factory-reviewer", "anything", event="workflow_run"),
+                  finished("factory-reviewer", "timed out", event="workflow_run", conclusion="timed_out"),
+                  finished("anything", None, conclusion=None),                                     # (not said: runs)
+                  {"github": {"event_name": "schedule", "event": {}}},
+                  {"github": {"event_name": "workflow_dispatch", "event": {}}}]
         for path in MERGERS:
             for case in cases:
                 with self.subTest(path=path.name, case=case["github"]["event"].get("workflow_run") or case["github"]["event_name"]):
                     self.assertTrue(evaluate(self.condition(path), case))
 
-    def test_it_skips_only_runs_that_cannot_have_changed_anything(self):
-        cases = [
-            finished("factory-pull-request", "pull request closed"),              # closed: off auto-merge, nothing to set
-            finished("factory-gate", "after the pull request workflow", event="workflow_run"),    # that workflow started a run already
-            finished("factory-gate", "an unrelated comment", event="issue_comment", conclusion="skipped"),
-            finished("factory-reviewer", "an edit", event="workflow_run", conclusion="skipped"),
-        ]
+    def test_it_skips_only_a_run_that_did_nothing(self):
         for path in MERGERS:
-            for case in cases:
-                with self.subTest(path=path.name, case=case["github"]["event"]["workflow_run"]):
-                    self.assertFalse(evaluate(self.condition(path), case))
+            for name in ("factory-gate", "factory-reviewer", "factory-pull-request"):
+                self.assertFalse(evaluate(self.condition(path), finished(name, "x", event="issue_comment", conclusion="skipped")), name)
 
-    def test_every_gate_run_after_the_pull_request_workflow_has_a_merger_run_of_its_own(self):
-        """The skip after the gate's own workflow_run runs leans on this: the gate starts on exactly the workflow
-        whose finishing starts the merger, and is skipped after it in exactly the case the merger is (a close)."""
-        gate = load(STARTER / "factory-gate.yml")["on"]["workflow_run"]
-        for path in MERGERS:
-            self.assertIn(gate["workflows"][0], load(path)["on"]["workflow_run"]["workflows"])
-        for title in ("pull request opened", "pull request synchronize", "pull request edited", "pull request closed", None):
-            event = {"github": {"event_name": "workflow_run", "event": {"workflow_run": {"display_title": title}}}}
+    def test_whatever_a_skipped_gate_or_reviewer_run_was_for_starts_the_merger_another_way(self):
+        """A gate run is skipped for a comment with no record (which changes nothing the merger reads) or after a
+        close; a reviewer run after an edit or a close. For those two the pull request workflow's own run for the same
+        event is followed by the merger, whatever its title."""
+        for title in ("pull request closed", "pull request edited"):
             for path in MERGERS:
-                merger_ran = evaluate(self.condition(path), finished("factory-pull-request", title))
-                self.assertTrue(merger_ran or not evaluate(gate_if(), event), title)
+                self.assertTrue(evaluate(self.condition(path), finished("factory-pull-request", title)), title)
 
 
 # ── the schedules ───────────────────────────────────────────────────────────────────────────────────────────────────

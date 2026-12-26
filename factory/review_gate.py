@@ -785,7 +785,9 @@ def sweep_period(env=None, default: int = SWEEP_SECONDS) -> int:
     """v0.122.0: the seconds between scheduled sweeps, from the cron line that started this run (GitHub writes it in
     the event, as `schedule`), so that a sweep's turn moves on by one with each sweep whatever the schedule. Counted
     in half hours, a daily sweep moved its turn on by 48 a day, and with some numbers of open pull requests came back
-    to the same few for ever. Not started by a schedule, or a line this does not read: `default`, as before."""
+    to the same few for ever. Not started by a schedule, or a line this does not read: `default`, as before. A line
+    whose runs are not evenly spaced (some weekdays only, some hours only) is counted at its average spacing, so two of
+    its sweeps may now and then share a turn; the next moves on again."""
     env = os.environ if env is None else env
     if env.get("GITHUB_EVENT_NAME") != "schedule" or not env.get("GITHUB_EVENT_PATH"):
         return default

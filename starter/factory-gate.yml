@@ -36,6 +36,10 @@ on:
   # half hour ("11,41 * * * *") is about 1,440, hourly ("11 * * * *") about 720: more often puts those cases right
   # sooner, at that cost. Without the sweep they last until somebody pushes to the pull request or comments
   # `independent-review` on it. Every cost: docs/COST.md#minutes.
+  # ONCE A DAY MEANS a status green by rules a merge has since changed, by a reviewer who has since lost write access,
+  # or for a base changed while runs were skipped, can stand up to a day (it was half an hour). Merging by itself is
+  # not fooled (the merger judges afresh), but a person pressing merge goes by the green. After changing the rules,
+  # run this by hand, or make the sweep more frequent at the cost above.
   schedule:
     - cron: "11 5 * * *"         # daily, 05:11 UTC
   # To run the sweep by hand: Actions, factory-gate, Run workflow.

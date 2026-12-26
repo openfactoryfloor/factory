@@ -10,13 +10,13 @@
 #   3. A repository secret FACTORY_BUILDER_TOKEN, the builder's account (docs/BUILDER.md): it asks for each merge.
 # Keep the names in `workflows:` the `name:` of your pull request, gate and reviewer workflows.
 #
-# MINUTES (docs/COST.md#minutes). On a private repository each run is billed as at least one minute. It starts when the pull
-# request workflow, the reviewer or a gate run started by a comment has finished: about two runs for each version of
-# a change. It does not start (the job's `if:`) after a run that did nothing (skipped), after a pull request closed,
-# or after a gate run started by the pull request workflow, whose finishing starts this already. The sweep, once a
-# day (about 30 minutes a month), covers what no run starts: the setting lowered in factory.yml, the gate's rule
-# taken away, a run dropped from GitHub's queue. Hourly ("41 * * * *") is about 720 minutes a month. To look after
-# everything at once, run it by hand for any pull request: every run first looks after every one on auto-merge.
+# MINUTES (docs/COST.md#minutes). On a private repository each run is billed as at least one minute. It starts when the
+# pull request workflow, the gate or the reviewer has finished: about three runs for each version of a change, and one
+# when a pull request closes or merges (a merge may change the rules, and every run first looks after every pull
+# request on auto-merge). It does not start (the job's `if:`) after a run that did nothing at all (skipped). The
+# sweep, once a day (about 30 minutes a month), covers what no run starts: the setting lowered or the gate's rule
+# taken away with no merge, a run dropped from GitHub's queue. Hourly ("41 * * * *") is about 720 minutes a month. To
+# look after everything at once, run it by hand for any pull request.
 
 name: factory-merger
 
@@ -36,11 +36,8 @@ permissions: {}
 
 jobs:
   merge:
-    # Not after a run that cannot have changed what this looks after (docs/COST.md#minutes); anything else runs. Names as above.
-    if: >-
-      github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped'
-      && !(github.event.workflow_run.name == 'factory-pull-request' && github.event.workflow_run.display_title == 'pull request closed')
-      && !(github.event.workflow_run.name == 'factory-gate' && github.event.workflow_run.event == 'workflow_run'))
+    # Not after a run that did nothing at all (docs/COST.md#minutes): GitHub still says such a run finished. Anything else runs.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped'
     permissions:
       contents: read
       pull-requests: write

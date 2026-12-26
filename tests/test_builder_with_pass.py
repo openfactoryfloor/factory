@@ -323,7 +323,7 @@ class TheMergersPass(unittest.TestCase):
     owner had not switched it on), and every finished workflow's merger run failed red, in the builder's words."""
 
     def test_a_refused_pass_ends_the_mergers_asking_green_in_one_plain_line(self):
-        for status in (401, 403, 404, 422):
+        for status in (403, 429):                     # (v0.122.0: these two alone: not switched on, asked too often)
             with self.subTest(status=status):
                 code, said, output, opener = run("--for", "merger", opener=Opener((status, {})))
                 self.assertEqual((code, output), (0, "given=no\n"))
@@ -332,7 +332,9 @@ class TheMergersPass(unittest.TestCase):
                                          f"status {status}). What was set already has been looked after."])
 
     def test_a_real_fault_still_stops_the_mergers_run_in_its_own_words(self):
-        for answer in ((500, {}), (503, {}), (200, OSError("down")), (200, {"token": "short"}), (200, b"not json")):
+        # v0.122.0: any other refusal is a broken setup (a mistyped address, a rejected token, a malformed request)
+        for answer in ((400, {}), (401, {}), (404, {}), (405, {}), (422, {}), (500, {}), (503, {}), (200, OSError("down")),
+                       (200, {"token": "short"}), (200, b"not json")):
             with self.subTest(answer=answer):
                 code, said, output, opener = run("--for", "merger", opener=Opener(answer))
                 self.assertEqual((code, output), (1, ""))

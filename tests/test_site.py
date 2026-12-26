@@ -17,6 +17,7 @@ build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
 markup = sys.modules["markup"]
 
+LEGAL = ("privacy/index.html", "terms/index.html")      # the .com's pages that say who provides the hosted service
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _built = {}
 
@@ -62,7 +63,7 @@ class Built(unittest.TestCase):
         org, com = built()["org"], built()["com"]
         for name in ("index.html", "get-started/index.html", "guides/index.html", "contribute/index.html", "404.html", "robots.txt", "sitemap.xml", "favicon.svg"):
             self.assertIn(name, org)
-        for name in ("index.html", "privacy/index.html", "404.html", "robots.txt", "sitemap.xml", "favicon.svg"):
+        for name in ("index.html", "privacy/index.html", "terms/index.html", "404.html", "robots.txt", "sitemap.xml", "favicon.svg"):
             self.assertIn(name, com)
         self.assertNotIn("guides/index.html", com)
 
@@ -182,9 +183,11 @@ class Built(unittest.TestCase):
             self.assertIn('property="og:title"', text, name)
             self.assertIn('<html lang="en-GB">', text, name)
             self.assertEqual(text.count("<h1"), 1, f"{site}/{name}: one main heading")
-            if name == "404.html":
+            if name == "404.html" or (site == "com" and name in LEGAL and build.provider_is_draft()):
                 self.assertIn('content="noindex"', text)
                 self.assertNotIn('rel="canonical"', text)
+                if name in LEGAL:
+                    self.assertNotIn(f"<loc>{build.COM}/{name[: -len('index.html')]}</loc>", built()[site]["sitemap.xml"].decode(), name)
             else:
                 base = build.ORG if site == "org" else build.COM
                 path = "/" + name[: -len("index.html")]
@@ -950,11 +953,16 @@ class Privacy(unittest.TestCase):
     def page(self):
         return html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", built()["com"]["privacy/index.html"].decode())))
 
+    def sites_part(self):
+        """The part of the page about both sites (the hosted service's own days, such as its log's 30, are said apart)."""
+        page = self.page()
+        return page[page.index("Both sites"):page.index("Why we use it")]
+
     def test_the_days_the_page_says_are_the_days_the_tool_keeps(self):
         days = self.tool().LOG_DAYS
-        self.assertEqual({int(n) for n in re.findall(r"(\d+) days", self.page())}, {days}, "change the page and LOG_DAYS together")
+        self.assertEqual({int(n) for n in re.findall(r"(\d+) days", self.sites_part())}, {days}, "change the page and LOG_DAYS together")
         # S3 removes a log once it is due (from the midnight after the day), and can lag: the page promises no exact day.
-        self.assertIn(f"kept for about {days} days: after {days} days it is due to be deleted, which the storage service does by itself, usually within a day or so", self.page())
+        self.assertIn(f"kept for about {days} days: after {days} days it is due to be deleted, which the storage service does by itself, usually within a day or so", self.sites_part())
         description = (ROOT / "site" / "src" / "com-privacy.html").read_text().split("---", 1)[0]
         self.assertIn(f"for about {days} days", description)
         llms = built()["com"]["llms.txt"].decode()
@@ -1005,6 +1013,105 @@ class Privacy(unittest.TestCase):
         for site, link in (("org", f'href="{build.COM}/privacy/"'), ("com", 'href="/privacy/"')):
             for name, text in ((n, d.decode()) for n, d in built()[site].items() if n.endswith(".html")):
                 self.assertIn(link, text, (site, name))
+
+
+FILLED = {"name": "Example Provider Ltd", "address": "1 Example Street, Exampletown, EX1 1EX", "number": "00000000",
+          "registered": "England and Wales", "dated": "1 January 2027"}
+
+
+class Legal(unittest.TestCase):
+    """The terms of use and the privacy notice: who provides the hosted service is written once (build.PROVIDER), and
+    while it is not filled in, both pages are drafts that say so and are kept out of search."""
+
+    def text(self, sites, name):
+        return html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", sites["com"][name].decode())))
+
+    def build_with(self, provider):
+        with tempfile.TemporaryDirectory() as out, mock.patch.dict(build.PROVIDER, provider):
+            return build.build(pathlib.Path(out))
+
+    def test_every_page_of_both_sites_links_to_both(self):
+        for site, prefix in (("org", build.COM), ("com", "")):
+            for name, text in ((n, d.decode()) for n, d in built()[site].items() if n.endswith(".html")):
+                footer = text[text.index('<footer class="bottom">'):]
+                self.assertIn(f'href="{prefix}/terms/">Terms of use</a>', footer, (site, name))
+                self.assertIn(f'href="{prefix}/privacy/">Privacy notice</a>', footer, (site, name))
+
+    def test_the_provider_is_written_in_one_place(self):
+        for path in (ROOT / "site" / "src").glob("*.html"):
+            self.assertNotIn(build.PLACEHOLDER, path.read_text(), f"{path.name}: say {{{{provider:KEY}}}}, and fill in PROVIDER in site/build.py")
+        for name in ("com-terms.html", "com-privacy.html"):
+            body = (ROOT / "site" / "src" / name).read_text()
+            for key in ("name", "address", "number", "registered", "dated"):
+                self.assertIn(f"{{{{provider:{key}}}}}", body, (name, key))
+
+    def test_unfilled_the_pages_say_draft_and_are_kept_out_of_search(self):
+        if not build.provider_is_draft():
+            self.skipTest("PROVIDER is filled in")
+        sites = built()
+        for name in LEGAL:
+            page = sites["com"][name].decode()
+            self.assertIn('<h2 id="draft-title">DRAFT: not yet in force</h2>', page, name)
+            self.assertLess(page.index("DRAFT: not yet in force"), page.index("<h1"), f"{name}: the draft notice comes first")
+            self.assertIn('<meta name="robots" content="noindex">', page, name)
+            self.assertIn(build.PLACEHOLDER, self.text(sites, name), name)
+            self.assertNotIn("/" + name[: -len("index.html")] + "<", sites["com"]["sitemap.xml"].decode(), name)
+        self.assertNotIn("DRAFT", sites["com"]["index.html"].decode())
+
+    def test_the_build_says_when_it_made_drafts(self):
+        if not build.provider_is_draft():
+            self.skipTest("PROVIDER is filled in")
+        import contextlib
+        import io
+        said, printed = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as out, contextlib.redirect_stderr(said), contextlib.redirect_stdout(printed):
+            self.assertEqual(build.main(["--out", out]), 0)
+        self.assertIn("DRAFT: the .com's terms of use and privacy notice were built as drafts", said.getvalue())
+
+    def test_filled_in_the_pages_are_final_and_say_who_provides_it(self):
+        sites = self.build_with(FILLED)
+        for name in LEGAL:
+            page = sites["com"][name].decode()
+            text = self.text(sites, name)
+            self.assertNotIn("DRAFT", page, name)
+            self.assertNotIn(build.PLACEHOLDER, text, name)
+            self.assertNotIn('content="noindex"', page, name)
+            self.assertIn(f"<loc>{build.COM}/{name[: -len('index.html')]}</loc>", sites["com"]["sitemap.xml"].decode(), name)
+            self.assertIn("provided by Example Provider Ltd, a company registered in England and Wales with company number 00000000, "
+                          "whose registered address is 1 Example Street, Exampletown, EX1 1EX", text, name)
+            self.assertIn("takes effect on 1 January 2027", text, name)
+
+    def test_a_provider_filled_in_part_stops_the_build(self):
+        with self.assertRaisesRegex(build.Broken, r"filled in only in part: address, dated, number, registered"):
+            self.build_with({"name": "Example Provider Ltd"})
+        with self.assertRaisesRegex(build.Broken, r"filled in only in part: number"):
+            self.build_with({**FILLED, "number": " "})
+
+    def test_what_is_typed_into_the_provider_is_shown_not_run(self):
+        sites = self.build_with({**FILLED, "name": "Example <b>Provider</b> & Co Ltd"})
+        self.assertIn("Example &lt;b&gt;Provider&lt;/b&gt; &amp; Co Ltd", sites["com"]["terms/index.html"].decode())
+
+    def test_a_page_naming_a_provider_detail_that_is_not_there_stops_the_build(self):
+        with self.assertRaisesRegex(build.Broken, "PROVIDER in site/build.py has no email"):
+            build.Filler(build.Guides(), {}, {}, {})("x.html", "{{provider:email}}")
+
+    def test_the_terms_say_what_uk_law_and_the_service_need(self):
+        text = self.text(built(), "terms/index.html")
+        for words in ("You keep every right in your code", "You can remove our GitHub App at any time",
+                      "we remove the setup app again straight after the press", "The AI reviewer is an aid, and can be wrong",
+                      "Merging by itself is your choice, at your risk", "We do not promise that it will always be available",
+                      "Nothing in these terms limits or excludes our liability for death or personal injury",
+                      "governed by the law of England and Wales", "the form on openfactoryfloor.com", "Changes to these terms"):
+            self.assertIn(words, text)
+
+    def test_the_privacy_notice_says_what_uk_gdpr_needs(self):
+        text = self.text(built(), "privacy/index.html")
+        for words in ("we are the controller", "our lawful bases", "Amazon Web Services", "GitHub", "London region",
+                      "until 90 days after it is removed", "Each line is deleted 30 days after it is written", "__Host-signup",
+                      "Information Commissioner's Office", "Your rights", "We never ask for it, see it or store it"):
+            self.assertIn(words, text)
+        for never in ("Stripe", "card", "newsletter"):
+            self.assertNotIn(never, text)
 
 
 class Links(unittest.TestCase):

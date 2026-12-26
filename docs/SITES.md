@@ -173,6 +173,12 @@ A file whose name ends `.gz` is compressed: `gunzip` it, or read it with `zcat`.
 
 Run again, `logs` makes nothing new: it writes the bucket's settings again as this tool makes them, and puts the delivery's fields and path back if they were changed by hand (AWS says such a change takes effect within 12 hours). It stops, changing nothing, at a bucket, delivery source, destination or delivery of these names that is not its own. `list` says, for each site, whether its logs are on and for how long they are kept.
 
+## The terms of use and the privacy notice
+
+The .com has two pages that say who provides the hosted service: its terms of use (`site/src/com-terms.html`, at `/terms/`) and its privacy notice (`site/src/com-privacy.html`, at `/privacy/`, which also covers the form and both sites' logs). Every page of both sites links to both from its footer. Each says `legal: yes` in its first lines.
+
+**Who provides the service is written once**, in `PROVIDER` in `site/build.py`: the legal name, where the company is registered, its company number, its registered address, and the date the pages take effect. A page says `{{provider:KEY}}` where one goes. **While every value still begins `TO BE FILLED`, both pages are built as drafts**: a notice at the top says "DRAFT: not yet in force", they are not indexed and are left out of the sitemap, and the build says so when it ends. Fill in every value, and take `TO BE FILLED` off each, to make them final. A block filled in part stops the build. A change to what the hosted service keeps or does changes these pages first.
+
 ## What it costs
 
 In plain words, for two small sites like these:

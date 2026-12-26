@@ -14,7 +14,9 @@ from factory import update_ask
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ADDRESS = "https://updates.example.com/update-ask"
 IDENTITY = "aaaa.bbbb.cccc"
-ENV = {"ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.actions.example.com/?x=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "runner-bearer"}
+ENV = {"ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.actions.example.com/?x=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "runner-bearer",
+       "GITHUB_TOKEN": "made-up-workflow-token", "GITHUB_REPOSITORY": "example-org/shop", "GITHUB_API_URL": "https://api.example.com"}
+EVERYTHING = b"spec: factory/0.1\nintake: []\nmerge_by_itself: everything\n"
 
 
 class Answer:
@@ -22,7 +24,7 @@ class Answer:
         self.status, self._body = status, body
 
     def read(self, most=-1):
-        return self._body
+        return self._body if most is None or most < 0 else self._body[:most]     # (the read's cap, as a real answer honours it)
 
     def __enter__(self):
         return self
@@ -32,13 +34,15 @@ class Answer:
 
 
 class Opener:
-    def __init__(self, answer=(200, b'{"update":"opened"}'), refuse=None):
-        self.sent, self.answer, self.refuse = [], answer, refuse
+    def __init__(self, answer=(200, b'{"update":"opened"}'), refuse=None, rules=(200, EVERYTHING)):
+        self.sent, self.answer, self.refuse, self.rules = [], answer, refuse, rules
 
     def __call__(self, request):
         self.sent.append(request)
         if request.full_url.startswith("https://token.actions.example.com/"):
             return Answer(200, json.dumps({"value": IDENTITY}).encode())
+        if request.full_url.startswith("https://api.example.com/"):
+            return Answer(*self.rules)
         if self.refuse is not None:
             raise self.refuse
         return Answer(*self.answer)
@@ -55,7 +59,9 @@ class TheAsk(unittest.TestCase):
         opener = Opener()
         code, said = run(opener)
         self.assertEqual(code, 0)
-        token_ask, post = opener.sent
+        rules, token_ask, post = opener.sent
+        self.assertEqual((rules.full_url, rules.get_method()), ("https://api.example.com/repos/example-org/shop/contents/factory.yml", "GET"))
+        self.assertEqual(rules.get_header("Authorization"), "Bearer made-up-workflow-token")
         self.assertIn("audience=https%3A%2F%2Fupdates.example.com%2Fupdate-ask", token_ask.full_url)
         self.assertEqual((post.full_url, post.get_method(), post.data), (ADDRESS, "POST", b""))
         self.assertEqual(post.get_header("Authorization"), "Bearer " + IDENTITY)
@@ -94,7 +100,7 @@ class TheStep(unittest.TestCase):
         self.assertTrue(step["run"].strip().endswith("|| true"))
         self.assertIs(step["continue-on-error"], True)
         self.assertEqual(step["if"], "${{ !cancelled() && inputs.sweep && inputs.update_address != '' }}")
-        self.assertEqual(step["env"], {"ADDRESS": "${{ inputs.update_address }}"})       # no token of anybody's, no secret
+        self.assertEqual(step["env"], {"ADDRESS": "${{ inputs.update_address }}", "GITHUB_TOKEN": "${{ github.token }}"})     # no secret, no builder's token
         self.assertEqual(flow[True]["workflow_call"]["inputs"]["update_address"]["default"], "")
         self.assertNotIn("update_address", (flow[True]["workflow_call"].get("secrets") or {}))
         starter = yaml.safe_load((ROOT / "starter/factory-merger-with-pass.yml").read_text())
@@ -103,3 +109,29 @@ class TheStep(unittest.TestCase):
 
     def test_the_plain_merger_never_asks(self):
         self.assertNotIn("update", (ROOT / ".github/workflows/merger.yml").read_text().replace("updated", ""))
+
+
+class TheReadCap(unittest.TestCase):
+    def test_an_answer_longer_than_the_cap_is_not_read_whole(self):
+        long = b'{"update":"opened"}' + b" " * update_ask.LARGEST_ANSWER
+        code, said = run(Opener((200, long)))
+        self.assertEqual(code, 0)
+        self.assertIn("::notice::", said)                       # the first bytes are the whole JSON; the rest is never read
+        code, said = run(Opener((200, b" " * update_ask.LARGEST_ANSWER + b'{"update":"opened"}')))
+        self.assertNotIn("::notice::", said)                    # cut at the cap: not the answer
+
+
+class OnlyEverythingAsks(unittest.TestCase):
+    def test_anything_but_everything_or_an_unread_file_asks_nothing(self):
+        cases = {"ordinary": (200, EVERYTHING.replace(b"everything", b"ordinary")), "none": (200, b"spec: factory/0.1\nintake: []\n"),
+                 "not found": (404, b"{}"), "not the file": (200, b"not: [yaml"), "too large": (200, EVERYTHING + b"#" * update_ask.LARGEST_FILE)}
+        for name, rules in cases.items():
+            with self.subTest(name):
+                opener = Opener(rules=rules)
+                code, said = run(opener)
+                self.assertEqual((code, said), (0, ""))
+                self.assertFalse([one for one in opener.sent if not one.full_url.startswith("https://api.example.com/")])     # no identity token, no ask
+        for environ in ({**ENV, "GITHUB_TOKEN": ""}, {**ENV, "GITHUB_REPOSITORY": "x"}, {**ENV, "GITHUB_API_URL": "http://api.example.com"}):
+            opener = Opener()
+            self.assertEqual(run(opener, environ), (0, ""))
+            self.assertEqual(opener.sent, [])

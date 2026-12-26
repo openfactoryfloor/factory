@@ -10,6 +10,9 @@ writes anything.
 
 What it does, in this order, and nothing else:
 
+0. WHO MERGES, first: the factory file on the default branch is read with the workflow's own token
+   (GITHUB_TOKEN, contents: read) and only `merge_by_itself: everything` goes on. Anything else, or a file that cannot
+   be read, asks nothing at all: an update is offered only where every change merges by itself once reviewed.
 1. THE ADDRESS is checked as a token address is (factory/builder_pass.py, `checked`). It comes from the
    `update_address` input written in the workflow file on the default branch, never from anything a run is handed.
 2. GITHUB'S IDENTITY TOKEN for this job is asked for, with the address itself as its audience, and masked at once.
@@ -27,22 +30,45 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+import urllib.parse
 import urllib.request
 
-from factory import builder_pass
+from factory import builder_pass, config
 
-TIMEOUT = 30                     # seconds: the address may open a pull request before it answers
 LARGEST_ANSWER = 4 * 1024
 OPENED = {"update": "opened"}
 SAID = "An update of the factory's own files is waiting: it is open as a pull request, for your review and tests to judge."
+
+
+LARGEST_FILE = 256 * 1024
+_REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
+
+
+def merges_everything(environ, opener) -> bool:
+    """Does the factory file on the default branch say `merge_by_itself: everything`? Read with the workflow's own
+    token; anything that cannot be read for sure is no."""
+    token, repository = environ.get("GITHUB_TOKEN") or "", environ.get("GITHUB_REPOSITORY") or ""
+    api = (environ.get("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
+    if not token or not _REPOSITORY.fullmatch(repository) or not api.startswith("https://"):
+        return False
+    request = urllib.request.Request(f"{api}/repos/{repository}/contents/{urllib.parse.quote(config.FILE)}",
+                                     headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github.raw+json"}, method="GET")
+    with opener(request) as answer:
+        status, raw = answer.status, answer.read(LARGEST_FILE + 1)
+    if status != 200 or len(raw) > LARGEST_FILE:
+        return False
+    return config.merge_by_itself(config.parse(raw.decode("utf-8"))) == "everything"
 
 
 def ask(address: str, environ=os.environ, opener=None, out=None) -> bool:
     """True when the address says it opened an update; False for anything else. Never raises."""
     try:
         address = builder_pass.checked(address)
-        opener = opener or builder_pass._open                 # noqa: SLF001  (no redirect is ever followed)
+        opener = opener or builder_pass._open                 # noqa: SLF001  (no redirect is ever followed; builder_pass.TIMEOUT a request)
+        if not merges_everything(environ, opener):
+            return False
         token = builder_pass.identity(address, environ, opener, out)
         request = urllib.request.Request(address, data=b"", headers={"Authorization": "Bearer " + token, "Accept": "application/json"}, method="POST")
         token = None

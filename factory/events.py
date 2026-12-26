@@ -208,6 +208,8 @@ WATCH_ENDS = {"undone": ("watch.undone", "The watch found the live system unwell
               "undo-failed": ("watch.undo_failed", "The watch found the live system unwell, and the undo did not finish"),
               "not-undone": ("watch.not_undone", "The watch found the live system unwell; there is no undo, so the release is still live"),
               "superseded": ("watch.superseded", "The watch found the live system unwell, but the line had been released again, so nothing was undone"),
+              # v0.124.0: the watch undoes by itself only when it knows the release it watched is still the one live
+              "undo-held": ("watch.undo_held", "The watch found the live system unwell, but could not tell whether this release was still the one live, so nothing was undone"),
               "lost": ("watch.lost", "The watch could not look at the live system, so the release was not watched")}
 
 

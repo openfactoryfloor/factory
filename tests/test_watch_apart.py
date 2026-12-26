@@ -241,21 +241,36 @@ class Whole(unittest.TestCase):
         self.assertIn("outcome=undone run=77", said)
 
     def test_no_undo_over_a_later_release(self):
-        for later_jobs, more, undone in ((GO, (), False), (HELD, (), True),
-                                         ([{"name": PROMOTE, "status": "in_progress", "conclusion": None}], ("--release-job", PROMOTE), False),
-                                         ([{"name": PROMOTE, "status": "completed", "conclusion": "skipped"}], ("--release-job", PROMOTE), True)):
+        """v0.124.0: the watch undoes by itself only when every later run is known to have ended without releasing. A
+        later run that released, or may yet (still going, its gate or its releasing job not shown to have stopped it),
+        leaves the undo to a person, who is told."""
+        going, ended = dict(status="in_progress", conclusion=None), dict(status="completed", conclusion="success")
+        skipped = [{"name": PROMOTE, "status": "completed", "conclusion": "skipped"}]
+        for later_jobs, more, state, undone, said_as in (
+                (GO, (), going, False, "superseded"),                     # the gate said go: it released, or is releasing
+                (HELD, (), going, False, "undo-held"),                    # still going: not known to have ended without releasing
+                (HELD, (), ended, True, "undone"),                        # ended, held by its gate: it released nothing
+                ([{"name": PROMOTE, "status": "in_progress", "conclusion": None}], ("--release-job", PROMOTE), going, False, "superseded"),
+                (skipped, ("--release-job", PROMOTE), going, False, "undo-held"),
+                (skipped, ("--release-job", PROMOTE), dict(status="completed", conclusion="failure"), True, "undone")):
             jobs = [{"name": PROMOTE, "conclusion": "success", "completed_at": LONG_AGO}] if more else GO
-            code, gh, said, seen, calls = self.go(looks(N, N, W, W), *more, later=[done(ident=78, sha=HEAD, status="in_progress", conclusion=None)],
+            code, gh, said, seen, calls = self.go(looks(N, N, W, W), *more, later=[done(ident=78, sha=HEAD, **state)],
                                                   jobs=jobs, later_jobs={78: later_jobs})
-            self.assertEqual(("undo-it" in calls, code), (undone, 1), later_jobs)
-            if not undone:
-                self.assertIn("outcome=superseded run=77", said)
-                self.assertIn("released again while this release was being watched", gh.sent[0][2]["body"])
+            with self.subTest(later_jobs=later_jobs, state=state):
+                self.assertEqual(("undo-it" in calls, code), (undone, 1))
+                self.assertIn(f"outcome={said_as} run=77", said)
+                self.assertEqual(len(gh.sent), 1)                         # a person is told, whichever it was
+                if said_as == "superseded":
+                    self.assertIn("released again while this release was being watched", gh.sent[0][2]["body"])
+                if said_as == "undo-held":
+                    self.assertIn("could not tell whether this release is still the one live", gh.sent[0][2]["body"])
 
-    def test_when_later_releases_cannot_be_read_the_undo_still_runs(self):
-        with mock.patch("factory.watch.released_since", side_effect=OSError("net")):
+    def test_when_later_releases_cannot_be_read_nothing_is_undone_and_a_person_is_told(self):
+        with mock.patch("factory.watch.later_release", return_value=("unknown", "GitHub's list of the release workflow's runs could not be read")):
             code, gh, said, seen, calls = self.go(looks(N, N, W, W))
-        self.assertIn("undo-it", calls)
+        self.assertNotIn("undo-it", calls)
+        self.assertIn("outcome=undo-held run=77", said)
+        self.assertIn("could not be read", gh.sent[0][2]["body"])
 
     def test_a_release_that_cannot_be_read_fails_and_says_nothing_is_watched(self):
         with mock.patch("factory.watch.the_release", side_effect=OSError("net")):

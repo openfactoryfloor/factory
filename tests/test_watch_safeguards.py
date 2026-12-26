@@ -1,46 +1,62 @@
-"""Two safeguards for the default watch (v0.124.0; docs/WATCH.md, "What to know"). An undo is said to be starting before
-it starts, and an undo GitHub stops part-way is told as an undo whose end is not known, never as nothing undone. A re-run
-of the watch long after the release looks at, concludes on and undoes nothing, and a watch never undoes a release that a
-later one has replaced. Nothing reaches the network."""
+"""Safeguards for the default watch (v0.124.0; docs/WATCH.md, "What to know"), under one rule: an automatic undo is a
+destructive act on production, so the watch undoes by itself only when it positively knows the release it watched is
+still the one live for its line; whenever that cannot be told, it does not undo, and it tells a person through the
+`watch-failed` issue, which holds the line. And an undo, once begun, is never later read as "nothing was undone".
+Nothing reaches the network."""
 import contextlib
 import datetime
 import io
 import os
 import pathlib
+import signal
 import tempfile
 import unittest
 from unittest import mock
 
-from factory import events, watch
-from tests.test_release import HEAD, Hub
+from factory import events, release, watch
+from tests.test_release import GO, HEAD, HELD, Hub
 from tests.test_watch import RULES, Clock, N, W, looks
 from tests.test_watch_apart import Whole as Apart
 from tests.test_watch_start import started
 
 NOW = datetime.datetime(2026, 1, 15, 12, 0, 0, tzinfo=datetime.timezone.utc)
+RECENT, OLD = "2026-01-15T11:50:00Z", "2026-01-12T09:00:00Z"
 
 
-RECENT_JOBS = [{"name": "production", "conclusion": "success", "completed_at": "2026-01-15T11:50:00Z", "run_attempt": 1}]
+def gate(at, attempt=1, went=True):
+    """The gate's two jobs in one attempt, as GitHub lists them, the go job finished `at`."""
+    return [{"id": 300 + attempt, "name": "gate / " + release.GATE_JOB, "conclusion": "success", "completed_at": at, "run_attempt": attempt},
+            {"id": 400 + attempt, "name": "gate / " + release.go_job("api"), "conclusion": "success" if went else "skipped", "completed_at": at,
+             "run_attempt": attempt}]
+
+
+FRESH = gate(RECENT) + [{"id": 501, "name": "production", "conclusion": "success", "completed_at": RECENT, "run_attempt": 1}]
 
 
 class Runs(Hub):
-    """The made-up GitHub of the watch tests, also serving this watch's own run's jobs (88), every attempt."""
+    """The made-up GitHub of the watch tests, also serving this watch's own run (88): its jobs, every attempt, and
+    the notices on them."""
 
-    def __init__(self, *a, jobs=RECENT_JOBS, **k):
+    def __init__(self, *a, jobs=FRESH, notes=None, **k):
         super().__init__(*a, **k)
-        self.own_jobs = jobs
+        self.own_jobs, self.notes = jobs, notes or {}
 
     def get(self, path):
         if path.startswith("actions/runs/88/jobs"):
             if self.own_jobs is None:
                 raise OSError("down")
             return {"jobs": self.own_jobs}
+        if path.startswith("check-runs/"):
+            found = self.notes.get(int(path.split("/")[1]), [])
+            if isinstance(found, Exception):
+                raise found
+            return found
         return super().get(path)
 
 
-def inline(look, *more, attempt=None, jobs=RECENT_JOBS, number=None):
+def inline(look, *more, attempt=None, jobs=FRESH, number="1000", notes=None, gh=None):
     """The watch as a job of the release workflow. Returns (exit code, the hub, what it said)."""
-    gh = Runs(rules=RULES, jobs=jobs)
+    gh = gh or Runs(rules=RULES, jobs=jobs, notes=notes)
     with tempfile.TemporaryDirectory() as tmp:
         env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_SHA": HEAD, "GITHUB_RUN_ID": "88",
                "GITHUB_STEP_SUMMARY": os.path.join(tmp, "sum")}
@@ -55,57 +71,74 @@ def inline(look, *more, attempt=None, jobs=RECENT_JOBS, number=None):
     return code, gh, out.getvalue()
 
 
-def stopping(*seen):
-    """A `look` whose undo is stopped by GitHub part-way (a cancel, the job's time limit)."""
-    plain = looks(*seen)
+def stopped_at(when, *seen):
+    """A `look` that GitHub stops (a cancel, the job's time limit) when it runs `when`: "undo-it", or the look after it."""
+    plain, count = looks(*seen), {"check": 0}
 
     def look(command, timeout):
-        if command == "undo-it":
-            plain.calls.append(command)
+        plain.calls.append(command)
+        if command == "check-live":
+            count["check"] += 1
+        if (when == "undo" and command == "undo-it") or (when == "after" and command == "check-live" and "undo-it" in plain.calls):
             raise watch.Stopped()
+        plain.calls.pop()
         return plain(command, timeout)
     look.calls = plain.calls
     return look
 
 
-class AnUndoStoppedPartWay(unittest.TestCase):
+class AnUndoOnceBegun(unittest.TestCase):
     def test_it_is_said_before_the_undo_starts(self):
         code, gh, said = inline(looks(N, N, W, W), "--undo", "undo-it")
         self.assertEqual(code, 1)
         self.assertLess(said.index(f"::notice title={watch.UNDOING}::line=api outcome=undoing"), said.index("undo: done"))
         self.assertIn(f"::notice title={watch.NOTICE}::line=api outcome=undone", said)        # (the end, as before)
 
-    def test_stopped_part_way_it_is_told_as_not_known_never_as_nothing_undone(self):
-        look = stopping(N, N, W)
+    def test_stopped_during_the_undo_it_is_told_as_not_known_never_as_nothing_undone(self):
+        look = stopped_at("undo", N, N, W)
         code, gh, said = inline(look, "--undo", "undo-it")
-        self.assertEqual((code, look.calls), (1, ["check-live", "check-live", "undo-it"]))     # no look after: there is no time
+        self.assertEqual((code, look.calls), (1, ["check-live", "check-live", "undo-it"]))
         body = gh.sent[0][2]["body"]
         self.assertIn("The undo was started, and the job was stopped before it ended", body)
-        self.assertIn("NOT KNOWN", body)
         self.assertNotIn("Nothing was undone", body)
         self.assertIn(f"::notice title={watch.NOTICE}::line=api outcome=undo-failed", said)
 
-    def test_the_handler_is_put_back_after_the_undo(self):
-        import signal
+    def test_stopped_during_the_look_after_the_undo_it_is_told_as_undone(self):
+        look = stopped_at("after", N, N, W)
+        code, gh, said = inline(look, "--undo", "undo-it")
+        self.assertEqual(code, 1)
+        body = gh.sent[0][2]["body"]
+        self.assertIn("**The release was undone:**", body)
+        self.assertIn("Whether the live system is well now could not be told", body)
+        self.assertIn(f"::notice title={watch.NOTICE}::line=api outcome=undone", said)
+
+    def test_a_signal_while_the_issue_is_written_is_noted_and_the_issue_and_notice_still_written(self):
+        real = watch.tell
+
+        def telling(*a, **k):
+            os.kill(os.getpid(), signal.SIGTERM)                          # GitHub begins stopping the job just now
+            return real(*a, **k)
         before = signal.getsignal(signal.SIGTERM)
-        self.assertEqual(watch.undo_once(looks(W), "undo-it", 5), W)
-        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+        with mock.patch.object(watch, "tell", telling):
+            code, gh, said = inline(looks(N, N, W, W), "--undo", "undo-it")
+        self.assertEqual((code, len(gh.sent)), (1, 1))
+        self.assertIn(f"::notice title={watch.NOTICE}::line=api outcome=undone", said)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)        # put back on the way out, never left ignored
 
-    def test_a_real_signal_during_the_undo_is_stopped(self):
-        import signal
-
+    def test_a_real_signal_during_a_guarded_command_stops_it_and_the_handlers_are_put_back(self):
         def undo(command, timeout):
             os.kill(os.getpid(), signal.SIGTERM)
             raise AssertionError("not stopped")
         before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(watch.undo_once(undo, "undo-it", 5), watch.STOPPED)
-            # stopped, further signals are ignored for the few seconds GitHub leaves, so that the telling is not cut short
-            self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
-        finally:
-            signal.signal(signal.SIGTERM, before[0])
-            signal.signal(signal.SIGINT, before[1])
+        with contextlib.redirect_stdout(io.StringIO()), watch.Guard() as guard:
+            self.assertEqual(guard.run(undo, "undo-it", 5), watch.STOPPED)
+            self.assertEqual(guard.run(looks(W), "check-live", 5), watch.STOPPED)      # once stopping, nothing more is run
+        self.assertEqual((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)), before)
+
+    def test_a_signal_outside_a_guarded_command_is_only_noted(self):
+        with watch.Guard() as guard:
+            os.kill(os.getpid(), signal.SIGTERM)                          # (between commands: no exception escapes)
+            self.assertTrue(guard.stopped)
 
 
 class TheRecord(unittest.TestCase):
@@ -142,110 +175,170 @@ class AReRun(unittest.TestCase):
     """GitHub's "Re-run failed jobs" and "Re-run all jobs" both run the watch's job again, in a new attempt of the same
     run (GITHUB_RUN_ATTEMPT 2 or more), perhaps days later."""
 
-    OLD = [{"name": "production", "conclusion": "success", "completed_at": "2026-01-12T09:00:00Z", "run_attempt": 1},
-           {"name": "watch", "conclusion": "failure", "completed_at": "2026-01-12T09:40:00Z", "run_attempt": 1}]
+    OLD_JOBS = gate(OLD) + [{"id": 501, "name": "production", "conclusion": "success", "completed_at": OLD, "run_attempt": 1},
+                            {"id": 502, "name": "watch", "conclusion": "failure", "completed_at": "2026-01-12T09:40:00Z", "run_attempt": 1}]
 
-    def test_as_a_job_of_the_release_a_re_run_of_the_watch_alone_long_after_does_nothing_and_holds_nothing(self):
+    def test_a_re_run_of_the_watch_alone_long_after_does_nothing_and_holds_nothing(self):
         look = looks(N, N, W, W)
-        code, gh, said = inline(look, "--undo", "undo-it", attempt="2", jobs=self.OLD)
+        code, gh, said = inline(look, "--undo", "undo-it", attempt="2", jobs=self.OLD_JOBS)
         self.assertEqual((code, look.calls, gh.sent), (1, [], []))
         self.assertIn("NOTHING IS BEING WATCHED: nothing was released again", said)
-        self.assertNotIn("::notice", said)
 
     def test_re_run_all_jobs_long_after_released_again_and_that_release_is_watched(self):
-        """The run was made days ago; "Re-run all jobs" released again five minutes ago: watched, as any release."""
-        again = self.OLD + [{"name": "production", "conclusion": "success", "completed_at": "2026-01-15T11:55:00Z", "run_attempt": 2}]
-        look = looks(W)
-        code, gh, said = inline(look, attempt="2", jobs=again)
+        again = self.OLD_JOBS + gate(RECENT, attempt=2)
+        code, gh, said = inline(looks(W), attempt="2", jobs=again)
         self.assertEqual(code, 0)
-        self.assertTrue(look.calls)
+
+    def test_without_a_releasing_job_named_it_is_dated_only_from_the_gates_go_never_from_a_later_job(self):
+        later_watch = self.OLD_JOBS + [{"id": 503, "name": "watch", "conclusion": "success", "completed_at": RECENT, "run_attempt": 2}]
+        self.assertEqual(watch.released_at(Runs(jobs=later_watch), "88", "", "api"), OLD[:19])
+        held_again = self.OLD_JOBS + gate(RECENT, attempt=2, went=False)
+        self.assertEqual(watch.released_at(Runs(jobs=held_again), "88", "", "api"), OLD[:19])    # (a held attempt is no release)
+        code, gh, said = inline(looks(W), attempt="2", jobs=later_watch)
+        self.assertEqual((code, gh.sent), (1, []))
 
     def test_the_releasing_job_named_is_the_one_that_dates_it(self):
-        mixed = self.OLD + [{"name": "notify", "conclusion": "success", "completed_at": "2026-01-15T11:55:00Z", "run_attempt": 2}]
+        mixed = self.OLD_JOBS + [{"id": 504, "name": "notify", "conclusion": "success", "completed_at": RECENT, "run_attempt": 2}]
         code, gh, said = inline(looks(W), "--release-job", "production", attempt="2", jobs=mixed)
-        self.assertEqual(code, 1)                                         # production itself last ran days ago
-        code, gh, said = inline(looks(W), attempt="2", jobs=mixed)
-        self.assertEqual(code, 0)                                         # (with no name, the last job that succeeded)
+        self.assertEqual(code, 1)
+        fresh = mixed + [{"id": 505, "name": "production", "conclusion": "success", "completed_at": RECENT, "run_attempt": 2}]
+        code, gh, said = inline(looks(W), "--release-job", "production", attempt="2", jobs=fresh)
+        self.assertEqual(code, 0)
 
     def test_a_re_run_that_cannot_be_dated_is_refused_and_told_so_the_line_is_held(self):
-        for jobs in (None, [], [{"name": "production", "conclusion": "failure", "completed_at": "2026-01-15T11:55:00Z"}]):
+        for jobs in (None, [], [{"id": 1, "name": "production", "conclusion": "success", "completed_at": RECENT}],     # no gate: give --release-job
+                     [{"id": 2, "name": "x", "conclusion": "success"}] * 100):                                           # a full page: not all read
             look = looks(W)
             code, gh, said = inline(look, attempt="3", jobs=jobs)
-            with self.subTest(jobs=jobs):
+            with self.subTest(jobs=str(jobs)[:60]):
                 self.assertEqual((code, look.calls), (1, []))
-                self.assertEqual(len(gh.sent), 1)                         # the watch-failed issue, which holds the line
-                self.assertIn("could not be read, so the watch did not look", gh.sent[0][2]["body"])
+                self.assertEqual(len(gh.sent), 1)
+                self.assertIn("could not be told", gh.sent[0][2]["body"])
                 self.assertIn(f"::notice title={watch.NOTICE}::line=api outcome=lost", said)
 
-    def test_a_re_run_soon_after_watches_as_before_and_a_first_attempt_is_unchanged(self):
-        for attempt in ("2", None, "1"):
-            look = looks(W)
-            code, gh, said = inline(look, attempt=attempt)
-            with self.subTest(attempt=attempt):
-                self.assertEqual(code, 0)
-                self.assertTrue(look.calls and set(look.calls) == {"check-live"})
+    def test_an_earlier_attempt_that_undid_means_no_undo_now_and_a_person_is_told(self):
+        jobs = FRESH + [{"id": 502, "name": "watch", "conclusion": "failure", "completed_at": RECENT, "run_attempt": 1}]
+        for notes, why in (({502: [{"title": watch.UNDOING, "message": "line=api outcome=undoing"}]}, "already ran the undo"),
+                           ({502: [{"title": watch.NOTICE, "message": "line=api outcome=undone"}]}, "already ran the undo"),
+                           ({502: OSError("down")}, "could not be read")):
+            look = looks(N, N, W, W)
+            code, gh, said = inline(look, "--undo", "undo-it", attempt="2", jobs=jobs, notes=notes)
+            with self.subTest(why=why, notes=str(notes)[:50]):
+                self.assertNotIn("undo-it", look.calls)
+                self.assertIn("outcome=undo-held", said)
+                self.assertIn(why, gh.sent[0][2]["body"])
+        look = looks(N, N, W, W)
+        code, gh, said = inline(look, "--undo", "undo-it", attempt="2", jobs=jobs, notes={502: []})
+        self.assertIn("undo-it", look.calls)                              # no earlier undo: it undoes, as on a first attempt
 
     def test_started_by_the_release_a_re_run_long_after_is_refused_as_it_already_was(self):
-        """`prove` refuses a release that finished more than an hour ago, on every attempt."""
         code, gh, said, calls = started(looks(N, N, W, W), now=NOW + datetime.timedelta(days=3), GITHUB_RUN_ATTEMPT="2")
         self.assertEqual((code, calls, gh.sent), (1, [], []))
-        self.assertIn("NOTHING IS BEING WATCHED", said)
-
-    def test_started_when_the_release_finished_the_old_wiring_a_re_run_long_after_does_nothing(self):
-        apart = Apart()
-        with mock.patch.dict(os.environ, {}), mock.patch.object(watch, "too_old", wraps=watch.too_old) as checked:
-            real = watch.main
-
-            def again(argv, env, *a, **k):
-                return real(argv, {**env, "GITHUB_RUN_ATTEMPT": "2"}, *a, **k)
-            with mock.patch.object(watch, "main", again):
-                code, gh, said, seen, calls = apart.go(looks(N, N, W, W))
-        self.assertEqual((code, calls, gh.sent), (1, [], []))             # the made-up release went out long ago
-        self.assertTrue(checked.called)
 
     def test_the_old_wiring_on_its_first_attempt_is_unchanged(self):
         code, gh, said, seen, calls = Apart().go(looks(W))
         self.assertEqual(code, 0)
 
 
+class TheReleasingJob(unittest.TestCase):
+    def test_it_must_name_a_job_of_this_run_or_a_person_is_told_and_nothing_is_watched(self):
+        for jobs, why in ((FRESH, "names no job of this run"), (None, "could not be read")):
+            look = looks(W)
+            code, gh, said = inline(look, "--release-job", "deploy-it", jobs=jobs)
+            with self.subTest(why=why):
+                self.assertEqual((code, look.calls), (1, []))
+                self.assertIn(why, gh.sent[0][2]["body"])
+        code, gh, said = inline(looks(W), "--release-job", "production")
+        self.assertEqual(code, 0)
+
+
+def later(number=1001, status="completed", conclusion="success", **over):
+    return {"id": number, "run_number": number, "head_branch": "main", "event": "push", "status": status, "conclusion": conclusion, **over}
+
+
+class Later(Hub):
+    def __init__(self, runs, jobs, total=None):
+        super().__init__(rules=RULES)
+        self.listed, self.by_run, self.total = runs, jobs, total
+
+    def get(self, path):
+        if path.startswith("actions/workflows/"):
+            if isinstance(self.listed, Exception):
+                raise self.listed
+            return {"workflow_runs": self.listed}
+        if path.startswith("actions/runs/"):
+            found = self.by_run.get(int(path.split("/")[2]))
+            if isinstance(found, Exception):
+                raise found
+            return {"jobs": found or [], **({"total_count": self.total} if self.total else {})}
+        return super().get(path)
+
+
+LINE = {"id": "api", "workflow": "deploy.yml"}
+PRODUCTION = lambda conclusion, status="completed": [{"name": "production", "conclusion": conclusion, "status": status, "run_attempt": 1}]  # noqa: E731
+
+
 class NeverOverALaterRelease(unittest.TestCase):
-    def test_a_later_run_that_released_nothing_never_stops_an_undo(self):
-        """Finished, a later run counts only as a release (its releasing job succeeded, or `release.was_release`);
-        still going, only if it is releasing. A run whose production failed, was cancelled or held changed nothing."""
-        runs = [{"id": 90, "run_number": 42, "head_branch": "main", "event": "push", "status": "completed"},
-                {"id": 91, "run_number": 43, "head_branch": "main", "event": "push", "status": "in_progress"}]
-        seen = []
-        with mock.patch.object(watch, "release_runs", lambda gh, line: runs), \
-                mock.patch.object(watch, "let_go", lambda gh, r, line, job, finished: seen.append((r["id"], finished))):
-            self.assertFalse(watch.released_since(None, {"id": "api"}, "main", 41, "production"))
-        self.assertEqual(seen, [(90, True), (91, False)])
+    """Before an undo, every later run of the release workflow on the branch is judged by itself."""
 
-    def test_finished_with_its_releasing_job_failed_it_is_not_a_release(self):
-        from tests.test_watch_apart import LINE, Apart as Hub2, done
-        failed = done(ident=90, run_number=42, conclusion="failure")
-        jobs = [{"name": "production", "conclusion": "failure", "status": "completed"}]
-        gh = Hub2(runs=[failed], jobs={90: jobs})
-        line = LINE
-        self.assertFalse(watch.released_since(gh, line, "main", 41, "production"))
-        gh = Hub2(runs=[done(ident=90, run_number=42)], jobs={90: [{"name": "production", "conclusion": "success", "status": "completed"}]})
-        self.assertTrue(watch.released_since(gh, line, "main", 41, "production"))
+    def state(self, runs, jobs, job="", total=None):
+        return watch.later_release(Later(runs, jobs, total), LINE, "main", 1000, job)[0]
 
-    def test_as_a_job_of_the_release_it_asks_whether_the_line_was_released_again(self):
-        with mock.patch.object(watch, "released_since", return_value=True) as asked, mock.patch.dict(watch.release.__dict__):
-            line = {"id": "api", "workflow": "release.yml", "gate": {}}
-            with mock.patch.object(watch.release, "setup", lambda env, line_id, gh=None: (gh, {}, line, "main")):
-                look = looks(N, N, W, W)
-                code, gh, said = inline(look, "--undo", "undo-it", number="41")
-        self.assertEqual(look.calls, ["check-live", "check-live"])           # the undo is not run
-        self.assertEqual(asked.call_args[0][3], 41)                           # this run's own number
-        self.assertIn("outcome=superseded", said)
+    def test_without_a_releasing_job_a_run_whose_gate_said_go_in_any_attempt_may_have_released(self):
+        failed_after_go = GO[:2] + [{"name": "production", "conclusion": "failure"}]
+        self.assertEqual(self.state([later(conclusion="failure")], {1001: failed_after_go}), watch.RELEASED)
+        self.assertEqual(self.state([later()], {1001: HELD}), watch.NONE)                   # held in its only attempt: released nothing
+        self.assertEqual(self.state([later(status="in_progress", conclusion=None)], {1001: HELD}), watch.UNKNOWN)   # still going
+        self.assertEqual(self.state([later()], {1001: [{"name": "production", "conclusion": "success"}]}), watch.UNKNOWN)  # no gate to read
 
-    def test_with_no_release_workflow_named_it_undoes_as_before(self):
-        with mock.patch.object(watch, "released_since") as asked:
-            look = looks(N, N, W, W)
-            code, gh, said = inline(look, "--undo", "undo-it", number="41")
-        self.assertFalse(asked.called)
+    def test_with_a_releasing_job_its_own_conclusion_decides(self):
+        self.assertEqual(self.state([later(conclusion="failure")], {1001: GO[:2] + PRODUCTION("failure")}, "production"), watch.NONE)
+        self.assertEqual(self.state([later(conclusion="cancelled")], {1001: PRODUCTION("cancelled")}, "production"), watch.NONE)
+        self.assertEqual(self.state([later()], {1001: PRODUCTION("success")}, "production"), watch.RELEASED)
+        self.assertEqual(self.state([later(status="queued", conclusion=None)], {1001: []}, "production"), watch.UNKNOWN)   # queued, no jobs yet
+        self.assertEqual(self.state([later(status="in_progress", conclusion=None)], {1001: PRODUCTION(None, "queued")}, "production"),
+                         watch.RELEASED)                                  # waiting to release: it will
+        self.assertEqual(self.state([later()], {1001: [{"name": "other", "conclusion": "success"}]}, "production"), watch.UNKNOWN)
+
+    def test_each_run_is_judged_by_itself_and_one_that_cannot_be_read_is_not_known(self):
+        runs = [later(1001), later(1002)]
+        self.assertEqual(self.state(runs, {1001: OSError("down"), 1002: HELD}), watch.UNKNOWN)
+        self.assertEqual(self.state(runs, {1001: OSError("down"), 1002: GO}), watch.RELEASED)
+        self.assertEqual(self.state(runs, {1001: HELD, 1002: HELD}), watch.NONE)
+
+    def test_what_cannot_be_read_whole_is_not_known(self):
+        self.assertEqual(self.state(OSError("down"), {}), watch.UNKNOWN)
+        self.assertEqual(self.state([later()], {1001: HELD * 34}), watch.UNKNOWN)          # a full page of jobs: not all read
+        self.assertEqual(self.state([later()], {1001: HELD}, total=500), watch.UNKNOWN)     # GitHub counts more than were listed
+        full = [later(2000 + i) for i in range(100)]
+        self.assertEqual(self.state(full, {r["id"]: HELD for r in full}), watch.UNKNOWN)   # later runs beyond the page
+        many = [later(1001 + i) for i in range(watch.LATER_RUNS + 1)]
+        self.assertEqual(self.state(many, {r["id"]: HELD for r in many}), watch.UNKNOWN)
+
+    def test_an_attempt_with_no_gate_job_cannot_be_classified(self):
+        attempts = [dict(j, run_attempt=1) for j in HELD] + [{"name": "production", "conclusion": "failure", "run_attempt": 2}]
+        self.assertEqual(self.state([later()], {1001: attempts}), watch.UNKNOWN)
+
+    def test_a_job_whose_attempt_cannot_be_read_means_an_earlier_undo_is_not_known(self):
+        self.assertIsNone(watch.undone_before(Runs(jobs=[{"id": 9, "name": "watch", "conclusion": "failure"}]), "88", 2, "api"))
+
+    def test_other_branches_and_events_are_not_releases_of_this_line(self):
+        self.assertEqual(self.state([later(head_branch="dev"), later(1002, event="pull_request")], {1001: GO, 1002: GO}), watch.NONE)
+
+    def test_as_a_job_of_the_release_a_line_with_no_release_workflow_never_undoes_by_itself(self):
+        rules = RULES.replace("    workflow: deploy.yml           # (v0.124.0: the watch looks for later releases before an undo, in the line's release workflow)\n", "")
+        self.assertNotEqual(rules, RULES)
+        look = looks(N, N, W, W)
+        code, gh, said = inline(look, "--undo", "undo-it", gh=Runs(rules=rules))
+        self.assertNotIn("undo-it", look.calls)
+        self.assertIn("outcome=undo-held", said)
+        self.assertIn("names no release `workflow`", gh.sent[0][2]["body"])
+
+    def test_as_a_job_of_the_release_with_nothing_released_since_it_undoes(self):
+        look = looks(N, N, W, W)
+        code, gh, said = inline(look, "--undo", "undo-it")
         self.assertIn("undo-it", look.calls)
+        self.assertIn("outcome=undone", said)
 
 
 class TheGuides(unittest.TestCase):
@@ -261,6 +354,7 @@ class TheGuides(unittest.TestCase):
         self.assertIn("usually a second or two within that job's minute; at most about a minute", cost)
         self.assertIn("**A shorter watch costs less**", guide)
         self.assertIn("`factory-watch-undoing`", guide)
+        self.assertIn("undoes by itself only when it knows the release it watched is still the one live", guide)
         self.assertIn("--minutes 30", (root / "starter/factory-release-watch.yml").read_text())      # the default is unchanged
 
 

@@ -136,6 +136,9 @@ def words(event: dict) -> str | None:
             return f"The live system was unwell after {Release} on {_line(event)}, and the undo did not finish. Someone must act now."
         if code == "watch.not_undone":
             return f"The live system was unwell after {Release} on {_line(event)}, and there is no undo, so it is still live. Someone must act now."
+        if code == "watch.undo_held":
+            return (f"The live system was unwell after {Release} on {_line(event)}, but the watch could not tell whether it was still the release "
+                    "live, so nothing was undone. Someone must decide now.")
         if code == "watch.superseded":
             return f"The live system was unwell after {Release} on {_line(event)}, but the line had been released again, so nothing was undone. Someone should look."
         if code == "watch.lost":

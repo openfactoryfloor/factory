@@ -186,6 +186,14 @@ Raising the setting is a change to `factory.yml`, which the gate always treats a
 
 A fork's pull request can start such a run (its pull request workflow finishing starts the merger), but that run is the default branch's own workflow and Open Factory Floor's own commit: nothing of the fork runs, and the merger never sets a fork's pull request.
 
+## Asking for updates
+
+From v0.121.0, `merger-with-pass.yml` takes one more input, `update_address`, which is optional and empty in the starter. Somebody who hosts a factory for you may give you one, as they give you a token address. When it is written in your workflow file, the hourly sweep does one more thing, last, after the merger's own work: it sends the job's GitHub identity token to that address (its audience is the address itself) and asks whether an update of your factory's own files is waiting. `factory/update_ask.py` does it.
+
+- **It is handed nothing.** If an update is waiting, the address itself opens it in your repository as an ordinary pull request. Your own review and tests judge it, and it merges, or waits for you, by your own rules (`merge_by_itself` and the branch's required checks). The workflow never writes anything for it.
+- **It never fails the run.** The step runs only in the scheduled sweep, only where the address is written, with `continue-on-error` and a two-minute limit, and the command itself always exits 0. A refusal, no answer, or an answer of any other form is "nothing to do", and nothing is printed. Only exactly `{"update": "opened"}` prints one line saying an update is open.
+- **Before a host does anything for it**, it checks GitHub's identity token as for the merger's token address (above), and in addition that the event is `schedule`. What a host may then do in your repository is for the host to say: an update changes your factory's workflows, so the host's own token for it needs to be able to write workflows. Leave `update_address` empty to never ask.
+
 ## Lessons that merge when clean
 
 `lessons.merge_when_clean` ([learning from send-backs](LEARNING_FROM_SEND_BACKS.md)) is a rule of the gate: the factory's own lessons edit counts as reviewed in one exact case. The builder then asks auto-merge for that one pull request itself, as it always has. The merger leaves it alone at every setting: it carries no comment of the merger's. With `merge_by_itself: nothing`, or none, a clean lessons edit still merges by itself, as before.

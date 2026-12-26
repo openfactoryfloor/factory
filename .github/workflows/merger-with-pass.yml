@@ -33,6 +33,15 @@ on:
           identity token (docs/BUILDER.md, "A token from a token address"). Write it in your workflow file.
         type: string
         required: true
+      update_address:
+        description: >-
+          Optional (v0.121.0): an https address that someone hosting your factory gives you, written in your workflow
+          file. In each hourly sweep, once the merger's own work is done, the job's GitHub identity token is sent to it
+          and it is asked whether an update of your factory's own files is waiting; if one is, the address opens it as a
+          pull request, which your own review and tests then judge (docs/MERGING.md, "Asking for updates"). It never fails
+          the run. Empty: nothing is asked.
+        type: string
+        default: ""
     secrets:
       reviewer_key:
         description: >-
@@ -133,3 +142,15 @@ jobs:
           if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR" --judged "$RUNNER_TEMP/judged.json"
           elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep --judged "$RUNNER_TEMP/judged.json"
           else python3 -m factory.merger --from-event --judged "$RUNNER_TEMP/judged.json"; fi
+      - name: Ask whether an update of the factory's own files is waiting (the hourly sweep; never fails the run)
+        # v0.121.0, last, after the merger's own work: only in the scheduled sweep, only where `update_address` is written,
+        # and never failing the run. It sends this job's identity token to that address and nowhere else, and is handed
+        # nothing: an update, if one is waiting, is opened by the address as a pull request like any other.
+        if: ${{ !cancelled() && inputs.sweep && inputs.update_address != '' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        working-directory: factory
+        env:
+          ADDRESS: ${{ inputs.update_address }}
+        run: |
+          python3 -m factory.update_ask --address "$ADDRESS" || true

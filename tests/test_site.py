@@ -1134,7 +1134,8 @@ class Legal(unittest.TestCase):
                       'Where you choose "Keep my factory up to date by itself"', "this one can change your workflow files",
                       "we never review or merge it", "where it offers its deciding buttons", "nobody can bypass it", "it never changes or removes a rule of yours",
                       "we read the checks on your recent pull requests",
-                      "never make one public that you chose to keep private"):
+                      "never make one public that you chose to keep private",
+                      "a private repository has only on a paid GitHub plan", "it is removed by itself within the hour"):
             self.assertIn(words, text)
 
     def test_the_privacy_notice_says_what_uk_gdpr_needs(self):

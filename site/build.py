@@ -348,14 +348,20 @@ def head(site: str, path: str, title: str, description: str, css: str, index: bo
     return "\n".join(tags)
 
 
+LEGAL_PATHS = ("/privacy/", "/terms/")                  # the .com's terms of use and privacy notice: no ask for a star there
+STAR = "Star on GitHub"                                  # the ask for a star: a plain link to the repository, nothing fetched
+
+
 def top(site: str, path: str) -> str:
     if site == "org":
         ways = [("/get-started/", "Get started"), ("/guides/", "Guides"), ("/contribute/", "Contribute")]
-        aside = f'<li><a href="{COM}/">Hosted floors</a></li><li><a class="button small" href="{REPO}" rel="noopener">GitHub</a></li>'
+        aside = f'<li><a href="{COM}/">Hosted floors</a></li><li><a class="button small" href="{REPO}" rel="noopener">{STAR}</a></li>'
         tag = ""
     else:
         ways = []
-        aside = f'<li><a href="{ORG}/">The open-source project</a></li><li><a href="/#register">Write to us</a></li><li><a class="button primary small" href="{ACCOUNT}">Sign in with GitHub</a></li>'
+        star = "" if path in LEGAL_PATHS else f'<li><a href="{REPO}" rel="noopener">{STAR}</a></li>'
+        aside = (f'<li><a href="{ORG}/">The open-source project</a></li>{star}<li><a href="/#register">Write to us</a></li>'
+                 f'<li><a class="button primary small" href="{ACCOUNT}">Sign in with GitHub</a></li>')
         tag = '<span class="tag">Hosted</span>'
     items = []
     for href, words in ways:

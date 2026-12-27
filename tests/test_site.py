@@ -1144,8 +1144,15 @@ class Legal(unittest.TestCase):
                       "until 90 days after it is removed", "Each line is deleted 30 days after it is written", "__Host-signup",
                       "Information Commissioner's Office", "Your rights", "We never ask for it, see it or store it",
                       "Where you choose to keep your factory up to date by itself", "a record of the latest update tried", "That record is deleted 90 days after the update was last tried", "Where our setup app makes a rule on your repository that requires your tests", "Where we count how often GitHub gave us a sign-in for you", "Where you start a new project",
-                      "never a sign-in, a cookie or a token"):
+                      "never a sign-in, a cookie or a token",
+                      # 27 December 2026: the ask for a star, and what the factory floor keeps in the browser (factory/app_page.html)
+                      "No analytics scripts, trackers or adverts, and no buttons that load anything from another site: the ask for a star on "
+                      "GitHub is a plain link.",
+                      "Your project's factory floor also keeps a few of your own choices in your browser (how the page looks, what you folded "
+                      "open, which project's floor you last opened, whether it reads again by itself, and that you dismissed a request), and, "
+                      "only while the tab is open, a note of why it last signed you out or left a project; they never leave it."):
             self.assertIn(words, text)
+        self.assertNotIn('"like" buttons', text)
         for never in ("Stripe", "card", "newsletter"):
             self.assertNotIn(never, text)
 
@@ -1277,3 +1284,44 @@ class Workflow(unittest.TestCase):
         for step, site in zip(publishing, ("ORG", "COM")):
             for var in (f"SITE_{site}_ROLE", f"SITE_{site}_BUCKET", f"SITE_{site}_DISTRIBUTION", "SITE_REGION"):
                 self.assertIn(f"vars.{var} != ''", step["if"])
+
+
+class StarAsk(unittest.TestCase):
+    """A request for a star on GitHub (27 December 2026): a plain link to the repository, in each site's header and as one
+    quiet line at the foot of each home page, never on the terms of use or the privacy notice. Nothing is fetched for it:
+    no widget, no count, no script, no picture."""
+
+    LINE = (f'Enjoying Open Factory Floor? <a href="{build.REPO}" rel="noopener">Give us a star on GitHub</a> to let us know.')
+
+    def test_the_link_goes_to_the_repository_exactly(self):
+        self.assertEqual(build.REPO, "https://github.com/openfactoryfloor/factory")
+
+    def test_each_home_page_ends_with_the_one_quiet_line(self):
+        for site in ("org", "com"):
+            home = built()[site]["index.html"].decode()
+            with self.subTest(site=site):
+                self.assertEqual(home.count(self.LINE), 1)
+                self.assertGreater(home.index(self.LINE), home.rindex("</section>"))       # below the last section, above the foot
+                self.assertLess(home.index(self.LINE), home.index('<footer class="bottom">'))
+
+    def test_the_header_carries_the_link_everywhere_but_the_legal_pages(self):
+        link = f'<a class="button small" href="{build.REPO}" rel="noopener">Star on GitHub</a>'
+        for site, name, text in pages(built()):
+            header = text[text.index('<header class="site-top">'):text.index("</header>")]
+            with self.subTest(site=site, page=name):
+                if site == "org":
+                    self.assertIn(link, header)
+                elif name in LEGAL:
+                    self.assertNotIn("Star on GitHub", text)
+                    self.assertNotIn("Give us a star", text)
+                else:
+                    self.assertIn(f'<a href="{build.REPO}" rel="noopener">Star on GitHub</a>', header)
+
+    def test_nothing_is_fetched_for_it(self):
+        for site, name, text in pages(built()):
+            with self.subTest(site=site, page=name):
+                for never in ("buttons.github.io", "ghbtns", "github-button", "stargazers_count"):       # (a widget, a live count)
+                    self.assertNotIn(never, text)
+                header = text[text.index('<header class="site-top">'):text.index("</header>")]
+                for never in ("<script", "<img", "<iframe"):
+                    self.assertNotIn(never, header)

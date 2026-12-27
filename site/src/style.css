@@ -333,3 +333,7 @@ footer.bottom p { margin: 0; }
    ("factory.app --repo" shows as "factory.app--repo") and draw "-->" as an arrow. Last in the file, so that no `font`
    shorthand above can turn them back on; every rule that sets the mono font is named here (tests/test_site.py). */
 code, pre, kbd, .eyebrow, .label, .tag, .shot-head, .terminal-head, .steps > li::before, .fold summary, th { font-variant-ligatures: none; }
+
+/* The ask for a star, at the foot of each home page: one quiet line, a plain link. */
+.star-ask { padding: 36px 0 12px; }
+.star-ask p { margin: 0; font-size: 15px; }

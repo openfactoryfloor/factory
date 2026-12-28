@@ -26,6 +26,22 @@ It stops there after `bin.sent_back` versions in all (three unless you say other
 
 A built change that is **closed without being accepted** leaves its branch behind. The builder will not build that item twice: it goes to the bin. Delete the branch to have it tried again.
 
+### When a built change is sent back
+
+With the automatic reviewer's starter (`builder_workflow: factory-builder.yml`, and `actions: write` granted to the call), a review that sends a built change back starts the builder at once for that item, instead of waiting for its next daily run.
+
+- **What decides:** the reviewer's record job, from GitHub alone, after it has posted the record. It hands on the item's number only when all of these hold; otherwise nothing:
+  - the record says findings on the change's present version;
+  - the pull request, as GitHub's own object gives it (never the model's output), is the one open pull request from `factory/item-N` in this repository into the default branch;
+  - it is not a draft, not in the bin, and under `bin.sent_back` versions.
+  A branch of that name pushed by somebody who can write to the repository is taken as built, as it is everywhere else in the factory.
+- **What starts it:** a separate short job, `start`, that runs only when a number was handed on. It holds `actions: write` and nothing else: no secret, no model output, no checkout. It checks the number as digits again, passes it through an environment variable, and makes the one call that starts the builder's workflow with that item.
+- **What the builder does with it:** a run started for one item that is being built already revises that item's own pull request, and only when every condition for taking it up again holds (as above, and its request still open). Otherwise it does nothing; it never picks up a different change. So does a run started for that item by hand.
+- **What `actions: write` allows**, for the life of that one job: starting any workflow in the repository that takes `workflow_dispatch`, re-running and cancelling runs, enabling and disabling workflows, and deleting runs, their logs, artifacts and caches. The job runs fixed code with one checked number, so it uses only the start; but the permission is wider than that. A caller's permissions are the ceiling for every job of the workflow it calls, so the starter grants it to the whole call; only the `start` job asks for it.
+- **Two starts close together:** the builder runs one at a time and keeps only one run waiting, so a third start replaces the waiting one. The item whose start was replaced waits for the next daily run, or "Run workflow".
+- **Cost:** one builder run for each send-back of a built change, and one short job (seconds) beside it. Nothing for any other pull request: there the `start` job is skipped.
+- **Without it** (no `builder_workflow`, or an older starter), a sent-back change is taken up by the builder's next run, as before. A person's send-back, and failed tests on their own, are taken up that way too.
+
 ## What a built change may not touch
 
 - Anything under `.github/` (your workflows), `factory.yml`, and the lessons file when `factory.yml` names one (`lessons.file`): the rules the change will be judged by. When a lessons file is named, the builder is also told its name and to read it before the code.

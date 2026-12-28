@@ -379,39 +379,101 @@ def sent_back(gh, cfg: dict, pr: dict) -> str | None:
                          "again and find what is wrong."] if failed else []) + (["A review of your change found problems. Its record:\n\n" + said] if said else []))
 
 
+def revisable(gh, cfg: dict, listed: dict, reasons=None, issue_too: bool = True) -> dict | None:
+    """Every condition for taking one built change up again, in one place, for both ways it is reached (the next one,
+    `to_revise`, and one named by number, `named_revision`): {"pr", "item", "why"}, or None. An open pull request
+    from a `factory/item-<n>` branch in this repository; not a draft; not marked as stuck (the bin's label); its
+    item's issue open (unless `issue_too` is False: the reviewer's record job may not read issues, and the builder it
+    starts asks this itself); fewer versions than it may have; and sent back on its present version (`reasons`,
+    sent_back unless told).
+
+    The versions it may have: the project's `bin.sent_back`, or fewer where the key that filed it at the request door
+    allows fewer (hoppers.builds_allowed: it can only lower the number). One that has had `bin.sent_back` is left for
+    a person: the report already lists it in the bin. One sent back after the last its key allows, below that, is
+    {"pr", "item", "why": "", "capped": n}: the bin's rules do not list it, so the record step marks it for a person."""
+    the_bin = ((hoppers.settings(cfg) or {}).get("bin") or {})
+    item = hoppers.built_for(listed, gh.repo)
+    if not the_bin.get("label") or item is None or listed.get("state", "open") != "open" or listed.get("draft") \
+            or the_bin["label"].lower() in hoppers._labels(listed):
+        return None
+    pr = gh.get(f"pulls/{listed['number']}")
+    if pr.get("state") != "open" or pr.get("draft") or the_bin["label"].lower() in hoppers._labels(pr):
+        return None
+    try:
+        issue = gh.get(f"issues/{item}") if issue_too else None
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    if issue_too and (not isinstance(issue, dict) or issue.get("state") != "open"):     # (no state: not known, as `closed` reads it)
+        return None
+    commits, allowed = pr.get("commits") or 0, hoppers.builds_allowed(issue, the_bin["sent_back"])
+    if commits >= allowed:
+        if commits < the_bin["sent_back"] and (reasons or sent_back)(gh, cfg, pr):
+            return {"pr": pr, "item": item, "why": "", "capped": allowed}
+        return None
+    why = (reasons or sent_back)(gh, cfg, pr)
+    return {"pr": pr, "item": item, "why": why} if why else None
+
+
 def to_revise(gh, cfg: dict, skip=()) -> dict | None:
-    """The built change to take up again, if there is one: {"pr", "item", "why"}. The oldest open pull request
-    from a `factory/item-<n>` branch in this repository that was sent back on its present version, has not been
-    marked as stuck (the bin's label), and has had fewer versions than `bin.sent_back`. One that has had that
-    many is left for a person: the report already lists it in the bin."""
-    wanted = hoppers.settings(cfg)
-    the_bin = (wanted or {}).get("bin") or {}
-    if not the_bin.get("label"):
+    """The built change to take up again, if there is one: the oldest that is `revisable` (passing over `skip`)."""
+    if not ((hoppers.settings(cfg) or {}).get("bin") or {}).get("label"):
         return None
     for listed in sorted((p for p in gh.pages("pulls?state=open", 300) if isinstance(p, dict)), key=lambda p: p.get("number") or 0):
-        item = hoppers.built_for(listed, gh.repo)
-        if item is None or listed.get("draft") or the_bin["label"].lower() in hoppers._labels(listed) or listed.get("number") in skip:
+        if listed.get("number") in skip:
             continue
-        pr = gh.get(f"pulls/{listed['number']}")
-        try:
-            issue = gh.get(f"issues/{item}")
-        except urllib.error.HTTPError:
-            issue = None
-        # The builds this item may use: the project's bin.sent_back, or fewer where the key that filed it at the request
-        # door allows fewer (hoppers.builds_allowed: it can only lower the number).
-        allowed = hoppers.builds_allowed(issue, the_bin["sent_back"])
-        if (pr.get("commits") or 0) >= allowed:
-            if (pr.get("commits") or 0) < the_bin["sent_back"] and sent_back(gh, cfg, pr):
-                # Below the project's own number, the bin's rules do not list it as stuck: so it is marked for a person
-                # here, rather than left unrevised until `unanswered` hours have passed.
-                return {"pr": pr, "item": item, "why": "", "capped": allowed}
-            continue
-        if closed(gh, item) is not False:     # its request was cancelled or closed (or could not be read now): not taken up
-            continue
-        why = sent_back(gh, cfg, pr)
-        if why:
-            return {"pr": pr, "item": item, "why": why}
+        found = revisable(gh, cfg, listed)
+        if found:
+            return found
     return None
+
+
+def built_change(gh, item: int) -> tuple[dict | None, bool]:
+    """(the one open pull request built for `item`, whether there is any open one from its branch at all). Exactly
+    one open pull request from `factory/item-<item>` in this repository into the default branch, or (None, ...).
+    A branch of that name pushed by somebody who can write to the repository is taken as built, as it is
+    everywhere else in the factory (hoppers.built_for)."""
+    owner = gh.repo.split("/")[0]
+    listed = gh.get(f"pulls?state=open&head={urllib.parse.quote(owner, safe='')}:factory/item-{item}&per_page=10")
+    listed = [p for p in listed if isinstance(p, dict) and ((p.get("head") or {}).get("ref") == f"factory/item-{item}")] if isinstance(listed, list) else []
+    default = (gh.get("") or {}).get("default_branch")
+    ours = [p for p in listed if hoppers.built_for(p, gh.repo) == item]
+    if len(listed) != 1 or len(ours) != 1 or not default or ((ours[0].get("base") or {}).get("ref")) != default:
+        return None, bool(listed)
+    return ours[0], True
+
+
+def named_revision(gh, cfg: dict, item: int, reasons=None, issue_too: bool = True) -> tuple[dict | None, bool]:
+    """A run started for one item that is being built already (a send-back, docs/BUILDER.md): (that change to take
+    up again, or None; whether the item is being built at all). It revises ONLY its own pull request, and only
+    when every condition `revisable` asks holds; otherwise nothing."""
+    pr, any_open = built_change(gh, item)
+    if pr is None:
+        return None, any_open
+    return revisable(gh, cfg, pr, reasons, issue_too), True
+
+
+def review_sent_back(gh, cfg: dict, pr: dict) -> str | None:
+    """sent_back, from the review's record alone (not the checks): what the reviewer's record job can see."""
+    review = cfg.get("review")
+    if not review:
+        return None
+    head = pr["head"]["sha"]
+    comments = review_gate.trust_writers(gh, gh.pages(f"issues/{pr['number']}/comments", 10_000), review.get("automatic"), lambda c: True)
+    committed_at = gh.get(f"commits/{head}")["commit"]["committer"]["date"]
+    return "findings" if review_gate.latest_record(comments, head, committed_at, automatic_passes=True)["verdict"] == review_gate.FINDINGS else None
+
+
+def to_start_again(gh, cfg: dict, number: int) -> int | None:
+    """For the reviewer's record job, after it posted a record: the item to start the builder for, or None. Every
+    answer here comes from GitHub (the pull request's own object, the record as posted), never from the model's
+    output: the pull request is the one open change built for its item, from this repository, into the default
+    branch, and every condition of `revisable` holds with the review's record saying findings on its present version."""
+    pr = gh.get(f"pulls/{number}")
+    item = hoppers.built_for(pr, gh.repo) if isinstance(pr, dict) else None
+    if item is None:
+        return None
+    found, _ = named_revision(gh, cfg, item, review_sent_back, issue_too=False)
+    return item if found and not found.get("capped") and found["pr"]["number"] == number else None
 
 
 def model_step(prompt: str, environ, work: str, model: str | None, call, run, cfg: dict | None = None, hopper: str | None = None) -> dict:
@@ -443,12 +505,23 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
     (unless one item was asked for by number). `fetch(work, branch)` puts that branch's head into `work`."""
     # A change sent back after the last build its key allows is handed to the record step to be marked for a person
     # (`capped`), and the run goes on to what it would otherwise do. Each is passed over once, so this ends.
-    capped, again = [], None
-    while only is None:
-        again = to_revise(gh, cfg, skip=capped)
-        if not (again and again.get("capped")):
-            break
-        capped.append(again["pr"]["number"])
+    capped, again, named = [], None, False
+    if only is None:
+        while True:
+            again = to_revise(gh, cfg, skip=capped)
+            if not (again and again.get("capped")):
+                break
+            capped.append(again["pr"]["number"])
+    else:
+        # Started for one item (by hand, or by the reviewer after a send-back). Being built already, it revises its
+        # own pull request, and only when everything that allows that holds: otherwise nothing is done.
+        again, named = named_revision(gh, cfg, only)
+        if again and again.get("capped"):
+            capped.append(again["pr"]["number"])
+            again = None
+        if named and not again:
+            said = {"action": "skip", "why": f"item #{only} is being built already, and its pull request is not one to take up again now"}
+            return {**said, "capped": capped} if capped else said
     result = _build(gh, environ, work, cfg, model, only, now, call, run, fetch, again)
     return {**result, "capped": capped[:CAPPED_MOST]} if capped else result
 
@@ -849,6 +922,9 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--out", required=True)
     one.add_argument("--item", type=int, default=None)
     one.add_argument("--model", default=None)
+    three = steps.add_parser("start-again", help="(the reviewer's record job) the item to start the builder for after this send-back, or nothing")
+    three.add_argument("--pr", required=True)
+    three.add_argument("--branch", required=True, help="the default branch")
     two.add_argument("--result", required=True)
     two.add_argument("--start", default="", help="workflow files to start on the new branch, comma-separated")
     two.add_argument("--start-with-pr", default="", help="workflow files to start with the pull request's number, comma-separated")
@@ -856,6 +932,15 @@ def main(argv: list[str] | None = None) -> int:
     gh = review_gate.GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     try:
         cfg = review_gate.load_config(gh, args.branch)
+        if args.step == "start-again":
+            if not re.fullmatch(r"[0-9]{1,9}", args.pr):
+                return 0
+            item = to_start_again(gh, cfg, int(args.pr))
+            if item is not None and os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                    f.write(f"item={item}\n")
+            print(f"Item #{item} was sent back: the builder is started for it." if item is not None else "Nothing to start the builder for.")
+            return 0
         if args.step == "build":
             result = build(gh, os.environ, args.work, cfg, args.model or None, args.item)
             with open(args.out, "w", encoding="utf-8") as f:

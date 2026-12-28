@@ -41,11 +41,16 @@ jobs:
       contents: read
       pull-requests: write
       statuses: write
+      # With the builder (docs/BUILDER.md): a change it built that this review sends back starts it again at once.
+      # A caller's permissions are the ceiling for every job of the workflow it calls, so this is granted to the whole
+      # call; only the reviewer's `start` job asks for it. No builder? Delete this line and `builder_workflow` below.
+      actions: write
       checks: read
     uses: openfactoryfloor/factory/.github/workflows/reviewer.yml@COMMIT
     with:
       factory_ref: COMMIT
       pr: ${{ inputs.pr }}
+      builder_workflow: factory-builder.yml
       force: ${{ inputs.force || false }}
     secrets:
       reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}

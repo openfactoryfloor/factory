@@ -202,9 +202,12 @@ class Keepalive:
                     self._connection(url.scheme, url.netloc, timeout, fresh=True).close()
                     raise urllib.error.URLError(e) from e
         if resp.status in (301, 302, 303, 307, 308):
-            return urllib.request.urlopen(req, timeout=timeout)
+            try:
+                return urllib.request.urlopen(req, timeout=timeout)
+            except urllib.error.HTTPError as e:
+                raise review_gate.quiet(e) from None
         if resp.status >= 400 or resp.status == 304:
-            raise urllib.error.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, io.BytesIO(body))
+            raise review_gate.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, io.BytesIO(body))     # (nothing left open)
         return _Answer(body, resp.headers)
 
 
@@ -274,9 +277,9 @@ class KeptHub(review_gate.GitHub):
                     return held[1].encode("utf-8")
                 if e.code in (403, 429) and e.headers is not None and e.headers.get("x-ratelimit-remaining") == "0":
                     self._note(e.headers, free=False)
-                    raise                                # the allowance is used up: trying again only waits
+                    raise review_gate.quiet(e) from None  # the allowance is used up: trying again only waits
                 if attempt == review_gate.ATTEMPTS or e.code not in (403, 429, 500, 502, 503, 504):
-                    raise
+                    raise review_gate.quiet(e) from None
                 e.close()                                # asked again: this answer is done with
             except (urllib.error.URLError, TimeoutError):
                 if attempt == review_gate.ATTEMPTS:

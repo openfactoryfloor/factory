@@ -311,7 +311,9 @@ def github_login(token: str, opener=urllib.request.urlopen) -> dict | None:
     try:
         with opener(req, timeout=30) as resp:
             found = json.loads(resp.read())
-    except (OSError, ValueError, http.client.HTTPException):
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        if isinstance(e, urllib.error.HTTPError):
+            e.close()                                    # nothing of it is read: nothing is left open
         return None
     login = found.get("login") if isinstance(found, dict) else None
     return {"login": login, "name": " ".join(str(found.get("name") or "").split())[:80] or None} if isinstance(login, str) and login else None

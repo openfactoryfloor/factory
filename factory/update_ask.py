@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -75,7 +76,9 @@ def ask(address: str, environ=os.environ, opener=None, out=None) -> bool:
         with opener(request) as answer:
             status, raw = answer.status, answer.read(LARGEST_ANSWER)
         return status == 200 and json.loads(raw.decode("utf-8")) == OPENED
-    except BaseException:  # noqa: BLE001  never fails the run, and nothing of it is repeated
+    except BaseException as e:  # noqa: BLE001  never fails the run, and nothing of it is repeated
+        if isinstance(e, urllib.error.HTTPError):
+            e.close()                                    # nothing of it is read: nothing is left open
         return False
 
 

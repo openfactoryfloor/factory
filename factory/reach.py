@@ -170,6 +170,7 @@ def reachable(hub) -> Reach:
         except kept.LowAllowance as e:
             raise Unknown(str(e)) from e
         except urllib.error.HTTPError as e:
+            e.close()                                    # its code is all that is read: nothing is left open
             raise Unknown(REFUSED_TOKEN if e.code == 401 else _refused(e.code), e.code) from e
         except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
             raise Unknown(UNREACHED) from e

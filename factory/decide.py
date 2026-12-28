@@ -58,6 +58,7 @@ def send(gh, path: str, body: dict | None, opener=urllib.request.urlopen, method
         with opener(req, timeout=60) as resp:
             resp.read()
     except urllib.error.HTTPError as e:
+        e.close()                                        # its code is all that is read: nothing is left open
         if e.code >= 500:
             raise NotKnown(f"GitHub failed while answering (HTTP {e.code}), so it is not known whether this was done. Look on GitHub before trying again.") from e
         why = {405: "GitHub will not merge it as it stands. The likeliest reasons, in order: it clashes with what has been merged since it was made; the project's rules for merging are not met; or the project allows only another kind of merge",

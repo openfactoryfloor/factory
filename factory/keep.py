@@ -192,6 +192,7 @@ class Bucket:
             with self.opener(urllib.request.Request(f"https://{host}{path}", data=body, method=method, headers=signed), timeout=30) as resp:
                 found = resp.read(LARGEST + 1)
         except urllib.error.HTTPError as e:
+            e.close()                                    # its code is all that is read: nothing is left open
             if method == "GET" and e.code == 404:
                 return None
             raise KeepError(f"S3 refused to {'keep' if body is not None else 'give back'} {name} (HTTP {e.code}).") from None
@@ -234,6 +235,7 @@ class Bucket:
             with self.opener(urllib.request.Request(f"https://{host}{path}", data=body, method=method, headers=signed), timeout=timeout) as resp:
                 found, tag = resp.read(LARGEST + 1), resp.headers.get("ETag") if getattr(resp, "headers", None) is not None else None
         except urllib.error.HTTPError as e:
+            e.close()                                    # its code is all that is read: nothing is left open
             if e.code in (304, 404, 409, 412) or (e.code == 403 and method == "GET"):
                 return e.code, b"", None
             raise KeepError(f"S3 refused to {'keep' if body is not None else 'give back'} {name} (HTTP {e.code}).") from None

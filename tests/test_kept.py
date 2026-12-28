@@ -181,8 +181,23 @@ class Connections(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as said:
                 self.ask(opener, path, **headers)
             self.assertEqual((said.exception.code, said.exception.headers.get("ETag")), (code, '"t"'))
+            said.exception.close()
         self.assertEqual(self.ask(opener, "/moved")[0], {"path": "/there"})      # a redirect is followed, as urlopen follows it
         self.assertEqual(self.ask(opener, "/after")[0], {"path": "/after"})      # and the kept connection still works
+
+    def test_what_a_client_hands_on_has_nothing_left_open_and_refuses_a_read_after_close(self):
+        import io
+        import urllib.error
+        from factory import review_gate
+        real = urllib.error.HTTPError("u", 404, "Not Found", {"ETag": '"t"'}, io.BytesIO(b"{}"))
+        handed = review_gate.quiet(real)
+        self.assertIsInstance(handed, urllib.error.HTTPError)
+        self.assertEqual((handed.code, handed.reason, handed.headers.get("ETag"), handed.read()), (404, "Not Found", '"t"', b"{}"))
+        handed.close()
+        with self.assertRaises(ValueError):
+            handed.read()                                        # as urllib's own refuses once closed
+        with self.assertRaises(ValueError):
+            real.read()                                          # the real one was closed by quiet
 
     def test_a_kept_connection_waits_only_as_long_as_the_question_now_asked_may(self):
         opener = kept.Keepalive()

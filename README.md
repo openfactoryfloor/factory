@@ -66,6 +66,8 @@ python3 -m venv .venv
 .venv/bin/python -W error::ResourceWarning -m unittest discover -s tests
 ```
 
+A failure in `test_zz_resources` means some test, or the code it ran, left something open (an HTTP error answer, a file, a socket, a temporary directory) for the garbage collector to clean up: its message names what, and the test that was running when it was found.
+
 The last line runs the tests. A plain `python3 -m factory...` stops with "No module named 'yaml'": use `.venv/bin/python`, as above.
 
 ## The idea in one picture

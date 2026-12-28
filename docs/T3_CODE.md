@@ -16,7 +16,7 @@ This project uses Open Factory Floor. After you open a pull request, wait for th
 <!-- open-factory-floor:agents:end -->
 ```
 
-Keep the two marker lines: they let the block be found and replaced later, never written twice. Do not change what is between the marker lines; write your own notes outside them. A project that keeps its agents' notes in `CLAUDE.md`, or in another file its agents read, can paste the same block there.
+Keep the two marker lines: they let the block be found and replaced later, never written twice. Do not change what is between the marker lines; write your own notes outside them. Claude Code's own documentation ([Claude Code memory: AGENTS.md](https://code.claude.com/docs/en/memory)) says it reads `AGENTS.md` by itself only when the project has no `CLAUDE.md`; a project that has a `CLAUDE.md` should add the line `@AGENTS.md` to it, so that Claude reads the note too.
 
 ## What you then see
 

@@ -1138,7 +1138,12 @@ class Legal(unittest.TestCase):
                       "a private repository has only on a paid GitHub plan", "it is removed by itself within the hour",
                       # 28 December 2026: setup reads the project's AGENTS.md, only to add the note for coding agents
                       "add Open Factory Floor's short note for coding agents to your repository's AGENTS.md (reading that file, if there is "
-                      "one, only to add the note without disturbing what is there, and keeping nothing of it)",
+                      "one, only to add the note without disturbing what is there, and keeping nothing of it; where there is none, setup makes "
+                      "it, holding only the note)",
+                      # every setup a person presses for writes the note; an update opened by itself never touches the file
+                      "to open a pull request adding or updating the factory's files, with Open Factory Floor's note for coding agents in your "
+                      "AGENTS.md (as at setup, below)",
+                      "(it never reads or changes your AGENTS.md)",
                       "The note goes in through that pull request, where you can read it."):
             self.assertIn(words, text)
 
@@ -1151,8 +1156,8 @@ class Legal(unittest.TestCase):
                       "never a sign-in, a cookie or a token",
                       # 28 December 2026: setup reads the project's AGENTS.md, only to add the note for coding agents
                       "At a setup you press for, we also read your repository's AGENTS.md, if it has one, only to add Open Factory Floor's short "
-                      "note for coding agents to it without disturbing what is there; the note goes in through the setup pull request, where you "
-                      "can read it, and we keep nothing of the file.",
+                      "note for coding agents to it without disturbing what is there; the note goes in through the pull request that press "
+                      "opens, where you can read it, and we keep nothing of the file.",
                       # 27 December 2026: the ask for a star, and what the factory floor keeps in the browser (factory/app_page.html)
                       "No analytics scripts, trackers or adverts, and no buttons that load anything from another site: the ask for a star on "
                       "GitHub is a plain link.",

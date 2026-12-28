@@ -17,6 +17,7 @@ from unittest import mock
 import yaml
 
 from factory import config, merger, review_gate
+import made_up_http as httperror
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPO, NUMBER, HEAD = "example-org/shop", 2, "9" * 40
@@ -57,7 +58,7 @@ class GitHub:
         if path.startswith("collaborators/"):
             if path.startswith("collaborators/owner-person/"):
                 return {"permission": "admin"}
-            raise urllib.error.HTTPError(path, 404, "Not Found", None, None)     # (as GitHub: the workflow's bot is no collaborator)
+            raise httperror.HTTPError(path, 404, "Not Found", None, None)     # (as GitHub: the workflow's bot is no collaborator)
         if path == f"pulls/{NUMBER}":
             return dict(self.state["pr"])
         if path.startswith("commits/") and path.endswith("/statuses"):
@@ -74,12 +75,12 @@ class GitHub:
         if path.startswith("rulesets/"):
             found = self.state["rulesets"].get(int(path.split("/")[1]))
             if found is None:
-                raise urllib.error.HTTPError(path, 404, "Not Found", None, None)
+                raise httperror.HTTPError(path, 404, "Not Found", None, None)
             return dict(found)
         if path == "branches/main/protection":
             if not self.state["classic"]:
-                raise urllib.error.HTTPError(path, 404, "Not Found", None, io.BytesIO(b'{"message": "Branch not protected"}'))
-            raise urllib.error.HTTPError(path, 403, "Forbidden", None, None)       # (classic protection: shown to administrators alone)
+                raise httperror.HTTPError(path, 404, "Not Found", None, io.BytesIO(b'{"message": "Branch not protected"}'))
+            raise httperror.HTTPError(path, 403, "Forbidden", None, None)       # (classic protection: shown to administrators alone)
         raise AssertionError(path)
 
     def pages(self, path, limit):
@@ -101,7 +102,7 @@ class GitHub:
         if method != "PUT" or path != f"pulls/{NUMBER}/merge":
             raise AssertionError((method, path))
         if pr.get("mergeable_state") != "clean" or body.get("sha") != pr["head"]["sha"]:
-            raise urllib.error.HTTPError(path, 405, "Method Not Allowed", None, io.BytesIO(json.dumps({"message": "Pull Request is not mergeable"}).encode()))
+            raise httperror.HTTPError(path, 405, "Method Not Allowed", None, io.BytesIO(json.dumps({"message": "Pull Request is not mergeable"}).encode()))
         self.state["merged"].append(dict(body))
         pr.update(state="closed", merged=True)
         return json.dumps({"merged": True, "message": "Pull Request successfully merged", "sha": "5" * 40}).encode()
@@ -394,7 +395,7 @@ class AlreadyClean(unittest.TestCase):
 
         def refuse(self, method, path, body):                                    # (the builder's client: the same made-up GitHub)
             tries.append(path)
-            raise urllib.error.HTTPError(path, 405, "no", None, io.BytesIO(b'{"message": "Required status check \\"tests\\" is expected."}'))
+            raise httperror.HTTPError(path, 405, "no", None, io.BytesIO(b'{"message": "Required status check \\"tests\\" is expected."}'))
         with mock.patch.object(GitHub, "request_once", refuse):
             said = run_workflow("merger-with-pass.yml", "factory-merger-with-pass.yml", gh, repo_secrets={"FACTORY_REVIEWER_KEY": KEY},
                                 inputs={"pr": str(NUMBER)})

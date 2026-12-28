@@ -9,6 +9,7 @@ import urllib.error
 from unittest import mock
 
 from factory import config, page
+import made_up_http as httperror
 from test_events import A, RECORDED, RULES, FakeGitHub, pull, record
 from test_events import status as gate_status
 
@@ -26,7 +27,7 @@ class Hub(FakeGitHub):
                 for c in comments:
                     if c["id"] == ident:
                         return c
-            raise urllib.error.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
+            raise httperror.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
         return super().get(path)
 
 
@@ -61,7 +62,7 @@ class Gather(unittest.TestCase):
         data, reviews = gather(sent_back())
         self.assertEqual((data["changes"][0]["steps"][1]["why"], list(reviews)), ([], ["77"]))
         gone = sent_back()
-        gone.get = lambda path: (_ for _ in ()).throw(urllib.error.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))) \
+        gone.get = lambda path: (_ for _ in ()).throw(httperror.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))) \
             if path.startswith("issues/comments/") else FakeGitHub.get(gone, path)
         data, reviews = gather(gone)
         self.assertEqual((reviews, "rid" in data["changes"][0]["steps"][1]), ({}, False))

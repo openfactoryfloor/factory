@@ -9,6 +9,7 @@ import urllib.error
 from unittest import mock
 
 from factory import reviewer, reviewer_health as health
+import made_up_http as httperror
 
 BOT = "github-actions[bot]"
 TODAY = datetime.date(2027, 11, 1)
@@ -25,7 +26,7 @@ ENV = {"CLAUDE_CODE_OAUTH_TOKEN": "tok-12345678", "PATH": "/bin"}
 
 
 def http_error(code):
-    return urllib.error.HTTPError("https://api.github.test/x", code, "no", {}, io.BytesIO(b""))
+    return httperror.HTTPError("https://api.github.test/x", code, "no", {}, io.BytesIO(b""))
 
 
 def issue(number, kind, login=BOT, account="Bot", pull=False, body=None):

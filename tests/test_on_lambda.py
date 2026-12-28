@@ -25,6 +25,7 @@ import test_shared_sign_ins as signing  # noqa: E402
 import test_signin as code  # noqa: E402
 import test_stay_signed_in as before  # noqa: E402
 from factory import app, keep, kept, on_lambda, shared, signin  # noqa: E402
+import made_up_http as httperror
 
 HOST = "abc123made0up.lambda-url.eu-west-2.on.aws"
 ADDRESS = "https://" + HOST
@@ -322,7 +323,7 @@ class Jobs(OnLambda):
 
     def test_a_reading_that_could_not_be_made_is_said_to_whoever_asked_and_not_tried_again_at_once(self):
         def fails(gh):
-            raise urllib.error.HTTPError("https://api.github.com/x", 502, "no", {}, io.BytesIO(b""))
+            raise httperror.HTTPError("https://api.github.com/x", 502, "no", {}, io.BytesIO(b""))
         self.world.read_how = fails
         self.get("state", self.mine)
         self.copy(on_lambda.JOBS)

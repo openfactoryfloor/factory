@@ -12,6 +12,7 @@ import urllib.parse
 import yaml
 
 from factory import builder, config, hoppers, lessons, review_gate, reviewer
+import made_up_http as httperror
 import test_builder as builder_tests
 import test_hoppers as hopper_tests
 from test_lessons import BLOCK, LESSONS, THREE, editing, with_lessons
@@ -89,12 +90,12 @@ class Site:
             login = urllib.parse.unquote(path.split("/")[1])
             if login in self.writers:
                 return {"permission": "write"}
-            raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+            raise httperror.HTTPError(path, 404, "Not Found", {}, None)
         if path.startswith("users/"):
             return {"type": "Bot"}
         if path == f"contents/{LESSONS}":
             if self.lessons_text is None:
-                raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+                raise httperror.HTTPError(path, 404, "Not Found", {}, None)
             return {"type": "file", "path": LESSONS, "encoding": "base64", "size": len(self.lessons_text),
                     "content": base64.encodebytes(self.lessons_text.encode()).decode()}
         raise AssertionError(path)
@@ -700,7 +701,7 @@ class TheBuilderLetsOnlyTheLessonsHopperThrough(unittest.TestCase):
 
         class Gone:
             def get(self, path):
-                raise urllib.error.HTTPError(path, 404, "gone", {}, None)
+                raise httperror.HTTPError(path, 404, "gone", {}, None)
         self.assertIsNone(builder.hopper_now(Gone(), WITH_HOPPER, None, 5))     # the item's issue cannot be read: cannot be told,
         self.assertEqual(builder.kept_from_builds(WITH_HOPPER, None), LESSONS)  # so the file stays off limits
 

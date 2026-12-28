@@ -12,6 +12,7 @@ import urllib.error
 from unittest import mock
 
 from factory import builder, hoppers, intake, keep, merger
+import made_up_http as httperror
 from test_hoppers import RULED
 from test_intake import PROJECT, Hub, Projects
 
@@ -160,7 +161,7 @@ class OwnKeys(unittest.TestCase):
 
     def test_a_builder_that_cannot_be_started_leaves_it_filed_for_the_next_run(self):
         key = intake.new_key(self.place, "mine", kind="own")
-        refused = urllib.error.HTTPError("x", 403, "Resource not accessible by integration", {}, io.BytesIO(b""))
+        refused = httperror.HTTPError("x", 403, "Resource not accessible by integration", {}, io.BytesIO(b""))
         code, body, _ = self.file(key, hub=LabelledHub(refuse_start=refused))
         self.assertEqual((code, body["go_ahead"], body["started"]), (201, True, False))
         self.assertIn("Actions: write", body["why"])

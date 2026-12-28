@@ -9,6 +9,7 @@ import urllib.error
 from unittest import mock
 
 from factory import app, cost, history, kept
+import made_up_http as httperror
 from test_cost import Hub as GitHub
 from test_cost import run
 
@@ -112,8 +113,8 @@ class Asked(unittest.TestCase):
                     self.asked.append(path)
                     raise self.fail
                 return super().get(path)
-        for fail, words in ((urllib.error.HTTPError("https://api.github.test/secret-path", 403, "x", None, None), "GitHub refused a request (HTTP 403)"),
-                            (urllib.error.HTTPError("u", 502, "x", None, None), "GitHub failed on a request (HTTP 502)"), (OSError("down"), "could not be reached"),
+        for fail, words in ((httperror.HTTPError("https://api.github.test/secret-path", 403, "x", None, None), "GitHub refused a request (HTTP 403)"),
+                            (httperror.HTTPError("u", 502, "x", None, None), "GitHub failed on a request (HTTP 502)"), (OSError("down"), "could not be reached"),
                             (kept.LowAllowance("GitHub's hourly allowance for your login is nearly used."), "nearly used"), (KeyError("odd"), "could not be worked out (KeyError)")):
             hub = Failing(runs())
             hub.fail = fail
@@ -239,7 +240,7 @@ class Shared(unittest.TestCase):
     @staticmethod
     def standing(rights, token):
         if rights.get(token) == "gone":
-            raise urllib.error.HTTPError("u", 404, "gone", {}, None)
+            raise httperror.HTTPError("u", 404, "gone", {}, None)
         if rights.get(token) == "down":
             raise OSError("unreachable")
         return {"permissions": rights.get(token, {"push": True, "pull": True})}

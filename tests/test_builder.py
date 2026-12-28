@@ -8,6 +8,7 @@ import urllib.error
 import io
 
 from factory import builder, config, reviewer
+import made_up_http as httperror
 from test_hoppers import ALICE, MALLORY, RULED, Ruled, issue
 from test_events import pull
 from test_status import NOW
@@ -28,7 +29,7 @@ class Site(Ruled):
         if path.startswith("git/ref/heads/"):
             if path.split("heads/")[1].replace("%2F", "/") in self.branches:
                 return {"ref": path}
-            raise urllib.error.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
+            raise httperror.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
         if path.startswith("issues/") and path.split("/")[1].isdigit():
             found = next(i for i in self.open_issues if i["number"] == int(path.split("/")[1]))
             return {"state": "open", **found}                # (GitHub always gives an issue's state)
@@ -286,7 +287,7 @@ class Record(unittest.TestCase):
         class Refusing(Site):
             def _request(self, method, path, body=None):
                 if (method, path) == ("POST", "pulls") or "nothing.yml" in path:
-                    raise urllib.error.HTTPError("u", 403, "no", {}, io.BytesIO(b""))
+                    raise httperror.HTTPError("u", 403, "no", {}, io.BytesIO(b""))
                 return super()._request(method, path, body)
         with self.assertRaises(builder.BuilderError) as stopped:
             self.record(self.built(), Refusing(issues=[BUG]))
@@ -295,7 +296,7 @@ class Record(unittest.TestCase):
         class Halfway(Site):
             def _request(self, method, path, body=None):
                 if "nothing.yml" in path:
-                    raise urllib.error.HTTPError("u", 404, "no", {}, io.BytesIO(b""))
+                    raise httperror.HTTPError("u", 404, "no", {}, io.BytesIO(b""))
                 return super()._request(method, path, body)
         gh = Halfway(issues=[BUG])
         with self.assertRaises(builder.BuilderError) as stopped:
@@ -463,7 +464,7 @@ class ChecksMustBeReadable(unittest.TestCase):
 
         def refused(path):
             if "/check-runs" in path:
-                raise urllib.error.HTTPError(path, 403, "Resource not accessible by integration", {}, io.BytesIO(b""))
+                raise httperror.HTTPError(path, 403, "Resource not accessible by integration", {}, io.BytesIO(b""))
             return real(path)
         gh.get = refused
         with self.assertRaises(builder.BuilderError) as said:
@@ -658,7 +659,7 @@ class BuildsAllowed(unittest.TestCase):
         gh.open_issues = [self.door_issue(__import__("factory.hoppers", fromlist=["x"]).builds_line(1))]
 
         def refused(method, path, body=None):
-            raise urllib.error.HTTPError(path, 502, "Bad Gateway", {}, io.BytesIO(b""))
+            raise httperror.HTTPError(path, 502, "Bad Gateway", {}, io.BytesIO(b""))
         gh._request = refused
         said = builder.record(gh, {"action": "skip", "capped": [60]}, "/nowhere", CFG, "main", now=NOW)
         self.assertIn("could not be marked for a person (status 502): the next run tries again", said)

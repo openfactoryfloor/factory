@@ -63,7 +63,7 @@ Every `.venv/bin/python -m factory...` command on this page runs from the top of
 ```
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes --only-binary :all: -r requirements.txt
-.venv/bin/python -m unittest discover -s tests
+.venv/bin/python -W error::ResourceWarning -m unittest discover -s tests
 ```
 
 The last line runs the tests. A plain `python3 -m factory...` stops with "No module named 'yaml'": use `.venv/bin/python`, as above.

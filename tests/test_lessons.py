@@ -9,6 +9,7 @@ import urllib.error
 import urllib.parse
 
 from factory import batch, builder, config, describe, judge, release_gate as rg, review_gate, reviewer, risk, status
+import made_up_http as httperror
 import test_builder as builder_tests
 import test_release_gate as gate_tests
 import test_reviewer as reviewer_tests
@@ -23,7 +24,7 @@ THREE = ("- A retry that charges money needs a key that makes the second charge 
 
 
 def not_found(path):
-    return urllib.error.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))
+    return httperror.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))
 
 
 def described(path, text):
@@ -245,7 +246,7 @@ class TheReviewerReadsIt(unittest.TestCase):
 
         def failing(path):
             if path.startswith(f"contents/{LESSONS}"):
-                raise urllib.error.HTTPError(path, 502, "Bad Gateway", {}, io.BytesIO(b""))
+                raise httperror.HTTPError(path, 502, "Bad Gateway", {}, io.BytesIO(b""))
             return base(path)
         gh.get = failing
         with self.assertRaises(urllib.error.HTTPError):

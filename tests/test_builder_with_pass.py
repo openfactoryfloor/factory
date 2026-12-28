@@ -14,6 +14,7 @@ import urllib.error
 import yaml
 
 from factory import builder_pass
+import made_up_http as httperror
 from test_with_identity import CONSOLE_IN, ENV_AFTER, ENV_IN
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -229,7 +230,7 @@ class Opener:
         if isinstance(said, Exception):
             raise said
         if status != 200:
-            raise urllib.error.HTTPError(request.full_url, status, "no", {}, io.BytesIO(b"{}"))
+            raise httperror.HTTPError(request.full_url, status, "no", {}, io.BytesIO(b"{}"))
         return _Answer(status, json.dumps(said).encode() if not isinstance(said, bytes) else said)
 
 

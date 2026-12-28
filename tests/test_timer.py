@@ -9,6 +9,7 @@ import urllib.error
 from unittest import mock
 
 from factory import batch, config, release, timer, waiting
+import made_up_http as httperror
 from test_batch import GO, LAST, C1, C2, HEAD, at, run_of
 from test_batch_start import LINED, AskForABatch, Opener, WaitHub, start_job_of, waited_jobs
 
@@ -20,7 +21,7 @@ HOURS = '      hours: {days: [mon, tue, wed, thu, fri], from: "08:00", to: "18:0
 
 
 def http(code):
-    return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+    return httperror.HTTPError("u", code, "x", {}, io.BytesIO(b""))
 
 
 class TimerHub(WaitHub):

@@ -9,6 +9,7 @@ import urllib.error
 import urllib.parse
 
 from factory import builder, config, events, hoppers, lesson_check as check, lessons, release, release_gate as rg, review_gate, reviewer, status
+import made_up_http as httperror
 
 REPO, KEY, BOT = "example/shop", "k" * 40, "github-actions[bot]"
 OWN_BOT = {"login": BOT, "type": "Bot", "id": 41898282}
@@ -86,11 +87,11 @@ class World:
             login = urllib.parse.unquote(path.split("/")[1])
             if login in self.writers:
                 return {"permission": "write"}
-            raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+            raise httperror.HTTPError(path, 404, "Not Found", {}, None)
         if path.startswith(f"contents/{PATH}"):
             ref = path.split("?ref=")[1] if "?ref=" in path else "main"
             if self.texts.get(ref) is None:
-                raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+                raise httperror.HTTPError(path, 404, "Not Found", {}, None)
             return described(self.texts[ref])
         if path.startswith("pulls/60"):
             return self.pr()
@@ -119,7 +120,7 @@ class World:
             return "x\n"
         if path == PATH and self.texts.get(ref) is not None:
             return self.texts[ref]
-        raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+        raise httperror.HTTPError(path, 404, "Not Found", {}, None)
 
     def graphql(self, query, variables):
         if "enablePullRequestAutoMerge" in query:
@@ -300,7 +301,7 @@ class TheBuilder(unittest.TestCase):
             with self.subTest(why=why):
                 gh, opener = World(), World()
                 if protection is None:
-                    gh.get = (lambda base: lambda path: (_ for _ in ()).throw(urllib.error.HTTPError(path, 403, "no", {}, None))
+                    gh.get = (lambda base: lambda path: (_ for _ in ()).throw(httperror.HTTPError(path, 403, "no", {}, None))
                               if path.startswith(("branches/", "rules/")) else base(path))(gh.get)
                 else:
                     gh.protection, gh.rules = protection, rules

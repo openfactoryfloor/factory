@@ -20,4 +20,5 @@ jobs:
         run: |
           python3 -m pip install --require-hashes --only-binary :all: -r requirements.txt
       - run: python3 --version
-      - run: python3 -m unittest discover -s tests -v
+      # A resource left for the garbage collector to clean up fails the run (tests/test_00_resources.py).
+      - run: python3 -W error::ResourceWarning -m unittest discover -s tests -v

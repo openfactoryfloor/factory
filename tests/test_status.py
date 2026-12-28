@@ -10,6 +10,7 @@ import urllib.error
 from unittest import mock
 
 from factory import config, status
+import made_up_http as httperror
 from test_events import A, B, BOT, RULES, FakeGitHub, commit, pull, record
 from test_events import status as gate_status
 
@@ -37,7 +38,7 @@ class Hub(FakeGitHub):
                 for c in comments:
                     if c["id"] == ident:
                         return c
-            raise urllib.error.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
+            raise httperror.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
         return super().get(path)
 
 
@@ -271,7 +272,7 @@ class Stands(unittest.TestCase):
         # Refused or failing is not "gone": the report does not pretend the record has no summary.
         gh = Hub([pull(12)], statuses={A: [gate_status("2026-01-15T12:20:00Z", "failure", FINDINGS)]}, comments={12: [comment]})
         real_get = gh.get
-        gh.get = lambda path: (_ for _ in ()).throw(urllib.error.HTTPError("u", 403, "no", {}, io.BytesIO(b""))) if path.startswith("issues/comments/") else real_get(path)
+        gh.get = lambda path: (_ for _ in ()).throw(httperror.HTTPError("u", 403, "no", {}, io.BytesIO(b""))) if path.startswith("issues/comments/") else real_get(path)
         with self.assertRaises(urllib.error.HTTPError):
             gather(gh)
 
@@ -498,7 +499,7 @@ class Main(unittest.TestCase):
         self.assertEqual((code, out), (2, ""))
         self.assertIn("spec", err)
         gh = self.hub()
-        gh.get = mock.Mock(side_effect=urllib.error.HTTPError("u", 401, "no", {}, io.BytesIO(b"")))
+        gh.get = mock.Mock(side_effect=httperror.HTTPError("u", 401, "no", {}, io.BytesIO(b"")))
         code, out, err = self.run_main([], gh)
         self.assertEqual((code, out), (2, ""))
         self.assertIn("HTTP 401", err)

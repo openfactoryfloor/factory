@@ -27,6 +27,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_on_lambda as lam  # noqa: E402
 import test_reach as rch  # noqa: E402
 from factory import app, kept, on_lambda, reach, review_gate, served, shared, store  # noqa: E402
+import made_up_http as httperror
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHOP, SITE, TILL, MINE, UNSEEN, NOTHING = "example/shop", "example/site", "example/till", "example/mine", "example/unseen", "example/nothing"
@@ -90,7 +91,7 @@ class GitHub:
                 github.asked.append((self.token, self.repo))
                 right, repo = github.right(self.token, self.repo), github.repos.get(self.repo.lower())
                 if right == "gone" or repo is None:
-                    raise urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+                    raise httperror.HTTPError("u", 404, "Not Found", {}, None)
                 if right == "down":
                     raise OSError("GitHub could not be reached")
                 return {**repo, "visibility": "private" if repo["private"] else "public", "permissions": right}
@@ -110,9 +111,9 @@ class GitHub:
             self.gate(token, url.path)
         limits = {**rch.LIMITS, "x-ratelimit-remaining": "4000"}
         if token in self.refuse or self.fail == 401:
-            raise urllib.error.HTTPError(req.full_url, 401, "no", limits, io.BytesIO(b"{}"))
+            raise httperror.HTTPError(req.full_url, 401, "no", limits, io.BytesIO(b"{}"))
         if isinstance(self.fail, int):
-            raise urllib.error.HTTPError(req.full_url, self.fail, "no", limits, io.BytesIO(b"{}"))
+            raise httperror.HTTPError(req.full_url, self.fail, "no", limits, io.BytesIO(b"{}"))
         if isinstance(self.fail, bytes):
             return rch.Answer(self.fail, limits)
         if self.fail is not None:
@@ -131,7 +132,7 @@ class GitHub:
         raw = json.dumps(body).encode()
         tag = '"%x"' % (hash(raw) & 0xFFFFFFFF)
         if req.get_header("If-none-match") == tag:
-            raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {**limits, "ETag": tag}, io.BytesIO(b""))
+            raise httperror.HTTPError(req.full_url, 304, "Not Modified", {**limits, "ETag": tag}, io.BytesIO(b""))
         return rch.Answer(raw, {**limits, "ETag": tag})
 
     def installations(self, since=0):

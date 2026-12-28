@@ -10,6 +10,7 @@ import io
 from unittest import mock
 
 from factory import app, config, describe
+import made_up_http as httperror
 from test_events import RULES
 from test_hoppers import RULED
 
@@ -167,7 +168,7 @@ class Hub:
     def _request(self, method, path, body=None, accept=None):
         Hub.asked += 1
         if self.repo == "example/gone":
-            raise urllib.error.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
+            raise httperror.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
         return (RULED + LINES).encode()
 
 
@@ -210,7 +211,7 @@ class Unset:
             return self.files.encode()
         if path == "" and self.repo == "readable":
             return b'{"permissions": {"push": true, "pull": true}}'
-        raise urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b""))
+        raise httperror.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b""))
 
     def get(self, path):
         return json.loads(self._request("GET", path))
@@ -245,7 +246,7 @@ class NotSetUpYet(unittest.TestCase):
         projects = app.Projects({"example/shop": "t"}, hub=Unset(), whoami=lambda: None)
 
         def work():
-            raise urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b""))
+            raise httperror.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b""))
         with self.assertRaises(app.CannotAnswer) as said:
             projects._ask("example/shop", "report", work)
         self.assertNotIsInstance(said.exception, app.NotSetUp)

@@ -16,6 +16,7 @@ from unittest import mock
 import yaml
 
 from factory import config, events, keep, kept, sinks, status  # noqa: F401 - kept: imported before GitHub is replaced below
+import made_up_http as httperror
 from test_events import A, RULES, FakeGitHub, pull, record, status as gate_status
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -649,7 +650,7 @@ class StatusReport(unittest.TestCase):
 
         class Refused:
             def get(self, path):
-                raise urllib.error.HTTPError("x", 404, "no", {}, None)
+                raise httperror.HTTPError("x", 404, "no", {}, None)
         self.assertIsNone(sinks.reported(Refused()))
 
     def test_the_notice_a_run_leaves_is_the_one_the_report_reads(self):
@@ -943,12 +944,12 @@ class InJobReading(Place):
                 body = json.dumps(pr).encode()
             elif path.startswith(f"commits/{A}/statuses?"):
                 if statuses_answer:
-                    raise urllib.error.HTTPError(req.full_url, statuses_answer, "no", {}, io.BytesIO(b""))
+                    raise httperror.HTTPError(req.full_url, statuses_answer, "no", {}, io.BytesIO(b""))
                 body = json.dumps(history.get(path)).encode()
             elif path.startswith("issues/12/comments?"):
                 body = json.dumps(history.get(path)).encode()
             else:                                   # a commit list, check runs, anything else: a private repository's refusal
-                raise urllib.error.HTTPError(req.full_url, 403, "no", {}, io.BytesIO(b""))
+                raise httperror.HTTPError(req.full_url, 403, "no", {}, io.BytesIO(b""))
             return contextlib_answer(body)
         return answer, asked
 

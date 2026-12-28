@@ -8,6 +8,7 @@ import unittest
 import urllib.error
 
 from factory import app, kept
+import made_up_http as httperror
 
 LIMITS = {"x-ratelimit-limit": "5000", "x-ratelimit-reset": str(int(time.time()) + 1800)}
 
@@ -38,7 +39,7 @@ class GitHubSide:
         body, tag = self.things[path]
         headers = {**LIMITS, "ETag": tag}
         if req.get_header("If-none-match") == tag:
-            raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {**headers, "x-ratelimit-remaining": str(self.remaining)}, io.BytesIO(b""))
+            raise httperror.HTTPError(req.full_url, 304, "Not Modified", {**headers, "x-ratelimit-remaining": str(self.remaining)}, io.BytesIO(b""))
         self.remaining -= 1
         return Answer(body, {**headers, "x-ratelimit-remaining": str(self.remaining)})
 
@@ -90,7 +91,7 @@ class Kept(unittest.TestCase):
 
     def test_an_allowance_used_up_is_said_at_once_and_writes_go_straight_through(self):
         def refused(req, timeout=None):
-            raise urllib.error.HTTPError(req.full_url, 403, "rate limit", {**LIMITS, "x-ratelimit-remaining": "0"}, io.BytesIO(b""))
+            raise httperror.HTTPError(req.full_url, 403, "rate limit", {**LIMITS, "x-ratelimit-remaining": "0"}, io.BytesIO(b""))
         slept = []
         gh = kept.KeptHub("example/shop", "t", opener=refused, sleep=slept.append)
         with self.assertRaises(urllib.error.HTTPError):

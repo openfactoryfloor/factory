@@ -13,6 +13,7 @@ import urllib.error
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from factory import app, keep  # noqa: E402
+import made_up_http as httperror
 from factory import history as kept_history  # noqa: E402
 
 SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"           # AWS's own published example, not anybody's key
@@ -57,12 +58,12 @@ class S3:
     def __call__(self, req, timeout):
         self.asked.append((req.get_method(), req.full_url, dict(req.header_items())))
         if self.fail:
-            raise urllib.error.HTTPError(req.full_url, self.fail, "no", {}, io.BytesIO(b"<Error>secret words from S3</Error>"))
+            raise httperror.HTTPError(req.full_url, self.fail, "no", {}, io.BytesIO(b"<Error>secret words from S3</Error>"))
         if req.get_method() == "PUT":
             self.held[req.full_url] = req.data
             return Resp()
         if req.full_url not in self.held:
-            raise urllib.error.HTTPError(req.full_url, 404, "none", {}, io.BytesIO(b""))
+            raise httperror.HTTPError(req.full_url, 404, "none", {}, io.BytesIO(b""))
         return Resp(self.held[req.full_url])
 
 

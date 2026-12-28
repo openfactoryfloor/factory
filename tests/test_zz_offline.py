@@ -1,4 +1,4 @@
-"""The last module discovery imports: the run fails if anything in it tried to reach off this machine, in a test or
+"""One of the last modules discovery imports: the run fails if anything in it tried to reach off this machine, in a test or
 out of one (tests/test_00_offline.py says how that is watched)."""
 import unittest
 

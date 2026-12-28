@@ -10,6 +10,7 @@ import unittest
 import urllib.error
 
 from factory import hoppers, intake, keep
+import made_up_http as httperror
 from test_intake import PROJECT, Projects
 
 ME = "example-owner"                 # the account the server's own token is
@@ -29,7 +30,7 @@ class JobHub:
         if path.startswith("issues/") and path.split("/")[1].isdigit():
             number = int(path.split("/")[1])
             if number not in self.issues:
-                raise urllib.error.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))
+                raise httperror.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))
             return dict(self.issues[number])
         if path.startswith("pulls?state=all&head="):
             wanted = path.split("head=", 1)[1].split("&", 1)[0].split(":", 1)[1]
@@ -415,7 +416,7 @@ class StoppedPartWay(Jobs):
 
         def fails_on_the_pull_request(method, path, body=None, accept=None):
             if method == "PATCH" and path.startswith("pulls/"):
-                raise urllib.error.HTTPError(path, 500, "Server Error", {}, io.BytesIO(b""))
+                raise httperror.HTTPError(path, 500, "Server Error", {}, io.BytesIO(b""))
             return real(method, path, body, accept)
         self.hub._request = fails_on_the_pull_request
         code, body, _ = self.ask(cancel=True)
@@ -450,6 +451,7 @@ class Served(unittest.TestCase):
         from factory import app
         jobs = Jobs("test_each_status_is_worked_out_from_github")
         jobs.setUp()
+        self.addCleanup(jobs.doCleanups)
         handler = app.handler(jobs.projects, b"<html></html>", door=jobs.door)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -486,7 +488,7 @@ class BuiltWhileCancelled(unittest.TestCase):
         self.assertTrue(builder.closed(gh, 3))
 
         def gone(path):
-            raise urllib.error.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))
+            raise httperror.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))
         gh.get = gone
         self.assertIsNone(builder.closed(gh, 3))                                             # not to be read: not known, never "closed"
 

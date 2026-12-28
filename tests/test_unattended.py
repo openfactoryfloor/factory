@@ -11,6 +11,7 @@ import urllib.parse
 from unittest import mock
 
 from factory import config, describe, events, hoppers, release, release_gate as rg, review_gate, risk, status
+import made_up_http as httperror
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HEAD = "a" * 40
@@ -166,7 +167,7 @@ class Hub:
         if path.startswith("collaborators/"):
             login = urllib.parse.unquote(path.split("/")[1])
             if login not in self.permissions:
-                raise urllib.error.HTTPError("u", 404, "Not Found", None, None)
+                raise httperror.HTTPError("u", 404, "Not Found", None, None)
             return {"permission": self.permissions[login]}
         raise AssertionError(path)
 
@@ -176,7 +177,7 @@ class Hub:
     def raw_file(self, path, ref):
         self.read.append((path, ref))
         if ref not in self.files_at:
-            raise urllib.error.HTTPError("u", 404, "Not Found", None, None)
+            raise httperror.HTTPError("u", 404, "Not Found", None, None)
         return self.files_at[ref]
 
 

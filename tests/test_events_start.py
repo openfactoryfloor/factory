@@ -12,6 +12,7 @@ from unittest import mock
 import yaml
 
 from factory import config, events, keep, release, sinks, watch
+import made_up_http as httperror
 import test_release_events as rel
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -27,7 +28,7 @@ class Hub:
     def _request(self, method, path, body=None, accept=None):
         if method == "GET" and path == f"contents/{config.FILE}":
             if self.rules is None:
-                raise urllib.error.HTTPError("u", 404, "no", {}, io.BytesIO(b""))
+                raise httperror.HTTPError("u", 404, "no", {}, io.BytesIO(b""))
             return self.rules.encode()
         if method == "POST":
             self.sent.append((path, body))
@@ -58,9 +59,9 @@ class StartSweep(unittest.TestCase):
             self.assertEqual(hub.sent, [])
 
     def test_whatever_github_answers_it_says_so_and_never_raises(self):
-        for error, words in ((urllib.error.HTTPError("u", 404, "no", {}, io.BytesIO(b"")), "There is no factory-events.yml"),
-                             (urllib.error.HTTPError("u", 422, "no", {}, io.BytesIO(b"")), "copy the newer starter/factory-events.yml"),
-                             (urllib.error.HTTPError("u", 403, "no", {}, io.BytesIO(b"")), "GitHub refused"),
+        for error, words in ((httperror.HTTPError("u", 404, "no", {}, io.BytesIO(b"")), "There is no factory-events.yml"),
+                             (httperror.HTTPError("u", 422, "no", {}, io.BytesIO(b"")), "copy the newer starter/factory-events.yml"),
+                             (httperror.HTTPError("u", 403, "no", {}, io.BytesIO(b"")), "GitHub refused"),
                              (urllib.error.URLError("down"), "could not be started"), (TimeoutError(), "could not be started")):
             with self.subTest(error=error):
                 self.assertIn(words, sinks.start_sweep(Hub(dispatch=error), ENV))

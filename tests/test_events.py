@@ -8,6 +8,7 @@ import urllib.error
 from unittest import mock
 
 from factory import config, events, review_gate, risk
+import made_up_http as httperror
 
 A, B = "a" * 40, "b" * 40
 BOT = "github-actions[bot]"
@@ -580,7 +581,7 @@ class Main(unittest.TestCase):
 
         def request(method, path, body=None, accept=None):
             if rules is None:
-                raise urllib.error.HTTPError("u", 404, "no", {}, io.BytesIO(b""))
+                raise httperror.HTTPError("u", 404, "no", {}, io.BytesIO(b""))
             return rules.encode()
         gh._request = request
         return gh
@@ -599,11 +600,11 @@ class Main(unittest.TestCase):
 
     def test_plain_failures_are_said_plainly(self):
         gh = self.gh()
-        gh.get = mock.Mock(side_effect=urllib.error.HTTPError("u", 404, "no", {}, io.BytesIO(b"")))
+        gh.get = mock.Mock(side_effect=httperror.HTTPError("u", 404, "no", {}, io.BytesIO(b"")))
         code, out, err = self.run_main(["export", "--pr", "999"], gh)
         self.assertEqual((code, out), (2, ""))
         self.assertIn("no such pull request", err)
-        gh.get = mock.Mock(side_effect=urllib.error.HTTPError("u", 401, "no", {}, io.BytesIO(b"")))
+        gh.get = mock.Mock(side_effect=httperror.HTTPError("u", 401, "no", {}, io.BytesIO(b"")))
         code, out, err = self.run_main(["export"], gh)
         self.assertEqual((code, out), (2, ""))
         self.assertIn("HTTP 401", err)

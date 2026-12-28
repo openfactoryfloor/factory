@@ -18,6 +18,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_on_lambda as lam  # noqa: E402
 import test_several_projects as several  # noqa: E402
 from factory import app, kept, on_lambda  # noqa: E402
+import made_up_http as httperror
 
 SHOP, SITE, TILL, NOTHING = "example/shop", "example/site", "example/till", "example/nothing"
 WRITE = {"push": True, "pull": True}
@@ -51,7 +52,7 @@ def made_up_github(asked):
             asked.append((self.token, self.repo))
             right = RIGHTS.get(self.repo, "gone")
             if right == "gone":
-                raise urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+                raise httperror.HTTPError("u", 404, "Not Found", {}, None)
             return {"permissions": right}
     return Hub
 

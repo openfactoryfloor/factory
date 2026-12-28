@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from factory import app, config, release, status, waiting
+import made_up_http as httperror
 import http.client
 import io
 import urllib.error
@@ -122,7 +123,7 @@ class Report(unittest.TestCase):
         return " ".join(status.render(report).split())
 
     def test_what_could_not_be_worked_out_is_never_reported_as_nothing_waiting(self):
-        broken = urllib.error.HTTPError("u", 502, "x", {}, io.BytesIO(b""))
+        broken = httperror.HTTPError("u", 502, "x", {}, io.BytesIO(b""))
         for cause in ("no recorded release", "the comparison failed", "more than 300 files", "more than 250 commits", "history that cannot be followed"):
             gh = WaitHub(LINED + "    batch: {}\n", **({"jobs": {77: []}} if cause == "no recorded release" else {}))
             compared = gh.compares[f"compare/{LAST}...{HEAD}"]

@@ -7,6 +7,7 @@ import urllib.error
 from unittest import mock
 
 from factory import app, config, decide, release_gate
+import made_up_http as httperror
 
 RULES = """
 spec: factory/0.1
@@ -52,7 +53,7 @@ class Sent:
     def __call__(self, req, timeout):
         self.seen.append((req.get_method(), req.full_url, json.loads(req.data) if req.data else None))
         if self.fail:
-            raise urllib.error.HTTPError(req.full_url, self.fail, "x", {}, io.BytesIO(b""))
+            raise httperror.HTTPError(req.full_url, self.fail, "x", {}, io.BytesIO(b""))
         return Resp()
 
 
@@ -201,7 +202,7 @@ class TheTwoThings(unittest.TestCase):
         def label_then_fail(req, timeout):
             calls.append(req.full_url.rsplit("/", 1)[-1])
             if len(calls) == 2:
-                raise urllib.error.HTTPError(req.full_url, 403, "x", {}, io.BytesIO(b""))
+                raise httperror.HTTPError(req.full_url, 403, "x", {}, io.BytesIO(b""))
             return Resp()
         done = decide.to_the_bin(Hub(), CFG, report(), 12, "We are not doing this.", "bob", label_then_fail)
         self.assertEqual((calls, done["reason_posted"]), (["labels", "comments"], False))
@@ -420,7 +421,7 @@ class FromTheApp(unittest.TestCase):
         class Broken(Hub):
             def get(self, path):
                 if getattr(self, "asked", 0):
-                    raise urllib.error.HTTPError("u", 502, "x", {}, io.BytesIO(b""))
+                    raise httperror.HTTPError("u", 502, "x", {}, io.BytesIO(b""))
                 self.asked = 1
                 return self.said
         before = len(sent.seen)

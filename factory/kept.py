@@ -270,12 +270,14 @@ class KeptHub(review_gate.GitHub):
             except urllib.error.HTTPError as e:
                 if e.code == 304 and held:               # nothing changed: free, and what was kept is the answer
                     self._note(e.headers, free=True)
+                    e.close()                            # (its body is not wanted: nothing is left for the garbage collector)
                     return held[1].encode("utf-8")
                 if e.code in (403, 429) and e.headers is not None and e.headers.get("x-ratelimit-remaining") == "0":
                     self._note(e.headers, free=False)
                     raise                                # the allowance is used up: trying again only waits
                 if attempt == review_gate.ATTEMPTS or e.code not in (403, 429, 500, 502, 503, 504):
                     raise
+                e.close()                                # asked again: this answer is done with
             except (urllib.error.URLError, TimeoutError):
                 if attempt == review_gate.ATTEMPTS:
                     raise

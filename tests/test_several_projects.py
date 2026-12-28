@@ -15,6 +15,7 @@ import urllib.parse
 from unittest import mock
 
 from factory import app, keep, signin
+import made_up_http as httperror
 from factory import history as kept_history
 
 NAME = "floor.example.com"
@@ -72,7 +73,7 @@ class World:
 
             def _request(self, method, path, body=None, accept=None):
                 if self.repo in world.unset:
-                    raise urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+                    raise httperror.HTTPError("u", 404, "Not Found", {}, None)
                 return b"version: 1\n"
 
             def get(self, path):
@@ -81,15 +82,15 @@ class World:
                 if right == "refused":                   # GitHub refuses the token itself: asked once more with a renewed one, if there is one (app.Renewing)
                     was, mine = self.token, world.people[self.token]
                     if not (mine.renewer and mine.renewer(was)) or self.token == was:
-                        raise urllib.error.HTTPError("u", 401, "Bad credentials", {}, None)
+                        raise httperror.HTTPError("u", 401, "Bad credentials", {}, None)
                     world.people[self.token] = mine
                     return self.get(path)
                 if right == "down":
                     raise OSError("unreachable")
                 if right == "gone":
-                    raise urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+                    raise httperror.HTTPError("u", 404, "Not Found", {}, None)
                 if right == "limited":
-                    raise urllib.error.HTTPError("u", 403, "rate limited", {}, None)
+                    raise httperror.HTTPError("u", 403, "rate limited", {}, None)
                 return {"permissions": right}
 
         def gather(gh, cfg, days, keep_events=True, remembered=None):

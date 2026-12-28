@@ -9,6 +9,7 @@ import urllib.error
 import urllib.parse
 
 from factory import app, signin
+import made_up_http as httperror
 
 TOKEN_MARK = "ghu_SECRETMARK"
 
@@ -66,7 +67,7 @@ class DeviceFlow(unittest.TestCase):
 
     def test_what_goes_wrong_is_said_without_the_answer_in_it(self):
         def refused(req, timeout):
-            raise urllib.error.HTTPError(req.full_url, 404, "x", {}, io.BytesIO(TOKEN_MARK.encode()))
+            raise httperror.HTTPError(req.full_url, 404, "x", {}, io.BytesIO(TOKEN_MARK.encode()))
 
         def down(req, timeout):
             raise urllib.error.URLError("down")
@@ -484,7 +485,7 @@ class HostedStarting(unittest.TestCase):
         class Hidden(People):
             def access(self, project):
                 try:
-                    raise urllib.error.HTTPError("u", self.code, "no", {}, None)
+                    raise httperror.HTTPError("u", self.code, "no", {}, None)
                 except urllib.error.HTTPError as e:
                     raise app.CannotAnswer("cannot be read") from e
         for code, state in ((404, "not_allowed"), (502, "unchecked")):
@@ -525,7 +526,7 @@ class SharedReading(unittest.TestCase):
                 if rights.get(self.token) == "down":
                     raise OSError("unreachable")
                 if rights.get(self.token) == "gone":
-                    raise urllib.error.HTTPError("u", 404, "gone", {}, None)
+                    raise httperror.HTTPError("u", 404, "gone", {}, None)
                 return {"permissions": rights.get(self.token, {"push": True, "pull": True})}
 
         rights = self.rights = {}

@@ -11,6 +11,7 @@ import unittest
 import urllib.error
 
 from factory import config, events, page, release, status
+import made_up_http as httperror
 
 A, B, C, D, E = ("a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40)
 RECORDED = "2026-02-01T00:00:00Z"
@@ -88,7 +89,7 @@ class Hub:
         if path.startswith("compare/") or path.startswith("commits/"):
             found = self.commits.get(path)
             if found is None:
-                raise urllib.error.HTTPError("u", 404, "x", {}, io.BytesIO(b""))
+                raise httperror.HTTPError("u", 404, "x", {}, io.BytesIO(b""))
             return found
         raise AssertionError(path)
 

@@ -4,6 +4,7 @@ import unittest
 import urllib.error
 
 from factory import reviewer, review_gate
+import made_up_http as httperror
 
 HEAD = "a" * 40
 BOT = "github-actions[bot]"
@@ -30,7 +31,7 @@ ANSWER = {"verdict": "pass", "checked": ["Read the diff of api/util.py"], "block
 
 
 def not_found(path):
-    return urllib.error.HTTPError(path, 404, "Not Found", None, None)
+    return httperror.HTTPError(path, 404, "Not Found", None, None)
 
 
 class FakeGitHub:

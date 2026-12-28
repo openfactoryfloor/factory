@@ -12,6 +12,7 @@ import urllib.error
 from unittest import mock
 
 from factory import batch, config, connector, events, release, release_gate as rg, risk, status, waiting
+import made_up_http as httperror
 from test_batch import BASE, GO, LAST, C1, C2, HEAD, StartHub, at, commit, env_for as start_env, merge, rules, run_of, settings, waited_jobs
 from test_release import Command, Hub, changed, run_of as gate_run
 
@@ -21,7 +22,7 @@ WEEKDAYS = {"days": ["mon", "tue", "wed", "thu", "fri"], "from": 8 * 60, "to": 1
 
 
 def http(code):
-    return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+    return httperror.HTTPError("u", code, "x", {}, io.BytesIO(b""))
 
 
 def old_started_by(event, typed, ref, branch, actor=""):

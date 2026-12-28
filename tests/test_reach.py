@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 
 from factory import kept, reach, served, store
+import made_up_http as httperror
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOKEN = "made-up-user-token-0123456789"
@@ -63,7 +64,7 @@ class MadeUpGitHub:
         for prefix, what in self.fail.items():
             if url.path.startswith(prefix):
                 if isinstance(what, int):
-                    raise urllib.error.HTTPError(req.full_url, what, "no", {**LIMITS, "x-ratelimit-remaining": str(self.remaining)}, io.BytesIO(b"{}"))
+                    raise httperror.HTTPError(req.full_url, what, "no", {**LIMITS, "x-ratelimit-remaining": str(self.remaining)}, io.BytesIO(b"{}"))
                 if isinstance(what, bytes):
                     return Answer(what, {**LIMITS, "x-ratelimit-remaining": str(self.remaining)})
                 raise what
@@ -71,7 +72,7 @@ class MadeUpGitHub:
         tag = '"%x"' % (hash(body) & 0xFFFFFFFF)
         headers = {**LIMITS, "ETag": tag}
         if req.get_header("If-none-match") == tag:
-            raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {**headers, "x-ratelimit-remaining": str(self.remaining)}, io.BytesIO(b""))
+            raise httperror.HTTPError(req.full_url, 304, "Not Modified", {**headers, "x-ratelimit-remaining": str(self.remaining)}, io.BytesIO(b""))
         self.remaining -= 1
         return Answer(body, {**headers, "x-ratelimit-remaining": str(self.remaining)})
 
@@ -245,7 +246,7 @@ class Failing(unittest.TestCase):
 
         def second_page_fails(req, timeout=None):
             if "page=2" in req.full_url and "/repositories" in req.full_url:
-                raise urllib.error.HTTPError(req.full_url, 502, "bad", {}, io.BytesIO(b""))
+                raise httperror.HTTPError(req.full_url, 502, "bad", {}, io.BytesIO(b""))
             return original(req, timeout)
         with self.assertRaises(reach.Unknown):
             reach.reachable(reach.UserHub(TOKEN, opener=second_page_fails, sleep=lambda s: None))

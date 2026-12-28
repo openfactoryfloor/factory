@@ -650,7 +650,12 @@ class Door:
                 return (*UNUSABLE, ())
             try:
                 if cancel:
-                    return self._cancel(gh, wanted, issue, number, matched)
+                    answer = self._cancel(gh, wanted, issue, number, matched, filed[request_id])
+                    if answer[0] == 200:
+                        # The door's own record that it cancelled this request: what lets this key finish the cancel later.
+                        filed[request_id]["cancelled"] = now
+                        self._keep(state)
+                    return answer
                 return 200, self._status(gh, wanted, issue, number, projects), ()
             except Exception:                        # noqa: BLE001  read part-way, before anything was written: nothing is guessed
                 return (*UNREADABLE, ())
@@ -731,7 +736,7 @@ class Door:
         why = hoppers.may_start(issue, hopper, builder, lambda login: False)[1] if hopper else "it is in no hopper the factory file names"
         return {**answer, "status": "asked", "why": why}
 
-    def _cancel(self, gh, wanted: dict, issue: dict, number: int, matched: dict) -> tuple[int, dict, tuple]:
+    def _cancel(self, gh, wanted: dict, issue: dict, number: int, matched: dict, record: dict | None = None) -> tuple[int, dict, tuple]:
         """Cancel request `number`. An ordinary or agent key, only while it waits (no pull request built for it);
         an owner's key (kind "own", that word exactly) at any stage before it is done. The issue is closed first, as
         not planned, and its go-ahead label taken off (so that reopening it does not start it again unasked); then
@@ -740,10 +745,11 @@ class Door:
         built = self._built(gh, number)
         if any(p.get("merged_at") for p in built) or (issue.get("state") == "closed" and issue.get("state_reason") not in ("not_planned", "duplicate")):
             return (*DONE, ())
-        # Once a pull request exists only the owner's key may cancel: except where the request is cancelled already
-        # (its issue closed as not planned), and a pull request was opened for it after all, in the moment a build
-        # was ending; closing that is finishing the cancel, for the key that made it.
-        cancelled_already = issue.get("state") == "closed" and issue.get("state_reason") in ("not_planned", "duplicate")
+        # Once a pull request exists only the owner's key may cancel: except where the door's own record says this key
+        # cancelled the request already, and a pull request was opened for it after all, in the moment a build was
+        # ending; closing that is finishing the cancel, for the key that made it. (Not because the issue is closed as
+        # not planned: a person may have closed it and left the pull request open on purpose.)
+        cancelled_already = isinstance(record, dict) and isinstance(record.get("cancelled"), (int, float)) and issue.get("state") == "closed"
         if built and matched.get("kind") != "own" and not cancelled_already:
             return (*NOT_YOURS_NOW, ())
         try:

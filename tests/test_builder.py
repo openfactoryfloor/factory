@@ -30,7 +30,8 @@ class Site(Ruled):
                 return {"ref": path}
             raise urllib.error.HTTPError("u", 404, "gone", {}, io.BytesIO(b""))
         if path.startswith("issues/") and path.split("/")[1].isdigit():
-            return next(i for i in self.open_issues if i["number"] == int(path.split("/")[1]))
+            found = next(i for i in self.open_issues if i["number"] == int(path.split("/")[1]))
+            return {"state": "open", **found}                # (GitHub always gives an issue's state)
         return super().get(path)
 
     def pages(self, path, limit):
@@ -209,6 +210,14 @@ class Record(unittest.TestCase):
         self.assertEqual([w[:2] for w in gh.wrote], [("POST", "pulls"), ("PATCH", "pulls/60")])
         self.assertEqual(gh.wrote[1][2], {"state": "closed"})
 
+    def test_an_issue_read_with_no_state_is_not_known_and_nothing_is_pushed(self):
+        gh = Site(issues=[BUG])
+        gh.get = (lambda real: lambda path: {"message": "Not Found"} if path == "issues/3" else real(path))(gh.get)
+        self.assertIsNone(builder.closed(gh, 3))
+        said, gh2, pushed, _ = self.record(self.built(), gh)
+        self.assertIn("could not be read just before anything was pushed", said)
+        self.assertEqual(pushed, [])
+
     def test_an_issue_that_cannot_be_read_just_before_the_push_is_not_called_cancelled_and_nothing_is_pushed(self):
         from unittest import mock
         with mock.patch.object(builder, "closed", lambda gh, number: None):
@@ -234,6 +243,7 @@ class Record(unittest.TestCase):
         self.assertEqual(writes, [("POST", "pulls"), ("POST", "issues/60/labels"), ("POST", "issues/60/comments")])
         self.assertEqual(gh.wrote[1][2], {"labels": ["factory-bin"]})
         self.assertIn("take the label off to let it go on, or close it", gh.wrote[2][2]["body"])
+        self.assertIn("checks were never started: a person letting it go on starts them too", gh.wrote[2][2]["body"])
 
     def test_a_built_change_whose_request_was_closed_is_not_taken_up_again(self):
         from unittest import mock

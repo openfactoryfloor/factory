@@ -37,7 +37,11 @@ It sets one only when all of these hold, each read now:
     that cannot be read, nothing is set;
   - it is open, not a draft, into the default branch, from a branch of this repository (never a fork), by an author
     who can write to it;
-  - it is not on auto-merge already.
+  - it is not on auto-merge already;
+  - it does not carry the bin's label (factory.yml `bin.label`), on `should`'s read and on `fresh`'s last read: a
+    change in the bin is a person's;
+  - the factory file's `hoppers` and `bin`, where there, can be used (hoppers.settings): where not, whether it is in
+    the bin is not known, and nothing is set. A factory file with neither has no bin.
 
     python3 -m factory.merger --pr 12 [--no-arming]
     python3 -m factory.merger --from-event [--no-arming]   # started by workflow_run: the pull request the finished run was for

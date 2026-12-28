@@ -253,6 +253,12 @@ class Jobs(unittest.TestCase):
         self.assertEqual((code, body["status"]), (200, "cancelled"))
         self.assertEqual(self.hub.pulls[0]["state"], "closed")
 
+    def test_a_request_a_person_closed_with_its_pull_request_left_open_is_not_the_keys_to_finish(self):
+        self.hub.built(self.number)
+        self.hub.issues[self.number].update(state="closed", state_reason="not_planned")      # a person's doing, not the door's
+        self.assertEqual(self.ask(cancel=True)[:2], intake.NOT_YOURS_NOW)
+        self.assertEqual(self.hub.pulls[0]["state"], "open")
+
     def test_done_is_never_cancelled(self):
         self.hub.built(self.number, state="closed", merged=True)
         self.assertEqual(self.ask(cancel=True)[:2], intake.DONE)
@@ -276,6 +282,39 @@ class Jobs(unittest.TestCase):
         self.assertEqual(code, 502)
         self.assertIn("pull request #60 is still open", body["error"])
         self.assertEqual(self.ask()[1]["status"], "being built")                             # its issue closed, its pull request open
+
+
+class ReadAsTheReportReadsIt(unittest.TestCase):
+    """With the status report's own reading of the open change (events.export, status.stand), not a stand-in."""
+
+    file, ask = Jobs.file, Jobs.ask
+
+    def setUp(self):
+        Jobs.setUp(self)
+        del self.door._change                                            # the real one
+        hub = self.hub
+        real_get, sha = hub.get, "b" * 40
+
+        def get(path):
+            if path.startswith("pulls/") and path.split("/")[1].isdigit():
+                pr = next(p for p in hub.pulls if p["number"] == int(path.split("/")[1]))
+                return {"title": "Built", "created_at": "2027-01-15T12:00:00Z", "updated_at": "2027-01-15T12:00:00Z", "html_url": "u", "draft": False,
+                        "user": {"login": "github-actions[bot]", "type": "Bot"}, "base": {"ref": "main"}, "merged_at": None, "closed_at": None,
+                        **pr, "head": {**pr["head"], "sha": sha}}
+            if path.startswith("commits/") and ("/check-runs" in path):
+                return {"check_runs": []}
+            if path.startswith("commits/") and "/status" in path:
+                return {"statuses": []}
+            return real_get(path)
+        hub.get = get
+        hub.pages = lambda path, limit: [{"sha": sha, "commit": {"committer": {"date": "2027-01-15T12:00:00Z"}}}] if path.endswith("/commits") else []
+
+    def test_status_with_the_reports_reading(self):
+        self.hub.built(self.number)
+        code, body, _ = self.ask()
+        self.assertEqual((code, body["status"], body["pr"]), (200, "being built", 60))
+        self.hub.pulls[0]["labels"] = [{"name": "factory-bin"}]
+        self.assertEqual(self.ask()[1]["status"], "stuck")
 
 
 class StoppedPartWay(Jobs):

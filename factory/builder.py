@@ -229,9 +229,9 @@ def closed(gh, number: int) -> bool | None:
         issue = gh.get(f"issues/{number}")
     except (urllib.error.URLError, OSError, ValueError):
         return None
-    if not isinstance(issue, dict) or issue.get("state", "open") not in ("open", "closed"):
-        return None
-    return issue.get("state") == "closed"                  # (GitHub always says; a reading without it is taken as open, as pick takes it)
+    if not isinstance(issue, dict) or issue.get("state") not in ("open", "closed"):
+        return None                                        # (no state, as in {"message": "Not Found"}: not known, never open)
+    return issue["state"] == "closed"
 
 
 def closed_after_tries(gh, number: int, tries: int = 3) -> bool | None:
@@ -648,7 +648,9 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
         # left open: the bin keeps it out of merging and out of being taken up again, and a cancel closes it.
         label = picked["bin"]
         gh._request("POST", f"issues/{made['number']}/labels", {"labels": [label]})
-        gh._request("POST", f"issues/{made['number']}/comments", {"body": f"**In the bin, for a person:** {WHY['unknown-state']}. It is marked `{label}`.\n"})
+        gh._request("POST", f"issues/{made['number']}/comments", {"body": f"**In the bin, for a person:** {WHY['unknown-state']}. It is marked `{label}`.\n"
+                    + ("" if opener else "\nThe builder has no account of its own here, so this pull request's checks were never started: a person letting it go on "
+                       f"starts them too (Actions, each test workflow, Run workflow on `factory/item-{number}`).\n")})
         return f"Item #{number}'s issue could not be read just after pull request #{made['number']} was opened: marked for a person, nothing started."
     return opened(gh, cfg, made, number, branch, start, start_with_pr, run, run_gate, opener, picked, result["patch"], work)
 

@@ -1135,7 +1135,11 @@ class Legal(unittest.TestCase):
                       "we never review or merge it", "where it offers its deciding buttons", "nobody can bypass it", "it never changes or removes a rule of yours",
                       "we read the checks on your recent pull requests",
                       "never make one public that you chose to keep private",
-                      "a private repository has only on a paid GitHub plan", "it is removed by itself within the hour"):
+                      "a private repository has only on a paid GitHub plan", "it is removed by itself within the hour",
+                      # 28 December 2026: setup reads the project's AGENTS.md, only to add the note for coding agents
+                      "add Open Factory Floor's short note for coding agents to your repository's AGENTS.md (reading that file, if there is "
+                      "one, only to add the note without disturbing what is there, and keeping nothing of it)",
+                      "The note goes in through that pull request, where you can read it."):
             self.assertIn(words, text)
 
     def test_the_privacy_notice_says_what_uk_gdpr_needs(self):
@@ -1145,6 +1149,10 @@ class Legal(unittest.TestCase):
                       "Information Commissioner's Office", "Your rights", "We never ask for it, see it or store it",
                       "Where you choose to keep your factory up to date by itself", "a record of the latest update tried", "That record is deleted 90 days after the update was last tried", "Where our setup app makes a rule on your repository that requires your tests", "Where we count how often GitHub gave us a sign-in for you", "Where you start a new project",
                       "never a sign-in, a cookie or a token",
+                      # 28 December 2026: setup reads the project's AGENTS.md, only to add the note for coding agents
+                      "At a setup you press for, we also read your repository's AGENTS.md, if it has one, only to add Open Factory Floor's short "
+                      "note for coding agents to it without disturbing what is there; the note goes in through the setup pull request, where you "
+                      "can read it, and we keep nothing of the file.",
                       # 27 December 2026: the ask for a star, and what the factory floor keeps in the browser (factory/app_page.html)
                       "No analytics scripts, trackers or adverts, and no buttons that load anything from another site: the ask for a star on "
                       "GitHub is a plain link.",

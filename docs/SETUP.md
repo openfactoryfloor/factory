@@ -182,6 +182,18 @@ Then add a short section to the file the repository's agents read at the start o
 
 > **How changes are made here.** Every change goes in by pull request. Run the tests before you open one: `THE TEST COMMAND`. Do not review your own change and do not post a review record for it. When the checks are green, ask for an independent review as `docs/REVIEW_STANDARD.md` describes. A new commit after a review needs a new review. Changes to `factory.yml` and the review standard are always high risk, and so is anything in the risk areas `factory.yml` lists. If a check blocks you, say so; do not look for a way round it.
 
+Then paste the factory's own block into the same file, exactly as it is in [starter/AGENTS.md](../starter/AGENTS.md), marker lines included (at the end of the file is fine):
+
+```markdown
+<!-- open-factory-floor:agents:begin -->
+## Open Factory Floor
+
+This project uses Open Factory Floor. After you open a pull request, wait for the factory's review, which is posted on the pull request as a comment; a change the rules need no review for passes its checks without one. If the review sends the change back, fix what it says and push again; the new version is reviewed again. Do not merge the pull request yourself unless you are asked to. Where the project is set to merge by itself, the factory merges it once the review and the checks have passed, unless it is a change a person must merge.
+<!-- open-factory-floor:agents:end -->
+```
+
+It tells an agent to wait for the factory's review after it opens a pull request, to fix what a send-back says and push again, and not to merge the pull request itself unless asked. It is written to be true of every change, at every setting of `merge_by_itself`: a change the rules need no review for gets no review comment, and a change a person must merge is left for them. Keep the two marker lines: the hosted service's setup writes the same block and finds it again by them, so it is replaced, never written twice. **Do not change what is between the marker lines; write your own notes outside them,** since the block is written again each time. A project whose agents read `CLAUDE.md`, or another file, can paste the block there.
+
 ## Step 8. Merge, then make the checks required
 
 Open one pull request with the files from steps 3, 5, 6 and 7. The gate will not report on it: the workflow only starts once it is on the default branch. Have it reviewed and merge it. If the repository has no way of reviewing yet, use the reviewer from step 7. Tell them that the standard is not on the default branch yet: they read `docs/REVIEW_STANDARD.md` from this pull request's branch, and there is no gate summary to consult for this one change.

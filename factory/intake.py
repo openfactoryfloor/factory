@@ -84,7 +84,9 @@ ROWS = 1000                      # rows quoted at most
 WHOLE = 60_000                   # characters of the whole issue body at most: GitHub takes 65,536, so the mark is never cut off
 PER_HOUR = 30                    # requests one key may make in an hour
 KINDS = ("ordinary", "agent", "own")     # what a key may do; a key whose record says anything else is ordinary
-MADE_KINDS = ("ordinary", "agent")       # the kinds a key can be made with in this version (an own key's behaviour comes later)
+MADE_KINDS = KINDS                        # the kinds a key can be made with
+PERSON_MERGES_DEFAULT = True              # a new key's built changes wait for a person to merge, unless it is made --merges-by-itself
+BUILDER_START = "factory-builder.yml"    # the builder starter's file: started at once for an owner's brief (docs/REQUESTS.md)
 PER_DAY = 10                     # requests one key may make in a day, unless it was made with another number
 PER_DAY_MOST = 100
 BUILDS_MOST = 20                 # the most builds a key may allow a request; without a number of its own, bin.sent_back
@@ -169,7 +171,7 @@ def stored(place) -> list[dict]:
 
 
 def keys_of(place) -> list[dict]:
-    """The project's live keys: [{"label", "hash", "made", "kind", "per_day", "builds"}]. A record that is tampered
+    """The project's live keys: [{"label", "hash", "made", "kind", "per_day", "builds", "person_merges"}]. A record that is tampered
     with or half written falls to the least a key may do: its kind is "own" or "agent" only when it is exactly that
     word, and ordinary otherwise; its limits are whole numbers in range, and otherwise the defaults (never none).
     The one exception: a record with no "per_day" at all was made before keys had one, and has the hour's
@@ -184,19 +186,23 @@ def settled(record: dict) -> dict:
     builds = record.get("builds")
     # A key made before keys had a day's allowance has no "per_day" at all: it keeps the hour's allowance only, as it
     # had. One whose "per_day" is there but damaged falls to the default.
-    return {**record, "kind": kind,
+    # Merging: a person merges a change built from its requests unless the record says exactly false. Missing, or
+    # anything but true or false: a person merges (the safe way, whatever went wrong with the record).
+    return {**record, "kind": kind, "person_merges": record.get("person_merges") is not False,
             "per_day": None if "per_day" not in record else per_day if type(per_day) is int and 1 <= per_day <= PER_DAY_MOST else PER_DAY,
             "builds": builds if type(builds) is int and 1 <= builds <= BUILDS_MOST else None}
 
 
 def new_key(place, label: str, now: datetime.datetime | None = None, kind: str = "ordinary", per_day: int | None = None,
-            builds: int | None = None) -> str:
+            builds: int | None = None, person_merges: bool = PERSON_MERGES_DEFAULT) -> str:
     """Make a key, keep its hash, and give the key back: the only time it is ever seen. `kind`, `per_day` and
     `builds` are set here, by the person making it, and nowhere else: nothing the door is sent can change them."""
     if not LABEL.fullmatch(label or ""):
         raise IntakeError("A key's label is letters, digits, `.`, `_` and `-`, 40 at most, such as zapier-form.")
     if kind not in MADE_KINDS:
-        raise IntakeError("A key is ordinary (a program's) or agent (an agent's). An owner's key comes in a later version of the request door.")
+        raise IntakeError("A key is ordinary (a program's), agent (an agent's) or own (the owner's: its requests are given the go-ahead).")
+    if type(person_merges) is not bool:
+        raise IntakeError("Whether a person merges what is built from a key's requests is yes or no.")
     if per_day is not None and not (type(per_day) is int and 1 <= per_day <= PER_DAY_MOST):
         raise IntakeError(f"--per-day is a whole number from 1 to {PER_DAY_MOST}.")
     if builds is not None and not (type(builds) is int and 1 <= builds <= BUILDS_MOST):
@@ -209,6 +215,7 @@ def new_key(place, label: str, now: datetime.datetime | None = None, kind: str =
         key = PREFIX + secrets.token_urlsafe(32)
     made = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
     record = {"label": label, "hash": hashed(key), "made": made, "kind": kind, "per_day": per_day if per_day is not None else PER_DAY,
+              "person_merges": person_merges,
               **({"builds": builds} if builds is not None else {})}
     place.save(KEYS, json.dumps({"keys": [*stored(place), record]}))      # the others as they were kept, not as read
     return key
@@ -304,12 +311,18 @@ def post_once(gh, path: str, body: dict, method: str = "POST") -> bytes:
     return once(method, path, body) if once else gh._request(method, path, body)
 
 
-def issue_body(source: str, body: str, token: str = "", builds: int | None = None) -> str:
+def issue_body(source: str, body: str, token: str = "", builds: int | None = None, kind: str | None = None,
+               person_merges: bool | None = None) -> str:
     """The door's mark, exactly hoppers.DOOR, first; then the request's token and, when the key that filed it has
     a number of builds of its own, that number (hoppers.builds_line); where it came from and whose words they are; then their words,
     as many rows as fit in WHOLE characters (a row that would not fit, and every row after it, is left out, and
     that is said)."""
-    lines = [hoppers.DOOR, *([token_line(token)] if token else []), *([hoppers.builds_line(builds)] if builds else []),
+    # The head block, in this order and nothing else: the mark, the token, the kind of key, the builds it allows, and
+    # who merges what is built from it (hoppers.merges_itself reads that last line; nothing in it is ever trusted to
+    # start work).
+    lines = [hoppers.DOOR, *([token_line(token)] if token else []), *([hoppers.KIND_LINE.format(kind=kind)] if kind in KINDS else []),
+             *([hoppers.builds_line(builds)] if builds else []),
+             *([hoppers.MERGES_PERSON if person_merges else hoppers.MERGES_ITSELF] if person_merges is not None else []),
              f"This request came in through the request door from `{source}`. What follows is their words, not the project's.", ""]
     size = sum(len(line) + 1 for line in lines)
     rows = quoted(body) if body.strip() else ["> `(nothing more was said)`"]
@@ -326,10 +339,10 @@ def whole(body: str) -> bool:
     """Would this body be quoted whole? Judged on what the issue's rows actually carry, read back (`carried`): every
     kept character of every line present, in order, with a backtick shown as an apostrophe, and one empty row for
     each line of nothing but spaces. A brief is refused rather than filed short: the builder never builds half."""
-    text = issue_body("x" * 40, body, "0" * 32)
+    text = issue_body("x" * 40, body, "0" * 32, BUILDS_MOST, "ordinary", True)      # with the fullest head block the door writes
     if CUT in text:
         return False
-    rows = text.split("\n", 4)[4].split("\n") if text.count("\n") >= 4 else []
+    rows = text.split("\n\n", 1)[1].split("\n") if "\n\n" in text else []
     got_text, got_empty = carried([r for r in rows if r])
     lines = [kept_chars(line) for line in str(body).splitlines()]
     want_text = "".join(line.replace("`", "'") for line in lines if line.strip())
@@ -380,7 +393,9 @@ class Door:
 
     def __init__(self, project: str, place=None, hosted: bool = False, clock=time.time):
         self.project, self.place, self.hosted, self.clock = project, place, hosted, clock
-        self.lock, self.refused = threading.Lock(), []      # refused: when keys were refused lately (FLOOD)
+        # (re-entrant: filing an owner's request, which holds it, asks the builder's limits, which take it briefly)
+        self.lock, self.refused = threading.RLock(), []     # refused: when keys were refused lately (FLOOD)
+        self._said_cancelled: set[int] = set()              # requests this server has said "Cancelled" on (_close_all)
         self._limit = None                                   # (when, the builder's limit then): _builder_limit
 
     def _flooded(self) -> bool:
@@ -490,7 +505,8 @@ class Door:
                     self._keep(state)
                     return 200, {"number": found, "url": f"https://github.com/{self.project}/issues/{found}", "already": True}, ()
             try:
-                if (gh.get("") or {}).get("archived"):
+                repo = gh.get("") or {}
+                if repo.get("archived"):
                     return (*ARCHIVED, ())
                 ids[asked["id"]] = {"opening": True, "at": now}       # written down before GitHub is asked
                 # The day's count with it: a later save that fails cannot lose it. Taken back only where GitHub
@@ -502,8 +518,14 @@ class Door:
                 # The builds line wherever the key has a number of its own, even one no lower than the project's today:
                 # if the project later allows more, the request still gets no more than its key allowed.
                 fewer = matched["builds"]
-                made = json.loads(post_once(gh, "issues", {"title": issue_title(asked["title"]), "body": issue_body(asked["from"], asked["body"], token, fewer),
-                                                            "labels": [hopper["label"]]}))
+                # An owner's key: its request is given the project's own go-ahead label in the call that opens it, so the
+                # builder starts it by its existing first rule ("a person gave it the go-ahead"). Never in the lessons
+                # hopper, and only where the factory file names a go-ahead label; otherwise it waits like any request.
+                go = str((((wanted or {}).get("builder")) or {}).get("go") or "")
+                given = matched["kind"] == "own" and bool(go) and not hopper.get("lessons")
+                made = json.loads(post_once(gh, "issues", {"title": issue_title(asked["title"]),
+                                                            "body": issue_body(asked["from"], asked["body"], token, fewer, matched["kind"], matched["person_merges"]),
+                                                            "labels": [hopper["label"], *([go] if given else [])]}))
             except urllib.error.HTTPError as e:
                 if e.code >= 500:                            # GitHub's own failure: it may have opened it, so the "opening" record stays
                     return (*NOT_KNOWN, ())
@@ -541,11 +563,47 @@ class Door:
                 return (*UNMARKED, ())
             when = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             try:
-                projects.histories[self.project].note({"when": when, "request": number, "step": "requested", "source": asked["from"], "hopper": hopper["id"]})
+                projects.histories[self.project].note({"when": when, "request": number, "step": "requested", "source": asked["from"], "hopper": hopper["id"],
+                                                       "kind": matched["kind"]})
                 projects.histories[self.project].save()
             except Exception:                            # noqa: BLE001 - the issue is open; the history is a picture of it
                 pass
-            return 201, {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", **({} if checked else {"mark_checked": False})}, ()
+            said = {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", **({} if checked else {"mark_checked": False})}
+            if matched["kind"] == "own":
+                said["kind"] = "own"
+                said.update(self._go_ahead(gh, back if checked else None, number, go, given, hopper, repo, projects))
+            return 201, said, ()
+
+    def _go_ahead(self, gh, back: dict | None, number: int, go: str, given: bool, hopper: dict, repo: dict, projects=None) -> dict:
+        """For an owner's request: whether it has the go-ahead (read back, as the mark is), and whether the builder was
+        started for it. Fails towards waiting: a label that did not take, or a start that was refused, leaves it filed
+        and waiting for the daily run, and says so."""
+        if not given:
+            why = ("its hopper is the one for lessons, which waits for a person" if hopper.get("lessons") else
+                   "the factory file names no go-ahead label (builder.go)")
+            return {"go_ahead": False, "started": False, "why": f"{why}, so it waits for a person's go-ahead like any request"}
+        if not isinstance(back, dict):
+            return {"go_ahead": False, "started": False,
+                    "why": f"the issue could not be read back to see whether GitHub kept the go-ahead label `{go}`, so nothing was started: "
+                           "if the label is there, the builder's next run takes it up"}
+        if go.lower() not in hoppers._labels(back):
+            return {"go_ahead": False, "started": False,
+                    "why": f"GitHub did not keep the go-ahead label `{go}` (does the label exist?), so it waits for a person's go-ahead like any request"}
+        # The builder's own limits first (the reading kept for a minute, _builder_limit): a run started when it would
+        # start nothing new is a billed run for nothing.
+        limit = self._builder_limit(gh, projects) if projects is not None else None
+        if limit is None:
+            return {"go_ahead": True, "started": False, "why": "whether the builder would start anything now could not be read, so its next run takes it up"}
+        if limit:
+            return {"go_ahead": True, "started": False, "why": f"the builder starts nothing new now ({limit}), so it waits its turn"}
+        try:
+            post_once(gh, f"actions/workflows/{BUILDER_START}/dispatches", {"ref": str(repo.get("default_branch") or "main"), "inputs": {"item": str(number)}})
+        except urllib.error.HTTPError as e:
+            return {"go_ahead": True, "started": False, "why": f"the builder could not be started (GitHub said {e.code}: the server's access needs Actions: write, "
+                                                               f"and {BUILDER_START} must take workflow_dispatch), so the builder's next run takes it up"}
+        except Exception:                                # noqa: BLE001
+            return {"go_ahead": True, "started": False, "why": "the builder could not be started just now, so its next run takes it up"}
+        return {"go_ahead": True, "started": True}
 
     @staticmethod
     def _past_today(state: dict, matched: dict, now: float):
@@ -808,10 +866,14 @@ class Door:
         built for it. Raises where GitHub fails; the caller reads back what is left."""
         if issue.get("state") != "closed":
             post_once(gh, f"issues/{number}", {"state": "closed", "state_reason": "not_planned"}, method="PATCH")
-            try:
-                post_once(gh, f"issues/{number}/comments", {"body": "**Cancelled** by whoever filed it, through the request door."})
-            except Exception:                        # noqa: BLE001  closed is what counts; the comment is a courtesy
-                pass
+            with self.lock:                          # two cancels of one request at the same moment: one comment
+                said = number in self._said_cancelled
+                self._said_cancelled.add(number)
+            if not said:
+                try:
+                    post_once(gh, f"issues/{number}/comments", {"body": "**Cancelled** by whoever filed it, through the request door."})
+                except Exception:                    # noqa: BLE001  closed is what counts; the comment is a courtesy
+                    pass
         go = str(((wanted.get("builder") or {}).get("go")) or "")
         if go and go.lower() in hoppers._labels(issue):
             try:
@@ -846,28 +908,37 @@ def main(argv: list[str] | None = None) -> int:
     key.add_argument("--project", required=True, help="OWNER/REPO")
     key.add_argument("--label", default=None, help="a name for the key, such as zapier-form (new, revoke)")
     key.add_argument("--keep", default=None, help="where the app keeps things, if it was started with --keep")
-    key.add_argument("--kind", default=None, choices=MADE_KINDS, help="new: ordinary (a program's) or agent (an agent's); both wait for a person's go-ahead")
+    key.add_argument("--kind", default=None, choices=MADE_KINDS,
+                     help="new: ordinary (a program's) or agent (an agent's), whose requests wait for a person's go-ahead; or own (the owner's: "
+                          "its requests are given the go-ahead and built, so keep it as you keep a deploy credential)")
+    merging = key.add_mutually_exclusive_group()
+    merging.add_argument("--person-merges", dest="person_merges", action="store_const", const=True, default=None,
+                         help="new: a person merges what is built from its requests (the default)")
+    merging.add_argument("--merges-by-itself", dest="person_merges", action="store_const", const=False,
+                         help="new: what is built from its requests may merge by itself, as factory.yml's merge_by_itself says")
     key.add_argument("--per-day", type=int, default=None, help=f"new: requests a day, 1 to {PER_DAY_MOST} ({PER_DAY} unless said)")
     key.add_argument("--builds", type=int, default=None, help=f"new: builds a request may use, 1 to {BUILDS_MOST} (the project's bin.sent_back unless said, and never more)")
     args = parser.parse_args(argv)
-    if args.action != "new" and (args.kind, args.per_day, args.builds) != (None, None, None):
-        print(f"--kind, --per-day and --builds are for making a key (key new), not for key {args.action}. To change what a key may do, "
+    if args.action != "new" and (args.kind, args.per_day, args.builds, args.person_merges) != (None, None, None, None):
+        print(f"--kind, --per-day, --builds, --person-merges and --merges-by-itself are for making a key (key new), not for key {args.action}. To change what a key may do, "
               "revoke it and make another.", file=sys.stderr)
         return 2
     try:
         place = place_for(args.project, args.keep)
         if args.action == "new":
-            made = new_key(place, args.label or "", kind=args.kind or "ordinary", per_day=args.per_day, builds=args.builds)
+            made = new_key(place, args.label or "", kind=args.kind or "ordinary", per_day=args.per_day, builds=args.builds,
+                           person_merges=PERSON_MERGES_DEFAULT if args.person_merges is None else args.person_merges)
             print(made)                                  # the key, once, and nothing else on standard output
             print(f"Made key {args.label} for {args.project}. It is shown this once: put it in the tool that will send requests, as a secret. "
                   "Only its hash is kept.", file=sys.stderr)
         elif args.action == "list":
             keys = keys_of(place)
             for k in keys:
-                kind = "own (an owner's key: it files and builds as an ordinary key does in this version)" if k["kind"] == "own" else k["kind"]
+                kind = "own (the owner's: its requests are given the go-ahead)" if k["kind"] == "own" else k["kind"]
                 day = f"{k['per_day']} a day" if k["per_day"] is not None else "no day's allowance (made before keys had one; the hour's applies)"
                 print(f"{k['label']}  {kind}, {day}, "
-                      f"{str(k['builds']) + ' builds' if k['builds'] else 'builds as the project allows'}, made {k.get('made') or 'at an unknown time'}")
+                      f"{str(k['builds']) + ' builds' if k['builds'] else 'builds as the project allows'}, "
+                      f"{'a person merges' if k['person_merges'] else 'may merge by itself'}, made {k.get('made') or 'at an unknown time'}")
             if not keys:
                 print(f"{args.project} has no keys.")
         else:

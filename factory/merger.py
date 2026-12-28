@@ -40,6 +40,9 @@ It sets one only when all of these hold, each read now:
   - it is not on auto-merge already;
   - it does not carry the bin's label (factory.yml `bin.label`), on `should`'s read and on `fresh`'s last read: a
     change in the bin is a person's;
+  - for a pull request from this repository's `factory/item-N` branch, issue N can be read, and where it came through
+    the request door it carries exactly the door's "merges itself" line (door_holds; hoppers.merges_itself), and the
+    files GitHub lists for it can all be read and include neither the README nor CONTRIBUTING (hoppers.read_by_a_person);
   - the factory file's `hoppers` and `bin`, where there, can be used (hoppers.settings): where not, whether it is in
     the bin is not known, and nothing is set. A factory file with neither has no bin.
 
@@ -78,6 +81,7 @@ SAID = {
              "factory.yml says. A new version is judged again before it may merge by itself.",
     "waiting": "**This waits for a person to merge it.** Its review has passed, but it is a high-risk change ({areas}), and "
                "`merge_by_itself: ordinary` merges only ordinary changes by themselves.",
+    "waiting_door": "**This waits for a person to merge it.** {why}.",
     "refused": "**This was not set to merge by itself.** GitHub would not switch on auto-merge for it, so a person merges it. GitHub said:\n> {said}",
     "unset": "**No longer set to merge by itself**, at {short}: {why}. It is asked again only once it may merge by itself.",
     # v0.120.4: already clean, GitHub will not set auto-merge (nothing to wait for): merged at once, at that exact commit
@@ -86,6 +90,7 @@ SAID = {
 }
 ACCOUNT = "github-actions[bot]"  # the workflow's own account, which writes this tool's comments
 SAFE = (urllib.error.URLError, OSError, ValueError)
+FILES_READ = 3000                # files of one pull request GitHub lists at most
 
 
 class Unlisted(RuntimeError):
@@ -268,6 +273,38 @@ class Merger:
         label = str((((wanted or {}).get("bin")) or {}).get("label") or "")
         return "it carries the bin's label: a person decides" if label and label.lower() in hoppers._labels(pr) else ""
 
+    def door_holds(self, pr: dict) -> str:
+        """Why a change built from a request door brief waits for a person to merge it, or "" (docs/REQUESTS.md, "What
+        a key may do"). At every setting. For a pull request from this repository's `factory/item-N` branch, issue N is
+        read: where it cannot be read, whether it came through the door is not known, and it waits (whoever filed it).
+        A door issue's change merges by itself only where the issue carries exactly the door's "merges itself" line
+        (hoppers.merges_itself). This binds only this merger: a person can still merge it."""
+        item = hoppers.built_for(pr, self.gh.repo)
+        if item is None:
+            return ""
+        try:
+            issue = self.gh.get(f"issues/{item}")
+        except SAFE:
+            issue = None
+        if not isinstance(issue, dict) or issue.get("state") not in ("open", "closed") or not isinstance(issue.get("body", ""), (str, type(None))):
+            return f"the request it was built for, #{item}, could not be read, so whether a person must merge it is not known: a person merges it"
+        if not hoppers.merges_itself(issue):
+            return f"it was built from a request filed at the request door (#{item}) whose key leaves merging to a person"
+        if hoppers.came_through_door(issue):
+            # Whatever the key says: a change built from a door request that changes the README or CONTRIBUTING waits for
+            # a person, who reads it before it steers any later build. Decided from the files GitHub says it changes.
+            try:
+                files = self.gh.pages(f"pulls/{pr['number']}/files", FILES_READ)
+            except SAFE:
+                files = None
+            if not isinstance(files, list) or len(files) >= FILES_READ:
+                return f"the files it changes could not all be read, so whether it changes the README or CONTRIBUTING is not known: a person merges it"
+            touched = sorted({str(f.get("filename") or "") for f in files if isinstance(f, dict)} | {str(f.get("previous_filename") or "") for f in files if isinstance(f, dict)})
+            docs = [name for name in touched if name and hoppers.read_by_a_person(name)]
+            if docs:
+                return f"it was built from a request filed at the request door (#{item}) and changes {', '.join(docs[:3])}, which a person reads before it is merged"
+        return ""
+
     # ── its own marks ──────────────────────────────────────────────────────────────────────────────────────────────
     def marks(self, number: int) -> list[tuple[str, str]]:
         """This tool's own marks on the pull request, oldest first: (word, sha). Only comments of the workflow account
@@ -284,8 +321,8 @@ class Merger:
                 out.append((found.group(1), found.group(2)))
         return out
 
-    def say(self, number: int, word: str, sha: str, **fill) -> None:
-        body = MARK.format(word=word, sha=sha, by="") + "\n" + SAID[word].format(short=sha[:7], setting=self.setting, **fill) + "\n"
+    def say(self, number: int, word: str, sha: str, text: str | None = None, **fill) -> None:
+        body = MARK.format(word=word, sha=sha, by="") + "\n" + SAID[text or word].format(short=sha[:7], setting=self.setting, **fill) + "\n"
         self.gh._request("POST", f"issues/{number}/comments", {"body": body})
 
     # ── what it would do now ───────────────────────────────────────────────────────────────────────────────────────
@@ -299,6 +336,9 @@ class Merger:
         binned = self.binned(pr)
         if binned:
             return False, binned, None
+        door = self.door_holds(pr)
+        if door:
+            return False, door, None
         if (pr.get("base") or {}).get("ref") != self.default:
             return False, f"it is not into {self.default}", None
         if type(head_repo.get("id")) is not int or head_repo.get("id") != base_repo.get("id"):
@@ -549,6 +589,12 @@ class Merger:
         if not want:
             if decided is not None and why.startswith("it is a high-risk") and ("waiting", head) not in marks:
                 self.say(number, "waiting", head, areas=", ".join((decided.get("tier") or {}).get("areas") or []) or "high risk")
+            elif why.startswith(("it was built from a request filed at the request door", "the request it was built for", "the files it changes")) \
+                    and ("waiting", head) not in marks:
+                try:
+                    self.say(number, "waiting", head, text="waiting_door", why=why[0].upper() + why[1:])
+                except SAFE:
+                    pass                         # (the comment is a courtesy; nothing is asked either way)
             return f"#{number}: {why}: nothing asked"
         return self.arm(number, head, marks)
 

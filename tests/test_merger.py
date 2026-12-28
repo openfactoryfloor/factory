@@ -250,6 +250,7 @@ UNSET = f"<!-- factory-merger unset sha={SHA} -->\nx"
 
 class GitHub:
     """GitHub, made up: one pull request, its comments, and the GraphQL calls (as whoever holds this client)."""
+    repo = "example/shop"
     def __init__(self, pr=None, comments=(), shared=None, may_disable=True):
         self.state = shared if shared is not None else {
             "pr": {"number": 7, "state": "open", "draft": False, "node_id": "PR_7", "auto_merge": None, "user": {"login": "writer"},

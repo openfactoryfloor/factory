@@ -80,6 +80,9 @@ class TheStartersStartJob(unittest.TestCase):
                 self.assertEqual(step["run"].count("curl "), 1)
                 self.assertFalse([v for v in step["env"].values() if "secrets." in str(v)])
 
+    def test_both_starters_carry_the_same_start_job(self):
+        self.assertEqual(self.job(STARTERS[0])["start"], self.job(STARTERS[1])["start"])     # (the script test below runs the first)
+
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs bash and jq")
     def test_its_script_checks_the_number_and_the_name_and_makes_one_call(self):
         script = self.job(STARTERS[0])["start"]["steps"][0]["run"]

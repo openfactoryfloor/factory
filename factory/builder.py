@@ -693,8 +693,11 @@ def describe(result: dict, who: str | None = None) -> str:
     return "\n".join(lines + [MARK % result["item"], *([hoppers.REQUESTER_MARK.format(who=who)] if who else [])]) + "\n"
 
 
-def to_the_bin(gh, number: int, label: str, kind: str, said: str, cfg: dict | None = None) -> str:
+def to_the_bin(gh, number: int, label: str, kind: str, said: str, cfg: dict | None = None, who: str | None = None) -> str:
+    # The builder's own mark, and whose request it is as read now (hoppers.requester), each on a line of its own: an
+    # edit to the issue afterwards cannot move it out of its requester's own count.
     body = (f"**The builder could not build this**, so it is in the bin for a person to decide: {why(kind, cfg or {})}.\n{hoppers.BUILDER_BINNED}\n"
+            + (f"{hoppers.REQUESTER_MARK.format(who=who)}\n" if who else "")
             + (f"\nIts own words:\n> `{reviewer.clean_code(said, 300)}`\n" if said else "")
             + f"\nTo have it tried again: reword or split the request if that is the trouble, take the `{label}` label off"
             + (f", and delete the branch `factory/item-{number}`" if kind == "tried" else "") + ".\n")
@@ -747,7 +750,7 @@ def mark_capped(gh, cfg: dict, number: int) -> str:
     gh._request("POST", f"issues/{number}/comments", {"body": (
         f"**This change has had every build its request allows.** The key that filed #{item} at the request door allows "
         f"{allowed} build{'s' if allowed != 1 else ''}, and it was sent back after the last one, so the builder will not take it up again. "
-        f"It is marked `{the_bin['label']}` for a person.\n\n"
+        f"It is marked `{the_bin['label']}` for a person.\n{hoppers.BUILDER_BINNED}\n\n"
         "What a person can do:\n"
         "- close it, if it is not wanted;\n"
         f"- build on it by hand: push to its branch, `factory/item-{item}`, and the checks and the review judge it as before;\n"
@@ -767,7 +770,7 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
     if "item" not in picked:
         return f"Item #{number} is no longer one the builder may start ({picked['why']}): nothing recorded."
     if result["action"] == "bin":
-        return to_the_bin(gh, number, picked["bin"], result["kind"], result["said"], cfg)
+        return to_the_bin(gh, number, picked["bin"], result["kind"], result["said"], cfg, hoppers.requester(picked["item"]))
     name = f"factory/item-{number}"
     git(work, "checkout", "-q", "-b", name, run=run)
     try:
@@ -777,7 +780,7 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
     wrong, _ = staged(work, run, kept_from_builds(cfg, picked["hopper"]), only_lessons(cfg, picked["hopper"]),      # the same checks again
                       cfg if door_item(picked["item"]) else None)
     if wrong:
-        return to_the_bin(gh, number, picked["bin"], wrong, "", cfg)
+        return to_the_bin(gh, number, picked["bin"], wrong, "", cfg, hoppers.requester(picked["item"]))
     title = result["title"] or f"Item #{number}"
     git(work, *BOT, "commit", "-q", "-m", f"{title}\n\nFixes #{number}\nBuilt by the factory's builder.", run=run)
     shut = closed(gh, number)            # cancelled (or closed) since the rule was asked: nothing is pushed or opened
@@ -806,7 +809,7 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
         # left open: the bin keeps it out of merging and out of being taken up again, and a cancel closes it.
         label = picked["bin"]
         gh._request("POST", f"issues/{made['number']}/labels", {"labels": [label]})
-        gh._request("POST", f"issues/{made['number']}/comments", {"body": f"**In the bin, for a person:** {WHY['unknown-state']}. It is marked `{label}`.\n"
+        gh._request("POST", f"issues/{made['number']}/comments", {"body": f"**In the bin, for a person:** {WHY['unknown-state']}. It is marked `{label}`.\n{hoppers.BUILDER_BINNED}\n"
                     + ("" if opener else "\nThe builder has no account of its own here, so this pull request's checks were never started: a person letting it go on "
                        f"starts them too (Actions, each test workflow, Run workflow on `factory/item-{number}`).\n")})
         return f"Item #{number}'s issue could not be read just after pull request #{made['number']} was opened: marked for a person, nothing started."
@@ -901,7 +904,7 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
         gh._request("POST", f"issues/{number}/labels", {"labels": [the_bin["label"]]})
         gh._request("POST", f"issues/{number}/comments", {"body": (
             f"**The builder took this up again after it was sent back, and could not put it right**: {why(kind, cfg)}. It is marked "
-            f"`{the_bin['label']}` so that the builder leaves it alone; a person decides what happens next.\n"
+            f"`{the_bin['label']}` so that the builder leaves it alone; a person decides what happens next.\n{hoppers.BUILDER_BINNED}\n"
             + (f"\nIts own words:\n> `{reviewer.clean_code(said, 300)}`\n" if said else "")
             + f"\nTo have the builder try again, take the `{the_bin['label']}` label off this pull request.\n")})
         return f"Pull request #{number} could not be put right ({why(kind, cfg)}): marked for a person."

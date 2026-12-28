@@ -22,6 +22,11 @@ def change(number, item, **more):
             "tests": None, **more}
 
 
+def failed(number, item, **more):
+    """A built change stuck by a rule: its tests failed on its last allowed version (its newest event is fresh)."""
+    return change(number, item, stands="ready", tests="failed", versions=3, **more)
+
+
 def built(number, item, who, opened):
     """A pull request the builder built for `who` (as listed by GitHub, with the builder's mark in its body)."""
     return {"number": number, "created_at": opened, "body": f"Fixes #{item}\n" + hoppers.REQUESTER_MARK.format(who=who),
@@ -148,11 +153,42 @@ class TheBackstopCountsOnlyWhatIsFresh(unittest.TestCase):
     def test_ten_requesters_with_an_old_forgotten_item_each_stop_nobody(self):
         people = [{"login": f"p{n}", "type": "User"} for n in range(10)]
         issues = [issue(20 + n, "x", ["bug"], user=people[n]) for n in range(10)] + [issue(9, "next", ["bug"], user=BOB)]
-        old = [change(60 + n, 20 + n, labels=["factory-bin"], updated="2026-01-18T12:00:00Z") for n in range(10)]
+        old = [failed(60 + n, 20 + n, last="2026-01-18T12:00:00Z") for n in range(10)]
         self.assertEqual(gathered(Shop(issues=issues), old)["stopped"], False)                    # two days old: a resting state
-        fresh = [change(60 + n, 20 + n, labels=["factory-bin"], updated="2026-01-20T06:00:00Z") for n in range(10)]
+        fresh = [failed(60 + n, 20 + n, last="2026-01-20T06:00:00Z") for n in range(10)]
         self.assertEqual(gathered(Shop(issues=issues), fresh)["stopped"], True)                   # all within a day: something is broken
         self.assertEqual(hoppers.BACKSTOP_HOURS, 24)
+
+    def test_comments_labels_and_edits_on_old_binned_changes_leave_it_unmoved(self):
+        people = [{"login": f"p{n}", "type": "User"} for n in range(10)]
+        issues = [issue(20 + n, "x", ["bug"], user=people[n]) for n in range(10)] + [issue(9, "next", ["bug"], user=BOB)]
+        # Old, stuck by a rule; then commented on, labelled and edited today: GitHub's updated_at moves, its events do not.
+        old = [failed(60 + n, 20 + n, last="2026-01-18T12:00:00Z", updated="2026-01-20T11:59:00Z", labels=["factory-bin"]) for n in range(10)]
+        talk = {60 + n: [{"user": {"login": "mallory"}, "body": "bump", "created_at": "2026-01-20T11:59:00Z"}] for n in range(10)}
+        self.assertFalse(gathered(Shop(issues=issues, comments=talk), old)["stopped"])
+        # Given the bin's label by a person: never counts, however fresh.
+        labelled = [change(60 + n, 20 + n, labels=["factory-bin"], last="2026-01-20T11:00:00Z") for n in range(10)]
+        self.assertFalse(gathered(Shop(issues=issues), labelled)["stopped"])
+        # Given it by the builder: from its own binning comment's time.
+        said = {60 + n: [{**BUILDER_SAID, "created_at": "2026-01-20T10:00:00Z"}] for n in range(10)}
+        self.assertTrue(gathered(Shop(issues=issues, comments=said), labelled)["stopped"])
+        said_old = {60 + n: [{**BUILDER_SAID, "created_at": "2026-01-10T10:00:00Z"}] for n in range(10)}
+        self.assertFalse(gathered(Shop(issues=issues, comments=said_old), labelled)["stopped"])
+        # "Sent back, and no new version since" never counts as fresh.
+        quiet = [change(60 + n, 20 + n, stands="sent_back", since="2026-01-10T10:00:00Z", last="2026-01-20T11:00:00Z") for n in range(10)]
+        self.assertFalse(gathered(Shop(issues=issues), quiet)["stopped"])
+
+    def test_the_builder_records_whose_request_it_binned(self):
+        import io
+        from test_builder import CFG, Site, BUG
+        gh = Site(issues=[BUG])
+        builder.to_the_bin(gh, 3, "factory-bin", "declined", "", CFG, "alice")
+        body = gh.wrote[1][2]["body"]
+        self.assertIn("\n" + hoppers.REQUESTER_MARK.format(who="alice") + "\n", body)
+        # Read back: an edit to the issue afterwards (another opener) cannot move it out of alice's count.
+        found = hoppers._binned_by_builder(type("G", (), {"pages": lambda self, path, limit: [{"user": {"login": "github-actions[bot]"}, "body": body,
+                                                                                                    "created_at": "2026-01-20T10:00:00Z"}]})(), 3)
+        self.assertEqual(found, ("2026-01-20T10:00:00Z", "alice"))
 
     def test_an_item_the_builder_binned_counts_from_its_binning_comment(self):
         people = [{"login": f"p{n}", "type": "User"} for n in range(10)]
@@ -235,12 +271,12 @@ class PerRequester(unittest.TestCase):
         added = [change(50 + n, 2 + n, labels=["factory-bin"], requester="example-owner") for n in range(3)]
         self.assertEqual(list(gathered(Shop(issues=issues), added)["held"]), ["example-owner"])
         # Not under-counted: K1's three and four more keys' threes reach the backstop.
-        many = [change(70 + n, 2, labels=["factory-bin"], requester=f"example-owner#{str(n // 3) * 16}") for n in range(12)]
+        many = [failed(70 + n, 2, requester=f"example-owner#{str(n // 3) * 16}") for n in range(12)]
         self.assertTrue(gathered(Shop(issues=issues), many)["stopped"])
 
     def test_every_change_nobody_owns_counts_towards_the_backstop_in_full(self):
         issues = [issue(20 + n, "x", ["bug"], user=ALICE) for n in range(10)] + [issue(9, "B next", ["bug"], user=BOB)]
-        moved = [change(60 + n, 20 + n, labels=["factory-bin"], requester="carol") for n in range(10)]     # marks edited to another opener
+        moved = [failed(60 + n, 20 + n, requester="carol") for n in range(10)]     # marks edited to another opener
         found = gathered(Shop(issues=issues), moved)
         self.assertEqual((found["held"], found["stopped"], found["next"]), ({}, True, None))     # nobody's own, but all ten count
 
@@ -315,7 +351,7 @@ class TheBackstop(unittest.TestCase):
         issues, changes = [], []
         for n in range(10):
             issues.append(issue(20 + n, "x", ["bug"], user=people[n % 4]))
-            changes.append(change(60 + n, 20 + n, labels=["factory-bin"]))
+            changes.append(failed(60 + n, 20 + n))
         issues.append(issue(9, "next", ["bug"], user={"login": "erin", "type": "User"}))
         found = gathered(Shop(issues=issues), changes, review="machine")
         self.assertEqual((found["stopped"], found["next"]), (True, None))
@@ -380,6 +416,19 @@ class TheBinnedByTheBuilder(unittest.TestCase):
         for key, bad in (("stuck_most", "0"), ("stuck_most", "11"), ("waiting_most", "21"), ("waiting_most", "five")):
             with self.subTest(key=key, bad=bad), self.assertRaises(hoppers.HopperError):
                 hoppers.settings(config.parse(RULED + f"  {key}: {bad}\n"))
+
+
+class AwaitingTheNextRun(unittest.TestCase):
+    def test_a_sent_back_change_quiet_for_three_hours_waits_for_the_builders_next_run_and_is_said_so(self):
+        issues = [issue(2, "A's", ["bug"], user=ALICE), issue(9, "B's", ["bug"], user=BOB)]
+        found = gathered(Shop(issues=issues), [change(50, 2, stands="sent_back", last="2026-01-20T08:00:00Z")])
+        self.assertEqual((found["in_progress"], found["next_run"], found["waiting"], found["next"]), ([], [50], [], 9))
+        lines = status.hopper_lines({"hoppers": [{"id": "bugs", "label": "bug", "pick_up": "agent", "waiting": [], "done": 0, "dropped": 0}],
+                                     "builder": {**found, "used": True}, "bin": None,
+                                     "times": {"done": 0, "asked_to_done": None, "traced": 0, "asked_to_live": None}}, 7)
+        said = "\n".join(lines)
+        self.assertIn("1 built change was sent back more than 3 hours ago and waits for the builder's next run", said)
+        self.assertNotIn("waits on a person", said)
 
 
 class TheReport(unittest.TestCase):

@@ -621,6 +621,10 @@ def hopper_lines(found, days: int) -> list[str]:
         doing, most = len(builder["in_progress"]), builder["at_once"]
         lines.append(f"  The builder may have {most} item{'s' if most != 1 else ''} in progress at a time; {doing} {'is' if doing == 1 else 'are'} now."
                      + (f" Next: #{builder['next']}." if builder.get("next") else ""))
+        if builder.get("next_run"):
+            n = len(builder["next_run"])
+            lines.append(f"  {n} built change{'s were' if n != 1 else ' was'} sent back more than {hoppers.STILL_HOURS} hours ago and wait{'' if n != 1 else 's'} "
+                         "for the builder's next run: not counted as in progress.")
         if builder.get("waiting"):
             n = len(builder["waiting"])
             lines.append(f"  {n} built change{'s wait' if n != 1 else ' waits'} on a person (a review, a merge or a decision): not counted as in progress.")

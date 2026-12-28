@@ -537,36 +537,44 @@ def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now:
         if the_bin["label"] and the_bin["label"].lower() in (change.get("labels") or []):
             # A person rejected it outright: given the bin's label, like a request. It is in the bin whatever its standing.
             found.append({"number": change["number"], "title": change.get("title") or "", "since": change.get("since") or change.get("opened"),
-                          "url": change.get("url"), "kind": "by_hand", "why": "given the bin's label", "change": True})
+                          "url": change.get("url"), "kind": "by_hand", "why": "given the bin's label", "change": True, "rule": "label"})
             continue
         times = change.get("sent_back") or 0
         # Sent back many times and still not through: a change that has since passed review is not stuck.
-        why = (f"sent back {times} times" if times >= the_bin["sent_back"] and change.get("stands") not in ("ready", "person") else
-               f"its tests failed on its last allowed version ({change.get('versions')} of {the_bin['sent_back']})"
-               if change.get("tests") == "failed" and (change.get("versions") or 0) >= the_bin["sent_back"] else
-               "sent back, and no new version since" if change.get("stands") == "sent_back" and hours(change.get("since")) >= the_bin["unanswered"] else None)
+        why, rule = ((f"sent back {times} times", "sent_back") if times >= the_bin["sent_back"] and change.get("stands") not in ("ready", "person") else
+                     (f"its tests failed on its last allowed version ({change.get('versions')} of {the_bin['sent_back']})", "tests")
+                     if change.get("tests") == "failed" and (change.get("versions") or 0) >= the_bin["sent_back"] else
+                     ("sent back, and no new version since", "unanswered")
+                     if change.get("stands") == "sent_back" and hours(change.get("since")) >= the_bin["unanswered"] else (None, None))
         if why and not change.get("draft"):
             found.append({"number": change["number"], "title": change.get("title") or "", "since": change.get("since") or change.get("opened"),
-                          "url": change.get("url"), "kind": "stuck", "why": why, "change": True})
+                          "url": change.get("url"), "kind": "stuck", "why": why, "change": True, "rule": rule})
     return sorted(found, key=lambda i: str(i.get("since") or ""))
 
 
-def _binned_by_builder(gh, number: int, now: str = "") -> str | None:
-    """Did the builder put this item in the bin itself (its own comment)? When it did: when (the newest such comment's
-    `created_at`), or `now` where its comments could not all be read; None when it did not. The builder writes it with
-    the workflow's own token always (builder.to_the_bin), whether or not it has an account of its own, so only
-    github-actions[bot]'s comments count. Every comment is read, as other callers read them; where they cannot all be
-    read (refused, or more than COMMENTS_READ), it counts: the breaker errs on the side of stopping new work, and no
-    padding hides it."""
+BINNED_BEFORE = ("**The builder could not build this**", "**The builder took this up again after it was sent back, and could not put it right**",
+                 "**This change has had every build its request allows.**", "**In the bin, for a person:**")    # its words before the mark
+
+
+def _binned_by_builder(gh, number: int, now: str = "") -> tuple[str, str | None] | None:
+    """Did the builder put this item, or this pull request, in the bin itself (its own comment)? When it did: (when,
+    the newest such comment's `created_at`, or `now` where its comments could not all be read; the requester it
+    recorded there, by the exact-line rule, or None). None when it did not. The builder writes it with the workflow's
+    own token always, whether or not it has an account of its own, so only github-actions[bot]'s comments count.
+    Every comment is read, as other callers read them; where they cannot all be read (refused, or more than
+    COMMENTS_READ), it counts: the breaker errs on the side of stopping new work, and no padding hides it."""
     try:
         comments = gh.pages(f"issues/{number}/comments", COMMENTS_READ)
     except Exception:                                    # noqa: BLE001
-        return now
+        return now, None
     if not isinstance(comments, list) or len(comments) >= COMMENTS_READ:
-        return now
-    said = [str(c.get("created_at") or now) for c in comments if isinstance(c, dict) and str(((c.get("user") or {}).get("login")) or "") == "github-actions[bot]"
-            and (BUILDER_BINNED in str(c.get("body") or "") or str(c.get("body") or "").startswith("**The builder could not build this**"))]
-    return max(said) if said else None
+        return now, None
+    said = [c for c in comments if isinstance(c, dict) and str(((c.get("user") or {}).get("login")) or "") == "github-actions[bot]"
+            and (BUILDER_BINNED in str(c.get("body") or "") or str(c.get("body") or "").startswith(BINNED_BEFORE))]
+    if not said:
+        return None
+    newest = max(said, key=lambda c: str(c.get("created_at") or ""))
+    return str(newest.get("created_at") or now), requester_marked(newest)
 
 
 STILL_HOURS = 3                  # a built change with nothing happening on it for longer than this holds no `at_once` place
@@ -689,9 +697,10 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
             return marked                                    # the same opener: what was recorded (a key, or the plain login)
         return NOT_KNOWN
     in_bin = {i["number"] for i in binned if i.get("change")}
+    rules = {i["number"]: i.get("rule") for i in binned if i.get("change")}
     stuck_of: dict[str, list] = {}
     waiting_of: dict[str, list] = {}
-    holding = []
+    holding, next_run = [], []
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     recent: set = set()                                  # what became stuck within BACKSTOP_HOURS: only that counts towards the backstop
 
@@ -706,18 +715,28 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
             and (change.get("versions") or 1) < builds_allowed(issue, (the_bin or {}).get("sent_back") or DEFAULTS["sent_back"])
         if change["number"] in in_bin:
             stuck_of.setdefault(who, []).append(change["number"])
-            if lately(change.get("updated") or change.get("opened")):     # (the pull request's last update: GitHub's updated_at)
+            # When it became stuck, from what only the factory or somebody who may write can move: by a rule, the
+            # change's own newest event (commits, statuses, test results; a comment makes none); given the bin's label,
+            # the builder's own binning comment (a person's label is a decision on one change, not a sign the project
+            # is broken, and never counts); "sent back, and no new version since" never counts as fresh.
+            rule = rules.get(change["number"])
+            when = change.get("last") if rule in ("sent_back", "tests") else \
+                (lambda b: b[0] if b else None)(_binned_by_builder(gh, change["number"], stamp)) if rule == "label" else None
+            if when is not None and lately(when):
                 recent.add(change["number"])
         elif on_machines(change, review, tested, can_take_up, now):
             holding.append(change["number"])                   # machines are working on it: it holds a slot
         else:
-            waiting_of.setdefault(who, []).append(change["number"])     # it waits on a person: its requester's brake
+            waiting_of.setdefault(who, []).append(change["number"])     # it holds no slot: its requester's waiting brake
+            if can_take_up and (change.get("stands") == "sent_back" or change.get("tests") == "failed") and not change.get("draft"):
+                next_run.append(change["number"])              # (in truth it waits for the builder's next run, not for a person)
     # The items the builder put in the bin itself, with no pull request, by its own comment.
     for item in binned:
-        when = _binned_by_builder(gh, item["number"], stamp) if not item.get("change") else None
-        if when is not None:
-            stuck_of.setdefault(whose(item["number"]), []).append(item["number"])
-            if lately(when):                                  # (the builder's binning comment's created_at)
+        found = _binned_by_builder(gh, item["number"], stamp) if not item.get("change") else None
+        if found is not None:
+            when, marked = found                              # (the builder's binning comment: its created_at, and whose it recorded)
+            stuck_of.setdefault(whose(item["number"], marked), []).append(item["number"])
+            if lately(when):
                 recent.add(item["number"])
     stuck = sorted(n for ns in stuck_of.values() for n in ns)
     # Towards the backstop each requester counts at most stuck_most, so it is only reached by several being stuck; what
@@ -790,7 +809,8 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
             nxt = min(first.values(), key=lambda i: (served.get(i["requester"], ""), str(i["since"] or ""), i["number"]))["number"]
         else:
             nxt = ready[0]["number"]
-    out["builder"] = {"at_once": builder["at_once"], "in_progress": sorted(holding), "waiting": sorted(n for ns in waiting_of.values() for n in ns),
+    out["builder"] = {"at_once": builder["at_once"], "in_progress": sorted(holding), "next_run": sorted(next_run),
+                      "waiting": sorted(n for ns in waiting_of.values() for n in ns if n not in next_run),
                       "stuck": stuck, "stuck_most": builder["stuck_most"], "stuck_most_project": builder["stuck_most_project"], "stopped": stopped,
                       "waiting_most": builder["waiting_most"], "held": held,
                       "next": nxt,

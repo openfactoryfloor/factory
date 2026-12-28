@@ -244,7 +244,9 @@ class WhoMerges(unittest.TestCase):
 class WhatItMayNotTouch(unittest.TestCase):
     REFUSED = ["AGENTS.md", "src/AGENTS.md", "AGENTS.override.md", "claude.md", "lib/CLAUDE.md", "CLAUDE.local.md", "web/GEMINI.md", ".cursorrules",
                "a/.mcp.json", ".windsurfrules", "x/.clinerules", ".claude/settings.json", "x/.Claude/hooks.py", ".cursor/rules/a.mdc",
-               ".codex/config.toml", "pkg/.gemini/settings.json", "docs/REVIEW_STANDARD.md", "docs/review_standard.md"]
+               ".codex/config.toml", "pkg/.gemini/settings.json", "docs/REVIEW_STANDARD.md", "docs/review_standard.md",
+               ".clinerules/a.md", "x/.CLINERULES/rules.md", ".windsurf/rules/r.md", ".roo/rules.md", "app/.continue/config.json",
+               "agents.md/notes.txt", "a/CLAUDE.md/b"]
     READ_BY_A_PERSON = ["README", "README.md", "readme.RST", "Readme.txt", "README.markdown", "CONTRIBUTING", "CONTRIBUTING.md",
                         ".github/CONTRIBUTING.md", "docs/Contributing.rst", "contributing.markdown"]
     NEITHER = ["src/README.md", "docs/README.md", "lib/contributing.md", "src/app.py", "docs/guide.md", "notes/agents.md.txt", "README.html",
@@ -267,6 +269,17 @@ class WhatItMayNotTouch(unittest.TestCase):
                 self.assertTrue(builder.guidance("rules/standard.md", {"review": {"standard": named}}))
         self.assertTrue(builder.guidance("./AGENTS.md", {}))
 
+    def test_a_project_may_add_names_strictly_read(self):
+        from factory import config
+        added = config.parse(RULED.replace("  go: factory-go\n", "  go: factory-go\n  agent_files: [.aider.conf.yml, .Junie]\n"))
+        self.assertTrue(builder.guidance("src/.aider.conf.yml", added))
+        self.assertTrue(builder.guidance(".junie/guidelines.md", added))
+        self.assertFalse(builder.guidance("src/.aider.conf.yml", config.parse(RULED)))
+        self.assertIn("nor anything named .aider.conf.yml, .junie", builder.system_for(added, None, door=True))
+        for bad in ("[a/b]", "[..]", "x", "[1]", "[" + ", ".join(f"n{i}" for i in range(21)) + "]", "['a b']"):
+            with self.subTest(bad=bad), self.assertRaises(hoppers.HopperError):
+                hoppers.settings(config.parse(RULED.replace("  go: factory-go\n", f"  go: factory-go\n  agent_files: {bad}\n")))
+
     def test_a_door_item_or_one_that_cannot_be_read_keeps_off_it_and_an_ordinary_one_does_not(self):
         import subprocess
         self.assertTrue(builder.door_item({"body": hoppers.DOOR + "\n> `x`"}))
@@ -284,7 +297,8 @@ class WhatItMayNotTouch(unittest.TestCase):
 
     def test_the_model_is_told_for_a_door_item_and_only_then(self):
         told = builder.system_for({}, None, door=True)
-        for name in ("AGENTS.md", "CLAUDE.md", ".claude/", ".codex/", "docs/REVIEW_STANDARD.md", "You may update the README or CONTRIBUTING"):
+        for name in ("AGENTS.md", "CLAUDE.md", ".claude", ".codex", ".windsurf", ".roo", ".continue", ".clinerules", "docs/REVIEW_STANDARD.md",
+                     "You may update the README or CONTRIBUTING"):
             self.assertIn(name, told)
         self.assertEqual(builder.system_for({}, None, door=False), builder.system({}, None))
         self.assertIn("rules/standard.md", builder.system_for({"review": {"standard": "./rules/standard.md"}}, None, door=True))

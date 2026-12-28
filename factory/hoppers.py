@@ -149,7 +149,7 @@ def settings(cfg: dict) -> dict | None:
     if "builder" in raw and not isinstance(builder, dict):
         raise HopperError("`builder` must be a mapping; take the key out if there is nothing to say")
     builder = builder or {}
-    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "waiting_most")), key=str)
+    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "waiting_most", "agent_files")), key=str)
     if unknown:
         raise HopperError(f"`builder` has a key it does not know: {str(unknown[0])[:40]}")
     at_once, go = builder.get("at_once", AT_ONCE), builder.get("go")
@@ -161,6 +161,11 @@ def settings(cfg: dict) -> dict | None:
     waiting_most = builder.get("waiting_most", WAITING_MOST)
     if type(waiting_most) is not int or not 1 <= waiting_most <= 20:
         raise HopperError("`builder.waiting_most` must be a whole number from 1 to 20")
+    agent_files = builder.get("agent_files", [])
+    if not (isinstance(agent_files, list) and len(agent_files) <= AGENT_NAMES_MOST
+            and all(isinstance(n, str) and AGENT_NAME.fullmatch(n) and n not in (".", "..") for n in agent_files)):
+        raise HopperError(f"`builder.agent_files` is a list of at most {AGENT_NAMES_MOST} file or folder names (letters, digits, `.`, `_`, `-`), "
+                          "such as .aider.conf.yml: no paths")
     taken_labels = seen_labels | ({the_bin["label"].lower()} if the_bin and the_bin["label"] else set())
     if go is not None and not (isinstance(go, str) and LABEL.fullmatch(go) and go.strip() == go and go.lower() not in taken_labels):
         raise HopperError("`builder.go` is the name of a GitHub label of its own, not a hopper's or the bin's")
@@ -168,7 +173,8 @@ def settings(cfg: dict) -> dict | None:
         raise HopperError("a hopper an agent picks up from needs `bin.label`: the label the builder gives an item it could not build"
                           + (" (with unattended mode on, a hopper with no `pick_up` is one an agent picks up from: give it `pick_up: person` "
                              "to keep it for people)" if any(h.get("unattended") for h in out) else ""))
-    return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go, "stuck_most": stuck_most, "waiting_most": waiting_most}}
+    return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go, "stuck_most": stuck_most, "waiting_most": waiting_most,
+                                                           "agent_files": [n.lower() for n in agent_files]}}
 
 
 def _labels(issue: dict) -> set[str]:
@@ -230,9 +236,13 @@ MERGES_PERSON = "<!-- factory-request-merges person -->"            # the door's
 MERGES_SEEN = re.compile(r"factory-request-merges", re.I)
 
 
+# The instructions agents and a developer's own tools obey, as known today: each name is refused as a file or a folder
+# anywhere in a path (agent_file). A project names more under `builder.agent_files` in its factory file.
 AGENT_FILES = ("agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", ".cursorrules", ".mcp.json",
-               ".windsurfrules", ".clinerules")         # in any folder
-AGENT_FOLDERS = (".claude", ".cursor", ".codex", ".gemini")                  # anything under one, at any depth
+               ".windsurfrules", ".clinerules")
+AGENT_FOLDERS = (".claude", ".cursor", ".codex", ".gemini", ".windsurf", ".roo", ".continue", ".clinerules")
+AGENT_NAME = re.compile(r"[A-Za-z0-9._-]{1,60}")
+AGENT_NAMES_MOST = 20
 DOC_ENDINGS = ("", ".md", ".markdown", ".rst", ".txt")
 
 
@@ -251,13 +261,25 @@ def _standard(cfg: dict | None) -> str:
 def agent_file(path: str, cfg: dict | None = None) -> bool:
     """Is `path` one of the instructions agents and a developer's own tools obey, or the review standard? A change
     built from a request door brief may not touch one (builder.staged): it would steer the next build, or the next
-    review, as soon as it is there. In any letter case: AGENT_FILES in any folder, anything under one of
-    AGENT_FOLDERS, and the review standard (factory.yml's `review.standard`, or docs/REVIEW_STANDARD.md)."""
+    review, as soon as it is there. In any letter case, every part of the path is asked: a name of AGENT_FILES or
+    AGENT_FOLDERS, or one the factory file adds (`builder.agent_files`), whether it is the file itself or a folder
+    above it; and the review standard (factory.yml's `review.standard`, or docs/REVIEW_STANDARD.md)."""
     lower = path.lower()
     while lower.startswith("./"):
         lower = lower[2:]
     parts = lower.split("/")
-    return parts[-1] in AGENT_FILES or any(part in AGENT_FOLDERS for part in parts[:-1]) or lower == _standard(cfg)
+    names = set(AGENT_FILES) | set(AGENT_FOLDERS) | set(agent_names_added(cfg))
+    return any(part in names for part in parts) or lower == _standard(cfg)
+
+
+def agent_names_added(cfg: dict | None) -> list[str]:
+    """The names a project adds to the agents' instruction files (`builder.agent_files`), lower case; none where the
+    factory file says none (or its hoppers cannot be read: the builder does not run then)."""
+    try:
+        wanted = settings(cfg or {})
+    except HopperError:
+        return []
+    return list(((wanted or {}).get("builder") or {}).get("agent_files") or [])
 
 
 def read_by_a_person(path: str) -> bool:

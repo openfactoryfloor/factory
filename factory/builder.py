@@ -116,16 +116,17 @@ NOT_TOUCHED = "Do not touch anything under .github/ or the file factory.yml."
 
 
 DOOR_RULE = ("This request came in through the project's request door, so do not touch the instructions agents and tools read either: "
-             "AGENTS.md, AGENTS.override.md, CLAUDE.md, CLAUDE.local.md, GEMINI.md, .cursorrules, .windsurfrules, .clinerules or .mcp.json "
-             "in any folder, anything under a .claude/, .cursor/, .codex/ or .gemini/ folder, or the review standard ({standard}). A change "
-             "to any of them is refused and comes to nothing. You may update the README or CONTRIBUTING where the request needs it; a person "
-             "then merges the change.")
+             "anything named AGENTS.md, AGENTS.override.md, CLAUDE.md, CLAUDE.local.md, GEMINI.md, .cursorrules, .windsurfrules, .clinerules "
+             "or .mcp.json, or under a folder named .claude, .cursor, .codex, .gemini, .windsurf, .roo, .continue or .clinerules, in any "
+             "folder{added}, or the review standard ({standard}). A change to any of them is refused and comes to nothing. You may update the "
+             "README or CONTRIBUTING where the request needs it; a person then merges the change.")
 
 
 def system_for(cfg: dict, hopper: str | None = None, door: bool = False) -> str:
     """The model's instructions (`system`), with the request door's rule added for a door item."""
     told = system(cfg, hopper)
-    return told + "\n\n" + DOOR_RULE.format(standard=hoppers.standard_path(cfg)) if door else told
+    added = hoppers.agent_names_added(cfg)
+    return told + "\n\n" + DOOR_RULE.format(standard=hoppers.standard_path(cfg), added=f"; nor anything named {', '.join(added)}" if added else "") if door else told
 
 
 def system(cfg: dict, hopper: str | None = None) -> str:

@@ -49,6 +49,7 @@ builder:
   at_once: 1                   # how many items may be in progress at a time (1 unless you say otherwise)
   stuck_most: 3                # optional: no new item is started while this many of the builder's items are in the bin (1 to 10; 3)
   waiting_most: 5              # optional: no new item is started while more than this many passed changes wait for a person to merge (1 to 20; 5)
+  agent_files: [.aider.conf.yml] # optional: more names of agents' instruction files a door request's change may not touch (REQUESTS.md)
   go: factory-go               # optional: a label by which a person lets one waiting item go ahead
 ```
 

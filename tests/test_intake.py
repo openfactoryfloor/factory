@@ -441,6 +441,45 @@ class Door(unittest.TestCase):
             self.assertIn(line, text)
         self.assertTrue(intake.whole(body))
 
+    def test_a_key_revoked_while_its_body_was_on_its_way_is_refused(self):
+        sent = json.dumps(self.good(id="slow-1")).encode()
+
+        def read(n):
+            intake.revoke(self.place, "zapier-form")                    # revoked meanwhile
+            return sent
+        code, body, _ = self.door.answer(PROJECT, {"Content-Length": str(len(sent)), "Authorization": f"Bearer {self.key}"}, read, self.projects)
+        self.assertEqual((code, body), intake.BAD_KEY)
+        self.assertEqual(self.projects.hubs[PROJECT].opened, [])
+
+    def test_a_key_past_its_hours_allowance_has_nothing_read(self):
+        for n in range(intake.PER_HOUR):
+            self.assertEqual(self.ask(self.good(id=f"h-{n}"))[0], 201)
+        read = mock.Mock(side_effect=AssertionError("read"))
+        code, body, _ = self.door.answer(PROJECT, {"Content-Length": "2", "Authorization": f"Bearer {self.key}"}, read, self.projects)
+        self.assertEqual((code, body), (429, intake.ALLOWANCE))
+        read.assert_not_called()
+
+    def test_a_body_that_does_not_arrive_in_time_is_refused(self):
+        def read(n):
+            raise TimeoutError("slow")
+        code, body, _ = self.door.answer(PROJECT, {"Content-Length": "2", "Authorization": f"Bearer {self.key}"}, read, self.projects)
+        self.assertEqual((code, body), intake.SLOW)
+
+    def test_the_keys_are_kept_in_the_cache_when_no_place_is_named(self):
+        """0.126 review: a function of the door's named `kept` hid the module of that name, and every key command and
+        the door without --keep failed. No test used the cache: these do."""
+        with tempfile.TemporaryDirectory() as cache, mock.patch.dict("os.environ", {"XDG_CACHE_HOME": cache}):
+            place = intake.place_for(PROJECT)
+            intake.new_key(place, "cached")
+            self.assertEqual([k["label"] for k in intake.keys_of(intake.place_for(PROJECT))], ["cached"])
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+                self.assertEqual(intake.main(["key", "new", "--project", PROJECT, "--label", "second"]), 0, err.getvalue())
+                self.assertEqual(intake.main(["key", "list", "--project", PROJECT]), 0, err.getvalue())
+                self.assertEqual(intake.main(["key", "revoke", "--project", PROJECT, "--label", "cached"]), 0, err.getvalue())
+            self.assertIn("second", out.getvalue())
+            self.assertEqual([k["label"] for k in intake.keys_of(intake.place_for(PROJECT))], ["second"])
+
     def test_a_brief_that_names_the_doors_cut_is_filed_and_built_as_usual(self):
         body = "When the door has to cut a request it writes " + intake.CUT + " and the words (the rest was too long to show here)."
         self.assertTrue(intake.whole(body))
@@ -456,7 +495,7 @@ class Door(unittest.TestCase):
                 self.assertEqual(intake.whole(body), fits)
                 if fits:
                     rows = [r for r in intake.issue_body("x", body, "0" * 32).split("\n")[4:] if r]
-                    want = "".join(intake.kept(line).replace("`", "'") for line in body.splitlines() if intake.kept(line).strip())
+                    want = "".join(intake.kept_chars(line).replace("`", "'") for line in body.splitlines() if intake.kept_chars(line).strip())
                     self.assertEqual(intake.carried(rows)[0], want)
 
     def test_a_brief_of_1000_short_lines_is_filed_and_one_more_is_refused(self):
@@ -546,6 +585,39 @@ class Served(unittest.TestCase):
         got = (answer.status, dict(answer.getheaders()), answer.read())
         conn.close()
         return got
+
+    def test_a_body_that_trickles_in_is_cut_off_after_the_time_allowed(self):
+        import socket
+        import time
+        d = Door("test_a_good_key_opens_one_labelled_issue_carrying_the_mark_and_the_same_id_opens_none")
+        d.setUp()
+        self.addCleanup(d.doCleanups)
+        with mock.patch.object(app, "BODY_SECONDS", 0.6):
+            port = self.serve(d.door)
+            conn = socket.create_connection(("127.0.0.1", port), timeout=5)
+            self.addCleanup(conn.close)
+            conn.sendall((f"POST /api/v1/projects/{PROJECT}/requests HTTP/1.1\r\nHost: x\r\nContent-Length: 40\r\n"
+                          f"Authorization: Bearer {d.key}\r\n\r\n").encode())
+            started = time.monotonic()
+            answer = b""
+            for _ in range(20):                                          # a byte every 0.1 s: each wait is short, the whole is not
+                try:
+                    conn.sendall(b" ")
+                except OSError:
+                    break
+                time.sleep(0.1)
+                conn.settimeout(0.01)
+                try:
+                    answer += conn.recv(4096)
+                except (socket.timeout, OSError):
+                    pass
+                conn.settimeout(5)
+                if answer:
+                    break
+            if not answer:
+                answer = conn.recv(4096)
+        self.assertIn(b" 408 ", answer.split(b"\r\n", 1)[0])
+        self.assertLess(time.monotonic() - started, 1.6)
 
     def test_without_intake_the_route_answers_409_in_fixed_words(self):
         port = self.serve(None)

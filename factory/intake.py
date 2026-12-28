@@ -87,6 +87,7 @@ HOSTED = (409, {"error": "Requests cannot be filed on a hosted floor yet: it has
 OFF = (409, {"error": "This server only looks: it was not started to take requests (--intake)."})
 BAD_KEY = (401, {"error": "This key is not one this project accepts."})
 TOO_LARGE = (413, {"error": "The request is too large, or does not say its size."})
+SLOW = (408, {"error": "The request's body did not all arrive in time, so nothing was opened. Send it again."})
 FLOODED = (429, {"error": "Too many refused requests. Try again in a minute."})
 NO_HOPPER = (404, {"error": "No such hopper."})
 ARCHIVED = (409, {"error": "The project is archived on GitHub: it takes no requests."})
@@ -158,7 +159,7 @@ def revoke(place, label: str) -> bool:
 BREAK = "\u200b"                  # the quoting's own hidden break: after every @ and #, and inside every "<!--"
 
 
-def kept(line: str) -> str:
+def kept_chars(line: str) -> str:
     """A line as the door keeps it: control and right-to-left characters, and the quoting's own break character,
     dropped; everything else, spaces and tabs included, as it was."""
     return "".join(ch for ch in line if (ch.isprintable() or ch == "\t") and ch != BREAK)
@@ -186,11 +187,11 @@ def quoted(text: str) -> list[str]:
     """Somebody's body as quoted rows, each one a Markdown code span: nothing in it is acted on. No row can close the
     quote, open a fence, an HTML comment or a mark, mention anybody or link an issue. A line longer than one row
     takes as many rows as it needs, each at most ROW_MOST characters inside, never splitting one character's
-    quoting; nothing is dropped but what `kept` drops. More than ROWS rows: the first ROWS, and the door's hidden
+    quoting; nothing is dropped but what `kept_chars` drops. More than ROWS rows: the first ROWS, and the door's hidden
     cut line, so that the builder never builds it (the door refuses such a request before this: `whole`)."""
     rows = []
     for line in str(text).splitlines():
-        line = kept(line)
+        line = kept_chars(line)
         if not line.strip():
             rows.append(">")
             continue
@@ -261,7 +262,7 @@ def whole(body: str) -> bool:
         return False
     rows = text.split("\n", 4)[4].split("\n") if text.count("\n") >= 4 else []
     got_text, got_empty = carried([r for r in rows if r])
-    lines = [kept(line) for line in str(body).splitlines()]
+    lines = [kept_chars(line) for line in str(body).splitlines()]
     want_text = "".join(line.replace("`", "'") for line in lines if line.strip())
     want_empty = sum(1 for line in lines if not line.strip())
     return got_text == want_text and got_empty == want_empty
@@ -335,11 +336,23 @@ class Door:
             return (*(FLOODED if self._flooded() else BAD_KEY), (("WWW-Authenticate", 'Bearer realm="requests"'),))
         # The body is read here, before the door's one-at-a-time lock is taken, so that one slow sender (with a key; at
         # most LARGEST bytes, which it said before anything was read) holds up nobody else.
+        # The hour's allowance first, so that a key past it has nothing read; asked again under the lock below.
+        past = self._this_hour(read_json(self.place, STATE), matched["hash"], self.clock())
+        if len(past) >= PER_HOUR:
+            return 429, ALLOWANCE, (("Retry-After", str(max(1, int(3600 - (self.clock() - min(past))) + 1))),)
+        # The server gives reading it a time limit (app.py: BODY_SECONDS); one that runs out is a refusal here.
         try:
             raw = read(length) or b"null"
+        except TimeoutError:
+            return (*SLOW, ())
         except OSError:
             return 400, {"error": "The request is not JSON."}, ()
         with self.lock:
+            # The keys read again, now: one revoked while the body was on its way is refused, as any wrong key is.
+            keys = keys_of(self.place)
+            matched = next((k for k in keys if hmac.compare_digest(presented, k["hash"])), None)
+            if matched is None:
+                return (*BAD_KEY, (("WWW-Authenticate", 'Bearer realm="requests"'),))
             state = read_json(self.place, STATE)
             now = self.clock()
             counts = {k: [t for t in v if isinstance(t, (int, float)) and now - t < 3600] for k, v in (state.get("counts") or {}).items() if isinstance(v, list)}
@@ -434,6 +447,11 @@ class Door:
             except Exception:                            # noqa: BLE001 - the issue is open; the history is a picture of it
                 pass
             return 201, {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", **({} if checked else {"mark_checked": False})}, ()
+
+    @staticmethod
+    def _this_hour(state: dict, key_hash: str, now: float) -> list:
+        held = (state.get("counts") or {}).get(key_hash) if isinstance(state.get("counts"), dict) else None
+        return [t for t in held if isinstance(t, (int, float)) and now - t < 3600] if isinstance(held, list) else []
 
     @staticmethod
     def _tidy(state: dict, keys: list[dict], now: float) -> dict:

@@ -109,6 +109,16 @@ class Build(unittest.TestCase):
         self.assertEqual(result["action"], "build")
         self.assertIn(long, call.prompt)                                    # every character, inside the fence
 
+    def test_a_request_the_door_cut_before_it_wrote_a_hidden_line_is_still_not_built(self):
+        from factory import hoppers
+        head = hoppers.DOOR + "\n<!-- factory-request 0 -->\nThis request came in through the request door.\n\n> `words`\n"
+        for old in ("> `(the rest was cut: a request shows at most 200 rows)`", "> `(the rest was too long to show here)`"):
+            with self.subTest(old=old):
+                self.assertTrue(builder.too_long({"body": head + old + "\n"}))
+                self.assertTrue(builder.too_long({"body": (head + old).replace("\n", "\r\n")}))
+                self.assertFalse(builder.too_long({"body": "Not through the door.\n" + old}))      # only in a door issue
+                self.assertFalse(builder.too_long({"body": head + "> `see " + old[3:] + " here`"}))    # only as a whole line
+
     def test_a_request_longer_than_the_builder_reads_or_cut_short_at_the_door_is_not_built(self):
         from factory import hoppers, intake
         cut = intake.issue_body("example-form", "\n".join(f"line {n}" for n in range(intake.ROWS + 5)))

@@ -372,3 +372,78 @@ class Reviewed(unittest.TestCase):
         self.assertNotIn("--permission-mode", plain)
         self.assertIn("Read(//proc/**)", work)                       # where its own credential could be read back
         self.assertNotIn("Read(//proc/**)", plain)
+
+
+class BuildsAllowed(unittest.TestCase):
+    """The builds a request may use (request office, step 1): the project's bin.sent_back, or fewer where the key
+    that filed it at the request door allows fewer. The line can only lower the number, in every reading."""
+
+    def door_issue(self, *lines):
+        from factory import hoppers
+        return issue(3, "Refund totals are wrong", ["bug", "factory-go"], body="\n".join([hoppers.DOOR, *lines, "> `Take refunds off the total.`"]), user=ALICE)
+
+    def test_the_line_only_ever_lowers(self):
+        from factory import hoppers
+        line = hoppers.builds_line
+        self.assertEqual(hoppers.builds_allowed(BUG, 3), 3)                                     # not through the door: the project's
+        self.assertEqual(hoppers.builds_allowed(self.door_issue(), 3), 3)                      # through the door, no line
+        self.assertEqual(hoppers.builds_allowed(self.door_issue(line(2)), 3), 2)
+        self.assertEqual(hoppers.builds_allowed(self.door_issue(line(9)), 3), 3)               # asking for more gives no more
+        self.assertEqual(hoppers.builds_allowed(self.door_issue(line(2), line(1)), 3), 1)      # every line read: the smallest counts
+        self.assertEqual(hoppers.builds_allowed(self.door_issue(line(5), line(2)), 3), 2)
+        for odd in ("<!-- factory-request-builds two -->", "<!-- factory-request-builds -3 -->", "<!-- factory-request-builds 1e9 -->",
+                    "<!-- factory-request-builds 2.5 -->", "<!--factory-request-builds 1-->"):
+            with self.subTest(odd=odd):
+                self.assertEqual(hoppers.builds_allowed(self.door_issue(odd), 3), 3)           # not digits as the door writes them: no effect
+        self.assertEqual(hoppers.builds_allowed(issue(3, body=line(1), user=ALICE), 3), 3)     # typed into an issue that did not come through the door
+        self.assertEqual(hoppers.builds_allowed(None, 3), 3)
+
+    def test_a_cap_below_the_projects_is_marked_for_a_person_once_reached(self):
+        from factory import hoppers
+        capped = self.door_issue(hoppers.builds_line(1))
+        gh = Again(built_pr(commits=1), failed=["tests"])
+        gh.open_issues = [capped]
+        result = builder.build(gh, ENV, repo(), CFG, now=NOW, call=model(), fetch=lambda *a: None)
+        self.assertEqual(result["capped"], [60])                     # handed on to be marked; the run went on to what it would do
+        self.assertNotEqual(result["action"], "revise")
+        said = builder.record(gh, {"action": "skip", "capped": [60]}, "/nowhere", CFG, "main", now=NOW)
+        self.assertIn("every build its key allows: marked for a person", said)
+        self.assertEqual(gh.wrote[0][1:], ("issues/60/labels", {"labels": ["factory-bin"]}))
+        words = gh.wrote[1][2]["body"]
+        self.assertIn("allows 1 build,", words)
+        for what in ("close it", "build on it by hand", "file the request again", "does not have the builder try again"):
+            self.assertIn(what, words)
+        self.assertNotIn("could not put it right", words)
+        gh.wrote.clear()                                             # asked again by the record step: not marked twice
+        gh.prs[60]["labels"] = [{"name": "factory-bin"}]
+        self.assertIn("nothing recorded for it", builder.record(gh, {"action": "skip", "capped": [60]}, "/nowhere", CFG, "main", now=NOW))
+
+    def test_a_failure_marking_a_capped_change_stops_nothing(self):
+        gh = Again(built_pr(commits=1), failed=["tests"])
+        gh.open_issues = [self.door_issue(__import__("factory.hoppers", fromlist=["x"]).builds_line(1))]
+
+        def refused(method, path, body=None):
+            raise urllib.error.HTTPError(path, 502, "Bad Gateway", {}, io.BytesIO(b""))
+        gh._request = refused
+        said = builder.record(gh, {"action": "skip", "capped": [60]}, "/nowhere", CFG, "main", now=NOW)
+        self.assertIn("could not be marked for a person (status 502): the next run tries again", said)
+        self.assertIn("Nothing to record.", said)
+
+    def test_the_capped_list_is_checked_like_the_rest(self):
+        for bad in ("60", [60.0], ["60"], [True], [0], list(range(1, 30))):
+            with self.subTest(bad=bad):
+                with self.assertRaises(builder.reviewer.ReviewerError):
+                    builder.check_result({"action": "skip", "capped": bad})
+        self.assertEqual(builder.check_result({"action": "skip", "capped": [60, 60]}), {"action": "skip", "capped": [60]})
+
+    def test_under_the_cap_it_is_revised_and_reached_but_not_sent_back_it_is_left(self):
+        from factory import hoppers
+        gh = Again(built_pr(commits=1), failed=["tests"])
+        gh.open_issues = [self.door_issue(hoppers.builds_line(2))]
+        self.assertEqual(builder.build(gh, ENV, repo(), CFG, now=NOW, call=model(), fetch=lambda *a: None)["action"], "revise")
+        gh = Again(built_pr(commits=1))                                                        # reached, nothing wrong: in progress
+        gh.open_issues = [self.door_issue(hoppers.builds_line(1))]
+        self.assertEqual(builder.build(gh, ENV, repo(), CFG, now=NOW, call=model(), fetch=lambda *a: None)["action"], "skip")
+        gh = Again(built_pr(commits=3), failed=["tests"])                                     # at the project's own limit: as before
+        gh.open_issues = [self.door_issue(hoppers.builds_line(1))]
+        self.assertEqual(builder.build(gh, ENV, repo(), CFG, now=NOW, call=model(), fetch=lambda *a: None)["action"], "skip")

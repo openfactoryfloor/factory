@@ -31,9 +31,11 @@ THE CHECKS, IN ORDER, so that a caller without a valid key learns nothing about 
     2. the body's size, before it is read (413)
     3. the key: one of this project's (401, identical for a wrong key, another project's key, an unknown project and
        a malformed header; past FLOOD refusals a minute, 429)
-    4. the key's allowance, PER_HOUR an hour (429, with Retry-After)
-    5. what was sent (400). (The body itself is read just before 4, outside the door's one-at-a-time lock, so that a
-       slow sender with a key holds up nobody else; it is at most LARGEST bytes, as it said before anything was read.)
+    4. the key's allowances, PER_HOUR an hour (checked before the body is read, so that a key past it has nothing read,
+       and again under the lock) and its own per_day a day (429, with Retry-After); written down before the body is
+       read, or nothing is opened (503): an allowance that cannot be written down would not hold
+    5. what was sent (400). (The body itself is read after 4, outside the door's one-at-a-time lock, so that a slow
+       sender with a key holds up nobody else; it is at most LARGEST bytes, as it said before anything was read.)
     6. asked before, by the same key with the same id: the issue opened then (200)
     7. the hopper (404), the project archived (409), the factory file (409)
     8. the issue (201); GitHub refused (502); not known whether it was opened (504)
@@ -77,6 +79,11 @@ LINE = 280                       # characters of a line in one quoted row, as th
 ROWS = 1000                      # rows quoted at most
 WHOLE = 60_000                   # characters of the whole issue body at most: GitHub takes 65,536, so the mark is never cut off
 PER_HOUR = 30                    # requests one key may make in an hour
+KINDS = ("ordinary", "agent", "own")     # what a key may do; a key whose record says anything else is ordinary
+MADE_KINDS = ("ordinary", "agent")       # the kinds a key can be made with in this version (an own key's behaviour comes later)
+PER_DAY = 10                     # requests one key may make in a day, unless it was made with another number
+PER_DAY_MOST = 100
+BUILDS_MOST = 20                 # the most builds a key may allow a request; without a number of its own, bin.sent_back
 FLOOD = 60                       # refused keys in a minute, after which a refusal is a 429 (only so that nothing is flooded)
 DUMMY = hashlib.sha256(b"not a key").hexdigest()
 KEPT_DAYS = 90                   # an id is remembered this long; a key's ids go when it is revoked
@@ -96,6 +103,8 @@ UNMARKED = (502, {"error": "GitHub did not keep the request's mark, so the issue
 REFUSED = (502, {"error": "GitHub refused to open the issue, so nothing was opened."})
 NOT_KNOWN = (504, {"error": "GitHub did not answer in time: it is not known whether the issue was opened. Look on GitHub before asking again."})
 ALLOWANCE = {"error": "This key has made its allowance of requests for the hour. Try again later."}
+PER_DAY_ALLOWANCE = {"error": "This key has made its allowance of requests for the day. Try again later."}
+UNSAVED = (503, {"error": "The request door cannot write down what it is asked just now, so it opened nothing. Try again shortly."})
 
 
 class IntakeError(Exception):
@@ -124,17 +133,47 @@ def read_json(place, name: str) -> dict:
     return held if isinstance(held, dict) else {}
 
 
-def keys_of(place) -> list[dict]:
-    """The project's live keys: [{"label", "hash", "made"}]."""
+def stored(place) -> list[dict]:
+    """The key records as they are kept, each one a key at all (a hash and a label), and not otherwise read: what
+    making or revoking a key writes back, so that nobody's record is changed by somebody else's key."""
     found = read_json(place, KEYS).get("keys")
     return [k for k in found if isinstance(k, dict) and isinstance(k.get("hash"), str) and re.fullmatch(r"[0-9a-f]{64}", k["hash"])
             and isinstance(k.get("label"), str)] if isinstance(found, list) else []
 
 
-def new_key(place, label: str, now: datetime.datetime | None = None) -> str:
-    """Make a key, keep its hash, and give the key back: the only time it is ever seen."""
+def keys_of(place) -> list[dict]:
+    """The project's live keys: [{"label", "hash", "made", "kind", "per_day", "builds"}]. A record that is tampered
+    with or half written falls to the least a key may do: its kind is "own" or "agent" only when it is exactly that
+    word, and ordinary otherwise; its limits are whole numbers in range, and otherwise the defaults (never none).
+    The one exception: a record with no "per_day" at all was made before keys had one, and has the hour's
+    allowance only (per_day None), as it always had."""
+    return [settled(k) for k in stored(place)]
+
+
+def settled(record: dict) -> dict:
+    """One key's record as it is used: the kind and the limits read strictly, as keys_of says."""
+    kind = record.get("kind") if record.get("kind") in KINDS else "ordinary"
+    per_day = record.get("per_day")
+    builds = record.get("builds")
+    # A key made before keys had a day's allowance has no "per_day" at all: it keeps the hour's allowance only, as it
+    # had. One whose "per_day" is there but damaged falls to the default.
+    return {**record, "kind": kind,
+            "per_day": None if "per_day" not in record else per_day if type(per_day) is int and 1 <= per_day <= PER_DAY_MOST else PER_DAY,
+            "builds": builds if type(builds) is int and 1 <= builds <= BUILDS_MOST else None}
+
+
+def new_key(place, label: str, now: datetime.datetime | None = None, kind: str = "ordinary", per_day: int | None = None,
+            builds: int | None = None) -> str:
+    """Make a key, keep its hash, and give the key back: the only time it is ever seen. `kind`, `per_day` and
+    `builds` are set here, by the person making it, and nowhere else: nothing the door is sent can change them."""
     if not LABEL.fullmatch(label or ""):
         raise IntakeError("A key's label is letters, digits, `.`, `_` and `-`, 40 at most, such as zapier-form.")
+    if kind not in MADE_KINDS:
+        raise IntakeError("A key is ordinary (a program's) or agent (an agent's). An owner's key comes in a later version of the request door.")
+    if per_day is not None and not (type(per_day) is int and 1 <= per_day <= PER_DAY_MOST):
+        raise IntakeError(f"--per-day is a whole number from 1 to {PER_DAY_MOST}.")
+    if builds is not None and not (type(builds) is int and 1 <= builds <= BUILDS_MOST):
+        raise IntakeError(f"--builds is a whole number from 1 to {BUILDS_MOST}.")
     keys = keys_of(place)
     if any(k["label"] == label for k in keys):
         raise IntakeError(f"There is already a key labelled {label}. Revoke it first, or choose another label.")
@@ -142,12 +181,14 @@ def new_key(place, label: str, now: datetime.datetime | None = None) -> str:
     while not KEY.fullmatch(key):                    # token_urlsafe(32) is 43 characters; made again in the rare other case
         key = PREFIX + secrets.token_urlsafe(32)
     made = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    place.save(KEYS, json.dumps({"keys": [*keys, {"label": label, "hash": hashed(key), "made": made}]}))
+    record = {"label": label, "hash": hashed(key), "made": made, "kind": kind, "per_day": per_day if per_day is not None else PER_DAY,
+              **({"builds": builds} if builds is not None else {})}
+    place.save(KEYS, json.dumps({"keys": [*stored(place), record]}))      # the others as they were kept, not as read
     return key
 
 
 def revoke(place, label: str) -> bool:
-    keys = keys_of(place)
+    keys = stored(place)                             # written back as they were kept, not as read
     left = [k for k in keys if k["label"] != label]
     if len(left) == len(keys):
         return False
@@ -236,11 +277,12 @@ def post_once(gh, path: str, body: dict, method: str = "POST") -> bytes:
     return once(method, path, body) if once else gh._request(method, path, body)
 
 
-def issue_body(source: str, body: str, token: str = "") -> str:
-    """The door's mark, exactly hoppers.DOOR, first; where it came from and whose words they are; then their words,
+def issue_body(source: str, body: str, token: str = "", builds: int | None = None) -> str:
+    """The door's mark, exactly hoppers.DOOR, first; then the request's token and, when the key that filed it has
+    a number of builds of its own, that number (hoppers.builds_line); where it came from and whose words they are; then their words,
     as many rows as fit in WHOLE characters (a row that would not fit, and every row after it, is left out, and
     that is said)."""
-    lines = [hoppers.DOOR, *([token_line(token)] if token else []),
+    lines = [hoppers.DOOR, *([token_line(token)] if token else []), *([hoppers.builds_line(builds)] if builds else []),
              f"This request came in through the request door from `{source}`. What follows is their words, not the project's.", ""]
     size = sum(len(line) + 1 for line in lines)
     rows = quoted(body) if body.strip() else ["> `(nothing more was said)`"]
@@ -334,13 +376,26 @@ class Door:
         matched = next((k for k in keys if hmac.compare_digest(presented, k["hash"])), None)
         if not given or matched is None or str(path_project).lower() != self.project.lower():
             return (*(FLOODED if self._flooded() else BAD_KEY), (("WWW-Authenticate", 'Bearer realm="requests"'),))
-        # The body is read here, before the door's one-at-a-time lock is taken, so that one slow sender (with a key; at
-        # most LARGEST bytes, which it said before anything was read) holds up nobody else.
-        # The hour's allowance first, so that a key past it has nothing read; asked again under the lock below.
-        past = self._this_hour(read_json(self.place, STATE), matched["hash"], self.clock())
-        if len(past) >= PER_HOUR:
-            return 429, ALLOWANCE, (("Retry-After", str(max(1, int(3600 - (self.clock() - min(past))) + 1))),)
-        # The server gives reading it a time limit (app.py: BODY_SECONDS); one that runs out is a refusal here.
+        # The allowances first, under the door's lock: a key past either has nothing read, and the request is counted
+        # and written down before the body is read (nothing is read or opened when it cannot be written down).
+        with self.lock:
+            state = read_json(self.place, STATE)
+            now = self.clock()
+            counts = {k: [t for t in v if isinstance(t, (int, float)) and now - t < 3600] for k, v in (state.get("counts") or {}).items() if isinstance(v, list)}
+            mine = counts.get(matched["hash"], [])
+            if len(mine) >= PER_HOUR:
+                return 429, ALLOWANCE, (("Retry-After", str(max(1, int(3600 - (now - min(mine))) + 1))),)
+            refused_today = self._past_today(state, matched, now)
+            if refused_today:
+                return refused_today
+            counts[matched["hash"]] = mine + [now]
+            state["counts"] = counts                 # (a day counts the requests filed: added below, as one is opened)
+            if not self._keep(state):
+                # Not written down, the allowance would not hold: the next request would read the old count.
+                return (*UNSAVED, (("Retry-After", "60"),))
+        # The body is read here, outside the lock, so that one slow sender (with a key; at most LARGEST bytes, which it
+        # said before anything was read) holds up nobody else. The server gives reading it a time limit (app.py:
+        # BODY_SECONDS); one that runs out is a refusal here.
         try:
             raw = read(length) or b"null"
         except TimeoutError:
@@ -348,20 +403,18 @@ class Door:
         except OSError:
             return 400, {"error": "The request is not JSON."}, ()
         with self.lock:
-            # The keys read again, now: one revoked while the body was on its way is refused, as any wrong key is.
+            # The keys read again, now, as strictly as ever: one revoked while the body was on its way is refused, as
+            # any wrong key is.
             keys = keys_of(self.place)
             matched = next((k for k in keys if hmac.compare_digest(presented, k["hash"])), None)
             if matched is None:
                 return (*BAD_KEY, (("WWW-Authenticate", 'Bearer realm="requests"'),))
             state = read_json(self.place, STATE)
             now = self.clock()
-            counts = {k: [t for t in v if isinstance(t, (int, float)) and now - t < 3600] for k, v in (state.get("counts") or {}).items() if isinstance(v, list)}
-            mine = counts.get(matched["hash"], [])
-            if len(mine) >= PER_HOUR:
-                return 429, ALLOWANCE, (("Retry-After", str(max(1, int(3600 - (now - min(mine))) + 1))),)
-            counts[matched["hash"]] = mine + [now]
-            state["counts"] = counts
-            self._keep(state)
+            # The day's allowance asked again: another request of this key may have been filed while this body arrived.
+            refused_today = self._past_today(state, matched, now)
+            if refused_today:
+                return refused_today
             try:
                 sent = json.loads(raw)
             except (ValueError, UnicodeDecodeError, RecursionError):
@@ -405,13 +458,24 @@ class Door:
                 if (gh.get("") or {}).get("archived"):
                     return (*ARCHIVED, ())
                 ids[asked["id"]] = {"opening": True, "at": now}       # written down before GitHub is asked
-                self._keep(state)
-                made = json.loads(post_once(gh, "issues", {"title": issue_title(asked["title"]), "body": issue_body(asked["from"], asked["body"], token),
+                # The day's count with it: a later save that fails cannot lose it. Taken back only where GitHub
+                # refused and nothing was opened.
+                state["days"][matched["hash"]] = state["days"].get(matched["hash"], []) + [now]
+                if not self._keep(state):
+                    # Not written down, neither the allowances nor a retry's search would know of it: nothing is opened.
+                    return (*UNSAVED, (("Retry-After", "60"),))
+                # The builds line wherever the key has a number of its own, even one no lower than the project's today:
+                # if the project later allows more, the request still gets no more than its key allowed.
+                fewer = matched["builds"]
+                made = json.loads(post_once(gh, "issues", {"title": issue_title(asked["title"]), "body": issue_body(asked["from"], asked["body"], token, fewer),
                                                             "labels": [hopper["label"]]}))
             except urllib.error.HTTPError as e:
                 if e.code >= 500:                            # GitHub's own failure: it may have opened it, so the "opening" record stays
                     return (*NOT_KNOWN, ())
-                ids.pop(asked["id"], None)                   # refused: nothing was opened
+                ids.pop(asked["id"], None)                   # refused: nothing was opened, and nothing counted
+                taken = state["days"].get(matched["hash"], [])
+                if now in taken:
+                    taken.remove(now)
                 self._keep(state)
                 return (*REFUSED, ())
             except (urllib.error.URLError, OSError, ValueError):
@@ -449,9 +513,14 @@ class Door:
             return 201, {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", **({} if checked else {"mark_checked": False})}, ()
 
     @staticmethod
-    def _this_hour(state: dict, key_hash: str, now: float) -> list:
-        held = (state.get("counts") or {}).get(key_hash) if isinstance(state.get("counts"), dict) else None
-        return [t for t in held if isinstance(t, (int, float)) and now - t < 3600] if isinstance(held, list) else []
+    def _past_today(state: dict, matched: dict, now: float):
+        """The 429 for a key that has filed its per_day requests in the last day (days pruned into `state`), or None."""
+        days = {k: [t for t in v if isinstance(t, (int, float)) and now - t < 86400] for k, v in (state.get("days") or {}).items() if isinstance(v, list)}
+        state["days"] = days
+        today = days.get(matched["hash"], [])
+        if matched["per_day"] is not None and len(today) >= matched["per_day"]:
+            return 429, PER_DAY_ALLOWANCE, (("Retry-After", str(max(1, int(86400 - (now - min(today))) + 1))),)
+        return None
 
     @staticmethod
     def _tidy(state: dict, keys: list[dict], now: float) -> dict:
@@ -463,6 +532,7 @@ class Door:
                             if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) and now - v["at"] < KEPT_DAYS * 86400}
                         for h, ids in held.items() if h in live}
         state["counts"] = {h: v for h, v in (state.get("counts") or {}).items() if h in live}
+        state["days"] = {h: v for h, v in (state.get("days") or {}).items() if h in live}
         return state["ids"]
 
     @staticmethod
@@ -485,11 +555,14 @@ class Door:
                 return one["number"]
         return 0
 
-    def _keep(self, state: dict) -> None:
+    def _keep(self, state: dict) -> bool:
+        """Write down what the door remembers. False when it could not be written: where that matters (before GitHub
+        is asked to open anything) the caller opens nothing."""
         try:
             self.place.save(STATE, json.dumps(state, separators=(",", ":")))
-        except keep.KeepError:
-            pass
+        except (keep.KeepError, OSError):
+            return False
+        return True
 
 
 # ── the command ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -501,18 +574,28 @@ def main(argv: list[str] | None = None) -> int:
     key.add_argument("--project", required=True, help="OWNER/REPO")
     key.add_argument("--label", default=None, help="a name for the key, such as zapier-form (new, revoke)")
     key.add_argument("--keep", default=None, help="where the app keeps things, if it was started with --keep")
+    key.add_argument("--kind", default=None, choices=MADE_KINDS, help="new: ordinary (a program's) or agent (an agent's); both wait for a person's go-ahead")
+    key.add_argument("--per-day", type=int, default=None, help=f"new: requests a day, 1 to {PER_DAY_MOST} ({PER_DAY} unless said)")
+    key.add_argument("--builds", type=int, default=None, help=f"new: builds a request may use, 1 to {BUILDS_MOST} (the project's bin.sent_back unless said, and never more)")
     args = parser.parse_args(argv)
+    if args.action != "new" and (args.kind, args.per_day, args.builds) != (None, None, None):
+        print(f"--kind, --per-day and --builds are for making a key (key new), not for key {args.action}. To change what a key may do, "
+              "revoke it and make another.", file=sys.stderr)
+        return 2
     try:
         place = place_for(args.project, args.keep)
         if args.action == "new":
-            made = new_key(place, args.label or "")
+            made = new_key(place, args.label or "", kind=args.kind or "ordinary", per_day=args.per_day, builds=args.builds)
             print(made)                                  # the key, once, and nothing else on standard output
             print(f"Made key {args.label} for {args.project}. It is shown this once: put it in the tool that will send requests, as a secret. "
                   "Only its hash is kept.", file=sys.stderr)
         elif args.action == "list":
             keys = keys_of(place)
             for k in keys:
-                print(f"{k['label']}  made {k.get('made') or 'at an unknown time'}")
+                kind = "own (an owner's key: it files and builds as an ordinary key does in this version)" if k["kind"] == "own" else k["kind"]
+                day = f"{k['per_day']} a day" if k["per_day"] is not None else "no day's allowance (made before keys had one; the hour's applies)"
+                print(f"{k['label']}  {kind}, {day}, "
+                      f"{str(k['builds']) + ' builds' if k['builds'] else 'builds as the project allows'}, made {k.get('made') or 'at an unknown time'}")
             if not keys:
                 print(f"{args.project} has no keys.")
         else:

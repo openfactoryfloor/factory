@@ -34,10 +34,19 @@ prints the key, once, on a line of its own: `off_intake_` and 43 more characters
 | Command | What it does |
 |---|---|
 | `key new --project OWNER/REPO --label NAME` | Makes a key and prints it once. Only its SHA-256 hash is kept |
-| `key list --project OWNER/REPO` | The keys' labels and when they were made. Never a key |
+| `key new ... --kind agent --per-day N --builds N` | The same, with what the key may do (below) |
+| `key list --project OWNER/REPO` | The keys' labels, kinds, limits, and when they were made. Never a key |
 | `key revoke --project OWNER/REPO --label NAME` | Removes it. It is refused from the next request on |
 
 Give `--keep PLACE` to each if the app is started with `--keep`. Keys are kept in the app's cache directory, or the place `--keep` names, through the same interface as everything else the app keeps.
+
+**What a key may do** is set when it is made, and only then: to change it, revoke the key and make another. `key list` and `key revoke` refuse these three options.
+
+- `--kind`: `ordinary` (a program's: the default) or `agent` (an agent's). Both file requests that wait for a person's go-ahead, and nothing more.
+- `--per-day`: how many requests it may file in a day, 1 to 100; 10 unless said. A request refused for what it sent does not count. A key made before keys had this has no day's allowance, only the hour's, as before; `key list` says so.
+- `--builds`: how many builds the builder may spend on one of its requests, the first and each new version after a send-back, 1 to 20. Without it, the project's own `bin.sent_back`. It can only make that number smaller: the door writes it in the issue as a hidden line (even when it is no lower than `bin.sent_back` today, so that raising that later gives the request no more than its key allowed), and the builder takes the smallest of that line and `bin.sent_back`, so a line typed or edited in can only stop builds sooner. A change sent back after its last allowed build is given the bin's label, with a comment saying the key's limit was reached and what a person can do: close it, build on it by hand, or file the request again. The run that finds it goes on to build what it otherwise would.
+
+A key's record is read strictly, never as more than it says: a kind other than exactly `ordinary`, `agent` or `own` is ordinary (`own` files and builds as an ordinary key does: in this version nothing that files or builds acts on it, as `key list` shows); a `per_day` or `builds` that is there but not a whole number in range is the default; and a record with no `per_day` at all is a key made before keys had one (above). **Whoever can write where the keys are kept can now change what a key may do, not only add one:** keep that place as you keep the keys.
 
 A key is 256 random bits, so nobody can guess one, and its SHA-256 hash is all that is kept: a slow hash protects passwords people choose, and adds nothing here. A key is compared in constant time, and the keys are read afresh on every request, so a revoked key stops working at once.
 
@@ -76,13 +85,15 @@ Every answer is JSON:
 | 413 | The request is too large, or does not say its size. | More than 512 KiB, or no `Content-Length`. Refused before it is read |
 | 408 | The request's body did not all arrive in time, so nothing was opened. Send it again. | The body must all arrive within 30 seconds of the request, however it is sent. The key is read again once it has: a key revoked meanwhile is refused |
 | 429 | This key has made its allowance of requests for the hour. Try again later. | 30 a key an hour. `Retry-After` says in how many seconds |
+| 429 | This key has made its allowance of requests for the day. Try again later. | The key's `--per-day` requests filed in the last 24 hours. `Retry-After` says in how many seconds |
 | 429 | Too many refused requests. Try again in a minute. | More than 60 refused keys in a minute |
+| 503 | The request door cannot write down what it is asked just now, so it opened nothing. Try again shortly. | What the door keeps beside the keys could not be written. Without it neither allowance would hold, so nothing is opened. `Retry-After: 60` |
 | 500 | Something went wrong here, so it is not known whether the issue was opened. Look on GitHub before asking again. | |
 | 502 | GitHub refused to open the issue, so nothing was opened. | |
 | 502 | GitHub did not keep the request's mark, so the issue was closed and nothing waits. Nothing more was opened. | Read back after opening, the issue did not carry the door's mark |
 | 504 | GitHub did not answer in time: it is not known whether the issue was opened. Look on GitHub before asking again. | |
 
-The checks are made in this order: the door is open here; the size; the key; the key's allowance; what was sent; asked before; the hopper; the project. A caller without a valid key learns nothing about which projects or hoppers there are. Behind a proxy the app cannot tell callers apart by address, so refused keys are counted for the whole server; at 256 bits, a key cannot be guessed anyway.
+The checks are made in this order: the door is open here; the size; the key; the key's allowances (the hour's, then the day's); what was sent; asked before; the hopper; the project. A caller without a valid key learns nothing about which projects or hoppers there are. Behind a proxy the app cannot tell callers apart by address, so refused keys are counted for the whole server; at 256 bits, a key cannot be guessed anyway.
 
 **Asked twice, opened once.** The ids each key has sent are kept beside the keys, so they hold across a restart, and requests go through the door one at a time, so two identical requests sent together open one issue. If that issue has since been closed or deleted, the same `id` still answers with it: send a new `id` to file it again.
 

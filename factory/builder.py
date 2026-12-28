@@ -118,8 +118,8 @@ NOT_TOUCHED = "Do not touch anything under .github/ or the file factory.yml."
 DOOR_RULE = ("This request came in through the project's request door, so do not touch the instructions agents and tools read either: "
              "anything named AGENTS.md, AGENTS.override.md, CLAUDE.md, CLAUDE.local.md, GEMINI.md, .cursorrules, .windsurfrules, .clinerules "
              "or .mcp.json, or under a folder named .claude, .cursor, .codex, .gemini, .windsurf, .roo, .continue or .clinerules, in any "
-             "folder{added}, or the review standard ({standard}). A change to any of them is refused and comes to nothing. You may update the "
-             "README or CONTRIBUTING where the request needs it; a person then merges the change.")
+             "folder{added}, or the review standard ({standard}). A change to any of them is refused and comes to nothing. You may update a "
+             "README or CONTRIBUTING file, in any folder, where the request needs it; a person then merges the change.")
 
 
 def system_for(cfg: dict, hopper: str | None = None, door: bool = False) -> str:

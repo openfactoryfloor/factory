@@ -314,6 +314,21 @@ class Jobs(unittest.TestCase):
         said = [w for w in self.hub.wrote if w[0] == "POST" and w[1] == f"issues/{self.number}/comments"]
         self.assertEqual(len(said), 1)
 
+    def test_what_was_said_cancelled_is_forgotten_with_the_ids(self):
+        self.door._close_all(self.hub, {"builder": {}}, dict(self.hub.issues[self.number]), self.number)
+        self.assertIn(self.number, self.door._said_cancelled)
+        self.clock[0] += intake.KEPT_DAYS * 86400 + 1
+        self.hub.issues[998] = {**self.hub.issues[self.number], "number": 998, "state": "open"}
+        self.door._close_all(self.hub, {"builder": {}}, dict(self.hub.issues[998]), 998)
+        self.assertNotIn(self.number, self.door._said_cancelled)                    # past KEPT_DAYS: gone
+        self.assertIn(998, self.door._said_cancelled)
+        from unittest import mock
+        with mock.patch.object(intake, "SAID_MOST", 3):
+            for n in range(900, 906):
+                self.hub.issues[n] = {**self.hub.issues[self.number], "number": n, "state": "open"}
+                self.door._close_all(self.hub, {"builder": {}}, dict(self.hub.issues[n]), n)
+        self.assertLessEqual(len(self.door._said_cancelled), 3)                       # and bounded
+
     def test_done_is_never_cancelled(self):
         self.hub.built(self.number, state="closed", merged=True)
         self.assertEqual(self.ask(cancel=True)[:2], intake.DONE)

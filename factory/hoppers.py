@@ -243,7 +243,6 @@ AGENT_FILES = ("agents.md", "agents.override.md", "claude.md", "claude.local.md"
 AGENT_FOLDERS = (".claude", ".cursor", ".codex", ".gemini", ".windsurf", ".roo", ".continue", ".clinerules")
 AGENT_NAME = re.compile(r"[A-Za-z0-9._-]{1,60}")
 AGENT_NAMES_MOST = 20
-DOC_ENDINGS = ("", ".md", ".markdown", ".rst", ".txt")
 
 
 def standard_path(cfg: dict | None) -> str:
@@ -283,16 +282,11 @@ def agent_names_added(cfg: dict | None) -> list[str]:
 
 
 def read_by_a_person(path: str) -> bool:
-    """Is `path` the project's README (at the top) or CONTRIBUTING (at the top, or in .github/ or docs/), with any of
-    DOC_ENDINGS, in any letter case? A change built from a request door brief may change one (a brief may rightly say
-    "and document it"), but such a change always waits for a person to merge it (merger.door_holds): these steer later
-    builds only once merged, and a person reads every change to them before that."""
-    lower = path.lower()
-    folder, _, name = lower.rpartition("/")
-    for stem, where in (("readme", ("",)), ("contributing", ("", ".github", "docs"))):
-        if folder in where and any(name == stem + ending for ending in DOC_ENDINGS):
-            return True
-    return False
+    """Is `path` a README or CONTRIBUTING file: any file whose name begins with README or CONTRIBUTING, in any letter
+    case, with any ending, in any folder? A change built from a request door brief may change one (a brief may rightly
+    say "and document it"), but such a change always waits for a person to merge it (merger.door_holds): these steer
+    later builds only once merged, and a person reads every change to them before that."""
+    return path.lower().rpartition("/")[2].startswith(("readme", "contributing"))
 
 
 def merges_itself(issue: dict | None) -> bool:

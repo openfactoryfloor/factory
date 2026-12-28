@@ -70,6 +70,7 @@ REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,100}")
 HOPPER_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")
 JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")
+SAID_MOST = 10_000                # requests remembered as said "Cancelled" on, at most (the newest)
 LIMIT_SECONDS = 60                # how long one reading of the builder's limits answers every ask (_builder_limit)
 ASKS_PER_HOUR = 120              # times one key may ask about, or cancel, its requests in an hour
 BUILDER_WORKFLOW = "factory-builder.yml"     # the builder starter's file name, whose runs are named by item (run-name)
@@ -393,9 +394,8 @@ class Door:
 
     def __init__(self, project: str, place=None, hosted: bool = False, clock=time.time):
         self.project, self.place, self.hosted, self.clock = project, place, hosted, clock
-        # (re-entrant: filing an owner's request, which holds it, asks the builder's limits, which take it briefly)
-        self.lock, self.refused = threading.RLock(), []     # refused: when keys were refused lately (FLOOD)
-        self._said_cancelled: set[int] = set()              # requests this server has said "Cancelled" on (_close_all)
+        self.lock, self.refused = threading.Lock(), []      # refused: when keys were refused lately (FLOOD)
+        self._said_cancelled: dict[int, float] = {}         # requests this server has said "Cancelled" on, and when (_close_all)
         self._limit = None                                   # (when, the builder's limit then): _builder_limit
 
     def _flooded(self) -> bool:
@@ -450,6 +450,9 @@ class Door:
             return (*SLOW, ())
         except OSError:
             return 400, {"error": "The request is not JSON."}, ()
+        # For an owner's key, the builder's own limits are read now, before the lock: that reading may take many GitHub
+        # reads (once a minute: _builder_limit), and nobody else's filing or asking waits for it.
+        limit = self._builder_limit(projects.hubs[self.project], projects) if matched["kind"] == "own" else None
         with self.lock:
             # The keys read again, now, as strictly as ever: one revoked while the body was on its way is refused, as
             # any wrong key is.
@@ -571,10 +574,10 @@ class Door:
             said = {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", **({} if checked else {"mark_checked": False})}
             if matched["kind"] == "own":
                 said["kind"] = "own"
-                said.update(self._go_ahead(gh, back if checked else None, number, go, given, hopper, repo, projects))
+                said.update(self._go_ahead(gh, back if checked else None, number, go, given, hopper, repo, limit))
             return 201, said, ()
 
-    def _go_ahead(self, gh, back: dict | None, number: int, go: str, given: bool, hopper: dict, repo: dict, projects=None) -> dict:
+    def _go_ahead(self, gh, back: dict | None, number: int, go: str, given: bool, hopper: dict, repo: dict, limit: str | None = None) -> dict:
         """For an owner's request: whether it has the go-ahead (read back, as the mark is), and whether the builder was
         started for it. Fails towards waiting: a label that did not take, or a start that was refused, leaves it filed
         and waiting for the daily run, and says so."""
@@ -591,7 +594,6 @@ class Door:
                     "why": f"GitHub did not keep the go-ahead label `{go}` (does the label exist?), so it waits for a person's go-ahead like any request"}
         # The builder's own limits first (the reading kept for a minute, _builder_limit): a run started when it would
         # start nothing new is a billed run for nothing.
-        limit = self._builder_limit(gh, projects) if projects is not None else None
         if limit is None:
             return {"go_ahead": True, "started": False, "why": "whether the builder would start anything now could not be read, so its next run takes it up"}
         if limit:
@@ -867,8 +869,11 @@ class Door:
         if issue.get("state") != "closed":
             post_once(gh, f"issues/{number}", {"state": "closed", "state_reason": "not_planned"}, method="PATCH")
             with self.lock:                          # two cancels of one request at the same moment: one comment
-                said = number in self._said_cancelled
-                self._said_cancelled.add(number)
+                now = self.clock()
+                kept = {n: t for n, t in self._said_cancelled.items() if now - t < KEPT_DAYS * 86400}       # (as long as the ids are kept)
+                said = number in kept
+                kept[number] = kept.get(number, now)
+                self._said_cancelled = dict(sorted(kept.items(), key=lambda nt: nt[1])[-SAID_MOST:])
             if not said:
                 try:
                     post_once(gh, f"issues/{number}/comments", {"body": "**Cancelled** by whoever filed it, through the request door."})

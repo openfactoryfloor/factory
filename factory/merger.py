@@ -42,7 +42,7 @@ It sets one only when all of these hold, each read now:
     change in the bin is a person's;
   - for a pull request from this repository's `factory/item-N` branch, issue N can be read, and where it came through
     the request door it carries exactly the door's "merges itself" line (door_holds; hoppers.merges_itself), and the
-    files GitHub lists for it can all be read and include neither the README nor CONTRIBUTING (hoppers.read_by_a_person);
+    files GitHub lists for it can all be read and include no README or CONTRIBUTING file (hoppers.read_by_a_person);
   - the factory file's `hoppers` and `bin`, where there, can be used (hoppers.settings): where not, whether it is in
     the bin is not known, and nothing is set. A factory file with neither has no bin.
 

@@ -179,6 +179,28 @@ class OwnKeys(unittest.TestCase):
             code, body, projects = self.file(key, request_id="u-1")
         self.assertEqual((body["started"], projects.hubs[PROJECT].started), (False, []))
 
+    def test_the_builders_limits_are_read_before_the_lock_so_nobody_else_waits_for_them(self):
+        import threading
+        import time
+        key, other = intake.new_key(self.place, "mine", kind="own"), intake.new_key(self.place, "form")
+        going, release = threading.Event(), threading.Event()
+
+        def slow(*a, **k):
+            going.set()
+            release.wait(5)
+            return {"why": "", "limit": False}
+        self.assertIsInstance(self.door.lock, type(threading.Lock()))                  # a plain lock again
+        with mock.patch.object(builder, "pick", slow):
+            self.clock[0] += intake.LIMIT_SECONDS + 1
+            owner = threading.Thread(target=self.file, args=(key,), kwargs={"request_id": "slow"})
+            owner.start()
+            self.assertTrue(going.wait(5))                                              # the owner's filing is reading the limits
+            started = time.monotonic()
+            self.assertEqual(self.file(other, request_id="meanwhile")[0], 201)         # another key files meanwhile
+            self.assertLess(time.monotonic() - started, 2)
+            release.set()
+            owner.join(5)
+
     def test_typed_lines_start_nothing(self):
         typed = "\n".join([hoppers.DOOR, hoppers.KIND_LINE.format(kind="own"), hoppers.MERGES_ITSELF, "> `words`"])
         self.assertEqual(hoppers.may_start({"body": typed, "labels": [{"name": "bug"}]}, {"pick_up": "agent"}, {"go": "factory-go", "at_once": 1},
@@ -244,11 +266,13 @@ class WhoMerges(unittest.TestCase):
 class WhatItMayNotTouch(unittest.TestCase):
     REFUSED = ["AGENTS.md", "src/AGENTS.md", "AGENTS.override.md", "claude.md", "lib/CLAUDE.md", "CLAUDE.local.md", "web/GEMINI.md", ".cursorrules",
                "a/.mcp.json", ".windsurfrules", "x/.clinerules", ".claude/settings.json", "x/.Claude/hooks.py", ".cursor/rules/a.mdc",
-               ".codex/config.toml", "pkg/.gemini/settings.json", "docs/REVIEW_STANDARD.md", "docs/review_standard.md"]
+               ".codex/config.toml", "pkg/.gemini/settings.json", "docs/REVIEW_STANDARD.md", "docs/review_standard.md",
+               ".clinerules/a.md", "x/.CLINERULES/rules.md", ".windsurf/rules/r.md", ".roo/rules.md", "app/.continue/config.json",
+               "agents.md/notes.txt", "a/CLAUDE.md/b"]
     READ_BY_A_PERSON = ["README", "README.md", "readme.RST", "Readme.txt", "README.markdown", "CONTRIBUTING", "CONTRIBUTING.md",
-                        ".github/CONTRIBUTING.md", "docs/Contributing.rst", "contributing.markdown"]
-    NEITHER = ["src/README.md", "docs/README.md", "lib/contributing.md", "src/app.py", "docs/guide.md", "notes/agents.md.txt", "README.html",
-               "READMEs.md", "claude/settings.json"]
+                        ".github/CONTRIBUTING.md", "docs/Contributing.rst", "contributing.markdown", "src/README.md", "docs/api/README.adoc",
+                        "lib/contributing.md", "README.org", "README.html", "READMEs.md", "pkg/Readme-old.txt"]
+    NEITHER = ["src/app.py", "docs/guide.md", "notes/agents.md.txt", "claude/settings.json", "docs/read_me.md", "MY_README.md", "readme/notes.txt"]
 
     def test_the_two_lists_in_any_letter_case(self):
         for path in self.REFUSED:
@@ -267,6 +291,17 @@ class WhatItMayNotTouch(unittest.TestCase):
                 self.assertTrue(builder.guidance("rules/standard.md", {"review": {"standard": named}}))
         self.assertTrue(builder.guidance("./AGENTS.md", {}))
 
+    def test_a_project_may_add_names_strictly_read(self):
+        from factory import config
+        added = config.parse(RULED.replace("  go: factory-go\n", "  go: factory-go\n  agent_files: [.aider.conf.yml, .Junie]\n"))
+        self.assertTrue(builder.guidance("src/.aider.conf.yml", added))
+        self.assertTrue(builder.guidance(".junie/guidelines.md", added))
+        self.assertFalse(builder.guidance("src/.aider.conf.yml", config.parse(RULED)))
+        self.assertIn("nor anything named .aider.conf.yml, .junie", builder.system_for(added, None, door=True))
+        for bad in ("[a/b]", "[..]", "x", "[1]", "[" + ", ".join(f"n{i}" for i in range(21)) + "]", "['a b']"):
+            with self.subTest(bad=bad), self.assertRaises(hoppers.HopperError):
+                hoppers.settings(config.parse(RULED.replace("  go: factory-go\n", f"  go: factory-go\n  agent_files: {bad}\n")))
+
     def test_a_door_item_or_one_that_cannot_be_read_keeps_off_it_and_an_ordinary_one_does_not(self):
         import subprocess
         self.assertTrue(builder.door_item({"body": hoppers.DOOR + "\n> `x`"}))
@@ -284,7 +319,8 @@ class WhatItMayNotTouch(unittest.TestCase):
 
     def test_the_model_is_told_for_a_door_item_and_only_then(self):
         told = builder.system_for({}, None, door=True)
-        for name in ("AGENTS.md", "CLAUDE.md", ".claude/", ".codex/", "docs/REVIEW_STANDARD.md", "You may update the README or CONTRIBUTING"):
+        for name in ("AGENTS.md", "CLAUDE.md", ".claude", ".codex", ".windsurf", ".roo", ".continue", ".clinerules", "docs/REVIEW_STANDARD.md",
+                     "You may update a README or CONTRIBUTING file, in any folder"):
             self.assertIn(name, told)
         self.assertEqual(builder.system_for({}, None, door=False), builder.system({}, None))
         self.assertIn("rules/standard.md", builder.system_for({"review": {"standard": "./rules/standard.md"}}, None, door=True))
@@ -322,6 +358,8 @@ class AReadmeChangeWaitsForAPerson(unittest.TestCase):
                 self.assertEqual(asker.did("enable"), [])
                 self.assertIn("This waits for a person to merge it.", gh.posted[0][2]["body"])
         said, gh, _, asker = self.run_with([{"filename": "src/a.py"}, {"filename": "docs/README.md"}])
+        self.assertIn("changes docs/README.md", said)                                           # in any folder
+        said, gh, _, asker = self.run_with([{"filename": "src/a.py"}, {"filename": "docs/guide.md"}])
         self.assertNotEqual(asker.did("enable"), [])                                            # neither file: as the key says
 
     def test_not_asked_of_a_change_that_did_not_come_through_the_door(self):

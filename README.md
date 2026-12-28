@@ -56,6 +56,8 @@ Most people will set this up with an agent. Two guides are written for that, and
 
 A project whose product is documents (policies, articles, guides) rather than software can run them down the same line: [documents](docs/DOCUMENTS.md) says the three things to set, the most important being to keep Markdown that is the product reviewed.
 
+Writing with T3 Code, or another app that drives coding agents? [Using Open Factory Floor with T3 Code](docs/T3_CODE.md) says the one thing to do: have the factory's paragraph for agents ([starter/AGENTS.md](starter/AGENTS.md)) in your project.
+
 Every `.venv/bin/python -m factory...` command on this page runs from the top of a clone of this repository, with Python 3.13, 3.14 or 3.15 (which Python, and what an older one shows: [setup guide, step 2](docs/SETUP.md#step-2-pick-the-open-factory-floor-version)) and the dependency in an environment of its own:
 
 ```

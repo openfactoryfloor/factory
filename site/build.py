@@ -76,7 +76,7 @@ DRAFT_NOTICE = ('<div class="wrap"><aside class="note" id="draft" aria-labelledb
 # How the guides are grouped on the index, in order. A guide in docs/ that is named nowhere here is still built,
 # and listed under "More": a new guide is never left off the site.
 GROUPS = [
-    ("Start here", ["overview", "readiness", "your-own-parts", "setup", "setup-release", "documents"]),
+    ("Start here", ["overview", "readiness", "your-own-parts", "setup", "setup-release", "documents", "t3-code"]),
     ("On the line", ["review-standard", "automatic-reviewer", "judge", "merging", "release-gate", "release", "batching", "watch", "unattended"]),
     ("Before the line", ["hoppers", "feeding-a-hopper", "requests", "hopper-review", "builder", "learning-from-send-backs"]),
     ("Seeing how it is going", ["app", "themes", "status", "record-page", "events", "cost", "connector", "api"]),

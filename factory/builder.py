@@ -227,13 +227,13 @@ def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None, limits:
     doing, most = found["builder"]["in_progress"], found["builder"]["at_once"]
     if limits and found["builder"]["stopped"]:
         n = len(found["builder"]["stuck"])
-        return {"why": f"no new item is started: {n} of the builder's items are in the bin, for a person (builder.stuck_most is {found['builder']['stuck_most']})"}
+        return {"why": f"no new item is started: {n} of the builder's items are in the bin, for a person (builder.stuck_most is {found['builder']['stuck_most']})", "limit": True}
     if limits and found["builder"]["waiting_full"]:
         n = len(found["builder"]["for_merging"])
         return {"why": f"no new item is started: {n} built changes have passed and wait only for a person to merge them, "
-                       f"more than builder.waiting_most ({found['builder']['waiting_most']})"}
+                       f"more than builder.waiting_most ({found['builder']['waiting_most']})", "limit": True}
     if limits and len(doing) >= most:
-        return {"why": f"{len(doing)} item{'s are' if len(doing) != 1 else ' is'} in progress already, and {most} at a time is the limit"}
+        return {"why": f"{len(doing)} item{'s are' if len(doing) != 1 else ' is'} in progress already, and {most} at a time is the limit", "limit": True}
     ready = {i["number"]: h["id"] for h in found["hoppers"] for i in h["waiting"] if i["start"] and not i["building"]}
     number = only if only is not None else found["builder"]["next"]
     if number is None or number not in ready:

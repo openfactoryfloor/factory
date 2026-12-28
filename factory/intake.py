@@ -70,6 +70,7 @@ REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,100}")
 HOPPER_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")
 JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")
+LIMIT_SECONDS = 60                # how long one reading of the builder's limits answers every ask (_builder_limit)
 ASKS_PER_HOUR = 120              # times one key may ask about, or cancel, its requests in an hour
 BUILDER_WORKFLOW = "factory-builder.yml"     # the builder starter's file name, whose runs are named by item (run-name)
 KEYS = "intake-keys.json"
@@ -380,6 +381,7 @@ class Door:
     def __init__(self, project: str, place=None, hosted: bool = False, clock=time.time):
         self.project, self.place, self.hosted, self.clock = project, place, hosted, clock
         self.lock, self.refused = threading.Lock(), []      # refused: when keys were refused lately (FLOOD)
+        self._limit = None                                   # (when, the builder's limit then): _builder_limit
 
     def _flooded(self) -> bool:
         now = self.clock()
@@ -629,36 +631,43 @@ class Door:
             request_id = next((i for i, v in filed.items() if isinstance(v, dict) and v.get("n") == number), None)
             if request_id is None:
                 return refused()                     # not a request this key filed (or remembered): as a wrong key
-            gh = projects.hubs[self.project]
-            try:
-                me = str(((projects.login() or {}) if hasattr(projects, "login") else {}).get("login") or "")
-            except Exception:                        # noqa: BLE001
-                me = ""
-            if not me:
-                return (*NO_ACCOUNT, ())
-            try:
-                issue = gh.get(f"issues/{number}")
-            except urllib.error.HTTPError as e:
-                return (*(GONE if e.code in (404, 410) else UNREADABLE), ())
-            except Exception:                        # noqa: BLE001
-                return (*UNREADABLE, ())
-            if not self._own(issue, request_token(matched["hash"], request_id), me):
-                return (*GONE, ())
-            try:
-                wanted = hoppers.settings(projects._config(self.project)) or {}
-            except Exception:                        # noqa: BLE001
-                return (*UNUSABLE, ())
-            try:
-                if cancel:
-                    answer = self._cancel(gh, wanted, issue, number, matched, filed[request_id])
-                    if answer[0] == 200:
-                        # The door's own record that it cancelled this request: what lets this key finish the cancel later.
-                        filed[request_id]["cancelled"] = now
-                        self._keep(state)
-                    return answer
-                return 200, self._status(gh, wanted, issue, number, projects), ()
-            except Exception:                        # noqa: BLE001  read part-way, before anything was written: nothing is guessed
-                return (*UNREADABLE, ())
+            record = dict(filed[request_id])
+        # The lock is held only for the key, the allowance and what the door remembers: GitHub is read without it, so a
+        # slow answer from GitHub holds up no filing.
+        gh = projects.hubs[self.project]
+        try:
+            me = str(((projects.login() or {}) if hasattr(projects, "login") else {}).get("login") or "")
+        except Exception:                        # noqa: BLE001
+            me = ""
+        if not me:
+            return (*NO_ACCOUNT, ())
+        try:
+            issue = gh.get(f"issues/{number}")
+        except urllib.error.HTTPError as e:
+            return (*(GONE if e.code in (404, 410) else UNREADABLE), ())
+        except Exception:                        # noqa: BLE001
+            return (*UNREADABLE, ())
+        if not self._own(issue, request_token(matched["hash"], request_id), me):
+            return (*GONE, ())
+        try:
+            wanted = hoppers.settings(projects._config(self.project)) or {}
+        except Exception:                        # noqa: BLE001
+            return (*UNUSABLE, ())
+        try:
+            if cancel:
+                answer = self._cancel(gh, wanted, issue, number, matched, record)
+                if answer[0] == 200:
+                    # The door's own record that it cancelled this request: what lets this key finish the cancel later.
+                    with self.lock:
+                        state = read_state(self.place)
+                        held = ((state or {}).get("ids") or {}).get(matched["hash"], {}).get(request_id) if state is not None else None
+                        if isinstance(held, dict):
+                            held["cancelled"] = now
+                            self._keep(state)
+                return answer
+            return 200, self._status(gh, wanted, issue, number, projects), ()
+        except Exception:                        # noqa: BLE001  read part-way, before anything was written: nothing is guessed
+            return (*UNREADABLE, ())
 
     def _own(self, issue, token: str, me: str) -> bool:
         """Is this the door's own issue for the request (see `job`)? An issue moved to another repository, a pull
@@ -737,16 +746,31 @@ class Door:
         if start and projects is not None:
             # Its hopper lets it start: the builder's own limits say whether it will now (at_once, the breaker, the
             # waiting brake), in the builder's own words, as it decides them.
-            from . import builder as building
-            try:
-                picked = building.pick(gh, projects._config(self.project), datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc), number)
-            except Exception:                        # noqa: BLE001  not known: said as its hopper's rule alone
-                picked = {}
-            if picked.get("why"):
-                why = f"its hopper lets it start, but the builder starts nothing now: {picked['why']}"
-            elif picked.get("item"):
-                why = "its hopper lets it start: the builder takes it up on its next run"
+            limit = self._builder_limit(gh, projects)
+            if limit:
+                why = f"its hopper lets it start, but the builder starts nothing new now: {limit}"
+            elif limit is not None:
+                why = "its hopper lets it start: the builder takes waiting items up oldest first, one a run"
         return {**answer, "status": "asked", "why": why}
+
+    def _builder_limit(self, gh, projects) -> str | None:
+        """Why the builder starts nothing new now (at_once, the breaker, the waiting brake: builder.pick's own words), ""
+        when nothing holds it, None when it cannot be told. That is a reading of the whole project, so it is made at most
+        once a LIMIT_SECONDS for every ask, and kept here (never for a key, never written down)."""
+        now = self.clock()
+        with self.lock:
+            kept = self._limit
+            if kept is not None and now - kept[0] < LIMIT_SECONDS:
+                return kept[1]
+        from . import builder as building
+        try:
+            picked = building.pick(gh, projects._config(self.project), datetime.datetime.fromtimestamp(now, datetime.timezone.utc))
+            said = picked["why"] if picked.get("limit") else ""
+        except Exception:                            # noqa: BLE001  not known: said as its hopper's rule alone
+            said = None
+        with self.lock:
+            self._limit = (now, said)
+        return said
 
     def _cancel(self, gh, wanted: dict, issue: dict, number: int, matched: dict, record: dict | None = None) -> tuple[int, dict, tuple]:
         """Cancel request `number`. An ordinary or agent key, only while it waits (no pull request built for it);

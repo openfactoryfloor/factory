@@ -68,16 +68,18 @@ HOPPER_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")
 KEYS = "intake-keys.json"
 STATE = "intake-state.json"
-LARGEST = 16 * 1024              # bytes of a request's body, refused before it is read
+LARGEST = 512 * 1024             # bytes of a request's body, refused before it is read: room for BODY characters at their largest
+                                 # (an emoji sent as JSON's two escapes is 12 bytes)
 TITLE = 200                      # characters of a title, on one line
-BODY = 8000                      # characters of a body
+BODY = 40_000                    # characters of a body (a brief); one that would not fit whole once quoted is refused too
 LINE = 280                       # characters of one quoted row: a longer line is cut into rows
-ROWS = 200                       # rows quoted at most
+ROWS = 1000                      # rows quoted at most
 WHOLE = 60_000                   # characters of the whole issue body at most: GitHub takes 65,536, so the mark is never cut off
 PER_HOUR = 30                    # requests one key may make in an hour
 FLOOD = 60                       # refused keys in a minute, after which a refusal is a 429 (only so that nothing is flooded)
 DUMMY = hashlib.sha256(b"not a key").hexdigest()
 KEPT_DAYS = 90                   # an id is remembered this long; a key's ids go when it is revoked
+CUT, TOO_LONG = hoppers.DOOR_CUT, hoppers.DOOR_TOO_LONG     # the door's words where it cut a request (the builder reads them too)
 
 HOSTED = (409, {"error": "Requests cannot be filed on a hosted floor yet: it has no access of its own to open them with."})
 OFF = (409, {"error": "This server only looks: it was not started to take requests (--intake)."})
@@ -164,7 +166,7 @@ def quoted(text: str) -> list[str]:
             rows.append("> " + leftovers.plain(line[:LINE]))
             line = line[LINE:]
     if len(every) > ROWS or len(rows) > ROWS:
-        return rows[:ROWS] + ["> `(the rest was cut: a request shows at most 200 rows)`"]
+        return rows[:ROWS] + [f"> `{CUT} {ROWS} rows)`"]
     return rows
 
 
@@ -195,11 +197,18 @@ def issue_body(source: str, body: str, token: str = "") -> str:
     rows = quoted(body) if body.strip() else ["> `(nothing more was said)`"]
     for n, row in enumerate(rows):
         if size + len(row) + 1 > WHOLE - 80:
-            lines.append("> `(the rest was too long to show here)`")
+            lines.append(f"> `{TOO_LONG}`")
             break
         lines.append(row)
         size += len(row) + 1
     return "\n".join(lines) + "\n"
+
+
+def whole(body: str) -> bool:
+    """Would this body be quoted whole, with nothing cut (ROWS rows, or WHOLE characters of the issue)? A brief is
+    refused rather than filed cut short: the builder never builds half of one."""
+    text = issue_body("x" * 40, body, "0" * 32)
+    return CUT not in text and TOO_LONG not in text
 
 
 def issue_title(title: str) -> str:
@@ -218,8 +227,12 @@ def well_formed(sent) -> tuple[dict | None, str]:
     title = " ".join(sent["title"].split())
     if not title or len(title) > TITLE:
         return None, f"`title` is one line of 1 to {TITLE} characters."
-    if len(sent.get("body", "")) > BODY:
-        return None, f"`body` is {BODY} characters at most."
+    body = sent.get("body", "")
+    if len(body) > BODY:
+        return None, f"A brief is {BODY:,} characters at most; this one is {len(body):,}. Send a shorter one."
+    if body.strip() and not whole(body):
+        return None, (f"A brief must fit whole in one GitHub issue once it is quoted: at most {ROWS:,} lines of up to {LINE} characters, "
+                      f"and {BODY:,} characters. This one would be cut, so it was not filed. Send a shorter one.")
     if not SOURCE.fullmatch(sent["from"].strip()):
         return None, "`from` is a short name: letters, digits, spaces, `.`, `_` and `-`, 40 at most."
     if not REQUEST_ID.fullmatch(sent["id"]):

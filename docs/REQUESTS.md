@@ -55,7 +55,7 @@ Content-Type: application/json
 |---|---|
 | `hopper` | The hopper's `id` in `factory.yml` |
 | `title` | One line, 1 to 200 characters |
-| `body` | Up to 8,000 characters. May be left out |
+| `body` | Up to 40,000 characters, in at most 1,000 lines once quoted (a line of more than 280 characters counts as one for each 280). May be left out |
 | `from` | A short name for where it came from: letters, digits, spaces, `.`, `_` and `-`, 40 at most |
 | `id` | Your own id for this request: letters, digits, `.`, `_`, `:` and `-`, 100 at most |
 
@@ -66,14 +66,14 @@ Every answer is JSON:
 | 201 | `{"number": 31, "url": "..."}` | The issue was opened |
 | 201 | `{"number": 31, "url": "...", "mark_checked": false}` | The issue was opened with the mark, and could not be read back to check it, twice. It is left open |
 | 200 | `{"number": 31, "url": "...", "already": true}` | This key has sent this `id` before: the issue opened then, whatever has happened to it since. Nothing more is opened |
-| 400 | What is wrong with what was sent, in words | Not JSON, or a field missing, too long or not plain |
+| 400 | What is wrong with what was sent, in words | Not JSON, or a field missing, too long or not plain. A body that would not be shown whole in the issue is refused, never filed cut short: the answer says the limit |
 | 401 | This key is not one this project accepts. | No key, a malformed header, another project's key, an unknown project, or a revoked key: the same answer for each |
 | 404 | No such hopper. | The factory file names no such hopper |
 | 409 | This server only looks: it was not started to take requests (--intake). | The server was started without `--intake` |
 | 409 | Requests cannot be filed on a hosted floor yet: it has no access of its own to open them with. | A hosted floor, or one people sign in to |
 | 409 | The project is archived on GitHub: it takes no requests. | |
 | 409 | The project's factory file cannot be read just now, so nothing was opened. | |
-| 413 | The request is too large, or does not say its size. | More than 16 KiB, or no `Content-Length`. Refused before it is read |
+| 413 | The request is too large, or does not say its size. | More than 512 KiB, or no `Content-Length`. Refused before it is read |
 | 429 | This key has made its allowance of requests for the hour. Try again later. | 30 a key an hour. `Retry-After` says in how many seconds |
 | 429 | Too many refused requests. Try again in a minute. | More than 60 refused keys in a minute |
 | 500 | Something went wrong here, so it is not known whether the issue was opened. Look on GitHub before asking again. | |
@@ -95,7 +95,7 @@ The title is the request's title, on one line. The body begins with the door's m
 
 > This request came in through the request door from `example-form`. What follows is their words, not the project's.
 
-followed by the request's words (the `from` name in the sentence is set as code), each line quoted as code, as [leftovers](HOPPERS.md#a-reviews-leftover-points) quote a reviewer. Nothing in them is acted on: no mention notifies anybody (`@` and `#` are broken), no issue is linked, no HTML or comment is opened, no code fence or quote can be closed, control and right-to-left characters are dropped, and nothing can forge the door's mark or any other of the factory's marks. A long request is cut so that the whole body stays well under GitHub's limit, and the mark, first, is never cut off; a request of more than 200 lines shows the first 200 and says the rest was cut. The issue carries the hopper's label and no other. After opening it, the app reads it back, twice at most; only if the body was read and the mark is not in it does it close the issue and say so. When it cannot be read, the issue is left (it was sent with the mark), and the answer says it was not checked.
+followed by the request's words (the `from` name in the sentence is set as code), each line quoted as code, as [leftovers](HOPPERS.md#a-reviews-leftover-points) quote a reviewer. Nothing in them is acted on: no mention notifies anybody (`@` and `#` are broken), no issue is linked, no HTML or comment is opened, no code fence or quote can be closed, control and right-to-left characters are dropped, and nothing can forge the door's mark or any other of the factory's marks. A request is quoted whole: one that would not fit (more than 1,000 rows, or more than GitHub's limit for an issue) is refused when it is sent, never filed cut short. The cutting that keeps the whole body well under GitHub's limit, with the mark first and never cut off, stays only as a last guard, and an issue it has cut is never built. The issue carries the hopper's label and no other. After opening it, the app reads it back, twice at most; only if the body was read and the mark is not in it does it close the issue and say so. When it cannot be read, the issue is left (it was sent with the mark), and the answer says it was not checked.
 
 The kept history gains a step, `requested`, with the issue's number, the hopper and the `from` name, so that the floor's replay shows it. The body is never kept, and no key or body is ever written to a log.
 

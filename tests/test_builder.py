@@ -101,6 +101,29 @@ class Build(unittest.TestCase):
             self.assertEqual((result["action"], result["kind"]), ("bin", kind))
         self.assertEqual(builder.build(Site(issues=[BUG], branches=["factory/item-3"]), ENV, repo(), CFG, now=NOW, call=model())["kind"], "tried")
 
+    def test_a_long_request_is_given_to_the_model_whole(self):
+        long = "Take refunds off the total, line by line. " * 1400                  # about 59,000 characters
+        self.assertLess(len(long), builder.TEXT)
+        call = model()
+        result = builder.build(Site(issues=[issue(3, "Refund totals", ["bug"], body=long, user=ALICE)]), ENV, repo(), CFG, now=NOW, call=call)
+        self.assertEqual(result["action"], "build")
+        self.assertIn(long, call.prompt)                                    # every character, inside the fence
+
+    def test_a_request_longer_than_the_builder_reads_or_cut_short_at_the_door_is_not_built(self):
+        from factory import hoppers, intake
+        cut = intake.issue_body("example-form", "\n".join(f"line {n}" for n in range(intake.ROWS + 5)))
+        self.assertIn(hoppers.DOOR_CUT, cut)
+        for body in ("x" * (builder.TEXT + 1), cut, hoppers.DOOR + "\n> `" + hoppers.DOOR_TOO_LONG + "`"):
+            call = model()
+            result = builder.build(Site(issues=[issue(3, "Refund totals", ["bug", "factory-go"], body=body, user=ALICE)]), ENV, repo(), CFG, now=NOW, call=call)
+            with self.subTest(body=body[:40]):
+                self.assertEqual((result["action"], result["kind"]), ("bin", "too-long"))
+                self.assertFalse(hasattr(call, "prompt"))                   # the model was never asked
+        self.assertIn("longer than the builder reads whole", builder.why("too-long", CFG))
+        typed = builder.build(Site(issues=[issue(3, "Refund totals", ["bug"], body="I copied " + hoppers.DOOR_CUT + " into my words.", user=ALICE)]),
+                              ENV, repo(), CFG, now=NOW, call=model())
+        self.assertEqual(typed["action"], "build")                          # (the door's words count only in the door's own issue)
+
     def test_a_build_spent_for_nothing_goes_to_the_bin_and_only_one_that_cost_nothing_is_tried_again(self):
         # Out of steps or time, no form at the end, a result carrying the credential: a build was spent.
         for call in (model(reviewer.ReviewerError("The model did not answer in time")), model("not a form"), model({**FORM, "title": "sk-secret-credential"})):

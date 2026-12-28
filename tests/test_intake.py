@@ -196,7 +196,7 @@ class Door(unittest.TestCase):
 
     def test_what_was_sent_is_checked(self):
         for sent, code in ((self.good(hopper="nope"), 404), (self.good(hopper="../x"), 404), (self.good(title=""), 400), (self.good(title="x" * 201), 400),
-                           (self.good(body="x" * 8001), 400), (self.good(**{"from": "<script>"}), 400), (self.good(**{"from": "x" * 41}), 400),
+                           (self.good(body="x" * (intake.BODY + 1)), 400), (self.good(**{"from": "<script>"}), 400), (self.good(**{"from": "x" * 41}), 400),
                            (self.good(id="a b"), 400), (self.good(id=""), 400), (self.good(title=7), 400), ([1], 400)):
             with self.subTest(sent=str(sent)[:60]):
                 self.assertEqual(self.ask(sent)[0], code)
@@ -371,11 +371,54 @@ class Door(unittest.TestCase):
         code, _, _ = door.answer("EXAMPLE-ORG/web-app", {"Content-Length": str(len(sent)), "Authorization": f"Bearer {key}"}, io.BytesIO(sent).read, self.projects)
         self.assertEqual(code, 201)
 
-    def test_a_body_of_more_than_200_lines_says_the_rest_was_cut(self):
-        text = intake.issue_body("a", "\n".join(f"line {n}" for n in range(300)))
-        self.assertIn("(the rest was cut: a request shows at most 200 rows)", text)
-        self.assertNotIn("line 250", text)
-        self.assertNotIn("the rest was cut", intake.issue_body("a", "\n".join(f"line {n}" for n in range(200))))
+    def test_the_quoting_still_cuts_as_a_last_guard_and_says_so(self):
+        text = intake.issue_body("a", "\n".join(f"line {n}" for n in range(intake.ROWS + 100)))
+        self.assertIn(f"(the rest was cut: a request shows at most {intake.ROWS} rows)", text)
+        self.assertNotIn(f"line {intake.ROWS + 50}", text)
+        self.assertNotIn("the rest was cut", intake.issue_body("a", "\n".join(f"line {n}" for n in range(intake.ROWS))))
+
+    # ── a brief is filed whole, or not at all (step 1 of the request office) ──────────────────────────────────────
+    def test_a_brief_of_up_to_40000_characters_is_filed_whole(self):
+        prose = ("The export should include every order line, with its date and its total. " * 600)[:intake.BODY]
+        self.assertEqual(len(prose), 40_000)
+        code, body, _ = self.ask(self.good(id="long", body=prose))
+        self.assertEqual(code, 201, body)
+        opened = self.projects.hubs[PROJECT].opened[-1]["body"]
+        self.assertNotIn(intake.CUT, opened)
+        self.assertNotIn(intake.TOO_LONG, opened)
+
+    def test_a_brief_that_would_be_cut_is_refused_never_filed_short(self):
+        cases = {
+            "longer than the limit": "x" * (intake.BODY + 1),
+            "many short lines": "\n".join("a" for _ in range(intake.ROWS + 1)),
+            "many empty lines": "a" + "\n" * (intake.ROWS + 1) + "b",
+        }
+        for name, body in cases.items():
+            with self.subTest(name=name):
+                self.assertLessEqual(len(body.encode()), intake.LARGEST)
+                code, said, _ = self.ask(self.good(id=name.replace(" ", "-"), body=body))
+                self.assertEqual(code, 400)
+                self.assertIn("40,000 characters", said["error"])
+        self.assertEqual(self.projects.hubs[PROJECT].opened, [])
+        said = intake.well_formed(self.good(body="x" * (intake.BODY + 5)))[1]
+        self.assertEqual(said, "A brief is 40,000 characters at most; this one is 40,005. Send a shorter one.")
+
+    def test_the_quoting_never_cuts_a_brief_within_the_limit_for_its_characters(self):
+        for worst in (("@#" * 140 + "\n") * 200, "`<!--@#\u202e\x00" * 6000, ("x" * 279 + "\n") * 200):
+            body = worst[:intake.BODY]
+            with self.subTest(body=body[:20]):
+                self.assertTrue(intake.whole(body))                       # only the number of lines can make it too long
+
+    def test_a_brief_of_1000_short_lines_is_filed_and_one_more_is_refused(self):
+        self.assertTrue(intake.whole("\n".join("a line" for _ in range(intake.ROWS))))
+        self.assertFalse(intake.whole("\n".join("a line" for _ in range(intake.ROWS + 1))))
+
+    def test_the_size_refused_before_it_is_read_holds_a_whole_brief_at_its_largest(self):
+        for ascii_only in (True, False):                                  # (\ud83d\ude00 for each, or four bytes of UTF-8)
+            worst = json.dumps({"hopper": "bugs", "title": "t" * intake.TITLE, "from": "f" * 40, "id": "i" * 100, "body": "\U0001F600" * intake.BODY},
+                               ensure_ascii=ascii_only)
+            self.assertLessEqual(len(worst.encode()), intake.LARGEST)
+        self.assertEqual(intake.LARGEST, 512 * 1024)
 
     # ── the words ──────────────────────────────────────────────────────────────────────────────────────────────────
     def test_nothing_in_a_request_can_break_out_mention_link_or_forge_a_mark(self):

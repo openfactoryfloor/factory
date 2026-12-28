@@ -399,11 +399,11 @@ def revisable(gh, cfg: dict, listed: dict, reasons=None, issue_too: bool = True)
     pr = gh.get(f"pulls/{listed['number']}")
     if pr.get("state") != "open" or pr.get("draft") or the_bin["label"].lower() in hoppers._labels(pr):
         return None
-    try:
-        issue = gh.get(f"issues/{item}") if issue_too else None
-    except (urllib.error.URLError, OSError, ValueError):
+    if issue_too and closed(gh, item) is not False:   # its request was cancelled or closed, or cannot be read now: not taken up
         return None
-    if issue_too and (not isinstance(issue, dict) or issue.get("state") != "open"):     # (no state: not known, as `closed` reads it)
+    try:
+        issue = gh.get(f"issues/{item}") if issue_too else None       # (for the builds its key allows)
+    except (urllib.error.URLError, OSError, ValueError):
         return None
     commits, allowed = pr.get("commits") or 0, hoppers.builds_allowed(issue, the_bin["sent_back"])
     if commits >= allowed:

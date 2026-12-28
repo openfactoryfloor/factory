@@ -220,7 +220,7 @@ When a call fails, the run tells the causes apart. Only a refusal at the start o
 
 ### With the builder
 
-When the review sends back a change the builder built, the reviewer can start the builder again at once for it: give the call `builder_workflow: factory-builder.yml` and grant it `actions: write`, as the starter does. Only a short fourth job, `start`, uses that permission; the record job decides from GitHub alone whether there is anything to start. Details, and what `actions: write` allows: [BUILDER.md](BUILDER.md#when-a-built-change-is-sent-back). No builder? Delete both lines from the starter.
+When the review sends back a change the builder built, the reviewer workflow hands the item's number out of the call (`again`), and a short job of your own, `start`, starts the builder again at once for it. The starter has that job, holding `actions: write` alone; the review job is not given it. Details, and what `actions: write` allows: [BUILDER.md](BUILDER.md#when-a-built-change-is-sent-back). No builder? Delete the `start` job.
 
 ## What it costs
 

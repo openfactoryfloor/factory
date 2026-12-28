@@ -105,7 +105,7 @@ On a public repository GitHub's standard machines cost nothing. On a private one
 |---|---|---|---|
 | `factory-gate.yml` | 1,440 (every half hour) | 30 (daily) | Judges the open pull requests again: a status left by a change of base while runs were skipped, a status judged by rules since changed, a pull request with no status |
 | `factory-merger.yml`, `factory-merger-with-pass.yml` | 720 (hourly) | 30 (daily) | Looks after every pull request on auto-merge: the setting lowered, the gate's rule taken away, a run dropped from GitHub's queue; and judges a few others in turn |
-| `factory-builder.yml`, `factory-builder-with-pass.yml` | 720 (hourly) | 30 (daily) | Builds the next item, if one may start ; plus one run, started by the reviewer, for each send-back of a built change (and one short `start` job in the reviewer's run beside it) |
+| `factory-builder.yml`, `factory-builder-with-pass.yml` | 720 (hourly) | 30 (daily) | Builds the next item, if one may start ; plus about one run, started by the reviewer's `start` job, for each send-back of a built change (and that short job beside it) |
 | `factory-events.yml` | 120 to 240 (four a day) | 30 to 60 (daily) | Sends what no job sent itself |
 | `factory-lessons.yml` | 30 (daily) | 30 | Turns send-backs into a request for a lesson |
 | `factory-hopper-review.yml` | about 4 (weekly) | about 4 | A model's suggestions for the hoppers |

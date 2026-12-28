@@ -1182,8 +1182,10 @@ class JobWorkflows(unittest.TestCase):
     def test_the_starters_pass_the_one_secret_and_the_release_holds_none(self):
         for name in ("factory-gate.yml", "factory-reviewer.yml"):
             jobs = yaml.safe_load((ROOT / "starter" / name).read_text(encoding="utf-8"))["jobs"]
-            (job,) = jobs.values()
+            job = jobs["review"] if name == "factory-reviewer.yml" else next(iter(jobs.values()))
+            self.assertEqual(len(jobs), 2 if name == "factory-reviewer.yml" else 1, name)      # (the reviewer's second job, start, holds no secret)
             self.assertEqual(job["secrets"]["events"], "${{ secrets.FACTORY_EVENTS }}", name)
+            self.assertFalse([j for n, j in jobs.items() if j is not job and "secrets" in j], name)
         for name in ("factory-release.yml", "factory-release-watch.yml", "factory-builder.yml", "factory-pull-request.yml", "factory-leftovers.yml"):
             self.assertNotIn("FACTORY_EVENTS", (ROOT / "starter" / name).read_text(encoding="utf-8"), name)
 

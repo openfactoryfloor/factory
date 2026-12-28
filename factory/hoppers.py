@@ -654,8 +654,10 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
 
     def whose(item: int, marked: str | None = None) -> str:
         """A built change's requester: what its pull request recorded when it was opened (`marked`), where its issue
-        agrees or cannot be read; its issue's where there is no mark. Where the two disagree (one was edited since),
-        NOT_KNOWN: an edit to either can take a change out of a count, never put it into somebody else's."""
+        agrees or cannot be read; its issue's where there is no mark. Where the two disagree only in the key part (the
+        same opener), that opener's plain requester: adding or editing a door line cannot take a change out of its
+        author's own count. Where they disagree in the opener, NOT_KNOWN: an edit never puts a change into somebody
+        else's count, and every NOT_KNOWN change counts towards the backstop in full."""
         found = by_number.get(item)
         if found is None:
             try:
@@ -666,7 +668,11 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         now_says = requester(found)
         if marked is None:
             return now_says
-        return marked if now_says in (marked, NOT_KNOWN) else NOT_KNOWN
+        if now_says in (marked, NOT_KNOWN):
+            return marked
+        if now_says.partition("#")[0] == marked.partition("#")[0]:
+            return marked.partition("#")[0]
+        return NOT_KNOWN
     in_bin = {i["number"] for i in binned if i.get("change")}
     stuck_of: dict[str, list] = {}
     waiting_of: dict[str, list] = {}
@@ -684,8 +690,9 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         if not item.get("change") and _binned_by_builder(gh, item["number"]):
             stuck_of.setdefault(whose(item["number"]), []).append(item["number"])
     stuck = sorted(n for ns in stuck_of.values() for n in ns)
-    # Towards the backstop each requester counts at most stuck_most, so it is only reached by several being stuck.
-    stuck_across = sum(min(len(ns), builder["stuck_most"]) for ns in stuck_of.values())
+    # Towards the backstop each requester counts at most stuck_most, so it is only reached by several being stuck; what
+    # is NOT_KNOWN counts in full (no edit can hide stuck changes from the backstop there).
+    stuck_across = sum(len(ns) if who == NOT_KNOWN else min(len(ns), builder["stuck_most"]) for who, ns in stuck_of.items())
     held = {}
     for who in set(stuck_of) | set(waiting_of):
         if who == NOT_KNOWN:

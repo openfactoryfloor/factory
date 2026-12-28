@@ -157,6 +157,21 @@ class PerRequester(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertIsNone(hoppers.requester_marked({"body": body}))
 
+    def test_a_key_part_edited_or_added_still_charges_the_author(self):
+        k = "d" * 16
+        door = issue(2, "A", ["bug"], user=ALICE, body="\n".join([hoppers.DOOR, hoppers.KEY_LINE.format(key=k), "> `x`"]))
+        others = [issue(9, "B next", ["bug"], user=BOB)]
+        for marked in ("alice", "alice#" + "e" * 16):                                 # a door line added, or its key changed
+            with self.subTest(marked=marked):
+                found = gathered(Shop(issues=[door, *others]), [change(50 + n, 2, labels=["factory-bin"], requester=marked) for n in range(3)])
+                self.assertEqual(list(found["held"]), ["alice"])                      # still alice's own count
+
+    def test_every_change_nobody_owns_counts_towards_the_backstop_in_full(self):
+        issues = [issue(20 + n, "x", ["bug"], user=ALICE) for n in range(10)] + [issue(9, "B next", ["bug"], user=BOB)]
+        moved = [change(60 + n, 20 + n, labels=["factory-bin"], requester="carol") for n in range(10)]     # marks edited to another opener
+        found = gathered(Shop(issues=issues), moved)
+        self.assertEqual((found["held"], found["stopped"], found["next"]), ({}, True, None))     # nobody's own, but all ten count
+
     def test_a_managed_users_login_is_a_requester(self):
         self.assertEqual(hoppers.requester(issue(1, user={"login": "Jane_Doe-ab12", "type": "User"})), "jane_doe-ab12")
         self.assertEqual(hoppers.requester(issue(1, user={"login": "bad login", "type": "User"})), hoppers.NOT_KNOWN)

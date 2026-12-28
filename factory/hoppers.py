@@ -162,9 +162,6 @@ def settings(cfg: dict) -> dict | None:
     stuck_most_project = builder.get("stuck_most_project", STUCK_MOST_PROJECT)
     if type(stuck_most_project) is not int or not 1 <= stuck_most_project <= 100:
         raise HopperError("`builder.stuck_most_project` must be a whole number from 1 to 100")
-    if not stuck_most_project > stuck_most - 1 + at_once:
-        raise HopperError(f"`builder.stuck_most_project` ({stuck_most_project}) must be more than `stuck_most` less one plus `at_once` "
-                          f"({stuck_most - 1 + at_once}): otherwise one requester alone could stop the builder for everybody")
     waiting_most = builder.get("waiting_most", WAITING_MOST)
     if type(waiting_most) is not int or not 1 <= waiting_most <= 20:
         raise HopperError("`builder.waiting_most` must be a whole number from 1 to 20")
@@ -300,7 +297,8 @@ KEY_LINE = "<!-- factory-request-key {key} -->"   # in the door's head block: wh
 KEY_SEEN = re.compile(r"<!-- factory-request-key ([0-9a-f]{16}) -->")
 COMMENT_LINE = re.compile(r"<!--[^\n]*-->")
 REQUESTER_MARK = "<!-- factory-requester {who} -->"      # in a built pull request's body: whose request it was built for
-REQUESTER_SEEN = re.compile(r"<!-- factory-requester ([a-z0-9-]{1,39}(?:#(?:[0-9a-f]{16}|door))?|\(not known\)) -->")
+REQUESTER_SEEN = re.compile(r"<!-- factory-requester ([a-z0-9][a-z0-9_-]{0,38}(?:#(?:[0-9a-f]{16}|door))?) -->")
+LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}(?:\[bot\])?")      # as status.LOGIN: an underscore for managed users
 NOT_KNOWN = "(not known)"
 
 
@@ -324,14 +322,22 @@ def requester(issue: dict | None) -> str:
     a typed key line is charged to whoever typed it. An issue that cannot be read: NOT_KNOWN."""
     if not isinstance(issue, dict) or not isinstance(issue.get("body", ""), (str, type(None))):
         return NOT_KNOWN
-    login = str(((issue.get("user") or {}).get("login")) or "").lower()
-    if not re.fullmatch(r"[a-z0-9-]{1,39}", login.replace("[bot]", "")) or not login:
+    login = str(((issue.get("user") or {}).get("login")) or "")
+    if not LOGIN.fullmatch(login):
         return NOT_KNOWN
-    login = login.replace("[bot]", "")
+    login = login.lower().removesuffix("[bot]")
     if not came_through_door(issue):
         return login
     keys = [m.group(1) for line in head_block(issue.get("body") or "") for m in [KEY_SEEN.fullmatch(line)] if m]
     return f"{login}#{keys[0]}" if len(keys) == 1 else f"{login}#door"
+
+
+def requester_marked(pr: dict | None) -> str | None:
+    """The requester the builder's record step wrote into a built pull request's body when it opened it
+    (REQUESTER_MARK), read by the exact-line rule: exactly one line that is exactly the mark. None otherwise."""
+    lines = [line for line in str((pr or {}).get("body") or "").replace("\r\n", "\n").split("\n") if "factory-requester" in line]
+    found = [m.group(1) for line in lines for m in [REQUESTER_SEEN.fullmatch(line)] if m]
+    return found[0] if len(lines) == 1 and len(found) == 1 else None
 
 
 def requester_words(who: str, example: int | None = None) -> str:
@@ -646,7 +652,10 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
     # requester's count for the run, and the project-wide backstop still counts it.
     by_number = {i["number"]: i for i in issues}
 
-    def whose(item: int) -> str:
+    def whose(item: int, marked: str | None = None) -> str:
+        """A built change's requester: what its pull request recorded when it was opened (`marked`), where its issue
+        agrees or cannot be read; its issue's where there is no mark. Where the two disagree (one was edited since),
+        NOT_KNOWN: an edit to either can take a change out of a count, never put it into somebody else's."""
         found = by_number.get(item)
         if found is None:
             try:
@@ -654,13 +663,16 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
             except Exception:                            # noqa: BLE001
                 found = None
             by_number[item] = found
-        return requester(found)
+        now_says = requester(found)
+        if marked is None:
+            return now_says
+        return marked if now_says in (marked, NOT_KNOWN) else NOT_KNOWN
     in_bin = {i["number"] for i in binned if i.get("change")}
     stuck_of: dict[str, list] = {}
     waiting_of: dict[str, list] = {}
     holding = []
     for change in sorted((c for c in open_changes if c.get("item")), key=lambda c: c["number"]):
-        who = whose(change["item"])
+        who = whose(change["item"], change.get("requester"))
         if change["number"] in in_bin:
             stuck_of.setdefault(who, []).append(change["number"])
         elif on_machines(change, review):
@@ -672,6 +684,8 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         if not item.get("change") and _binned_by_builder(gh, item["number"]):
             stuck_of.setdefault(whose(item["number"]), []).append(item["number"])
     stuck = sorted(n for ns in stuck_of.values() for n in ns)
+    # Towards the backstop each requester counts at most stuck_most, so it is only reached by several being stuck.
+    stuck_across = sum(min(len(ns), builder["stuck_most"]) for ns in stuck_of.values())
     held = {}
     for who in set(stuck_of) | set(waiting_of):
         if who == NOT_KNOWN:
@@ -719,7 +733,7 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
                                "waiting": waiting, "done": done, "dropped": dropped})
     ready = sorted((i for h in out["hoppers"] for i in h["waiting"] if i["start"] and not i["building"] and not i.get("held")),
                    key=lambda i: (str(i["since"] or ""), i["number"]))
-    stopped = len(stuck) >= builder["stuck_most_project"]
+    stopped = stuck_across >= builder["stuck_most_project"]
     # Fair turns: among the requesters with an item ready, the one served least recently (the newest pull request built
     # for them is the oldest, or there is none) goes first; then that requester's oldest item. Read from GitHub only
     # when more than one requester is waiting (one read: last_served). Nothing is remembered between runs.
@@ -732,7 +746,7 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
             served = last_served(gh, gh.repo) if hasattr(gh, "repo") else {}
             for change in open_changes:                          # what is open now counts as served when it was opened
                 if change.get("item"):
-                    who = whose(change["item"])
+                    who = whose(change["item"], change.get("requester"))
                     if str(change.get("opened") or "") > served.get(who, ""):
                         served[who] = str(change.get("opened") or "")
             nxt = min(first.values(), key=lambda i: (served.get(i["requester"], ""), str(i["since"] or ""), i["number"]))["number"]

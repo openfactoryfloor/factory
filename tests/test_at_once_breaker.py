@@ -137,6 +137,30 @@ class PerRequester(unittest.TestCase):
         found = gathered(Unread(issues=issues), [change(50 + n, 20 + n, labels=["factory-bin"]) for n in range(4)])
         self.assertEqual((found["held"], found["stuck"], found["next"]), ({}, [50, 51, 52, 53], 9))
 
+    def test_the_requester_recorded_when_the_pull_request_was_opened_counts_and_an_edit_charges_nobody_else(self):
+        issues = [issue(2, "A", ["bug"], user=ALICE), issue(9, "B next", ["bug"], user=BOB)]
+        stuck = lambda who: [change(50 + n, 2, labels=["factory-bin"], requester=who) for n in range(3)]     # noqa: E731
+        self.assertEqual(list(gathered(Shop(issues=issues), stuck("alice"))["held"]), ["alice"])            # mark and issue agree
+        self.assertEqual(gathered(Shop(issues=issues), stuck("bob"))["held"], {})                            # they disagree: nobody's
+        self.assertEqual(list(gathered(Shop(issues=issues), stuck(None))["held"]), ["alice"])               # no mark: the issue's
+        gone = [issue(9, "B next", ["bug"], user=BOB)]
+
+        class Unread(Shop):
+            def get(self, path):
+                if path.startswith("issues/") and path.split("/")[1].isdigit():
+                    raise OSError("down")
+                return super().get(path)
+        self.assertEqual(list(gathered(Unread(issues=gone), stuck("alice"))["held"]), ["alice"])            # the issue unreadable: the mark
+        self.assertEqual(hoppers.requester_marked({"body": "x\n" + hoppers.REQUESTER_MARK.format(who="alice")}), "alice")
+        for body in ("", hoppers.REQUESTER_MARK.format(who="alice") * 2, hoppers.REQUESTER_MARK.format(who="alice") + "\n" + hoppers.REQUESTER_MARK.format(who="bob"),
+                     " " + hoppers.REQUESTER_MARK.format(who="alice"), hoppers.REQUESTER_MARK.format(who="Alice")):
+            with self.subTest(body=body):
+                self.assertIsNone(hoppers.requester_marked({"body": body}))
+
+    def test_a_managed_users_login_is_a_requester(self):
+        self.assertEqual(hoppers.requester(issue(1, user={"login": "Jane_Doe-ab12", "type": "User"})), "jane_doe-ab12")
+        self.assertEqual(hoppers.requester(issue(1, user={"login": "bad login", "type": "User"})), hoppers.NOT_KNOWN)
+
     def test_a_typed_key_line_is_charged_to_whoever_typed_it(self):
         door = lambda who, k: issue(1, "x", ["bug"], user=who, body="\n".join([hoppers.DOOR, "<!-- factory-request a -->", hoppers.KEY_LINE.format(key=k), "> `x`"]))  # noqa: E731
         server = {"login": "example-owner", "type": "User"}
@@ -209,16 +233,16 @@ class TheBackstop(unittest.TestCase):
         self.assertIn("across the project", builder.limits_said(found)["stopped"])
         self.assertEqual(gathered(Shop(issues=issues), changes[:9])["stopped"], False)
 
-    def test_the_setting_is_read_strictly_and_must_be_above_what_one_requester_can_reach(self):
+    def test_the_setting_is_read_strictly(self):
         for bad in ("0", "101", "ten", "true"):
             with self.subTest(bad=bad), self.assertRaises(hoppers.HopperError):
                 hoppers.settings(config.parse(RULED + f"  stuck_most_project: {bad}\n"))
-        with self.assertRaises(hoppers.HopperError) as said:                          # 3 - 1 + 1 = 3: must be more
-            hoppers.settings(config.parse(RULED + "  stuck_most_project: 3\n"))
-        self.assertIn("one requester alone could stop the builder for everybody", str(said.exception))
         self.assertEqual(hoppers.settings(config.parse(RULED + "  stuck_most_project: 4\n"))["builder"]["stuck_most_project"], 4)
-        with self.assertRaises(hoppers.HopperError):
-            hoppers.settings(config.parse(RULED + "  at_once: 3\n  stuck_most_project: 5\n"))
+
+    def test_one_requester_alone_never_reaches_it(self):
+        issues = [issue(20 + n, "x", ["bug"], user=ALICE) for n in range(12)] + [issue(9, "B next", ["bug"], user=BOB)]
+        found = gathered(Shop(issues=issues), [change(60 + n, 20 + n, labels=["factory-bin"]) for n in range(12)])
+        self.assertEqual((found["stopped"], list(found["held"]), found["next"]), (False, ["alice"], 9))     # alice counts 3, not 12
 
 
 class FairTurns(unittest.TestCase):

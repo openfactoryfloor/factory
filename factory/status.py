@@ -199,6 +199,7 @@ def as_open(pr: dict, own: list[dict], repo: str) -> dict:
             "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)][:30],
             "sent_back": sum(1 for e in own if e.get("outcome") == "sent_back"), "item": hoppers.built_for(pr, repo),
             "tests": ("failed" if on_head[-1]["outcome"] == "failed" else "passed") if on_head else None,
+            "requester": hoppers.requester_marked(pr),        # whose request it was built for, as the builder recorded it
             "stands": stands, "since": (event or {}).get("time") or pr.get("created_at")}
 
 

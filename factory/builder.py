@@ -265,7 +265,7 @@ def limits_said(builder: dict) -> dict:
     (the project-wide backstop) or "", "full": why no new item starts now (as many in progress as at_once) or "",
     "held": {requester: why no new item of theirs starts}}. Each requester's words name only their own changes."""
     stuck, most = builder.get("stuck") or [], builder.get("stuck_most_project")
-    stopped = (f"no new item is started for anybody: {len(stuck)} of the builder's items are in the bin across the project "
+    stopped = (f"no new item is started for anybody: {len(stuck)} of the builder's items are in the bin across the project, from several requesters "
                f"(builder.stuck_most_project is {most}), which usually means something is broken for everybody, such as failing tests; "
                "a person decides them") if builder.get("stopped") else ""
     doing, at_once = builder.get("in_progress") or [], builder.get("at_once")

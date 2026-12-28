@@ -314,10 +314,10 @@ class GitHub:
 PASSED = {"head_sha": SHA, "state": "success", "tier": {"review": risk.CODE, "areas": []}}
 
 
-def run(setting="everything", decided=None, held=True, gh=None, asker="builder", merge=None, raises=None):
+def run(setting="everything", decided=None, held=True, gh=None, asker="builder", merge=None, raises=None, extra=""):
     gh = gh or GitHub()
     asker = gh.builder() if asker == "builder" else asker
-    text = "spec: factory/0.1\nintake: []\n" + (f"merge_by_itself: {setting}\n" if setting else "") + (f"merge: {merge}\n" if merge else "")
+    text = "spec: factory/0.1\nintake: []\n" + (f"merge_by_itself: {setting}\n" if setting else "") + (f"merge: {merge}\n" if merge else "") + extra
     decided = decided if decided is not None else {**PASSED, "head_sha": gh.pr["head"]["sha"]}
 
     def evaluate(g, pr, cfg):
@@ -368,6 +368,40 @@ class Arming(unittest.TestCase):
                    {"state": "closed"}, {"user": {"login": "dependabot[bot]"}}):
             said, gh, _, builder = run(gh=GitHub(pr))
             self.assertEqual(builder.did("enable"), [], pr)
+
+    def test_never_a_change_in_the_bin(self):
+        """A change the builder put in the bin, because something could not be known, or one a person put there: a
+        person's, at every setting, before anything is asked."""
+        for setting in ("everything", "ordinary"):
+            said, gh, _, builder = run(setting, gh=GitHub({"labels": [{"name": "Factory-Bin"}]}), extra="bin:\n  label: factory-bin\n")
+            self.assertIn("bin's label", said)
+            self.assertEqual(builder.did("enable"), [])
+        said, gh, _, builder = run(gh=GitHub({"labels": [{"name": "factory-bin"}]}))       # no bin in the factory file: as before
+        self.assertNotIn("bin's label", said)
+
+    def test_a_bin_label_put_on_between_the_reads_is_seen_on_the_last(self):
+        class Later(GitHub):
+            reads = 0
+
+            def get(self, path):
+                got = super().get(path)
+                if path == "pulls/7":
+                    Later.reads += 1
+                    if Later.reads > 1:
+                        got["labels"] = [{"name": "factory-bin"}]
+                return got
+        said, gh, _, builder = run(gh=Later(), extra="bin:\n  label: factory-bin\n")
+        self.assertGreater(Later.reads, 1)
+        self.assertIn("bin's label", said)
+        self.assertEqual(builder.did("enable"), [])
+
+    def test_hoppers_that_cannot_be_read_hold_it_and_none_at_all_do_not(self):
+        said, gh, _, builder = run(extra="hoppers: 3\n")                  # there, and not usable: not known, so held
+        self.assertIn("cannot be read", said)
+        self.assertEqual(builder.did("enable"), [])
+        said, gh, _, builder = run()                                       # no hoppers or bin section: no bin, merged as before
+        self.assertNotIn("bin", said)
+        self.assertNotEqual(builder.did("enable"), [])
 
     def test_ordinary_never_sets_a_high_risk_change_and_says_it_waits(self):
         decided = {**PASSED, "tier": {"review": risk.HIGH, "areas": ["release tooling"]}}

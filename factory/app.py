@@ -80,6 +80,7 @@ DECIDE = "decide"                # merge what has passed, release what is held, 
 ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin)")
 BODY_SECONDS = 30                # time a keyed caller of the request door has to send its body
 REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")      # the request door (intake.py), with --intake
+JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")    # a request it filed
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # A hosted server's own address: https, a name (not a bare number), nothing after it. The proxy in front holds the certificate.
 ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?)/?")
@@ -2746,6 +2747,11 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
             return self._said(code, title, [*words, *paused], more=gone)
 
         def do_GET(self):                                # noqa: N802
+            # A program asking where a request it filed stands: the request door's rules, before anything else (as a
+            # filing is: through a tunnel or a proxy, under another address).
+            job = JOB.fullmatch(self.path.split("?", 1)[0])
+            if job and not job.group("cancel"):
+                return self._request_job(job.group("project"), int(job.group("number")), False)
             # This server is for the machine it runs on, or hosted for its one address. A page on another site that
             # names it by another address is turned away.
             if site.hosted and self.path == "/healthz":      # the proxy in front asks by number whether it is up: told that, and nothing else
@@ -2845,10 +2851,25 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                     code, body, more = 500, {"error": "Something went wrong here, so it is not known whether the issue was opened. Look on GitHub before asking again."}, ()
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), tuple(more))
 
+        def _request_job(self, project: str, number: int, cancel: bool) -> None:
+            """Where a request stands, or cancel it (intake.Door.job): for the key that filed it, by the door's rules."""
+            from . import intake
+            if door is None:
+                code, body, more = (*intake.OFF, ())
+            else:
+                try:
+                    code, body, more = door.job(project, number, self.headers, projects, cancel)
+                except Exception:  # noqa: BLE001  whatever went wrong, in fixed words
+                    code, body, more = 500, {"error": "Something went wrong here. Look on GitHub before asking again."}, ()
+            self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), tuple(more))
+
         def do_POST(self):                               # noqa: N802
             requested = REQUESTS.fullmatch(self.path.split("?", 1)[0])
             if requested:
                 return self._request_door(requested.group("project"))
+            job = JOB.fullmatch(self.path.split("?", 1)[0])
+            if job and job.group("cancel"):
+                return self._request_job(job.group("project"), int(job.group("number")), True)
             # Deciding. Only from this server's own page: the address must be this machine's, the request must say
             # it comes from this page's own origin, and it must carry a header that a page on another website
             # cannot send without asking first (which this server never grants).

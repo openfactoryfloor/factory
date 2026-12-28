@@ -192,6 +192,54 @@ class Record(unittest.TestCase):
         self.assertEqual((said, pushed), ("Built #3 as pull request #60.", ["HEAD:refs/heads/factory/item-3"]))
         self.assertEqual(([w[1] for w in own.wrote], gh.wrote), (["pulls"], []))
 
+    def test_a_request_closed_after_the_rule_was_asked_gets_nothing_pushed_or_opened(self):
+        """Request office, step 1: a request cancelled at the door while it was being built. The record job asks the
+        rule, then looks at the issue again just before it pushes, and once more after it opens the pull request."""
+        from unittest import mock
+        result = self.built()
+        with mock.patch.object(builder, "closed", lambda gh, number: True):
+            said, gh, pushed, _ = self.record(result)
+        self.assertIn("was closed while it was being built: nothing recorded", said)
+        self.assertEqual((gh.wrote, pushed), ([], []))
+        answers = iter([False, True])                        # open just before the push, closed once the pull request is opened
+        with mock.patch.object(builder, "closed", lambda gh, number: next(answers)):
+            said, gh, pushed, _ = self.record(self.built())
+        self.assertIn("was closed again", said)
+        self.assertEqual(pushed, ["HEAD:refs/heads/factory/item-3"])
+        self.assertEqual([w[:2] for w in gh.wrote], [("POST", "pulls"), ("PATCH", "pulls/60")])
+        self.assertEqual(gh.wrote[1][2], {"state": "closed"})
+
+    def test_an_issue_that_cannot_be_read_just_before_the_push_is_not_called_cancelled_and_nothing_is_pushed(self):
+        from unittest import mock
+        with mock.patch.object(builder, "closed", lambda gh, number: None):
+            said, gh, pushed, _ = self.record(self.built())
+        self.assertIn("could not be read just before anything was pushed", said)
+        self.assertNotIn("was closed", said)
+        self.assertEqual((gh.wrote, pushed), ([], []))
+
+    def test_unknown_once_the_pull_request_is_opened_is_read_again_and_then_taken_as_unsafe(self):
+        from unittest import mock
+        answers = iter([False, None, False])                 # open before the push; then not to be read once, then open
+        with mock.patch.object(builder, "closed", lambda gh, number: next(answers)):
+            said, gh, pushed, _ = self.record(self.built(), start=["tests.yml"])
+        self.assertEqual(said, "Built #3 as pull request #60.")                       # read again: open, so on as usual
+        self.assertIn(("POST", "actions/workflows/tests.yml/dispatches"), [w[:2] for w in gh.wrote])
+
+        answers = iter([False, None, None, None])           # never read again: closed for now, nothing merged or started
+        with mock.patch.object(builder, "closed", lambda gh, number: next(answers)):
+            said, gh, pushed, _ = self.record(self.built(), start=["tests.yml"], start_with_pr=["factory-reviewer.yml"])
+        self.assertIn("marked for a person, nothing started", said)
+        self.assertEqual(pushed, ["HEAD:refs/heads/factory/item-3"])
+        writes = [w[:2] for w in gh.wrote]                                                # opened, labelled, said: nothing started, never closed
+        self.assertEqual(writes, [("POST", "pulls"), ("POST", "issues/60/labels"), ("POST", "issues/60/comments")])
+        self.assertEqual(gh.wrote[1][2], {"labels": ["factory-bin"]})
+        self.assertIn("take the label off to let it go on, or close it", gh.wrote[2][2]["body"])
+
+    def test_a_built_change_whose_request_was_closed_is_not_taken_up_again(self):
+        from unittest import mock
+        with mock.patch.object(builder, "closed", lambda gh, number: True):
+            self.assertIsNone(builder.to_revise(Again(built_pr(), failed=["tests"]), CFG))
+
     def test_the_rule_is_asked_again_by_the_job_that_can_write(self):
         # The result names an item the builder may not start: a stranger's, or one that has been closed or binned since.
         for gh in (Site(issues=[{**BUG, "user": MALLORY}]), Site(issues=[]), Site(issues=[{**BUG, "labels": [{"name": "bug"}, {"name": "factory-bin"}]}])):

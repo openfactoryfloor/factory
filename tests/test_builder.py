@@ -113,7 +113,9 @@ class Build(unittest.TestCase):
         from factory import hoppers, intake
         cut = intake.issue_body("example-form", "\n".join(f"line {n}" for n in range(intake.ROWS + 5)))
         self.assertIn(hoppers.DOOR_CUT, cut)
-        for body in ("x" * (builder.TEXT + 1), cut, hoppers.DOOR + "\n> `" + hoppers.DOOR_TOO_LONG + "`"):
+        too_long = intake.issue_body("example-form", ("@#" * 140 + "\n") * 400)
+        self.assertIn("the rest was too long to show here", too_long)
+        for body in ("x" * (builder.TEXT + 1), cut, too_long):
             call = model()
             result = builder.build(Site(issues=[issue(3, "Refund totals", ["bug", "factory-go"], body=body, user=ALICE)]), ENV, repo(), CFG, now=NOW, call=call)
             with self.subTest(body=body[:40]):
@@ -299,6 +301,14 @@ class TakenUpAgain(unittest.TestCase):
             result, fetched = self.build(gh)
             self.assertEqual((result["action"], fetched), ("skip", []))
             self.assertIn("in progress already", result["why"])
+
+    def test_a_change_taken_up_again_whose_request_is_too_long_is_marked_for_a_person_not_rebuilt(self):
+        gh = Again(built_pr(), failed=["tests"])
+        gh.open_issues = [{**BUG, "body": "x" * (builder.TEXT + 1)}]
+        call = model()
+        result, fetched = self.build(gh, call)
+        self.assertEqual((result["action"], result["pr"], result["kind"]), ("stuck", 60, "too-long"))
+        self.assertFalse(hasattr(call, "prompt"))                          # the model was never asked
 
     def test_a_try_that_comes_to_nothing_marks_the_change_for_a_person_and_is_not_repeated(self):
         result, _ = self.build(Again(built_pr(), failed=["tests"]), model({**FORM, "built": False, "why_not": "I cannot see why it fails."}))

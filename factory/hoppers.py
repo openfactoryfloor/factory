@@ -205,8 +205,9 @@ def hopper_of(issue: dict, wanted: dict | None) -> dict | None:
 
 DOOR = "<!-- factory-request-door -->"
 DOOR_SEEN = re.compile(r"<!--\s*factory-request-door\b", re.I)
-DOOR_CUT = "(the rest was cut: a request shows at most"      # the door's words where it cut a request (intake.py); the
-DOOR_TOO_LONG = "(the rest was too long to show here)"        # builder never builds an item that carries them
+DOOR_CUT = "<!-- factory-request-cut -->"     # the door's hidden line where it had to cut a request (intake.py): the builder never
+                                                # builds an item that carries it. A request's own words cannot make it: the door breaks
+                                                # every "<!--" in them
 
 
 def came_through_door(issue: dict) -> bool:

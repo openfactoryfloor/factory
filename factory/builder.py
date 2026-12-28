@@ -214,7 +214,7 @@ def too_long(issue: dict) -> bool:
     """Is this item's text more than the builder reads whole, or was it cut short when the request door filed it? It
     is then not built at all: the model is never given half a request."""
     body = str(issue.get("body") or "")
-    return len(body) > TEXT or (hoppers.came_through_door(issue) and (hoppers.DOOR_CUT in body or hoppers.DOOR_TOO_LONG in body))
+    return len(body) > TEXT or (hoppers.came_through_door(issue) and hoppers.DOOR_CUT in body)
 
 
 def tried(gh, number: int) -> bool:

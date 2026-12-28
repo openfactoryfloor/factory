@@ -200,6 +200,10 @@ def as_open(pr: dict, own: list[dict], repo: str) -> dict:
             "sent_back": sum(1 for e in own if e.get("outcome") == "sent_back"), "item": hoppers.built_for(pr, repo),
             "tests": ("failed" if on_head[-1]["outcome"] == "failed" else "passed") if on_head else None,
             "requester": hoppers.requester_marked(pr),        # whose request it was built for, as the builder recorded it
+            # How many versions it has had: its commits where GitHub gave them, or the head commits its events name.
+            "versions": max(int(pr.get("commits") or 0), len({(e["change"].get("commit") or "").lower() for e in own if e["change"].get("commit")}), 1),
+            "last": max([str(e.get("time")) for e in own if e.get("time")] + [str(pr.get("created_at") or "")]),     # the last thing that happened
+            "updated": pr.get("updated_at"),
             "stands": stands, "since": (event or {}).get("time") or pr.get("created_at")}
 
 
@@ -472,7 +476,7 @@ def waiting(gh, cfg: dict, now: datetime.datetime, since: str, open_changes: lis
         gates = {}
     try:
         found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed, gates, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh),
-                               review=hoppers.reviewed_by(cfg))
+                               review=hoppers.reviewed_by(cfg), tested=hoppers.tested_by(cfg))
     except (urllib.error.URLError, TimeoutError):
         return None
     for item in [i for h in found["hoppers"] for i in h["waiting"]] + (found["bin"] or {}).get("items", []):

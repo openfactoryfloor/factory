@@ -240,7 +240,7 @@ def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None, limits:
     changes = [status.as_open(p, own.get(p["number"], []), gh.repo) if p in built and limits else
                {"number": p.get("number"), "item": hoppers.built_for(p, gh.repo)} for p in pulls]
     found = hoppers.gather(gh, wanted, now, stamp, changes, [], {}, None, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh),
-                           review=hoppers.reviewed_by(cfg))
+                           review=hoppers.reviewed_by(cfg), tested=hoppers.tested_by(cfg))
     said = limits_said(found["builder"])
     doing, most = found["builder"]["in_progress"], found["builder"]["at_once"]
     if limits and said["stopped"]:

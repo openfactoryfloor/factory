@@ -542,6 +542,8 @@ def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now:
         times = change.get("sent_back") or 0
         # Sent back many times and still not through: a change that has since passed review is not stuck.
         why = (f"sent back {times} times" if times >= the_bin["sent_back"] and change.get("stands") not in ("ready", "person") else
+               f"its tests failed on its last allowed version ({change.get('versions')} of {the_bin['sent_back']})"
+               if change.get("tests") == "failed" and (change.get("versions") or 0) >= the_bin["sent_back"] else
                "sent back, and no new version since" if change.get("stands") == "sent_back" and hours(change.get("since")) >= the_bin["unanswered"] else None)
         if why and not change.get("draft"):
             found.append({"number": change["number"], "title": change.get("title") or "", "since": change.get("since") or change.get("opened"),
@@ -549,45 +551,57 @@ def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now:
     return sorted(found, key=lambda i: str(i.get("since") or ""))
 
 
-def _binned_by_builder(gh, number: int) -> bool:
-    """Did the builder put this item in the bin itself (its own comment)? The builder writes it with the workflow's own
-    token always (builder.to_the_bin), whether or not it has an account of its own, so only github-actions[bot]'s
-    comments count. Every comment is read, as other callers read them; where they cannot all be read (refused, or
-    more than COMMENTS_READ), yes: the breaker errs on the side of stopping new work, and no padding hides it."""
+def _binned_by_builder(gh, number: int, now: str = "") -> str | None:
+    """Did the builder put this item in the bin itself (its own comment)? When it did: when (the newest such comment's
+    `created_at`), or `now` where its comments could not all be read; None when it did not. The builder writes it with
+    the workflow's own token always (builder.to_the_bin), whether or not it has an account of its own, so only
+    github-actions[bot]'s comments count. Every comment is read, as other callers read them; where they cannot all be
+    read (refused, or more than COMMENTS_READ), it counts: the breaker errs on the side of stopping new work, and no
+    padding hides it."""
     try:
         comments = gh.pages(f"issues/{number}/comments", COMMENTS_READ)
     except Exception:                                    # noqa: BLE001
-        return True
+        return now
     if not isinstance(comments, list) or len(comments) >= COMMENTS_READ:
-        return True
-    return any(isinstance(c, dict) and str(((c.get("user") or {}).get("login")) or "") == "github-actions[bot]"
-               and (BUILDER_BINNED in str(c.get("body") or "") or str(c.get("body") or "").startswith("**The builder could not build this**"))
-               for c in comments or [])
+        return now
+    said = [str(c.get("created_at") or now) for c in comments if isinstance(c, dict) and str(((c.get("user") or {}).get("login")) or "") == "github-actions[bot]"
+            and (BUILDER_BINNED in str(c.get("body") or "") or str(c.get("body") or "").startswith("**The builder could not build this**"))]
+    return max(said) if said else None
 
 
-def on_machines(change: dict, review: str) -> bool:
-    """Is a built change being worked on by machines (and so holds an `at_once` slot), rather than waiting on a person?
-    From the status report's own reading of it (status.as_open: `stands`, `tests`, `draft`). Machines: its review not
-    yet given where an automatic reviewer gives it; its review given and its tests still running; sent back (by a
-    review, or by failed tests) and awaiting the builder's own new version. A person: a draft; the gate saying a person
-    must review it (`stands: person`) or that it could not decide (`error`); its review waiting where a person gives it
-    (`review` is "person": no automatic reviewer); passed, with its tests passed or with no tests station, waiting to
-    be merged. A change in the bin is a person's too, and is counted there before this is asked. `review` is
-    "machine", "person" or "none" (no review station)."""
+STILL_HOURS = 3                  # a built change with nothing happening on it for longer than this holds no `at_once` place
+BACKSTOP_HOURS = 24              # only what became stuck within this long counts towards stuck_most_project
+
+
+def on_machines(change: dict, review: str, tested: bool = True, can_take_up: bool = True, now: datetime.datetime | None = None) -> bool:
+    """Is a built change being worked on by machines (and so holds an `at_once` place), rather than waiting on a
+    person? From the status report's own reading of it (status.as_open: `stands`, `tests`, `draft`, `last`).
+
+    Machines, and only while all of this holds: something happened on it within STILL_HOURS (`last`); the builder may
+    still take it up (`can_take_up`: its request open and versions left); and one of: its review not yet given where
+    an automatic reviewer gives it (`review` "machine"); its review given, or no review station, and its tests not yet
+    reported where there is a tests station (`tested`); sent back by a review, or its tests failed, awaiting the
+    builder's own new version. Everything else waits on a person: a draft; the gate saying a person must review it, or
+    that it could not decide; its review waiting where a person gives it (`review` "person"); passed, with its tests
+    passed or with no tests station, waiting to be merged; one the builder may no longer take up; one that has stood
+    with nothing happening for longer than STILL_HOURS. A change in the bin is a person's too, counted before this."""
     stands, tests = change.get("stands"), change.get("tests")
-    if change.get("draft") or stands in ("person", "error"):
+    if change.get("draft") or stands in ("person", "error") or not can_take_up:
         return False
+    if now is not None:
+        quiet = _minutes(change.get("last") or change.get("since") or change.get("opened"), now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        if quiet is None or quiet > STILL_HOURS * 60:
+            return False
     if stands == "sent_back" or tests == "failed":
         return True
-    if stands in (None, "quiet", "waiting"):
-        if review == "machine":
-            return True
-        if review == "person":
-            return False
-        return tests is None
-    if stands == "ready":
-        return tests is None and review != "none"
-    return False
+    if stands in (None, "quiet", "waiting") and review != "none":
+        return review == "machine"
+    return tests is None and tested                    # its tests still to come, where there are tests
+
+
+def tested_by(cfg: dict | None) -> bool:
+    """Has the project a tests station (a `uses: checks` station in intake)? Without one no test result ever comes."""
+    return any(isinstance(st, dict) and st.get("uses") == "checks" for st in (((cfg or {}).get("raw") or {}).get("intake") or []))
 
 
 def reviewed_by(cfg: dict | None) -> str:
@@ -613,15 +627,15 @@ def last_served(gh, repo: str) -> dict[str, str]:
     for p in listed if isinstance(listed, list) else []:
         if not isinstance(p, dict) or built_for(p, repo) is None:
             continue
-        seen = REQUESTER_SEEN.search(str(p.get("body") or ""))
+        seen = requester_marked(p)                   # by the same exact whole-line rule the counts use
         when = str(p.get("created_at") or "")
-        if seen and when > out.get(seen.group(1), ""):
-            out[seen.group(1)] = when
+        if seen and when > out.get(seen, ""):
+            out[seen] = when
     return out
 
 
 def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: list[dict], merged: list[dict], landed: dict,
-           lines: dict | None = None, writes=None, unedited=None, review: str = "none") -> dict:
+           lines: dict | None = None, writes=None, unedited=None, review: str = "none", tested: bool = False) -> dict:
     """What is waiting in each hopper, what is in the bin, and how long requests took.
 
     Each waiting item says whether the builder may start on it (`start`: True or False, and `why`), or that it
@@ -678,22 +692,38 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
     stuck_of: dict[str, list] = {}
     waiting_of: dict[str, list] = {}
     holding = []
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent: set = set()                                  # what became stuck within BACKSTOP_HOURS: only that counts towards the backstop
+
+    def lately(when) -> bool:
+        took = _minutes(when, stamp)
+        return took is None or took <= BACKSTOP_HOURS * 60
     for change in sorted((c for c in open_changes if c.get("item")), key=lambda c: c["number"]):
         who = whose(change["item"], change.get("requester"))
+        issue = by_number.get(change["item"])
+        # The builder may still take it up: its request open, and versions left (bin.sent_back, or fewer by its key).
+        can_take_up = isinstance(issue, dict) and issue.get("state", "open") == "open" \
+            and (change.get("versions") or 1) < builds_allowed(issue, (the_bin or {}).get("sent_back") or DEFAULTS["sent_back"])
         if change["number"] in in_bin:
             stuck_of.setdefault(who, []).append(change["number"])
-        elif on_machines(change, review):
+            if lately(change.get("updated") or change.get("opened")):     # (the pull request's last update: GitHub's updated_at)
+                recent.add(change["number"])
+        elif on_machines(change, review, tested, can_take_up, now):
             holding.append(change["number"])                   # machines are working on it: it holds a slot
         else:
             waiting_of.setdefault(who, []).append(change["number"])     # it waits on a person: its requester's brake
     # The items the builder put in the bin itself, with no pull request, by its own comment.
     for item in binned:
-        if not item.get("change") and _binned_by_builder(gh, item["number"]):
+        when = _binned_by_builder(gh, item["number"], stamp) if not item.get("change") else None
+        if when is not None:
             stuck_of.setdefault(whose(item["number"]), []).append(item["number"])
+            if lately(when):                                  # (the builder's binning comment's created_at)
+                recent.add(item["number"])
     stuck = sorted(n for ns in stuck_of.values() for n in ns)
     # Towards the backstop each requester counts at most stuck_most, so it is only reached by several being stuck; what
     # is NOT_KNOWN counts in full (no edit can hide stuck changes from the backstop there).
-    stuck_across = sum(len(ns) if who == NOT_KNOWN else min(len(ns), builder["stuck_most"]) for who, ns in stuck_of.items())
+    stuck_across = sum(len(fresh) if who == NOT_KNOWN else min(len(fresh), builder["stuck_most"])
+                       for who, ns in stuck_of.items() for fresh in [[n for n in ns if n in recent]])
     held = {}
     for who in set(stuck_of) | set(waiting_of):
         if who == NOT_KNOWN:

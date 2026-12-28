@@ -18,7 +18,8 @@ WRITERS = ("alice", "bob")
 
 def change(number, item, **more):
     return {"number": number, "item": item, "title": "", "labels": [], "sent_back": 0, "stands": "waiting", "since": "2026-01-19T12:00:00Z",
-            "opened": "2026-01-19T12:00:00Z", "draft": False, "tests": None, **more}
+            "opened": "2026-01-19T12:00:00Z", "last": "2026-01-20T11:30:00Z", "updated": "2026-01-20T11:30:00Z", "versions": 1, "draft": False,
+            "tests": None, **more}
 
 
 def built(number, item, who, opened):
@@ -101,6 +102,64 @@ class WhatHoldsAtOnce(unittest.TestCase):
                                [change(50, 2, labels=["factory-bin"])], [], {}, None, lambda login: True)
         (bugs, _) = found["hoppers"]
         self.assertEqual({(i["number"], i["building"]) for i in bugs["waiting"]}, {(2, 50), (3, None)})
+
+
+class NothingForgottenHoldsAPlace(unittest.TestCase):
+    """The review of #199: a built change no machine will work on again holds no `at_once` place. Each case with one
+    requester's change left so, and a second requester's request waiting, at `at_once: 1`."""
+
+    def issues(self, closed=False):
+        return [issue(2, "A's", ["bug"], user=ALICE, **({"state": "closed"} if closed else {})), issue(9, "B's", ["bug"], user=BOB)]
+
+    def check(self, changes, issues=None, review="machine", tested=True, text=""):
+        wanted = hoppers.settings(config.parse(RULED + text))
+        found = hoppers.gather(Shop(issues=issues or self.issues()), wanted, NOW, "2026-01-13T12:00:00Z", changes, [], {}, None,
+                               lambda login: login in WRITERS, review=review, tested=tested)["builder"]
+        self.assertEqual((found["in_progress"], found["next"]), ([], 9))
+        return found
+
+    def test_a_passed_without_a_tests_station(self):
+        self.check([change(50, 2, stands="ready", tests=None)], tested=False)
+        self.check([change(50, 2, stands="quiet", tests=None)], review="none", tested=False)        # no review station and no tests station
+
+    def test_b_tests_failed_and_versions_used_up_goes_to_the_bin(self):
+        found = self.check([change(50, 2, stands="ready", tests="failed", versions=3)])
+        self.assertEqual(found["stuck"], [50])
+        binned = hoppers.in_the_bin({"label": "factory-bin", "sent_back": 3, "unanswered": 72, "held_after": 48}, [],
+                                    [change(50, 2, stands="ready", tests="failed", versions=3)], NOW)
+        self.assertIn("its tests failed on its last allowed version (3 of 3)", binned[0]["why"])
+
+    def test_c_sent_back_or_failed_with_its_request_closed(self):
+        closed = self.issues(closed=True)
+        self.check([change(50, 2, stands="sent_back")], issues=closed)
+        self.check([change(50, 2, stands="ready", tests="failed")], issues=closed)
+
+    def test_d_nothing_happening_for_longer_than_three_hours(self):
+        self.assertEqual(hoppers.STILL_HOURS, 3)
+        self.check([change(50, 2, stands="quiet", last="2026-01-20T08:30:00Z")])                   # its review never given
+        self.check([change(50, 2, stands="waiting", last="2026-01-20T08:30:00Z")])
+        wanted = hoppers.settings(config.parse(RULED))
+        found = hoppers.gather(Shop(issues=self.issues()), wanted, NOW, "2026-01-13T12:00:00Z", [change(50, 2, stands="quiet", last="2026-01-20T09:30:00Z")],
+                               [], {}, None, lambda login: login in WRITERS, review="machine", tested=True)["builder"]
+        self.assertEqual(found["in_progress"], [50])                                              # two and a half hours: still machines'
+
+
+class TheBackstopCountsOnlyWhatIsFresh(unittest.TestCase):
+    def test_ten_requesters_with_an_old_forgotten_item_each_stop_nobody(self):
+        people = [{"login": f"p{n}", "type": "User"} for n in range(10)]
+        issues = [issue(20 + n, "x", ["bug"], user=people[n]) for n in range(10)] + [issue(9, "next", ["bug"], user=BOB)]
+        old = [change(60 + n, 20 + n, labels=["factory-bin"], updated="2026-01-18T12:00:00Z") for n in range(10)]
+        self.assertEqual(gathered(Shop(issues=issues), old)["stopped"], False)                    # two days old: a resting state
+        fresh = [change(60 + n, 20 + n, labels=["factory-bin"], updated="2026-01-20T06:00:00Z") for n in range(10)]
+        self.assertEqual(gathered(Shop(issues=issues), fresh)["stopped"], True)                   # all within a day: something is broken
+        self.assertEqual(hoppers.BACKSTOP_HOURS, 24)
+
+    def test_an_item_the_builder_binned_counts_from_its_binning_comment(self):
+        people = [{"login": f"p{n}", "type": "User"} for n in range(10)]
+        binned = [issue(20 + n, "x", ["bug", "factory-bin"], user=people[n]) for n in range(10)]
+        said = lambda when: [{**BUILDER_SAID, "created_at": when}]                                 # noqa: E731
+        self.assertFalse(gathered(Shop(issues=binned, comments={20 + n: said("2026-01-10T12:00:00Z") for n in range(10)}), [])["stopped"])
+        self.assertTrue(gathered(Shop(issues=binned, comments={20 + n: said("2026-01-20T10:00:00Z") for n in range(10)}), [])["stopped"])
 
 
 class PerRequester(unittest.TestCase):
@@ -227,6 +286,8 @@ class WhoARequesterIs(unittest.TestCase):
         self.assertEqual(hoppers.last_served(type("G", (), {"get": lambda self, path: [{**built(40, 3, "alice", "2026-01-18T12:00:00Z"),
                                                                                          "head": {"ref": "feature", "repo": {"full_name": "example/shop"}}}]})(),
                                              "example/shop"), {})                                     # not a built change: not counted
+        loose = {**built(40, 3, "alice", "2026-01-18T12:00:00Z"), "body": "Fixes #3 and see " + hoppers.REQUESTER_MARK.format(who="alice") + " here"}
+        self.assertEqual(hoppers.last_served(type("G", (), {"get": lambda self, path: [loose]})(), "example/shop"), {})   # not a whole line
 
     def test_a_start_by_hand_for_a_held_requesters_item_is_refused_with_their_reason(self):
         from unittest import mock

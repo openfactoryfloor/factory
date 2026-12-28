@@ -103,6 +103,16 @@ class Jobs(unittest.TestCase):
         self.hub.runs.append({"status": "in_progress", "display_title": f"build item {self.number}"})
         self.assertEqual(self.ask()[1]["status"], "being built")
         self.hub.runs.clear()
+        from unittest import mock
+        from factory import builder
+        self.hub.issues[self.number]["labels"].append({"name": "factory-go"})
+        self.hub.runs.append({"status": "in_progress", "display_title": "build the next item"})       # a run started for no item
+        with mock.patch.object(builder, "pick", lambda *a, **k: {"why": "x", "said": {"stopped": "", "full": "", "held": {}}}):
+            body = self.ask()[1]
+        self.assertEqual(body["status"], "asked")
+        self.assertIn("may be building this one or another", body["why"])
+        self.hub.runs.clear()
+        self.hub.issues[self.number]["labels"] = [x for x in self.hub.issues[self.number]["labels"] if x["name"] != "factory-go"]
         self.hub.built(self.number)
         self.assertEqual((self.ask()[1]["status"], self.ask()[1]["pr"]), ("being built", 60))
         self.hub.pulls[0].update(sent_back=3, stands="sent_back")          # sent back as often as the project allows, no label yet

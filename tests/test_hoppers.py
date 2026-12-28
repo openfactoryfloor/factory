@@ -286,7 +286,7 @@ class Rules(unittest.TestCase):
         self.assertFalse(hoppers.may_start(issue(1, user=MALLORY, labels=["factory-go"]), agent, {"at_once": 1, "go": None}, writes)[0])
 
     def test_the_report_says_what_may_start_what_waits_and_what_is_being_built(self):
-        built = {**pull(50), "head": {"sha": A, "ref": "factory/item-2", "repo": {"full_name": "example/shop"}}}
+        built = {**pull(50), "created_at": "2026-01-16T11:30:00Z", "head": {"sha": A, "ref": "factory/item-2", "repo": {"full_name": "example/shop"}}}
         fork = {**pull(51), "head": {"sha": A, "ref": "factory/item-3", "repo": {"full_name": "mallory/shop"}}}
         gh = Ruled(prs=[built, fork], issues=[issue(2, "Being built", ["bug"], user=ALICE), issue(3, "Ready", ["bug"], "2026-01-11T12:00:00Z", user=ALICE),
                                               issue(4, "A stranger's", ["bug"], user=MALLORY), issue(5, "Waits", ["enhancement"], user=ALICE),

@@ -118,6 +118,7 @@ class OwnKeys(unittest.TestCase):
         self.assertEqual(opened["body"].split("\n")[4], hoppers.KEY_LINE.format(key=intake.requester_key(intake.hashed(key))))
         # Started for no item in particular: the builder takes the fair next request, so this one jumps no queue.
         self.assertEqual(hub.started, [(f"actions/workflows/{intake.BUILDER_START}/dispatches", {"ref": "trunk"})])
+        self.assertIn("takes requests in turn between requesters, so this one may not be the one it builds now", body["why"])
         self.assertEqual(projects.histories[PROJECT].steps[0]["kind"], "own")
         # The builder then starts it by its existing first rule, and by nothing else.
         issue = {"body": opened["body"], "labels": [{"name": n} for n in opened["labels"]]}

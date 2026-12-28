@@ -617,7 +617,8 @@ class Door:
                                                                f"and {BUILDER_START} must take workflow_dispatch), so the builder's next run takes it up"}
         except Exception:                                # noqa: BLE001
             return {"go_ahead": True, "started": False, "why": "the builder could not be started just now, so its next run takes it up"}
-        return {"go_ahead": True, "started": True}
+        return {"go_ahead": True, "started": True,
+                "why": "the builder was started; it takes requests in turn between requesters, so this one may not be the one it builds now"}
 
     @staticmethod
     def _past_today(state: dict, matched: dict, now: float):
@@ -761,18 +762,23 @@ class Door:
             raise ValueError("GitHub's list of pull requests could not be read")
         return [p for p in listed if isinstance(p, dict) and hoppers.built_for(p, self.project) == number]
 
-    def _building(self, gh, number: int) -> bool:
-        """Is a builder run going for item `number`? Read from the runs' names (the starter's run-name); when they
-        cannot be read, not known, so no."""
+    def _building(self, gh, number: int) -> str:
+        """Is a builder run going for item `number`? Read from the runs' names (the starter's run-name): "item" for a
+        run started for exactly this item, "next" for a run started for no item in particular (it takes the fair next
+        request, which may or may not be this one), "" for none, or when they cannot be read."""
+        going = ""
         for state in ("in_progress", "queued"):
             try:
                 listed = gh.get(f"actions/workflows/{BUILDER_WORKFLOW}/runs?status={state}&per_page=20")
             except Exception:                        # noqa: BLE001
-                return False
+                return ""
             runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
-            if any(isinstance(r, dict) and r.get("display_title") == f"build item {number}" for r in runs or []):
-                return True
-        return False
+            titles = {r.get("display_title") for r in runs or [] if isinstance(r, dict)}
+            if f"build item {number}" in titles:
+                return "item"
+            if "build the next item" in titles:
+                going = "next"
+        return going
 
     def _change(self, gh, projects, pr: dict) -> dict:
         """An open pull request as the status report reads it (status.gather): its events, how often it was sent
@@ -810,7 +816,8 @@ class Door:
                 return {**answer, "status": "stuck", "why": f"it is in the bin, for a person to decide ({binned[0]['why']})"}
         if opened:
             return {**answer, "status": "being built", "why": "a pull request has been built for it, and is being judged"}
-        if self._building(gh, number):
+        going = self._building(gh, number)
+        if going == "item":
             return {**answer, "status": "being built", "why": "the builder is working on it"}
         hopper = hoppers.hopper_of(issue, wanted)
         builder = wanted.get("builder") or {"at_once": hoppers.AT_ONCE, "go": None}
@@ -820,7 +827,10 @@ class Door:
             # waiting brake), in the builder's own words, as it decides them.
             # Only this request's own requester's entry is handed out, never another's.
             limit = self.limit_for(self._builder_limit(gh, projects), hoppers.requester(issue))
-            if limit:
+            if not limit and going == "next":
+                why = ("its hopper lets it start, and a builder run is going: it takes requests in turn between requesters, so it may be "
+                       "building this one or another; once a pull request is opened for this one, it is being built")
+            elif limit:
                 why = f"its hopper lets it start, but the builder starts nothing new of it now: {limit}"
             elif limit is not None:
                 why = "its hopper lets it start: the builder takes waiting requests in turn between requesters, one a run"

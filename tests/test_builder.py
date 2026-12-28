@@ -77,7 +77,8 @@ class Pick(unittest.TestCase):
         self.assertEqual(builder.pick(gh, CFG, NOW)["item"]["number"], 3)
         self.assertIn("may not be started", builder.pick(gh, CFG, NOW, 2)["why"])           # a stranger's, even when asked for by number
         self.assertIn("may not be started", builder.pick(gh, CFG, NOW, 4)["why"])           # its hopper waits for a person
-        busy = Site(prs=[{**pull(50), "head": {"sha": "a" * 40, "ref": "factory/item-9", "repo": {"full_name": "example/shop"}}}], issues=[BUG])
+        busy = Site(prs=[{**pull(50), "created_at": "2026-01-16T11:30:00Z", "head": {"sha": "a" * 40, "ref": "factory/item-9", "repo": {"full_name": "example/shop"}}}],
+                    issues=[BUG, issue(9, labels=["bug"], user=ALICE)])                        # (opened half an hour ago: machines are at it)
         self.assertIn("in progress already", builder.pick(busy, CFG, NOW)["why"])
         self.assertIn("names no hopper", builder.pick(gh, config.parse(RULED.split("hoppers:")[0]), NOW)["why"])
 
@@ -367,8 +368,9 @@ class TakenUpAgain(unittest.TestCase):
             self.assertIn("Take refunds off the total.", call.prompt)          # the request itself, again
 
     def test_one_that_passed_is_waiting_or_has_had_its_tries_is_left_alone(self):
-        for gh, why in ((Again(built_pr()), "in progress already"),                                 # nothing wrong with it: it is in progress
-                        (Again(built_pr(commits=3), failed=["tests"]), "in progress already"),      # its tries used, but no review record counts it in the bin
+        recent = {"created_at": "2026-01-16T11:30:00Z"}
+        for gh, why in ((Again({**built_pr(), **recent}), "in progress already"),                   # opened just now, nothing wrong: in progress
+                        (Again({**built_pr(commits=3), **recent}, failed=["tests"]), "nothing waiting may be started"),   # its tests failed on its last version: the bin
                         (Again(built_pr(labels=["factory-bin"]), failed=["tests"]), "nothing waiting may be started"),   # marked as stuck
                         (Again({**built_pr(), "draft": True}, failed=["tests"]), "nothing waiting may be started")):
             result, fetched = self.build(gh)
@@ -483,6 +485,17 @@ class ChecksMustBeReadable(unittest.TestCase):
                 self.assertEqual(said, "Built #3 as pull request #60.")
                 declined = builder.record(Site(issues=[BUG]), {"action": "bin", "item": 3, "kind": "declined", "said": ""}, "/nowhere", CFG, "main", now=NOW)
                 self.assertIn("is in the bin", declined)                       # a declined item is binned, not left
+
+    def test_a_finished_build_is_recorded_though_its_requesters_waiting_brake_moved_while_it_ran(self):
+        from unittest import mock
+        result = builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=model())
+        self.assertEqual(result["action"], "build")
+        held = {"held": {"alice": {"why": "waiting", "changes": list(range(61, 67))}}}               # alice: six changes came to wait on a person meanwhile
+        real = builder.hoppers.gather
+        with mock.patch.object(builder.hoppers, "gather", lambda *a, **k: (lambda f: {**f, "builder": {**f["builder"], **held}})(real(*a, **k))):
+            self.assertIn("wait on a person", builder.pick(Site(issues=[BUG]), CFG, NOW, only=3)["why"])     # a new start of it is refused
+            said, gh, pushed, _ = Record.record(self, result)
+        self.assertEqual(said, "Built #3 as pull request #60.")                                          # but the paid-for build is kept
 
     def test_both_jobs_of_the_builder_may_read_checks(self):
         import yaml

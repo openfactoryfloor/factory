@@ -655,8 +655,9 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
     def whose(item: int, marked: str | None = None) -> str:
         """A built change's requester: what its pull request recorded when it was opened (`marked`), where its issue
         agrees or cannot be read; its issue's where there is no mark. Where the two disagree only in the key part (the
-        same opener), that opener's plain requester: adding or editing a door line cannot take a change out of its
-        author's own count. Where they disagree in the opener, NOT_KNOWN: an edit never puts a change into somebody
+        same opener), still the recorded one: every door issue has the server's account for its opener, so the key
+        recorded when the pull request was opened is what tells it apart, and a door line added or edited in the issue
+        later cannot move it (where the record is the plain login, the plain login). Where they disagree in the opener, NOT_KNOWN: an edit never puts a change into somebody
         else's count, and every NOT_KNOWN change counts towards the backstop in full."""
         found = by_number.get(item)
         if found is None:
@@ -671,7 +672,7 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         if now_says in (marked, NOT_KNOWN):
             return marked
         if now_says.partition("#")[0] == marked.partition("#")[0]:
-            return marked.partition("#")[0]
+            return marked                                    # the same opener: what was recorded (a key, or the plain login)
         return NOT_KNOWN
     in_bin = {i["number"] for i in binned if i.get("change")}
     stuck_of: dict[str, list] = {}

@@ -157,14 +157,27 @@ class PerRequester(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertIsNone(hoppers.requester_marked({"body": body}))
 
-    def test_a_key_part_edited_or_added_still_charges_the_author(self):
-        k = "d" * 16
-        door = issue(2, "A", ["bug"], user=ALICE, body="\n".join([hoppers.DOOR, hoppers.KEY_LINE.format(key=k), "> `x`"]))
-        others = [issue(9, "B next", ["bug"], user=BOB)]
-        for marked in ("alice", "alice#" + "e" * 16):                                 # a door line added, or its key changed
-            with self.subTest(marked=marked):
-                found = gathered(Shop(issues=[door, *others]), [change(50 + n, 2, labels=["factory-bin"], requester=marked) for n in range(3)])
-                self.assertEqual(list(found["held"]), ["alice"])                      # still alice's own count
+    def test_a_key_part_edited_or_added_still_charges_what_was_recorded(self):
+        server = {"login": "example-owner", "type": "User"}
+        k1, k2, k3 = "1" * 16, "2" * 16, "3" * 16
+        door = lambda n, k: issue(n, f"#{n}", ["bug"], user=server, body="\n".join([hoppers.DOOR, hoppers.KEY_LINE.format(key=k), "> `x`"]))  # noqa: E731
+        plain = issue(8, "the server's own", ["bug"], user=server)
+        go = lambda i: {**i, "labels": i["labels"] + [{"name": "factory-go"}]}       # noqa: E731  (a person gave the go-ahead)
+        issues = [door(2, k3), door(3, k3), door(4, k3),                              # K1's built items, their key lines since edited to K3
+                  go(door(5, k2)), go(plain)]                                         # K2's waiting request, and a plain one by the same account
+        changes = [change(50 + n, 2 + n, labels=["factory-bin"], requester=f"example-owner#{k1}") for n in range(3)]
+        found = gathered(Shop(issues=issues), changes)
+        self.assertEqual(list(found["held"]), [f"example-owner#{k1}"])                 # K1 stays held at its own limit
+        self.assertNotIn(f"example-owner#{k2}", found["held"])
+        self.assertNotIn("example-owner", found["held"])                               # nor the plain opener
+        self.assertIn(found["next"], (5, 8))                                           # K2's and the plain one go on
+        self.assertFalse(found["stopped"])
+        # A door line added to the issue later, the record being the plain login: the plain login.
+        added = [change(50 + n, 2 + n, labels=["factory-bin"], requester="example-owner") for n in range(3)]
+        self.assertEqual(list(gathered(Shop(issues=issues), added)["held"]), ["example-owner"])
+        # Not under-counted: K1's three and four more keys' threes reach the backstop.
+        many = [change(70 + n, 2, labels=["factory-bin"], requester=f"example-owner#{str(n // 3) * 16}") for n in range(12)]
+        self.assertTrue(gathered(Shop(issues=issues), many)["stopped"])
 
     def test_every_change_nobody_owns_counts_towards_the_backstop_in_full(self):
         issues = [issue(20 + n, "x", ["bug"], user=ALICE) for n in range(10)] + [issue(9, "B next", ["bug"], user=BOB)]

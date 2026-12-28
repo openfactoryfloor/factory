@@ -200,10 +200,18 @@ def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None) -> dict
     if not wanted or not wanted["hoppers"] or not (wanted["bin"] or {}).get("label"):
         return {"why": f"{config.FILE} names no hopper an agent may pick up from"}
     pulls = [p for p in gh.pages("pulls?state=open", 300) if isinstance(p, dict)]
-    changes = [{"number": p.get("number"), "item": hoppers.built_for(p, gh.repo)} for p in pulls]
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    # The builder's own open changes read as the status report reads them (status.as_open), so that the bin's rules,
+    # `at_once` and the breaker give the builder the answer they give the report.
+    from . import status
+    built = [p for p in pulls if hoppers.built_for(p, gh.repo) is not None]
+    own = status.read_changes(gh, cfg, [p["number"] for p in built], review_gate.CONTEXT, stamp) if built else {}
+    changes = [status.as_open(p, own.get(p["number"], []), gh.repo) if p in built else {"number": p.get("number"), "item": None} for p in pulls]
     found = hoppers.gather(gh, wanted, now, stamp, changes, [], {}, None, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh))
     doing, most = found["builder"]["in_progress"], found["builder"]["at_once"]
+    if found["builder"]["stopped"]:
+        n = len(found["builder"]["stuck"])
+        return {"why": f"no new item is started: {n} of the builder's items are in the bin, for a person (builder.stuck_most is {found['builder']['stuck_most']})"}
     if len(doing) >= most:
         return {"why": f"{len(doing)} item{'s are' if len(doing) != 1 else ' is'} in progress already, and {most} at a time is the limit"}
     ready = {i["number"]: h["id"] for h in found["hoppers"] for i in h["waiting"] if i["start"] and not i["building"]}
@@ -537,7 +545,7 @@ def describe(result: dict) -> str:
 
 
 def to_the_bin(gh, number: int, label: str, kind: str, said: str, cfg: dict | None = None) -> str:
-    body = (f"**The builder could not build this**, so it is in the bin for a person to decide: {why(kind, cfg or {})}.\n"
+    body = (f"**The builder could not build this**, so it is in the bin for a person to decide: {why(kind, cfg or {})}.\n{hoppers.BUILDER_BINNED}\n"
             + (f"\nIts own words:\n> `{reviewer.clean_code(said, 300)}`\n" if said else "")
             + f"\nTo have it tried again: reword or split the request if that is the trouble, take the `{label}` label off"
             + (f", and delete the branch `factory/item-{number}`" if kind == "tried" else "") + ".\n")

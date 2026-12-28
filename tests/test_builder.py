@@ -368,7 +368,8 @@ class TakenUpAgain(unittest.TestCase):
                    Again({**built_pr(), "draft": True}, failed=["tests"])):
             result, fetched = self.build(gh)
             self.assertEqual((result["action"], fetched), ("skip", []))
-            self.assertIn("in progress already", result["why"])
+            # Still its item's change, so nothing new is built for #3; one in the bin no longer holds `at_once`.
+            self.assertTrue("in progress already" in result["why"] or "nothing waiting may be started" in result["why"], result["why"])
 
     def test_a_change_taken_up_again_whose_request_is_too_long_is_marked_for_a_person_not_rebuilt(self):
         gh = Again(built_pr(), failed=["tests"])
@@ -420,6 +421,29 @@ class TakenUpAgain(unittest.TestCase):
         gh = Again(built_pr(item=9), failed=["tests"])
         result, fetched = self.build(gh, only=3)
         self.assertEqual(fetched, [])
+
+
+class TheBreakerInTheBuilder(unittest.TestCase):
+    """The builder asks `at_once` and the breaker through the report's own reading of its changes (status.as_open)."""
+
+    def test_no_new_item_while_stuck_most_are_in_the_bin_but_a_send_back_is_still_taken_up(self):
+        from unittest import mock
+        from factory import status
+        stopped = {"at_once": 1, "in_progress": [], "for_merging": [], "stuck": [4, 5, 6], "stuck_most": 3, "stopped": True, "next": None, "used": True}
+        real = builder.hoppers.gather
+        with mock.patch.object(builder.hoppers, "gather", lambda *a, **k: {**real(*a, **k), "builder": stopped}):
+            picked = builder.pick(Site(issues=[BUG]), CFG, NOW)
+            self.assertIn("no new item is started: 3 of the builder's items are in the bin", picked["why"])
+            result = builder.build(Again(built_pr(), failed=["tests"]), ENV, repo(), CFG, now=NOW, call=model(), fetch=lambda *a: None)
+            self.assertEqual(result["action"], "revise")                  # revisions go on
+        seen, as_open = [], status.as_open
+
+        def counted(pr, own, repo):
+            seen.append(pr["number"])
+            return as_open(pr, own, repo)
+        with mock.patch.object(status, "as_open", counted):
+            builder.pick(Again(built_pr()), CFG, NOW)
+        self.assertEqual(seen, [60])                                      # its built change read as the report reads it
 
 
 class Reviewed(unittest.TestCase):

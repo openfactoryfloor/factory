@@ -394,6 +394,7 @@ class Door:
     def __init__(self, project: str, place=None, hosted: bool = False, clock=time.time):
         self.project, self.place, self.hosted, self.clock = project, place, hosted, clock
         self.lock, self.refused = threading.Lock(), []      # refused: when keys were refused lately (FLOOD)
+        self._said_cancelled: set[int] = set()              # requests this server has said "Cancelled" on (_close_all)
         self._limit = None                                   # (when, the builder's limit then): _builder_limit
 
     def _flooded(self) -> bool:
@@ -853,10 +854,14 @@ class Door:
         built for it. Raises where GitHub fails; the caller reads back what is left."""
         if issue.get("state") != "closed":
             post_once(gh, f"issues/{number}", {"state": "closed", "state_reason": "not_planned"}, method="PATCH")
-            try:
-                post_once(gh, f"issues/{number}/comments", {"body": "**Cancelled** by whoever filed it, through the request door."})
-            except Exception:                        # noqa: BLE001  closed is what counts; the comment is a courtesy
-                pass
+            with self.lock:                          # two cancels of one request at the same moment: one comment
+                said = number in self._said_cancelled
+                self._said_cancelled.add(number)
+            if not said:
+                try:
+                    post_once(gh, f"issues/{number}/comments", {"body": "**Cancelled** by whoever filed it, through the request door."})
+                except Exception:                    # noqa: BLE001  closed is what counts; the comment is a courtesy
+                    pass
         go = str(((wanted.get("builder") or {}).get("go")) or "")
         if go and go.lower() in hoppers._labels(issue):
             try:

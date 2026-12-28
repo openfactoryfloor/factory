@@ -307,6 +307,13 @@ class Jobs(unittest.TestCase):
         self.assertEqual(self.ask(cancel=True)[:2], intake.NOT_YOURS_NOW)
         self.assertEqual(self.hub.pulls[0]["state"], "open")
 
+    def test_two_cancels_at_the_same_moment_say_cancelled_once(self):
+        issue = dict(self.hub.issues[self.number])                         # both read it open, before either closed it
+        for _ in range(2):
+            self.door._close_all(self.hub, {"builder": {}}, issue, self.number)
+        said = [w for w in self.hub.wrote if w[0] == "POST" and w[1] == f"issues/{self.number}/comments"]
+        self.assertEqual(len(said), 1)
+
     def test_done_is_never_cancelled(self):
         self.hub.built(self.number, state="closed", merged=True)
         self.assertEqual(self.ask(cancel=True)[:2], intake.DONE)

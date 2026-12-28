@@ -101,6 +101,43 @@ The checks are made in this order: the door is open here; the size; the key; the
 - What remains: if GitHub opened the issue and it is not among the hopper's newest 100 when the retry comes, or GitHub's list has not caught up, a second issue can be opened. Your tool's own retry after a time-out is safe only with the same `id`.
 - The ids are remembered for 90 days. A key's ids are forgotten when it is revoked: a key made again, even under the same label, is a new key, and its ids start afresh.
 
+## Asking where a request stands
+
+```
+GET https://requests.example.com/api/v1/projects/example-org/web-app/requests/31
+Authorization: Bearer off_intake_...
+```
+
+answers `{"number": 31, "url": "...", "status": "...", "why": "..."}`, with `"pr"` where a pull request was built for it. The status is worked out from GitHub each time:
+
+| Status | When |
+|---|---|
+| `asked` | It is open and nothing has been built yet. `why` gives the hopper's rule, such as "it came in through the request door, so it waits for a person's go-ahead" |
+| `being built` | The builder is working on it (its run, named `build item 31` by the builder starter), or a pull request built for it is open |
+| `stuck` | It is in the bin, by the bin's own rule, as the status report says it: the bin's label on it or on the pull request built for it, or that pull request sent back as often as the project allows, or left unanswered too long. A person decides |
+| `done` | The pull request built for it was merged, or its issue was closed as done |
+| `cancelled` | Its issue was closed as not planned, and no pull request built for it is open |
+
+**Only the key that filed a request may ask about it.** The door knows which requests each key filed from what it keeps beside the keys. A number another key filed, or nobody did, gets the same 401 as a wrong key, and GitHub is not asked. The issue is then believed only as the door's own, as when a retry looks for one: an issue, not a pull request, in this repository, opened by the account the server runs as, its body beginning with the door's mark and this request's token. Anything else (an issue moved to another repository, edited so that its first lines are no longer the door's, or deleted) answers 409, and nothing is said about it. Asking has an allowance of its own: 120 a key an hour. **What an ask costs:** each one reads GitHub a few times with the server's own access: the account and the issue, the pull requests built for it, and, with one open, that change's history as the status report reads it (about eight reads in all), or the builder's runs when none is open. Several keys polling often share the server's GitHub allowance (5,000 an hour for a token), so poll every few minutes, not every few seconds. Where the door cannot write down that it was asked, it answers 503 and asks GitHub nothing, as when filing. Where the server's own GitHub account cannot be read, it answers 504 and says so: without it, the door cannot tell its own issue from another.
+
+**What the door remembers is kept for 90 days, in the place it keeps the keys.** After that, or if that place is lost, a key can no longer ask about its requests. Nothing on GitHub is lost: a person can still read the issue there. **If that file is damaged** (`intake-state.json` beside the keys), the door answers 503 to filing and asking alike, and writes nothing over it. Look at the file first. Delete it only if you are content for the allowances to start again and for the ids already sent to be forgotten (a retry of one of them would then open a second issue); the door then begins it afresh.
+
+## Cancelling
+
+```
+POST https://requests.example.com/api/v1/projects/example-org/web-app/requests/31/cancel
+Authorization: Bearer off_intake_...
+```
+
+With the same checks as asking, in the same order.
+
+- **While it waits,** any key that filed it may cancel it. Its issue is closed as not planned, with a comment, and the go-ahead label is taken off it, so that a person reopening it does not start it again unasked.
+- **While it is being built,** with no pull request yet, the same. The builder looks at the issue just before it pushes anything, and again once it has opened a pull request, so a request closed meanwhile gets nothing pushed, or has the pull request closed again at once. Where the issue cannot be read just then, the builder pushes nothing and says so (it does not call that a cancel); the next run builds it again. Where it cannot be read once the pull request is opened (asked three times), that is taken as unsafe: nothing is merged or started, and the pull request is left open with the bin's label, for a person (take the label off to let it go on, or close it). In the bin it is neither merged nor taken up again, and a cancel closes it.
+- **Once a pull request has been built for it,** only the owner's key may cancel it, or a person on GitHub. (An owner's key is one whose kind is exactly `own`; the command makes one only in a later version. Cancelling after a pull request is built is the one thing that acts on `own`; for filing and building it is as an ordinary key.) It answers 409 for any other key, and nothing is done; except where the request was cancelled already and a pull request was opened for it after all, as a build was ending: cancelling again closes it. The issue is closed first, then each open pull request built for it. Its branch is left, so the builder never builds that request again.
+- **Done** is never cancelled: 409.
+
+It answers `"status": "cancelled"` only when the issue is closed and no pull request built for it is open. Otherwise it says which is still open (502). Once anything has been closed, a failure on GitHub's side does not end it there: what is left is read back, and the 502 names it, or says that cancelling was begun and what is left could not be read. Cancelling twice gives the same answer.
+
 ## What the issue says
 
 The title is the request's title, on one line. The body begins with the door's mark, the hidden line `<!-- factory-request-door -->`, and then:

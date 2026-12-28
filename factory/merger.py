@@ -37,7 +37,11 @@ It sets one only when all of these hold, each read now:
     that cannot be read, nothing is set;
   - it is open, not a draft, into the default branch, from a branch of this repository (never a fork), by an author
     who can write to it;
-  - it is not on auto-merge already.
+  - it is not on auto-merge already;
+  - it does not carry the bin's label (factory.yml `bin.label`), on `should`'s read and on `fresh`'s last read: a
+    change in the bin is a person's;
+  - the factory file's `hoppers` and `bin`, where there, can be used (hoppers.settings): where not, whether it is in
+    the bin is not known, and nothing is set. A factory file with neither has no bin.
 
     python3 -m factory.merger --pr 12 [--no-arming]
     python3 -m factory.merger --from-event [--no-arming]   # started by workflow_run: the pull request the finished run was for
@@ -53,7 +57,7 @@ import sys
 import urllib.error
 import urllib.parse
 
-from . import config, from_run, lesson_check, review_gate, reviewer, risk
+from . import config, from_run, hoppers, lesson_check, review_gate, reviewer, risk
 
 LIMIT = 20                       # pull requests newly set to merge by itself in one run, at most (never a bound on taking off)
 JUDGED = 10                      # pull requests not on auto-merge that one sweep asks the gate about, at most, in rotation
@@ -251,6 +255,19 @@ class Merger:
         except config.ConfigError:
             self.cfg, self.setting = {}, "nothing"                  # a file that cannot be used: as `nothing`
 
+    def binned(self, pr: dict) -> str:
+        """Why the pull request is a person's because of the bin, or "" when it is not. A change in the bin (it carries
+        factory.yml's `bin.label`) is a person's: the builder put it there because something could not be known
+        (docs/REQUESTS.md), or a person did. Where the factory file's `hoppers` or `bin` cannot be used, whether it is
+        in the bin is not known, and that holds it too. A factory file with neither (hoppers.settings gives None: read,
+        and naming no bin) has no bin, and nothing is held for it."""
+        try:
+            wanted = hoppers.settings(self.cfg or {})
+        except hoppers.HopperError:
+            return "the factory file's hoppers or bin cannot be read, so whether it is in the bin is not known: a person decides"
+        label = str((((wanted or {}).get("bin")) or {}).get("label") or "")
+        return "it carries the bin's label: a person decides" if label and label.lower() in hoppers._labels(pr) else ""
+
     # ── its own marks ──────────────────────────────────────────────────────────────────────────────────────────────
     def marks(self, number: int) -> list[tuple[str, str]]:
         """This tool's own marks on the pull request, oldest first: (word, sha). Only comments of the workflow account
@@ -279,6 +296,9 @@ class Merger:
             return False, "merge_by_itself is nothing (or not set)", None
         if pr.get("state") != "open" or pr.get("draft"):
             return False, "it is not open, or it is a draft", None
+        binned = self.binned(pr)
+        if binned:
+            return False, binned, None
         if (pr.get("base") or {}).get("ref") != self.default:
             return False, f"it is not into {self.default}", None
         if type(head_repo.get("id")) is not int or head_repo.get("id") != base_repo.get("id"):
@@ -362,6 +382,9 @@ class Merger:
             return latest, f"#{number}: a new version came while it was looked at: nothing asked"
         if latest.get("auto_merge") is not None:
             return latest, f"#{number}: on auto-merge already (set meanwhile): left as it is"
+        binned = self.binned(latest)             # (on the last read too: a label put on since `should` read it)
+        if binned:
+            return latest, f"#{number}: {binned}: nothing asked"
         if self.judged is not None:              # (v0.120.3: and the base it was judged against, read fresh)
             judged = self.judged.get(str(number)) or {}
             if judged.get("base_sha") != (latest.get("base") or {}).get("sha") or judged.get("base_ref") != (latest.get("base") or {}).get("ref"):

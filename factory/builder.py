@@ -69,6 +69,8 @@ BOT = ["-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-
 
 # Why an item went to the bin. The words are fixed here; the model's own reason is shown beside them, as a quote.
 WHY = {
+    "unknown-state": ("the request's state could not be read just after this was built; nothing was merged or started; "
+                      "a person decides: take the label off to let it go on, or close it"),
     "declined": "the builder judged it could not build this as asked",
     "nothing": "the builder finished without changing any file",
     "off-limits": "the change it made touched the workflows or the factory file, which a built change may not",
@@ -218,6 +220,32 @@ def too_long(issue: dict) -> bool:
     return len(body) > TEXT or (hoppers.came_through_door(issue) and (hoppers.DOOR_CUT in body or bool(hoppers.DOOR_CUT_BEFORE.search(body.replace("\r\n", "\n")))))
 
 
+def closed(gh, number: int) -> bool | None:
+    """Is the item's issue closed now? True, False, or None when it could not be read (a passing fault on GitHub's
+    side is not a cancel, and is not said to be one). Asked just before anything is pushed or opened for it, so that
+    a request cancelled while it was being built gets nothing: the rule was asked earlier, and the issue may have
+    been closed since."""
+    try:
+        issue = gh.get(f"issues/{number}")
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    if not isinstance(issue, dict) or issue.get("state") not in ("open", "closed"):
+        return None                                        # (no state, as in {"message": "Not Found"}: not known, never open)
+    return issue["state"] == "closed"
+
+
+def closed_after_tries(gh, number: int, tries: int = 3) -> bool | None:
+    """`closed`, asked again a few times while it cannot be read."""
+    for _ in range(tries):
+        shut = closed(gh, number)
+        if shut is not None:
+            return shut
+    return None
+
+
+UNREAD = "Item #{n}'s issue could not be read just before anything was pushed, so it is not known whether it was cancelled: nothing recorded. The next run builds it again."
+
+
 def tried(gh, number: int) -> bool:
     """Is the item's branch already there? It is left behind by a built change that was closed, not accepted."""
     try:
@@ -349,6 +377,8 @@ def to_revise(gh, cfg: dict, skip=()) -> dict | None:
                 # Below the project's own number, the bin's rules do not list it as stuck: so it is marked for a person
                 # here, rather than left unrevised until `unanswered` hours have passed.
                 return {"pr": pr, "item": item, "why": "", "capped": allowed}
+            continue
+        if closed(gh, item) is not False:     # its request was cancelled or closed (or could not be read now): not taken up
             continue
         why = sent_back(gh, cfg, pr)
         if why:
@@ -592,6 +622,11 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
         return to_the_bin(gh, number, picked["bin"], wrong, "", cfg)
     title = result["title"] or f"Item #{number}"
     git(work, *BOT, "commit", "-q", "-m", f"{title}\n\nFixes #{number}\nBuilt by the factory's builder.", run=run)
+    shut = closed(gh, number)            # cancelled (or closed) since the rule was asked: nothing is pushed or opened
+    if shut is None:
+        return UNREAD.format(n=number)
+    if shut:
+        return f"Item #{number} was closed while it was being built: nothing recorded."
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
     try:
         made = json.loads((opener or gh)._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result)}))
@@ -601,12 +636,35 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
         raise BuilderError(f"GitHub would not open the pull request (status {e.code}), so nothing was left behind and the item is still waiting. "
                            + ("Check that the builder's token may open pull requests in this repository." if opener else
                               "Check the repository setting \"Allow GitHub Actions to create and approve pull requests\" (Settings, Actions, General).")) from e
-    if config.lessons_merge_when_clean(cfg) and only_lessons(cfg, picked["hopper"]) \
+    shut = closed_after_tries(gh, number)
+    if shut is True:
+        # Closed in the moment between the push and the pull request: the pull request is closed again at once, so
+        # that nothing stays open for a request that was cancelled (its branch is left, as a cancel leaves it).
+        gh._request("PATCH", f"pulls/{made['number']}", {"state": "closed"})
+        return f"Item #{number} was closed while its pull request was being opened: #{made['number']} was closed again."
+    if shut is None:
+        # Not known: a cancel may have listed the pull requests just before this one was opened. Unknown is taken as
+        # unsafe: nothing is merged or started and the gate is not run. It is given the bin's label, for a person, and
+        # left open: the bin keeps it out of merging and out of being taken up again, and a cancel closes it.
+        label = picked["bin"]
+        gh._request("POST", f"issues/{made['number']}/labels", {"labels": [label]})
+        gh._request("POST", f"issues/{made['number']}/comments", {"body": f"**In the bin, for a person:** {WHY['unknown-state']}. It is marked `{label}`.\n"
+                    + ("" if opener else "\nThe builder has no account of its own here, so this pull request's checks were never started: a person letting it go on "
+                       f"starts them too (Actions, each test workflow, Run workflow on `factory/item-{number}`).\n")})
+        return f"Item #{number}'s issue could not be read just after pull request #{made['number']} was opened: marked for a person, nothing started."
+    return opened(gh, cfg, made, number, branch, start, start_with_pr, run, run_gate, opener, picked, result["patch"], work)
+
+
+def opened(gh, cfg, made, number, branch, start, start_with_pr, run, run_gate, opener, picked, patch=None, work=None) -> str:
+    """What follows a pull request built for `number` being open: merging by itself where that is allowed (only with
+    the patch just pushed), its workflows started, and the review gate run."""
+    if patch is not None and config.lessons_merge_when_clean(cfg) and only_lessons(cfg, picked["hopper"]) \
             and hoppers.own_lessons_request(picked["item"], hoppers.unedited_by(gh)):
-        merging(gh, opener, cfg, made, number, result["patch"], branch, git(work, "rev-parse", "HEAD", run=run).strip())
+        merging(gh, opener, cfg, made, number, patch, branch, git(work, "rev-parse", "HEAD", run=run).strip())
     # A pull request opened with a workflow's own token starts no other workflow. So the project's checks are
     # started here, by name, and the review gate is run here, as the automatic reviewer's record step runs it.
     # With an account of its own the pull request starts them all itself, and nothing is started here.
+    name = f"factory/item-{number}"
     wanted = [] if opener else [(w, {"ref": name}) for w in start] + [(w, {"ref": branch, "inputs": {"pr": str(made["number"])}}) for w in start_with_pr]
     failed = []
     for workflow, body in wanted:
@@ -705,6 +763,11 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     if wrong:
         return stuck(wrong, "")
     git(work, *BOT, "commit", "-q", "-m", f"{result['title'] or 'Put right what the review found'}\n\nA new version after pull request #{number} was sent back.\nBuilt by the factory's builder.", run=run)
+    shut = closed(gh, result["item"])    # its request was cancelled (or closed) while the new version was built
+    if shut is None:
+        return UNREAD.format(n=result["item"])
+    if shut:
+        return f"Item #{result['item']} was closed while pull request #{number} was being put right: nothing recorded."
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
     if config.lessons_merge_when_clean(cfg) and only_lessons(cfg, now):
         # The builder's word that it pushed exactly this version (BUILT_CONTEXT), given only when the version it built

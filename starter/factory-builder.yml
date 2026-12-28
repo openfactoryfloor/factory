@@ -13,6 +13,8 @@
 #      `workflow_dispatch:` trigger, which the builder then starts by name.
 
 name: factory-builder
+# The run is named by the item it was started for, so that the request door can say a request is being built.
+run-name: ${{ inputs.item && format('build item {0}', inputs.item) || 'build the next item' }}
 
 on:
   schedule:

@@ -69,6 +69,9 @@ SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
 REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,100}")
 HOPPER_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")
+JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")
+ASKS_PER_HOUR = 120              # times one key may ask about, or cancel, its requests in an hour
+BUILDER_WORKFLOW = "factory-builder.yml"     # the builder starter's file name, whose runs are named by item (run-name)
 KEYS = "intake-keys.json"
 STATE = "intake-state.json"
 LARGEST = 512 * 1024             # bytes of a request's body, refused before it is read: room for BODY characters at their largest
@@ -105,6 +108,12 @@ NOT_KNOWN = (504, {"error": "GitHub did not answer in time: it is not known whet
 ALLOWANCE = {"error": "This key has made its allowance of requests for the hour. Try again later."}
 PER_DAY_ALLOWANCE = {"error": "This key has made its allowance of requests for the day. Try again later."}
 UNSAVED = (503, {"error": "The request door cannot read or write down what it keeps just now, so it opened nothing. Try again shortly."})
+ASK_ALLOWANCE = {"error": "This key has asked about its requests as often as it may this hour. Try again later."}
+GONE = (409, {"error": "That request's issue is no longer the one the door opened, so nothing is said or done about it."})
+UNREADABLE = (504, {"error": "GitHub could not be read just now, so nothing is said or done. Ask again later."})
+NO_ACCOUNT = (504, {"error": "The server's own GitHub account could not be read just now, so it is not known whether that issue is the door's: nothing is said or done. Ask again later."})
+DONE = (409, {"error": "That request is done already: there is nothing to cancel."})
+NOT_YOURS_NOW = (409, {"error": "A pull request has been opened for that request, so only the owner's key, or a person on GitHub, can cancel it now."})
 
 
 class IntakeError(Exception):
@@ -557,6 +566,7 @@ class Door:
                         for h, ids in held.items() if h in live}
         state["counts"] = {h: v for h, v in (state.get("counts") or {}).items() if h in live}
         state["days"] = {h: v for h, v in (state.get("days") or {}).items() if h in live}
+        state["asks"] = {h: v for h, v in (state.get("asks") or {}).items() if h in live}
         return state["ids"]
 
     @staticmethod
@@ -578,6 +588,208 @@ class Door:
             if str(((one.get("user") or {}).get("login")) or "").lower() == me.lower() and str(one.get("body") or "").replace("\r\n", "\n").startswith(start):
                 return one["number"]
         return 0
+
+    # ── asking about, and cancelling, a request this key filed ─────────────────────────────────────────────────────
+    def job(self, path_project: str, number: int, headers, projects, cancel: bool = False) -> tuple[int, dict, tuple]:
+        """Where request `number` stands, or cancel it: for the key that filed it, and nobody else. The same checks
+        as filing, in the same order, and a refusal asks GitHub nothing: the key (401, identical for a wrong key,
+        another project's, and a number this key did not file); the key's own allowance for asking (429). Then the
+        issue is read and believed only as the door's own: an issue, not a pull request, in this repository, opened
+        by the server's account, its body beginning with the door's mark and this key's token for that request
+        (as Door._find believes one). Anything else: 409, and nothing is said or done."""
+        if self.hosted:
+            return (*HOSTED, ())
+        given = BEARER.fullmatch(str(headers.get("Authorization") or "").strip())
+        presented = hashed(given.group(1)) if given else DUMMY
+        keys = keys_of(self.place)
+        matched = next((k for k in keys if hmac.compare_digest(presented, k["hash"])), None)
+        def refused():                               # counted as a refusal only when it is one (`_flooded` counts what it is asked)
+            return (*(FLOODED if self._flooded() else BAD_KEY), (("WWW-Authenticate", 'Bearer realm="requests"'),))
+        if not given or matched is None or str(path_project).lower() != self.project.lower():
+            return refused()
+        with self.lock:
+            # The keys read again, now, as answer does: a key revoked meanwhile is refused, as any wrong key is.
+            keys = keys_of(self.place)
+            matched = next((k for k in keys if hmac.compare_digest(presented, k["hash"])), None)
+            if matched is None:
+                return refused()
+            state = read_state(self.place)           # read strictly: one that cannot be read is not taken for none
+            if state is None:
+                return (*UNSAVED, (("Retry-After", "60"),))
+            now = self.clock()
+            asks = {k: [t for t in v if isinstance(t, (int, float)) and now - t < 3600] for k, v in (state.get("asks") or {}).items() if isinstance(v, list)}
+            mine = asks.get(matched["hash"], [])
+            if len(mine) >= ASKS_PER_HOUR:
+                return 429, ASK_ALLOWANCE, (("Retry-After", str(max(1, int(3600 - (now - min(mine))) + 1))),)
+            asks[matched["hash"]] = mine + [now]
+            state["asks"] = asks
+            filed = self._tidy(state, keys, now).get(matched["hash"], {})
+            if not self._keep(state):
+                return (*UNSAVED, (("Retry-After", "60"),))      # the count not written down, the allowance would not hold: GitHub is not asked
+            request_id = next((i for i, v in filed.items() if isinstance(v, dict) and v.get("n") == number), None)
+            if request_id is None:
+                return refused()                     # not a request this key filed (or remembered): as a wrong key
+            gh = projects.hubs[self.project]
+            try:
+                me = str(((projects.login() or {}) if hasattr(projects, "login") else {}).get("login") or "")
+            except Exception:                        # noqa: BLE001
+                me = ""
+            if not me:
+                return (*NO_ACCOUNT, ())
+            try:
+                issue = gh.get(f"issues/{number}")
+            except urllib.error.HTTPError as e:
+                return (*(GONE if e.code in (404, 410) else UNREADABLE), ())
+            except Exception:                        # noqa: BLE001
+                return (*UNREADABLE, ())
+            if not self._own(issue, request_token(matched["hash"], request_id), me):
+                return (*GONE, ())
+            try:
+                wanted = hoppers.settings(projects._config(self.project)) or {}
+            except Exception:                        # noqa: BLE001
+                return (*UNUSABLE, ())
+            try:
+                if cancel:
+                    answer = self._cancel(gh, wanted, issue, number, matched, filed[request_id])
+                    if answer[0] == 200:
+                        # The door's own record that it cancelled this request: what lets this key finish the cancel later.
+                        filed[request_id]["cancelled"] = now
+                        self._keep(state)
+                    return answer
+                return 200, self._status(gh, wanted, issue, number, projects), ()
+            except Exception:                        # noqa: BLE001  read part-way, before anything was written: nothing is guessed
+                return (*UNREADABLE, ())
+
+    def _own(self, issue, token: str, me: str) -> bool:
+        """Is this the door's own issue for the request (see `job`)? An issue moved to another repository, a pull
+        request, or anybody else's issue that copied the mark or a token is not."""
+        if not isinstance(issue, dict) or "pull_request" in issue or type(issue.get("number")) is not int:
+            return False
+        here = f"/repos/{self.project}".lower()
+        if not str(issue.get("repository_url") or "").lower().endswith(here):
+            return False
+        if str(((issue.get("user") or {}).get("login")) or "").lower() != me.lower():
+            return False
+        return str(issue.get("body") or "").replace("\r\n", "\n").startswith(hoppers.DOOR + "\n" + token_line(token) + "\n")
+
+    def _built(self, gh, number: int) -> list[dict]:
+        """The pull requests built for item `number` (its branch, factory/item-N, in this repository), open or not."""
+        owner = self.project.split("/")[0]
+        listed = gh.get(f"pulls?state=all&head={urllib.parse.quote(owner, safe='')}:factory/item-{number}&per_page=20")
+        if not isinstance(listed, list):
+            raise ValueError("GitHub's list of pull requests could not be read")
+        return [p for p in listed if isinstance(p, dict) and hoppers.built_for(p, self.project) == number]
+
+    def _building(self, gh, number: int) -> bool:
+        """Is a builder run going for item `number`? Read from the runs' names (the starter's run-name); when they
+        cannot be read, not known, so no."""
+        for state in ("in_progress", "queued"):
+            try:
+                listed = gh.get(f"actions/workflows/{BUILDER_WORKFLOW}/runs?status={state}&per_page=20")
+            except Exception:                        # noqa: BLE001
+                return False
+            runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
+            if any(isinstance(r, dict) and r.get("display_title") == f"build item {number}" for r in runs or []):
+                return True
+        return False
+
+    def _change(self, gh, projects, pr: dict) -> dict:
+        """An open pull request as the status report reads it (status.gather): its events, how often it was sent
+        back, and where it stands, so that the bin's own rule (hoppers.in_the_bin) answers here as it does there."""
+        from . import events, review_gate, status
+        now = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        own = events.export(gh, projects._config(self.project), [pr["number"]], context=review_gate.CONTEXT, recorded=now, settle=1)
+        where, event = status.stand(pr, own)
+        return {"number": pr["number"], "title": str(pr.get("title") or ""), "url": pr.get("html_url"), "draft": bool(pr.get("draft")),
+                "opened": pr.get("created_at"), "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)],
+                "sent_back": sum(1 for e in own if e.get("outcome") == "sent_back"), "stands": where,
+                "since": (event or {}).get("time") or pr.get("created_at")}
+
+    def _status(self, gh, wanted: dict, issue: dict, number: int, projects=None) -> dict:
+        """{"number", "url", "status", "why"} (and "pr" where one was built): worked out from GitHub, now."""
+        built = self._built(gh, number)
+        opened = next((p for p in built if p.get("state") == "open"), None)
+        merged = next((p for p in built if p.get("merged_at")), None)
+        answer = {"number": number, "url": f"https://github.com/{self.project}/issues/{number}"}
+        if opened or merged:
+            answer["pr"] = (opened or merged)["number"]
+        if issue.get("state") == "closed" and issue.get("state_reason") in ("not_planned", "duplicate"):
+            if opened:
+                return {**answer, "status": "being built", "why": "its issue was closed, but the pull request built for it is still open"}
+            return {**answer, "status": "cancelled", "why": "it was closed as not planned"}
+        if issue.get("state") == "closed" or merged:
+            return {**answer, "status": "done", "why": "the pull request built for it was merged" if merged else "its issue was closed as done"}
+        the_bin = wanted.get("bin") or {}
+        if the_bin.get("label"):
+            # The bin's own rule, as the status report asks it: its label on the issue or the pull request, or a
+            # change sent back as often as the project allows, or left unanswered too long.
+            when = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc)
+            binned = hoppers.in_the_bin(the_bin, [issue], [self._change(gh, projects, opened)] if opened else [], when)
+            if binned:
+                return {**answer, "status": "stuck", "why": f"it is in the bin, for a person to decide ({binned[0]['why']})"}
+        if opened:
+            return {**answer, "status": "being built", "why": "a pull request has been built for it, and is being judged"}
+        if self._building(gh, number):
+            return {**answer, "status": "being built", "why": "the builder is working on it"}
+        hopper = hoppers.hopper_of(issue, wanted)
+        builder = wanted.get("builder") or {"at_once": hoppers.AT_ONCE, "go": None}
+        why = hoppers.may_start(issue, hopper, builder, lambda login: False)[1] if hopper else "it is in no hopper the factory file names"
+        return {**answer, "status": "asked", "why": why}
+
+    def _cancel(self, gh, wanted: dict, issue: dict, number: int, matched: dict, record: dict | None = None) -> tuple[int, dict, tuple]:
+        """Cancel request `number`. An ordinary or agent key, only while it waits (no pull request built for it);
+        an owner's key (kind "own", that word exactly) at any stage before it is done. The issue is closed first, as
+        not planned, and its go-ahead label taken off (so that reopening it does not start it again unasked); then
+        each open pull request built for it is closed (its branch is left); then both are read back. It answers
+        "cancelled" only when the issue is closed and no pull request built for it is open."""
+        built = self._built(gh, number)
+        if any(p.get("merged_at") for p in built) or (issue.get("state") == "closed" and issue.get("state_reason") not in ("not_planned", "duplicate")):
+            return (*DONE, ())
+        # Once a pull request exists only the owner's key may cancel: except where the door's own record says this key
+        # cancelled the request already, and a pull request was opened for it after all, in the moment a build was
+        # ending; closing that is finishing the cancel, for the key that made it. (Not because the issue is closed as
+        # not planned: a person may have closed it and left the pull request open on purpose.)
+        cancelled_already = isinstance(record, dict) and isinstance(record.get("cancelled"), (int, float)) and issue.get("state") == "closed"
+        if built and matched.get("kind") != "own" and not cancelled_already:
+            return (*NOT_YOURS_NOW, ())
+        try:
+            self._close_all(gh, wanted, issue, number)
+        except Exception:                            # noqa: BLE001  begun: what is left is read back and said, not guessed
+            pass
+        try:
+            back = gh.get(f"issues/{number}")
+            still = [p["number"] for p in self._built(gh, number) if p.get("state") == "open"]
+        except Exception:                            # noqa: BLE001
+            return 502, {"error": "Cancelling was begun, but what is left open could not be read back. Look on GitHub, or ask again.", "number": number}, ()
+        if isinstance(back, dict) and back.get("state") == "closed" and not still:
+            return 200, {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", "status": "cancelled",
+                         "why": "its issue is closed, and no pull request built for it is open"}, ()
+        return 502, {"error": "Not everything could be closed: " + (f"pull request #{still[0]} is still open." if still else "its issue is still open."),
+                     "number": number}, ()
+
+    def _close_all(self, gh, wanted: dict, issue: dict, number: int) -> None:
+        """The issue closed first, as not planned, with its go-ahead label taken off; then every open pull request
+        built for it. Raises where GitHub fails; the caller reads back what is left."""
+        if issue.get("state") != "closed":
+            post_once(gh, f"issues/{number}", {"state": "closed", "state_reason": "not_planned"}, method="PATCH")
+            try:
+                post_once(gh, f"issues/{number}/comments", {"body": "**Cancelled** by whoever filed it, through the request door."})
+            except Exception:                        # noqa: BLE001  closed is what counts; the comment is a courtesy
+                pass
+        go = str(((wanted.get("builder") or {}).get("go")) or "")
+        if go and go.lower() in hoppers._labels(issue):
+            try:
+                post_once(gh, f"issues/{number}/labels/{urllib.parse.quote(go, safe='')}", None, method="DELETE")
+            except Exception:                        # noqa: BLE001  a person still sees it closed; the next read says what is left
+                pass
+        for pr in self._built(gh, number):          # read again: one may have been opened while the issue was being closed
+            if pr.get("state") == "open":
+                post_once(gh, f"pulls/{pr['number']}", {"state": "closed"}, method="PATCH")
+                try:
+                    post_once(gh, f"issues/{pr['number']}/comments", {"body": f"**Closed**: the request it was built for (#{number}) was cancelled by "
+                                                                            "whoever filed it, through the request door. Its branch is left."})
+                except Exception:                    # noqa: BLE001
+                    pass
 
     def _keep(self, state: dict) -> bool:
         """Write down what the door remembers. False when it could not be written: where that matters (before GitHub

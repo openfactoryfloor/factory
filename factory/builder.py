@@ -54,6 +54,7 @@ import urllib.parse
 from . import config, hoppers, review_gate, reviewer
 
 MARK = "<!-- factory-builder item=%d -->"
+CAPPED_MOST = 20                 # changes at their key's limit that one run marks for a person (build)
 MAX_PATCH = 60_000               # characters of a patch
 MAX_RESULT = 100_000             # characters of the whole result as JSON: it is handed to the record job in one
                                  # environment variable, and Linux refuses one over 131,072 bytes
@@ -322,7 +323,7 @@ def sent_back(gh, cfg: dict, pr: dict) -> str | None:
                          "again and find what is wrong."] if failed else []) + (["A review of your change found problems. Its record:\n\n" + said] if said else []))
 
 
-def to_revise(gh, cfg: dict) -> dict | None:
+def to_revise(gh, cfg: dict, skip=()) -> dict | None:
     """The built change to take up again, if there is one: {"pr", "item", "why"}. The oldest open pull request
     from a `factory/item-<n>` branch in this repository that was sent back on its present version, has not been
     marked as stuck (the bin's label), and has had fewer versions than `bin.sent_back`. One that has had that
@@ -333,10 +334,21 @@ def to_revise(gh, cfg: dict) -> dict | None:
         return None
     for listed in sorted((p for p in gh.pages("pulls?state=open", 300) if isinstance(p, dict)), key=lambda p: p.get("number") or 0):
         item = hoppers.built_for(listed, gh.repo)
-        if item is None or listed.get("draft") or the_bin["label"].lower() in hoppers._labels(listed):
+        if item is None or listed.get("draft") or the_bin["label"].lower() in hoppers._labels(listed) or listed.get("number") in skip:
             continue
         pr = gh.get(f"pulls/{listed['number']}")
-        if (pr.get("commits") or 0) >= the_bin["sent_back"]:
+        try:
+            issue = gh.get(f"issues/{item}")
+        except urllib.error.HTTPError:
+            issue = None
+        # The builds this item may use: the project's bin.sent_back, or fewer where the key that filed it at the request
+        # door allows fewer (hoppers.builds_allowed: it can only lower the number).
+        allowed = hoppers.builds_allowed(issue, the_bin["sent_back"])
+        if (pr.get("commits") or 0) >= allowed:
+            if (pr.get("commits") or 0) < the_bin["sent_back"] and sent_back(gh, cfg, pr):
+                # Below the project's own number, the bin's rules do not list it as stuck: so it is marked for a person
+                # here, rather than left unrevised until `unanswered` hours have passed.
+                return {"pr": pr, "item": item, "why": "", "capped": allowed}
             continue
         why = sent_back(gh, cfg, pr)
         if why:
@@ -371,7 +383,19 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
 
     A built change that was sent back comes first: the builder takes it up again before it starts anything new
     (unless one item was asked for by number). `fetch(work, branch)` puts that branch's head into `work`."""
-    again = to_revise(gh, cfg) if only is None else None
+    # A change sent back after the last build its key allows is handed to the record step to be marked for a person
+    # (`capped`), and the run goes on to what it would otherwise do. Each is passed over once, so this ends.
+    capped, again = [], None
+    while only is None:
+        again = to_revise(gh, cfg, skip=capped)
+        if not (again and again.get("capped")):
+            break
+        capped.append(again["pr"]["number"])
+    result = _build(gh, environ, work, cfg, model, only, now, call, run, fetch, again)
+    return {**result, "capped": capped[:CAPPED_MOST]} if capped else result
+
+
+def _build(gh, environ, work, cfg, model, only, now, call, run, fetch, again) -> dict:
     if again:
         pr, number = again["pr"], again["pr"]["number"]
         (fetch or fetch_branch)(work, pr["head"]["ref"], environ)
@@ -429,7 +453,18 @@ def fetch_branch(work: str, branch: str, environ=None, run=subprocess.run) -> No
 
 # ── the record step ────────────────────────────────────────────────────────────────────────────────────────────────
 def check_result(result) -> dict:
-    """What the build step handed over, checked again: the record step trusts nothing about it."""
+    """What the build step handed over, checked again: the record step trusts nothing about it. `capped`, where
+    there is one, is a list of pull request numbers and nothing else; the record step asks about each again."""
+    checked = _check_result(result)
+    capped = result.get("capped")
+    if capped is None:
+        return checked
+    if not (isinstance(capped, list) and len(capped) <= CAPPED_MOST and all(type(n) is int and 0 < n < 10**9 for n in capped)):
+        raise reviewer.ReviewerError("The build step's result cannot be read")
+    return {**checked, "capped": list(dict.fromkeys(capped))}
+
+
+def _check_result(result) -> dict:
     bad = reviewer.ReviewerError("The build step's result cannot be read")
     if not isinstance(result, dict) or result.get("action") not in ("build", "bin", "skip", "revise", "stuck"):
         raise bad
@@ -491,6 +526,50 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
     token: GitHub then holds the pull request's own workflow runs for a person's approval, every time, so the
     named workflows are started here instead."""
     result = check_result(result)
+    marked = [marked_or_said(gh, cfg, n) for n in result.get("capped") or []]
+    said = _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_gate, opener)
+    return " ".join([*marked, said]) if marked else said
+
+
+def marked_or_said(gh, cfg: dict, number: int) -> str:
+    """mark_capped, whose failure stops nothing: the record step goes on to what it was handed, and the next run
+    finds the change again and tries once more."""
+    try:
+        return mark_capped(gh, cfg, number)
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
+        code = getattr(e, "code", None)
+        return f"Pull request #{number} has had every build its key allows, but could not be marked for a person ({f'status {code}' if code else type(e).__name__}): the next run tries again."
+
+
+def mark_capped(gh, cfg: dict, number: int) -> str:
+    """A built change sent back after the last build the key that filed its request allows: the bin's label and words
+    of its own, for a person. Asked again here, by the job that can write; nothing is done unless it still is one."""
+    the_bin = (hoppers.settings(cfg) or {}).get("bin") or {}
+    pr = gh.get(f"pulls/{number}")
+    item = hoppers.built_for(pr, gh.repo)
+    if not the_bin.get("label") or pr.get("state") != "open" or item is None or pr.get("draft") or the_bin["label"].lower() in hoppers._labels(pr):
+        return f"Pull request #{number} is no longer a change to mark: nothing recorded for it."
+    try:
+        issue = gh.get(f"issues/{item}")
+    except urllib.error.HTTPError:
+        issue = None
+    allowed, commits = hoppers.builds_allowed(issue, the_bin["sent_back"]), pr.get("commits") or 0
+    if not (allowed <= commits < the_bin["sent_back"] and sent_back(gh, cfg, pr)):
+        return f"Pull request #{number} is no longer at its key's limit: nothing recorded for it."
+    gh._request("POST", f"issues/{number}/labels", {"labels": [the_bin["label"]]})
+    gh._request("POST", f"issues/{number}/comments", {"body": (
+        f"**This change has had every build its request allows.** The key that filed #{item} at the request door allows "
+        f"{allowed} build{'s' if allowed != 1 else ''}, and it was sent back after the last one, so the builder will not take it up again. "
+        f"It is marked `{the_bin['label']}` for a person.\n\n"
+        "What a person can do:\n"
+        "- close it, if it is not wanted;\n"
+        f"- build on it by hand: push to its branch, `factory/item-{item}`, and the checks and the review judge it as before;\n"
+        "- or file the request again, through the door or as an ordinary issue.\n\n"
+        f"Taking the `{the_bin['label']}` label off does not have the builder try again: it would mark it again.\n")})
+    return f"Pull request #{number} has had every build its key allows: marked for a person."
+
+
+def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_gate, opener) -> str:
     if result["action"] == "skip":
         return "Nothing to record."
     number = result["item"]

@@ -79,7 +79,7 @@ class Door(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.place = keep.under(keep.Files(pathlib.Path(self.dir.name)), PROJECT)
-        self.key = intake.new_key(self.place, "zapier-form")
+        self.key = intake.new_key(self.place, "zapier-form", per_day=intake.PER_DAY_MOST)      # (the day's limit has tests of its own)
         self.clock = [1_800_000_000.0]
         self.door = intake.Door(PROJECT, self.place, clock=lambda: self.clock[0])
         self.projects = Projects()
@@ -480,6 +480,14 @@ class Door(unittest.TestCase):
             self.assertIn("second", out.getvalue())
             self.assertEqual([k["label"] for k in intake.keys_of(intake.place_for(PROJECT))], ["second"])
 
+    def test_a_line_that_reads_exactly_like_an_old_cut_row_is_refused_with_that_reason(self):
+        for line in ("(the rest was too long to show here)", "(the rest was cut: a request shows at most 200 rows)"):
+            with self.subTest(line=line):
+                asked, why = intake.well_formed(Door.good(body="Please fix the export.\n" + line + "\nThanks."))
+                self.assertIsNone(asked)
+                self.assertIn("reads exactly like the words earlier versions of the door wrote", why)
+        self.assertIsNotNone(intake.well_formed(Door.good(body="It said (the rest was too long to show here) in the middle."))[0])
+
     def test_a_brief_that_names_the_doors_cut_is_filed_and_built_as_usual(self):
         body = "When the door has to cut a request it writes " + intake.CUT + " and the words (the rest was too long to show here)."
         self.assertTrue(intake.whole(body))
@@ -567,6 +575,225 @@ class Keys(unittest.TestCase):
         self.assertNotEqual(intake.new_key(place, "a"), intake.new_key(place, "b"))
 
 
+class KeyKinds(unittest.TestCase):
+    """Request office, step 1: a key's kind and limits, set by the person who makes it and read strictly."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.place = keep.under(keep.Files(pathlib.Path(self.dir.name)), PROJECT)
+
+    def records(self, *records):
+        self.place.save(intake.KEYS, json.dumps({"keys": list(records)}))
+        return intake.keys_of(self.place)
+
+    def test_made_with_a_kind_and_limits(self):
+        intake.new_key(self.place, "form")
+        intake.new_key(self.place, "helper", kind="agent", per_day=3, builds=2)
+        form, helper = intake.keys_of(self.place)
+        self.assertEqual((form["kind"], form["per_day"], form["builds"]), ("ordinary", intake.PER_DAY, None))
+        self.assertEqual((helper["kind"], helper["per_day"], helper["builds"]), ("agent", 3, 2))
+
+    def test_an_owners_key_cannot_be_made_yet_and_limits_must_be_in_range(self):
+        for kw in ({"kind": "own"}, {"kind": "admin"}, {"per_day": 0}, {"per_day": intake.PER_DAY_MOST + 1}, {"per_day": True},
+                   {"builds": 0}, {"builds": intake.BUILDS_MOST + 1}, {"builds": 2.0}):
+            with self.subTest(kw=kw), self.assertRaises(intake.IntakeError):
+                intake.new_key(self.place, "x", **kw)
+        self.assertEqual(intake.keys_of(self.place), [])
+
+    def test_a_tampered_or_half_written_record_falls_to_ordinary_with_the_defaults(self):
+        h = "a" * 64
+        for record, kind, per_day, builds in (
+                ({"label": "a", "hash": h}, "ordinary", None, None),               # made before day limits: the hour's only, as it had
+                ({"label": "a", "hash": h, "per_day": None}, "ordinary", intake.PER_DAY, None),                  # there, but damaged
+                ({"label": "a", "hash": h, "kind": "OWN"}, "ordinary", None, None),                              # exactly the word, or not
+                ({"label": "a", "hash": h, "kind": "own "}, "ordinary", None, None),
+                ({"label": "a", "hash": h, "kind": ["own"]}, "ordinary", None, None),
+                ({"label": "a", "hash": h, "kind": "own"}, "own", None, None),                         # (kept as written: nothing acts on it yet)
+                ({"label": "a", "hash": h, "per_day": "50"}, "ordinary", intake.PER_DAY, None),
+                ({"label": "a", "hash": h, "per_day": 0}, "ordinary", intake.PER_DAY, None),                     # never unlimited
+                ({"label": "a", "hash": h, "per_day": 10**9}, "ordinary", intake.PER_DAY, None),
+                ({"label": "a", "hash": h, "per_day": True, "builds": True}, "ordinary", intake.PER_DAY, None),
+                ({"label": "a", "hash": h, "builds": 99}, "ordinary", None, None),
+                ({"label": "a", "hash": h, "builds": -1}, "ordinary", None, None),
+                ({"label": "a", "hash": h, "builds": 4, "per_day": 5}, "ordinary", 5, 4)):
+            with self.subTest(record=record):
+                (one,) = self.records(record)
+                self.assertEqual((one["kind"], one["per_day"], one["builds"]), (kind, per_day, builds))
+        self.assertEqual(self.records({"label": "a", "hash": "not a hash", "kind": "own"}), [])              # not a key at all
+
+    def test_made_and_listed_by_the_command_with_its_kind_and_limits(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            self.assertEqual(intake.main(["key", "new", "--project", PROJECT, "--keep", self.dir.name, "--label", "helper", "--kind", "agent",
+                                          "--per-day", "3", "--builds", "2"]), 0)
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            self.assertEqual(intake.main(["key", "list", "--project", PROJECT, "--keep", self.dir.name]), 0)
+        self.assertIn("helper  agent, 3 a day, 2 builds, made ", out.getvalue())
+        with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            intake.main(["key", "new", "--project", PROJECT, "--keep", self.dir.name, "--label", "mine", "--kind", "own"])     # not a kind it makes
+
+
+class TheDaysAllowance(unittest.TestCase):
+    """A key may file per_day requests a day; only requests it filed count, not refused ones."""
+
+    ask, good = Door.ask, staticmethod(Door.good)
+
+    def setUp(self):
+        Door.setUp(self)
+        intake.revoke(self.place, "zapier-form")
+        self.key = intake.new_key(self.place, "zapier-form", per_day=3, builds=2)
+
+    def test_the_days_allowance_answers_429_with_retry_after_and_refusals_do_not_count(self):
+        for n in range(5):
+            self.assertEqual(self.ask(self.good(title=""))[0], 400)      # refused: not counted against the day
+        for n in range(3):
+            self.assertEqual(self.ask(self.good(id=f"d-{n}"))[0], 201)
+            self.clock[0] += 4000                                         # (past the hour's window)
+        code, body, more = self.ask(self.good(id="d-more"))
+        self.assertEqual((code, body), (429, intake.PER_DAY_ALLOWANCE))
+        self.assertEqual(more[0][0], "Retry-After")
+        self.clock[0] += 86400
+        self.assertEqual(self.ask(self.good(id="d-later"))[0], 201)
+
+    def test_the_builds_line_is_written_for_a_key_that_allows_fewer(self):
+        self.assertEqual(self.ask(self.good(id="b-1"))[0], 201)
+        body = self.projects.hubs[PROJECT].opened[-1]["body"]
+        self.assertTrue(body.startswith(hoppers.DOOR + "\n<!-- factory-request "))
+        self.assertIn("\n" + hoppers.builds_line(2) + "\n", body)
+        self.assertEqual(hoppers.builds_allowed({"body": body}, 3), 2)
+        self.assertNotIn("factory-request-builds", intake.issue_body("a", "words", "0" * 32))         # without a number of its own: none
+
+    def test_the_builds_line_whenever_the_key_has_a_number_of_its_own(self):
+        for n, builds in enumerate((3, 5)):                              # the project's bin.sent_back is 3: written all the same
+            intake.revoke(self.place, "zapier-form")
+            self.key = intake.new_key(self.place, "zapier-form", per_day=3, builds=builds)
+            self.assertEqual(self.ask(self.good(id=f"same-{n}"))[0], 201)
+            self.assertIn(hoppers.builds_line(builds), self.projects.hubs[PROJECT].opened[-1]["body"])
+        intake.revoke(self.place, "zapier-form")
+        self.key = intake.new_key(self.place, "zapier-form", per_day=3)
+        self.assertEqual(self.ask(self.good(id="none"))[0], 201)
+        self.assertNotIn("factory-request-builds", self.projects.hubs[PROJECT].opened[-1]["body"])
+
+    def test_making_or_revoking_another_key_leaves_an_old_keys_record_as_it_was(self):
+        record = json.loads(self.place.load(intake.KEYS))
+        for k in record["keys"]:
+            k.pop("per_day", None)                                       # made before keys had a day's allowance
+        self.place.save(intake.KEYS, json.dumps(record))
+        intake.new_key(self.place, "second")
+        intake.new_key(self.place, "third")
+        intake.revoke(self.place, "third")
+        kept = {k["label"]: k for k in json.loads(self.place.load(intake.KEYS))["keys"]}
+        self.assertNotIn("per_day", kept["zapier-form"])
+        self.assertIsNone(next(k for k in intake.keys_of(self.place) if k["label"] == "zapier-form")["per_day"])
+        for n in range(14):                                              # more than a day's default: the hour's only
+            self.assertEqual(self.ask(self.good(id=f"old-{n}"))[0], 201)
+
+    def test_the_days_count_is_in_the_save_made_before_github_is_asked(self):
+        real, saves = self.place.save, []
+
+        def after_opening_fails(name, text):                             # every save after the issue is opened fails
+            if name == intake.STATE:
+                saves.append(1)
+                if len(saves) % 3 == 0:
+                    raise keep.KeepError("full")
+            return real(name, text)
+        with mock.patch.object(self.place, "save", after_opening_fails):
+            for n in range(3):
+                self.assertEqual(self.ask(self.good(id=f"c-{n}"))[0], 201)
+                self.clock[0] += 4000
+            self.assertEqual(self.ask(self.good(id="c-more"))[:2], (429, intake.PER_DAY_ALLOWANCE))
+        self.assertEqual(len(self.projects.hubs[PROJECT].opened), 3)
+
+    def test_a_store_that_cannot_be_written_opens_nothing(self):
+        real = self.place.save
+
+        def refused(name, text):
+            if name == intake.STATE:
+                raise keep.KeepError("full")
+            return real(name, text)
+        with mock.patch.object(self.place, "save", refused):
+            for n in range(45):                                          # the day's 3 and the hour's 30 cannot be got round
+                code, body, more = self.ask(self.good(id=f"w-{n}"))
+                self.assertEqual((code, body), intake.UNSAVED)
+                self.assertEqual(more, (("Retry-After", "60"),))
+        self.assertEqual(self.projects.hubs[PROJECT].opened, [])
+        self.assertEqual(self.ask(self.good(id="w-after"))[0], 201)    # written again: the door works again
+
+    def test_a_state_that_cannot_be_read_or_understood_opens_nothing_and_is_not_written_over(self):
+        self.assertEqual(self.ask(self.good(id="first"))[0], 201)          # (there is a state now)
+        path = pathlib.Path(self.dir.name)
+        found = [f for f in path.rglob(intake.STATE)]
+        self.assertEqual(len(found), 1)
+        for bad in (b"{not json", b"[1, 2]", b"\xff\xfe"):
+            with self.subTest(bad=bad):
+                found[0].write_bytes(bad)
+                hub = self.projects.hubs[PROJECT]
+                opened, asked = len(hub.opened), len(getattr(hub, "asked", []))
+                self.assertEqual(self.ask(self.good(id="x"))[:2], intake.UNSAVED)
+                self.assertEqual((len(hub.opened), len(getattr(hub, "asked", []))), (opened, asked))
+                self.assertEqual(found[0].read_bytes(), bad)                # left as it was
+        real = self.place.load
+
+        def unreadable(name):
+            if name == intake.STATE:
+                raise keep.KeepError("cannot be read")
+            return real(name)
+        found[0].write_text("{}")
+        with mock.patch.object(self.place, "load", unreadable):
+            self.assertEqual(self.ask(self.good(id="y"))[:2], intake.UNSAVED)
+        self.assertEqual(found[0].read_text(), "{}")
+        found[0].unlink()                                                    # none at all: a first run, as ever
+        self.assertEqual(self.ask(self.good(id="z"))[0], 201)
+
+    def test_the_record_written_before_github_is_asked_must_be_written(self):
+        real, saves = self.place.save, []
+
+        def second_refused(name, text):                                  # the allowance's count is written; the "opening" record is not
+            if name == intake.STATE:
+                saves.append(1)
+                if len(saves) == 2:
+                    raise keep.KeepError("full")
+            return real(name, text)
+        with mock.patch.object(self.place, "save", second_refused):
+            self.assertEqual(self.ask(self.good(id="o-1"))[:2], intake.UNSAVED)
+        self.assertEqual(self.projects.hubs[PROJECT].opened, [])
+
+    def test_a_key_made_before_day_limits_keeps_the_hours_only(self):
+        record = json.loads(self.place.load(intake.KEYS))
+        for k in record["keys"]:
+            k.pop("per_day", None)
+        self.place.save(intake.KEYS, json.dumps(record))
+        for n in range(12):                                              # more than a day's default, within the hour's
+            self.assertEqual(self.ask(self.good(id=f"old-{n}"))[0], 201)
+        for k in record["keys"]:
+            k["per_day"] = "lots"                                        # there but damaged: the default
+        self.place.save(intake.KEYS, json.dumps(record))
+        self.clock[0] += 86400
+        for n in range(intake.PER_DAY):
+            self.assertEqual(self.ask(self.good(id=f"dmg-{n}"))[0], 201)
+        self.assertEqual(self.ask(self.good(id="dmg-more"))[:2], (429, intake.PER_DAY_ALLOWANCE))
+
+    def test_the_command_refuses_a_keys_limits_except_when_making_one_and_lists_a_key_as_it_is_read(self):
+        record = json.loads(self.place.load(intake.KEYS))
+        record["keys"][0]["kind"] = "own"
+        record["keys"][0].pop("per_day")
+        self.place.save(intake.KEYS, json.dumps(record))
+        for action in (["list"], ["revoke", "--label", "zapier-form"]):
+            for flag in (["--kind", "agent"], ["--per-day", "3"], ["--builds", "2"]):
+                err = io.StringIO()
+                with mock.patch("sys.stderr", err), mock.patch("sys.stdout", io.StringIO()):
+                    self.assertEqual(intake.main(["key", *action[:1], "--project", PROJECT, "--keep", self.dir.name, *action[1:], *flag]), 2)
+                self.assertIn("are for making a key", err.getvalue())
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            self.assertEqual(intake.main(["key", "list", "--project", PROJECT, "--keep", self.dir.name]), 0)
+        self.assertIn("it files and builds as an ordinary key does", out.getvalue())
+        self.assertIn("no day's allowance", out.getvalue())
+        self.assertEqual(len(intake.keys_of(self.place)), 1)            # nothing revoked by a refused command
+
+
 class Served(unittest.TestCase):
     """Through the app's own server on this machine."""
 
@@ -585,6 +812,23 @@ class Served(unittest.TestCase):
         got = (answer.status, dict(answer.getheaders()), answer.read())
         conn.close()
         return got
+
+    def test_a_sender_that_sends_no_body_at_all_is_cut_off(self):
+        import socket
+        import time
+        d = Door("test_a_good_key_opens_one_labelled_issue_carrying_the_mark_and_the_same_id_opens_none")
+        d.setUp()
+        self.addCleanup(d.doCleanups)
+        with mock.patch.object(app, "BODY_SECONDS", 0.5):
+            port = self.serve(d.door)
+            conn = socket.create_connection(("127.0.0.1", port), timeout=5)
+            self.addCleanup(conn.close)
+            started = time.monotonic()
+            conn.sendall((f"POST /api/v1/projects/{PROJECT}/requests HTTP/1.1\r\nHost: x\r\nContent-Length: 40\r\n"
+                          f"Authorization: Bearer {d.key}\r\n\r\n").encode())             # and then nothing
+            answer = conn.recv(4096)
+        self.assertIn(b" 408 ", answer.split(b"\r\n", 1)[0])
+        self.assertLess(time.monotonic() - started, 1.5)
 
     def test_a_body_that_trickles_in_is_cut_off_after_the_time_allowed(self):
         import socket

@@ -211,6 +211,22 @@ DOOR_CUT = "<!-- factory-request-cut -->"     # the door's hidden line where it 
 # The rows the door wrote where it cut a request before it had that hidden line (up to 0.125): still read as a cut, but
 # only as whole lines, in an issue that came through the door.
 DOOR_CUT_BEFORE = re.compile(r"^> `\(the rest was (?:cut: a request shows at most [0-9]+ rows|too long to show here)\)`$", re.M)
+BUILDS_SEEN = re.compile(r"<!-- factory-request-builds ([0-9]{1,3}) -->")
+
+
+def builds_line(builds: int) -> str:
+    """The door's hidden line saying how many builds the key that filed a request allows it (intake.py)."""
+    return f"<!-- factory-request-builds {int(builds)} -->"
+
+
+def builds_allowed(issue: dict | None, most: int) -> int:
+    """How many builds this item may use: the project's `most` (bin.sent_back), or fewer where a request that came
+    through the door says fewer. Every such line anywhere in its body is read, digits only, and the smallest counts,
+    so a line typed or edited in can only stop builds sooner; one asking for more than `most` gives `most`."""
+    if not isinstance(issue, dict) or not came_through_door(issue):
+        return most
+    said = [int(n) for n in BUILDS_SEEN.findall(str(issue.get("body") or ""))]
+    return min([most, *said])
 
 
 def came_through_door(issue: dict) -> bool:

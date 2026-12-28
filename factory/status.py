@@ -187,6 +187,21 @@ def stand(pr: dict, own: list[dict]) -> tuple[str, dict | None]:
     return {"pass": "ready", "skipped": "ready", "sent_back": "sent_back", "error": "error"}.get(last.get("outcome"), "waiting"), last
 
 
+def as_open(pr: dict, own: list[dict], repo: str) -> dict:
+    """An open pull request as the bin's rules and the builder's limits read it (hoppers.gather): its number, title,
+    labels, whether a draft, the request it was built for, how often it was sent back, where it stands and since
+    when, and its tests on the present version. The report and the builder both read it here, so they agree."""
+    head = ((pr.get("head") or {}).get("sha") or "").lower()
+    on_head = [e for e in own if events.is_checks(e) and (e["change"].get("commit") or "").lower() == head]
+    stands, event = stand(pr, own)
+    return {"number": pr["number"], "title": one_line(pr.get("title") or "", TITLE_LIMIT), "url": pr.get("html_url"),
+            "draft": bool(pr.get("draft")), "opened": pr.get("created_at"),
+            "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)][:30],
+            "sent_back": sum(1 for e in own if e.get("outcome") == "sent_back"), "item": hoppers.built_for(pr, repo),
+            "tests": ("failed" if on_head[-1]["outcome"] == "failed" else "passed") if on_head else None,
+            "stands": stands, "since": (event or {}).get("time") or pr.get("created_at")}
+
+
 def review_skipped(pr: dict, own: list[dict]) -> bool:
     """Did the review station itself last say of this version that it needs no review? A status set by hand in
     other words than the gate's (events.py marks it `unrecognised_status`) is not the station's saying anything:
@@ -331,7 +346,9 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 # the factory file's own), or None when there is no result yet or no checks station.
                 "tests": ("failed" if on_head[-1]["outcome"] == "failed" else "passed") if on_head else None,
                 "tests_failed": list(on_head[-1]["data"]["factory"]["checks"]["failed"]) if on_head else [],
-                "test_failures": sum(1 for e in tested if e["outcome"] == "failed")}
+                "test_failures": sum(1 for e in tested if e["outcome"] == "failed"),
+                # What the bin's rules and the builder's limits read, from the one reading both use (`as_open`).
+                **{k: v for k, v in as_open(pr, own, gh.repo).items() if k not in ("stands", "since")}}
 
     mode = cfg.get("unattended") if isinstance(cfg.get("unattended"), dict) else None
     out = {"repository": gh.repo, "as_of": stamp, "days": days, "rules": rules, "open": [], "accepted": [], "closed": [], "review_station": bool(cfg.get("review")),
@@ -597,6 +614,16 @@ def hopper_lines(found, days: int) -> list[str]:
         doing, most = len(builder["in_progress"]), builder["at_once"]
         lines.append(f"  The builder may have {most} item{'s' if most != 1 else ''} in progress at a time; {doing} {'is' if doing == 1 else 'are'} now."
                      + (f" Next: #{builder['next']}." if builder.get("next") else ""))
+        if builder.get("for_merging"):
+            n = len(builder["for_merging"])
+            lines.append(f"  {n} built change{'s have' if n != 1 else ' has'} passed and wait{'' if n != 1 else 's'} only for a person to merge: not counted as in progress.")
+        if builder.get("waiting_full"):
+            lines.append(f"  No new item is started: {len(builder['for_merging'])} built changes wait only for a person to merge them, "
+                         f"more than builder.waiting_most ({builder['waiting_most']}).")
+        if builder.get("stopped"):
+            n = len(builder["stuck"])
+            lines.append(f"  No new item is started: {n} of the builder's items are in the bin, for a person (builder.stuck_most is {builder['stuck_most']}). "
+                         "Changes sent back are still taken up again.")
     if found["bin"] is not None:
         items = found["bin"]["items"]
         lines += ["", f"In the bin, for a person to decide ({len(items)})" if items else "The bin is empty: nothing is waiting for a person to decide."]

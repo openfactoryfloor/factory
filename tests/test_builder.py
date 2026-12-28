@@ -362,13 +362,16 @@ class TakenUpAgain(unittest.TestCase):
             self.assertIn("Take refunds off the total.", call.prompt)          # the request itself, again
 
     def test_one_that_passed_is_waiting_or_has_had_its_tries_is_left_alone(self):
-        for gh in (Again(built_pr()),                                          # nothing wrong with it: it is in progress
-                   Again(built_pr(commits=3), failed=["tests"]),               # sent back as often as the bin allows: a person's now
-                   Again(built_pr(labels=["factory-bin"]), failed=["tests"]),  # marked as stuck
-                   Again({**built_pr(), "draft": True}, failed=["tests"])):
+        for gh, why in ((Again(built_pr()), "in progress already"),                                 # nothing wrong with it: it is in progress
+                        (Again(built_pr(commits=3), failed=["tests"]), "in progress already"),      # its tries used, but no review record counts it in the bin
+                        (Again(built_pr(labels=["factory-bin"]), failed=["tests"]), "nothing waiting may be started"),   # marked as stuck
+                        (Again({**built_pr(), "draft": True}, failed=["tests"]), "in progress already")):
             result, fetched = self.build(gh)
             self.assertEqual((result["action"], fetched), ("skip", []))
-            self.assertIn("in progress already", result["why"])
+            # Still its item's change, so nothing new is built for #3. Each case gives its one reason: one being worked on
+            # holds `at_once`; one in the bin, or at its limit (in the bin by the bin's own rule), does not, and #3 is still
+            # being built, so nothing waiting may start; a draft is being worked on.
+            self.assertIn(why, result["why"])
 
     def test_a_change_taken_up_again_whose_request_is_too_long_is_marked_for_a_person_not_rebuilt(self):
         gh = Again(built_pr(), failed=["tests"])
@@ -420,6 +423,72 @@ class TakenUpAgain(unittest.TestCase):
         gh = Again(built_pr(item=9), failed=["tests"])
         result, fetched = self.build(gh, only=3)
         self.assertEqual(fetched, [])
+
+
+class TheBreakerInTheBuilder(unittest.TestCase):
+    """The builder asks `at_once` and the breaker through the report's own reading of its changes (status.as_open)."""
+
+    def test_no_new_item_while_stuck_most_are_in_the_bin_but_a_send_back_is_still_taken_up(self):
+        from unittest import mock
+        from factory import status
+        stopped = {"at_once": 1, "in_progress": [], "for_merging": [], "stuck": [4, 5, 6], "stuck_most": 3, "stopped": True, "next": None, "used": True}
+        real = builder.hoppers.gather
+        with mock.patch.object(builder.hoppers, "gather", lambda *a, **k: {**real(*a, **k), "builder": stopped}):
+            picked = builder.pick(Site(issues=[BUG]), CFG, NOW)
+            self.assertIn("no new item is started: 3 of the builder's items are in the bin", picked["why"])
+            result = builder.build(Again(built_pr(), failed=["tests"]), ENV, repo(), CFG, now=NOW, call=model(), fetch=lambda *a: None)
+            self.assertEqual(result["action"], "revise")                  # revisions go on
+        seen, as_open = [], status.as_open
+
+        def counted(pr, own, repo):
+            seen.append(pr["number"])
+            return as_open(pr, own, repo)
+        with mock.patch.object(status, "as_open", counted):
+            builder.pick(Again(built_pr()), CFG, NOW)
+        self.assertEqual(seen, [60])                                      # its built change read as the report reads it
+
+
+class ChecksMustBeReadable(unittest.TestCase):
+    def test_a_refused_read_of_a_built_changes_checks_is_an_error_never_no_result(self):
+        gh = Again(built_pr())
+        real = gh.get
+
+        def refused(path):
+            if "/check-runs" in path:
+                raise urllib.error.HTTPError(path, 403, "Resource not accessible by integration", {}, io.BytesIO(b""))
+            return real(path)
+        gh.get = refused
+        with self.assertRaises(builder.BuilderError) as said:
+            builder.pick(gh, CFG, NOW)
+        self.assertIn("checks: read", str(said.exception))
+
+    def test_a_finished_build_is_recorded_though_the_counts_moved_while_it_ran(self):
+        """The record step asks only what concerns the item: at_once, the breaker and the waiting brake were met when
+        the build began, and a change that came meanwhile does not throw the paid-for build away."""
+        from unittest import mock
+        result = builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=model())
+        self.assertEqual(result["action"], "build")
+        for moved in ({"stopped": True, "stuck": [4, 5, 6]}, {"waiting_full": True, "for_merging": list(range(6))}, {"in_progress": [61]}):
+            with self.subTest(moved=list(moved)):
+                real = builder.hoppers.gather
+                with mock.patch.object(builder.hoppers, "gather", lambda *a, **k: (lambda f: {**f, "builder": {**f["builder"], **moved}})(real(*a, **k))):
+                    self.assertIn("no new item is started" if "in_progress" not in moved else "in progress already", builder.pick(Site(issues=[BUG]), CFG, NOW)["why"])
+                    said, gh, pushed, _ = Record.record(self, result)
+                self.assertEqual(said, "Built #3 as pull request #60.")
+                declined = builder.record(Site(issues=[BUG]), {"action": "bin", "item": 3, "kind": "declined", "said": ""}, "/nowhere", CFG, "main", now=NOW)
+                self.assertIn("is in the bin", declined)                       # a declined item is binned, not left
+
+    def test_both_jobs_of_the_builder_may_read_checks(self):
+        import yaml
+        root = pathlib.Path(__file__).resolve().parent.parent
+        for name in ("builder.yml", "builder-with-identity.yml", "builder-with-pass.yml"):
+            jobs = yaml.safe_load((root / ".github/workflows" / name).read_text())["jobs"]
+            for job in ("build", "record"):
+                with self.subTest(workflow=name, job=job):
+                    self.assertEqual(jobs[job]["permissions"].get("checks"), "read")
+        for name in ("factory-builder.yml", "factory-builder-with-pass.yml"):
+            with self.subTest(starter=name):
+                self.assertEqual(yaml.safe_load((root / "starter" / name).read_text())["jobs"]["build"]["permissions"].get("checks"), "read")
 
 
 class Reviewed(unittest.TestCase):

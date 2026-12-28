@@ -118,6 +118,54 @@ class Jobs(unittest.TestCase):
         self.hub.issues[self.number].update(state="closed", state_reason="completed")
         self.assertEqual(self.ask()[1]["status"], "done")
 
+    def test_asked_repeats_the_builders_limits_in_its_own_words_from_one_reading_a_minute(self):
+        from unittest import mock
+        from factory import builder
+        self.hub.issues[self.number]["labels"].append({"name": "factory-go"})               # a person gave the go-ahead
+        scans = []
+
+        def pick(*a, **k):
+            scans.append(1)
+            return {"why": said, "limit": True}
+        for said in ("no new item is started: 3 of the builder's items are in the bin, for a person (builder.stuck_most is 3)",
+                     "no new item is started: 6 built changes have passed and wait only for a person to merge them, more than builder.waiting_most (5)"):
+            with self.subTest(said=said[:40]), mock.patch.object(builder, "pick", pick):
+                scans.clear()
+                self.clock[0] += intake.LIMIT_SECONDS + 1                                   # a fresh reading
+                for _ in range(5):
+                    code, body, _ = self.ask()
+                    self.assertEqual((code, body["status"]), (200, "asked"))
+                    self.assertIn(said, body["why"])
+                self.assertEqual(len(scans), 1)                                              # five asks in the minute: one scan
+                self.clock[0] += intake.LIMIT_SECONDS + 1
+                self.ask()
+                self.assertEqual(len(scans), 2)
+        self.clock[0] += intake.LIMIT_SECONDS + 1
+        with mock.patch.object(builder, "pick", lambda *a, **k: {"why": "nothing waiting may be started"}):
+            self.assertIn("oldest first", self.ask()[1]["why"])                             # not a limit: not said as one
+
+    def test_filing_is_not_held_up_by_a_slow_status_read(self):
+        import threading
+        import time
+        from unittest import mock
+        from factory import builder
+        self.hub.issues[self.number]["labels"].append({"name": "factory-go"})
+        going, release = threading.Event(), threading.Event()
+
+        def slow(*a, **k):
+            going.set()
+            release.wait(5)
+            return {"why": "", "limit": False}
+        with mock.patch.object(builder, "pick", slow):
+            asker = threading.Thread(target=self.ask)
+            asker.start()
+            self.assertTrue(going.wait(5))                                                    # the ask is in its slow reading
+            started = time.monotonic()
+            self.file(request_id="while-asking")                                             # filing goes ahead meanwhile
+            self.assertLess(time.monotonic() - started, 2)
+            release.set()
+            asker.join(5)
+
     def test_only_the_key_that_filed_it_may_ask_and_a_refusal_asks_github_nothing(self):
         mine = self.file(self.other, "other-1")
         before = len(self.hub.asked)

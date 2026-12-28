@@ -177,6 +177,7 @@ jobs:
       issues: write
       actions: write
       statuses: write
+      checks: read               # the record job asks the hopper's rule again, and reads the changes' checks as the build job does
       id-token: write            # this job's identity token, for the token address alone (and its own commit)
     steps:
       - name: Find this workflow's own commit

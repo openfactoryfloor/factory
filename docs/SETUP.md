@@ -188,11 +188,11 @@ Then paste the factory's own block into the same file, exactly as it is in [star
 <!-- open-factory-floor:agents:begin -->
 ## Open Factory Floor
 
-This project uses Open Factory Floor. After you open a pull request, wait for the factory's review: it is posted on the pull request as a comment. If the review sends the change back, fix what it says and push again; the new version is reviewed again. Do not merge the pull request yourself unless you are asked to. Where the project is set to merge by itself, it merges once the review and the checks have passed.
+This project uses Open Factory Floor. After you open a pull request, wait for the factory's review, which is posted on the pull request as a comment; a change the rules need no review for passes its checks without one. If the review sends the change back, fix what it says and push again; the new version is reviewed again. Do not merge the pull request yourself unless you are asked to. Where the project is set to merge by itself, the factory merges it once the review and the checks have passed, unless it is a change a person must merge.
 <!-- open-factory-floor:agents:end -->
 ```
 
-It tells an agent to wait for the factory's review after it opens a pull request, to fix what a send-back says and push again, and not to merge the pull request itself unless asked. It is true at every setting of `merge_by_itself`. Keep the two marker lines: the hosted service's setup writes the same block and finds it again by them, so it is replaced, never written twice. A project whose agents read `CLAUDE.md`, or another file, can paste the block there.
+It tells an agent to wait for the factory's review after it opens a pull request, to fix what a send-back says and push again, and not to merge the pull request itself unless asked. It is written to be true of every change, at every setting of `merge_by_itself`: a change the rules need no review for gets no review comment, and a change a person must merge is left for them. Keep the two marker lines: the hosted service's setup writes the same block and finds it again by them, so it is replaced, never written twice. **Do not change what is between the marker lines; write your own notes outside them,** since the block is written again each time. A project whose agents read `CLAUDE.md`, or another file, can paste the block there.
 
 ## Step 8. Merge, then make the checks required
 

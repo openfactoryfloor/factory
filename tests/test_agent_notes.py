@@ -24,14 +24,27 @@ class TheBlock(unittest.TestCase):
         block = agent_notes.block()
         self.assertTrue(block.startswith(agent_notes.BEGIN) and block.endswith(agent_notes.END))
         for words in ("This project uses Open Factory Floor.", "wait for the factory's review", "fix what it says and push again",
-                      "Do not merge the pull request yourself unless you are asked to.",
-                      "Where the project is set to merge by itself, it merges once the review and the checks have passed."):
+                      "Do not merge the pull request yourself unless you are asked to."):
             self.assertIn(words, block)
 
-    def test_it_promises_no_merge_where_none_is_set(self):
+    def test_it_is_true_of_every_change(self):
+        """A change the rules need no review for gets no review comment (the starter skips Markdown-only changes), so the
+        agent is told when to stop waiting; and a change a person must merge (a risky one at `ordinary`, or any change
+        before changes are held) is never promised a merge by itself."""
         block = agent_notes.block()
+        self.assertIn("wait for the factory's review, which is posted on the pull request as a comment; a change the rules need no "
+                      "review for passes its checks without one.", block)
+        self.assertIn("**/*.md", (ROOT / "starter" / "factory.yml").read_text(encoding="utf-8"))      # (such changes are real)
         sentences = [s.strip() for s in re.split(r"(?<=[.;])\s+", block) if "merges" in s]
-        self.assertTrue(sentences and all(s.startswith("Where the project is set to merge by itself") for s in sentences), sentences)
+        self.assertEqual(sentences, ["Where the project is set to merge by itself, the factory merges it once the review and the checks have "
+                                     "passed, unless it is a change a person must merge."])
+        setup = (ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8")
+        self.assertNotIn("It is true at every setting", setup)
+        self.assertIn("a change a person must merge is left for them", setup)
+
+    def test_the_guides_say_to_leave_the_block_alone(self):
+        for name in ("docs/SETUP.md", "docs/T3_CODE.md"):
+            self.assertIn("not change what is between the marker lines; write your own notes outside them", (ROOT / name).read_text(encoding="utf-8"))
 
     def test_every_copy_in_the_guides_is_the_one_block(self):
         for name in ("docs/SETUP.md", "docs/T3_CODE.md"):
@@ -55,6 +68,25 @@ class WrittenInto(unittest.TestCase):
         new = agent_notes.written_into(old)
         self.assertEqual(new, "# Notes\n\n" + agent_notes.block() + "\n\n## After\n")
         self.assertEqual(new.count(agent_notes.BEGIN), 1)
+
+    def test_a_marker_counts_only_as_a_whole_line(self):
+        """A marker in a sentence or a code span is a person's words, not the block: the file is refused and left for
+        them (the safer reading: never treated as absent, which would add a block beside words that name it)."""
+        b, e = agent_notes.BEGIN, agent_notes.END
+        for text in (f"The block runs from {b} to {e} in this file.\n", f"Search for `{b}`.\n", f"{b}\nwords\n{e}\nAlso `{e}`.\n"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                agent_notes.written_into(text)
+        indented = f"# Notes\n  {b}\nold\n  {e}\n"                  # (a whole line, give or take spaces round it)
+        self.assertEqual(agent_notes.written_into(indented), "# Notes\n" + agent_notes.block() + "\n")
+
+    def test_the_files_own_line_endings_are_kept(self):
+        crlf = "# Notes\r\n\r\nRun the tests.\r\n"
+        out = agent_notes.written_into(crlf)
+        self.assertEqual(out, "# Notes\r\n\r\nRun the tests.\r\n\r\n" + agent_notes.block().replace("\n", "\r\n") + "\r\n")
+        self.assertNotIn("\n", out.replace("\r\n", ""))                 # no bare newline anywhere
+        self.assertEqual(agent_notes.written_into(out), out)
+        replaced = agent_notes.written_into("a\r\n" + agent_notes.BEGIN + "\r\nold\r\n" + agent_notes.END + "\r\nb\r\n")
+        self.assertEqual(replaced, "a\r\n" + agent_notes.block().replace("\n", "\r\n") + "\r\nb\r\n")
 
     def test_a_block_a_person_has_broken_is_left_for_them(self):
         b, e = agent_notes.BEGIN, agent_notes.END
@@ -95,6 +127,14 @@ class TheGuide(unittest.TestCase):
         self.assertIn("[T3 Code](https://github.com/pingdotgg/t3code)", text)
         self.assertIn("Open Factory Floor is not affiliated with T3 Code.", text)
         self.assertIn("tried in December 2026 with T3 Code's desktop app, with Claude as the agent", text)
+        self.assertIn("on a project set to merge by itself", text)
+        self.assertIn("Nothing has to be set up in T3 Code for the factory.", text)
+        tried = text[text.index("## What was tried"):]
+        self.assertIn("Without the paragraph, that agent stopped once it had opened the pull request", tried)
+        self.assertEqual(text.count("Without the paragraph"), 1)                # (only as seen, with that one agent)
+        self.assertIn("Write with whatever tool you like: the factory reviews every change its rules send for review, before it merges.", text)
+        self.assertNotIn("makes sure it is good", text)
+        self.assertNotIn("open-source app for working with coding agents", text)       # (T3 Code by name and link only)
         for never in ("phone", "mobile", "workflows feature", ".png", ".svg", "<img", "logo"):
             self.assertNotIn(never, text.lower())
 

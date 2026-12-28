@@ -733,7 +733,19 @@ class Door:
             return {**answer, "status": "being built", "why": "the builder is working on it"}
         hopper = hoppers.hopper_of(issue, wanted)
         builder = wanted.get("builder") or {"at_once": hoppers.AT_ONCE, "go": None}
-        why = hoppers.may_start(issue, hopper, builder, lambda login: False)[1] if hopper else "it is in no hopper the factory file names"
+        start, why = hoppers.may_start(issue, hopper, builder, lambda login: False) if hopper else (False, "it is in no hopper the factory file names")
+        if start and projects is not None:
+            # Its hopper lets it start: the builder's own limits say whether it will now (at_once, the breaker, the
+            # waiting brake), in the builder's own words, as it decides them.
+            from . import builder as building
+            try:
+                picked = building.pick(gh, projects._config(self.project), datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc), number)
+            except Exception:                        # noqa: BLE001  not known: said as its hopper's rule alone
+                picked = {}
+            if picked.get("why"):
+                why = f"its hopper lets it start, but the builder starts nothing now: {picked['why']}"
+            elif picked.get("item"):
+                why = "its hopper lets it start: the builder takes it up on its next run"
         return {**answer, "status": "asked", "why": why}
 
     def _cancel(self, gh, wanted: dict, issue: dict, number: int, matched: dict, record: dict | None = None) -> tuple[int, dict, tuple]:

@@ -362,14 +362,16 @@ class TakenUpAgain(unittest.TestCase):
             self.assertIn("Take refunds off the total.", call.prompt)          # the request itself, again
 
     def test_one_that_passed_is_waiting_or_has_had_its_tries_is_left_alone(self):
-        for gh in (Again(built_pr()),                                          # nothing wrong with it: it is in progress
-                   Again(built_pr(commits=3), failed=["tests"]),               # sent back as often as the bin allows: a person's now
-                   Again(built_pr(labels=["factory-bin"]), failed=["tests"]),  # marked as stuck
-                   Again({**built_pr(), "draft": True}, failed=["tests"])):
+        for gh, why in ((Again(built_pr()), "in progress already"),                                 # nothing wrong with it: it is in progress
+                        (Again(built_pr(commits=3), failed=["tests"]), "in progress already"),      # its tries used, but no review record counts it in the bin
+                        (Again(built_pr(labels=["factory-bin"]), failed=["tests"]), "nothing waiting may be started"),   # marked as stuck
+                        (Again({**built_pr(), "draft": True}, failed=["tests"]), "in progress already")):
             result, fetched = self.build(gh)
             self.assertEqual((result["action"], fetched), ("skip", []))
-            # Still its item's change, so nothing new is built for #3; one in the bin no longer holds `at_once`.
-            self.assertTrue("in progress already" in result["why"] or "nothing waiting may be started" in result["why"], result["why"])
+            # Still its item's change, so nothing new is built for #3. Each case gives its one reason: one being worked on
+            # holds `at_once`; one in the bin, or at its limit (in the bin by the bin's own rule), does not, and #3 is still
+            # being built, so nothing waiting may start; a draft is being worked on.
+            self.assertIn(why, result["why"])
 
     def test_a_change_taken_up_again_whose_request_is_too_long_is_marked_for_a_person_not_rebuilt(self):
         gh = Again(built_pr(), failed=["tests"])
@@ -459,6 +461,22 @@ class ChecksMustBeReadable(unittest.TestCase):
         with self.assertRaises(builder.BuilderError) as said:
             builder.pick(gh, CFG, NOW)
         self.assertIn("checks: read", str(said.exception))
+
+    def test_a_finished_build_is_recorded_though_the_counts_moved_while_it_ran(self):
+        """The record step asks only what concerns the item: at_once, the breaker and the waiting brake were met when
+        the build began, and a change that came meanwhile does not throw the paid-for build away."""
+        from unittest import mock
+        result = builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=model())
+        self.assertEqual(result["action"], "build")
+        for moved in ({"stopped": True, "stuck": [4, 5, 6]}, {"waiting_full": True, "for_merging": list(range(6))}, {"in_progress": [61]}):
+            with self.subTest(moved=list(moved)):
+                real = builder.hoppers.gather
+                with mock.patch.object(builder.hoppers, "gather", lambda *a, **k: (lambda f: {**f, "builder": {**f["builder"], **moved}})(real(*a, **k))):
+                    self.assertIn("no new item is started" if "in_progress" not in moved else "in progress already", builder.pick(Site(issues=[BUG]), CFG, NOW)["why"])
+                    said, gh, pushed, _ = Record.record(self, result)
+                self.assertEqual(said, "Built #3 as pull request #60.")
+                declined = builder.record(Site(issues=[BUG]), {"action": "bin", "item": 3, "kind": "declined", "said": ""}, "/nowhere", CFG, "main", now=NOW)
+                self.assertIn("is in the bin", declined)                       # a declined item is binned, not left
 
     def test_both_jobs_of_the_builder_may_read_checks(self):
         import yaml

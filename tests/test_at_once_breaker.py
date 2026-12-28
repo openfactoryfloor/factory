@@ -66,6 +66,30 @@ class WhatHoldsAtOnce(unittest.TestCase):
         self.assertEqual([(i["number"], i["building"]) for i in bugs["waiting"]], [(2, 50), (3, None)])
 
 
+class TheWaitingBrake(unittest.TestCase):
+    def test_no_new_item_while_more_than_waiting_most_wait_only_for_a_person(self):
+        issues = [issue(n, f"Built {n}", ["bug"], user=ALICE) for n in range(10, 16)] + [issue(3, "Next", ["bug"], "2026-01-01T12:00:00Z", user=ALICE)]
+        passed = [change(60 + n, 10 + n, stands="ready", tests="passed") for n in range(6)]
+        found = gathered(Shop(issues=issues), passed[:5])                  # five wait: as many as allowed, so on
+        self.assertEqual((found["waiting_full"], found["next"]), (False, 3))
+        found = gathered(Shop(issues=issues), passed)                      # six: more than five
+        self.assertEqual((found["waiting_full"], found["next"]), (True, None))
+        found = gathered(Shop(issues=issues), passed, "  waiting_most: 6\n")
+        self.assertEqual(found["next"], 3)
+
+    def test_the_setting_is_read_strictly(self):
+        for bad in ("0", "21", "five", "true"):
+            with self.subTest(bad=bad), self.assertRaises(hoppers.HopperError):
+                hoppers.settings(config.parse(RULED + f"  waiting_most: {bad}\n"))
+
+    def test_the_report_says_so(self):
+        lines = status.hopper_lines({"hoppers": [{"id": "bugs", "label": "bug", "pick_up": "agent", "waiting": [], "done": 0, "dropped": 0}],
+                                     "builder": {"at_once": 1, "in_progress": [], "for_merging": list(range(60, 66)), "stuck": [], "stuck_most": 3,
+                                                 "stopped": False, "waiting_most": 5, "waiting_full": True, "next": None, "used": True},
+                                     "bin": None, "times": {"done": 0, "asked_to_done": None, "traced": 0, "asked_to_live": None}}, 7)
+        self.assertIn("No new item is started: 6 built changes wait only for a person to merge them, more than builder.waiting_most (5)", "\n".join(lines))
+
+
 class TheBreaker(unittest.TestCase):
     def test_it_stops_new_items_at_stuck_most(self):
         binned = [issue(n, f"Could not {n}", ["bug", "factory-bin"], user=ALICE) for n in (4, 5)]

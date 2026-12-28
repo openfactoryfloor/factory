@@ -193,9 +193,14 @@ def git(work: str, *args: str, feed: str | None = None, run=subprocess.run) -> s
 
 
 # ── which item ─────────────────────────────────────────────────────────────────────────────────────────────────────
-def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None) -> dict:
+def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None, limits: bool = True) -> dict:
     """The item to build now: {"item": the issue, "hopper", "bin"} or {"why": why nothing is}. With `only`, that
-    item or nothing. The rule is hoppers.may_start, asked through the same `gather` the report uses."""
+    item or nothing. The rule is hoppers.may_start, asked through the same `gather` the report uses.
+
+    `limits` False (the record step, asking the rule again before it writes): only what concerns the item itself:
+    its hopper's rule, its issue open, and not being built already. `at_once`, the breaker and the waiting brake were
+    satisfied when its build began, and their counts may move while it runs: a finished build is not thrown away for
+    them."""
     wanted = hoppers.settings(cfg)
     if not wanted or not wanted["hoppers"] or not (wanted["bin"] or {}).get("label"):
         return {"why": f"{config.FILE} names no hopper an agent may pick up from"}
@@ -205,7 +210,7 @@ def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None) -> dict
     # `at_once` and the breaker give the builder the answer they give the report.
     from . import status
     built = [p for p in pulls if hoppers.built_for(p, gh.repo) is not None]
-    for p in built:
+    for p in built if limits else []:
         # The checks must be readable, or the bin's rules would read "no result" for them and decide otherwise than
         # the report: a refusal is said, never taken for an empty answer (the job needs `checks: read`).
         sha = str(((p.get("head") or {}).get("sha")) or "")
@@ -215,14 +220,19 @@ def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None) -> dict
             if e.code in (401, 403):
                 raise BuilderError(f"the builder may not read the checks of pull request #{p.get('number')} (status {e.code}): its job needs "
                                    "`checks: read`, granted by the starter too") from e
-    own = status.read_changes(gh, cfg, [p["number"] for p in built], review_gate.CONTEXT, stamp) if built else {}
-    changes = [status.as_open(p, own.get(p["number"], []), gh.repo) if p in built else {"number": p.get("number"), "item": None} for p in pulls]
+    own = status.read_changes(gh, cfg, [p["number"] for p in built], review_gate.CONTEXT, stamp) if built and limits else {}
+    changes = [status.as_open(p, own.get(p["number"], []), gh.repo) if p in built and limits else
+               {"number": p.get("number"), "item": hoppers.built_for(p, gh.repo)} for p in pulls]
     found = hoppers.gather(gh, wanted, now, stamp, changes, [], {}, None, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh))
     doing, most = found["builder"]["in_progress"], found["builder"]["at_once"]
-    if found["builder"]["stopped"]:
+    if limits and found["builder"]["stopped"]:
         n = len(found["builder"]["stuck"])
         return {"why": f"no new item is started: {n} of the builder's items are in the bin, for a person (builder.stuck_most is {found['builder']['stuck_most']})"}
-    if len(doing) >= most:
+    if limits and found["builder"]["waiting_full"]:
+        n = len(found["builder"]["for_merging"])
+        return {"why": f"no new item is started: {n} built changes have passed and wait only for a person to merge them, "
+                       f"more than builder.waiting_most ({found['builder']['waiting_most']})"}
+    if limits and len(doing) >= most:
         return {"why": f"{len(doing)} item{'s are' if len(doing) != 1 else ' is'} in progress already, and {most} at a time is the limit"}
     ready = {i["number"]: h["id"] for h in found["hoppers"] for i in h["waiting"] if i["start"] and not i["building"]}
     number = only if only is not None else found["builder"]["next"]
@@ -624,7 +634,7 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
     if result["action"] in ("revise", "stuck"):
         return record_again(gh, result, work, cfg, branch, start, start_with_pr, run, run_gate, opener)
     # The rule is asked again here, by the job that can write: the item must still be one the builder may start.
-    picked = pick(gh, cfg, now or datetime.datetime.now(datetime.timezone.utc), number)
+    picked = pick(gh, cfg, now or datetime.datetime.now(datetime.timezone.utc), number, limits=False)
     if "item" not in picked:
         return f"Item #{number} is no longer one the builder may start ({picked['why']}): nothing recorded."
     if result["action"] == "bin":

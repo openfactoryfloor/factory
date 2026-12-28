@@ -617,6 +617,9 @@ def hopper_lines(found, days: int) -> list[str]:
         if builder.get("for_merging"):
             n = len(builder["for_merging"])
             lines.append(f"  {n} built change{'s have' if n != 1 else ' has'} passed and wait{'' if n != 1 else 's'} only for a person to merge: not counted as in progress.")
+        if builder.get("waiting_full"):
+            lines.append(f"  No new item is started: {len(builder['for_merging'])} built changes wait only for a person to merge them, "
+                         f"more than builder.waiting_most ({builder['waiting_most']}).")
         if builder.get("stopped"):
             n = len(builder["stuck"])
             lines.append(f"  No new item is started: {n} of the builder's items are in the bin, for a person (builder.stuck_most is {builder['stuck_most']}). "

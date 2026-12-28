@@ -66,6 +66,7 @@ MAX_DONE = 100                   # requests closed in the window, read for each 
 DEFAULTS = {"held_after": 48, "sent_back": 3, "unanswered": 72}
 PICK_UP = ("person", "agent")
 AT_ONCE = 1                      # items the builder may have in progress, unless the factory file says otherwise
+WAITING_MOST = 5                 # the builder starts no new item while more than this many passed changes wait only for a person to merge
 STUCK_MOST = 3                   # the builder starts no new item while this many of its items are in the bin (builder.stuck_most)
 COMMENTS_READ = 10_000           # comments read for one binned item (as review_gate reads a pull request's)
 BUILDER_BINNED = "<!-- factory-builder-binned -->"     # in the builder's own comment on an item it put in the bin (builder.to_the_bin)
@@ -148,7 +149,7 @@ def settings(cfg: dict) -> dict | None:
     if "builder" in raw and not isinstance(builder, dict):
         raise HopperError("`builder` must be a mapping; take the key out if there is nothing to say")
     builder = builder or {}
-    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most")), key=str)
+    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "waiting_most")), key=str)
     if unknown:
         raise HopperError(f"`builder` has a key it does not know: {str(unknown[0])[:40]}")
     at_once, go = builder.get("at_once", AT_ONCE), builder.get("go")
@@ -157,6 +158,9 @@ def settings(cfg: dict) -> dict | None:
     stuck_most = builder.get("stuck_most", STUCK_MOST)
     if type(stuck_most) is not int or not 1 <= stuck_most <= 10:
         raise HopperError("`builder.stuck_most` must be a whole number from 1 to 10")
+    waiting_most = builder.get("waiting_most", WAITING_MOST)
+    if type(waiting_most) is not int or not 1 <= waiting_most <= 20:
+        raise HopperError("`builder.waiting_most` must be a whole number from 1 to 20")
     taken_labels = seen_labels | ({the_bin["label"].lower()} if the_bin and the_bin["label"] else set())
     if go is not None and not (isinstance(go, str) and LABEL.fullmatch(go) and go.strip() == go and go.lower() not in taken_labels):
         raise HopperError("`builder.go` is the name of a GitHub label of its own, not a hopper's or the bin's")
@@ -164,7 +168,7 @@ def settings(cfg: dict) -> dict | None:
         raise HopperError("a hopper an agent picks up from needs `bin.label`: the label the builder gives an item it could not build"
                           + (" (with unattended mode on, a hopper with no `pick_up` is one an agent picks up from: give it `pick_up: person` "
                              "to keep it for people)" if any(h.get("unattended") for h in out) else ""))
-    return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go, "stuck_most": stuck_most}}
+    return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go, "stuck_most": stuck_most, "waiting_most": waiting_most}}
 
 
 def _labels(issue: dict) -> set[str]:
@@ -443,7 +447,7 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         for number in CLOSES.findall(pr.get("body") or ""):
             closers.setdefault(int(number), pr)                     # the first pull request merged that closes it
     done_minutes, live_minutes, counted = [], [], set()
-    builder = {"at_once": AT_ONCE, "go": None, "stuck_most": STUCK_MOST, **(wanted.get("builder") or {})}
+    builder = {"at_once": AT_ONCE, "go": None, "stuck_most": STUCK_MOST, "waiting_most": WAITING_MOST, **(wanted.get("builder") or {})}
     being_built = {c["item"]: c["number"] for c in open_changes if c.get("item")}
     # What holds `at_once`: a built change that is being worked on. Not one in the bin (it is a person's now), nor one
     # that has passed its review and its tests and waits only for a person to merge it.
@@ -490,9 +494,14 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
                                "waiting": waiting, "done": done, "dropped": dropped})
     ready = sorted((i for h in out["hoppers"] for i in h["waiting"] if i["start"] and not i["building"]), key=lambda i: str(i["since"] or ""))
     stopped = len(stuck) >= builder["stuck_most"]
-    out["builder"] = {"at_once": builder["at_once"], "in_progress": holding, "for_merging": sorted(for_merging & set(being_built.values())),
+    merging = sorted(for_merging & set(being_built.values()))
+    # The waiting brake: changes that passed and wait only for a person do not hold `at_once`, but no new item is
+    # started while more than `waiting_most` of them wait, so that work does not pile up behind a person unseen.
+    waiting_full = len(merging) > builder["waiting_most"]
+    out["builder"] = {"at_once": builder["at_once"], "in_progress": holding, "for_merging": merging,
                       "stuck": stuck, "stuck_most": builder["stuck_most"], "stopped": stopped,
-                      "next": ready[0]["number"] if ready and len(holding) < builder["at_once"] and not stopped else None,
+                      "waiting_most": builder["waiting_most"], "waiting_full": waiting_full,
+                      "next": ready[0]["number"] if ready and len(holding) < builder["at_once"] and not stopped and not waiting_full else None,
                       "used": bool(builder["go"] or any(h.get("pick_up") == "agent" for h in wanted["hoppers"]))}
     out["times"] = {"done": len(done_minutes), "asked_to_done": round(statistics.median(done_minutes)) if done_minutes else None,
                     "traced": len(live_minutes), "asked_to_live": round(statistics.median(live_minutes)) if live_minutes else None}

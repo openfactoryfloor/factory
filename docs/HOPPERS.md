@@ -48,6 +48,7 @@ bin:
 builder:
   at_once: 1                   # how many items may be in progress at a time (1 unless you say otherwise)
   stuck_most: 3                # optional: no new item is started while this many of the builder's items are in the bin (1 to 10; 3)
+  waiting_most: 5              # optional: no new item is started while more than this many passed changes wait for a person to merge (1 to 20; 5)
   go: factory-go               # optional: a label by which a person lets one waiting item go ahead
 ```
 
@@ -64,13 +65,15 @@ This rule decides whether work **starts**. Whether finished work ships is still 
 An item is **in progress** while a pull request from its branch, `factory/item-<number>`, is open and being worked on. No more than `at_once` are in progress together; the rest wait their turn, oldest first. Two kinds of open built change do not count:
 
 - **One in the bin** (the bin's label, or sent back as often as the bin allows, or left unanswered too long, by the bin's own rules): it is a person's now.
-- **One that has passed its review and its tests and waits only for a person to merge it.** Otherwise, with `at_once: 1` and changes that a person merges, every request would queue behind a person. If two such changes then conflict, the first merged moves the base, and today's rules apply to the other: a review or gate decision made against the old base is never used, and where it no longer applies cleanly GitHub shows the conflict and it waits for a person.
+- **One that has passed its review and its tests and waits only for a person to merge it.** Otherwise, with `at_once: 1` and changes that a person merges, every request would queue behind a person. A project with no tests station (no `checks` in `factory.yml`) never has a change that "passed its tests", so there every open built change holds `at_once` as before. If two such changes then conflict, the first merged moves the base, and today's rules apply to the other: a review or gate decision made against the old base is never used, and where it no longer applies cleanly GitHub shows the conflict and it waits for a person.
 
 Its item is still not started again while its change is open.
 
+**The waiting brake, `waiting_most`.** Changes that wait only for a person to merge do not hold `at_once`, but while more than `waiting_most` of them wait (5 unless you say otherwise), the builder starts no new item, so that work does not pile up behind a person unseen. The status report says so under the builder, and so does asking where a request stands.
+
 **The circuit breaker, `stuck_most`.** While that many of the builder's own items are in the bin (3 unless you say otherwise), the builder starts no new item. It counts its built changes in the bin, and the requests it put in the bin itself with no pull request (its own comment: it declined, it touched what it may not, it was too large, too long), so that a run of requests it cannot build stops it too. Changes sent back are still taken up again. The status report says, under the builder, why nothing new starts; a person clears it by deciding what is in the bin. **Who can stall a project this way:** anyone who can put three of the builder's items in the bin: an owner's request key (three requests the builder cannot build), or anyone who can add the bin's label.
 
-**Upgrading:** the factory refuses a `builder` key it does not know, so update your pinned version to one that knows `stuck_most` before you write it in `factory.yml`.
+**Upgrading:** the factory refuses a `builder` key it does not know, so update every pinned version to one that knows `stuck_most` and `waiting_most` before you write either in `factory.yml`. That includes the merger: it reads the hoppers and the bin, and with a factory file it cannot use it merges nothing by itself.
 
 The report says all of this beside each hopper and item:
 

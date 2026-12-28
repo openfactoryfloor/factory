@@ -118,6 +118,19 @@ class Jobs(unittest.TestCase):
         self.hub.issues[self.number].update(state="closed", state_reason="completed")
         self.assertEqual(self.ask()[1]["status"], "done")
 
+    def test_asked_repeats_the_builders_limits_in_its_own_words(self):
+        from unittest import mock
+        from factory import builder
+        self.hub.issues[self.number]["labels"].append({"name": "factory-go"})               # a person gave the go-ahead
+        for said in ("no new item is started: 3 of the builder's items are in the bin, for a person (builder.stuck_most is 3)",
+                     "no new item is started: 6 built changes have passed and wait only for a person to merge them, more than builder.waiting_most (5)"):
+            with self.subTest(said=said[:40]), mock.patch.object(builder, "pick", lambda *a, **k: {"why": said}):
+                code, body, _ = self.ask()
+                self.assertEqual((code, body["status"]), (200, "asked"))
+                self.assertIn(said, body["why"])
+        with mock.patch.object(builder, "pick", lambda *a, **k: {"item": {"number": self.number}}):
+            self.assertIn("takes it up on its next run", self.ask()[1]["why"])
+
     def test_only_the_key_that_filed_it_may_ask_and_a_refusal_asks_github_nothing(self):
         mine = self.file(self.other, "other-1")
         before = len(self.hub.asked)

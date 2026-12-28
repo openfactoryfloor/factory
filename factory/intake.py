@@ -393,7 +393,8 @@ class Door:
 
     def __init__(self, project: str, place=None, hosted: bool = False, clock=time.time):
         self.project, self.place, self.hosted, self.clock = project, place, hosted, clock
-        self.lock, self.refused = threading.Lock(), []      # refused: when keys were refused lately (FLOOD)
+        # (re-entrant: filing an owner's request, which holds it, asks the builder's limits, which take it briefly)
+        self.lock, self.refused = threading.RLock(), []     # refused: when keys were refused lately (FLOOD)
         self._said_cancelled: set[int] = set()              # requests this server has said "Cancelled" on (_close_all)
         self._limit = None                                   # (when, the builder's limit then): _builder_limit
 
@@ -570,10 +571,10 @@ class Door:
             said = {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", **({} if checked else {"mark_checked": False})}
             if matched["kind"] == "own":
                 said["kind"] = "own"
-                said.update(self._go_ahead(gh, back if checked else None, number, go, given, hopper, repo))
+                said.update(self._go_ahead(gh, back if checked else None, number, go, given, hopper, repo, projects))
             return 201, said, ()
 
-    def _go_ahead(self, gh, back: dict | None, number: int, go: str, given: bool, hopper: dict, repo: dict) -> dict:
+    def _go_ahead(self, gh, back: dict | None, number: int, go: str, given: bool, hopper: dict, repo: dict, projects=None) -> dict:
         """For an owner's request: whether it has the go-ahead (read back, as the mark is), and whether the builder was
         started for it. Fails towards waiting: a label that did not take, or a start that was refused, leaves it filed
         and waiting for the daily run, and says so."""
@@ -581,9 +582,20 @@ class Door:
             why = ("its hopper is the one for lessons, which waits for a person" if hopper.get("lessons") else
                    "the factory file names no go-ahead label (builder.go)")
             return {"go_ahead": False, "started": False, "why": f"{why}, so it waits for a person's go-ahead like any request"}
-        if not isinstance(back, dict) or go.lower() not in hoppers._labels(back):
+        if not isinstance(back, dict):
+            return {"go_ahead": False, "started": False,
+                    "why": f"the issue could not be read back to see whether GitHub kept the go-ahead label `{go}`, so nothing was started: "
+                           "if the label is there, the builder's next run takes it up"}
+        if go.lower() not in hoppers._labels(back):
             return {"go_ahead": False, "started": False,
                     "why": f"GitHub did not keep the go-ahead label `{go}` (does the label exist?), so it waits for a person's go-ahead like any request"}
+        # The builder's own limits first (the reading kept for a minute, _builder_limit): a run started when it would
+        # start nothing new is a billed run for nothing.
+        limit = self._builder_limit(gh, projects) if projects is not None else None
+        if limit is None:
+            return {"go_ahead": True, "started": False, "why": "whether the builder would start anything now could not be read, so its next run takes it up"}
+        if limit:
+            return {"go_ahead": True, "started": False, "why": f"the builder starts nothing new now ({limit}), so it waits its turn"}
         try:
             post_once(gh, f"actions/workflows/{BUILDER_START}/dispatches", {"ref": str(repo.get("default_branch") or "main"), "inputs": {"item": str(number)}})
         except urllib.error.HTTPError as e:

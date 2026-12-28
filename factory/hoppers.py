@@ -230,6 +230,49 @@ MERGES_PERSON = "<!-- factory-request-merges person -->"            # the door's
 MERGES_SEEN = re.compile(r"factory-request-merges", re.I)
 
 
+AGENT_FILES = ("agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", ".cursorrules", ".mcp.json",
+               ".windsurfrules", ".clinerules")         # in any folder
+AGENT_FOLDERS = (".claude", ".cursor", ".codex", ".gemini")                  # anything under one, at any depth
+DOC_ENDINGS = ("", ".md", ".markdown", ".rst", ".txt")
+
+
+def standard_path(cfg: dict | None) -> str:
+    """The review standard's path as the factory file names it (or docs/REVIEW_STANDARD.md), without a leading ./."""
+    named = str((((cfg or {}).get("review")) or {}).get("standard") or "docs/REVIEW_STANDARD.md")
+    while named.startswith("./"):
+        named = named[2:]
+    return named
+
+
+def _standard(cfg: dict | None) -> str:
+    return standard_path(cfg).lower()
+
+
+def agent_file(path: str, cfg: dict | None = None) -> bool:
+    """Is `path` one of the instructions agents and a developer's own tools obey, or the review standard? A change
+    built from a request door brief may not touch one (builder.staged): it would steer the next build, or the next
+    review, as soon as it is there. In any letter case: AGENT_FILES in any folder, anything under one of
+    AGENT_FOLDERS, and the review standard (factory.yml's `review.standard`, or docs/REVIEW_STANDARD.md)."""
+    lower = path.lower()
+    while lower.startswith("./"):
+        lower = lower[2:]
+    parts = lower.split("/")
+    return parts[-1] in AGENT_FILES or any(part in AGENT_FOLDERS for part in parts[:-1]) or lower == _standard(cfg)
+
+
+def read_by_a_person(path: str) -> bool:
+    """Is `path` the project's README (at the top) or CONTRIBUTING (at the top, or in .github/ or docs/), with any of
+    DOC_ENDINGS, in any letter case? A change built from a request door brief may change one (a brief may rightly say
+    "and document it"), but such a change always waits for a person to merge it (merger.door_holds): these steer later
+    builds only once merged, and a person reads every change to them before that."""
+    lower = path.lower()
+    folder, _, name = lower.rpartition("/")
+    for stem, where in (("readme", ("",)), ("contributing", ("", ".github", "docs"))):
+        if folder in where and any(name == stem + ending for ending in DOC_ENDINGS):
+            return True
+    return False
+
+
 def merges_itself(issue: dict | None) -> bool:
     """May a change built from this issue merge by itself, as far as the request door says? Only an issue that came
     through the door is asked about; for it, yes ONLY where its body carries exactly the door's "merges itself" line,

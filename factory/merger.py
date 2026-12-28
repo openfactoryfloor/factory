@@ -41,7 +41,8 @@ It sets one only when all of these hold, each read now:
   - it does not carry the bin's label (factory.yml `bin.label`), on `should`'s read and on `fresh`'s last read: a
     change in the bin is a person's;
   - for a pull request from this repository's `factory/item-N` branch, issue N can be read, and where it came through
-    the request door it carries exactly the door's "merges itself" line (door_holds; hoppers.merges_itself);
+    the request door it carries exactly the door's "merges itself" line (door_holds; hoppers.merges_itself), and the
+    files GitHub lists for it can all be read and include neither the README nor CONTRIBUTING (hoppers.read_by_a_person);
   - the factory file's `hoppers` and `bin`, where there, can be used (hoppers.settings): where not, whether it is in
     the bin is not known, and nothing is set. A factory file with neither has no bin.
 
@@ -89,6 +90,7 @@ SAID = {
 }
 ACCOUNT = "github-actions[bot]"  # the workflow's own account, which writes this tool's comments
 SAFE = (urllib.error.URLError, OSError, ValueError)
+FILES_READ = 3000                # files of one pull request GitHub lists at most
 
 
 class Unlisted(RuntimeError):
@@ -288,6 +290,19 @@ class Merger:
             return f"the request it was built for, #{item}, could not be read, so whether a person must merge it is not known: a person merges it"
         if not hoppers.merges_itself(issue):
             return f"it was built from a request filed at the request door (#{item}) whose key leaves merging to a person"
+        if hoppers.came_through_door(issue):
+            # Whatever the key says: a change built from a door request that changes the README or CONTRIBUTING waits for
+            # a person, who reads it before it steers any later build. Decided from the files GitHub says it changes.
+            try:
+                files = self.gh.pages(f"pulls/{pr['number']}/files", FILES_READ)
+            except SAFE:
+                files = None
+            if not isinstance(files, list) or len(files) >= FILES_READ:
+                return f"the files it changes could not all be read, so whether it changes the README or CONTRIBUTING is not known: a person merges it"
+            touched = sorted({str(f.get("filename") or "") for f in files if isinstance(f, dict)} | {str(f.get("previous_filename") or "") for f in files if isinstance(f, dict)})
+            docs = [name for name in touched if name and hoppers.read_by_a_person(name)]
+            if docs:
+                return f"it was built from a request filed at the request door (#{item}) and changes {', '.join(docs[:3])}, which a person reads before it is merged"
         return ""
 
     # ── its own marks ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -574,7 +589,7 @@ class Merger:
         if not want:
             if decided is not None and why.startswith("it is a high-risk") and ("waiting", head) not in marks:
                 self.say(number, "waiting", head, areas=", ".join((decided.get("tier") or {}).get("areas") or []) or "high risk")
-            elif (why.startswith("it was built from a request filed at the request door") or why.startswith("the request it was built for")) \
+            elif why.startswith(("it was built from a request filed at the request door", "the request it was built for", "the files it changes")) \
                     and ("waiting", head) not in marks:
                 try:
                     self.say(number, "waiting", head, text="waiting_door", why=why[0].upper() + why[1:])

@@ -72,8 +72,8 @@ WHY = {
     "unknown-state": ("the request's state could not be read just after this was built; nothing was merged or started; "
                       "a person decides: take the label off to let it go on, or close it"),
     "declined": "the builder judged it could not build this as asked",
-    "guidance": ("the change it made touched the project's guidance for agents or tools (AGENTS.md, CLAUDE.md, CONTRIBUTING.md, the README, "
-                 "the review standard, .claude/, .cursor/ and the like), which a change built from a request door brief may not"),
+    "guidance": ("the change it made touched the project's instructions for agents or tools (AGENTS.md, CLAUDE.md, GEMINI.md, .claude/, "
+                 ".cursor/ and the like) or the review standard, which a change built from a request door brief may not"),
     "nothing": "the builder finished without changing any file",
     "off-limits": "the change it made touched the workflows or the factory file, which a built change may not",
     # (the words for "off-limits" when the factory file names a lessons file: see `why`)
@@ -113,6 +113,19 @@ When you have finished, answer with one JSON object and nothing else:
 OFF_LIMITS_WITH_LESSONS = "the change it made touched the workflows, the factory file or the lessons file, which a built change may not"
 READ_FIRST = "Read the project's own guidance first if it has any (AGENTS.md, CLAUDE.md, CONTRIBUTING.md, the README), then the code the request concerns and its tests."
 NOT_TOUCHED = "Do not touch anything under .github/ or the file factory.yml."
+
+
+DOOR_RULE = ("This request came in through the project's request door, so do not touch the instructions agents and tools read either: "
+             "AGENTS.md, AGENTS.override.md, CLAUDE.md, CLAUDE.local.md, GEMINI.md, .cursorrules, .windsurfrules, .clinerules or .mcp.json "
+             "in any folder, anything under a .claude/, .cursor/, .codex/ or .gemini/ folder, or the review standard ({standard}). A change "
+             "to any of them is refused and comes to nothing. You may update the README or CONTRIBUTING where the request needs it; a person "
+             "then merges the change.")
+
+
+def system_for(cfg: dict, hopper: str | None = None, door: bool = False) -> str:
+    """The model's instructions (`system`), with the request door's rule added for a door item."""
+    told = system(cfg, hopper)
+    return told + "\n\n" + DOOR_RULE.format(standard=hoppers.standard_path(cfg)) if door else told
 
 
 def system(cfg: dict, hopper: str | None = None) -> str:
@@ -338,22 +351,11 @@ def off_limits(path: str, lessons: str | None = None) -> bool:
     return path == config.FILE or path.split("/")[0] in (".github", ".git") or (lessons is not None and path == lessons)
 
 
-GUIDED_ANYWHERE = ("agents.md", "claude.md", "claude.local.md", "gemini.md", ".cursorrules", ".mcp.json")
-GUIDED_FOLDERS = (".claude", ".cursor")
-GUIDED_AT = ("contributing.md", ".github/contributing.md", "docs/contributing.md", "readme", "readme.md", "readme.rst", "readme.txt")
-
-
 def guidance(path: str, cfg: dict | None = None) -> bool:
-    """Is `path` guidance that agents or a developer's own tools obey (what the builder is told to read first,
-    READ_FIRST, and what other agents read), or the review standard? A change built from a request door brief may not
-    touch it, so that a brief cannot rewrite the guidance the next build, or the next review, obeys. In any letter case:
-    AGENTS.md, CLAUDE.md, CLAUDE.local.md, GEMINI.md, .cursorrules and .mcp.json in any folder; anything under a
-    .claude/ or .cursor/ folder; CONTRIBUTING.md at the top, in .github/ or in docs/; the README at the top; and the
-    review standard (factory.yml's `review.standard`, or docs/REVIEW_STANDARD.md)."""
-    lower = path.lower()
-    parts = lower.split("/")
-    standard = str(((cfg or {}).get("review") or {}).get("standard") or "docs/REVIEW_STANDARD.md").lower()
-    return parts[-1] in GUIDED_ANYWHERE or any(part in GUIDED_FOLDERS for part in parts[:-1]) or lower in GUIDED_AT or lower == standard
+    """May a change built from a request door brief not touch `path`? The agents' and tools' own instructions, and the
+    review standard (hoppers.agent_file). The README and CONTRIBUTING are not refused: a change to one waits for a
+    person to merge it (hoppers.read_by_a_person, merger.door_holds)."""
+    return hoppers.agent_file(path, cfg)
 
 
 def door_item(issue) -> bool:
@@ -514,7 +516,7 @@ def model_step(prompt: str, environ, work: str, model: str | None, call, run, cf
     except reviewer.ReviewerError as e:
         return {"skip": str(e)}
     try:
-        form = check_form(read_form(call(prompt, environ, model, system=system(cfg or {}, hopper), ask=ASK, seconds=MODEL_SECONDS, work=work)))
+        form = check_form(read_form(call(prompt, environ, model, system=system_for(cfg or {}, hopper, door), ask=ASK, seconds=MODEL_SECONDS, work=work)))
     except (reviewer.NotAsked, reviewer.CredentialRefused) as e:
         return {"skip": str(e)}                                         # no work was done: worth another go next run
     except reviewer.ReviewerError:

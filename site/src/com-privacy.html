@@ -33,7 +33,7 @@ description: Who is responsible for your data, what the hosted service, the inte
 <ul>
 <li><strong>Your GitHub sign-in.</strong> The access GitHub gives us when you sign in or press a button is used within that one request, then handed back to GitHub to be cancelled. It is never stored or logged.</li>
 <li><strong>Your AI credential.</strong> You keep it as a secret in your own GitHub repository. We never ask for it, see it or store it.</li>
-<li><strong>Your code.</strong> We read some of your repository's files through GitHub when a page needs them (such as the factory's own settings file), but we do not keep copies of your code.</li>
+<li><strong>Your code.</strong> We read some of your repository's files through GitHub when a page needs them (such as the factory's own settings file), but we do not keep copies of your code. At a setup you press for, we also read your repository's AGENTS.md, if it has one, only to add Open Factory Floor's short note for coding agents to it without disturbing what is there; the note goes in through the pull request that press opens, where you can read it, and we keep nothing of the file.</li>
 <li><strong>Your IP address.</strong> The account pages do not read, keep or log it, and the access logs that their hosting could keep are not turned on.</li>
 </ul>
 <p><strong>The account pages' own log</strong> holds only fixed words saying what happened (such as "added" or "refused"), GitHub's numbers for the repository and its owner, and the answer given: never a name, an IP address, a cookie or a sign-in. Amazon Web Services adds its own lines for each run (when it started and ended, and how long it took). Each line is deleted 30 days after it is written.</p>

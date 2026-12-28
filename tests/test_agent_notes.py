@@ -42,6 +42,16 @@ class TheBlock(unittest.TestCase):
         self.assertNotIn("It is true at every setting", setup)
         self.assertIn("a change a person must merge is left for them", setup)
 
+    def test_the_guides_say_what_claude_codes_own_documentation_says_and_nothing_of_other_agents(self):
+        for name in ("docs/SETUP.md", "docs/T3_CODE.md"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            with self.subTest(name=name):
+                self.assertIn("(https://code.claude.com/docs/en/memory)", text)
+                self.assertIn("reads `AGENTS.md` by itself only when the project has no `CLAUDE.md`; a project that has a `CLAUDE.md` should "
+                              "add the line `@AGENTS.md` to it", text)
+                self.assertNotIn("can paste the same block there", text)
+                self.assertNotIn("can paste the block there", text)
+
     def test_the_guides_say_to_leave_the_block_alone(self):
         for name in ("docs/SETUP.md", "docs/T3_CODE.md"):
             self.assertIn("not change what is between the marker lines; write your own notes outside them", (ROOT / name).read_text(encoding="utf-8"))

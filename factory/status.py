@@ -199,6 +199,11 @@ def as_open(pr: dict, own: list[dict], repo: str) -> dict:
             "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)][:30],
             "sent_back": sum(1 for e in own if e.get("outcome") == "sent_back"), "item": hoppers.built_for(pr, repo),
             "tests": ("failed" if on_head[-1]["outcome"] == "failed" else "passed") if on_head else None,
+            "requester": hoppers.requester_marked(pr),        # whose request it was built for, as the builder recorded it
+            # How many versions it has had: its commits where GitHub gave them, or the head commits its events name.
+            "versions": max(int(pr.get("commits") or 0), len({(e["change"].get("commit") or "").lower() for e in own if e["change"].get("commit")}), 1),
+            "last": max([str(e.get("time")) for e in own if e.get("time")] + [str(pr.get("created_at") or "")]),     # the last thing that happened
+            "updated": pr.get("updated_at"),
             "stands": stands, "since": (event or {}).get("time") or pr.get("created_at")}
 
 
@@ -470,7 +475,8 @@ def waiting(gh, cfg: dict, now: datetime.datetime, since: str, open_changes: lis
     except release_gate.GateError:
         gates = {}
     try:
-        found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed, gates, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh))
+        found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed, gates, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh),
+                               review=hoppers.reviewed_by(cfg), tested=hoppers.tested_by(cfg))
     except (urllib.error.URLError, TimeoutError):
         return None
     for item in [i for h in found["hoppers"] for i in h["waiting"]] + (found["bin"] or {}).get("items", []):
@@ -603,6 +609,7 @@ def hopper_lines(found, days: int) -> list[str]:
         for i in items[:HOPPER_LISTED]:
             agent = h.get("pick_up") == "agent"
             said = (f" Being built as #{i['building']}." if i.get("building") else
+                    " It waits: its requester's own limit holds it (below)." if i.get("held") and i.get("start") else
                     " The factory's own request for lessons: the builder starts it by itself, if the builder is set up." if i.get("why") == hoppers.OWN_LESSONS else
                     " A person gave it the go-ahead." if i.get("start") and not agent else
                     f" Waits for a person: {i['why']}." if agent and not i.get("start") else
@@ -614,16 +621,20 @@ def hopper_lines(found, days: int) -> list[str]:
         doing, most = len(builder["in_progress"]), builder["at_once"]
         lines.append(f"  The builder may have {most} item{'s' if most != 1 else ''} in progress at a time; {doing} {'is' if doing == 1 else 'are'} now."
                      + (f" Next: #{builder['next']}." if builder.get("next") else ""))
-        if builder.get("for_merging"):
-            n = len(builder["for_merging"])
-            lines.append(f"  {n} built change{'s have' if n != 1 else ' has'} passed and wait{'' if n != 1 else 's'} only for a person to merge: not counted as in progress.")
-        if builder.get("waiting_full"):
-            lines.append(f"  No new item is started: {len(builder['for_merging'])} built changes wait only for a person to merge them, "
-                         f"more than builder.waiting_most ({builder['waiting_most']}).")
-        if builder.get("stopped"):
-            n = len(builder["stuck"])
-            lines.append(f"  No new item is started: {n} of the builder's items are in the bin, for a person (builder.stuck_most is {builder['stuck_most']}). "
-                         "Changes sent back are still taken up again.")
+        if builder.get("next_run"):
+            n = len(builder["next_run"])
+            lines.append(f"  {n} built change{'s were' if n != 1 else ' was'} sent back more than {hoppers.STILL_HOURS} hours ago and wait{'' if n != 1 else 's'} "
+                         "for the builder's next run: not counted as in progress.")
+        if builder.get("waiting"):
+            n = len(builder["waiting"])
+            lines.append(f"  {n} built change{'s wait' if n != 1 else ' waits'} on a person (a review, a merge or a decision): not counted as in progress.")
+        from . import builder as building
+        said = building.limits_said(builder)
+        for who, words in sorted((said.get("held") or {}).items()):
+            example = next((i["number"] for h in found["hoppers"] for i in h["waiting"] if i.get("requester") == who), None)
+            lines.append(f"  {hoppers.requester_words(who, example)[0].upper()}{hoppers.requester_words(who, example)[1:]}: {words.replace('this requester' + chr(39) + 's', 'theirs')}.")
+        if said.get("stopped"):
+            lines.append(f"  {said['stopped'][0].upper()}{said['stopped'][1:]}. Changes sent back are still taken up again.")
     if found["bin"] is not None:
         items = found["bin"]["items"]
         lines += ["", f"In the bin, for a person to decide ({len(items)})" if items else "The bin is empty: nothing is waiting for a person to decide."]

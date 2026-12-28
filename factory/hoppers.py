@@ -66,6 +66,7 @@ MAX_DONE = 100                   # requests closed in the window, read for each 
 DEFAULTS = {"held_after": 48, "sent_back": 3, "unanswered": 72}
 PICK_UP = ("person", "agent")
 AT_ONCE = 1                      # items the builder may have in progress, unless the factory file says otherwise
+STUCK_MOST_PROJECT = 10          # across the project: no new item for anybody while this many of the builder's items are in the bin
 WAITING_MOST = 5                 # the builder starts no new item while more than this many passed changes wait only for a person to merge
 STUCK_MOST = 3                   # the builder starts no new item while this many of its items are in the bin (builder.stuck_most)
 COMMENTS_READ = 10_000           # comments read for one binned item (as review_gate reads a pull request's)
@@ -149,7 +150,7 @@ def settings(cfg: dict) -> dict | None:
     if "builder" in raw and not isinstance(builder, dict):
         raise HopperError("`builder` must be a mapping; take the key out if there is nothing to say")
     builder = builder or {}
-    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "waiting_most", "agent_files")), key=str)
+    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "stuck_most_project", "waiting_most", "agent_files")), key=str)
     if unknown:
         raise HopperError(f"`builder` has a key it does not know: {str(unknown[0])[:40]}")
     at_once, go = builder.get("at_once", AT_ONCE), builder.get("go")
@@ -158,6 +159,9 @@ def settings(cfg: dict) -> dict | None:
     stuck_most = builder.get("stuck_most", STUCK_MOST)
     if type(stuck_most) is not int or not 1 <= stuck_most <= 10:
         raise HopperError("`builder.stuck_most` must be a whole number from 1 to 10")
+    stuck_most_project = builder.get("stuck_most_project", STUCK_MOST_PROJECT)
+    if type(stuck_most_project) is not int or not 1 <= stuck_most_project <= 100:
+        raise HopperError("`builder.stuck_most_project` must be a whole number from 1 to 100")
     waiting_most = builder.get("waiting_most", WAITING_MOST)
     if type(waiting_most) is not int or not 1 <= waiting_most <= 20:
         raise HopperError("`builder.waiting_most` must be a whole number from 1 to 20")
@@ -173,7 +177,7 @@ def settings(cfg: dict) -> dict | None:
         raise HopperError("a hopper an agent picks up from needs `bin.label`: the label the builder gives an item it could not build"
                           + (" (with unattended mode on, a hopper with no `pick_up` is one an agent picks up from: give it `pick_up: person` "
                              "to keep it for people)" if any(h.get("unattended") for h in out) else ""))
-    return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go, "stuck_most": stuck_most, "waiting_most": waiting_most,
+    return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go, "stuck_most": stuck_most, "stuck_most_project": stuck_most_project, "waiting_most": waiting_most,
                                                            "agent_files": [n.lower() for n in agent_files]}}
 
 
@@ -287,6 +291,65 @@ def read_by_a_person(path: str) -> bool:
     say "and document it"), but such a change always waits for a person to merge it (merger.door_holds): these steer
     later builds only once merged, and a person reads every change to them before that."""
     return path.lower().rpartition("/")[2].startswith(("readme", "contributing"))
+
+
+KEY_LINE = "<!-- factory-request-key {key} -->"   # in the door's head block: which key filed it, as K (intake.requester_key)
+KEY_SEEN = re.compile(r"<!-- factory-request-key ([0-9a-f]{16}) -->")
+COMMENT_LINE = re.compile(r"<!--[^\n]*-->")
+REQUESTER_MARK = "<!-- factory-requester {who} -->"      # in a built pull request's body: whose request it was built for
+REQUESTER_SEEN = re.compile(r"<!-- factory-requester ([a-z0-9][a-z0-9_-]{0,38}(?:#(?:[0-9a-f]{16}|door))?) -->")
+LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}(?:\[bot\])?")      # as status.LOGIN: an underscore for managed users
+NOT_KNOWN = "(not known)"
+
+
+def head_block(body: str) -> list[str]:
+    """The door's head block: the leading run of comment lines of a body, before the first other line (the mark,
+    the token, the kind, the builds where there are any, who merges, the key)."""
+    lines = []
+    for line in str(body or "").replace("\r\n", "\n").split("\n"):
+        if not COMMENT_LINE.fullmatch(line):
+            break
+        lines.append(line)
+    return lines
+
+
+def requester(issue: dict | None) -> str:
+    """Whose request this is, for the builder's limits and its turns (docs/HOPPERS.md, "Whose request it is"), from
+    what nobody can fake: the account that opened the issue, lower case. For an issue that came through the door, also
+    the key that filed it: its key line, exactly once in the head block, K sixteen hex characters, as "login#K";
+    anything else reads as "login#door". The server's account opens every door issue, so the opener is the same for
+    all of them and the key line alone tells keys apart; the opener only separates the door's issues from copies, so
+    a typed key line is charged to whoever typed it. An issue that cannot be read: NOT_KNOWN."""
+    if not isinstance(issue, dict) or not isinstance(issue.get("body", ""), (str, type(None))):
+        return NOT_KNOWN
+    login = str(((issue.get("user") or {}).get("login")) or "")
+    if not LOGIN.fullmatch(login):
+        return NOT_KNOWN
+    login = login.lower().removesuffix("[bot]")
+    if not came_through_door(issue):
+        return login
+    keys = [m.group(1) for line in head_block(issue.get("body") or "") for m in [KEY_SEEN.fullmatch(line)] if m]
+    return f"{login}#{keys[0]}" if len(keys) == 1 else f"{login}#door"
+
+
+def requester_marked(pr: dict | None) -> str | None:
+    """The requester the builder's record step wrote into a built pull request's body when it opened it
+    (REQUESTER_MARK), read by the exact-line rule: exactly one line that is exactly the mark. None otherwise."""
+    lines = [line for line in str((pr or {}).get("body") or "").replace("\r\n", "\n").split("\n") if "factory-requester" in line]
+    found = [m.group(1) for line in lines for m in [REQUESTER_SEEN.fullmatch(line)] if m]
+    return found[0] if len(lines) == 1 and len(found) == 1 else None
+
+
+def requester_words(who: str, example: int | None = None) -> str:
+    """A requester in plain words, never a key's label or K."""
+    if who == NOT_KNOWN:
+        return "changes whose request could not be read"
+    login, _, key = who.partition("#")
+    if key == "door":
+        return "requests filed through the request door before keys were told apart"
+    if key:
+        return f"requests filed with one door key (the same key as #{example})" if example else "requests filed with one door key"
+    return f"requests opened by {login}"
 
 
 def merges_itself(issue: dict | None) -> bool:
@@ -474,36 +537,113 @@ def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now:
         if the_bin["label"] and the_bin["label"].lower() in (change.get("labels") or []):
             # A person rejected it outright: given the bin's label, like a request. It is in the bin whatever its standing.
             found.append({"number": change["number"], "title": change.get("title") or "", "since": change.get("since") or change.get("opened"),
-                          "url": change.get("url"), "kind": "by_hand", "why": "given the bin's label", "change": True})
+                          "url": change.get("url"), "kind": "by_hand", "why": "given the bin's label", "change": True, "rule": "label"})
             continue
         times = change.get("sent_back") or 0
         # Sent back many times and still not through: a change that has since passed review is not stuck.
-        why = (f"sent back {times} times" if times >= the_bin["sent_back"] and change.get("stands") not in ("ready", "person") else
-               "sent back, and no new version since" if change.get("stands") == "sent_back" and hours(change.get("since")) >= the_bin["unanswered"] else None)
+        why, rule = ((f"sent back {times} times", "sent_back") if times >= the_bin["sent_back"] and change.get("stands") not in ("ready", "person") else
+                     (f"its tests failed on its last allowed version ({change.get('versions')} of {the_bin['sent_back']})", "tests")
+                     if change.get("tests") == "failed" and (change.get("versions") or 0) >= the_bin["sent_back"] else
+                     ("sent back, and no new version since", "unanswered")
+                     if change.get("stands") == "sent_back" and hours(change.get("since")) >= the_bin["unanswered"] else (None, None))
         if why and not change.get("draft"):
             found.append({"number": change["number"], "title": change.get("title") or "", "since": change.get("since") or change.get("opened"),
-                          "url": change.get("url"), "kind": "stuck", "why": why, "change": True})
+                          "url": change.get("url"), "kind": "stuck", "why": why, "change": True, "rule": rule})
     return sorted(found, key=lambda i: str(i.get("since") or ""))
 
 
-def _binned_by_builder(gh, number: int) -> bool:
-    """Did the builder put this item in the bin itself (its own comment)? The builder writes it with the workflow's own
-    token always (builder.to_the_bin), whether or not it has an account of its own, so only github-actions[bot]'s
-    comments count. Every comment is read, as other callers read them; where they cannot all be read (refused, or
-    more than COMMENTS_READ), yes: the breaker errs on the side of stopping new work, and no padding hides it."""
+BINNED_BEFORE = ("**The builder could not build this**", "**The builder took this up again after it was sent back, and could not put it right**",
+                 "**This change has had every build its request allows.**", "**In the bin, for a person:**")    # its words before the mark
+
+
+def _binned_by_builder(gh, number: int, now: str = "") -> tuple[str, str | None] | None:
+    """Did the builder put this item, or this pull request, in the bin itself (its own comment)? When it did: (when,
+    the newest such comment's `created_at`, or `now` where its comments could not all be read; the requester it
+    recorded there, by the exact-line rule, or None). None when it did not. The builder writes it with the workflow's
+    own token always, whether or not it has an account of its own, so only github-actions[bot]'s comments count.
+    Every comment is read, as other callers read them; where they cannot all be read (refused, or more than
+    COMMENTS_READ), it counts: the breaker errs on the side of stopping new work, and no padding hides it."""
     try:
         comments = gh.pages(f"issues/{number}/comments", COMMENTS_READ)
     except Exception:                                    # noqa: BLE001
-        return True
+        return now, None
     if not isinstance(comments, list) or len(comments) >= COMMENTS_READ:
+        return now, None
+    said = [c for c in comments if isinstance(c, dict) and str(((c.get("user") or {}).get("login")) or "") == "github-actions[bot]"
+            and (BUILDER_BINNED in str(c.get("body") or "") or str(c.get("body") or "").startswith(BINNED_BEFORE))]
+    if not said:
+        return None
+    newest = max(said, key=lambda c: str(c.get("created_at") or ""))
+    return str(newest.get("created_at") or now), requester_marked(newest)
+
+
+STILL_HOURS = 3                  # a built change with nothing happening on it for longer than this holds no `at_once` place
+BACKSTOP_HOURS = 24              # only what became stuck within this long counts towards stuck_most_project
+
+
+def on_machines(change: dict, review: str, tested: bool = True, can_take_up: bool = True, now: datetime.datetime | None = None) -> bool:
+    """Is a built change being worked on by machines (and so holds an `at_once` place), rather than waiting on a
+    person? From the status report's own reading of it (status.as_open: `stands`, `tests`, `draft`, `last`).
+
+    Machines, and only while all of this holds: something happened on it within STILL_HOURS (`last`); the builder may
+    still take it up (`can_take_up`: its request open and versions left); and one of: its review not yet given where
+    an automatic reviewer gives it (`review` "machine"); its review given, or no review station, and its tests not yet
+    reported where there is a tests station (`tested`); sent back by a review, or its tests failed, awaiting the
+    builder's own new version. Everything else waits on a person: a draft; the gate saying a person must review it, or
+    that it could not decide; its review waiting where a person gives it (`review` "person"); passed, with its tests
+    passed or with no tests station, waiting to be merged; one the builder may no longer take up; one that has stood
+    with nothing happening for longer than STILL_HOURS. A change in the bin is a person's too, counted before this."""
+    stands, tests = change.get("stands"), change.get("tests")
+    if change.get("draft") or stands in ("person", "error") or not can_take_up:
+        return False
+    if now is not None:
+        quiet = _minutes(change.get("last") or change.get("since") or change.get("opened"), now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        if quiet is None or quiet > STILL_HOURS * 60:
+            return False
+    if stands == "sent_back" or tests == "failed":
         return True
-    return any(isinstance(c, dict) and str(((c.get("user") or {}).get("login")) or "") == "github-actions[bot]"
-               and (BUILDER_BINNED in str(c.get("body") or "") or str(c.get("body") or "").startswith("**The builder could not build this**"))
-               for c in comments or [])
+    if stands in (None, "quiet", "waiting") and review != "none":
+        return review == "machine"
+    return tests is None and tested                    # its tests still to come, where there are tests
+
+
+def tested_by(cfg: dict | None) -> bool:
+    """Has the project a tests station (a `uses: checks` station in intake)? Without one no test result ever comes."""
+    return any(isinstance(st, dict) and st.get("uses") == "checks" for st in (((cfg or {}).get("raw") or {}).get("intake") or []))
+
+
+def reviewed_by(cfg: dict | None) -> str:
+    """Who gives a change its review, for `on_machines`: "machine" (an automatic reviewer is named), "person" (a review
+    station with no automatic reviewer), or "none" (no review station)."""
+    review = (cfg or {}).get("review")
+    return "none" if not review else "machine" if review.get("automatic") else "person"
+
+
+SERVED_READ = 100                 # recent pull requests read to tell who was served least recently (one read a run)
+
+
+def last_served(gh, repo: str) -> dict[str, str]:
+    """{requester: when the newest pull request built for one of their requests was opened}, from the newest
+    SERVED_READ pull requests, open or closed, in one read. A built pull request says whose request it was built for
+    in its body (REQUESTER_MARK, written by the builder). Where it cannot be read: {} (everybody equal; ties go to
+    the oldest waiting item)."""
+    try:
+        listed = gh.get(f"pulls?state=all&sort=created&direction=desc&per_page={SERVED_READ}")
+    except Exception:                                    # noqa: BLE001
+        return {}
+    out: dict[str, str] = {}
+    for p in listed if isinstance(listed, list) else []:
+        if not isinstance(p, dict) or built_for(p, repo) is None:
+            continue
+        seen = requester_marked(p)                   # by the same exact whole-line rule the counts use
+        when = str(p.get("created_at") or "")
+        if seen and when > out.get(seen, ""):
+            out[seen] = when
+    return out
 
 
 def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: list[dict], merged: list[dict], landed: dict,
-           lines: dict | None = None, writes=None, unedited=None) -> dict:
+           lines: dict | None = None, writes=None, unedited=None, review: str = "none", tested: bool = False) -> dict:
     """What is waiting in each hopper, what is in the bin, and how long requests took.
 
     Each waiting item says whether the builder may start on it (`start`: True or False, and `why`), or that it
@@ -526,16 +666,91 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         for number in CLOSES.findall(pr.get("body") or ""):
             closers.setdefault(int(number), pr)                     # the first pull request merged that closes it
     done_minutes, live_minutes, counted = [], [], set()
-    builder = {"at_once": AT_ONCE, "go": None, "stuck_most": STUCK_MOST, "waiting_most": WAITING_MOST, **(wanted.get("builder") or {})}
+    builder = {"at_once": AT_ONCE, "go": None, "stuck_most": STUCK_MOST, "stuck_most_project": STUCK_MOST_PROJECT, "waiting_most": WAITING_MOST,
+               **(wanted.get("builder") or {})}
     being_built = {c["item"]: c["number"] for c in open_changes if c.get("item")}
-    # What holds `at_once`: a built change that is being worked on. Not one in the bin (it is a person's now), nor one
-    # that has passed its review and its tests and waits only for a person to merge it.
+    # Whose each built change is (`requester` of its issue): from the open issues just read, or one read of its own
+    # where its issue is not among them. One that cannot be read is NOT_KNOWN for this run: it leaves its real
+    # requester's count for the run, and the project-wide backstop still counts it.
+    by_number = {i["number"]: i for i in issues}
+
+    def whose(item: int, marked: str | None = None) -> str:
+        """A built change's requester: what its pull request recorded when it was opened (`marked`), where its issue
+        agrees or cannot be read; its issue's where there is no mark. Where the two disagree only in the key part (the
+        same opener), still the recorded one: every door issue has the server's account for its opener, so the key
+        recorded when the pull request was opened is what tells it apart, and a door line added or edited in the issue
+        later cannot move it (where the record is the plain login, the plain login). Where they disagree in the opener, NOT_KNOWN: an edit never puts a change into somebody
+        else's count, and every NOT_KNOWN change counts towards the backstop in full."""
+        found = by_number.get(item)
+        if found is None:
+            try:
+                found = gh.get(f"issues/{item}")
+            except Exception:                            # noqa: BLE001
+                found = None
+            by_number[item] = found
+        now_says = requester(found)
+        if marked is None:
+            return now_says
+        if now_says in (marked, NOT_KNOWN):
+            return marked
+        if now_says.partition("#")[0] == marked.partition("#")[0]:
+            return marked                                    # the same opener: what was recorded (a key, or the plain login)
+        return NOT_KNOWN
     in_bin = {i["number"] for i in binned if i.get("change")}
-    for_merging = {c["number"] for c in open_changes if c.get("item") and not c.get("draft") and c.get("stands") == "ready" and c.get("tests") == "passed"}
-    holding = sorted(n for n in being_built.values() if n not in in_bin and n not in for_merging)
-    # The circuit breaker: how many of the builder's own items are in the bin. Its built changes there, and the items
-    # it put there itself, with no pull request, by its own comment (it could not build them).
-    stuck = sorted({n for n in being_built.values() if n in in_bin} | {i["number"] for i in binned if not i.get("change") and _binned_by_builder(gh, i["number"])})
+    rules = {i["number"]: i.get("rule") for i in binned if i.get("change")}
+    stuck_of: dict[str, list] = {}
+    waiting_of: dict[str, list] = {}
+    holding, next_run = [], []
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent: set = set()                                  # what became stuck within BACKSTOP_HOURS: only that counts towards the backstop
+
+    def lately(when) -> bool:
+        took = _minutes(when, stamp)
+        return took is None or took <= BACKSTOP_HOURS * 60
+    for change in sorted((c for c in open_changes if c.get("item")), key=lambda c: c["number"]):
+        who = whose(change["item"], change.get("requester"))
+        issue = by_number.get(change["item"])
+        # The builder may still take it up: its request open, and versions left (bin.sent_back, or fewer by its key).
+        can_take_up = isinstance(issue, dict) and issue.get("state", "open") == "open" \
+            and (change.get("versions") or 1) < builds_allowed(issue, (the_bin or {}).get("sent_back") or DEFAULTS["sent_back"])
+        if change["number"] in in_bin:
+            stuck_of.setdefault(who, []).append(change["number"])
+            # When it became stuck, from what only the factory or somebody who may write can move: by a rule, the
+            # change's own newest event (commits, statuses, test results; a comment makes none); given the bin's label,
+            # the builder's own binning comment (a person's label is a decision on one change, not a sign the project
+            # is broken, and never counts); "sent back, and no new version since" never counts as fresh.
+            rule = rules.get(change["number"])
+            when = change.get("last") if rule in ("sent_back", "tests") else \
+                (lambda b: b[0] if b else None)(_binned_by_builder(gh, change["number"], stamp)) if rule == "label" else None
+            if when is not None and lately(when):
+                recent.add(change["number"])
+        elif on_machines(change, review, tested, can_take_up, now):
+            holding.append(change["number"])                   # machines are working on it: it holds a slot
+        else:
+            waiting_of.setdefault(who, []).append(change["number"])     # it holds no slot: its requester's waiting brake
+            if can_take_up and (change.get("stands") == "sent_back" or change.get("tests") == "failed") and not change.get("draft"):
+                next_run.append(change["number"])              # (in truth it waits for the builder's next run, not for a person)
+    # The items the builder put in the bin itself, with no pull request, by its own comment.
+    for item in binned:
+        found = _binned_by_builder(gh, item["number"], stamp) if not item.get("change") else None
+        if found is not None:
+            when, marked = found                              # (the builder's binning comment: its created_at, and whose it recorded)
+            stuck_of.setdefault(whose(item["number"], marked), []).append(item["number"])
+            if lately(when):
+                recent.add(item["number"])
+    stuck = sorted(n for ns in stuck_of.values() for n in ns)
+    # Towards the backstop each requester counts at most stuck_most, so it is only reached by several being stuck; what
+    # is NOT_KNOWN counts in full (no edit can hide stuck changes from the backstop there).
+    stuck_across = sum(len(fresh) if who == NOT_KNOWN else min(len(fresh), builder["stuck_most"])
+                       for who, ns in stuck_of.items() for fresh in [[n for n in ns if n in recent]])
+    held = {}
+    for who in set(stuck_of) | set(waiting_of):
+        if who == NOT_KNOWN:
+            continue                                         # nobody's own limit: only the backstop counts these
+        if len(stuck_of.get(who, [])) >= builder["stuck_most"]:
+            held[who] = {"why": "stuck", "changes": sorted(stuck_of[who])}
+        elif len(waiting_of.get(who, [])) > builder["waiting_most"]:
+            held[who] = {"why": "waiting", "changes": sorted(waiting_of[who])}
     known: dict = {}
 
     def writer(login) -> bool:
@@ -545,7 +760,9 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
 
     def waits(issue: dict, hopper: dict) -> dict:
         start, why = may_start(issue, hopper, builder, writer, unedited)
-        return _item(issue, start=start, why=why, building=being_built.get(issue["number"]), **({"door": True} if came_through_door(issue) else {}))
+        who = requester(issue)
+        return _item(issue, start=start, why=why, building=being_built.get(issue["number"]), requester=who,
+                     **({"held": held[who]["why"]} if who in held else {}), **({"door": True} if came_through_door(issue) else {}))
 
     for hopper in wanted["hoppers"]:
         label = hopper["label"].lower()
@@ -571,16 +788,32 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         out["hoppers"].append({"id": hopper["id"], "label": hopper["label"], "pick_up": hopper.get("pick_up", PICK_UP[0]),
                                **({"unattended": True} if hopper.get("unattended") else {}), **({"lessons": True} if hopper.get("lessons") else {}),
                                "waiting": waiting, "done": done, "dropped": dropped})
-    ready = sorted((i for h in out["hoppers"] for i in h["waiting"] if i["start"] and not i["building"]), key=lambda i: str(i["since"] or ""))
-    stopped = len(stuck) >= builder["stuck_most"]
-    merging = sorted(for_merging & set(being_built.values()))
-    # The waiting brake: changes that passed and wait only for a person do not hold `at_once`, but no new item is
-    # started while more than `waiting_most` of them wait, so that work does not pile up behind a person unseen.
-    waiting_full = len(merging) > builder["waiting_most"]
-    out["builder"] = {"at_once": builder["at_once"], "in_progress": holding, "for_merging": merging,
-                      "stuck": stuck, "stuck_most": builder["stuck_most"], "stopped": stopped,
-                      "waiting_most": builder["waiting_most"], "waiting_full": waiting_full,
-                      "next": ready[0]["number"] if ready and len(holding) < builder["at_once"] and not stopped and not waiting_full else None,
+    ready = sorted((i for h in out["hoppers"] for i in h["waiting"] if i["start"] and not i["building"] and not i.get("held")),
+                   key=lambda i: (str(i["since"] or ""), i["number"]))
+    stopped = stuck_across >= builder["stuck_most_project"]
+    # Fair turns: among the requesters with an item ready, the one served least recently (the newest pull request built
+    # for them is the oldest, or there is none) goes first; then that requester's oldest item. Read from GitHub only
+    # when more than one requester is waiting (one read: last_served). Nothing is remembered between runs.
+    nxt = None
+    if ready and len(holding) < builder["at_once"] and not stopped:
+        first = {}
+        for i in ready:
+            first.setdefault(i["requester"], i)
+        if len(first) > 1:
+            served = last_served(gh, gh.repo) if hasattr(gh, "repo") else {}
+            for change in open_changes:                          # what is open now counts as served when it was opened
+                if change.get("item"):
+                    who = whose(change["item"], change.get("requester"))
+                    if str(change.get("opened") or "") > served.get(who, ""):
+                        served[who] = str(change.get("opened") or "")
+            nxt = min(first.values(), key=lambda i: (served.get(i["requester"], ""), str(i["since"] or ""), i["number"]))["number"]
+        else:
+            nxt = ready[0]["number"]
+    out["builder"] = {"at_once": builder["at_once"], "in_progress": sorted(holding), "next_run": sorted(next_run),
+                      "waiting": sorted(n for ns in waiting_of.values() for n in ns if n not in next_run),
+                      "stuck": stuck, "stuck_most": builder["stuck_most"], "stuck_most_project": builder["stuck_most_project"], "stopped": stopped,
+                      "waiting_most": builder["waiting_most"], "held": held,
+                      "next": nxt,
                       "used": bool(builder["go"] or any(h.get("pick_up") == "agent" for h in wanted["hoppers"]))}
     out["times"] = {"done": len(done_minutes), "asked_to_done": round(statistics.median(done_minutes)) if done_minutes else None,
                     "traced": len(live_minutes), "asked_to_live": round(statistics.median(live_minutes)) if live_minutes else None}

@@ -260,7 +260,7 @@ class Rules(unittest.TestCase):
     def test_a_hopper_waits_for_a_person_unless_it_says_agent(self):
         found = self.read("hoppers:\n  - id: a\n    label: a\n  - id: b\n    label: b\n    pick_up: agent\nbin:\n  label: out\n")
         self.assertEqual([h["pick_up"] for h in found["hoppers"]], ["person", "agent"])
-        self.assertEqual(found["builder"], {"at_once": 1, "go": None, "stuck_most": 3, "waiting_most": 5, "agent_files": []})
+        self.assertEqual(found["builder"], {"at_once": 1, "go": None, "stuck_most": 3, "stuck_most_project": 10, "waiting_most": 5, "agent_files": []})
 
     def test_settings_that_cannot_be_used_are_refused(self):
         base = "hoppers:\n  - id: a\n    label: a\n    pick_up: agent\n"
@@ -286,7 +286,7 @@ class Rules(unittest.TestCase):
         self.assertFalse(hoppers.may_start(issue(1, user=MALLORY, labels=["factory-go"]), agent, {"at_once": 1, "go": None}, writes)[0])
 
     def test_the_report_says_what_may_start_what_waits_and_what_is_being_built(self):
-        built = {**pull(50), "head": {"sha": A, "ref": "factory/item-2", "repo": {"full_name": "example/shop"}}}
+        built = {**pull(50), "created_at": "2026-01-16T11:30:00Z", "head": {"sha": A, "ref": "factory/item-2", "repo": {"full_name": "example/shop"}}}
         fork = {**pull(51), "head": {"sha": A, "ref": "factory/item-3", "repo": {"full_name": "mallory/shop"}}}
         gh = Ruled(prs=[built, fork], issues=[issue(2, "Being built", ["bug"], user=ALICE), issue(3, "Ready", ["bug"], "2026-01-11T12:00:00Z", user=ALICE),
                                               issue(4, "A stranger's", ["bug"], user=MALLORY), issue(5, "Waits", ["enhancement"], user=ALICE),
@@ -296,8 +296,8 @@ class Rules(unittest.TestCase):
         self.assertEqual([(i["number"], i["start"], i["building"]) for i in bugs["waiting"]], [(2, True, 50), (4, False, None), (3, True, None)])
         self.assertEqual([(i["number"], i["start"]) for i in features["waiting"]], [(5, False), (6, True)])
         # One is in progress and one at a time is allowed, so nothing is next.
-        self.assertEqual(found["hoppers"]["builder"], {"at_once": 1, "in_progress": [50], "for_merging": [], "stuck": [], "stuck_most": 3, "stopped": False,
-                                                       "waiting_most": 5, "waiting_full": False, "next": None, "used": True})
+        self.assertEqual(found["hoppers"]["builder"], {"at_once": 1, "in_progress": [50], "next_run": [], "waiting": [], "stuck": [], "stuck_most": 3, "stuck_most_project": 10,
+                                                       "stopped": False, "waiting_most": 5, "held": {}, "next": None, "used": True})
         text = " ".join(status.render(found).split())           # the report wraps its lines
         for said in ("bugs (an agent may start these): 3 waiting", "features (each waits for a person's go-ahead): 2 waiting", "Being built as #50.",
                      "Waits for a person: it was not written by someone who may write to this repository.", "A person gave it the go-ahead.",

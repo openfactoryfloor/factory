@@ -103,6 +103,16 @@ class Jobs(unittest.TestCase):
         self.hub.runs.append({"status": "in_progress", "display_title": f"build item {self.number}"})
         self.assertEqual(self.ask()[1]["status"], "being built")
         self.hub.runs.clear()
+        from unittest import mock
+        from factory import builder
+        self.hub.issues[self.number]["labels"].append({"name": "factory-go"})
+        self.hub.runs.append({"status": "in_progress", "display_title": "build the next item"})       # a run started for no item
+        with mock.patch.object(builder, "pick", lambda *a, **k: {"why": "x", "said": {"stopped": "", "full": "", "held": {}}}):
+            body = self.ask()[1]
+        self.assertEqual(body["status"], "asked")
+        self.assertIn("may be building this one or another", body["why"])
+        self.hub.runs.clear()
+        self.hub.issues[self.number]["labels"] = [x for x in self.hub.issues[self.number]["labels"] if x["name"] != "factory-go"]
         self.hub.built(self.number)
         self.assertEqual((self.ask()[1]["status"], self.ask()[1]["pr"]), ("being built", 60))
         self.hub.pulls[0].update(sent_back=3, stands="sent_back")          # sent back as often as the project allows, no label yet
@@ -122,27 +132,33 @@ class Jobs(unittest.TestCase):
         from unittest import mock
         from factory import builder
         self.hub.issues[self.number]["labels"].append({"name": "factory-go"})               # a person gave the go-ahead
+        mine = f"{ME}#" + intake.requester_key(intake.hashed(self.key))
+        self.assertEqual(hoppers.requester(self.hub.issues[self.number]), mine)
         scans = []
+        theirs = "no new request of this requester's is started while 3 of their requests' built changes are in the bin (#70, #71, #72)"
 
         def pick(*a, **k):
             scans.append(1)
-            return {"why": said, "limit": True}
-        for said in ("no new item is started: 3 of the builder's items are in the bin, for a person (builder.stuck_most is 3)",
-                     "no new item is started: 6 built changes have passed and wait only for a person to merge them, more than builder.waiting_most (5)"):
-            with self.subTest(said=said[:40]), mock.patch.object(builder, "pick", pick):
+            return {"why": "x", "said": said}
+        for said, words in (({"stopped": "", "full": "", "held": {mine: theirs}}, "no new request of yours is started while 3 of your requests' built changes"),
+                            ({"stopped": "no new item is started for anybody: 10 of the builder's items", "full": "", "held": {}}, "for anybody")):
+            with self.subTest(words=words), mock.patch.object(builder, "pick", pick):
                 scans.clear()
                 self.clock[0] += intake.LIMIT_SECONDS + 1                                   # a fresh reading
                 for _ in range(5):
                     code, body, _ = self.ask()
                     self.assertEqual((code, body["status"]), (200, "asked"))
-                    self.assertIn(said, body["why"])
+                    self.assertIn(words, body["why"])
                 self.assertEqual(len(scans), 1)                                              # five asks in the minute: one scan
                 self.clock[0] += intake.LIMIT_SECONDS + 1
                 self.ask()
                 self.assertEqual(len(scans), 2)
+        # Another requester's limit is never handed out, nor named.
         self.clock[0] += intake.LIMIT_SECONDS + 1
-        with mock.patch.object(builder, "pick", lambda *a, **k: {"why": "nothing waiting may be started"}):
-            self.assertIn("oldest first", self.ask()[1]["why"])                             # not a limit: not said as one
+        with mock.patch.object(builder, "pick", lambda *a, **k: {"why": "x", "said": {"stopped": "", "full": "", "held": {"alice": theirs}}}):
+            why = self.ask()[1]["why"]
+        self.assertIn("in turn between requesters", why)
+        self.assertNotIn("#70", why)
 
     def test_filing_is_not_held_up_by_a_slow_status_read(self):
         import threading

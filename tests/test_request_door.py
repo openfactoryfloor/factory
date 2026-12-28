@@ -54,7 +54,7 @@ class ReportedAndNotPicked(unittest.TestCase):
         self.assertFalse(item["start"])
         self.assertIn("Waits for a person: it came in through the request door, so it waits for a person's go-ahead.",
                       " ".join(status.render(found).split()))
-        self.assertEqual(builder.pick(gh, cfg, NOW), {"why": "nothing waiting may be started"})
+        self.assertEqual(builder.pick(gh, cfg, NOW)["why"], "nothing waiting may be started")
         self.assertIn("may not be started", builder.pick(gh, cfg, NOW, 3)["why"])
         same = issue(3, "Export orders", ["bug"], body="Export orders", user=ALICE)       # without the mark it would have been picked
         self.assertEqual(builder.pick(Site(issues=[same]), cfg, NOW)["item"]["number"], 3)

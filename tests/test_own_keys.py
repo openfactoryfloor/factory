@@ -42,6 +42,7 @@ class LabelledHub(Hub):
         if path.startswith("issues/"):
             labels = self.opened[int(path.split("/")[1]) - 31].get("labels") or []
             got["labels"] = [{"name": n} for n in labels if not (self.drop_go and n == "factory-go")]
+            got["user"] = {"login": "example-owner", "type": "User"}
         return got
 
     def _request(self, method, path, body=None, accept=None):
@@ -62,7 +63,7 @@ class OwnKeys(unittest.TestCase):
         self.clock = [1_800_000_000.0]
         self.door = intake.Door(PROJECT, self.place, clock=lambda: self.clock[0])
         # The builder's own limits (builder.pick, read once a minute): nothing holds it unless a test says so.
-        self.limit = mock.patch.object(builder, "pick", lambda *a, **k: {"why": "nothing waiting may be started"})
+        self.limit = mock.patch.object(builder, "pick", lambda *a, **k: {"why": "nothing waiting may be started", "said": {"stopped": "", "full": "", "held": {}}})
         self.limit.start()
         self.addCleanup(self.limit.stop)
 
@@ -114,7 +115,10 @@ class OwnKeys(unittest.TestCase):
         self.assertEqual(head[0], hoppers.DOOR)
         self.assertTrue(head[1].startswith("<!-- factory-request "))
         self.assertEqual(head[2:], [hoppers.KIND_LINE.format(kind="own"), hoppers.MERGES_PERSON])
-        self.assertEqual(hub.started, [(f"actions/workflows/{intake.BUILDER_START}/dispatches", {"ref": "trunk", "inputs": {"item": "31"}})])
+        self.assertEqual(opened["body"].split("\n")[4], hoppers.KEY_LINE.format(key=intake.requester_key(intake.hashed(key))))
+        # Started for no item in particular: the builder takes the fair next request, so this one jumps no queue.
+        self.assertEqual(hub.started, [(f"actions/workflows/{intake.BUILDER_START}/dispatches", {"ref": "trunk"})])
+        self.assertIn("takes requests in turn between requesters, so this one may not be the one it builds now", body["why"])
         self.assertEqual(projects.histories[PROJECT].steps[0]["kind"], "own")
         # The builder then starts it by its existing first rule, and by nothing else.
         issue = {"body": opened["body"], "labels": [{"name": n} for n in opened["labels"]]}
@@ -163,13 +167,21 @@ class OwnKeys(unittest.TestCase):
 
     def test_the_builder_is_not_started_when_it_would_start_nothing_new(self):
         key = intake.new_key(self.place, "mine", kind="own")
-        said = "no new item is started: 3 of the builder's items are in the bin, for a person (builder.stuck_most is 3)"
-        with mock.patch.object(builder, "pick", lambda *a, **k: {"why": said, "limit": True}):
-            code, body, projects = self.file(key)
-        self.assertEqual((code, body["go_ahead"], body["started"], projects.hubs[PROJECT].started), (201, True, False, []))
-        self.assertIn(said, body["why"])
+        mine = "example-owner#" + intake.requester_key(intake.hashed(key))
+        said = "no new request of this requester's is started while 3 of their requests' built changes are in the bin (#60, #61, #62)"
+        for limits, words in (({"stopped": "", "full": "", "held": {mine: said}}, "no new request of yours is started while 3 of your requests' built changes"),
+                              ({"stopped": "no new item is started for anybody: 10", "full": "", "held": {}}, "for anybody"),
+                              ({"stopped": "", "full": "1 item is in progress already", "held": {}}, "in progress already")):
+            with self.subTest(words=words), mock.patch.object(builder, "pick", lambda *a, **k: {"why": "x", "said": limits}):
+                self.clock[0] += intake.LIMIT_SECONDS + 1
+                code, body, projects = self.file(key, request_id=f"w-{len(words)}")
+                self.assertEqual((code, body["go_ahead"], body["started"], projects.hubs[PROJECT].started), (201, True, False, []))
+                self.assertIn(words, body["why"])
+        with mock.patch.object(builder, "pick", lambda *a, **k: {"why": "x", "said": {"stopped": "", "full": "", "held": {"alice": said}}}):
+            self.clock[0] += intake.LIMIT_SECONDS + 1
+            self.assertTrue(self.file(key, request_id="others-held")[1]["started"])       # somebody else's limit: not ours
         scans = []
-        with mock.patch.object(builder, "pick", lambda *a, **k: scans.append(1) or {"why": "", "limit": False}):
+        with mock.patch.object(builder, "pick", lambda *a, **k: scans.append(1) or {"why": "", "said": {"stopped": "", "full": "", "held": {}}}):
             self.clock[0] += intake.LIMIT_SECONDS + 1
             for n in range(3):                                                                    # three filed together: one reading
                 self.assertTrue(self.file(key, request_id=f"t-{n}")[1]["started"])
@@ -188,7 +200,7 @@ class OwnKeys(unittest.TestCase):
         def slow(*a, **k):
             going.set()
             release.wait(5)
-            return {"why": "", "limit": False}
+            return {"why": "", "said": {"stopped": "", "full": "", "held": {}}}
         self.assertIsInstance(self.door.lock, type(threading.Lock()))                  # a plain lock again
         with mock.patch.object(builder, "pick", slow):
             self.clock[0] += intake.LIMIT_SECONDS + 1

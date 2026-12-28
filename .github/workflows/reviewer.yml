@@ -50,6 +50,13 @@ name: reviewer
 
 on:
   workflow_call:
+    # What the record job decided, for a caller that starts the builder after a send-back (docs/BUILDER.md, "When a built
+    # change is sent back"): the item's number, or empty. Asking for it needs no permission here; the caller's own job
+    # that acts on it holds what it needs.
+    outputs:
+      again:
+        description: The item whose built change this review sent back, to start the builder for; empty otherwise.
+        value: ${{ jobs.record.outputs.again }}
     inputs:
       factory_ref:
         description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
@@ -207,6 +214,9 @@ jobs:
       contents: read
       pull-requests: write
       statuses: write
+    # The one thing handed to the start job: an item's number, or nothing (factory.builder start-again).
+    outputs:
+      again: ${{ steps.again.outputs.item }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
@@ -228,6 +238,18 @@ jobs:
         run: |
           printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           python3 -m factory.reviewer record --pr "$PR_NUMBER" --result "$RUNNER_TEMP/result.json" --context "$CONTEXT"
+      # After the record is posted: should the builder take this change up again? Decided here, from GitHub alone: the
+      # record as posted says findings on the present version; the pull request (GitHub's own object, never the model's
+      # output) is the one open change from this repository's factory/item-N branch into the default branch; and it is
+      # under the bin's limit. Hands on N, or nothing. Its failure is not the job's: the daily run takes it up anyway.
+      - name: Say whether the builder should take it up again
+        id: again
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr || needs.find.outputs.pr || github.event.pull_request.number }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 -m factory.builder start-again --pr "$PR_NUMBER" --branch "$BRANCH"
       # Sends the events this run made to the places factory.yml names (docs/EVENTS.md, "Sending events out"): only
       # those made from the statuses this run set (the gate's answer to the record), at once. With no `events` secret passed it does nothing at all.
       # It cannot fail or hold up the job: it comes last, its failure is not the job's, it reads GitHub a few times and
@@ -243,3 +265,4 @@ jobs:
         run: |
           [ -n "$FACTORY_EVENTS" ] || exit 0
           python3 -m factory.events send --own "$RUNNER_TEMP/factory-events-set.jsonl"
+

@@ -32,6 +32,11 @@ class Site(Ruled):
         if path.startswith("issues/") and path.split("/")[1].isdigit():
             found = next(i for i in self.open_issues if i["number"] == int(path.split("/")[1]))
             return {"state": "open", **found}                # (GitHub always gives an issue's state)
+        if path.startswith("pulls?state=open&head="):
+            ref = path.split("head=", 1)[1].split("&", 1)[0].split(":", 1)[1]
+            return [p for p in self.prs.values() if (p.get("head") or {}).get("ref") == ref]
+        if path == "":
+            return {"default_branch": "main"}
         return super().get(path)
 
     def pages(self, path, limit):
@@ -489,6 +494,95 @@ class ChecksMustBeReadable(unittest.TestCase):
         for name in ("factory-builder.yml", "factory-builder-with-pass.yml"):
             with self.subTest(starter=name):
                 self.assertEqual(yaml.safe_load((root / "starter" / name).read_text())["jobs"]["build"]["permissions"].get("checks"), "read")
+
+class StartedForASendBack(unittest.TestCase):
+    """A run started for one item that is being built already (by the reviewer after it sent the change back, or by
+    hand): it revises its own pull request, and only when every condition for that holds; otherwise nothing."""
+
+    def build(self, gh, only=3):
+        fetched = []
+        result = builder.build(gh, ENV, repo(), CFG, now=NOW, call=model(), only=only, fetch=lambda work, branch, environ: fetched.append(branch))
+        return result, fetched
+
+    def test_a_named_item_being_built_revises_its_own_pull_request(self):
+        result, fetched = self.build(Again(built_pr(), failed=["tests"]))
+        self.assertEqual((result["action"], result["pr"], result["item"]), ("revise", 60, 3))
+        self.assertEqual(fetched, ["factory/item-3"])
+
+    def test_otherwise_nothing(self):
+        cases = {
+            "a draft": Again({**built_pr(), "draft": True}, failed=["tests"]),
+            "in the bin": Again(built_pr(labels=("factory-bin",)), failed=["tests"]),
+            "not sent back on its present head": Again(built_pr()),
+            "at the cap": Again(built_pr(commits=3), failed=["tests"]),
+            "its issue closed": Again(built_pr(), failed=["tests"]),
+            "into another branch": Again({**built_pr(), "base": {"ref": "release"}}, failed=["tests"]),
+        }
+        cases["its issue closed"].open_issues = [{**BUG, "state": "closed"}]
+        for name, gh in cases.items():
+            with self.subTest(name):
+                result, fetched = self.build(gh)
+                self.assertEqual((result["action"], fetched), ("skip", []))
+                self.assertIn("being built already", result["why"])
+        two = Again(built_pr(), failed=["tests"])
+        two.prs[61] = {**built_pr(61), "number": 61}                    # two open from its branch: which is unclear, so nothing
+        self.assertEqual(self.build(two)[0]["action"], "skip")
+
+    def test_the_lower_cap_a_requests_key_allows_holds_here_too(self):
+        from factory import hoppers
+        door = lambda n: issue(3, "Refund totals are wrong", ["bug", "factory-go"], body="\n".join([hoppers.DOOR, hoppers.builds_line(n), "> `x`"]), user=ALICE)  # noqa: E731
+        gh = Again(built_pr(commits=1), failed=["tests"])
+        gh.open_issues = [door(1)]
+        result, fetched = self.build(gh)
+        self.assertEqual((result["action"], result.get("capped"), fetched), ("skip", [60], []))      # marked for a person, not revised
+        gh = Again(built_pr(commits=1), failed=["tests"])
+        gh.open_issues = [door(2)]
+        self.assertEqual(self.build(gh)[0]["action"], "revise")
+
+    def test_it_never_picks_up_a_different_change(self):
+        gh = Again(built_pr(item=9), failed=["tests"])                  # a different item's change was sent back
+        result, fetched = self.build(gh, only=3)
+        self.assertNotEqual(result.get("pr"), 60)
+        self.assertEqual(fetched, [])
+
+
+class TheReviewersRecordJob(unittest.TestCase):
+    """What the reviewer's record job hands to its start job: an item's number, or nothing. From GitHub alone."""
+
+    def test_findings_on_the_present_version_of_the_one_built_change_under_its_cap(self):
+        self.assertEqual(builder.to_start_again(Again(built_pr(), record=FOUND), CFG, 60), 3)
+
+    def test_nothing_otherwise(self):
+        passed = FOUND.replace("verdict=findings", "verdict=pass")
+        cases = {
+            "a pass": Again(built_pr(), record=passed),
+            "failed tests alone (the review's record says nothing)": Again(built_pr(), failed=["tests"]),
+            "findings on an older version": Again(built_pr(head="c" * 40), record=FOUND),
+            "at the cap": Again(built_pr(commits=3), record=FOUND),
+            "in the bin": Again(built_pr(labels=("factory-bin",)), record=FOUND),
+            "a draft": Again({**built_pr(), "draft": True}, record=FOUND),
+            "not a built change": Again({**built_pr(), "head": {"sha": "b" * 40, "ref": "feature", "repo": {"full_name": "example/shop"}}}, record=FOUND),
+            "from a fork": Again({**built_pr(), "head": {"sha": "b" * 40, "ref": "factory/item-3", "repo": {"full_name": "someone/shop"}}}, record=FOUND),
+        }
+        for name, gh in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(builder.to_start_again(gh, CFG, 60))
+
+    def test_the_command_writes_only_digits_and_only_for_a_number(self):
+        import os
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d) / "out"
+            out.write_text("")
+            env = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t", "GITHUB_OUTPUT": str(out)}
+            with mock.patch.dict(os.environ, env), mock.patch.object(builder.review_gate, "GitHub", lambda repo, token: Again(built_pr(), record=FOUND)), \
+                    mock.patch.object(builder.review_gate, "load_config", lambda gh, branch: CFG):
+                self.assertEqual(builder.main(["start-again", "--pr", "60", "--branch", "main"]), 0)
+                self.assertEqual(out.read_text(), "item=3\n")
+                out.write_text("")
+                for bad in ("60; echo", "", "6" * 12, "-1"):
+                    self.assertEqual(builder.main(["start-again", "--pr", bad, "--branch", "main"]), 0)
+                self.assertEqual(out.read_text(), "")
 
 
 class Reviewed(unittest.TestCase):

@@ -218,6 +218,10 @@ The identity token lasts about five minutes, and the access the Console gives fo
 
 When a call fails, the run tells the causes apart. Only a refusal at the start of a call (status 401 or 403 within its first minute) says the rule does not match, and that running again will not help. A refusal later in a call is access lapsing, and a crash or an answer of another form is a fault: both say to run again.
 
+### With the builder
+
+When the review sends back a change the builder built, the reviewer workflow hands the item's number out of the call (`again`), and a short job of your own, `start`, starts the builder again at once for it. The starter has that job, holding `actions: write` alone; the review job is not given it. Details, and what `actions: write` allows: [BUILDER.md](BUILDER.md#when-a-built-change-is-sent-back). No builder? Delete the `start` job.
+
 ## What it costs
 
 One model call for each commit that needs a review and whose checks pass. Pushing three commits to a pull request means up to three reviews; a newer commit cancels a review of an older one that is still running. Drafts are not reviewed, so keep work in draft until it is ready.

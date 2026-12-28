@@ -53,3 +53,33 @@ jobs:
       anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
       # Only if factory.yml names sinks under `events:` (v0.110.0 or later): sends the events the review made, at once.
       events: ${{ secrets.FACTORY_EVENTS }}
+
+  # With the builder (docs/BUILDER.md, "When a built change is sent back"): a change it built that this review sent back
+  # starts it again at once for that item, instead of at its next daily run. The review job above decides, from GitHub
+  # alone, and hands on the item's number or nothing; this job runs only with a number. It holds `actions: write` and
+  # nothing else (the review job is not given it), uses no secret, checks nothing out and runs nothing of yours: it checks
+  # the number as digits, builds the request with jq and makes one call. No builder? Delete this job. Your builder's
+  # workflow file has another name (factory-builder-with-pass.yml, say)? Write that name in WORKFLOW below.
+  start:
+    needs: review
+    if: ${{ !cancelled() && needs.review.outputs.again != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Start the builder for the change that was sent back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ITEM: ${{ needs.review.outputs.again }}
+          WORKFLOW: factory-builder.yml
+          REPO: ${{ github.repository }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$ITEM" =~ ^[0-9]{1,9}$ ]] || { echo "No item number: nothing started."; exit 0; }
+          [[ "$WORKFLOW" =~ ^[A-Za-z0-9._-]{1,80}\.ya?ml$ ]] || { echo "::warning::WORKFLOW is not a workflow file's name: nothing started."; exit 0; }
+          jq -n --arg ref "$REF" --arg item "$ITEM" '{ref: $ref, inputs: {item: $item}}' > "$RUNNER_TEMP/start.json"
+          code=$(curl -sS -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+            --data-binary "@$RUNNER_TEMP/start.json" "https://api.github.com/repos/$REPO/actions/workflows/$WORKFLOW/dispatches")
+          if [ "$code" = "204" ]; then echo "Started $WORKFLOW for item #$ITEM."; else echo "::warning::GitHub would not start $WORKFLOW (status $code): the builder's daily run takes item #$ITEM up."; fi

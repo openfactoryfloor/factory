@@ -104,7 +104,7 @@ class Door(unittest.TestCase):
         self.assertTrue(hoppers.came_through_door({"body": opened["body"]}))
         self.assertEqual(self.projects.histories[PROJECT].steps[0]["step"], "requested")
         self.assertEqual({k: v for k, v in self.projects.histories[PROJECT].steps[0].items() if k != "when"},
-                         {"request": 31, "step": "requested", "source": "example-form", "hopper": "bugs"})
+                         {"request": 31, "step": "requested", "source": "example-form", "hopper": "bugs", "kind": "ordinary"})
         code, body, _ = self.ask()
         self.assertEqual((code, body), (200, {"number": 31, "url": f"https://github.com/{PROJECT}/issues/31", "already": True}))
         self.assertEqual(len(self.projects.hubs[PROJECT].opened), 1)
@@ -594,8 +594,8 @@ class KeyKinds(unittest.TestCase):
         self.assertEqual((form["kind"], form["per_day"], form["builds"]), ("ordinary", intake.PER_DAY, None))
         self.assertEqual((helper["kind"], helper["per_day"], helper["builds"]), ("agent", 3, 2))
 
-    def test_an_owners_key_cannot_be_made_yet_and_limits_must_be_in_range(self):
-        for kw in ({"kind": "own"}, {"kind": "admin"}, {"per_day": 0}, {"per_day": intake.PER_DAY_MOST + 1}, {"per_day": True},
+    def test_kinds_and_limits_must_be_ones_the_door_knows(self):
+        for kw in ({"kind": "admin"}, {"kind": "OWN"}, {"person_merges": "no"}, {"person_merges": 0}, {"per_day": 0}, {"per_day": intake.PER_DAY_MOST + 1}, {"per_day": True},
                    {"builds": 0}, {"builds": intake.BUILDS_MOST + 1}, {"builds": 2.0}):
             with self.subTest(kw=kw), self.assertRaises(intake.IntakeError):
                 intake.new_key(self.place, "x", **kw)
@@ -630,9 +630,9 @@ class KeyKinds(unittest.TestCase):
         out = io.StringIO()
         with mock.patch("sys.stdout", out):
             self.assertEqual(intake.main(["key", "list", "--project", PROJECT, "--keep", self.dir.name]), 0)
-        self.assertIn("helper  agent, 3 a day, 2 builds, made ", out.getvalue())
+        self.assertIn("helper  agent, 3 a day, 2 builds, a person merges, made ", out.getvalue())
         with mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
-            intake.main(["key", "new", "--project", PROJECT, "--keep", self.dir.name, "--label", "mine", "--kind", "own"])     # not a kind it makes
+            intake.main(["key", "new", "--project", PROJECT, "--keep", self.dir.name, "--label", "mine", "--kind", "admin"])   # not a kind it makes
 
 
 class TheDaysAllowance(unittest.TestCase):
@@ -789,7 +789,7 @@ class TheDaysAllowance(unittest.TestCase):
         out = io.StringIO()
         with mock.patch("sys.stdout", out):
             self.assertEqual(intake.main(["key", "list", "--project", PROJECT, "--keep", self.dir.name]), 0)
-        self.assertIn("it files and builds as an ordinary key does", out.getvalue())
+        self.assertIn("own (the owner's: its requests are given the go-ahead)", out.getvalue())
         self.assertIn("no day's allowance", out.getvalue())
         self.assertEqual(len(intake.keys_of(self.place)), 1)            # nothing revoked by a refused command
 

@@ -224,6 +224,26 @@ DOOR_CUT_BEFORE = re.compile(r"^> `\(the rest was (?:cut: a request shows at mos
 BUILDS_SEEN = re.compile(r"<!-- factory-request-builds ([0-9]{1,3}) -->")
 
 
+KIND_LINE = "<!-- factory-request-kind {kind} -->"                 # in the door's head block: which kind of key filed it
+MERGES_ITSELF = "<!-- factory-request-merges itself -->"            # the door's own line: the key lets a built change merge by itself
+MERGES_PERSON = "<!-- factory-request-merges person -->"            # the door's own line: a person merges a change built from it
+MERGES_SEEN = re.compile(r"factory-request-merges", re.I)
+
+
+def merges_itself(issue: dict | None) -> bool:
+    """May a change built from this issue merge by itself, as far as the request door says? Only an issue that came
+    through the door is asked about; for it, yes ONLY where its body carries exactly the door's "merges itself" line,
+    and nothing else that names merging (the door's "person" line, a line in other words or case, two lines): anything
+    but exactly that one line holds the change for a person. A missing line holds it too: a door issue filed before
+    the line, or one whose body was cut, waits. Taking a "person" line out, or typing an "itself" line in, needs
+    leave to edit the issue's body: the door's account, or somebody who may write to the repository."""
+    if not isinstance(issue, dict) or not came_through_door(issue):
+        return True
+    body = str(issue.get("body") or "").replace("\r\n", "\n")
+    named = [line for line in body.split("\n") if MERGES_SEEN.search(line)]
+    return named == [MERGES_ITSELF]
+
+
 def builds_line(builds: int) -> str:
     """The door's hidden line saying how many builds the key that filed a request allows it (intake.py)."""
     return f"<!-- factory-request-builds {int(builds)} -->"

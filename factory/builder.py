@@ -72,6 +72,8 @@ WHY = {
     "unknown-state": ("the request's state could not be read just after this was built; nothing was merged or started; "
                       "a person decides: take the label off to let it go on, or close it"),
     "declined": "the builder judged it could not build this as asked",
+    "guidance": ("the change it made touched the project's guidance for agents or tools (AGENTS.md, CLAUDE.md, CONTRIBUTING.md, the README, "
+                 "the review standard, .claude/, .cursor/ and the like), which a change built from a request door brief may not"),
     "nothing": "the builder finished without changing any file",
     "off-limits": "the change it made touched the workflows or the factory file, which a built change may not",
     # (the words for "off-limits" when the factory file names a lessons file: see `why`)
@@ -336,10 +338,35 @@ def off_limits(path: str, lessons: str | None = None) -> bool:
     return path == config.FILE or path.split("/")[0] in (".github", ".git") or (lessons is not None and path == lessons)
 
 
-def staged(work: str, run=subprocess.run, lessons: str | None = None, only: str | None = None) -> tuple[str | None, str]:
+GUIDED_ANYWHERE = ("agents.md", "claude.md", "claude.local.md", "gemini.md", ".cursorrules", ".mcp.json")
+GUIDED_FOLDERS = (".claude", ".cursor")
+GUIDED_AT = ("contributing.md", ".github/contributing.md", "docs/contributing.md", "readme", "readme.md", "readme.rst", "readme.txt")
+
+
+def guidance(path: str, cfg: dict | None = None) -> bool:
+    """Is `path` guidance that agents or a developer's own tools obey (what the builder is told to read first,
+    READ_FIRST, and what other agents read), or the review standard? A change built from a request door brief may not
+    touch it, so that a brief cannot rewrite the guidance the next build, or the next review, obeys. In any letter case:
+    AGENTS.md, CLAUDE.md, CLAUDE.local.md, GEMINI.md, .cursorrules and .mcp.json in any folder; anything under a
+    .claude/ or .cursor/ folder; CONTRIBUTING.md at the top, in .github/ or in docs/; the README at the top; and the
+    review standard (factory.yml's `review.standard`, or docs/REVIEW_STANDARD.md)."""
+    lower = path.lower()
+    parts = lower.split("/")
+    standard = str(((cfg or {}).get("review") or {}).get("standard") or "docs/REVIEW_STANDARD.md").lower()
+    return parts[-1] in GUIDED_ANYWHERE or any(part in GUIDED_FOLDERS for part in parts[:-1]) or lower in GUIDED_AT or lower == standard
+
+
+def door_item(issue) -> bool:
+    """Is this item one whose built change keeps off the guidance (`guidance`)? One that came through the request door,
+    or one whose issue could not be read: not known, so taken as one."""
+    return not isinstance(issue, dict) or not isinstance(issue.get("body", ""), (str, type(None))) or hoppers.came_through_door(issue)
+
+
+def staged(work: str, run=subprocess.run, lessons: str | None = None, only: str | None = None, guarded: dict | None = None) -> tuple[str | None, str]:
     """(why the staged change cannot be used, or None; the patch). Stages everything the model left in `work`.
     Renames are listed as a removal and an addition, so a file moved to or from a path that is off limits is caught.
-    `only`: the one file a request for lessons may change (only_lessons)."""
+    `only`: the one file a request for lessons may change (only_lessons). `guarded`: the factory file, for a request
+    door item, whose change may not touch the guidance (`guidance`)."""
     git(work, "add", "-A", run=run)
     rows = [r for r in git(work, "diff", "--cached", "--raw", "--no-renames", "-z", run=run).split("\0") if r]
     modes, paths = rows[0::2], rows[1::2]
@@ -347,6 +374,8 @@ def staged(work: str, run=subprocess.run, lessons: str | None = None, only: str 
         return "nothing", ""
     if any(off_limits(p, lessons) for p in paths):
         return "off-limits", ""
+    if guarded is not None and any(guidance(p, guarded) for p in paths):
+        return "guidance", ""
     if only is not None and any(p != only for p in paths):
         return "beyond-lessons", ""
     if len(paths) > MAX_FILES:
@@ -476,7 +505,8 @@ def to_start_again(gh, cfg: dict, number: int) -> int | None:
     return item if found and not found.get("capped") and found["pr"]["number"] == number else None
 
 
-def model_step(prompt: str, environ, work: str, model: str | None, call, run, cfg: dict | None = None, hopper: str | None = None) -> dict:
+def model_step(prompt: str, environ, work: str, model: str | None, call, run, cfg: dict | None = None, hopper: str | None = None,
+               door: bool = False) -> dict:
     """The model works in `work`; what came of it: {"form", "patch"} or {"kind", "said"} (why it cannot be used),
     or {"skip": why} when no work was done and it is worth asking again."""
     try:
@@ -493,7 +523,7 @@ def model_step(prompt: str, environ, work: str, model: str | None, call, run, cf
         return {"kind": "unfinished", "said": ""}
     if not form["built"]:
         return {"kind": "declined", "said": form["why_not"]}
-    why, patch = staged(work, run, kept_from_builds(cfg or {}, hopper), only_lessons(cfg or {}, hopper))
+    why, patch = staged(work, run, kept_from_builds(cfg or {}, hopper), only_lessons(cfg or {}, hopper), (cfg or {}) if door else None)
     return {"kind": why, "said": ""} if why else {"form": form, "patch": patch}
 
 
@@ -536,7 +566,7 @@ def _build(gh, environ, work, cfg, model, only, now, call, run, fetch, again) ->
         issue = gh.get(f"issues/{again['item']}")
         if too_long(issue):
             return {"action": "stuck", "pr": number, "item": again["item"], "kind": "too-long", "said": ""}
-        done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run, cfg, hopper_now(gh, cfg, issue, again["item"]))
+        done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run, cfg, hopper_now(gh, cfg, issue, again["item"]), door_item(issue))
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}
         if "kind" in done:
@@ -552,7 +582,7 @@ def _build(gh, environ, work, cfg, model, only, now, call, run, fetch, again) ->
             return {"action": "bin", "item": number, "kind": "tried", "said": ""}
         if too_long(issue):
             return {"action": "bin", "item": number, "kind": "too-long", "said": ""}
-        done = model_step(build_prompt(issue), environ, work, model, call, run, cfg, picked["hopper"])
+        done = model_step(build_prompt(issue), environ, work, model, call, run, cfg, picked["hopper"], door_item(issue))
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}    # the item stays where it is, for the next run
         if "kind" in done:
@@ -718,7 +748,8 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
         git(work, "apply", "--index", "--whitespace=nowarn", "-", feed=result["patch"], run=run)
     except BuilderError:
         return f"The change built for #{number} no longer fits the {branch} branch, which moved on meanwhile: nothing recorded. The next run builds it again."
-    wrong, _ = staged(work, run, kept_from_builds(cfg, picked["hopper"]), only_lessons(cfg, picked["hopper"]))      # the same checks again
+    wrong, _ = staged(work, run, kept_from_builds(cfg, picked["hopper"]), only_lessons(cfg, picked["hopper"]),      # the same checks again
+                      cfg if door_item(picked["item"]) else None)
     if wrong:
         return to_the_bin(gh, number, picked["bin"], wrong, "", cfg)
     title = result["title"] or f"Item #{number}"
@@ -860,7 +891,11 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     except BuilderError:
         return f"The new version built for #{number} does not fit its branch: nothing recorded."
     now = hopper_now(gh, cfg, None, result["item"])
-    wrong, _ = staged(work, run, kept_from_builds(cfg, now), only_lessons(cfg, now))
+    try:
+        item_issue = gh.get(f"issues/{result['item']}")
+    except (urllib.error.URLError, OSError, ValueError):
+        item_issue = None                # not to be read: taken as a door item, so the guidance is kept off too
+    wrong, _ = staged(work, run, kept_from_builds(cfg, now), only_lessons(cfg, now), cfg if door_item(item_issue) else None)
     if wrong:
         return stuck(wrong, "")
     git(work, *BOT, "commit", "-q", "-m", f"{result['title'] or 'Put right what the review found'}\n\nA new version after pull request #{number} was sent back.\nBuilt by the factory's builder.", run=run)

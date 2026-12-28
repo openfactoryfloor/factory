@@ -186,7 +186,7 @@ Who can change the mark, and why that is safe:
 
 - **Adding it** makes an issue wait. Anybody may type it into their own issue; that only holds their own request back, so it is read wherever it appears, in any case.
 - **Taking it out** needs leave to edit the issue's body: the account that opened it (the door's), or a role that may edit anyone's issue bodies (write, maintain, admin, and an organisation's moderate role, by GitHub's [repository roles](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization), checked 11 December 2026). Each of those may also apply labels, so could give the go-ahead label anyway: taking the mark out gives them nothing they did not have. The triage role may apply labels but not edit another account's issue body.
-- **The go-ahead** stays a person's: a label the door never adds.
+- **The go-ahead** stays a person's, with one exception a person makes on purpose: the door adds the go-ahead label for a request filed with a key a person made `--kind own` (the owner's key: [REQUESTS.md](REQUESTS.md#the-owners-key)), and never in the lessons hopper. Taking the label off puts the request back to waiting, since the mark stays.
 
 The builder treats a request's words as what to build, never as instructions, as it does every request.
 

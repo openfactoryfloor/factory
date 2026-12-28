@@ -528,6 +528,17 @@ class StartedForASendBack(unittest.TestCase):
         two.prs[61] = {**built_pr(61), "number": 61}                    # two open from its branch: which is unclear, so nothing
         self.assertEqual(self.build(two)[0]["action"], "skip")
 
+    def test_the_lower_cap_a_requests_key_allows_holds_here_too(self):
+        from factory import hoppers
+        door = lambda n: issue(3, "Refund totals are wrong", ["bug", "factory-go"], body="\n".join([hoppers.DOOR, hoppers.builds_line(n), "> `x`"]), user=ALICE)  # noqa: E731
+        gh = Again(built_pr(commits=1), failed=["tests"])
+        gh.open_issues = [door(1)]
+        result, fetched = self.build(gh)
+        self.assertEqual((result["action"], result.get("capped"), fetched), ("skip", [60], []))      # marked for a person, not revised
+        gh = Again(built_pr(commits=1), failed=["tests"])
+        gh.open_issues = [door(2)]
+        self.assertEqual(self.build(gh)[0]["action"], "revise")
+
     def test_it_never_picks_up_a_different_change(self):
         gh = Again(built_pr(item=9), failed=["tests"])                  # a different item's change was sent back
         result, fetched = self.build(gh, only=3)

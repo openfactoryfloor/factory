@@ -1,26 +1,44 @@
-"""Request office, step 1: what holds the builder's `at_once`, and the circuit breaker (hoppers.gather,
-builder.pick, the status report). A built change in the bin is a person's and no longer holds `at_once`; nor does
-one that passed its review and tests and waits only for a person to merge. While `builder.stuck_most` of the
-builder's own items are in the bin, no new item is started; changes sent back are still taken up again."""
+"""The builder's limits, per requester, and fair turns (hoppers.gather, builder.pick, the status report;
+docs/HOPPERS.md). A built change holds an `at_once` slot only while machines work on it; once it waits on a person
+it is counted in its requester's own waiting brake. A requester whose own built changes are stuck (`stuck_most`) or
+wait on a person (more than `waiting_most`) gets no new item started; everybody else's start as usual. Across the
+project, only the backstop (`stuck_most_project`) stops everybody. Waiting requests are taken in turn: the requester
+served least recently first. Who a requester is: hoppers.requester."""
 import datetime
 import unittest
 
-from factory import config, hoppers, status
-from test_hoppers import ALICE, RULED, Ruled, issue
+from factory import builder, config, hoppers, status
+from test_hoppers import ALICE, MALLORY, RULED, Ruled, issue
 
 NOW = datetime.datetime(2026, 1, 20, 12, tzinfo=datetime.timezone.utc)
+BOB = {"login": "bob", "type": "User"}
 BUILDER_SAID = {"user": {"login": "github-actions[bot]"}, "body": "**The builder could not build this**, so it is in the bin.\n" + hoppers.BUILDER_BINNED}
+WRITERS = ("alice", "bob")
 
 
 def change(number, item, **more):
     return {"number": number, "item": item, "title": "", "labels": [], "sent_back": 0, "stands": "waiting", "since": "2026-01-19T12:00:00Z",
-            "draft": False, "tests": None, **more}
+            "opened": "2026-01-19T12:00:00Z", "draft": False, "tests": None, **more}
+
+
+def built(number, item, who, opened):
+    """A pull request the builder built for `who` (as listed by GitHub, with the builder's mark in its body)."""
+    return {"number": number, "created_at": opened, "body": f"Fixes #{item}\n" + hoppers.REQUESTER_MARK.format(who=who),
+            "head": {"ref": f"factory/item-{item}", "repo": {"full_name": "example/shop"}}}
 
 
 class Shop(Ruled):
-    def __init__(self, *a, comments=None, **kw):
+    repo = "example/shop"
+
+    def __init__(self, *a, comments=None, served=(), **kw):
         super().__init__(*a, **kw)
-        self.comments = comments or {}
+        self.comments, self.served = comments or {}, list(served)
+
+    def get(self, path):
+        if path.startswith("pulls?state=all&sort=created"):
+            self.asked.append(path)
+            return self.served
+        return super().get(path)
 
     def pages(self, path, limit):
         if path.startswith("issues/") and path.endswith("/comments"):
@@ -31,104 +49,242 @@ class Shop(Ruled):
         return super().pages(path, limit)
 
 
-def gathered(gh, changes, text=""):
+def gathered(gh, changes, text="", review="machine"):
     wanted = hoppers.settings(config.parse(RULED + text))
-    return hoppers.gather(gh, wanted, NOW, "2026-01-13T12:00:00Z", changes, [], {}, None, lambda login: login == "alice")["builder"]
+    return hoppers.gather(gh, wanted, NOW, "2026-01-13T12:00:00Z", changes, [], {}, None, lambda login: login in WRITERS, review=review)["builder"]
+
+
+class OnMachinesOrAPerson(unittest.TestCase):
+    def test_exactly_as_the_report_reads_it(self):
+        machines = ({"stands": "waiting"}, {"stands": "quiet"}, {"stands": "sent_back"}, {"stands": "ready", "tests": None},
+                    {"stands": "ready", "tests": "failed"}, {"stands": "waiting", "tests": "failed"})
+        person = ({"stands": "person"}, {"stands": "error"}, {"stands": "ready", "tests": "passed"}, {"stands": "waiting", "draft": True},
+                  {"stands": "sent_back", "draft": True})
+        for more in machines:
+            with self.subTest(machines=more):
+                self.assertTrue(hoppers.on_machines(change(1, 1, **more), "machine"))
+        for more in person:
+            with self.subTest(person=more):
+                self.assertFalse(hoppers.on_machines(change(1, 1, **more), "machine"))
+        # Where a person gives every review, a change waiting for its review waits on a person.
+        self.assertFalse(hoppers.on_machines(change(1, 1, stands="waiting"), "person"))
+        self.assertTrue(hoppers.on_machines(change(1, 1, stands="sent_back"), "person"))
+        # With no review station: its tests decide.
+        self.assertTrue(hoppers.on_machines(change(1, 1, stands="quiet", tests=None), "none"))
+        self.assertFalse(hoppers.on_machines(change(1, 1, stands="quiet", tests="passed"), "none"))
+        self.assertEqual((hoppers.reviewed_by({}), hoppers.reviewed_by({"review": {"station": "qa"}}),
+                          hoppers.reviewed_by({"review": {"station": "qa", "automatic": {"account": "x"}}})), ("none", "person", "machine"))
 
 
 class WhatHoldsAtOnce(unittest.TestCase):
     def issues(self):
-        return [issue(2, "Built", ["bug"], user=ALICE), issue(3, "Next", ["bug"], "2026-01-11T12:00:00Z", user=ALICE)]
+        return [issue(2, "Built", ["bug"], user=ALICE), issue(3, "Next", ["bug"], "2026-01-11T12:00:00Z", user=BOB)]
 
-    def test_one_being_worked_on_holds_it(self):
-        found = gathered(Shop(issues=self.issues()), [change(50, 2)])
-        self.assertEqual((found["in_progress"], found["next"]), ([50], None))
-
-    def test_one_in_the_bin_does_not(self):
+    def test_only_machines_work_holds_a_slot(self):
+        self.assertEqual(gathered(Shop(issues=self.issues()), [change(50, 2)])["in_progress"], [50])
+        for waits in ({"stands": "person"}, {"stands": "ready", "tests": "passed"}, {"draft": True}):
+            with self.subTest(waits=waits):
+                found = gathered(Shop(issues=self.issues()), [change(50, 2, **waits)])
+                self.assertEqual((found["in_progress"], found["waiting"], found["next"]), ([], [50], 3))
         found = gathered(Shop(issues=self.issues()), [change(50, 2, labels=["factory-bin"])])
         self.assertEqual((found["in_progress"], found["stuck"], found["next"]), ([], [50], 3))
-        found = gathered(Shop(issues=self.issues()), [change(50, 2, sent_back=3, stands="sent_back")])       # by the bin's own rule
-        self.assertEqual((found["in_progress"], found["next"]), ([], 3))
 
-    def test_one_that_passed_and_waits_only_for_a_person_to_merge_does_not(self):
-        found = gathered(Shop(issues=self.issues()), [change(50, 2, stands="ready", tests="passed")])
-        self.assertEqual((found["in_progress"], found["for_merging"], found["next"]), ([], [50], 3))
-        for unfinished in ({"stands": "ready", "tests": None}, {"stands": "ready", "tests": "failed"}, {"stands": "waiting", "tests": "passed"},
-                           {"stands": "ready", "tests": "passed", "draft": True}):
-            with self.subTest(unfinished=unfinished):
-                found = gathered(Shop(issues=self.issues()), [change(50, 2, **unfinished)])
-                self.assertEqual(found["in_progress"], [50])
+    def test_with_a_person_reviewing_everything_each_requester_stops_at_their_own_limit(self):
+        issues = [issue(n, f"A {n}", ["bug"], user=ALICE) for n in range(10, 17)] + [issue(3, "B", ["bug"], user=BOB)]
+        found = gathered(Shop(issues=issues), [change(60 + n, 10 + n) for n in range(6)], review="person")
+        self.assertEqual(found["in_progress"], [])                                  # nobody's change holds a slot
+        self.assertIn("alice", found["held"])                                        # alice: six wait on a person
+        self.assertEqual(found["next"], 3)                                           # bob goes on
 
     def test_its_item_is_never_started_again_while_its_change_is_open(self):
         found = hoppers.gather(Shop(issues=self.issues()), hoppers.settings(config.parse(RULED)), NOW, "2026-01-13T12:00:00Z",
                                [change(50, 2, labels=["factory-bin"])], [], {}, None, lambda login: True)
         (bugs, _) = found["hoppers"]
-        self.assertEqual([(i["number"], i["building"]) for i in bugs["waiting"]], [(2, 50), (3, None)])
+        self.assertEqual({(i["number"], i["building"]) for i in bugs["waiting"]}, {(2, 50), (3, None)})
 
 
-class TheWaitingBrake(unittest.TestCase):
-    def test_no_new_item_while_more_than_waiting_most_wait_only_for_a_person(self):
-        issues = [issue(n, f"Built {n}", ["bug"], user=ALICE) for n in range(10, 16)] + [issue(3, "Next", ["bug"], "2026-01-01T12:00:00Z", user=ALICE)]
+class PerRequester(unittest.TestCase):
+    def test_a_requesters_own_stuck_changes_stop_only_their_new_items(self):
+        issues = [issue(n, f"A {n}", ["bug"], user=ALICE) for n in (2, 4, 5)] + [issue(7, "A next", ["bug"], "2026-01-01T12:00:00Z", user=ALICE),
+                                                                                  issue(8, "B next", ["bug"], user=BOB)]
+        changes = [change(50 + n, n, labels=["factory-bin"]) for n in (2, 4, 5)]
+        found = gathered(Shop(issues=issues), changes)
+        self.assertEqual(found["held"], {"alice": {"why": "stuck", "changes": [52, 54, 55]}})
+        self.assertEqual((found["stopped"], found["next"]), (False, 8))             # bob's starts; alice's older one does not
+        said = builder.limits_said(found)
+        self.assertIn("#52, #54, #55", said["held"]["alice"])
+        found = gathered(Shop(issues=issues), changes[:2])
+        self.assertEqual(found["held"], {})                                          # two stuck: not held
+        self.assertEqual(found["next"], 8)                                           # (bob's turn all the same: alice has changes open)
+
+    def test_the_waiting_brake_counts_per_requester(self):
+        issues = [issue(n, f"A {n}", ["bug"], user=ALICE) for n in range(10, 16)] + [issue(3, "A next", ["bug"], "2026-01-01T12:00:00Z", user=ALICE),
+                                                                                    issue(9, "B next", ["bug"], user=BOB)]
         passed = [change(60 + n, 10 + n, stands="ready", tests="passed") for n in range(6)]
-        found = gathered(Shop(issues=issues), passed[:5])                  # five wait: as many as allowed, so on
-        self.assertEqual((found["waiting_full"], found["next"]), (False, 3))
-        found = gathered(Shop(issues=issues), passed)                      # six: more than five
-        self.assertEqual((found["waiting_full"], found["next"]), (True, None))
-        found = gathered(Shop(issues=issues), passed, "  waiting_most: 6\n")
-        self.assertEqual(found["next"], 3)
+        self.assertEqual(gathered(Shop(issues=issues), passed[:5])["held"], {})                    # five: as many as allowed
+        found = gathered(Shop(issues=issues), passed)
+        self.assertEqual((found["held"]["alice"]["why"], found["next"]), ("waiting", 9))         # six: alice held, bob on
+        self.assertEqual(gathered(Shop(issues=issues), passed, "  waiting_most: 6\n")["held"], {})
 
-    def test_the_setting_is_read_strictly(self):
-        for bad in ("0", "21", "five", "true"):
+    def test_what_cannot_be_read_is_nobodys_own_limit_and_counts_towards_the_backstop(self):
+        issues = [issue(9, "B next", ["bug"], user=BOB)]
+
+        class Unread(Shop):
+            def get(self, path):
+                if path.startswith("issues/") and path.split("/")[1].isdigit():
+                    raise OSError("down")
+                return super().get(path)
+        found = gathered(Unread(issues=issues), [change(50 + n, 20 + n, labels=["factory-bin"]) for n in range(4)])
+        self.assertEqual((found["held"], found["stuck"], found["next"]), ({}, [50, 51, 52, 53], 9))
+
+    def test_a_typed_key_line_is_charged_to_whoever_typed_it(self):
+        door = lambda who, k: issue(1, "x", ["bug"], user=who, body="\n".join([hoppers.DOOR, "<!-- factory-request a -->", hoppers.KEY_LINE.format(key=k), "> `x`"]))  # noqa: E731
+        server = {"login": "example-owner", "type": "User"}
+        self.assertEqual(hoppers.requester(door(server, "a" * 16)), "example-owner#" + "a" * 16)
+        self.assertEqual(hoppers.requester(door(MALLORY, "a" * 16)), "mallory#" + "a" * 16)     # not the real key's requester
+        self.assertNotEqual(hoppers.requester(door(MALLORY, "a" * 16)), hoppers.requester(door(server, "a" * 16)))
+
+
+class WhoARequesterIs(unittest.TestCase):
+    def door(self, *head, user=None, rest="> `words`"):
+        return {"user": user or {"login": "example-owner", "type": "User"}, "body": "\n".join([hoppers.DOOR, *head, rest])}
+
+    def test_from_what_nobody_can_fake(self):
+        k = "c" * 16
+        token = "<!-- factory-request 0123 -->"
+        self.assertEqual(hoppers.requester(issue(1, user=ALICE)), "alice")                          # opened on GitHub
+        self.assertEqual(hoppers.requester(issue(1)), "github-actions")                               # the factory's own
+        self.assertEqual(hoppers.requester(self.door(token, hoppers.KEY_LINE.format(key=k))), f"example-owner#{k}")
+        self.assertEqual(hoppers.requester(self.door(token)), "example-owner#door")                   # filed before keys were told apart
+        for head in ((token, hoppers.KEY_LINE.format(key=k), hoppers.KEY_LINE.format(key=k)),          # twice
+                     (token, hoppers.KEY_LINE.format(key="C" * 16)), (token, hoppers.KEY_LINE.format(key=k[:15])),
+                     (token, "not a comment", hoppers.KEY_LINE.format(key=k))):                         # not in the head block
+            with self.subTest(head=head):
+                self.assertEqual(hoppers.requester(self.door(*head)), "example-owner#door")
+        self.assertEqual(hoppers.requester(self.door(token, rest="> `" + hoppers.KEY_LINE.format(key=k) + "`")), "example-owner#door")  # in the brief
+        self.assertEqual(hoppers.requester({"body": "Plain words.", "user": BOB, "labels": []}), "bob")
+        self.assertEqual(hoppers.requester(None), hoppers.NOT_KNOWN)
+        self.assertEqual(hoppers.requester({"message": "Not Found"}), hoppers.NOT_KNOWN)
+        self.assertEqual(hoppers.head_block("<!-- a -->\r\n<!-- b -->\r\nwords\n<!-- c -->"), ["<!-- a -->", "<!-- b -->"])
+
+    def test_a_built_pull_request_says_whose_request_it_was_built_for(self):
+        body = builder.describe({"item": 3, "summary": [], "untested": ""}, "alice")
+        self.assertIn(hoppers.REQUESTER_MARK.format(who="alice"), body)
+        self.assertEqual(hoppers.last_served(type("G", (), {"get": lambda self, path: [built(40, 3, "alice", "2026-01-18T12:00:00Z")]})(), "example/shop"),
+                         {"alice": "2026-01-18T12:00:00Z"})
+        self.assertEqual(hoppers.last_served(type("G", (), {"get": lambda self, path: [{**built(40, 3, "alice", "2026-01-18T12:00:00Z"),
+                                                                                         "head": {"ref": "feature", "repo": {"full_name": "example/shop"}}}]})(),
+                                             "example/shop"), {})                                     # not a built change: not counted
+
+    def test_a_start_by_hand_for_a_held_requesters_item_is_refused_with_their_reason(self):
+        from unittest import mock
+        from test_builder import CFG, NOW as BNOW, Site
+        held = {"at_once": 1, "in_progress": [], "waiting": [], "stuck": [4, 5, 6], "stuck_most": 3, "stuck_most_project": 10, "stopped": False,
+                "waiting_most": 5, "held": {"alice": {"why": "stuck", "changes": [4, 5, 6]}}, "next": None, "used": True}
+        real = builder.hoppers.gather
+
+        def gather(*a, **k):
+            found = real(*a, **k)
+            for h in found["hoppers"]:
+                for i in h["waiting"]:
+                    i["requester"] = "alice"
+            return {**found, "builder": held}
+        from test_builder import BUG
+        with mock.patch.object(builder.hoppers, "gather", gather):
+            picked = builder.pick(Site(issues=[BUG]), CFG, BNOW, only=3)
+        self.assertIn("in the bin (#4, #5, #6", picked["why"])
+        self.assertTrue(picked["limit"])
+
+
+class TheBackstop(unittest.TestCase):
+    def test_across_the_project_it_stops_everybody_and_revisions_go_on(self):
+        people = [ALICE, BOB, {"login": "carol", "type": "User"}, {"login": "dan", "type": "User"}]
+        issues, changes = [], []
+        for n in range(10):
+            issues.append(issue(20 + n, "x", ["bug"], user=people[n % 4]))
+            changes.append(change(60 + n, 20 + n, labels=["factory-bin"]))
+        issues.append(issue(9, "next", ["bug"], user={"login": "erin", "type": "User"}))
+        found = gathered(Shop(issues=issues), changes, review="machine")
+        self.assertEqual((found["stopped"], found["next"]), (True, None))
+        self.assertIn("across the project", builder.limits_said(found)["stopped"])
+        self.assertEqual(gathered(Shop(issues=issues), changes[:9])["stopped"], False)
+
+    def test_the_setting_is_read_strictly_and_must_be_above_what_one_requester_can_reach(self):
+        for bad in ("0", "101", "ten", "true"):
             with self.subTest(bad=bad), self.assertRaises(hoppers.HopperError):
-                hoppers.settings(config.parse(RULED + f"  waiting_most: {bad}\n"))
+                hoppers.settings(config.parse(RULED + f"  stuck_most_project: {bad}\n"))
+        with self.assertRaises(hoppers.HopperError) as said:                          # 3 - 1 + 1 = 3: must be more
+            hoppers.settings(config.parse(RULED + "  stuck_most_project: 3\n"))
+        self.assertIn("one requester alone could stop the builder for everybody", str(said.exception))
+        self.assertEqual(hoppers.settings(config.parse(RULED + "  stuck_most_project: 4\n"))["builder"]["stuck_most_project"], 4)
+        with self.assertRaises(hoppers.HopperError):
+            hoppers.settings(config.parse(RULED + "  at_once: 3\n  stuck_most_project: 5\n"))
 
-    def test_the_report_says_so(self):
-        lines = status.hopper_lines({"hoppers": [{"id": "bugs", "label": "bug", "pick_up": "agent", "waiting": [], "done": 0, "dropped": 0}],
-                                     "builder": {"at_once": 1, "in_progress": [], "for_merging": list(range(60, 66)), "stuck": [], "stuck_most": 3,
-                                                 "stopped": False, "waiting_most": 5, "waiting_full": True, "next": None, "used": True},
-                                     "bin": None, "times": {"done": 0, "asked_to_done": None, "traced": 0, "asked_to_live": None}}, 7)
-        self.assertIn("No new item is started: 6 built changes wait only for a person to merge them, more than builder.waiting_most (5)", "\n".join(lines))
+
+class FairTurns(unittest.TestCase):
+    def test_the_requester_served_least_recently_goes_first(self):
+        issues = [issue(n, f"A {n}", ["bug"], f"2026-01-0{n}T12:00:00Z", user=ALICE) for n in (1, 2, 3)] + [issue(9, "B", ["bug"], "2026-01-15T12:00:00Z", user=BOB)]
+        served = [built(40, 30, "alice", "2026-01-18T12:00:00Z"), built(41, 31, "bob", "2026-01-16T12:00:00Z")]
+        found = gathered(Shop(issues=issues, served=served), [])
+        self.assertEqual(found["next"], 9)                                           # bob was served longer ago: his turn
+        served = [built(40, 30, "alice", "2026-01-16T12:00:00Z"), built(41, 31, "bob", "2026-01-18T12:00:00Z")]
+        self.assertEqual(gathered(Shop(issues=issues, served=served), [])["next"], 1)  # alice's turn: her oldest
+        self.assertEqual(gathered(Shop(issues=issues, served=[built(40, 30, "alice", "2026-01-18T12:00:00Z")]), [])["next"], 9)   # bob never served
+
+    def test_turns_alternate_at_at_once_1(self):
+        issues = [issue(n, f"A {n}", ["bug"], f"2026-01-0{n}T12:00:00Z", user=ALICE) for n in (1, 2, 3)] + [issue(9, "B", ["bug"], "2026-01-09T12:00:00Z", user=BOB)]
+        served = [built(40, 30, "alice", "2026-01-18T12:00:00Z")]                    # alice's last one just merged
+        self.assertEqual(gathered(Shop(issues=issues, served=served), [])["next"], 9)
+        served.insert(0, built(41, 9, "bob", "2026-01-19T12:00:00Z"))                 # then bob's is built
+        self.assertEqual(gathered(Shop(issues=issues[:3], served=served), [])["next"], 1)
+
+    def test_one_read_and_only_when_more_than_one_requester_waits(self):
+        gh = Shop(issues=[issue(n, "A", ["bug"], user=ALICE) for n in (1, 2)])
+        gathered(gh, [])
+        self.assertFalse([p for p in gh.asked if str(p).startswith("pulls?state=all")])
+        gh = Shop(issues=[issue(1, "A", ["bug"], user=ALICE), issue(2, "B", ["bug"], user=BOB)])
+        gathered(gh, [])
+        self.assertEqual(len([p for p in gh.asked if str(p).startswith("pulls?state=all")]), 1)
 
 
-class TheBreaker(unittest.TestCase):
-    def test_it_stops_new_items_at_stuck_most(self):
-        binned = [issue(n, f"Could not {n}", ["bug", "factory-bin"], user=ALICE) for n in (4, 5)]
-        ready = issue(3, "Next", ["bug"], "2026-01-11T12:00:00Z", user=ALICE)
-        gh = Shop(issues=[ready, *binned], comments={4: [BUILDER_SAID], 5: [BUILDER_SAID]})
-        found = gathered(gh, [change(50, 2, labels=["factory-bin"])])
-        self.assertEqual((found["stuck"], found["stopped"], found["next"]), ([4, 5, 50], True, None))
-        found = gathered(gh, [change(50, 2, labels=["factory-bin"])], "  stuck_most: 4\n")
-        self.assertEqual((found["stopped"], found["next"]), (False, 3))
-
+class TheBinnedByTheBuilder(unittest.TestCase):
     def test_only_what_the_builder_binned_counts_and_an_unreadable_comment_list_counts(self):
         person = {"user": {"login": "alice"}, "body": "**The builder could not build this** (I wrote this)"}
         binned = [issue(n, "x", ["bug", "factory-bin"], user=ALICE) for n in (4, 5, 6)]
         gh = Shop(issues=binned, comments={4: [person], 5: [], 6: [{"user": {"login": "github-actions[bot]"}, "body": "something else"}]})
         self.assertEqual(gathered(gh, [])["stuck"], [])
         gh = Shop(issues=binned, comments={4: OSError("down"), 5: [BUILDER_SAID], 6: [{"user": {"login": "github-actions[bot]"}, "body": "**The builder could not build this**, so it is in the bin."}]})
-        self.assertEqual(gathered(gh, [])["stuck"], [4, 5, 6])          # the old words without the mark still count
+        found = gathered(gh, [])
+        self.assertEqual((found["stuck"], list(found["held"])), ([4, 5, 6], ["alice"]))
 
     def test_padding_cannot_hide_the_builders_comment(self):
         binned = [issue(4, "x", ["bug", "factory-bin"], user=ALICE)]
-        padded = [{"user": {"login": "mallory"}, "body": "padding"}] * hoppers.COMMENTS_READ          # as many as are read: not all were
+        padded = [{"user": {"login": "mallory"}, "body": "padding"}] * hoppers.COMMENTS_READ
         self.assertEqual(gathered(Shop(issues=binned, comments={4: padded}), [])["stuck"], [4])
         self.assertEqual(gathered(Shop(issues=binned, comments={4: padded[:50]}), [])["stuck"], [])
 
-    def test_the_setting_is_read_strictly(self):
-        for bad in ("0", "11", "two", "true"):
-            with self.subTest(bad=bad), self.assertRaises(hoppers.HopperError):
-                hoppers.settings(config.parse(RULED + f"  stuck_most: {bad}\n"))
-        self.assertEqual(hoppers.settings(config.parse(RULED + "  stuck_most: 1\n"))["builder"]["stuck_most"], 1)
+    def test_the_settings_are_read_strictly(self):
+        for key, bad in (("stuck_most", "0"), ("stuck_most", "11"), ("waiting_most", "21"), ("waiting_most", "five")):
+            with self.subTest(key=key, bad=bad), self.assertRaises(hoppers.HopperError):
+                hoppers.settings(config.parse(RULED + f"  {key}: {bad}\n"))
 
-    def test_the_report_says_why_nothing_new_starts(self):
-        lines = status.hopper_lines({"hoppers": [{"id": "bugs", "label": "bug", "pick_up": "agent", "waiting": [], "done": 0, "dropped": 0}],
-                                     "builder": {"at_once": 1, "in_progress": [], "for_merging": [61], "stuck": [4, 5, 50], "stuck_most": 3, "stopped": True,
-                                                 "next": None, "used": True},
-                                     "bin": None, "times": {"done": 0, "asked_to_done": None, "traced": 0, "asked_to_live": None}}, 7)
-        said = "\n".join(lines)
-        self.assertIn("No new item is started: 3 of the builder's items are in the bin", said)
-        self.assertIn("Changes sent back are still taken up again", said)
-        self.assertIn("1 built change has passed and waits only for a person to merge", said)
+
+class TheReport(unittest.TestCase):
+    def test_it_names_whose_limit_in_plain_words(self):
+        k = "b" * 16
+        found = {"hoppers": [{"id": "bugs", "label": "bug", "pick_up": "agent", "done": 0, "dropped": 0,
+                              "waiting": [{"number": 31, "title": "x", "since": None, "waited": "a day", "requester": f"example-owner#{k}", "start": True, "held": "stuck"}]}],
+                 "builder": {"at_once": 1, "in_progress": [], "waiting": [61], "stuck": [4, 5, 50] + list(range(70, 77)), "stuck_most": 3, "stuck_most_project": 10,
+                             "stopped": True, "waiting_most": 5, "next": None, "used": True,
+                             "held": {"alice": {"why": "stuck", "changes": [4, 5, 50]}, f"example-owner#{k}": {"why": "waiting", "changes": list(range(60, 66))}}},
+                 "bin": None, "times": {"done": 0, "asked_to_done": None, "traced": 0, "asked_to_live": None}}
+        said = "\n".join(status.hopper_lines(found, 7))
+        self.assertIn("Requests opened by alice: no new request of theirs is started while 3 of their requests' built changes are in the bin (#4, #5, #50", said)
+        self.assertIn("Requests filed with one door key (the same key as #31)", said)
+        self.assertNotIn(k, said)
+        self.assertIn("across the project", said)
+        self.assertIn("It waits: its requester's own limit holds it", said)
+        self.assertIn("1 built change waits on a person", said)
 
 
 if __name__ == "__main__":

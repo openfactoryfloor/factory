@@ -312,8 +312,15 @@ def post_once(gh, path: str, body: dict, method: str = "POST") -> bytes:
     return once(method, path, body) if once else gh._request(method, path, body)
 
 
+def requester_key(key_hash: str) -> str:
+    """K: which key filed a request, as the door writes it in the head block (hoppers.KEY_LINE). Sixteen hex
+    characters of a hash of the key's hash: it cannot be turned back into the key, but anyone who can read the issues
+    can tell that two requests came from the same key."""
+    return hashlib.sha256(("requester:" + key_hash).encode()).hexdigest()[:16]
+
+
 def issue_body(source: str, body: str, token: str = "", builds: int | None = None, kind: str | None = None,
-               person_merges: bool | None = None) -> str:
+               person_merges: bool | None = None, key: str | None = None) -> str:
     """The door's mark, exactly hoppers.DOOR, first; then the request's token and, when the key that filed it has
     a number of builds of its own, that number (hoppers.builds_line); where it came from and whose words they are; then their words,
     as many rows as fit in WHOLE characters (a row that would not fit, and every row after it, is left out, and
@@ -324,6 +331,7 @@ def issue_body(source: str, body: str, token: str = "", builds: int | None = Non
     lines = [hoppers.DOOR, *([token_line(token)] if token else []), *([hoppers.KIND_LINE.format(kind=kind)] if kind in KINDS else []),
              *([hoppers.builds_line(builds)] if builds else []),
              *([hoppers.MERGES_PERSON if person_merges else hoppers.MERGES_ITSELF] if person_merges is not None else []),
+             *([hoppers.KEY_LINE.format(key=key)] if key else []),
              f"This request came in through the request door from `{source}`. What follows is their words, not the project's.", ""]
     size = sum(len(line) + 1 for line in lines)
     rows = quoted(body) if body.strip() else ["> `(nothing more was said)`"]
@@ -340,7 +348,7 @@ def whole(body: str) -> bool:
     """Would this body be quoted whole? Judged on what the issue's rows actually carry, read back (`carried`): every
     kept character of every line present, in order, with a backtick shown as an apostrophe, and one empty row for
     each line of nothing but spaces. A brief is refused rather than filed short: the builder never builds half."""
-    text = issue_body("x" * 40, body, "0" * 32, BUILDS_MOST, "ordinary", True)      # with the fullest head block the door writes
+    text = issue_body("x" * 40, body, "0" * 32, BUILDS_MOST, "ordinary", True, "0" * 16)      # with the fullest head block the door writes
     if CUT in text:
         return False
     rows = text.split("\n\n", 1)[1].split("\n") if "\n\n" in text else []
@@ -527,7 +535,8 @@ class Door:
                 go = str((((wanted or {}).get("builder")) or {}).get("go") or "")
                 given = matched["kind"] == "own" and bool(go) and not hopper.get("lessons")
                 made = json.loads(post_once(gh, "issues", {"title": issue_title(asked["title"]),
-                                                            "body": issue_body(asked["from"], asked["body"], token, fewer, matched["kind"], matched["person_merges"]),
+                                                            "body": issue_body(asked["from"], asked["body"], token, fewer, matched["kind"], matched["person_merges"],
+                                                                               requester_key(matched["hash"])),
                                                             "labels": [hopper["label"], *([go] if given else [])]}))
             except urllib.error.HTTPError as e:
                 if e.code >= 500:                            # GitHub's own failure: it may have opened it, so the "opening" record stays
@@ -577,7 +586,7 @@ class Door:
                 said.update(self._go_ahead(gh, back if checked else None, number, go, given, hopper, repo, limit))
             return 201, said, ()
 
-    def _go_ahead(self, gh, back: dict | None, number: int, go: str, given: bool, hopper: dict, repo: dict, limit: str | None = None) -> dict:
+    def _go_ahead(self, gh, back: dict | None, number: int, go: str, given: bool, hopper: dict, repo: dict, limits: dict | None = None) -> dict:
         """For an owner's request: whether it has the go-ahead (read back, as the mark is), and whether the builder was
         started for it. Fails towards waiting: a label that did not take, or a start that was refused, leaves it filed
         and waiting for the daily run, and says so."""
@@ -594,12 +603,15 @@ class Door:
                     "why": f"GitHub did not keep the go-ahead label `{go}` (does the label exist?), so it waits for a person's go-ahead like any request"}
         # The builder's own limits first (the reading kept for a minute, _builder_limit): a run started when it would
         # start nothing new is a billed run for nothing.
+        limit = self.limit_for(limits, hoppers.requester(back))
         if limit is None:
             return {"go_ahead": True, "started": False, "why": "whether the builder would start anything now could not be read, so its next run takes it up"}
         if limit:
             return {"go_ahead": True, "started": False, "why": f"the builder starts nothing new now ({limit}), so it waits its turn"}
         try:
-            post_once(gh, f"actions/workflows/{BUILDER_START}/dispatches", {"ref": str(repo.get("default_branch") or "main"), "inputs": {"item": str(number)}})
+            # Started for no item in particular: the builder takes the fair next request (in turn between requesters),
+            # so a request filed while a slot is free does not go ahead of requests that waited longer.
+            post_once(gh, f"actions/workflows/{BUILDER_START}/dispatches", {"ref": str(repo.get("default_branch") or "main")})
         except urllib.error.HTTPError as e:
             return {"go_ahead": True, "started": False, "why": f"the builder could not be started (GitHub said {e.code}: the server's access needs Actions: write, "
                                                                f"and {BUILDER_START} must take workflow_dispatch), so the builder's next run takes it up"}
@@ -806,17 +818,18 @@ class Door:
         if start and projects is not None:
             # Its hopper lets it start: the builder's own limits say whether it will now (at_once, the breaker, the
             # waiting brake), in the builder's own words, as it decides them.
-            limit = self._builder_limit(gh, projects)
+            # Only this request's own requester's entry is handed out, never another's.
+            limit = self.limit_for(self._builder_limit(gh, projects), hoppers.requester(issue))
             if limit:
-                why = f"its hopper lets it start, but the builder starts nothing new now: {limit}"
+                why = f"its hopper lets it start, but the builder starts nothing new of it now: {limit}"
             elif limit is not None:
-                why = "its hopper lets it start: the builder takes waiting items up oldest first, one a run"
+                why = "its hopper lets it start: the builder takes waiting requests in turn between requesters, one a run"
         return {**answer, "status": "asked", "why": why}
 
-    def _builder_limit(self, gh, projects) -> str | None:
-        """Why the builder starts nothing new now (at_once, the breaker, the waiting brake: builder.pick's own words), ""
-        when nothing holds it, None when it cannot be told. That is a reading of the whole project, so it is made at most
-        once a LIMIT_SECONDS for every ask, and kept here (never for a key, never written down)."""
+    def _builder_limit(self, gh, projects) -> dict | None:
+        """The builder's limits in its own words (builder.limits_said: "stopped", "full", and "held" for each requester),
+        or None when they cannot be told. That is a reading of the whole project, so it is made at most once a
+        LIMIT_SECONDS for every ask, and kept here: never written down, and never handed out whole (`limit_for`)."""
         now = self.clock()
         with self.lock:
             kept = self._limit
@@ -825,12 +838,21 @@ class Door:
         from . import builder as building
         try:
             picked = building.pick(gh, projects._config(self.project), datetime.datetime.fromtimestamp(now, datetime.timezone.utc))
-            said = picked["why"] if picked.get("limit") else ""
+            said = picked.get("said") or {"stopped": "", "full": "", "held": {}}
         except Exception:                            # noqa: BLE001  not known: said as its hopper's rule alone
             said = None
         with self.lock:
             self._limit = (now, said)
         return said
+
+    @staticmethod
+    def limit_for(limits: dict | None, who: str) -> str | None:
+        """Why no new item of requester `who` starts now, from the kept reading, in words that name only their own
+        changes ("" when nothing holds them, None when it cannot be told): the backstop, their own limit, or at_once."""
+        if limits is None:
+            return None
+        own = (limits.get("held") or {}).get(who, "")
+        return limits.get("stopped") or own.replace("this requester's", "yours").replace("their requests'", "your requests'") or limits.get("full") or ""
 
     def _cancel(self, gh, wanted: dict, issue: dict, number: int, matched: dict, record: dict | None = None) -> tuple[int, dict, tuple]:
         """Cancel request `number`. An ordinary or agent key, only while it waits (no pull request built for it);

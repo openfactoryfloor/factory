@@ -47,8 +47,9 @@ bin:
 
 builder:
   at_once: 1                   # how many items may be in progress at a time (1 unless you say otherwise)
-  stuck_most: 3                # optional: no new item is started while this many of the builder's items are in the bin (1 to 10; 3)
-  waiting_most: 5              # optional: no new item is started while more than this many passed changes wait for a person to merge (1 to 20; 5)
+  stuck_most: 3                # optional: no new item of one requester's starts while this many of their items are in the bin (1 to 10; 3)
+  stuck_most_project: 10       # optional: no new item starts for anybody while this many are in the bin across the project (1 to 100; 10)
+  waiting_most: 5              # optional: no new item of one requester's starts while more than this many of their changes wait on a person (1 to 20; 5)
   agent_files: [.aider.conf.yml] # optional: more names of agents' instruction files a door request's change may not touch (REQUESTS.md)
   go: factory-go               # optional: a label by which a person lets one waiting item go ahead
 ```
@@ -63,18 +64,36 @@ With [unattended mode](UNATTENDED.md) on, a hopper that does not say `pick_up` i
 
 This rule decides whether work **starts**. Whether finished work ships is still decided by the line: tests, review, the release gate. A bug fix can start by itself and still be held at release.
 
-An item is **in progress** while a pull request from its branch, `factory/item-<number>`, is open and being worked on. No more than `at_once` are in progress together; the rest wait their turn, oldest first. Two kinds of open built change do not count:
+A project may have dozens of people putting requests in. One who files a request and forgets it must not get everybody else stuck, so the builder's limits are kept **per requester**, and waiting requests are taken **in turn**.
 
-- **One in the bin** (the bin's label, or sent back as often as the bin allows, or left unanswered too long, by the bin's own rules): it is a person's now.
-- **One that has passed its review and its tests and waits only for a person to merge it.** Otherwise, with `at_once: 1` and changes that a person merges, every request would queue behind a person. A project with no tests station (no `checks` in `factory.yml`) never has a change that "passed its tests", so there every open built change holds `at_once` as before. If two such changes then conflict, the first merged moves the base, and today's rules apply to the other: a review or gate decision made against the old base is never used, and where it no longer applies cleanly GitHub shows the conflict and it waits for a person.
+**Whose request it is** (`hoppers.requester`), from what nobody can fake:
+- **An issue opened on GitHub:** the account that opened it.
+- **A request filed through the [request door](REQUESTS.md):** the account that opened it, plus the key that filed it. The key is the door's hidden line `<!-- factory-request-key K -->`, which must appear exactly once in the issue's **head block**: the leading run of the door's comment lines before the first other line (the mark, the token, the kind, the builds if any, who merges, the key). K is sixteen hex characters. Anything else reads as the opener with no key ("filed before keys were told apart").
+  - The server's account opens every door issue, so the opener is the same for all of them, and the key line alone tells keys apart. The opener only separates the door's own issues from copies: a key line somebody types into an issue of their own is charged to them, never to the real key.
+  - **Two keys are two requesters,** even if one person holds both. Only whoever runs the request server can make keys, so several keys for one tool add up only by their doing.
+  - Somebody who may write and add the go-ahead label can type a fresh K into issues of their own and get a fresh requester each time. They are trusted to push already, and the backstop and `at_once` still hold.
+- **When an issue cannot be read** for a moment, its change leaves its real requester's count for that run and is counted as "not known" (nobody's own limit). So a held requester may get one more item started that run; the backstop still counts it, and bounds it.
 
-Its item is still not started again while its change is open.
+**What holds `at_once`.** A built change (an open pull request from this repository's `factory/item-<number>` branch) holds one of the `at_once` slots only **while machines are working on it**: its review not yet given where an automatic reviewer gives it; its review given and its tests still running; or sent back (by a review, or by failed tests) and awaiting the builder's own new version. Once it **waits on a person** for anything, it holds no slot and counts in its requester's waiting brake instead. That means:
+- a draft;
+- the gate saying a person must review it, or that it could not decide;
+- its review waiting where a person gives it (a review station with no automatic reviewer);
+- passed, with its tests passed or with no tests station, waiting to be merged.
 
-**The waiting brake, `waiting_most`.** Changes that wait only for a person to merge do not hold `at_once`, but while more than `waiting_most` of them wait (5 unless you say otherwise), the builder starts no new item, so that work does not pile up behind a person unseen. The status report says so under the builder, and so does asking where a request stands.
+All of this is read exactly as the status report reads it. A change in the bin is a person's too, and counts in its requester's stuck count. On a project where a person reviews everything, every built change waits on a person once it is built: each requester then stops at their own waiting limit, and nobody else does. Two changes waiting for a person that conflict: the first merged moves the base, and a review or gate decision made against the old base is never used. Its item is still not started again while its change is open. These count only the builder's own built changes and items; a pull request a person opens from any other branch is never counted.
 
-**The circuit breaker, `stuck_most`.** While that many of the builder's own items are in the bin (3 unless you say otherwise), the builder starts no new item. It counts its built changes in the bin, and the requests it put in the bin itself with no pull request (its own comment: it declined, it touched what it may not, it was too large, too long), so that a run of requests it cannot build stops it too. Changes sent back are still taken up again. The status report says, under the builder, why nothing new starts; a person clears it by deciding what is in the bin. **Who can stall a project this way:** anyone who can put three of the builder's items in the bin: an owner's request key (three requests the builder cannot build), or anyone who can add the bin's label.
+**Each requester's own limits.**
+- **`stuck_most`** (3 unless you say otherwise): while that many of a requester's items are in the bin, no new item of theirs starts. That counts their built changes in the bin, and the requests the builder put in the bin itself with no pull request (its own marked comment: it declined, it touched what it may not, it was too large or too long).
+- **`waiting_most`** (5): while more than that many of a requester's built changes wait on a person, no new item of theirs starts.
+- **Everybody else's start as usual,** and revisions of sent-back changes go on.
+- **What they are told:** the status report names the requester in plain words ("requests opened by alice", "requests filed with one door key (the same key as #31)") and the changes holding them. Asking where a request stands tells a key about its own requests only.
+- **How it clears:** a person decides the changes: merges, closes, or takes the bin's label off.
 
-**Upgrading:** the factory refuses a `builder` key it does not know, so update every pinned version to one that knows `stuck_most` and `waiting_most` before you write either in `factory.yml`. That includes the merger: it reads the hoppers and the bin, and with a factory file it cannot use it merges nothing by itself.
+**The backstop, `stuck_most_project`** (10 unless you say otherwise): while that many of the builder's items are in the bin across the whole project, no new item starts for anybody. It is for a project that is itself broken (its tests fail for everybody), so the builder does not fail three items for each of thirty requesters. It must be more than `stuck_most` less one plus `at_once`, so that one requester alone cannot reach it; a factory file where it is not is refused, with that reason. There is no project-wide waiting brake.
+
+**Taking turns.** Among the requesters with a request ready, the builder takes the one **served least recently** first: the one the newest pull request built for which is the oldest, or who has none. Then it takes that requester's oldest ready request. It reads that from GitHub, the newest 100 pull requests in one read, and only when more than one requester is waiting, so nothing is remembered between runs. Each built pull request says whose request it was built for, in a hidden line the builder writes. With `at_once: 1`, two requesters with requests waiting therefore alternate. `at_once` stays one number for the whole project. A start by hand for one item ("Run workflow" with an item) builds that item, a person having chosen it, but is still refused when its requester is held or the backstop is reached.
+
+**Upgrading:** the factory refuses a `builder` key it does not know, so update every pinned version to one that knows `stuck_most`, `stuck_most_project`, `waiting_most` and `agent_files` before you write any of them in `factory.yml`. That includes the merger: it reads the hoppers and the bin, and with a factory file it cannot use it merges nothing by itself.
 
 The report says all of this beside each hopper and item:
 

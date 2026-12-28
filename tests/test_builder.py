@@ -370,12 +370,12 @@ class TakenUpAgain(unittest.TestCase):
         for gh, why in ((Again(built_pr()), "in progress already"),                                 # nothing wrong with it: it is in progress
                         (Again(built_pr(commits=3), failed=["tests"]), "in progress already"),      # its tries used, but no review record counts it in the bin
                         (Again(built_pr(labels=["factory-bin"]), failed=["tests"]), "nothing waiting may be started"),   # marked as stuck
-                        (Again({**built_pr(), "draft": True}, failed=["tests"]), "in progress already")):
+                        (Again({**built_pr(), "draft": True}, failed=["tests"]), "nothing waiting may be started")):
             result, fetched = self.build(gh)
             self.assertEqual((result["action"], fetched), ("skip", []))
             # Still its item's change, so nothing new is built for #3. Each case gives its one reason: one being worked on
             # holds `at_once`; one in the bin, or at its limit (in the bin by the bin's own rule), does not, and #3 is still
-            # being built, so nothing waiting may start; a draft is being worked on.
+            # being built, so nothing waiting may start; a draft waits on a person, so it holds no slot either.
             self.assertIn(why, result["why"])
 
     def test_a_change_taken_up_again_whose_request_is_too_long_is_marked_for_a_person_not_rebuilt(self):
@@ -436,11 +436,12 @@ class TheBreakerInTheBuilder(unittest.TestCase):
     def test_no_new_item_while_stuck_most_are_in_the_bin_but_a_send_back_is_still_taken_up(self):
         from unittest import mock
         from factory import status
-        stopped = {"at_once": 1, "in_progress": [], "for_merging": [], "stuck": [4, 5, 6], "stuck_most": 3, "stopped": True, "next": None, "used": True}
+        stopped = {"at_once": 1, "in_progress": [], "waiting": [], "stuck": list(range(4, 14)), "stuck_most": 3, "stuck_most_project": 10, "stopped": True,
+                   "waiting_most": 5, "held": {}, "next": None, "used": True}
         real = builder.hoppers.gather
         with mock.patch.object(builder.hoppers, "gather", lambda *a, **k: {**real(*a, **k), "builder": stopped}):
             picked = builder.pick(Site(issues=[BUG]), CFG, NOW)
-            self.assertIn("no new item is started: 3 of the builder's items are in the bin", picked["why"])
+            self.assertIn("no new item is started for anybody: 10 of the builder's items are in the bin across the project", picked["why"])
             result = builder.build(Again(built_pr(), failed=["tests"]), ENV, repo(), CFG, now=NOW, call=model(), fetch=lambda *a: None)
             self.assertEqual(result["action"], "revise")                  # revisions go on
         seen, as_open = [], status.as_open
@@ -473,7 +474,7 @@ class ChecksMustBeReadable(unittest.TestCase):
         from unittest import mock
         result = builder.build(Site(issues=[BUG]), ENV, repo(), CFG, now=NOW, call=model())
         self.assertEqual(result["action"], "build")
-        for moved in ({"stopped": True, "stuck": [4, 5, 6]}, {"waiting_full": True, "for_merging": list(range(6))}, {"in_progress": [61]}):
+        for moved in ({"stopped": True, "stuck": list(range(4, 14))}, {"in_progress": [61]}):
             with self.subTest(moved=list(moved)):
                 real = builder.hoppers.gather
                 with mock.patch.object(builder.hoppers, "gather", lambda *a, **k: (lambda f: {**f, "builder": {**f["builder"], **moved}})(real(*a, **k))):

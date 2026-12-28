@@ -239,22 +239,45 @@ def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None, limits:
     own = status.read_changes(gh, cfg, [p["number"] for p in built], review_gate.CONTEXT, stamp) if built and limits else {}
     changes = [status.as_open(p, own.get(p["number"], []), gh.repo) if p in built and limits else
                {"number": p.get("number"), "item": hoppers.built_for(p, gh.repo)} for p in pulls]
-    found = hoppers.gather(gh, wanted, now, stamp, changes, [], {}, None, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh))
+    found = hoppers.gather(gh, wanted, now, stamp, changes, [], {}, None, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh),
+                           review=hoppers.reviewed_by(cfg))
+    said = limits_said(found["builder"])
     doing, most = found["builder"]["in_progress"], found["builder"]["at_once"]
-    if limits and found["builder"]["stopped"]:
-        n = len(found["builder"]["stuck"])
-        return {"why": f"no new item is started: {n} of the builder's items are in the bin, for a person (builder.stuck_most is {found['builder']['stuck_most']})", "limit": True}
-    if limits and found["builder"]["waiting_full"]:
-        n = len(found["builder"]["for_merging"])
-        return {"why": f"no new item is started: {n} built changes have passed and wait only for a person to merge them, "
-                       f"more than builder.waiting_most ({found['builder']['waiting_most']})", "limit": True}
+    if limits and said["stopped"]:
+        return {"why": said["stopped"], "limit": True, "said": said}
     if limits and len(doing) >= most:
-        return {"why": f"{len(doing)} item{'s are' if len(doing) != 1 else ' is'} in progress already, and {most} at a time is the limit", "limit": True}
+        return {"why": said["full"], "limit": True, "said": said}
+    waiting = {i["number"]: i for h in found["hoppers"] for i in h["waiting"]}
     ready = {i["number"]: h["id"] for h in found["hoppers"] for i in h["waiting"] if i["start"] and not i["building"]}
+    if limits and only is not None and only in waiting and waiting[only]["requester"] in said["held"]:
+        return {"why": said["held"][waiting[only]["requester"]], "limit": True, "said": said}       # a person chose it, but its requester is held
     number = only if only is not None else found["builder"]["next"]
     if number is None or number not in ready:
-        return {"why": "that item may not be started: its hopper's rule says no, or it is being built" if only is not None else "nothing waiting may be started"}
-    return {"item": gh.get(f"issues/{number}"), "hopper": ready[number], "bin": wanted["bin"]["label"]}
+        if only is None and said["held"] and ready:
+            return {"why": "nothing waiting may be started: every request that could start belongs to a requester held by their own limit", "said": said}
+        return {"why": "that item may not be started: its hopper's rule says no, or it is being built" if only is not None else "nothing waiting may be started",
+                "said": said}
+    return {"item": gh.get(f"issues/{number}"), "hopper": ready[number], "bin": wanted["bin"]["label"], "said": said}
+
+
+def limits_said(builder: dict) -> dict:
+    """The builder's limits in its own words, from gather's "builder": {"stopped": why no new item starts for anybody
+    (the project-wide backstop) or "", "full": why no new item starts now (as many in progress as at_once) or "",
+    "held": {requester: why no new item of theirs starts}}. Each requester's words name only their own changes."""
+    stuck, most = builder.get("stuck") or [], builder.get("stuck_most_project")
+    stopped = (f"no new item is started for anybody: {len(stuck)} of the builder's items are in the bin across the project "
+               f"(builder.stuck_most_project is {most}), which usually means something is broken for everybody, such as failing tests; "
+               "a person decides them") if builder.get("stopped") else ""
+    doing, at_once = builder.get("in_progress") or [], builder.get("at_once")
+    full = f"{len(doing)} item{'s are' if len(doing) != 1 else ' is'} in progress already, and {at_once} at a time is the limit" if len(doing) >= (at_once or 1) else ""
+    held = {}
+    for who, h in (builder.get("held") or {}).items():
+        numbers = ", ".join(f"#{n}" for n in h["changes"][:10])
+        held[who] = (f"no new request of this requester's is started while {len(h['changes'])} of their requests' built changes are in the bin "
+                     f"({numbers}; builder.stuck_most is {builder.get('stuck_most')}): a person decides them" if h["why"] == "stuck" else
+                     f"no new request of this requester's is started while {len(h['changes'])} of their requests' changes wait on a person "
+                     f"({numbers}; more than builder.waiting_most, {builder.get('waiting_most')}): a person reviews, merges or closes them")
+    return {"stopped": stopped, "full": full, "held": held}
 
 
 def too_long(issue: dict) -> bool:
@@ -656,7 +679,7 @@ def _check_result(result) -> dict:
             "summary": [reviewer.tidy(s, 300) for s in result["summary"][:10]], "untested": reviewer.tidy(result["untested"], 300), **again}
 
 
-def describe(result: dict) -> str:
+def describe(result: dict, who: str | None = None) -> str:
     """The pull request's description. The first line is GitHub's own closing words; the model's sentences are
     quoted in code spans, where nothing in them is acted on."""
     quote = lambda words: [f"> `{reviewer.clean_code(w, 300)}`" for w in words if w]      # noqa: E731
@@ -667,7 +690,7 @@ def describe(result: dict) -> str:
         lines += ["What it says it did (its own words):", *quote(result["summary"]), ""]
     if result["untested"]:
         lines += ["What it says it could not check:", *quote([result["untested"]]), ""]
-    return "\n".join(lines + [MARK % result["item"]]) + "\n"
+    return "\n".join(lines + [MARK % result["item"], *([hoppers.REQUESTER_MARK.format(who=who)] if who else [])]) + "\n"
 
 
 def to_the_bin(gh, number: int, label: str, kind: str, said: str, cfg: dict | None = None) -> str:
@@ -764,7 +787,7 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
         return f"Item #{number} was closed while it was being built: nothing recorded."
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
     try:
-        made = json.loads((opener or gh)._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result)}))
+        made = json.loads((opener or gh)._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result, hoppers.requester(picked["item"]))}))
     except urllib.error.HTTPError as e:
         # The branch would otherwise be left behind and read, next run, as a change that was built and not accepted.
         gh._request("DELETE", f"git/refs/heads/{name}")

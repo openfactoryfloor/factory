@@ -334,10 +334,22 @@ def requester(issue: dict | None) -> str:
 
 def requester_marked(pr: dict | None) -> str | None:
     """The requester the builder's record step wrote into a built pull request's body when it opened it
-    (REQUESTER_MARK), read by the exact-line rule: exactly one line that is exactly the mark. None otherwise."""
-    lines = [line for line in str((pr or {}).get("body") or "").replace("\r\n", "\n").split("\n") if "factory-requester" in line]
-    found = [m.group(1) for line in lines for m in [REQUESTER_SEEN.fullmatch(line)] if m]
-    return found[0] if len(lines) == 1 and len(found) == 1 else None
+    (REQUESTER_MARK), read from its fixed place only: the body's last line (builder.describe writes it last, after
+    everything quoted from the model), exactly the mark. Anything elsewhere in the body is never read. None otherwise."""
+    lines = [line for line in str((pr or {}).get("body") or "").replace("\r\n", "\n").split("\n") if line.strip()]
+    found = REQUESTER_SEEN.fullmatch(lines[-1]) if lines else None
+    return found.group(1) if found else None
+
+
+def requester_in_binning(body: str) -> str | None:
+    """The requester the builder recorded in its own binning comment (builder.to_the_bin), read from its fixed place
+    only: the line directly after its mark line (BUILDER_BINNED), which comes straight after its own first line and
+    before anything quoted from the model. None otherwise."""
+    lines = str(body or "").replace("\r\n", "\n").split("\n")
+    if len(lines) < 3 or lines[1] != BUILDER_BINNED:
+        return None
+    found = REQUESTER_SEEN.fullmatch(lines[2])
+    return found.group(1) if found else None
 
 
 def requester_words(who: str, example: int | None = None) -> str:
@@ -574,7 +586,7 @@ def _binned_by_builder(gh, number: int, now: str = "") -> tuple[str, str | None]
     if not said:
         return None
     newest = max(said, key=lambda c: str(c.get("created_at") or ""))
-    return str(newest.get("created_at") or now), requester_marked(newest)
+    return str(newest.get("created_at") or now), requester_in_binning(str(newest.get("body") or ""))
 
 
 STILL_HOURS = 3                  # a built change with nothing happening on it for longer than this holds no `at_once` place

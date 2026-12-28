@@ -2995,7 +2995,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"The Open Factory Floor app for {project} is at {address}  (this machine only; Ctrl-C stops it)")
     if getattr(args, "intake", False):
-        print("The request door is open (--intake): a program with one of this project's keys may file a request, opened with your access, that waits for a person's go-ahead."
+        print("The request door is open (--intake): a program with one of this project's keys may file a request, opened with your access, that waits for a person's go-ahead "
+              "(a request filed with an owner's key is given it)."
               if not site.hosted and not args.sign_in else "The request door (--intake) is not available on a hosted floor yet: it answers that it is not.", flush=True)
     if site.hosted and made.auto:
         print("Somebody who arrives with no sign-in here is taken to GitHub to sign in by itself (--sign-in-auto on); after a refusal or a sign-out, the button.", flush=True)
@@ -3049,7 +3050,8 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--no-open", action="store_true", help="do not open the browser")
     parser.add_argument("--intake", action="store_true", help="open the request door: another program may file a request into a hopper with a key made by "
-                        "`python -m factory.intake key new`. Each opens one issue, with your access, that waits for a person's go-ahead. On this machine only (docs/REQUESTS.md).")
+                        "`python -m factory.intake key new`. Each opens one issue, with your access, that waits for a person's go-ahead, unless filed with an owner's key. "
+                             "On this machine only (docs/REQUESTS.md).")
     parser.add_argument("--decide", action="store_true", help="allow deciding from the page: merging a change that has passed, releasing what a gate holds, giving a request the go-ahead. "
                         "Each is done on GitHub as you, after you confirm it. Without this the app only looks.")
     parser.add_argument("--sign-in", metavar="CLIENT_ID", default="", help="have each person sign in with GitHub (its device flow) and use THEIR access, in place of "

@@ -11,7 +11,7 @@ Only what [each hopper's rule](HOPPERS.md#each-hoppers-rule) lets start:
 - an item a person has given the `go` label; or
 - an item in a hopper that says `pick_up: agent`, written by someone who may write to the repository, or by the factory itself.
 
-Anybody else's request waits for a person. One item is built each time the builder runs, the oldest first, and none while `builder.at_once` items are already in progress.
+Anybody else's request waits for a person. One item is built each time the builder runs, taken in turn between requesters (the one served least recently first, then that requester's oldest), and none while `builder.at_once` items are already in progress ([HOPPERS.md](HOPPERS.md)).
 
 ## What happens to an item
 
@@ -114,7 +114,7 @@ It works, with a person in the loop. Switch on **Settings, Actions, General, "Al
 - **A `go` label is a person vouching for the request as it reads then.** If its author rewrites it afterwards, the builder builds what it says now. The result is still only a pull request, judged like any other.
 - **The two jobs.** The job that asks the model holds the model's credential and can only read your repository. The job that pushes the branch and opens the pull request never holds the credential, checks the first job's result again, and asks the hopper's rule again before it writes anything. The workflow's token cannot change workflow files, whatever a change says.
 - **A build that comes to nothing is not repeated.** If the model runs out of steps or time, or does not finish properly, a build has been spent, so the item goes to the bin and a person decides whether it is tried again. Only a failure that cost nothing (no credential, a refused credential, the provider failing) leaves the item waiting for the next run, with a warning on that run.
-- **Stuck changes stop the builder, at `builder.stuck_most`.** A built change in the bin no longer holds `at_once`, but while three (unless you say otherwise) of the builder's items are in the bin it starts nothing new, until a person decides them ([HOPPERS.md](HOPPERS.md)). Changes sent back are still taken up again.
+- **Stuck changes stop only their own requester's new items** (`builder.stuck_most`, three unless you say otherwise), and the project-wide backstop (`builder.stuck_most_project`) stops everybody only when about ten items became stuck in a day ([HOPPERS.md](HOPPERS.md)). Changes sent back are still taken up again.
 - **For a failed check the model is told which check failed, not shown its output.** It reads its change and the tests again. A project whose test failures are hard to guess from the code will see it give up, and say so.
 - **A new version costs a build,** like the first. The limit of `bin.sent_back` versions is what bounds it.
 - **Without an account of its own, if a workflow named in `start` cannot be started,** the pull request is still opened and the run fails saying which, so you can start it by hand and add its `workflow_dispatch:` trigger.

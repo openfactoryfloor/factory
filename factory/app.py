@@ -78,6 +78,7 @@ ASKED_SECONDS = 900              # how long the same thing is not asked of GitHu
 DECIDE = "decide"                # merge what has passed, release what is held, give a go-ahead: only when the app was started to allow it,
                                  # and only for someone GitHub lets write to the project (decide.py)
 ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go-ahead|merge|send-back|bin|unbin)")
+BODY_SECONDS = 30                # time a keyed caller of the request door has to send its body
 REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")      # the request door (intake.py), with --intake
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # A hosted server's own address: https, a name (not a bare number), nothing after it. The proxy in front holds the certificate.
@@ -2805,6 +2806,24 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 return self._json(code, body, cookie="", more=self._ended())
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), extra)
 
+        def _read_by(self, seconds: float):
+            """A reader for a body that must all arrive within `seconds` in all, however slowly it trickles: each
+            wait is given only the time left, and TimeoutError says it ran out."""
+            def read(n: int) -> bytes:
+                end, parts, left = time.monotonic() + seconds, [], n
+                while left > 0:
+                    remaining = end - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("the body did not arrive in time")
+                    self.connection.settimeout(remaining)
+                    chunk = self.rfile.read1(min(left, 65536))
+                    if not chunk:
+                        break
+                    parts.append(chunk)
+                    left -= len(chunk)
+                return b"".join(parts)
+            return read
+
         def _request_door(self, project: str) -> None:
             """The request door (intake.py): another program's request, with its own key and nothing else. Before
             the deciding routes' checks, which it does not use: no cookie is read, no Host or Origin is asked
@@ -2814,7 +2833,14 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 code, body, more = (*intake.OFF, ())
             else:
                 try:
-                    code, body, more = door.answer(project, self.headers, self.rfile.read, projects)
+                    # A finite time for the body to arrive (intake.Door.answer reads it before its lock): a slow sender
+                    # is refused, not waited for, on every server, not only a hosted one.
+                    try:
+                        code, body, more = door.answer(project, self.headers, self._read_by(BODY_SECONDS), projects)
+                    finally:
+                        self.connection.settimeout(self.timeout)
+                    if code == 408:
+                        self.close_connection = True         # what is left of its body is not read as another request
                 except Exception:  # noqa: BLE001  whatever went wrong, in fixed words
                     code, body, more = 500, {"error": "Something went wrong here, so it is not known whether the issue was opened. Look on GitHub before asking again."}, ()
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), tuple(more))

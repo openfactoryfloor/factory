@@ -196,7 +196,7 @@ class Door(unittest.TestCase):
 
     def test_what_was_sent_is_checked(self):
         for sent, code in ((self.good(hopper="nope"), 404), (self.good(hopper="../x"), 404), (self.good(title=""), 400), (self.good(title="x" * 201), 400),
-                           (self.good(body="x" * 8001), 400), (self.good(**{"from": "<script>"}), 400), (self.good(**{"from": "x" * 41}), 400),
+                           (self.good(body="x" * (intake.BODY + 1)), 400), (self.good(**{"from": "<script>"}), 400), (self.good(**{"from": "x" * 41}), 400),
                            (self.good(id="a b"), 400), (self.good(id=""), 400), (self.good(title=7), 400), ([1], 400)):
             with self.subTest(sent=str(sent)[:60]):
                 self.assertEqual(self.ask(sent)[0], code)
@@ -223,6 +223,7 @@ class Door(unittest.TestCase):
         worst = ("@#" * 140 + "\n") * 200                  # every character doubled by the zero-width breaks
         text = intake.issue_body("x" * 40, worst)                                 # far beyond what a request may carry
         self.assertIn("the rest was too long to show here", text)
+        self.assertIn(intake.CUT, text)
         self.assertLessEqual(len(text), intake.WHOLE)
         self.assertTrue(text.startswith(hoppers.DOOR))
         long = intake.issue_body("a", "z" * intake.BODY)
@@ -371,11 +372,142 @@ class Door(unittest.TestCase):
         code, _, _ = door.answer("EXAMPLE-ORG/web-app", {"Content-Length": str(len(sent)), "Authorization": f"Bearer {key}"}, io.BytesIO(sent).read, self.projects)
         self.assertEqual(code, 201)
 
-    def test_a_body_of_more_than_200_lines_says_the_rest_was_cut(self):
-        text = intake.issue_body("a", "\n".join(f"line {n}" for n in range(300)))
-        self.assertIn("(the rest was cut: a request shows at most 200 rows)", text)
-        self.assertNotIn("line 250", text)
-        self.assertNotIn("the rest was cut", intake.issue_body("a", "\n".join(f"line {n}" for n in range(200))))
+    def test_the_quoting_still_cuts_as_a_last_guard_and_says_so(self):
+        text = intake.issue_body("a", "\n".join(f"line {n}" for n in range(intake.ROWS + 100)))
+        self.assertIn(f"(the rest was cut: a request shows at most {intake.ROWS} rows)", text)
+        self.assertIn(intake.CUT, text)
+        self.assertNotIn(f"line {intake.ROWS + 50}", text)
+        self.assertNotIn("the rest was cut", intake.issue_body("a", "\n".join(f"line {n}" for n in range(intake.ROWS))))
+
+    # ── a brief is filed whole, or not at all (step 1 of the request office) ──────────────────────────────────────
+    def test_a_brief_of_up_to_40000_characters_is_filed_whole(self):
+        prose = ("The export should include every order line, with its date and its total. " * 600)[:intake.BODY]
+        self.assertEqual(len(prose), 40_000)
+        code, body, _ = self.ask(self.good(id="long", body=prose))
+        self.assertEqual(code, 201, body)
+        opened = self.projects.hubs[PROJECT].opened[-1]["body"]
+        self.assertNotIn(intake.CUT, opened)
+        self.assertTrue(intake.whole(prose))
+
+    def test_a_brief_that_would_be_cut_is_refused_never_filed_short(self):
+        cases = {
+            "longer than the limit": "x" * (intake.BODY + 1),
+            "many short lines": "\n".join("a" for _ in range(intake.ROWS + 1)),
+            "many empty lines": "a" + "\n" * (intake.ROWS + 1) + "b",
+        }
+        for name, body in cases.items():
+            with self.subTest(name=name):
+                self.assertLessEqual(len(body.encode()), intake.LARGEST)
+                code, said, _ = self.ask(self.good(id=name.replace(" ", "-"), body=body))
+                self.assertEqual(code, 400)
+                self.assertIn("40,000 characters", said["error"])
+        self.assertEqual(self.projects.hubs[PROJECT].opened, [])
+        said = intake.well_formed(self.good(body="x" * (intake.BODY + 5)))[1]
+        self.assertEqual(said, "A brief is 40,000 characters at most; this one is 40,005. Send a shorter one.")
+
+    def test_what_the_rows_carry_is_every_kept_character_in_order(self):
+        """The review of #192: whole() is judged on what the rows actually carry, read back. These were filed cut,
+        with no word said, before."""
+        def carried(body):
+            return intake.carried([r for r in intake.issue_body("x", body, "0" * 32).split("\n")[4:] if r])[0]
+        cases = {                                                          # each exactly at the row limit: carried whole
+            "the row limit reached by a long last line": "\n".join(["one"] * 998 + ["y" * 600]),
+            "the row limit reached by a long first line": "\n".join(["y" * 600] + ["short"] * 997 + ["IMPORTANT LAST LINE"]),
+        }
+        for name, body in cases.items():
+            with self.subTest(name=name):
+                self.assertTrue(intake.whole(body))
+                self.assertEqual(carried(body), "".join(body.split("\n")))      # nothing lost: not the last 40 characters, not the last line
+                one_more = body + "\nx"                                  # one row past the limit: refused, never filed short
+                self.assertFalse(intake.whole(one_more))
+                self.assertIsNone(intake.well_formed(Door.good(body=one_more))[0])
+        for name, body in {"28 e-mail addresses": " ".join(f"person{n}@example.com" for n in range(28)),
+                           "25 issue numbers and a sentence": " ".join(f"#{n}" for n in range(100, 125)) + " and then the end of the sentence",
+                           "40,000 @": "@" * intake.BODY, "comment openers then END": "<!--" * 70 + " END"}.items():
+            with self.subTest(name=name):
+                text = intake.issue_body("x", body, "0" * 32)
+                got, _ = intake.carried([r for r in text.split("\n")[4:] if r])
+                if intake.whole(body):
+                    self.assertEqual(got, body.replace("`", "'"))         # every character there, in order
+                else:
+                    self.assertFalse(intake.well_formed(Door.good(body=body))[0])
+        self.assertTrue(intake.whole(" ".join(f"person{n}@example.com" for n in range(28))))
+        self.assertTrue(intake.whole("<!--" * 70 + " END"))
+
+    def test_spacing_is_kept(self):
+        body = "def total(order):\n    for line in order:\n        add(line)   # three spaces\n\n| a  | b |\n|----|---|\n  - nested\n\tthe tab"
+        text = intake.issue_body("x", body, "0" * 32)
+        for line in ("> `    for line in order:`", "> `        add(line)   #\u200b three spaces`", "> `| a  | b |`", "> `  - nested`", "> `\tthe tab`"):
+            self.assertIn(line, text)
+        self.assertTrue(intake.whole(body))
+
+    def test_a_key_revoked_while_its_body_was_on_its_way_is_refused(self):
+        sent = json.dumps(self.good(id="slow-1")).encode()
+
+        def read(n):
+            intake.revoke(self.place, "zapier-form")                    # revoked meanwhile
+            return sent
+        code, body, _ = self.door.answer(PROJECT, {"Content-Length": str(len(sent)), "Authorization": f"Bearer {self.key}"}, read, self.projects)
+        self.assertEqual((code, body), intake.BAD_KEY)
+        self.assertEqual(self.projects.hubs[PROJECT].opened, [])
+
+    def test_a_key_past_its_hours_allowance_has_nothing_read(self):
+        for n in range(intake.PER_HOUR):
+            self.assertEqual(self.ask(self.good(id=f"h-{n}"))[0], 201)
+        read = mock.Mock(side_effect=AssertionError("read"))
+        code, body, _ = self.door.answer(PROJECT, {"Content-Length": "2", "Authorization": f"Bearer {self.key}"}, read, self.projects)
+        self.assertEqual((code, body), (429, intake.ALLOWANCE))
+        read.assert_not_called()
+
+    def test_a_body_that_does_not_arrive_in_time_is_refused(self):
+        def read(n):
+            raise TimeoutError("slow")
+        code, body, _ = self.door.answer(PROJECT, {"Content-Length": "2", "Authorization": f"Bearer {self.key}"}, read, self.projects)
+        self.assertEqual((code, body), intake.SLOW)
+
+    def test_the_keys_are_kept_in_the_cache_when_no_place_is_named(self):
+        """0.126 review: a function of the door's named `kept` hid the module of that name, and every key command and
+        the door without --keep failed. No test used the cache: these do."""
+        with tempfile.TemporaryDirectory() as cache, mock.patch.dict("os.environ", {"XDG_CACHE_HOME": cache}):
+            place = intake.place_for(PROJECT)
+            intake.new_key(place, "cached")
+            self.assertEqual([k["label"] for k in intake.keys_of(intake.place_for(PROJECT))], ["cached"])
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+                self.assertEqual(intake.main(["key", "new", "--project", PROJECT, "--label", "second"]), 0, err.getvalue())
+                self.assertEqual(intake.main(["key", "list", "--project", PROJECT]), 0, err.getvalue())
+                self.assertEqual(intake.main(["key", "revoke", "--project", PROJECT, "--label", "cached"]), 0, err.getvalue())
+            self.assertIn("second", out.getvalue())
+            self.assertEqual([k["label"] for k in intake.keys_of(intake.place_for(PROJECT))], ["second"])
+
+    def test_a_brief_that_names_the_doors_cut_is_filed_and_built_as_usual(self):
+        body = "When the door has to cut a request it writes " + intake.CUT + " and the words (the rest was too long to show here)."
+        self.assertTrue(intake.whole(body))
+        text = intake.issue_body("x", body, "0" * 32)
+        self.assertEqual(text.count(intake.CUT.replace("<!--", "<\u200b!--")), 1)
+        self.assertNotIn(intake.CUT, text)                                # its own words cannot make the hidden line
+
+    def test_whole_is_true_only_when_every_kept_character_is_carried(self):
+        for worst, fits in ((("@#" * 140 + "\n") * 140, False),        # every character doubled: too long for one issue, refused
+                            ("`<!--@#\u202e\x00" * 6000, True), (("x" * 279 + "\n") * 140, True)):
+            body = worst[:intake.BODY]
+            with self.subTest(body=body[:20]):
+                self.assertEqual(intake.whole(body), fits)
+                if fits:
+                    rows = [r for r in intake.issue_body("x", body, "0" * 32).split("\n")[4:] if r]
+                    want = "".join(intake.kept_chars(line).replace("`", "'") for line in body.splitlines() if intake.kept_chars(line).strip())
+                    self.assertEqual(intake.carried(rows)[0], want)
+
+    def test_a_brief_of_1000_short_lines_is_filed_and_one_more_is_refused(self):
+        self.assertTrue(intake.whole("\n".join("a line" for _ in range(intake.ROWS))))
+        self.assertFalse(intake.whole("\n".join("a line" for _ in range(intake.ROWS + 1))))
+
+    def test_the_size_refused_before_it_is_read_holds_a_whole_brief_at_its_largest(self):
+        for ascii_only in (True, False):                                  # (\ud83d\ude00 for each, or four bytes of UTF-8)
+            worst = json.dumps({"hopper": "bugs", "title": "t" * intake.TITLE, "from": "f" * 40, "id": "i" * 100, "body": "\U0001F600" * intake.BODY},
+                               ensure_ascii=ascii_only)
+            self.assertLessEqual(len(worst.encode()), intake.LARGEST)
+        self.assertEqual(intake.LARGEST, 512 * 1024)
 
     # ── the words ──────────────────────────────────────────────────────────────────────────────────────────────────
     def test_nothing_in_a_request_can_break_out_mention_link_or_forge_a_mark(self):
@@ -453,6 +585,39 @@ class Served(unittest.TestCase):
         got = (answer.status, dict(answer.getheaders()), answer.read())
         conn.close()
         return got
+
+    def test_a_body_that_trickles_in_is_cut_off_after_the_time_allowed(self):
+        import socket
+        import time
+        d = Door("test_a_good_key_opens_one_labelled_issue_carrying_the_mark_and_the_same_id_opens_none")
+        d.setUp()
+        self.addCleanup(d.doCleanups)
+        with mock.patch.object(app, "BODY_SECONDS", 0.6):
+            port = self.serve(d.door)
+            conn = socket.create_connection(("127.0.0.1", port), timeout=5)
+            self.addCleanup(conn.close)
+            conn.sendall((f"POST /api/v1/projects/{PROJECT}/requests HTTP/1.1\r\nHost: x\r\nContent-Length: 40\r\n"
+                          f"Authorization: Bearer {d.key}\r\n\r\n").encode())
+            started = time.monotonic()
+            answer = b""
+            for _ in range(20):                                          # a byte every 0.1 s: each wait is short, the whole is not
+                try:
+                    conn.sendall(b" ")
+                except OSError:
+                    break
+                time.sleep(0.1)
+                conn.settimeout(0.01)
+                try:
+                    answer += conn.recv(4096)
+                except (socket.timeout, OSError):
+                    pass
+                conn.settimeout(5)
+                if answer:
+                    break
+            if not answer:
+                answer = conn.recv(4096)
+        self.assertIn(b" 408 ", answer.split(b"\r\n", 1)[0])
+        self.assertLess(time.monotonic() - started, 1.6)
 
     def test_without_intake_the_route_answers_409_in_fixed_words(self):
         port = self.serve(None)

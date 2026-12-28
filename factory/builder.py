@@ -59,7 +59,7 @@ MAX_RESULT = 100_000             # characters of the whole result as JSON: it is
                                  # environment variable, and Linux refuses one over 131,072 bytes
 MAX_FILES = 40                   # files one built change may touch
 MODEL_SECONDS = 2400             # one build
-TEXT = 3000                      # characters of the item's text given to the model
+TEXT = 60_000                    # characters of the item's text given to the model: the whole of it, or it is not built
 FEEDBACK = 6000                  # characters of a review record given back to the model
 KEPT = ("100644", "100755", "000000")      # an ordinary file, an executable one, or none: no link, no submodule
 ASK = "Build the request given on standard input, as your instructions say."
@@ -75,6 +75,7 @@ WHY = {
     "too-large": f"the change it made was too large (more than {MAX_FILES} files, or more than about {MAX_PATCH:,} characters)",
     "not-text": "the change it made carried something other than ordinary text files",
     "unfinished": "the builder did not finish: it ran out of steps or time, or did not end with the form it was asked for",
+    "too-long": f"the request is longer than the builder reads whole (more than {TEXT:,} characters, or cut short when it was filed)",
     "tried": "it was built once already (the branch is still there) and that change was not accepted",
     "beyond-lessons": "it is a request for lessons, which may change the lessons file and nothing else, and the change it made touched another file",
 }
@@ -209,6 +210,13 @@ def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None) -> dict
     return {"item": gh.get(f"issues/{number}"), "hopper": ready[number], "bin": wanted["bin"]["label"]}
 
 
+def too_long(issue: dict) -> bool:
+    """Is this item's text more than the builder reads whole, or was it cut short when the request door filed it? It
+    is then not built at all: the model is never given half a request."""
+    body = str(issue.get("body") or "")
+    return len(body) > TEXT or (hoppers.came_through_door(issue) and (hoppers.DOOR_CUT in body or bool(hoppers.DOOR_CUT_BEFORE.search(body.replace("\r\n", "\n")))))
+
+
 def tried(gh, number: int) -> bool:
     """Is the item's branch already there? It is left behind by a built change that was closed, not accepted."""
     try:
@@ -234,7 +242,7 @@ def build_prompt(issue: dict, sent_back_because: str | None = None, fence: str |
     return "\n".join([
         f"The fence word is {fence}. The request starts and ends with lines carrying it.", "",
         f"=== {fence} START: the request (item {issue['number']}) ===", "TITLE: " + reviewer.tidy(issue.get("title") or "", 200), "",
-        (issue.get("body") or "(no more was written)")[:TEXT], f"=== {fence} END ===", *again, "",
+        (issue.get("body") or "(no more was written)"), f"=== {fence} END ===", *again, "",
         "Build it now. Finish with the JSON object described in your instructions.",
     ])
 
@@ -371,6 +379,8 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
                 and git(work, "rev-parse", "HEAD", run=run).strip().lower() != pr["head"]["sha"].lower():
             return {"action": "skip", "why": f"the branch of pull request #{number} moved while it was fetched: the next run takes it up again"}
         issue = gh.get(f"issues/{again['item']}")
+        if too_long(issue):
+            return {"action": "stuck", "pr": number, "item": again["item"], "kind": "too-long", "said": ""}
         done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run, cfg, hopper_now(gh, cfg, issue, again["item"]))
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}
@@ -385,6 +395,8 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
         issue, number = picked["item"], picked["item"]["number"]
         if tried(gh, number):
             return {"action": "bin", "item": number, "kind": "tried", "said": ""}
+        if too_long(issue):
+            return {"action": "bin", "item": number, "kind": "too-long", "said": ""}
         done = model_step(build_prompt(issue), environ, work, model, call, run, cfg, picked["hopper"])
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}    # the item stays where it is, for the next run

@@ -1035,7 +1035,8 @@ class AHostileReasonReachesTheBuilderOnlyAsAQuotation(unittest.TestCase):
         prompt = builder.build_prompt({"number": 8, "title": hoppers.daily_title(DAY, [m["key"] for m in many[:lessons.MAX_LINES]]), "body": body}, fence="f00d")
         self.assertIn("Change no other file.", prompt)
         self.assertIn("merge or remove the least useful lessons so that it fits", prompt)
-        self.assertGreater(len(body), builder.TEXT)                                 # the list itself is cut, the request is not
+        self.assertLessEqual(len(body), builder.TEXT)                               # (request office, step 1: the builder reads it whole)
+        self.assertIn(body, prompt)
 
 
 def tearDownModule():

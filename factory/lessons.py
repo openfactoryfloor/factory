@@ -195,8 +195,8 @@ def text(day: str, taken: list[dict], waiting: int, learned: dict | None, cut_sh
     """The issue's body. The code spans on lines starting `>` are the reviewers' words; every other word is this
     program's. It ends with the mark that says which send-backs it covers."""
     path = (learned or {}).get("file") or "the lessons file"
-    # The request comes first: the builder is given only the first part of an issue's text (builder.TEXT), so what
-    # to do, and any trim, must not be cut off behind a long list of reasons.
+    # The request comes first, so that what to do, and any trim, is read before a long list of reasons. (The builder
+    # is given an issue's whole text, up to builder.TEXT; an issue longer than that is not built.)
     lines = [f"**What to do.** Add at most {MOST_LESSONS} lessons to `{path}`. Each is one or two plain sentences that would have "
              "stopped more than one of the send-backs below, and ends with the numbers of the changes it came from, like (#12, #19). "
              "Do not add a lesson the file already holds. If nothing general can be learned from these send-backs, change nothing "

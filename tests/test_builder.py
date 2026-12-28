@@ -101,6 +101,41 @@ class Build(unittest.TestCase):
             self.assertEqual((result["action"], result["kind"]), ("bin", kind))
         self.assertEqual(builder.build(Site(issues=[BUG], branches=["factory/item-3"]), ENV, repo(), CFG, now=NOW, call=model())["kind"], "tried")
 
+    def test_a_long_request_is_given_to_the_model_whole(self):
+        long = "Take refunds off the total, line by line. " * 1400                  # about 59,000 characters
+        self.assertLess(len(long), builder.TEXT)
+        call = model()
+        result = builder.build(Site(issues=[issue(3, "Refund totals", ["bug"], body=long, user=ALICE)]), ENV, repo(), CFG, now=NOW, call=call)
+        self.assertEqual(result["action"], "build")
+        self.assertIn(long, call.prompt)                                    # every character, inside the fence
+
+    def test_a_request_the_door_cut_before_it_wrote_a_hidden_line_is_still_not_built(self):
+        from factory import hoppers
+        head = hoppers.DOOR + "\n<!-- factory-request 0 -->\nThis request came in through the request door.\n\n> `words`\n"
+        for old in ("> `(the rest was cut: a request shows at most 200 rows)`", "> `(the rest was too long to show here)`"):
+            with self.subTest(old=old):
+                self.assertTrue(builder.too_long({"body": head + old + "\n"}))
+                self.assertTrue(builder.too_long({"body": (head + old).replace("\n", "\r\n")}))
+                self.assertFalse(builder.too_long({"body": "Not through the door.\n" + old}))      # only in a door issue
+                self.assertFalse(builder.too_long({"body": head + "> `see " + old[3:] + " here`"}))    # only as a whole line
+
+    def test_a_request_longer_than_the_builder_reads_or_cut_short_at_the_door_is_not_built(self):
+        from factory import hoppers, intake
+        cut = intake.issue_body("example-form", "\n".join(f"line {n}" for n in range(intake.ROWS + 5)))
+        self.assertIn(hoppers.DOOR_CUT, cut)
+        too_long = intake.issue_body("example-form", ("@#" * 140 + "\n") * 400)
+        self.assertIn("the rest was too long to show here", too_long)
+        for body in ("x" * (builder.TEXT + 1), cut, too_long):
+            call = model()
+            result = builder.build(Site(issues=[issue(3, "Refund totals", ["bug", "factory-go"], body=body, user=ALICE)]), ENV, repo(), CFG, now=NOW, call=call)
+            with self.subTest(body=body[:40]):
+                self.assertEqual((result["action"], result["kind"]), ("bin", "too-long"))
+                self.assertFalse(hasattr(call, "prompt"))                   # the model was never asked
+        self.assertIn("longer than the builder reads whole", builder.why("too-long", CFG))
+        typed = builder.build(Site(issues=[issue(3, "Refund totals", ["bug"], body="I copied " + hoppers.DOOR_CUT + " into my words.", user=ALICE)]),
+                              ENV, repo(), CFG, now=NOW, call=model())
+        self.assertEqual(typed["action"], "build")                          # (the door's words count only in the door's own issue)
+
     def test_a_build_spent_for_nothing_goes_to_the_bin_and_only_one_that_cost_nothing_is_tried_again(self):
         # Out of steps or time, no form at the end, a result carrying the credential: a build was spent.
         for call in (model(reviewer.ReviewerError("The model did not answer in time")), model("not a form"), model({**FORM, "title": "sk-secret-credential"})):
@@ -276,6 +311,14 @@ class TakenUpAgain(unittest.TestCase):
             result, fetched = self.build(gh)
             self.assertEqual((result["action"], fetched), ("skip", []))
             self.assertIn("in progress already", result["why"])
+
+    def test_a_change_taken_up_again_whose_request_is_too_long_is_marked_for_a_person_not_rebuilt(self):
+        gh = Again(built_pr(), failed=["tests"])
+        gh.open_issues = [{**BUG, "body": "x" * (builder.TEXT + 1)}]
+        call = model()
+        result, fetched = self.build(gh, call)
+        self.assertEqual((result["action"], result["pr"], result["kind"]), ("stuck", 60, "too-long"))
+        self.assertFalse(hasattr(call, "prompt"))                          # the model was never asked
 
     def test_a_try_that_comes_to_nothing_marks_the_change_for_a_person_and_is_not_repeated(self):
         result, _ = self.build(Again(built_pr(), failed=["tests"]), model({**FORM, "built": False, "why_not": "I cannot see why it fails."}))

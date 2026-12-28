@@ -205,6 +205,12 @@ def hopper_of(issue: dict, wanted: dict | None) -> dict | None:
 
 DOOR = "<!-- factory-request-door -->"
 DOOR_SEEN = re.compile(r"<!--\s*factory-request-door\b", re.I)
+DOOR_CUT = "<!-- factory-request-cut -->"     # the door's hidden line where it had to cut a request (intake.py): the builder never
+                                                # builds an item that carries it. A request's own words cannot make it: the door breaks
+                                                # every "<!--" in them
+# The rows the door wrote where it cut a request before it had that hidden line (up to 0.125): still read as a cut, but
+# only as whole lines, in an issue that came through the door.
+DOOR_CUT_BEFORE = re.compile(r"^> `\(the rest was (?:cut: a request shows at most [0-9]+ rows|too long to show here)\)`$", re.M)
 
 
 def came_through_door(issue: dict) -> bool:

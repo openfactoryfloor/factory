@@ -32,7 +32,8 @@ THE CHECKS, IN ORDER, so that a caller without a valid key learns nothing about 
     3. the key: one of this project's (401, identical for a wrong key, another project's key, an unknown project and
        a malformed header; past FLOOD refusals a minute, 429)
     4. the key's allowance, PER_HOUR an hour (429, with Retry-After)
-    5. what was sent (400)
+    5. what was sent (400). (The body itself is read just before 4, outside the door's one-at-a-time lock, so that a
+       slow sender with a key holds up nobody else; it is at most LARGEST bytes, as it said before anything was read.)
     6. asked before, by the same key with the same id: the issue opened then (200)
     7. the hopper (404), the project archived (409), the factory file (409)
     8. the issue (201); GitHub refused (502); not known whether it was opened (504)
@@ -68,21 +69,25 @@ HOPPER_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")
 KEYS = "intake-keys.json"
 STATE = "intake-state.json"
-LARGEST = 16 * 1024              # bytes of a request's body, refused before it is read
+LARGEST = 512 * 1024             # bytes of a request's body, refused before it is read: room for BODY characters at their largest
+                                 # (an emoji sent as JSON's two escapes is 12 bytes)
 TITLE = 200                      # characters of a title, on one line
-BODY = 8000                      # characters of a body
-LINE = 280                       # characters of one quoted row: a longer line is cut into rows
-ROWS = 200                       # rows quoted at most
+BODY = 40_000                    # characters of a body (a brief); one that would not fit whole once quoted is refused too
+LINE = 280                       # characters of a line in one quoted row, as the guide counts them: a longer line takes more rows
+ROWS = 1000                      # rows quoted at most
 WHOLE = 60_000                   # characters of the whole issue body at most: GitHub takes 65,536, so the mark is never cut off
 PER_HOUR = 30                    # requests one key may make in an hour
 FLOOD = 60                       # refused keys in a minute, after which a refusal is a 429 (only so that nothing is flooded)
 DUMMY = hashlib.sha256(b"not a key").hexdigest()
 KEPT_DAYS = 90                   # an id is remembered this long; a key's ids go when it is revoked
+CUT = hoppers.DOOR_CUT            # the door's hidden line where it had to cut a request (the builder reads it too)
+ROW_MOST = 300                   # characters inside one quoted row, after the quoting's own breaks
 
 HOSTED = (409, {"error": "Requests cannot be filed on a hosted floor yet: it has no access of its own to open them with."})
 OFF = (409, {"error": "This server only looks: it was not started to take requests (--intake)."})
 BAD_KEY = (401, {"error": "This key is not one this project accepts."})
 TOO_LARGE = (413, {"error": "The request is too large, or does not say its size."})
+SLOW = (408, {"error": "The request's body did not all arrive in time, so nothing was opened. Send it again."})
 FLOODED = (429, {"error": "Too many refused requests. Try again in a minute."})
 NO_HOPPER = (404, {"error": "No such hopper."})
 ARCHIVED = (409, {"error": "The project is archived on GitHub: it takes no requests."})
@@ -151,21 +156,67 @@ def revoke(place, label: str) -> bool:
 
 
 # ── the request's words ────────────────────────────────────────────────────────────────────────────────────────────
+BREAK = "\u200b"                  # the quoting's own hidden break: after every @ and #, and inside every "<!--"
+
+
+def kept_chars(line: str) -> str:
+    """A line as the door keeps it: control and right-to-left characters, and the quoting's own break character,
+    dropped; everything else, spaces and tabs included, as it was."""
+    return "".join(ch for ch in line if (ch.isprintable() or ch == "\t") and ch != BREAK)
+
+
+def broken(line: str) -> list[str]:
+    """One kept line as the pieces the quoting writes, one for each of its characters: a backtick becomes an
+    apostrophe (so that no row can close its code span); @ and # carry a hidden break after them (no mention, no
+    issue link); and every "<!--" a hidden break inside it (no mark, no comment). Nothing else is changed: spaces,
+    indentation and tabs are kept."""
+    out = []
+    for i, ch in enumerate(line):
+        if ch == "`":
+            out.append("'")
+        elif ch in "@#":
+            out.append(ch + BREAK)
+        elif ch == "<" and line[i + 1:i + 4] == "!--":
+            out.append("<" + BREAK)
+        else:
+            out.append(ch)
+    return out
+
+
 def quoted(text: str) -> list[str]:
-    """Somebody's body as quoted rows, each one a Markdown code span (leftovers.plain): nothing in it is acted on.
-    No row can close the quote, open a fence, an HTML comment or a mark, mention anybody or link an issue."""
-    rows, every = [], str(text).splitlines()
-    for line in every[:ROWS]:
-        line = "".join(ch for ch in line if ch.isprintable() or ch == "\t")
+    """Somebody's body as quoted rows, each one a Markdown code span: nothing in it is acted on. No row can close the
+    quote, open a fence, an HTML comment or a mark, mention anybody or link an issue. A line longer than one row
+    takes as many rows as it needs, each at most ROW_MOST characters inside, never splitting one character's
+    quoting; nothing is dropped but what `kept_chars` drops. More than ROWS rows: the first ROWS, and the door's hidden
+    cut line, so that the builder never builds it (the door refuses such a request before this: `whole`)."""
+    rows = []
+    for line in str(text).splitlines():
+        line = kept_chars(line)
         if not line.strip():
             rows.append(">")
             continue
-        while line and len(rows) < ROWS:
-            rows.append("> " + leftovers.plain(line[:LINE]))
-            line = line[LINE:]
-    if len(every) > ROWS or len(rows) > ROWS:
-        return rows[:ROWS] + ["> `(the rest was cut: a request shows at most 200 rows)`"]
+        row = ""
+        for piece in broken(line):
+            if len(row) + len(piece) > ROW_MOST:
+                rows.append("> `" + row + "`")
+                row = ""
+            row += piece
+        rows.append("> `" + row + "`")
+    if len(rows) > ROWS:
+        return rows[:ROWS] + [CUT, f"> `(the rest was cut: a request shows at most {ROWS} rows)`"]
     return rows
+
+
+def carried(rows: list[str]) -> tuple[str, int]:
+    """What quoted rows carry, read back: (every character of the non-empty rows in order, with the quoting's own
+    breaks taken out, the number of empty rows)."""
+    text, empty = [], 0
+    for row in rows:
+        if row == ">":
+            empty += 1
+        elif row.startswith("> `") and row.endswith("`") and len(row) >= 4:
+            text.append(row[3:-1].replace(BREAK, ""))
+    return "".join(text), empty
 
 
 def request_token(key_hash: str, request_id: str) -> str:
@@ -195,11 +246,26 @@ def issue_body(source: str, body: str, token: str = "") -> str:
     rows = quoted(body) if body.strip() else ["> `(nothing more was said)`"]
     for n, row in enumerate(rows):
         if size + len(row) + 1 > WHOLE - 80:
-            lines.append("> `(the rest was too long to show here)`")
+            lines += [CUT, "> `(the rest was too long to show here)`"]
             break
         lines.append(row)
         size += len(row) + 1
     return "\n".join(lines) + "\n"
+
+
+def whole(body: str) -> bool:
+    """Would this body be quoted whole? Judged on what the issue's rows actually carry, read back (`carried`): every
+    kept character of every line present, in order, with a backtick shown as an apostrophe, and one empty row for
+    each line of nothing but spaces. A brief is refused rather than filed short: the builder never builds half."""
+    text = issue_body("x" * 40, body, "0" * 32)
+    if CUT in text:
+        return False
+    rows = text.split("\n", 4)[4].split("\n") if text.count("\n") >= 4 else []
+    got_text, got_empty = carried([r for r in rows if r])
+    lines = [kept_chars(line) for line in str(body).splitlines()]
+    want_text = "".join(line.replace("`", "'") for line in lines if line.strip())
+    want_empty = sum(1 for line in lines if not line.strip())
+    return got_text == want_text and got_empty == want_empty
 
 
 def issue_title(title: str) -> str:
@@ -218,8 +284,13 @@ def well_formed(sent) -> tuple[dict | None, str]:
     title = " ".join(sent["title"].split())
     if not title or len(title) > TITLE:
         return None, f"`title` is one line of 1 to {TITLE} characters."
-    if len(sent.get("body", "")) > BODY:
-        return None, f"`body` is {BODY} characters at most."
+    body = sent.get("body", "")
+    if len(body) > BODY:
+        return None, f"A brief is {BODY:,} characters at most; this one is {len(body):,}. Send a shorter one."
+    if body.strip() and not whole(body):
+        return None, (f"A brief must fit whole in one GitHub issue once it is quoted: at most {ROWS:,} rows of up to {LINE} characters each "
+                      f"(a longer line, or one with many @ or #, takes more than one), and {BODY:,} characters. This one would not fit, so it "
+                      "was not filed. Send a shorter one.")
     if not SOURCE.fullmatch(sent["from"].strip()):
         return None, "`from` is a short name: letters, digits, spaces, `.`, `_` and `-`, 40 at most."
     if not REQUEST_ID.fullmatch(sent["id"]):
@@ -263,7 +334,25 @@ class Door:
         matched = next((k for k in keys if hmac.compare_digest(presented, k["hash"])), None)
         if not given or matched is None or str(path_project).lower() != self.project.lower():
             return (*(FLOODED if self._flooded() else BAD_KEY), (("WWW-Authenticate", 'Bearer realm="requests"'),))
+        # The body is read here, before the door's one-at-a-time lock is taken, so that one slow sender (with a key; at
+        # most LARGEST bytes, which it said before anything was read) holds up nobody else.
+        # The hour's allowance first, so that a key past it has nothing read; asked again under the lock below.
+        past = self._this_hour(read_json(self.place, STATE), matched["hash"], self.clock())
+        if len(past) >= PER_HOUR:
+            return 429, ALLOWANCE, (("Retry-After", str(max(1, int(3600 - (self.clock() - min(past))) + 1))),)
+        # The server gives reading it a time limit (app.py: BODY_SECONDS); one that runs out is a refusal here.
+        try:
+            raw = read(length) or b"null"
+        except TimeoutError:
+            return (*SLOW, ())
+        except OSError:
+            return 400, {"error": "The request is not JSON."}, ()
         with self.lock:
+            # The keys read again, now: one revoked while the body was on its way is refused, as any wrong key is.
+            keys = keys_of(self.place)
+            matched = next((k for k in keys if hmac.compare_digest(presented, k["hash"])), None)
+            if matched is None:
+                return (*BAD_KEY, (("WWW-Authenticate", 'Bearer realm="requests"'),))
             state = read_json(self.place, STATE)
             now = self.clock()
             counts = {k: [t for t in v if isinstance(t, (int, float)) and now - t < 3600] for k, v in (state.get("counts") or {}).items() if isinstance(v, list)}
@@ -274,7 +363,7 @@ class Door:
             state["counts"] = counts
             self._keep(state)
             try:
-                sent = json.loads(read(length) or b"null")
+                sent = json.loads(raw)
             except (ValueError, UnicodeDecodeError, RecursionError):
                 return 400, {"error": "The request is not JSON."}, ()
             asked, why = well_formed(sent)
@@ -358,6 +447,11 @@ class Door:
             except Exception:                            # noqa: BLE001 - the issue is open; the history is a picture of it
                 pass
             return 201, {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", **({} if checked else {"mark_checked": False})}, ()
+
+    @staticmethod
+    def _this_hour(state: dict, key_hash: str, now: float) -> list:
+        held = (state.get("counts") or {}).get(key_hash) if isinstance(state.get("counts"), dict) else None
+        return [t for t in held if isinstance(t, (int, float)) and now - t < 3600] if isinstance(held, list) else []
 
     @staticmethod
     def _tidy(state: dict, keys: list[dict], now: float) -> dict:

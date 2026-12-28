@@ -480,6 +480,14 @@ class Door(unittest.TestCase):
             self.assertIn("second", out.getvalue())
             self.assertEqual([k["label"] for k in intake.keys_of(intake.place_for(PROJECT))], ["second"])
 
+    def test_a_line_that_reads_exactly_like_an_old_cut_row_is_refused_with_that_reason(self):
+        for line in ("(the rest was too long to show here)", "(the rest was cut: a request shows at most 200 rows)"):
+            with self.subTest(line=line):
+                asked, why = intake.well_formed(Door.good(body="Please fix the export.\n" + line + "\nThanks."))
+                self.assertIsNone(asked)
+                self.assertIn("reads exactly like the words earlier versions of the door wrote", why)
+        self.assertIsNotNone(intake.well_formed(Door.good(body="It said (the rest was too long to show here) in the middle."))[0])
+
     def test_a_brief_that_names_the_doors_cut_is_filed_and_built_as_usual(self):
         body = "When the door has to cut a request it writes " + intake.CUT + " and the words (the rest was too long to show here)."
         self.assertTrue(intake.whole(body))
@@ -713,6 +721,32 @@ class TheDaysAllowance(unittest.TestCase):
         self.assertEqual(self.projects.hubs[PROJECT].opened, [])
         self.assertEqual(self.ask(self.good(id="w-after"))[0], 201)    # written again: the door works again
 
+    def test_a_state_that_cannot_be_read_or_understood_opens_nothing_and_is_not_written_over(self):
+        self.assertEqual(self.ask(self.good(id="first"))[0], 201)          # (there is a state now)
+        path = pathlib.Path(self.dir.name)
+        found = [f for f in path.rglob(intake.STATE)]
+        self.assertEqual(len(found), 1)
+        for bad in (b"{not json", b"[1, 2]", b"\xff\xfe"):
+            with self.subTest(bad=bad):
+                found[0].write_bytes(bad)
+                hub = self.projects.hubs[PROJECT]
+                opened, asked = len(hub.opened), len(getattr(hub, "asked", []))
+                self.assertEqual(self.ask(self.good(id="x"))[:2], intake.UNSAVED)
+                self.assertEqual((len(hub.opened), len(getattr(hub, "asked", []))), (opened, asked))
+                self.assertEqual(found[0].read_bytes(), bad)                # left as it was
+        real = self.place.load
+
+        def unreadable(name):
+            if name == intake.STATE:
+                raise keep.KeepError("cannot be read")
+            return real(name)
+        found[0].write_text("{}")
+        with mock.patch.object(self.place, "load", unreadable):
+            self.assertEqual(self.ask(self.good(id="y"))[:2], intake.UNSAVED)
+        self.assertEqual(found[0].read_text(), "{}")
+        found[0].unlink()                                                    # none at all: a first run, as ever
+        self.assertEqual(self.ask(self.good(id="z"))[0], 201)
+
     def test_the_record_written_before_github_is_asked_must_be_written(self):
         real, saves = self.place.save, []
 
@@ -778,6 +812,23 @@ class Served(unittest.TestCase):
         got = (answer.status, dict(answer.getheaders()), answer.read())
         conn.close()
         return got
+
+    def test_a_sender_that_sends_no_body_at_all_is_cut_off(self):
+        import socket
+        import time
+        d = Door("test_a_good_key_opens_one_labelled_issue_carrying_the_mark_and_the_same_id_opens_none")
+        d.setUp()
+        self.addCleanup(d.doCleanups)
+        with mock.patch.object(app, "BODY_SECONDS", 0.5):
+            port = self.serve(d.door)
+            conn = socket.create_connection(("127.0.0.1", port), timeout=5)
+            self.addCleanup(conn.close)
+            started = time.monotonic()
+            conn.sendall((f"POST /api/v1/projects/{PROJECT}/requests HTTP/1.1\r\nHost: x\r\nContent-Length: 40\r\n"
+                          f"Authorization: Bearer {d.key}\r\n\r\n").encode())             # and then nothing
+            answer = conn.recv(4096)
+        self.assertIn(b" 408 ", answer.split(b"\r\n", 1)[0])
+        self.assertLess(time.monotonic() - started, 1.5)
 
     def test_a_body_that_trickles_in_is_cut_off_after_the_time_allowed(self):
         import socket

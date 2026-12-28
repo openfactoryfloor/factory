@@ -104,7 +104,7 @@ REFUSED = (502, {"error": "GitHub refused to open the issue, so nothing was open
 NOT_KNOWN = (504, {"error": "GitHub did not answer in time: it is not known whether the issue was opened. Look on GitHub before asking again."})
 ALLOWANCE = {"error": "This key has made its allowance of requests for the hour. Try again later."}
 PER_DAY_ALLOWANCE = {"error": "This key has made its allowance of requests for the day. Try again later."}
-UNSAVED = (503, {"error": "The request door cannot write down what it is asked just now, so it opened nothing. Try again shortly."})
+UNSAVED = (503, {"error": "The request door cannot read or write down what it keeps just now, so it opened nothing. Try again shortly."})
 
 
 class IntakeError(Exception):
@@ -119,6 +119,23 @@ def hashed(key: str) -> str:
 def place_for(project: str, where: str | None = None, environ=os.environ):
     """Where a project's keys and the door's memory are kept: the place --keep names, or this machine's cache."""
     return keep.under(keep.keeper(where, environ) if where else keep.Files(kept.cache_dir(environ)), project)
+
+
+def read_state(place) -> dict | None:
+    """What the door remembers (STATE), read strictly: {} when there is none yet (a first run), None when it is there
+    but cannot be read or understood. Then nothing is checked, counted or saved: read as empty, the allowances
+    would start again from nothing, and the next save would write over what was kept."""
+    try:
+        text = place.load(STATE)
+    except (keep.KeepError, OSError):
+        return None
+    if not text:
+        return {} if text is None else None
+    try:
+        held = json.loads(text)
+    except ValueError:
+        return None
+    return held if isinstance(held, dict) else None
 
 
 def read_json(place, name: str) -> dict:
@@ -333,6 +350,9 @@ def well_formed(sent) -> tuple[dict | None, str]:
         return None, (f"A brief must fit whole in one GitHub issue once it is quoted: at most {ROWS:,} rows of up to {LINE} characters each "
                       f"(a longer line, or one with many @ or #, takes more than one), and {BODY:,} characters. This one would not fit, so it "
                       "was not filed. Send a shorter one.")
+    if body.strip() and any(hoppers.DOOR_CUT_BEFORE.fullmatch(row) for row in quoted(body)):
+        return None, ("A line of this brief reads exactly like the words earlier versions of the door wrote where they cut a request, such as "
+                      "\"(the rest was too long to show here)\", and the builder would take it as cut and not build it. Reword that line.")
     if not SOURCE.fullmatch(sent["from"].strip()):
         return None, "`from` is a short name: letters, digits, spaces, `.`, `_` and `-`, 40 at most."
     if not REQUEST_ID.fullmatch(sent["id"]):
@@ -379,7 +399,9 @@ class Door:
         # The allowances first, under the door's lock: a key past either has nothing read, and the request is counted
         # and written down before the body is read (nothing is read or opened when it cannot be written down).
         with self.lock:
-            state = read_json(self.place, STATE)
+            state = read_state(self.place)
+            if state is None:
+                return (*UNSAVED, (("Retry-After", "60"),))
             now = self.clock()
             counts = {k: [t for t in v if isinstance(t, (int, float)) and now - t < 3600] for k, v in (state.get("counts") or {}).items() if isinstance(v, list)}
             mine = counts.get(matched["hash"], [])
@@ -409,7 +431,9 @@ class Door:
             matched = next((k for k in keys if hmac.compare_digest(presented, k["hash"])), None)
             if matched is None:
                 return (*BAD_KEY, (("WWW-Authenticate", 'Bearer realm="requests"'),))
-            state = read_json(self.place, STATE)
+            state = read_state(self.place)
+            if state is None:
+                return (*UNSAVED, (("Retry-After", "60"),))
             now = self.clock()
             # The day's allowance asked again: another request of this key may have been filed while this body arrived.
             refused_today = self._past_today(state, matched, now)

@@ -10,6 +10,7 @@ import urllib.error
 import yaml
 
 from factory import update_ask
+import made_up_http as httperror
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ADDRESS = "https://updates.example.com/update-ask"
@@ -70,7 +71,7 @@ class TheAsk(unittest.TestCase):
         self.assertNotIn(IDENTITY, said.replace("::add-mask::" + IDENTITY, ""))
 
     def test_anything_but_opened_says_nothing_and_never_fails(self):
-        cases = {"no": Opener((200, b'{"update":"none"}')), "refused": Opener(refuse=urllib.error.HTTPError(ADDRESS, 403, "no", None, io.BytesIO(b"{}"))),
+        cases = {"no": Opener((200, b'{"update":"none"}')), "refused": Opener(refuse=httperror.HTTPError(ADDRESS, 403, "no", None, io.BytesIO(b"{}"))),
                  "not json": Opener((200, b"<html>")), "unreached": Opener(refuse=TimeoutError()), "other status": Opener((202, b'{"update":"opened"}')),
                  "more": Opener((200, b'{"update":"opened","token":"ghs_x"}'))}
         for name, opener in cases.items():

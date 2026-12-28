@@ -5,6 +5,7 @@ import unittest
 import urllib.error
 
 from factory import config, hoppers, release, status
+import made_up_http as httperror
 from test_events import RULES, pull
 from test_events import status as gate_status
 from test_status import FINDINGS, NOW, Hub
@@ -218,7 +219,7 @@ class InTheReport(unittest.TestCase):
         self.assertIn("The factory file's hoppers cannot be used:", broken)
 
     def test_github_not_answering_costs_only_this_part(self):
-        gh = Shop(issues=urllib.error.HTTPError("u", 502, "x", {}, io.BytesIO(b"")))
+        gh = Shop(issues=httperror.HTTPError("u", 502, "x", {}, io.BytesIO(b"")))
         found = report(gh)
         self.assertIsNone(found["hoppers"])
         self.assertIn("What is waiting in the hoppers could not be read.", status.render(found))

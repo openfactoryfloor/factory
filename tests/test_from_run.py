@@ -1,5 +1,6 @@
 """The gate, the reviewer and the leftovers started by `workflow_run`: which pull request the finished run was about is
 found through the API from what GitHub put in the event, and nothing the run itself made or said is believed."""
+import pathlib
 import contextlib
 import io
 import json
@@ -160,7 +161,7 @@ class Command(unittest.TestCase):
         out = io.StringIO()
         with started_by(event, name) as env, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = from_run.main(list(argv), env, gh)
-            said = open(env["GITHUB_OUTPUT"], encoding="utf-8").read() if os.path.exists(env["GITHUB_OUTPUT"]) else ""
+            said = pathlib.Path(env["GITHUB_OUTPUT"]).read_text(encoding="utf-8") if os.path.exists(env["GITHUB_OUTPUT"]) else ""
         return code, said, out.getvalue()
 
     def test_one_pull_request_is_handed_on_by_its_number(self):

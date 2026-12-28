@@ -7,6 +7,8 @@ is refused, as is one that is used and not given. It can be told to refuse, fail
 at all, for everything or for one kind of request. `Bucket` is S3 with its conditions (`If-Match`,
 `If-None-Match`)."""
 import hashlib
+
+import made_up_http as httperror
 import io
 import json
 import re
@@ -133,7 +135,7 @@ class Table:
         self.before = None           # called with (operation, name) before each request is done: to make things happen in between
 
     def no(self, req, code, kind):
-        return urllib.error.HTTPError(req.full_url, code, "no", {}, io.BytesIO(json.dumps({"__type": "com.amazonaws.dynamodb.v20120810#" + kind,
+        return httperror.HTTPError(req.full_url, code, "no", {}, io.BytesIO(json.dumps({"__type": "com.amazonaws.dynamodb.v20120810#" + kind,
                                                                                            "message": f"{AWS_WORDS}: {ACCESS['secret']}"}).encode()))
 
     def reads(self):
@@ -177,7 +179,7 @@ class Table:
             with self.lock:
                 return Resp(getattr(self, "_" + target)(name, body))
         except Invalid as e:
-            raise urllib.error.HTTPError(req.full_url, 400, "no", {}, io.BytesIO(json.dumps({"__type": "com.amazon.coral.validate#ValidationException", "message": str(e)}).encode()))
+            raise httperror.HTTPError(req.full_url, 400, "no", {}, io.BytesIO(json.dumps({"__type": "com.amazon.coral.validate#ValidationException", "message": str(e)}).encode()))
         except KeyError:
             raise self.no(req, 400, "ConditionalCheckFailedException") from None
 
@@ -272,8 +274,8 @@ class Bucket:
         if self.how is not None and (self.only is None or method in self.only):
             if self.how == "down":
                 raise urllib.error.URLError("no route, and " + ACCESS["secret"])
-            raise urllib.error.HTTPError(req.full_url, self.how, "no", {}, io.BytesIO(AWS_WORDS.encode()))
-        no = lambda code: urllib.error.HTTPError(req.full_url, code, "no", {}, io.BytesIO(b""))      # noqa: E731
+            raise httperror.HTTPError(req.full_url, self.how, "no", {}, io.BytesIO(AWS_WORDS.encode()))
+        no = lambda code: httperror.HTTPError(req.full_url, code, "no", {}, io.BytesIO(b""))      # noqa: E731
         with self.lock:
             there = self.held.get(url.path)
             if method == "GET":
@@ -319,7 +321,7 @@ class Secrets:
         if how is None and body["SecretId"] not in self.held:
             how = "ResourceNotFoundException"
         if how is not None:
-            raise urllib.error.HTTPError(req.full_url, 500 if how == "InternalServiceError" else 400, "no", {}, io.BytesIO(json.dumps(
+            raise httperror.HTTPError(req.full_url, 500 if how == "InternalServiceError" else 400, "no", {}, io.BytesIO(json.dumps(
                 {"__type": how, "Message": f"{AWS_WORDS}: {' '.join(str(v) for v in self.held.values())}"}).encode()))
         value = self.held[body["SecretId"]]
         return Resp({"ARN": "arn:aws:secretsmanager:eu-west-2:123456789012:secret:made-up-AbCdEf", "Name": "made-up", "VersionId": "made-up",
@@ -348,6 +350,6 @@ class Functions:
         if how == "down":
             raise urllib.error.URLError("no route, and " + ACCESS["secret"])
         if how is not None:
-            raise urllib.error.HTTPError(req.full_url, how, "no", {}, io.BytesIO(json.dumps({"Message": f"{AWS_WORDS}: {ACCESS['secret']}"}).encode()))
+            raise httperror.HTTPError(req.full_url, how, "no", {}, io.BytesIO(json.dumps({"Message": f"{AWS_WORDS}: {ACCESS['secret']}"}).encode()))
         self.invoked.append((found.group(1), json.loads(req.data), timeout))
         return Resp(b"", status=202)

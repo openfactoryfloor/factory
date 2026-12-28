@@ -11,6 +11,7 @@ import urllib.error
 from unittest import mock
 
 from factory import batch, config, events, release, release_gate as rg, risk
+import made_up_http as httperror
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 UTC = datetime.timezone.utc
@@ -458,7 +459,7 @@ class Start(unittest.TestCase):
     def test_a_persons_start_and_a_line_without_the_block_ask_github_nothing_more(self):
         for rules_text, over, reason in ((rules("    batch: {}\n"), {"EVENT": "workflow_dispatch", "TYPED": "release"}, batch.PERSON),
                                          (BASE, {}, batch.OFF)):
-            gh = StartHub(rules_text, runs=urllib.error.HTTPError("u", 500, "x", {}, io.BytesIO(b"")))
+            gh = StartHub(rules_text, runs=httperror.HTTPError("u", 500, "x", {}, io.BytesIO(b"")))
             self.assertEqual(self.go(gh, now="2026-12-06T03:00:00Z", **over)[1], {"staging": "true", "release": "true", "reason": reason})
             self.assertEqual(gh.asked, [])
 
@@ -468,7 +469,7 @@ class Start(unittest.TestCase):
         self.assertEqual(self.go(StartHub(rules(hours)), now="2026-12-04T17:00:00Z")[1]["release"], "true")
 
     def test_what_cannot_be_worked_out_starts_the_release_for_the_gate_to_judge(self):
-        broken = urllib.error.HTTPError("u", 502, "x", {}, io.BytesIO(b""))
+        broken = httperror.HTTPError("u", 502, "x", {}, io.BytesIO(b""))
         cases = {"no release in view": dict(runs=[run_of(LAST, 77)], jobs={77: []}),
                  "the runs cannot be read": dict(runs=broken),
                  "a run is missing": dict(runs=[run_of(LAST, 75)], jobs={75: GO}, this_number=77)}

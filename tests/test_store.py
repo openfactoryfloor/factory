@@ -13,6 +13,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import made_up_aws  # noqa: E402
 from factory import keep, signin, store  # noqa: E402
+import made_up_http as httperror
 
 T0 = 1_800_000_000.0
 
@@ -244,7 +245,7 @@ class InDynamoDB(Promises, unittest.TestCase):
         self.assertIs(store.Dynamo("factory-floor", "eu-west-2").opener, signin.straight)
 
         def elsewhere(req, timeout):
-            raise urllib.error.HTTPError(req.full_url, 307, "go there", {"Location": "https://elsewhere.example.com/"}, None)
+            raise httperror.HTTPError(req.full_url, 307, "go there", {"Location": "https://elsewhere.example.com/"}, None)
         with self.assertRaises(store.Unreachable):
             store.Dynamo("factory-floor", "eu-west-2", access=lambda: made_up_aws.ACCESS, opener=elsewhere).get("a/thing")
 

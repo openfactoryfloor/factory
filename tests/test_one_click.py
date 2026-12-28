@@ -15,6 +15,7 @@ import urllib.request
 from unittest import mock
 
 from factory import app, signin
+import made_up_http as httperror
 
 SECRET_MARK = "made-up-client-secret-0123456789abcdef"
 TOKEN_MARK = "ghu_MADEUPTOKEN"
@@ -118,7 +119,7 @@ class TheWebFlow(unittest.TestCase):
 
     def test_what_goes_wrong_is_said_without_the_secret_the_code_or_githubs_answer_in_it(self):
         def refused(req, timeout):
-            raise urllib.error.HTTPError(req.full_url, 401, SECRET_MARK, {}, io.BytesIO((SECRET_MARK + TOKEN_MARK).encode()))
+            raise httperror.HTTPError(req.full_url, 401, SECRET_MARK, {}, io.BytesIO((SECRET_MARK + TOKEN_MARK).encode()))
 
         def down(req, timeout):
             raise urllib.error.URLError(SECRET_MARK)
@@ -348,7 +349,7 @@ class OneClick(unittest.TestCase):
             asked = len(self.gh.asked)
             self.assertEqual(self.signins.came_back(held, shown["state"], no_code)[0], "refused", no_code)
             self.assertEqual(len(self.gh.asked), asked)                         # nothing that is not a code is sent to GitHub
-        for wrong in (urllib.error.URLError("down"), urllib.error.HTTPError("u", 500, SECRET_MARK, {}, None), RuntimeError(SECRET_MARK)):
+        for wrong in (urllib.error.URLError("down"), httperror.HTTPError("u", 500, SECRET_MARK, {}, None), RuntimeError(SECRET_MARK)):
             held, shown = self.begun()
             self.gh.answers = [wrong]
             self.assertEqual(self.signins.came_back(held, shown["state"], "the-code"), ("unreachable", None, None))
@@ -550,7 +551,7 @@ class Going(unittest.TestCase):
         def github(req, timeout=60):
             sent.append(req.get_header("Authorization"))
             if req.get_header("Authorization") != "Bearer new":
-                raise urllib.error.HTTPError(req.full_url, 401, "Bad credentials", {}, None)
+                raise httperror.HTTPError(req.full_url, 401, "Bad credentials", {}, None)
             return "the answer"
         ask = lambda: app.Renewing(github, person)(urllib.request.Request("https://api.github.com/x", headers={"Authorization": "Bearer old"}))      # noqa: E731
         with self.assertRaises(urllib.error.HTTPError):                         # nobody to renew it: GitHub's no is the answer
@@ -568,7 +569,7 @@ class Going(unittest.TestCase):
         self.assertEqual((asked, sent[3:]), (["old"], ["Bearer old", "Bearer new"]))
 
         def failing(req, timeout=60):
-            raise urllib.error.HTTPError(req.full_url, 403, "no", {}, None)
+            raise httperror.HTTPError(req.full_url, 403, "no", {}, None)
         with self.assertRaises(urllib.error.HTTPError):                         # any other refusal is not a reason to renew
             app.Renewing(failing, person)(urllib.request.Request("https://api.github.com/x", headers={"Authorization": "Bearer old"}))
         self.assertEqual(asked, ["old"])
@@ -904,7 +905,7 @@ class OverTheWire(unittest.TestCase):
             self.gh.answers = [pair("B")]
             self.ask("GET", "/api/v1/me", cookies=[mine])
             self.now[0] += 28800
-            self.gh.answers = [urllib.error.HTTPError("u", 500, SECRET_MARK, {}, io.BytesIO(SECRET_MARK.encode()))]
+            self.gh.answers = [httperror.HTTPError("u", 500, SECRET_MARK, {}, io.BytesIO(SECRET_MARK.encode()))]
             self.ask("GET", "/api/v1/me", cookies=[mine])
             self.now[0] += app.RENEW_AGAIN + 1
             self.gh.answers = [{"error": "bad_refresh_token", "error_description": SECRET_MARK}]

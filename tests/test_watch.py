@@ -1,3 +1,4 @@
+import pathlib
 import contextlib
 import io
 import os
@@ -115,7 +116,7 @@ class Whole(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = watch.main(["--line", "api", "--check", "check-live", *more], env, look, clock, clock.sleep, gh)
-            summary = open(env["GITHUB_STEP_SUMMARY"]).read() if os.path.exists(env["GITHUB_STEP_SUMMARY"]) else ""
+            summary = pathlib.Path(env["GITHUB_STEP_SUMMARY"]).read_text() if os.path.exists(env["GITHUB_STEP_SUMMARY"]) else ""
         return code, gh, out.getvalue() + err.getvalue(), summary
 
     def test_well_writes_nothing_and_passes(self):

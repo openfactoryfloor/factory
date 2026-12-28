@@ -14,6 +14,7 @@ import urllib.error
 from unittest import mock
 
 from factory import app, config, hoppers, intake, keep
+import made_up_http as httperror
 from test_hoppers import RULED
 
 PROJECT = "example-org/web-app"
@@ -205,7 +206,7 @@ class Door(unittest.TestCase):
 
     def test_refusals_from_the_project(self):
         self.assertEqual(self.ask(projects=Projects(Hub(archived=True)))[:2], intake.ARCHIVED)
-        self.assertEqual(self.ask(self.good(id="g"), projects=Projects(Hub(refuse=urllib.error.HTTPError("u", 403, "no", {}, io.BytesIO(b"")))))[:2], intake.REFUSED)
+        self.assertEqual(self.ask(self.good(id="g"), projects=Projects(Hub(refuse=httperror.HTTPError("u", 403, "no", {}, io.BytesIO(b"")))))[:2], intake.REFUSED)
         self.assertEqual(self.ask(self.good(id="h"), projects=Projects(Hub(refuse=urllib.error.URLError("down"))))[:2], intake.NOT_KNOWN)
         broken = Projects()
         broken._config = lambda project: (_ for _ in ()).throw(config.ConfigError("x"))
@@ -321,7 +322,7 @@ class Door(unittest.TestCase):
         for answer, kept in ((500, True), (502, True), (422, False), (403, False)):
             with self.subTest(answer=answer):
                 self.setUp()
-                hub = Hub(refuse=urllib.error.HTTPError("u", answer, "no", {}, io.BytesIO(b"")))
+                hub = Hub(refuse=httperror.HTTPError("u", answer, "no", {}, io.BytesIO(b"")))
                 self.ask(projects=Projects(hub))
                 state = json.loads((pathlib.Path(self.dir.name) / "example-org" / "web-app" / intake.STATE).read_text())
                 record = state["ids"][intake.hashed(self.key)].get("form-1")

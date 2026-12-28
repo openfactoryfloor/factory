@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from factory import cost, reviewer  # noqa: E402
+import made_up_http as httperror
 
 NOW = datetime.datetime(2026, 12, 1, 12, 0, tzinfo=datetime.timezone.utc)
 
@@ -39,11 +40,11 @@ class Hub:
         self.asked.append(path)
         name = path.rsplit("/", 1)[-1]
         if name in self.refused:
-            raise cost.urllib.error.HTTPError(path, self.refused[name], "Refused", None, None)
+            raise httperror.HTTPError(path, self.refused[name], "Refused", None, None)
         if self.files is None:
             return "jobs:\n  x:\n    uses: someone/factory/.github/workflows/reviewer.yml@abc\n"
         if name not in self.files:
-            raise cost.urllib.error.HTTPError(path, 404, "Not Found", None, None)
+            raise httperror.HTTPError(path, 404, "Not Found", None, None)
         return self.files[name]
 
     def get(self, path):
@@ -58,7 +59,7 @@ class Hub:
         if path.startswith("issues/"):
             number = int(path.split("/")[1])
             if number not in self.requests:
-                raise cost.urllib.error.HTTPError(path, 404, "Not Found", None, None)
+                raise httperror.HTTPError(path, 404, "Not Found", None, None)
             return {"number": number, "labels": [{"name": lb} for lb in self.requests[number]]}
         if path.startswith("pulls?"):
             page = int(path.rsplit("page=", 1)[1])
@@ -418,7 +419,7 @@ bin: {}
 
         def get(path):
             if path.startswith("check-runs/11/"):
-                raise urllib.error.HTTPError("u", 404, "gone", {}, None)
+                raise httperror.HTTPError("u", 404, "gone", {}, None)
             return real(path)
         hub.get = get
         report = cost.gather(hub, None, 7, self.PRICES, False, NOW)

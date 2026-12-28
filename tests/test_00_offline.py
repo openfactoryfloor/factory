@@ -18,7 +18,7 @@ whole run. From then on, in this process:
 
 raise OffTheMachine, and each attempt is written down (BLOCKED) with the test it happened in. An attempt is a
 failure even when the code that made it swallows the error: after each test, one that made any attempt has a
-failure added to it, naming what it tried to reach; and the last module the run imports
+failure added to it, naming what it tried to reach; and one of the last modules the run imports
 (tests/test_zz_offline.py) fails if any attempt was made at all, in a test or out of one (a thread left running).
 
 Loopback (127.0.0.0/8, ::1, `localhost`) and the unspecified address stay allowed: some tests start a server on
@@ -180,8 +180,10 @@ class TheGuard(unittest.TestCase):
         try:
             udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.addCleanup(udp.close)
+            tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.addCleanup(tcp.close)
             attempts = (lambda: socket.create_connection(("192.0.2.1", 9), timeout=1), lambda: socket.getaddrinfo("api.github.com", 443),
-                        lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect_ex(("198.51.100.7", 80)),
+                        lambda: tcp.connect_ex(("198.51.100.7", 80)),
                         lambda: socket.gethostbyname("api.github.com"), lambda: socket.gethostbyname_ex("api.github.com"),
                         lambda: socket.getnameinfo(("192.0.2.1", 443), 0), lambda: udp.sendto(b"x", ("192.0.2.1", 53)),
                         lambda: udp.sendto(b"x", 0, ("198.51.100.7", 53)), lambda: udp.sendmsg([b"x"], [], 0, ("192.0.2.1", 53)),

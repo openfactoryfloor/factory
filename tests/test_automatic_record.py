@@ -3,6 +3,7 @@ import unittest
 import urllib.error
 
 from factory import config, review_gate
+import made_up_http as httperror
 
 HEAD = "a" * 40
 BOT = "github-actions[bot]"
@@ -136,7 +137,7 @@ class Lookups:
         self.asked.append(login)
         if login in self.writers:
             return {"permission": "write"}
-        raise urllib.error.HTTPError(path, 404, "Not Found", None, None)
+        raise httperror.HTTPError(path, 404, "Not Found", None, None)
 
 
 YES = lambda c: True  # noqa: E731

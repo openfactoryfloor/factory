@@ -23,6 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from factory import app, keep, kms, signin, stay  # noqa: E402
+import made_up_http as httperror
 
 NAME = "floor.example.com"
 SERVER = "https://" + NAME
@@ -118,7 +119,7 @@ class Kms:
 
     @staticmethod
     def no(req, code, kind):
-        return urllib.error.HTTPError(req.full_url, code, "no", {}, io.BytesIO(json.dumps({"__type": kind, "message": f"{KMS_WORDS}: {REFRESH_MARK}"}).encode()))
+        return httperror.HTTPError(req.full_url, code, "no", {}, io.BytesIO(json.dumps({"__type": kind, "message": f"{KMS_WORDS}: {REFRESH_MARK}"}).encode()))
 
     def did(self, target):
         return [asked for asked in self.asked if asked[0] == target]
@@ -985,7 +986,7 @@ class TheKey(unittest.TestCase):
 
     def test_what_goes_wrong_is_said_without_the_token_the_access_or_kms_own_words(self):
         def redirect(req, timeout):
-            raise urllib.error.HTTPError(req.full_url, 302, "Found", {"Location": "https://elsewhere.example.com/"}, io.BytesIO(REFRESH_MARK.encode()))
+            raise httperror.HTTPError(req.full_url, 302, "Found", {"Location": "https://elsewhere.example.com/"}, io.BytesIO(REFRESH_MARK.encode()))
 
         def no_access():
             raise keep.KeepError("The container's AWS access could not be read (URLError).")

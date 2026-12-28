@@ -5,6 +5,7 @@ import unittest
 import urllib.error
 
 from factory import config, judge, review_gate, reviewer, risk
+import made_up_http as httperror
 
 HEAD, BASE, MERGE_BASE = "a" * 40, "b" * 40, "c" * 40
 RULES = """
@@ -52,7 +53,7 @@ print(json.dumps(rules.classify(json.load(sys.stdin)["files"])))
 
 
 def not_found(path):
-    return urllib.error.HTTPError(f"https://api.github.test/{path}", 404, "Not Found", {}, io.BytesIO(b""))
+    return httperror.HTTPError(f"https://api.github.test/{path}", 404, "Not Found", {}, io.BytesIO(b""))
 
 
 class FakeGitHub:
@@ -318,7 +319,7 @@ class Failing(unittest.TestCase):
 
     def test_a_fault_at_github_is_not_passed_off_as_the_judges(self):
         gh = FakeGitHub()
-        gh.raw_file = lambda path, ref: (_ for _ in ()).throw(urllib.error.HTTPError("u", 500, "no", {}, io.BytesIO(b"")))
+        gh.raw_file = lambda path, ref: (_ for _ in ()).throw(httperror.HTTPError("u", 500, "no", {}, io.BytesIO(b"")))
         with self.assertRaises(urllib.error.HTTPError):
             tier([changed("api/x.py")], gh)
 

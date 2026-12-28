@@ -8,6 +8,7 @@ import urllib.error
 from unittest import mock
 
 from factory import review_gate
+import made_up_http as httperror
 from test_from_run import FORK, OURS, STRANGER, Branches
 from test_review_gate import BILLING, DOCS, HEAD, NEW, OLD, marker, posted
 
@@ -130,7 +131,7 @@ class Sweep(unittest.TestCase):
 
         def refuse(path):
             if path == "pulls/7":
-                raise urllib.error.HTTPError("u", 502, "Bad Gateway", None, None)
+                raise httperror.HTTPError("u", 502, "Bad Gateway", None, None)
             return real(path)
         with mock.patch.object(gh, "get", refuse):
             code, out = sweep(gh)
@@ -168,7 +169,7 @@ class Sweep(unittest.TestCase):
 
         def refused(sha, state, description, target_url, context=CONTEXT):
             tried.append(sha)
-            raise urllib.error.HTTPError("u", 403, "Resource not accessible by integration", None, None)
+            raise httperror.HTTPError("u", 403, "Resource not accessible by integration", None, None)
         with mock.patch.object(gh, "set_status", refused):
             code, _ = sweep(gh)
         self.assertEqual((code, sorted(t[:3] for t in tried)), (1, ["aaa", "ccc"]))

@@ -1,3 +1,4 @@
+import pathlib
 import contextlib
 import io
 import json
@@ -7,6 +8,7 @@ import unittest
 import urllib.error
 
 from factory import release, release_gate as rg
+import made_up_http as httperror
 
 LAST, HEAD, OTHER = "a" * 40, "b" * 40, "c" * 40
 WORKFLOW = ".github/workflows/deploy.yml"
@@ -38,7 +40,7 @@ people:
 
 
 def http(code):
-    return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b""))
+    return httperror.HTTPError("u", code, "x", {}, io.BytesIO(b""))
 
 
 def run_of(sha=LAST, ident=77, when="2026-01-01T00:00:00Z", **over):
@@ -125,7 +127,7 @@ class Command(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with mock.patch("factory.review_gate.GitHub", return_value=gh), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = release.main([command, "--line", "api", *argv], env)
-            written = open(env["GITHUB_OUTPUT"]).read() if os.path.exists(env["GITHUB_OUTPUT"]) else ""
+            written = pathlib.Path(env["GITHUB_OUTPUT"]).read_text() if os.path.exists(env["GITHUB_OUTPUT"]) else ""
         last = dict(line.split("=", 1) for line in written.splitlines()[-2:]) if written else {}
         self.assertNotIn("t0ken", out.getvalue() + err.getvalue())
         return code, last, out.getvalue() + err.getvalue()
@@ -479,7 +481,7 @@ class Beside(unittest.TestCase):
             said = io.StringIO()
             with contextlib.redirect_stdout(said):
                 code = release.beside(env, "api", run, job, gh)
-            out = dict(line.split("=", 1) for line in open(env["GITHUB_OUTPUT"]).read().split()) if os.path.exists(env["GITHUB_OUTPUT"]) else {}
+            out = dict(line.split("=", 1) for line in pathlib.Path(env["GITHUB_OUTPUT"]).read_text().split()) if os.path.exists(env["GITHUB_OUTPUT"]) else {}
             return code, out, said.getvalue()
 
     def test_both_released(self):

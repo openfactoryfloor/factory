@@ -10,6 +10,7 @@ import unittest
 
 import test_release_events as rel
 from factory import config, events, keep, sentences, sinks
+import made_up_http as httperror
 from test_events import A, FakeGitHub, commit, pull, record, status as gate_status
 from test_sinks import HIDDEN, KEY, MINE, OTHER, InJob, OwnHub, Place, Receiver, own_history
 
@@ -177,7 +178,7 @@ class TextSinks(unittest.TestCase):
             def get(self, path):
                 if path.startswith("actions/workflows/factory-events.yml/runs"):
                     if runs_ok is None:
-                        raise rel.urllib.error.HTTPError("u", 403, "no", {}, rel.io.BytesIO(b""))
+                        raise httperror.HTTPError("u", 403, "no", {}, rel.io.BytesIO(b""))
                     return {"workflow_runs": runs_ok}
                 return super().get(path)
         return Hub([rel.run(30, rel.A)], {30: [rel.gate(30)]})

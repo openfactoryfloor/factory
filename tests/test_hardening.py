@@ -1,4 +1,5 @@
 """The faults ordinary use could meet, from the tracking list: each was a remark in an earlier review."""
+import pathlib
 import contextlib
 import io
 import os
@@ -99,7 +100,7 @@ class Hanging(unittest.TestCase):
             time.sleep(0.3)
             for name in (pid_file, pid_file + ".2"):
                 with self.assertRaises(OSError):             # the child is gone too
-                    os.kill(int(open(name).read()), 0)
+                    os.kill(int(pathlib.Path(name).read_text()), 0)
 
     def test_counts_are_still_read(self):
         with contextlib.redirect_stdout(io.StringIO()):

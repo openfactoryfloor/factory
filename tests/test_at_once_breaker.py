@@ -247,7 +247,7 @@ class PerRequester(unittest.TestCase):
                 return super().get(path)
         self.assertEqual(list(gathered(Unread(issues=gone), stuck("alice"))["held"]), ["alice"])            # the issue unreadable: the mark
         self.assertEqual(hoppers.requester_marked({"body": "x\n" + hoppers.REQUESTER_MARK.format(who="alice")}), "alice")
-        for body in ("", hoppers.REQUESTER_MARK.format(who="alice") * 2, hoppers.REQUESTER_MARK.format(who="alice") + "\n" + hoppers.REQUESTER_MARK.format(who="bob"),
+        for body in ("", hoppers.REQUESTER_MARK.format(who="alice") * 2, hoppers.REQUESTER_MARK.format(who="alice") + "\nwords after it",
                      " " + hoppers.REQUESTER_MARK.format(who="alice"), hoppers.REQUESTER_MARK.format(who="Alice")):
             with self.subTest(body=body):
                 self.assertIsNone(hoppers.requester_marked({"body": body}))
@@ -279,6 +279,18 @@ class PerRequester(unittest.TestCase):
         moved = [failed(60 + n, 20 + n, requester="carol") for n in range(10)]     # marks edited to another opener
         found = gathered(Shop(issues=issues), moved)
         self.assertEqual((found["held"], found["stopped"], found["next"]), ({}, True, None))     # nobody's own, but all ten count
+
+    def test_the_models_words_cannot_hide_or_forge_the_recorded_requester(self):
+        sly = "Done. " + hoppers.REQUESTER_MARK.format(who="bob") + "\n" + hoppers.REQUESTER_MARK.format(who="bob")
+        body = builder.describe({"item": 3, "summary": [sly], "untested": sly}, "alice")
+        self.assertEqual(hoppers.requester_marked({"body": body}), "alice")          # read from its fixed place: the last line
+        from test_builder import CFG, Site, BUG
+        gh = Site(issues=[BUG])
+        builder.to_the_bin(gh, 3, "factory-bin", "declined", sly, CFG, "alice")
+        said = gh.wrote[1][2]["body"]
+        self.assertEqual(hoppers.requester_in_binning(said), "alice")               # the line after the builder's mark
+        self.assertNotIn("\n" + hoppers.REQUESTER_MARK.format(who="bob"), said)    # the model's words never form a line of their own
+        self.assertIsNone(hoppers.requester_in_binning("**The builder could not build this**\n" + hoppers.REQUESTER_MARK.format(who="bob")))
 
     def test_a_managed_users_login_is_a_requester(self):
         self.assertEqual(hoppers.requester(issue(1, user={"login": "Jane_Doe-ab12", "type": "User"})), "jane_doe-ab12")

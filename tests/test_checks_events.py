@@ -10,6 +10,7 @@ import unittest
 import urllib.error
 
 from factory import config, connector, events, page, status
+import made_up_http as httperror
 from test_events import A, B, RECORDED, RULES, FakeGitHub, commit, export, pull
 from test_events import status as gate_status
 from test_page import Hub as PageHub
@@ -99,10 +100,10 @@ class Record(unittest.TestCase):
         self.assertEqual(tests_of(export(gh, numbers=[12])), [])
 
     def test_a_token_that_cannot_read_checks_costs_only_the_test_results(self):
-        gh = hub({A: urllib.error.HTTPError("u", 403, "x", {}, io.BytesIO(b""))})
+        gh = hub({A: httperror.HTTPError("u", 403, "x", {}, io.BytesIO(b""))})
         found = export(gh, numbers=[12])
         self.assertEqual((tests_of(found), found[0]["type"]), ([], "change.opened"))
-        gh.checks = {A: urllib.error.HTTPError("u", 500, "x", {}, io.BytesIO(b""))}
+        gh.checks = {A: httperror.HTTPError("u", 500, "x", {}, io.BytesIO(b""))}
         with self.assertRaises(urllib.error.HTTPError):
             export(gh, numbers=[12])
 

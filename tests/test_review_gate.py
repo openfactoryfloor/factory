@@ -7,6 +7,7 @@ import urllib.parse
 from unittest import mock
 
 from factory import review_gate, risk
+import made_up_http as httperror
 
 HEAD = "a" * 40
 NEW = "c" * 40
@@ -209,11 +210,11 @@ class FakeGitHub:
         if path.startswith("collaborators/"):
             self._maybe_fail("permission")
             if self.lookup_error:
-                raise urllib.error.HTTPError("u", self.lookup_error, "refused", None, None)
+                raise httperror.HTTPError("u", self.lookup_error, "refused", None, None)
             login = urllib.parse.unquote(path.split("/")[1])
             self.permission_reads.append(login)
             if login in self.unknown:
-                raise urllib.error.HTTPError("u", 404, "Not Found", None, None)
+                raise httperror.HTTPError("u", 404, "Not Found", None, None)
             return {"permission": self.permissions.get(login, "read")}
         if path.startswith("commits/"):
             self._maybe_fail("commit")
@@ -249,7 +250,7 @@ class FakeGitHub:
     def raw_file(self, path, ref):
         self.file_reads.append((path, ref))
         if self.factory is None:
-            raise urllib.error.HTTPError("u", 404, "Not Found", None, None)
+            raise httperror.HTTPError("u", 404, "Not Found", None, None)
         return self.factory
 
     def set_status(self, sha, state, description, target_url, context="independent-review"):

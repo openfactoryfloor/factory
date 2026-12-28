@@ -131,6 +131,7 @@ def _ask(address: str, body: bytes, environ, opener, out):
     except PassError:
         raise
     except urllib.error.HTTPError as e:
+        e.close()                                        # its code is all that is read: nothing is left open
         if int(e.code) in QUIET:
             raise Refused(int(e.code)) from None
         raise PassError(f"The token address refused (status {int(e.code)}).") from None

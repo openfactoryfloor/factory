@@ -6,6 +6,7 @@ import urllib.error
 from unittest import mock
 
 from factory import config, connector
+import made_up_http as httperror
 from test_events import A, BOT, RULES, commit, pull, record
 from test_events import status as gate_status
 from test_status import FINDINGS, LINK, PASS, SHORT, WAIT, Hub
@@ -16,7 +17,7 @@ ENV = {"GITHUB_REPOSITORY": "example/shop", "GITHUB_TOKEN": "t"}
 class Hub(Hub):
     def get(self, path):
         if path.startswith("pulls/") and int(path.split("/")[1]) not in self.prs:
-            raise urllib.error.HTTPError("u", 404, "no such pull request", {}, io.BytesIO(b""))       # as GitHub answers
+            raise httperror.HTTPError("u", 404, "no such pull request", {}, io.BytesIO(b""))       # as GitHub answers
         return super().get(path)
 
 
@@ -187,7 +188,7 @@ class Answers(unittest.TestCase):
     def test_a_review_record_that_cannot_be_read_is_not_passed_off_as_having_no_summary(self):
         gh = hub()
         real = gh.get
-        gh.get = lambda path: (_ for _ in ()).throw(urllib.error.HTTPError("u", 500, "no", {}, io.BytesIO(b""))) if path.startswith("issues/comments/") else real(path)
+        gh.get = lambda path: (_ for _ in ()).throw(httperror.HTTPError("u", 500, "no", {}, io.BytesIO(b""))) if path.startswith("issues/comments/") else real(path)
         for message in (tool("factory_change", number=12), tool("factory_send_backs", days=365)):
             reply, = ask([message], gh)
             self.assertTrue(reply["result"]["isError"], message)
@@ -255,14 +256,14 @@ class Answers(unittest.TestCase):
         self.assertNotIn("tok-from-gh", "".join(out))
 
     def test_github_failures_are_tool_errors(self):
-        for failure, word in ((urllib.error.HTTPError("u", 403, "no", {}, io.BytesIO(b"")), "HTTP 403"), (urllib.error.URLError("down"), "could not be reached")):
+        for failure, word in ((httperror.HTTPError("u", 403, "no", {}, io.BytesIO(b"")), "HTTP 403"), (urllib.error.URLError("down"), "could not be reached")):
             gh = hub()
             gh.get = mock.Mock(side_effect=failure)
             reply, = ask([tool("factory_status")], gh)
             self.assertTrue(reply["result"]["isError"])
             self.assertIn(word, reply["result"]["content"][0]["text"])
         gh = hub()
-        gh._request = mock.Mock(side_effect=urllib.error.HTTPError("u", 404, "no", {}, io.BytesIO(b"")))
+        gh._request = mock.Mock(side_effect=httperror.HTTPError("u", 404, "no", {}, io.BytesIO(b"")))
         reply, = ask([tool("factory_status")], gh)
         self.assertIn("no factory.yml", reply["result"]["content"][0]["text"])
 

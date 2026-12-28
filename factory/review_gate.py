@@ -45,6 +45,7 @@ import copy
 import datetime
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -343,6 +344,74 @@ def summary(tier: dict, state: str, description: str, head_sha: str, standard: s
 
 
 # ── GitHub API ─────────────────────────────────────────────────────────────────────────────────────────────────────
+class HTTPError(urllib.error.HTTPError):
+    """An HTTP error answer with nothing to clean up. urllib's own wraps its body in a temporary-file closer, and from
+    Python 3.14 one that is never closed says so (a ResourceWarning) whenever the garbage collector reaches it: in a
+    person's terminal, a workflow's log, or another test's captured output. This one is an `urllib.error.HTTPError`
+    in every way callers use (its type, `code`, `reason`, `headers`, `read()`, how it prints), but holds its body in
+    memory, and, like urllib's, refuses a read once it is closed. The GitHub clients hand this to their callers in
+    place of urllib's (`quiet`), so no caller has anything to close."""
+
+    def __init__(self, url, code, msg, hdrs, fp=None):        # noqa: D107  (urllib's arguments)
+        body = b""
+        if fp is not None:
+            try:
+                body = fp.read() or b""
+            finally:
+                try:
+                    fp.close()
+                except Exception:                              # noqa: BLE001
+                    pass
+        # urllib.error.HTTPError's own __init__ is not called: it is what makes the temporary-file closer.
+        self.code, self.msg, self.hdrs, self.url, self.filename = code, msg, hdrs, url, url
+        self._body, self._closed, self.fp, self.args = body, False, None, (msg,)
+
+    def read(self, amt: int | None = None) -> bytes:
+        if self._closed:
+            raise ValueError("I/O operation on closed file.")
+        if amt is None or amt < 0:
+            out, self._body = self._body, b""
+            return out
+        out, self._body = self._body[:amt], self._body[amt:]
+        return out
+
+    def close(self) -> None:
+        self._closed = True
+
+    def __getattr__(self, name):                                # (urllib's wrapper hands this to the file it wraps)
+        raise AttributeError(name)
+
+    def info(self):
+        return self.hdrs
+
+    def getcode(self):
+        return self.code
+
+    def geturl(self):
+        return self.url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+def quiet(e: urllib.error.HTTPError) -> HTTPError:
+    """The same answer as `e`, its body read whole and `e` closed: what a GitHub client hands on."""
+    if isinstance(e, HTTPError):
+        return e
+    try:
+        try:
+            body = e.read() or b""
+        except Exception:                                      # noqa: BLE001  (a body that cannot be read is no body)
+            body = b""
+        return HTTPError(e.url, e.code, e.msg, e.hdrs, io.BytesIO(body))
+    finally:
+        e.close()
+
+
 class GitHub:
     def __init__(self, repo: str, token: str, reviewer_key: str = ""):
         self.repo, self.token, self.reviewer_key = repo, token, reviewer_key
@@ -361,7 +430,8 @@ class GitHub:
                     return resp.read()
             except urllib.error.HTTPError as e:
                 if attempt == ATTEMPTS or e.code not in (403, 429, 500, 502, 503, 504):
-                    raise
+                    raise quiet(e) from None
+                e.close()                                # asked again: this answer is done with
             except (urllib.error.URLError, TimeoutError):
                 if attempt == ATTEMPTS:
                     raise
@@ -376,16 +446,22 @@ class GitHub:
         req = urllib.request.Request(f"{API}/repos/{self.repo}/{path}", method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
                                               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "review-gate"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return resp.read()
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            raise quiet(e) from None
 
     def graphql(self, query: str, variables: dict) -> dict:
         """One read of GitHub's GraphQL API (for what REST does not say: a pull request's closing references)."""
         req = urllib.request.Request(f"{API}/graphql", method="POST", data=json.dumps({"query": query, "variables": variables}).encode(),
                                      headers={"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
                                               "Content-Type": "application/json", "User-Agent": "review-gate"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return json.loads(resp.read())
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            raise quiet(e) from None
 
     def pages(self, path: str, limit: int) -> list:
         out: list = []

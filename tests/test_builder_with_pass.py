@@ -120,6 +120,7 @@ DIFFERENCES = [
 """),
     ("""      actions: write
       statuses: write
+      checks: read               # the record job asks the hopper's rule again, and reads the changes' checks as the build job does
     steps:
 """ + FACTORY_AT_REF + """      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:
@@ -128,6 +129,7 @@ DIFFERENCES = [
           token: ${{ secrets.builder_token || github.token }}       # the branch is pushed as whoever this is
 """, """      actions: write
       statuses: write
+      checks: read               # the record job asks the hopper's rule again, and reads the changes' checks as the build job does
       id-token: write            # this job's identity token, for the token address alone (and its own commit)
     steps:
 """ + OWN_COMMIT + """      - name: Get the builder's token from its token address

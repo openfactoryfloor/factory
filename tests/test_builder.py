@@ -446,6 +446,33 @@ class TheBreakerInTheBuilder(unittest.TestCase):
         self.assertEqual(seen, [60])                                      # its built change read as the report reads it
 
 
+class ChecksMustBeReadable(unittest.TestCase):
+    def test_a_refused_read_of_a_built_changes_checks_is_an_error_never_no_result(self):
+        gh = Again(built_pr())
+        real = gh.get
+
+        def refused(path):
+            if "/check-runs" in path:
+                raise urllib.error.HTTPError(path, 403, "Resource not accessible by integration", {}, io.BytesIO(b""))
+            return real(path)
+        gh.get = refused
+        with self.assertRaises(builder.BuilderError) as said:
+            builder.pick(gh, CFG, NOW)
+        self.assertIn("checks: read", str(said.exception))
+
+    def test_both_jobs_of_the_builder_may_read_checks(self):
+        import yaml
+        root = pathlib.Path(__file__).resolve().parent.parent
+        for name in ("builder.yml", "builder-with-identity.yml", "builder-with-pass.yml"):
+            jobs = yaml.safe_load((root / ".github/workflows" / name).read_text())["jobs"]
+            for job in ("build", "record"):
+                with self.subTest(workflow=name, job=job):
+                    self.assertEqual(jobs[job]["permissions"].get("checks"), "read")
+        for name in ("factory-builder.yml", "factory-builder-with-pass.yml"):
+            with self.subTest(starter=name):
+                self.assertEqual(yaml.safe_load((root / "starter" / name).read_text())["jobs"]["build"]["permissions"].get("checks"), "read")
+
+
 class Reviewed(unittest.TestCase):
     def test_the_model_call_for_building_has_file_tools_only_and_the_reviewers_has_none(self):
         work, plain = reviewer.claude_command("claude", None, "s", "a", work=True), reviewer.claude_command("claude", None, "s", "a")

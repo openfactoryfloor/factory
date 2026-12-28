@@ -205,6 +205,16 @@ def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None) -> dict
     # `at_once` and the breaker give the builder the answer they give the report.
     from . import status
     built = [p for p in pulls if hoppers.built_for(p, gh.repo) is not None]
+    for p in built:
+        # The checks must be readable, or the bin's rules would read "no result" for them and decide otherwise than
+        # the report: a refusal is said, never taken for an empty answer (the job needs `checks: read`).
+        sha = str(((p.get("head") or {}).get("sha")) or "")
+        try:
+            gh.get(f"commits/{sha}/check-runs?filter=latest&per_page=1")
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise BuilderError(f"the builder may not read the checks of pull request #{p.get('number')} (status {e.code}): its job needs "
+                                   "`checks: read`, granted by the starter too") from e
     own = status.read_changes(gh, cfg, [p["number"] for p in built], review_gate.CONTEXT, stamp) if built else {}
     changes = [status.as_open(p, own.get(p["number"], []), gh.repo) if p in built else {"number": p.get("number"), "item": None} for p in pulls]
     found = hoppers.gather(gh, wanted, now, stamp, changes, [], {}, None, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh))

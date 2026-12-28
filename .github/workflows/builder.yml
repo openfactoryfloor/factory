@@ -149,6 +149,7 @@ jobs:
       issues: write
       actions: write
       statuses: write
+      checks: read               # the record job asks the hopper's rule again, and reads the changes' checks as the build job does
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
         with:

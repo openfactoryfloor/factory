@@ -84,6 +84,12 @@ class TheBreaker(unittest.TestCase):
         gh = Shop(issues=binned, comments={4: OSError("down"), 5: [BUILDER_SAID], 6: [{"user": {"login": "github-actions[bot]"}, "body": "**The builder could not build this**, so it is in the bin."}]})
         self.assertEqual(gathered(gh, [])["stuck"], [4, 5, 6])          # the old words without the mark still count
 
+    def test_padding_cannot_hide_the_builders_comment(self):
+        binned = [issue(4, "x", ["bug", "factory-bin"], user=ALICE)]
+        padded = [{"user": {"login": "mallory"}, "body": "padding"}] * hoppers.COMMENTS_READ          # as many as are read: not all were
+        self.assertEqual(gathered(Shop(issues=binned, comments={4: padded}), [])["stuck"], [4])
+        self.assertEqual(gathered(Shop(issues=binned, comments={4: padded[:50]}), [])["stuck"], [])
+
     def test_the_setting_is_read_strictly(self):
         for bad in ("0", "11", "two", "true"):
             with self.subTest(bad=bad), self.assertRaises(hoppers.HopperError):

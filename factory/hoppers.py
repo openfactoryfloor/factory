@@ -67,6 +67,7 @@ DEFAULTS = {"held_after": 48, "sent_back": 3, "unanswered": 72}
 PICK_UP = ("person", "agent")
 AT_ONCE = 1                      # items the builder may have in progress, unless the factory file says otherwise
 STUCK_MOST = 3                   # the builder starts no new item while this many of its items are in the bin (builder.stuck_most)
+COMMENTS_READ = 10_000           # comments read for one binned item (as review_gate reads a pull request's)
 BUILDER_BINNED = "<!-- factory-builder-binned -->"     # in the builder's own comment on an item it put in the bin (builder.to_the_bin)
 BRANCH = re.compile(r"factory/item-([1-9][0-9]{0,8})")     # the branch a built item's pull request comes from
 
@@ -403,11 +404,15 @@ def in_the_bin(the_bin: dict, issues: list[dict], open_changes: list[dict], now:
 
 
 def _binned_by_builder(gh, number: int) -> bool:
-    """Did the builder put this item in the bin itself (its own comment, from the workflow's account)? Read from its
-    comments; where they cannot be read, yes: the breaker errs on the side of stopping new work."""
+    """Did the builder put this item in the bin itself (its own comment)? The builder writes it with the workflow's own
+    token always (builder.to_the_bin), whether or not it has an account of its own, so only github-actions[bot]'s
+    comments count. Every comment is read, as other callers read them; where they cannot all be read (refused, or
+    more than COMMENTS_READ), yes: the breaker errs on the side of stopping new work, and no padding hides it."""
     try:
-        comments = gh.pages(f"issues/{number}/comments", 100)
+        comments = gh.pages(f"issues/{number}/comments", COMMENTS_READ)
     except Exception:                                    # noqa: BLE001
+        return True
+    if not isinstance(comments, list) or len(comments) >= COMMENTS_READ:
         return True
     return any(isinstance(c, dict) and str(((c.get("user") or {}).get("login")) or "") == "github-actions[bot]"
                and (BUILDER_BINNED in str(c.get("body") or "") or str(c.get("body") or "").startswith("**The builder could not build this**"))

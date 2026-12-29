@@ -362,8 +362,10 @@ class TheMergersPass(unittest.TestCase):
         names = [one.get("name", "") for one in steps]
         asking = steps[names.index("Ask GitHub to merge by itself, where the factory file says so (the builder's account)")]
         self.assertEqual(asking["if"], "steps.pass.outputs.given != 'no'")
-        # the last of the merger's own steps; after it only v0.123.0's ask for an update, which sets nothing
-        self.assertEqual(names.index("Ask GitHub to merge by itself, where the factory file says so (the builder's account)"), len(steps) - 2)
+        # the last of the merger's own steps; after it only v0.128.0's decision of which item (read only, no token but the
+        # workflow's) and v0.123.0's ask for an update, which set nothing
+        self.assertEqual(names.index("Ask GitHub to merge by itself, where the factory file says so (the builder's account)"), len(steps) - 3)
+        self.assertEqual(steps[-2]["id"], "next")
         self.assertIn("factory.update_ask", steps[-1]["run"])
 
 

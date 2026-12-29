@@ -788,12 +788,27 @@ class Door:
         back, and where it stands, so that the bin's own rule (hoppers.in_the_bin) answers here as it does there."""
         from . import events, review_gate, status
         now = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        own = events.export(gh, projects._config(self.project), [pr["number"]], context=review_gate.CONTEXT, recorded=now, settle=1)
-        where, event = status.stand(pr, own)
-        return {"number": pr["number"], "title": str(pr.get("title") or ""), "url": pr.get("html_url"), "draft": bool(pr.get("draft")),
-                "opened": pr.get("created_at"), "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)],
-                "sent_back": sum(1 for e in own if e.get("outcome") == "sent_back"), "stands": where,
-                "since": (event or {}).get("time") or pr.get("created_at")}
+        own = events.export(gh, self._cfg(projects), [pr["number"]], context=review_gate.CONTEXT, recorded=now, settle=1)
+        return {**status.as_open(pr, own, self.project), "title": str(pr.get("title") or "")}      # (with its tests on the present version)
+
+    def _cfg(self, projects) -> dict:
+        """The factory file, as the app reads it."""
+        return projects._config(self.project)
+
+    def _stage(self, change: dict, pr: dict, cfg: dict) -> tuple[str, str]:
+        """Where a built change stands, in a word and a few words, from what the status report reads of it (status.as_open):
+        `checking` (its tests and review are under way), `revising` (sent back, or its tests failed: the builder makes a
+        new version), `ready` (passed its tests where the project has them, and its review: it waits to be merged), or
+        `person` (its review needs a person to look at it)."""
+        tested = hoppers.tested_by(cfg)
+        if change.get("stands") == "sent_back" or change.get("tests") == "failed":
+            return "revising", ("it was sent back" if change.get("stands") == "sent_back" else "its tests failed") + ", and the builder is making a new version"
+        if change.get("stands") == "ready" and not change.get("draft") and (change.get("tests") == "passed" or not tested):
+            return "ready", ("it passed its tests and its review, and merges by itself" if hoppers.door_recorded(pr) == "itself"
+                             else "it passed " + ("its tests and " if tested else "") + "its review: it waits for a person to merge it")
+        if change.get("stands") in ("person", "error"):
+            return "person", "its review needs a person to look at it"
+        return "checking", "a pull request has been built for it, and its " + ("tests and " if tested else "") + "review are under way"
 
     def _status(self, gh, wanted: dict, issue: dict, number: int, projects=None) -> dict:
         """{"number", "url", "status", "why"} (and "pr" where one was built): worked out from GitHub, now."""
@@ -810,15 +825,19 @@ class Door:
         if issue.get("state") == "closed" or merged:
             return {**answer, "status": "done", "why": "the pull request built for it was merged" if merged else "its issue was closed as done"}
         the_bin = wanted.get("bin") or {}
+        change = self._change(gh, projects, opened) if opened else None
         if the_bin.get("label"):
             # The bin's own rule, as the status report asks it: its label on the issue or the pull request, or a
             # change sent back as often as the project allows, or left unanswered too long.
             when = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc)
-            binned = hoppers.in_the_bin(the_bin, [issue], [self._change(gh, projects, opened)] if opened else [], when)
+            binned = hoppers.in_the_bin(the_bin, [issue], [change] if change else [], when)
             if binned:
                 return {**answer, "status": "stuck", "why": f"it is in the bin, for a person to decide ({binned[0]['why']})"}
         if opened:
-            return {**answer, "status": "being built", "why": "a pull request has been built for it, and is being judged"}
+            # Still "being built" to a key's asks (the door's statuses are its interface); `stage` says where the change
+            # stands, and the words say it plainly.
+            stage, why = self._stage(change, opened, self._cfg(projects))
+            return {**answer, "status": "being built", "stage": stage, "why": why}
         going = self._building(gh, number)
         if going == "item":
             return {**answer, "status": "being built", "why": "the builder is working on it"}
@@ -1038,8 +1057,12 @@ class Page(Door):
             self._shared.runs = set()                    # (as the door: runs that cannot be read say nothing is going)
         self._shared.writes = {}
 
+    def _cfg(self, projects) -> dict:
+        held = getattr(self._shared, "cfg", None)
+        return held if held is not None else super()._cfg(projects)
+
     def _unshare(self) -> None:
-        self._shared.pulls = self._shared.runs = self._shared.writes = None
+        self._shared.pulls = self._shared.runs = self._shared.writes = self._shared.cfg = None
 
     @staticmethod
     def setup(cfg: dict) -> tuple[dict | None, dict, str]:
@@ -1220,6 +1243,7 @@ class Page(Door):
         shown = []
         if found:
             self._share(gh)
+            self._shared.cfg = cfg                       # the factory file the list was asked with: not read again for each change
         try:
             for issue in found[:PAGE_SHOWN]:
                 try:
@@ -1227,7 +1251,7 @@ class Page(Door):
                 except Exception:                        # noqa: BLE001  one that cannot be read says so; the others still show
                     where = {"status": "not known", "why": "GitHub could not be read for it just now"}
                 shown.append({"number": issue["number"], "title": str(issue.get("title") or ""), "url": f"https://github.com/{self.project}/issues/{issue['number']}",
-                              "status": where["status"], "why": where.get("why") or "",
+                              "status": where["status"], "why": where.get("why") or "", **({"stage": where["stage"]} if where.get("stage") else {}),
                               **({"pr": where["pr"], "pr_url": f"https://github.com/{self.project}/pull/{where['pr']}"} if where.get("pr") else {}),
                               "may_cancel": may and where["status"] in ("asked", "being built", "stuck")})
         finally:

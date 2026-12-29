@@ -85,6 +85,7 @@ ROWS = 1000                      # rows quoted at most
 WHOLE = 60_000                   # characters of the whole issue body at most: GitHub takes 65,536, so the mark is never cut off
 PER_HOUR = 30                    # requests one key may make in an hour
 KINDS = ("ordinary", "agent", "own")     # what a key may do; a key whose record says anything else is ordinary
+PERSON = "person"                         # the kind line of a request sent from the Request page by a person (Page); never a key's kind
 MADE_KINDS = KINDS                        # the kinds a key can be made with
 PERSON_MERGES_DEFAULT = True              # a new key's built changes wait for a person to merge, unless it is made --merges-by-itself
 BUILDER_START = "factory-builder.yml"    # the builder starter's file: started at once for an owner's brief (docs/REQUESTS.md)
@@ -320,7 +321,7 @@ def requester_key(key_hash: str) -> str:
 
 
 def issue_body(source: str, body: str, token: str = "", builds: int | None = None, kind: str | None = None,
-               person_merges: bool | None = None, key: str | None = None) -> str:
+               person_merges: bool | None = None, key: str | None = None, sentence: str | None = None) -> str:
     """The door's mark, exactly hoppers.DOOR, first; then the request's token and, when the key that filed it has
     a number of builds of its own, that number (hoppers.builds_line); where it came from and whose words they are; then their words,
     as many rows as fit in WHOLE characters (a row that would not fit, and every row after it, is left out, and
@@ -328,11 +329,11 @@ def issue_body(source: str, body: str, token: str = "", builds: int | None = Non
     # The head block, in this order and nothing else: the mark, the token, the kind of key, the builds it allows, and
     # who merges what is built from it (hoppers.merges_itself reads that last line; nothing in it is ever trusted to
     # start work).
-    lines = [hoppers.DOOR, *([token_line(token)] if token else []), *([hoppers.KIND_LINE.format(kind=kind)] if kind in KINDS else []),
+    lines = [hoppers.DOOR, *([token_line(token)] if token else []), *([hoppers.KIND_LINE.format(kind=kind)] if kind in (*KINDS, PERSON) else []),
              *([hoppers.builds_line(builds)] if builds else []),
              *([hoppers.MERGES_PERSON if person_merges else hoppers.MERGES_ITSELF] if person_merges is not None else []),
              *([hoppers.KEY_LINE.format(key=key)] if key else []),
-             f"This request came in through the request door from `{source}`. What follows is their words, not the project's.", ""]
+             sentence or f"This request came in through the request door from `{source}`. What follows is their words, not the project's.", ""]
     size = sum(len(line) + 1 for line in lines)
     rows = quoted(body) if body.strip() else ["> `(nothing more was said)`"]
     for n, row in enumerate(rows):
@@ -821,7 +822,8 @@ class Door:
             return {**answer, "status": "being built", "why": "the builder is working on it"}
         hopper = hoppers.hopper_of(issue, wanted)
         builder = wanted.get("builder") or {"at_once": hoppers.AT_ONCE, "go": None}
-        start, why = hoppers.may_start(issue, hopper, builder, lambda login: False) if hopper else (False, "it is in no hopper the factory file names")
+        from . import reviewer
+        start, why = hoppers.may_start(issue, hopper, builder, lambda login: reviewer.can_write(gh, login)) if hopper else (False, "it is in no hopper the factory file names")
         if start and projects is not None:
             # Its hopper lets it start: the builder's own limits say whether it will now (at_once, the breaker, the
             # waiting brake), in the builder's own words, as it decides them.
@@ -934,6 +936,271 @@ class Door:
         except (keep.KeepError, OSError):
             return False
         return True
+
+
+# ── the Request page: a person's own way through the door ─────────────────────────────────────────────────────────
+PAGE_HOPPER = "requests"         # the hopper the page files into: its id, and it must say `pick_up: agent`
+PAGE_PER_DAY = 10                # requests one person may send from the page in a day, on one project (counted from GitHub)
+PAGE_AGAIN = 600                 # seconds within which the same title from the same person is taken as the same request
+PAGE_SHOWN = 10                  # the person's newest requests shown under "Your requests"
+PAGE_LISTED = 100                # the person's newest issues read to find them, and to count the day's
+PAGE_WORKFLOW = ".github/workflows/" + BUILDER_START
+NOT_WRITER = "Requests are for people who can change this project: GitHub does not let your account write to it."
+PAGE_ARCHIVED = "This project is archived on GitHub: it takes no requests."
+
+
+class PageRefused(Exception):
+    """Nothing was sent, and why, in words safe to show."""
+
+
+class Page(Door):
+    """The Request page's way through the door (docs/REQUESTS.md), for one project and one signed-in person, with
+    that person's own GitHub access: GitHub records them as the issue's author, so nobody can file as somebody
+    else, and "mine" is read from GitHub (the author's numeric id), never from anything kept here. It needs no key:
+    the person may write to the project, asked of GitHub afresh at every send and every cancel, and their request is
+    given the go-ahead label as it is opened, as an owner's key's is. The quoting, the read-back, where a request
+    stands and how it is cancelled are the door's own.
+
+    Kept in memory only, for this person on this project: one send at a time (a second press while one is on its
+    way is refused), what was sent in the last PAGE_AGAIN seconds (so that a press GitHub's list does not show yet is
+    still "already sent"), and the door's one-minute reading of the builder's limits (Door._builder_limit)."""
+
+    def __init__(self, project: str, clock=time.time):
+        super().__init__(project, None, False, clock)
+        self.sending = threading.Lock()
+        self.sent: dict[str, tuple[float, int | None]] = {}
+
+    @staticmethod
+    def setup(cfg: dict) -> tuple[dict | None, dict, str]:
+        """(the hopper the page files into, the factory file's hoppers, what is missing in plain words). The page sends
+        nothing unless the factory file names all three: a hopper with id PAGE_HOPPER that says `pick_up: agent`,
+        a go-ahead label (builder.go) and the bin's label. Nothing is made up where one is missing."""
+        try:
+            wanted = hoppers.settings(cfg) or {}
+        except hoppers.HopperError:
+            wanted = {}
+        hopper = next((h for h in wanted.get("hoppers") or [] if h["id"] == PAGE_HOPPER), None)
+        missing = [*([] if hopper and hopper.get("pick_up") == "agent" and not hopper.get("lessons") else
+                     [f"a hopper with id `{PAGE_HOPPER}` and `pick_up: agent`"]),
+                   *([] if ((wanted.get("builder") or {}).get("go")) else ["a go-ahead label (`builder.go`)"]),
+                   *([] if ((wanted.get("bin") or {}).get("label")) else ["the bin's label (`bin.label`)"])]
+        if missing:
+            return None, wanted, ("Requests can be sent from here once this project's factory has its builder. Its factory.yml still needs "
+                                  + ", ".join(missing) + ".")
+        return hopper, wanted, ""
+
+    @staticmethod
+    def workflow(gh) -> str | None:
+        """The builder's workflow file on the default branch, as text, or None when there is none."""
+        try:
+            return gh._request("GET", f"contents/{urllib.parse.quote(PAGE_WORKFLOW)}", accept="application/vnd.github.raw+json").decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+
+    @staticmethod
+    def next_run(text: str | None) -> str:
+        """When the builder's workflow runs by itself, in words, where its schedule is one daily or one hourly time
+        (the starters' own); "" for anything else, so nothing is said that may not be true."""
+        try:
+            found = config.read_yaml(text or "")
+        except config.ConfigError:
+            return ""
+        on = (found.get("on", found.get(True)) if isinstance(found, dict) else None) or {}
+        times = on.get("schedule") if isinstance(on, dict) else None
+        if not isinstance(times, list) or len(times) != 1 or not isinstance(times[0], dict):
+            return ""
+        parts = str(times[0].get("cron") or "").split()
+        if len(parts) != 5 or not parts[0].isdigit() or int(parts[0]) > 59 or parts[2:] != ["*", "*", "*"]:
+            return ""
+        if parts[1] == "*":
+            return f"It also runs by itself each hour, at about {int(parts[0]):02d} minutes past."
+        if parts[1].isdigit() and int(parts[1]) <= 23:
+            return f"It also runs by itself each day at about {int(parts[1]):02d}:{int(parts[0]):02d} UTC."
+        return ""
+
+    def writable(self, gh) -> dict:
+        """The repository, read afresh with the person's access: refused unless GitHub lets them write to it now."""
+        said = gh.get("")
+        if not isinstance(said, dict):
+            raise ValueError("the repository could not be read")
+        if said.get("archived") is True:
+            raise PageRefused(PAGE_ARCHIVED)
+        rights = said.get("permissions") if isinstance(said.get("permissions"), dict) else {}
+        if not any(rights.get(k) is True for k in ("admin", "maintain", "push")):
+            raise PageRefused(NOT_WRITER)
+        return said
+
+    def _theirs(self, issue, me: dict) -> bool:
+        """Is this one of the person's page requests: an issue (not a pull request) in this repository, opened by
+        the account with their numeric id, its body beginning with the door's mark."""
+        if not isinstance(issue, dict) or "pull_request" in issue or type(issue.get("number")) is not int:
+            return False
+        if not str(issue.get("repository_url") or "").lower().endswith(f"/repos/{self.project}".lower()):
+            return False
+        if type(me.get("id")) is not int or (issue.get("user") or {}).get("id") != me["id"]:
+            return False
+        return str(issue.get("body") or "").replace("\r\n", "\n").startswith(hoppers.DOOR + "\n")
+
+    def mine(self, gh, me: dict) -> list[dict]:
+        """The person's page requests, newest first, from the newest PAGE_LISTED issues they opened, open or closed."""
+        login = str(me.get("login") or "")
+        if not hoppers.LOGIN.fullmatch(login):
+            raise PageRefused("Who you are on GitHub could not be told just now, so nothing was sent.")
+        listed = gh.get(f"issues?creator={urllib.parse.quote(login, safe='')}&state=all&sort=created&direction=desc&per_page={PAGE_LISTED}")
+        if not isinstance(listed, list):
+            raise ValueError("the list of issues could not be read")
+        return [i for i in listed if self._theirs(i, me)]
+
+    def _age(self, issue: dict, now: float) -> float | None:
+        try:
+            made = datetime.datetime.strptime(str(issue.get("created_at") or ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            return None
+        return now - made.timestamp()
+
+    def listing(self, gh, projects, cfg: dict, me: dict) -> dict:
+        """What the page shows: whether requests can be sent from here, whether this person may send them, and their
+        newest requests with where each stands (Door._status). Changes nothing."""
+        hopper, wanted, why = self.setup(cfg)
+        if hopper is not None and self.workflow(gh) is None:
+            hopper, why = None, f"Requests can be sent from here once this project's factory has its builder: the repository has no {PAGE_WORKFLOW} yet."
+        if hopper is None:
+            return {"ready": False, "why": why, "requests": []}
+        try:
+            self.writable(gh)
+            may, said = True, ""
+        except PageRefused as e:
+            may, said = False, str(e)
+        found, now = self.mine(gh, me), self.clock()
+        shown = []
+        for issue in found[:PAGE_SHOWN]:
+            try:
+                where = self._status(gh, wanted, issue, issue["number"], projects)
+            except Exception:                            # noqa: BLE001  one that cannot be read says so; the others still show
+                where = {"status": "not known", "why": "GitHub could not be read for it just now"}
+            shown.append({"number": issue["number"], "title": str(issue.get("title") or ""), "url": f"https://github.com/{self.project}/issues/{issue['number']}",
+                          "status": where["status"], "why": where.get("why") or "",
+                          **({"pr": where["pr"], "pr_url": f"https://github.com/{self.project}/pull/{where['pr']}"} if where.get("pr") else {}),
+                          "may_cancel": may and where["status"] in ("asked", "being built", "stuck")})
+        today = sum(1 for i in found if (lambda age: age is not None and age < 86400)(self._age(i, now)))
+        return {"ready": True, "may": may, **({"why": said} if said else {}), "requests": shown, "today": today, "per_day": PAGE_PER_DAY}
+
+    def send(self, gh, projects, cfg: dict, me: dict, title, body) -> dict:
+        """Send one request as the person, with the go-ahead, and start the builder for it when its limits would start
+        it now (named by its item, as "Run workflow" with an item number does). {"number", "url", "said", "started"}
+        ("not_known" where GitHub did not say whether it opened the issue). PageRefused when nothing was sent."""
+        hopper, wanted, why = self.setup(cfg)
+        if hopper is None:
+            raise PageRefused(why)
+        text = self.workflow(gh)
+        if text is None:
+            raise PageRefused(f"Requests can be sent from here once this project's factory has its builder: the repository has no {PAGE_WORKFLOW} yet.")
+        asked, why = well_formed({"hopper": PAGE_HOPPER, "title": title, "body": body if body is not None else "", "from": "page", "id": "page"})
+        if asked is None:
+            raise PageRefused(why)
+        repo = self.writable(gh)
+        if not self.sending.acquire(blocking=False):
+            raise PageRefused("Your last request is still being sent. Wait for its answer, then look under Your requests.")
+        try:
+            now = self.clock()
+            self.sent = {t: v for t, v in self.sent.items() if now - v[0] < PAGE_AGAIN}
+            name = issue_title(asked["title"])
+            if name in self.sent:
+                return self._already(self.sent[name][1])
+            found = self.mine(gh, me)
+            same = next((i for i in found if str(i.get("title") or "") == name and (lambda age: age is not None and age < PAGE_AGAIN)(self._age(i, now))), None)
+            if same is not None:
+                return self._already(same["number"])
+            if sum(1 for i in found if (lambda age: age is not None and age < 86400)(self._age(i, now))) >= PAGE_PER_DAY:
+                raise PageRefused(f"You have sent {PAGE_PER_DAY} requests to this project in the last day, which is as many as may be sent from here. Try again tomorrow.")
+            go = str(wanted["builder"]["go"])
+            sentence = f"This request was sent by `{me['login']}` from the Request page of the project's factory floor. What follows is their words."
+            self.sent[name] = (now, None)            # from here on a second press is "already sent", whatever GitHub answers
+            try:
+                made = json.loads(post_once(gh, "issues", {"title": name, "body": issue_body(me["login"], asked["body"], kind=PERSON, person_merges=True, sentence=sentence),
+                                                           "labels": [hopper["label"], go]}))
+            except urllib.error.HTTPError as e:
+                if e.code >= 500:
+                    return self._not_known()
+                self.sent.pop(name, None)
+                raise PageRefused("GitHub refused to open the issue, so nothing was sent.") from None
+            except (urllib.error.URLError, OSError, ValueError):
+                return self._not_known()
+            number = made.get("number") if isinstance(made, dict) else None
+            if type(number) is not int:
+                return self._not_known()
+            self.sent[name] = (now, number)
+        finally:
+            self.sending.release()
+        back = None
+        for _ in range(2):
+            try:
+                back = gh.get(f"issues/{number}")
+                break
+            except Exception:                            # noqa: BLE001
+                back = None
+        if isinstance(back, dict) and isinstance(back.get("body"), str) and not hoppers.came_through_door(back):
+            try:
+                post_once(gh, f"issues/{number}", {"state": "closed", "state_reason": "not_planned"}, method="PATCH")
+            except Exception:                            # noqa: BLE001
+                pass
+            raise PageRefused(UNMARKED[1]["error"])
+        try:
+            projects.histories[self.project].note({"when": datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                                   "request": number, "step": "requested", "source": "the Request page", "hopper": hopper["id"],
+                                                   "kind": PERSON, "by": me["login"]})
+            projects.histories[self.project].save()
+        except Exception:                                # noqa: BLE001 - the issue is open; the history is a picture of it
+            pass
+        said = {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", "started": False}
+        later = self.next_run(text)
+        if not isinstance(back, dict) or go.lower() not in hoppers._labels(back):
+            return {**said, "said": "Sent. GitHub did not keep its go-ahead label, so it waits for a person to give it one."}
+        limit = self.limit_for(self._builder_limit(gh, projects), hoppers.requester(back))
+        if limit is None:
+            return {**said, "said": " ".join(["Sent. Whether the builder is free could not be read just now, so yours starts at its next run.", later]).strip()}
+        if limit:
+            return {**said, "said": " ".join(["Sent. The builder is busy; yours starts when it is next free.", later]).strip()}
+        try:
+            # Named by its item: the builder builds this request and no other (builder.pick with `only`, which asks
+            # the same limits again, and a held requester's too). Only this answer is ever said as "started".
+            post_once(gh, f"actions/workflows/{BUILDER_START}/dispatches", {"ref": str(repo.get("default_branch") or "main"), "inputs": {"item": str(number)}})
+        except Exception:                                # noqa: BLE001
+            return {**said, "said": " ".join(["Sent. The builder could not be started from here just now, so yours starts at its next run.", later]).strip()}
+        return {**said, "started": True, "said": "Sent. The builder has started on it."}
+
+    def _already(self, number: int | None) -> dict:
+        if number is None:
+            return {"already": True, "started": False, "said": "Already sent a moment ago: look under Your requests."}
+        return {"already": True, "number": number, "url": f"https://github.com/{self.project}/issues/{number}", "started": False,
+                "said": "Already sent a moment ago: look under Your requests."}
+
+    @staticmethod
+    def _not_known() -> dict:
+        return {"not_known": True, "started": False, "said": "Sent, but we could not tell whether GitHub opened it: look under Your requests."}
+
+    def cancel(self, gh, cfg: dict, me: dict, number: int) -> dict:
+        """Cancel one of the person's own requests, at any stage before it is done (as an owner's key may), by the
+        door's own way (Door._cancel). Their right to write is asked afresh first. PageRefused otherwise."""
+        self.writable(gh)
+        try:
+            issue = gh.get(f"issues/{number}")
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 410):
+                raise PageRefused("That is not one of your requests.") from None
+            raise
+        if not self._theirs(issue, me):
+            raise PageRefused("That is not one of your requests.")
+        try:
+            wanted = hoppers.settings(cfg) or {}
+        except hoppers.HopperError:
+            wanted = {}
+        code, body, _ = self._cancel(gh, wanted, issue, number, {"kind": "own"})
+        if code != 200:
+            raise PageRefused(body["error"])
+        return body
 
 
 # ── the command ────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -121,9 +121,11 @@ class OwnKeys(unittest.TestCase):
         self.assertEqual(hub.started, [(f"actions/workflows/{intake.BUILDER_START}/dispatches", {"ref": "trunk"})])
         self.assertIn("takes requests in turn between requesters, so this one may not be the one it builds now", body["why"])
         self.assertEqual(projects.histories[PROJECT].steps[0]["kind"], "own")
-        # The builder then starts it by its existing first rule, and by nothing else.
-        issue = {"body": opened["body"], "labels": [{"name": n} for n in opened["labels"]]}
-        self.assertEqual(hoppers.may_start(issue, {"pick_up": "person"}, {"go": "factory-go", "at_once": 1}, lambda login: False),
+        # The builder then starts it by its existing first rule, and by nothing else: while the account that opened it
+        # (the server's own, which may write) may still write (0.127.0).
+        issue = {"body": opened["body"], "labels": [{"name": n} for n in opened["labels"]], "user": {"login": "example-owner"}}
+        writes = lambda login: login == "example-owner"      # noqa: E731
+        self.assertEqual(hoppers.may_start(issue, {"pick_up": "person"}, {"go": "factory-go", "at_once": 1}, writes),
                          (True, "a person gave it the go-ahead"))
 
     def test_an_ordinary_or_agent_key_never_adds_the_go_ahead_and_never_starts_the_builder(self):

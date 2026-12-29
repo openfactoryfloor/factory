@@ -317,7 +317,9 @@ def requester(issue: dict | None) -> str:
     """Whose request this is, for the builder's limits and its turns (docs/HOPPERS.md, "Whose request it is"), from
     what nobody can fake: the account that opened the issue, lower case. For an issue that came through the door, also
     the key that filed it: its key line, exactly once in the head block, K sixteen hex characters, as "login#K";
-    anything else reads as "login#door". The server's account opens every door issue, so the opener is the same for
+    anything else reads as "login#door", except a request sent from the Request page (its head block says kind
+    `person` once, and has no key line), which reads as the opener alone, as their own issues do: the person opened it
+    with their own access. (So a renamed person is a new requester, for the page as for their issues.) The server's account opens every key's door issue, so the opener is the same for
     all of them and the key line alone tells keys apart; the opener only separates the door's issues from copies, so
     a typed key line is charged to whoever typed it. An issue that cannot be read: NOT_KNOWN."""
     if not isinstance(issue, dict) or not isinstance(issue.get("body", ""), (str, type(None))):
@@ -328,7 +330,10 @@ def requester(issue: dict | None) -> str:
     login = login.lower().removesuffix("[bot]")
     if not came_through_door(issue):
         return login
-    keys = [m.group(1) for line in head_block(issue.get("body") or "") for m in [KEY_SEEN.fullmatch(line)] if m]
+    block = head_block(issue.get("body") or "")
+    keys = [m.group(1) for line in block for m in [KEY_SEEN.fullmatch(line)] if m]
+    if not keys and block.count(KIND_LINE.format(kind="person")) == 1:
+        return login                 # sent from the Request page by a person, with their own access: the opener is the person
     return f"{login}#{keys[0]}" if len(keys) == 1 else f"{login}#door"
 
 
@@ -502,6 +507,10 @@ def may_start(issue: dict, hopper: dict, builder: dict, writes, unedited=None) -
     whether an issue was never edited (unedited_by), asked only for what looks like the factory's own request for
     lessons."""
     if builder["go"] and builder["go"].lower() in _labels(issue):
+        # A request that came through the door starts only while whoever opened it may still write here: its opener
+        # can edit its words after the go-ahead, and one who has lost the right to write must not have them built.
+        if came_through_door(issue) and not own(issue) and not writes((issue.get("user") or {}).get("login")):
+            return False, "it came in through the request door, and whoever opened it may no longer write to this repository, so it waits for a person"
         return True, "a person gave it the go-ahead"
     if came_through_door(issue):
         return False, "it came in through the request door, so it waits for a person's go-ahead"

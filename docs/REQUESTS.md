@@ -1,8 +1,58 @@
-# The request door
+# Requests
 
-Another program can file a request into a [hopper](HOPPERS.md) through the app, with a key of its own: a form, a chat tool, a support desk, Zapier, Make or n8n. The app opens one GitHub issue with the hopper's label, and answers with its number and link. That issue never starts work by itself: it waits for a person's go-ahead, whatever its hopper says.
+There are two ways to ask the factory's builder for a change in your own words:
 
-If the tool can open a GitHub issue itself, [feeding a hopper from other tools](FEEDING_A_HOPPER.md) needs no app and no key. The door is for a tool that should not hold a GitHub token at all, and for requests that must always wait for a person.
+- **The Request page,** on your project's factory floor: for a person who may change the project. Sign in, press **Request**, give it a title and say what it should do, and press **Send**. No key is needed. It is the way for people.
+- **The request door,** with a key: for another program, such as a form, a chat tool, a support desk, Zapier, Make or n8n, that should not hold a GitHub token. It is the way for programs.
+
+Both open one GitHub issue in a [hopper](HOPPERS.md), with the door's mark, and both quote the words the same way ([What the issue says](#what-the-issue-says)). If a tool can open a GitHub issue itself, [feeding a hopper from other tools](FEEDING_A_HOPPER.md) needs neither.
+
+## The Request page
+
+On your project's factory floor, the **Request** button opens a small window, made for a phone as much as a desk:
+
+- a **Title**, a box headed **What should it do?**, and **Send**;
+- below them, **Your requests**: your newest ten, each with one word for where it stands (Asked, Being built, Stuck, Done or Cancelled), a few words why, links to its issue and its pull request, and **Cancel** where it may still be cancelled.
+
+While the window is open and the tab is in front, the list is read again at most once a minute.
+
+**Who may send.** Anybody GitHub lets write to the project (admin, maintain or write), asked of GitHub afresh, with your own access, at every send and every cancel. Anybody else sees one line, and nothing to press: requests are for people who can change the project. Sending is a decision, like merging, so the floor must be one started to decide (`--decide`, or a hosted floor's project that may decide).
+
+**What a send does,** all as you, with your own GitHub access (on a hosted floor, the floor's GitHub App acting for you, which can do no more than you can):
+
+1. Opens one issue in the hopper whose id is `requests` (it must say `pick_up: agent`), with that hopper's label and the project's go-ahead label (`builder.go`) in the same call. GitHub records you as its author. Its head block carries the door's mark, `<!-- factory-request-kind person -->` and `<!-- factory-request-merges person -->`: a change built from it always waits for a person to merge it.
+2. Reads it back, as the door does, and closes it again if GitHub did not keep the mark.
+3. Asks whether the builder's own limits would start it now (as many in progress as `at_once` allows, the breaker, your own limits as a requester), from the same reading the door uses, made at most once a minute. If they would, it starts the builder **for this request by its number**, exactly as **Run workflow** with an item number does (`POST …/actions/workflows/factory-builder.yml/dispatches` on the default branch, with `item`); the builder asks the same limits again before it builds anything. If they would not, nothing is started, and the request waits its turn.
+
+The page then says one of these, and never "started" unless the builder was started for this request and GitHub took it:
+
+| The page says | When |
+|---|---|
+| Sent. The builder has started on it. | The builder was started for this request by its number |
+| Sent. The builder is busy; yours starts when it is next free. | The builder's limits start nothing new now. Where the project's `factory-builder.yml` runs by itself once a day or once an hour, it also says when |
+| Sent, but we could not tell whether GitHub opened it: look under Your requests. | GitHub did not answer the opening in time. Your requests is read from GitHub, so it shows whether it was opened |
+
+(And, where it applies: that GitHub did not keep the go-ahead label, so it waits for a person; or that whether the builder is free, or starting it, could not be done just now, so it starts at the builder's next run.)
+
+**This differs from an owner's key on purpose.** A send starts the builder named by its item, so a brief sent while the builder is free is the one built, not an older waiting request. An owner's key still starts the builder for no item (the fair next request).
+
+**Limits.** At most 10 requests a person a day on one project, counted from GitHub: the issues you opened that begin with the door's mark, created in the last 24 hours, open or closed, whatever their labels. The same title from you within ten minutes is "already sent", with the issue it opened; and one press at a time is sent (the button is disabled until the answer comes, and a second send while one is on its way is refused). Sizes are the door's: a title of 1 to 200 characters, a brief of up to 40,000 characters in at most 1,000 quoted rows, 512 KiB in all.
+
+**What the page needs of the project.** In `factory.yml`, a hopper with id `requests` and `pick_up: agent`, a go-ahead label (`builder.go`) and the bin's label (`bin.label`); and the builder's workflow, `.github/workflows/factory-builder.yml`. Where one is missing, the page says which, in one line, and offers nothing to press. It invents no setting.
+
+**Yours, and nobody else's.** "Your requests" are the issues GitHub says you opened (by your account's number, not your name), in this repository, beginning with the door's mark. You can cancel only those. Whose request it is, for the builder's limits and turns, is your login, as for your own issues: the head block's `person` line says so. If you rename your GitHub account, your earlier requests still show under Your requests, but the builder counts the changes built for them as another requester's (the old name), as it does for your own issues.
+
+**Cancelling** is as an owner's key's: at any stage before it is done. Its issue is closed as not planned, the go-ahead label taken off, and each open pull request built for it closed (its branch is left).
+
+**After a send, the go-ahead stays only while you may write.** A door issue with the go-ahead label starts only while the account that opened it may still write to the repository: you can edit your brief after sending it, and if your right to write is taken away while it waits, it waits for a person. (A key's requests are opened by the server's account, which may write, so this changes nothing for them.)
+
+**What it costs.** A send reads GitHub about six times (the factory file and the builder's workflow, which the floor's reads usually answer from what it keeps, the repository, your newest issues, the read-back), plus the builder's limits at most once a minute (a reading of the whole project), and writes twice (the issue, and the builder's start where it starts). Each send starts at most one builder run, and only when the builder would build it; it adds no scheduled run. On a hosted floor each run asks the hosted service for its pass, so it draws on the repository's passes for the hour like any other run. Reading Your requests is about four reads for each request shown, most of them answered "not modified" by GitHub, which does not count them against your hourly allowance.
+
+**Why it is safe.** The page's routes are deciding routes, with the deciding routes' checks, made before anything is read: `Host` must be the floor's own, `Origin` must be exactly the floor's own address, `X-Factory: decide` must be sent (which no other website can send without asking first, and the floor never grants that), the body must be JSON, and you must be signed in. Only then is a body as large as a brief read, in at most 30 seconds. Its paths are its own (`/api/v1/projects/OWNER/REPO/my-requests`, and `…/my-requests/N/cancel`), never the key door's, which reads no cookie. Anybody who may write to a project can already push a branch whose checks run with the project's secrets, so a request from them gives them nothing they lack.
+
+## The request door, for programs
+
+Another program can file a request into a hopper through the app, with a key of its own. The app opens one GitHub issue with the hopper's label, and answers with its number and link. That issue never starts work by itself: it waits for a person's go-ahead, whatever its hopper says (an owner's key's requests are given it as they are opened).
 
 ## Opening it
 
@@ -181,5 +231,5 @@ The app's deciding routes take a POST only from the app's own page: the `Host` m
 
 ## What is not built
 
-- The door on a hosted floor. It would open the issue as the factory's GitHub App, with a token made for that one call and thrown away, which needs a decision of its own.
+- The key door on a hosted floor. It would open the issue as the factory's GitHub App, with a token made for that one call and thrown away, which needs a decision of its own. (People on a hosted floor use the Request page, which needs no key.)
 - A page to make and revoke keys. The command is the way.

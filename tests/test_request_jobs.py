@@ -38,6 +38,8 @@ class JobHub:
         if path.startswith("actions/workflows/factory-builder.yml/runs?status="):
             state = path.split("status=", 1)[1].split("&", 1)[0]
             return {"workflow_runs": [r for r in self.runs if r["status"] == state]}
+        if path.startswith("collaborators/") and path.endswith("/permission"):
+            return {"permission": "write"}                  # the server's own account, which opens the door's issues, may write
         raise AssertionError(path)
 
     def _request(self, method, path, body=None, accept=None):

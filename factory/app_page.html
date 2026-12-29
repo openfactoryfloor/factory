@@ -221,7 +221,8 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #wins .win .act input[type=text] { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; margin: 4px 0 8px; }
   #wins .win .act label { display: block; font-weight: 600; margin-top: 6px; }
   #wins .win .asked { border-left: 3px solid var(--rule); padding: 4px 0 6px 10px; margin: 0 0 10px; } #wins .win .asked .st { font-weight: 600; } #wins .win .asked a { margin-right: 12px; }
-  #wins .win .act .said { margin-top: 10px; font-weight: 600; } #wins .win .act .said.stop { color: var(--stop-ink); }
+  #wins .win .act .said { margin-top: 10px; font-weight: 600; }
+  #wins .win .talk p { white-space: pre-wrap; overflow-wrap: anywhere; } #wins .win .talk .theirs { margin-left: 0; } #wins .win .act .said.stop { color: var(--stop-ink); }
   #wins .win ul { margin: 0 0 6px; padding-left: 20px; } #wins .win ul.theirs { padding-left: 30px; } #wins .win li { margin: 0 0 3px; overflow-wrap: anywhere; }
   #wins .win .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
   #wins .win .row { display: flex; gap: 8px; width: 100%; text-align: left; border: 0; border-left: 3px solid var(--rule); border-radius: 0; background: transparent; padding: 3px 0 3px 8px; }
@@ -710,8 +711,9 @@ const ASKED_WORDS = {"asked": "Asked", "being built": "Being built", "stuck": "S
 // Once a pull request is built for it, where that change stands (the server's `stage`), in place of "Being built".
 const STAGE_WORDS = {"checking": "Being checked", "revising": "Being revised", "ready": "Ready to merge", "person": "Needs a person", "conflicts": "Doesn't fit"};
 function showAsk() {
-  const d = drawer("Request a change", []), top = el("div"), form = el("div", "act"), list = el("div");
-  d.append(top, form, list);
+  const d = drawer("Request a change", []), top = el("div"), form = el("div", "act"), chat = el("div", "talk"), list = el("div");
+  d.append(top, form, chat, list);
+  chat.hidden = true;
   const title = el("input"), what = el("textarea"), go = el("button", "go", "Send"), said = el("p", "said");
   title.type = "text"; title.id = "ask-title"; title.maxLength = 200; title.autocomplete = "off";
   what.id = "ask-what"; what.rows = 8; what.maxLength = 40000;
@@ -719,7 +721,7 @@ function showAsk() {
   go.type = "button"; said.setAttribute("role", "status");
   add(form, tl, title, wl, what, go, said);
   form.hidden = true;
-  let timer = null, sending = false, last = null;
+  let timer = null, sending = false, last = null, talking = null;
   // What was sent from this window, from each send's own answer: shown at once, until a reading of the list has it
   // (GitHub's list of issues can take a moment to show a new one), for ten minutes at most.
   let sentHere = [];
@@ -736,7 +738,7 @@ function showAsk() {
     const got = withSent(shown);
     top.replaceChildren(); list.replaceChildren();
     if (!got.ready) { top.append(el("p", null, got.why || "Requests cannot be sent from here yet.")); form.hidden = true; return; }
-    form.hidden = !got.may;
+    form.hidden = !got.may || !!talking;
     if (!got.may) top.append(el("p", null, got.why || "Requests are for people who can change this project."));
     else top.append(el("p", "quiet", "The builder builds it, and it is reviewed and tested like any change. A person merges it. " + plural(got.today || 0, "request") + " sent in the last day, of " + got.per_day + " allowed."));
     list.append(el("div", "k", "Your requests"));
@@ -789,6 +791,7 @@ function showAsk() {
         });
         acts.append(out);
       }
+      if (r.talking === "open") { const on = el("button", null, "Carry on the conversation"); on.type = "button"; on.addEventListener("click", () => openTalk(r.number)); acts.append(on); }
       if (acts.childNodes.length) add(row, acts, saidHere);
       if (r.may_cancel) {
         const no = el("button", null, "Cancel"), done = el("span", "quiet"); no.type = "button";
@@ -816,7 +819,7 @@ function showAsk() {
     if (!title.value.trim()) { said.textContent = "Give it a title."; title.focus(); return; }
     sending = true; go.disabled = true; said.className = "said"; said.textContent = "Sending…";
     try {
-      const back = await send("projects/" + project + "/my-requests", {title: title.value, body: what.value});
+      const back = await send("projects/" + project + "/my-requests", {title: title.value, body: what.value, ...(last && last.talk ? {talk: true} : {})});
       said.textContent = back.said || "Sent.";
       if (typeof back.number === "number" && /^https:\/\//.test(back.url || "") && !sentHere.some(r => r.number === back.number)) {
         // Its own words are the send's own answer, which is true; where it stands is read two minutes later.
@@ -824,11 +827,72 @@ function showAsk() {
                           status: back.started ? "being built" : "asked", why: String(back.said || "").replace(/^Sent\.\s*/, "")});
       }
       if (!back.already) { title.value = ""; what.value = ""; }
+      if (back.talk && typeof back.number === "number") openTalk(back.number);
       if (last) fill(last);                                    // shown at once, from the send's own answer
       later();                                                 // and read again in two minutes, from now
     } catch (e) { said.className = "said stop"; said.textContent = String(e.message || e); }
     sending = false; go.disabled = false;
   });
+  // THE CONVERSATION (v0.131.0): the factory plays the request back, with its questions; you answer in your own words;
+  // it ends in a numbered version, and "Go ahead" builds exactly that one. Everything here is read from this page's
+  // server by short polls (every second while the factory is answering, every three otherwise, none while hidden).
+  const hex = async text => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, "0")).join("");
+  function openTalk(number) {
+    if (talking) clearTimeout(talking.timer);
+    const t = talking = {number, turns: [], versions: [], state: "open", timer: null};
+    chat.hidden = false; form.hidden = true;
+    const head = el("div", "k", "Talking it over: request #" + number), log = el("div"), offer = el("div"), box = el("div", "act"), words = el("textarea"), reply = el("button", "go", "Reply"), note = el("p", "said"), back = el("button", null, "Back to your requests");
+    words.rows = 3; words.maxLength = 4000; words.setAttribute("aria-label", "Your answer"); words.placeholder = "Your answer, in your own words"; reply.type = back.type = "button"; note.setAttribute("role", "status");
+    add(box, words, reply, note);
+    chat.replaceChildren(head, log, offer, box, back);
+    back.addEventListener("click", () => { clearTimeout(t.timer); talking = null; chat.hidden = true; form.hidden = !(last && last.may); read(); });
+    const draw = () => {
+      log.replaceChildren();
+      for (const turn of t.turns) {
+        const said = turn.text || (turn.sealed ? (turn.cut ? "(The factory stopped while answering. Say something to ask again.)" : "") : "The factory is reading it…");
+        add(log, add(el("p", turn.who === "person" ? null : "theirs"), el("span", "st", turn.who === "person" ? (turn.by ? "@" + turn.by + ": " : "You: ") : "The factory: "), document.createTextNode(said)));
+      }
+      offer.replaceChildren();
+      const v = t.versions[t.versions.length - 1], answering = t.turns.length && !t.turns[t.turns.length - 1].sealed;
+      reply.disabled = answering || t.state !== "open";
+      if (t.state === "agreed") { offer.append(el("p", "said", "Agreed: the builder builds this version.")); box.hidden = true; return; }
+      if (v && !answering) {
+        const ok = el("button", "go", "Go ahead with version " + v.n); ok.type = "button";
+        add(offer, el("div", "k", "Version " + v.n + ": what will be built"), el("p", "theirs", v.text));
+        if (last && last.may) {
+          ok.addEventListener("click", async () => {
+            ok.disabled = true; note.textContent = "Going ahead…";
+            try { const said = await send("projects/" + project + "/my-requests/" + number + "/go", {version: v.n, digest: await hex(v.text)}); note.textContent = said.said || "Going ahead."; t.state = "agreed"; draw(); read(); }
+            catch (e) { note.textContent = String(e.message || e); ok.disabled = false; poll(); }
+          });
+          offer.append(ok);
+        }
+      }
+    };
+    const poll = async () => {
+      clearTimeout(t.timer);
+      if (!d.isConnected || talking !== t) return;
+      if (document.hidden) { t.timer = setTimeout(poll, 3000); return; }
+      const at = t.turns.length ? t.turns.length - 1 : 0, from = t.turns.length ? t.turns[at].text.length : 0;
+      try {
+        const got = await api("projects/" + project + "/my-requests/" + number + "/talk?turn=" + at + "&at=" + from);
+        for (const turn of got.turns) {
+          if (turn.i < t.turns.length) { const mine = t.turns[turn.i]; mine.text = mine.text.slice(0, turn.from) + turn.text; mine.sealed = turn.sealed; mine.cut = turn.cut; }
+          else t.turns.push({who: turn.who, text: turn.text, sealed: turn.sealed, cut: turn.cut, by: turn.by});
+        }
+        t.versions = got.versions || []; t.state = got.state; draw();
+      } catch (e) { note.textContent = String(e.message || e); }
+      if (t.state !== "agreed") t.timer = setTimeout(poll, t.turns.length && !t.turns[t.turns.length - 1].sealed ? 1000 : 3000);
+    };
+    reply.addEventListener("click", async () => {
+      if (!words.value.trim()) { note.textContent = "Say something first."; return; }
+      reply.disabled = true; note.textContent = "";
+      try { await send("projects/" + project + "/my-requests/" + number + "/talk", {text: words.value}); words.value = ""; }
+      catch (e) { note.textContent = String(e.message || e); }
+      poll();
+    });
+    draw(); poll();
+  }
   top.append(el("p", "quiet", "Reading your requests…"));
   read();
 }

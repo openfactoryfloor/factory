@@ -857,7 +857,8 @@ class Routes(unittest.TestCase):
     def test_each_route_refuses_without_each_check(self):
         sent = json.dumps({"title": "A title", "body": "x" * 9000}).encode()       # larger than the deciding routes take
         for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel", f"/api/v1/projects/{PROJECT}/my-requests/31/send-back",
-                     f"/api/v1/projects/{PROJECT}/my-requests/31/accept"):
+                     f"/api/v1/projects/{PROJECT}/my-requests/31/accept", f"/api/v1/projects/{PROJECT}/my-requests/31/talk",
+                     f"/api/v1/projects/{PROJECT}/my-requests/31/go"):
             for missing, code in (("Origin", 403), ("X-Factory", 403), ("Content-Type", 403), ("Cookie", 401)):
                 with self.subTest(path=path, without=missing):
                     self.assertEqual(self.ask("POST", path, {k: v for k, v in self.own.items() if k != missing}, sent)[0], code)
@@ -892,6 +893,7 @@ class Routes(unittest.TestCase):
     def test_the_reading_is_a_get_behind_the_sign_in(self):
         path = f"/api/v1/projects/{PROJECT}/my-requests"
         self.assertEqual(self.ask("GET", path, {"Host": self.own["Host"]})[0], 401)
+        self.assertEqual(self.ask("GET", f"/api/v1/projects/{PROJECT}/my-requests/31/talk?turn=0&at=0", {"Host": self.own["Host"]})[0], 401)
         self.assertEqual(self.ask("GET", path, {"Host": self.own["Host"], "Cookie": "factory_session=good"}), (200, {"ready": True, "requests": []}))
 
     def test_the_pages_paths_are_never_the_key_doors_and_the_key_doors_are_never_the_pages(self):

@@ -86,6 +86,10 @@ Off unless the server was started to allow it (`--decide`); `access.deciding` sa
 | Cancel one of your own requests | `POST /api/v1/projects/OWNER/REPO/my-requests/<number>/cancel` | `{}` |
 | Send one of your own requests' built change back, and start the builder for it | `POST /api/v1/projects/OWNER/REPO/my-requests/<number>/send-back` | `{"reason": "<3 to 600 characters>", "head": "<the version you were shown>"}` |
 | Accept (merge) one of your own requests' built change at the version you were shown | `POST /api/v1/projects/OWNER/REPO/my-requests/<number>/accept` | `{"head": "<40 hex characters>"}` |
+| Say something in a request's conversation (when the floor has one switched on) | `POST /api/v1/projects/OWNER/REPO/my-requests/<number>/talk` | `{"text": "<up to 4,000 characters>"}` |
+| Go ahead with a proposed version | `POST /api/v1/projects/OWNER/REPO/my-requests/<number>/go` | `{"version": <n>, "digest": "<SHA-256 of the text shown, 64 hex>"}` |
+
+`GET /api/v1/projects/OWNER/REPO/my-requests/<number>/talk?turn=T&at=K` reads a conversation from turn T, character K on: `state`, `turns` (each `i`, `who`, `text` from `from`, `sealed`), and `versions` (each `n`, `text`, `digest`). A send that asks for one (`"talk": true`) is refused while the floor has none switched on.
 
 `GET /api/v1/projects/OWNER/REPO/my-requests` is the Request page's reading: `ready` (and `why` in words where it is not), `may` (whether GitHub lets you write now), and `requests`, your newest five with `status` (`asked`, `being built`, `stuck`, `done` or `cancelled`), `why`, and their issue's and pull request's links ([the Request page](REQUESTS.md#the-request-page)). It changes nothing. A send answers `said`, the words the page shows, `started` (true only when the builder was started for this request and GitHub took it), and `number` and `url`; `already` for the same title from you within ten minutes; `not_known` when GitHub did not say whether it opened the issue. These two routes take a body of up to 512 KiB, read in at most 30 seconds, and only after every check above and the sign-in.
 

@@ -584,27 +584,83 @@ class TheResultWithoutGitHub(unittest.TestCase):
         self.assertEqual((one["built"], one["review"], one["head"], said["branch"]), ({"did": ["Added it."], "unchecked": "Nothing run."}, {"verdict": "passed", "said": ["Fine."]}, "c" * 40, "main"))
         self.assertEqual(len(wire.asked), 7)          # what was built comes from the pull request already read; the review's words from its history (stood in for here)
 
-    def test_send_it_back_is_the_floors_own_send_back_then_the_builder_by_name(self):
+    def deciding_floor(self, head="c" * 40, mergeable=True, stands="ready"):
+        """The floor, its made-up GitHub (one request of alice's, #20, with its built change #61 at `head`), and the
+        wire. The floor's own reading of the whole project is never asked for: it may be stale, or from before #61."""
         shop = Shop()
         shop.issue(20, "Mine")
         shop.issue(23, "Theirs", author={"login": "bob", "id": 99})
-        pr = {"number": 61, "state": "open", "merged_at": None, "head": {"ref": "factory/item-20", "sha": "c" * 40, "repo": {"full_name": PROJECT}}}
-        shop.get = (lambda real: lambda path: [pr] if path == "pulls?state=all&head=example:factory/item-20&per_page=20" else real(path))(shop.get)
-        with mock.patch("urllib.request.urlopen", Writing(shop)):
-            floor = app.Projects({PROJECT: "t"}, hub=lambda name, token: review_gate.GitHub(name, token), whoami=lambda: ME, deciding=True, histories=lambda name: History())
-            acted = []
-            floor.act = lambda project, what, asked: (acted.append((what, asked)), {"did": what, "change": asked["change"]})[1]
-            said = floor.send_back_request(PROJECT, 20, "Please also round the total.")
-            self.assertEqual(acted, [("send-back", {"change": 61, "reason": "Please also round the total."})])
+        pr = {"number": 61, "state": "open", "merged_at": None, "draft": False, "labels": [], "body": "", "user": {"login": "github-actions[bot]"},
+              "head": {"ref": "factory/item-20", "sha": head, "repo": {"full_name": PROJECT}}, "mergeable": mergeable, "mergeable_state": "clean"}
+        real_get, real_write = shop.get, shop.write
+
+        def get(path):
+            if path == "pulls?state=all&head=example:factory/item-20&per_page=20":
+                return [pr]
+            if path == "pulls/61":
+                return dict(pr)
+            return real_get(path)
+
+        def write(method, path, body):
+            if (method, path) == ("PUT", "pulls/61/merge"):
+                shop.wrote.append((method, path, body))
+                return {"merged": True}
+            if (method, path) == ("POST", "issues/61/comments"):
+                shop.wrote.append((method, path, body))
+                return {"id": 1}
+            return real_write(method, path, body)
+        shop.get, shop.write = get, write
+        wire = Writing(shop)
+        floor = app.Projects({PROJECT: "t"}, hub=lambda name, token: review_gate.GitHub(name, token), whoami=lambda: ME, deciding=True,
+                             histories=lambda name: type("H", (), {"note": lambda self, step: None, "save": lambda self: None, "asked_ago": lambda self, *a, **k: None})(),
+                             opener=wire)
+        floor._report = lambda project: (_ for _ in ()).throw(AssertionError("the floor's reading of the whole project is not what is decided on"))
+        floor._page(PROJECT)._change = lambda gh, projects, opened: {"number": 61, "item": 20, "stands": stands, "tests": "passed", "draft": False, "labels": [],
+                                                                     "sent_back": 0, "since": stamp(60), "last": stamp(60), "versions": 1, "review_skipped": False}
+        return floor, shop, wire
+
+    def test_accept_merges_exactly_the_head_shown_whatever_the_floors_reading_says(self):
+        floor, shop, wire = self.deciding_floor()
+        with mock.patch("urllib.request.urlopen", wire):
+            said = floor.accept_request(PROJECT, 20, "c" * 40)
+        self.assertEqual((said["did"], said["head"], said["said"]), ("merge", "c" * 40, "Merged. It is done."))
+        self.assertEqual([w for w in shop.wrote if w[0] == "PUT"], [("PUT", "pulls/61/merge", {"sha": "c" * 40, "merge_method": "merge"})])
+
+    def test_a_newer_head_than_the_one_shown_is_refused(self):
+        floor, shop, wire = self.deciding_floor(head="d" * 40)
+        with mock.patch("urllib.request.urlopen", wire), self.assertRaises(decide.Refused) as said:
+            floor.accept_request(PROJECT, 20, "c" * 40)
+        self.assertEqual(str(said.exception), intake.NEWER)
+        self.assertEqual([w for w in shop.wrote if w[0] == "PUT"], [])
+        for head in (None, "", "c" * 39, "C" * 40):
+            with self.subTest(head=head), mock.patch("urllib.request.urlopen", wire), self.assertRaises(decide.Refused):
+                floor.accept_request(PROJECT, 20, head)
+
+    def test_accept_only_what_is_ready_and_only_ones_own(self):
+        for floor, shop, wire, number in ((*self.deciding_floor(stands="waiting"), 20), (*self.deciding_floor(mergeable=None), 20), (*self.deciding_floor(), 23)):
+            with self.subTest(number=number), mock.patch("urllib.request.urlopen", wire), self.assertRaises(decide.Refused):
+                floor.accept_request(PROJECT, number, "c" * 40)
+            self.assertEqual([w for w in shop.wrote if w[0] == "PUT"], [])
+
+    def test_send_it_back_on_the_change_read_afresh_then_the_builder_by_name(self):
+        floor, shop, wire = self.deciding_floor()
+        with mock.patch("urllib.request.urlopen", wire):
+            said = floor.send_back_request(PROJECT, 20, "Please also round the total.", "c" * 40)
             self.assertEqual((said["did"], said["said"]), ("send-back", "Sent back with your words. The builder has started on a new version."))
+            ((_, path, body),) = [w for w in shop.wrote if w[1] == "issues/61/comments"]
+            self.assertTrue(body["body"].startswith(f"<!-- independent-review sha={'c' * 40} verdict=findings -->"))
+            self.assertIn("- Please also round the total.", body["body"])
             self.assertEqual(shop.dispatched, [{"ref": "main", "inputs": {"item": "20"}}])
-            acted.clear()
-            with self.assertRaises(decide.Refused):
-                floor.send_back_request(PROJECT, 23, "Not mine.")                          # somebody else's request
-            shop.issue(24, "Nothing built")
-            with self.assertRaises(decide.Refused):
-                floor.send_back_request(PROJECT, 24, "Nothing to send back.")
-            self.assertEqual(acted, [])
+        floor, shop, wire = self.deciding_floor(head="d" * 40)
+        with mock.patch("urllib.request.urlopen", wire), self.assertRaises(decide.Refused):
+            floor.send_back_request(PROJECT, 20, "Words.", "c" * 40)
+        floor, shop, wire = self.deciding_floor()
+        with mock.patch("urllib.request.urlopen", wire):
+            for number in (23, 24):
+                shop.issue(24, "Nothing built")
+                with self.subTest(number=number), self.assertRaises(decide.Refused):
+                    floor.send_back_request(PROJECT, number, "Not mine, or nothing built.", "c" * 40)
+        self.assertEqual([w for w in shop.wrote if w[1].endswith("/comments")], [])
 
     def test_a_person_must_act_only_where_nothing_else_will(self):
         shop = Shop()
@@ -753,7 +809,8 @@ class Routes(unittest.TestCase):
 
     def test_each_route_refuses_without_each_check(self):
         sent = json.dumps({"title": "A title", "body": "x" * 9000}).encode()       # larger than the deciding routes take
-        for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel", f"/api/v1/projects/{PROJECT}/my-requests/31/send-back"):
+        for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel", f"/api/v1/projects/{PROJECT}/my-requests/31/send-back",
+                     f"/api/v1/projects/{PROJECT}/my-requests/31/accept"):
             for missing, code in (("Origin", 403), ("X-Factory", 403), ("Content-Type", 403), ("Cookie", 401)):
                 with self.subTest(path=path, without=missing):
                     self.assertEqual(self.ask("POST", path, {k: v for k, v in self.own.items() if k != missing}, sent)[0], code)
@@ -791,7 +848,8 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.ask("GET", path, {"Host": self.own["Host"], "Cookie": "factory_session=good"}), (200, {"ready": True, "requests": []}))
 
     def test_the_pages_paths_are_never_the_key_doors_and_the_key_doors_are_never_the_pages(self):
-        for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel", f"/api/v1/projects/{PROJECT}/my-requests/31/send-back"):
+        for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel", f"/api/v1/projects/{PROJECT}/my-requests/31/send-back",
+                     f"/api/v1/projects/{PROJECT}/my-requests/31/accept"):
             self.assertIsNone(app.REQUESTS.fullmatch(path))
             self.assertIsNone(app.JOB.fullmatch(path))
             self.assertTrue(app.ASKS.fullmatch(path))

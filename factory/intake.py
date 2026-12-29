@@ -789,7 +789,8 @@ class Door:
         from . import events, review_gate, status
         now = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         own = events.export(gh, self._cfg(projects), [pr["number"]], context=review_gate.CONTEXT, recorded=now, settle=1)
-        found = {**status.as_open(pr, own, self.project), "title": str(pr.get("title") or "")}      # (with its tests on the present version)
+        found = {**status.as_open(pr, own, self.project), "title": str(pr.get("title") or ""),      # (with its tests on the present version)
+                 "review_skipped": status.review_skipped(pr, own)}
         # What the review last said of this version, in its own "In short" lines (one read of its record), where it said.
         _, event = status.stand(pr, own)
         outcome = (event or {}).get("outcome")
@@ -1049,6 +1050,7 @@ PAGE_PULLS = 100                 # the newest pull requests read once for the wh
 PAGE_LISTED = 100                # the person's newest issues read to find them, and to count the day's
 PAGE_WORKFLOW = ".github/workflows/" + BUILDER_START
 NOT_WRITER = "Requests are for people who can change this project: GitHub does not let your account write to it."
+NEWER = "This change has a newer version: look again."
 # The builder a project's factory-builder.yml calls must be new enough for the page: one that holds a request by who
 # stands behind it, records who merges it, and takes a start named by its item (v0.127.0 and later). Judged by the
 # commits that file pins, never by anything else in it.
@@ -1446,6 +1448,36 @@ class Page(Door):
         if opened is None:
             raise PageRefused("Nothing built for that request is open now: there is nothing to send back.")
         return opened
+
+    def fresh_change(self, gh, projects, cfg: dict, me: dict, number: int, head, merging: bool) -> dict:
+        """One of the person's requests' built change, read afresh from GitHub there and then (its pull request, its
+        history, its checks and, to merge, whether GitHub can merge it), as the floor's deciding reads a change, for
+        the head the page showed and no other: PageRefused when it has a newer version, or is not at the point asked."""
+        if not (isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head)):
+            raise PageRefused("Which version of that change you were shown is not known: look again.")
+        listed = self.theirs_built(gh, me, number)
+        pr = gh.get(f"pulls/{listed['number']}")
+        if not isinstance(pr, dict) or pr.get("state") != "open":
+            raise PageRefused("That change is not open now: look again.")
+        now = str(((pr.get("head") or {}).get("sha")) or "").lower()
+        if now != head:
+            raise PageRefused(NEWER)
+        change = self._change(gh, projects, pr)
+        try:
+            label = ((hoppers.settings(cfg) or {}).get("bin") or {}).get("label")
+        except hoppers.HopperError:
+            label = None
+        if label and label.lower() in (change.get("labels") or []):
+            raise PageRefused("That change is in the bin: take it out of the bin first.")
+        if merging:
+            stage, _ = self._stage(change, pr, cfg)
+            if stage != "ready":
+                raise PageRefused("That change has not passed everything it must: it is not ready to merge now.")
+            if pr.get("mergeable") is not True:
+                raise PageRefused("GitHub cannot say that this change can be merged just now: look again in a moment.")
+        return {"number": pr["number"], "draft": bool(pr.get("draft")), "stands": change.get("stands"), "clashes": pr.get("mergeable") is False,
+                "tests": change.get("tests"), "labels": change.get("labels") or [], "head": now, "review_skipped": bool(change.get("review_skipped")),
+                "author": ((pr.get("user") or {}).get("login"))}
 
     def start_revision(self, gh, number: int, branch: str) -> str:
         """After a send-back from the page: the builder started for this item by name (it revises its own pull request,

@@ -745,8 +745,8 @@ function showAsk() {
       const row = el("div", "asked"), links = el("p");
       add(row, el("p", null, r.title || "#" + r.number), add(el("p"), el("span", "st", r.word || STAGE_WORDS[r.stage] || ASKED_WORDS[r.status] || r.status), document.createTextNode(r.why ? ": " + r.why : "")));
       // What was built, in the builder's own words, and what the review said: other people's words, shown as text.
-      if (r.built && (r.built.did || []).length) { add(row, el("p", "quiet", "What was built:")); const ul = el("ul"); for (const line of r.built.did) ul.append(el("li", null, line)); row.append(ul); }
-      if (r.built && r.built.unchecked) add(row, el("p", "quiet", "What it could not check: " + r.built.unchecked));
+      if (r.built && (r.built.did || []).length) { add(row, el("p", "quiet", "The builder says it:")); const ul = el("ul"); for (const line of r.built.did) ul.append(el("li", null, line)); row.append(ul); }
+      if (r.built && r.built.unchecked) add(row, el("p", "quiet", "It says it could not check: " + r.built.unchecked));
       if (r.review) add(row, el("p", "quiet", "The review " + r.review.verdict + (r.review.said && r.review.said.length ? ": " + r.review.said.join(" ") : ".")));
       // The change itself on GitHub: there to look at, never needed to finish.
       for (const [words, url] of [["See the request", r.url], [r.pr ? "See the change" : "", r.pr_url], [r.resolve ? "Resolve its conflicts on GitHub" : "", r.pr_url ? r.pr_url + "/conflicts" : ""]]) {
@@ -760,13 +760,13 @@ function showAsk() {
         yes.addEventListener("click", async () => {
           if (yes.dataset.sure !== "yes") { yes.dataset.sure = "yes"; yes.textContent = "Yes, merge it"; saidHere.textContent = "Merge this change (" + r.head.slice(0, 7) + ") into " + (got.branch || "the main branch") + ", as you."; return; }
           yes.disabled = true; saidHere.textContent = "Merging…";
-          try { await send("projects/" + project + "/merge", {change: r.pr}); saidHere.textContent = "Merged. It is done."; read(); }
-          catch (e) { saidHere.textContent = String(e.message || e); yes.disabled = false; }
+          try { const said = await send("projects/" + project + "/my-requests/" + r.number + "/accept", {head: r.head}); saidHere.textContent = said.said || "Merged. It is done."; read(); }
+          catch (e) { saidHere.textContent = String(e.message || e); yes.disabled = false; if (/newer version/.test(String(e.message))) read(); }
         });
         acts.append(yes);
       }
       // Send it back: your words, as a send-back in your name; then the builder makes a new version.
-      if (got.may && (r.stage === "ready" || r.stage === "person") && r.pr) {
+      if (got.may && (r.stage === "ready" || r.stage === "person") && r.pr && /^[0-9a-f]{40}$/.test(r.head || "")) {
         const open = el("button", null, "Send it back…"), box = el("div", "act"), why = el("textarea"), back = el("button", null, "Send back"); open.type = back.type = "button";
         why.rows = 3; why.maxLength = 600; why.setAttribute("aria-label", "What should be changed?"); why.placeholder = "What should be changed?"; box.hidden = true;
         add(box, why, back);
@@ -774,8 +774,8 @@ function showAsk() {
         back.addEventListener("click", async () => {
           if (why.value.trim().length < 3) { saidHere.textContent = "Say what should be changed."; return; }
           back.disabled = true; saidHere.textContent = "Sending it back…";
-          try { const said = await send("projects/" + project + "/my-requests/" + r.number + "/send-back", {reason: why.value}); saidHere.textContent = said.said || "Sent back."; box.hidden = true; read(); }
-          catch (e) { saidHere.textContent = String(e.message || e); back.disabled = false; }
+          try { const said = await send("projects/" + project + "/my-requests/" + r.number + "/send-back", {reason: why.value, head: r.head}); saidHere.textContent = said.said || "Sent back."; box.hidden = true; read(); }
+          catch (e) { saidHere.textContent = String(e.message || e); back.disabled = false; if (/newer version/.test(String(e.message))) read(); }
         });
         add(acts, open, box);
       }

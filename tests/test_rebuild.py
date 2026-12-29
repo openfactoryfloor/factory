@@ -145,6 +145,69 @@ class TheBuilderRebuilds(unittest.TestCase):
         self.assertTrue(builder.door_item(found["issue"], found["pr"]))                     # the issue's mark deleted: still a door request
 
 
+class BuildsAreCountedWhateverTheBranchSays(unittest.TestCase):
+    """The scan's point (a): a rebuild's force-push resets the pull request's count of commits, so the builds a change
+    has had are counted from the builder's own comments on it, which no push can take away; by whatever started them."""
+
+    def said(self, *firsts, by=BOT):
+        return [{"id": 20 + n, "body": f"{first} More words.", "created_at": "2026-01-14T10:00:00Z", "user": by} for n, first in enumerate(firsts)]
+
+    def test_builds_used_reads_the_builders_own_record(self):
+        gh = Clashing()
+        gh.comments[60] = self.said(builder.REVISED_SAID, builder.REBUILT_SAID) + self.said(builder.REBUILT_SAID, by=ALICE)
+        self.assertEqual(builder.builds_used(gh, 60), 3)                                    # the first, a revision, a rebuild; alice's copy counts for nothing
+
+    def test_a_rebuild_is_refused_once_the_builds_are_used_though_the_branch_has_one_commit(self):
+        gh = Clashing(pr=built_pr(head=HEAD, commits=1))                                   # its branch replaced by a rebuild: one commit
+        gh.comments[60] = self.said(builder.REVISED_SAID, builder.REBUILT_SAID)             # three builds so far, of the three allowed
+        self.assertIsNone(builder.rebuildable(gh, CFG, 3))
+        gh.comments[60] = self.said(builder.REVISED_SAID)                                   # two: one more is allowed
+        self.assertIsNotNone(builder.rebuildable(gh, CFG, 3))
+
+    def test_a_rebuild_asked_and_not_yet_made_counts_too(self):
+        gh = Clashing(pr=built_pr(head=HEAD, commits=1))
+        gh.comments[60] = self.said(builder.REVISED_SAID) + [{"id": 40, "body": builder.REBUILD_ASKED.format(sha="c" * 40) + "\nAsked.",
+                                                             "created_at": "2026-01-14T10:00:00Z", "user": BOT}]
+        self.assertIsNone(builder.rebuildable(gh, CFG, 3))                                   # 2 built + 1 asked = 3: no more
+
+    def test_a_revision_after_a_rebuild_counts_the_builds_before_it(self):
+        gh = tb.Again(built_pr(head=HEAD, commits=1), failed=["tests"])
+        gh.comments[60] = self.said(builder.REVISED_SAID, builder.REBUILT_SAID)
+        found = builder.revisable(gh, CFG, built_pr(head=HEAD, commits=1))
+        self.assertTrue(found is None or found.get("capped"))                                 # never revised past what its request may use
+
+
+class OnlyTheBuildersOwnBranchIsVouchedFor(unittest.TestCase):
+    """The scan's point (b): a new version is marked as the builder's own push only where the version it built on was
+    the builder's own push too; otherwise somebody else's commit lies beneath, and no rebuild may push over it."""
+
+    def revise(self, base_pushed):
+        work = repo()
+        head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        gh = Clashing(pr=built_pr(head=head), mergeable=None, state="unknown", pushed_by=BOT if base_pushed else None, failed=["tests"])
+        result = builder.build(gh, ENV, work, CFG, now=NOW, call=model(), fetch=lambda *a: None)
+        self.assertEqual(result["action"], "revise")
+        subprocess.run(["git", "-C", work, "reset", "-q", "--hard"], check=True)
+        statuses = []
+        gh.set_status = lambda sha, state, said, url, context: statuses.append(context)
+        old = builder.fetch_branch
+        builder.fetch_branch = lambda work, branch, environ=None, run=None: None
+
+        def run(command, **more):
+            if "push" in command:
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.run(command, **more)
+        try:
+            builder.record(gh, result, work, CFG, "main", now=NOW, run=run, run_gate=lambda: 0)
+        finally:
+            builder.fetch_branch = old
+        return statuses
+
+    def test_marked_only_on_the_builders_own_base(self):
+        self.assertEqual(self.revise(base_pushed=True), [builder.PUSHED_CONTEXT])
+        self.assertEqual(self.revise(base_pushed=False), [])
+
+
 class UpdateBranch(unittest.TestCase):
     """The merger, for a built change only behind where the rules require it to be up to date: GitHub's Update branch."""
 

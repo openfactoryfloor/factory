@@ -474,7 +474,9 @@ def revisable(gh, cfg: dict, listed: dict, reasons=None, issue_too: bool = True)
     if issue_too and not (isinstance(issue, dict) and hoppers.vouched(issue, str(((hoppers.settings(cfg) or {}).get("builder") or {}).get("go") or ""),
                                                                     lambda login: reviewer.can_write(gh, login), hoppers.label_giver(gh))):
         return None                  # nobody who may write stands behind its request now: its words are not built again
-    commits, allowed = pr.get("commits") or 0, hoppers.builds_allowed(issue, the_bin["sent_back"])
+    # Its builds so far: its commits, or, where a rebuild replaced its branch (v0.129.0), the builder's own record of
+    # each build on the pull request (builds_used), whichever is more.
+    commits, allowed = max(pr.get("commits") or 0, builds_used(gh, pr["number"]) if issue_too else 0), hoppers.builds_allowed(issue, the_bin["sent_back"])
     if commits >= allowed:
         if commits < the_bin["sent_back"] and (reasons or sent_back)(gh, cfg, pr):
             return {"pr": pr, "item": item, "why": "", "capped": allowed}
@@ -578,6 +580,18 @@ def pushed_by_builder(gh, sha: str) -> bool:
     return bool(newest) and newest.get("state") == "success" and hoppers.own({"user": creator}) and creator.get("id") == hoppers.OWN_ACCOUNT_ID
 
 
+REVISED_SAID = "**The builder took this up again after it was sent back**"
+REBUILT_SAID = "**Rebuilt on the latest code.**"
+
+
+def builds_used(gh, number: int) -> int:
+    """The builds a built change has had, from the builder's own comments on its pull request (the workflow's account,
+    by login and type), which a force-push cannot take away: the first build, and each new version after a send-back
+    or a rebuild. A pull request's own count of commits is reset when a rebuild replaces its branch."""
+    said = [str((c or {}).get("body") or "") for c in gh.pages(f"issues/{number}/comments", 10_000) if hoppers.own({"user": (c or {}).get("user") or {}})]
+    return 1 + sum(1 for body in said if body.startswith((REVISED_SAID, REBUILT_SAID)))
+
+
 def rebuilds_asked(gh, number: int) -> list[tuple[str, str]]:
     """The rebuilds the merger asked for on pull request `number`: (head, when), from its own comments only (the
     workflow's account, by login and type), each beginning with REBUILD_ASKED."""
@@ -615,9 +629,13 @@ def rebuildable(gh, cfg: dict, item: int) -> dict | None:
     if not (isinstance(issue, dict) and hoppers.vouched(issue, go, lambda login: reviewer.can_write(gh, login), hoppers.label_giver(gh))):
         return None
     asked = rebuilds_asked(gh, pr["number"])
-    # A rebuild is one more build: its versions so far and the rebuilds already asked, with this one, may not pass
-    # what its request may use (bin.sent_back, or fewer by its key).
-    if (pr.get("commits") or 1) + len(asked) >= hoppers.builds_allowed(issue, the_bin.get("sent_back") or hoppers.DEFAULTS["sent_back"]):
+    # A rebuild is one more build: its builds so far (its commits, or the builder's own record of them, which a rebuild's
+    # force-push does not reset: builds_used), the rebuilds asked that have not been made yet, and this one, may not pass
+    # what its request may use (bin.sent_back, or fewer by its key). By whatever it was started: the merger, by hand.
+    used = max(pr.get("commits") or 1, builds_used(gh, pr["number"]))
+    made = sum(1 for c in gh.pages(f"issues/{pr['number']}/comments", 10_000)
+               if hoppers.own({"user": (c or {}).get("user") or {}}) and str((c or {}).get("body") or "").startswith(REBUILT_SAID))
+    if used + max(0, len(asked) - made) >= hoppers.builds_allowed(issue, the_bin.get("sent_back") or hoppers.DEFAULTS["sent_back"]):
         return None
     return {"pr": pr, "item": item, "issue": issue, "head": head, "asked": asked}
 
@@ -1103,7 +1121,15 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     if shut:
         return f"Item #{result['item']} was closed while pull request #{number} was being put right: nothing recorded."
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
-    mark_pushed(gh, git(work, "rev-parse", "HEAD", run=run).strip())
+    # The builder's word that it pushed this version (PUSHED_CONTEXT), only where the version it built on was itself
+    # the builder's own push, and it built straight on it: otherwise somebody else's commit lies beneath, and a later
+    # rebuild must never replace the branch over it.
+    pushed_now = git(work, "rev-parse", "HEAD", run=run).strip()
+    try:
+        if pushed_by_builder(gh, result["base"]) and git(work, "rev-parse", "HEAD~1", run=run).strip().lower() == result["base"].lower():
+            mark_pushed(gh, pushed_now)
+    except BuilderError:
+        pass
     if config.lessons_merge_when_clean(cfg) and only_lessons(cfg, now):
         # The builder's word that it pushed exactly this version (BUILT_CONTEXT), given only when the version it built
         # on was itself the builder's own push (vouched for), and the pull request's head is now the very commit this
@@ -1120,7 +1146,7 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
             pass                             # not vouched for: it waits for a person
     quote = lambda words: [f"> `{reviewer.clean_code(w, 300)}`" for w in words if w]      # noqa: E731
     gh._request("POST", f"issues/{number}/comments", {"body": "\n".join(
-        ["**The builder took this up again after it was sent back** and pushed a new version. The checks and the review judge it afresh.", ""]
+        [REVISED_SAID + " and pushed a new version. The checks and the review judge it afresh.", ""]
         + (["What it says it changed (its own words):", *quote(result["summary"]), ""] if result["summary"] else [])
         + (["What it says it could not check:", *quote([result["untested"]]), ""] if result["untested"] else []))})
     wanted = [] if opener else [(w, {"ref": name}) for w in start] + [(w, {"ref": branch, "inputs": {"pr": str(number)}}) for w in start_with_pr]
@@ -1166,7 +1192,7 @@ def record_rebuild(gh, result: dict, work: str, cfg: dict, branch: str, start, s
     mark_pushed(gh, git(work, "rev-parse", "HEAD", run=run).strip())
     quote = lambda words: [f"> `{reviewer.clean_code(w, 300)}`" for w in words if w]      # noqa: E731
     gh._request("POST", f"issues/{number}/comments", {"body": "\n".join(
-        ["**Rebuilt on the latest code.** It clashed with what was merged since, so the builder built its request again on the code as it is "
+        [REBUILT_SAID + " It clashed with what was merged since, so the builder built its request again on the code as it is "
          "now. The checks and the review judge it afresh.", ""]
         + (["What it says it did (its own words):", *quote(result["summary"]), ""] if result["summary"] else [])
         + (["What it says it could not check:", *quote([result["untested"]]), ""] if result["untested"] else []))})

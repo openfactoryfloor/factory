@@ -561,6 +561,83 @@ class StartedForASendBack(unittest.TestCase):
         self.assertEqual(fetched, [])
 
 
+class Wire:
+    """The made-up GitHub on the other end of a real `review_gate.GitHub`: every call goes through the factory's own
+    joining of the address, and is answered by `site` (a made-up shop) only when GitHub itself would answer it. GitHub
+    answers 404 for an address under the repository that ends in a slash (repos/OWNER/REPO/, the fault v0.126.1
+    mends) or holds an empty part, and for any other repository. Only reads: the build step writes nothing."""
+
+    def __init__(self, site):
+        self.site, self.asked = site, []
+
+    def __call__(self, req, timeout=None):
+        root = f"https://api.github.com/repos/{self.site.repo}"
+        url = req.full_url
+        self.asked.append(url)
+        where = url[len(root):].split("?", 1)[0] if url.startswith(root) else None
+        if req.get_method() != "GET" or where is None or (where and not where.startswith("/")) or where.endswith("/") or "//" in where:
+            raise httperror.HTTPError(url, 404 if req.get_method() == "GET" else 405, "Not Found", {}, io.BytesIO(b""))
+        path = url[len(root) + 1:]
+        if "per_page=100&page=" in path and "/check-runs" not in path:   # review_gate.pages over a list, one page at a time
+            base, page = path.rsplit("per_page=100&page=", 1)
+            said = self.site.pages(base.rstrip("?&"), 10_000) if page == "1" else []
+        else:
+            said = self.site.get(path)
+        return Answer(json.dumps(said).encode())
+
+
+class Answer(io.BytesIO):
+    headers: dict = {}
+
+
+class OverTheWire(unittest.TestCase):
+    """v0.126.1: a run started for one item (by hand, or the reviewer's start after a send-back) read the repository
+    itself as repos/OWNER/REPO/, which GitHub answers 404, so every such run crashed. The made-up shops answer by
+    path and never saw the address. Here the same runs go through the real client and its addresses."""
+
+    def wire(self, site):
+        from unittest import mock
+        from factory import review_gate
+        site.repo = "example/shop"
+        wire = Wire(site)
+        gh = review_gate.GitHub(site.repo, "t")
+        return gh, wire, mock.patch("urllib.request.urlopen", wire)
+
+    def test_a_named_item_being_built_revises_its_own_pull_request(self):
+        gh, wire, patched = self.wire(Again(built_pr(), failed=["tests"]))
+        fetched = []
+        with patched:
+            result = builder.build(gh, ENV, repo(), CFG, now=NOW, call=model(), only=3, fetch=lambda work, branch, environ: fetched.append(branch))
+        self.assertEqual((result["action"], result["pr"], result["item"], fetched), ("revise", 60, 3, ["factory/item-3"]))
+        self.assertIn("https://api.github.com/repos/example/shop", wire.asked)      # the repository itself, exactly
+
+    def test_the_reviewers_start_after_a_send_back(self):
+        gh, wire, patched = self.wire(Again(built_pr(), record=FOUND))
+        with patched:
+            self.assertEqual(builder.to_start_again(gh, CFG, 60), 3)
+
+    def test_the_wire_refuses_what_github_refuses(self):
+        from factory import review_gate
+        gh, wire, patched = self.wire(Again(built_pr()))
+        with patched:
+            for path in ("pulls/60/", "/pulls/60", "pulls//60"):
+                with self.subTest(path), self.assertRaises(urllib.error.HTTPError) as caught:
+                    review_gate.GitHub.get(gh, path)
+                self.assertEqual(caught.exception.code, 404)
+        self.assertEqual(review_gate.repo_url("o/r", ""), "https://api.github.com/repos/o/r")
+        self.assertEqual(review_gate.repo_url("o/r", "pulls/1"), "https://api.github.com/repos/o/r/pulls/1")
+
+    def test_every_address_under_a_repository_is_joined_in_one_place(self):
+        """The fault came from a join written out by hand. Every client that asks about one repository joins its
+        address with review_gate.repo_url, so an empty path can never again end in a slash."""
+        import re
+        root = pathlib.Path(builder.__file__).parent
+        for path in sorted(root.glob("*.py")):
+            for line in path.read_text().splitlines():
+                with self.subTest(path.name, line=line.strip()):
+                    self.assertIsNone(re.search(r"/repos/\{[^}]*\}/\{", line))     # a path joined on by hand
+
+
 class TheReviewersRecordJob(unittest.TestCase):
     """What the reviewer's record job hands to its start job: an item's number, or nothing. From GitHub alone."""
 

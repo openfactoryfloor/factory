@@ -243,7 +243,7 @@ class KeptHub(review_gate.GitHub):
     def _url(self, path: str) -> str:
         """Where a read is asked: under the project. An empty path asks about the repository itself. (reach.py's
         hub asks under the signed-in person instead, and changes only this.)"""
-        return f"{review_gate.API}/repos/{self.repo}" + (f"/{path}" if path else "")
+        return review_gate.repo_url(self.repo, path)
 
     def _request(self, method: str, path: str, body: dict | None = None, accept: str = "application/vnd.github+json") -> bytes:
         if method != "GET":

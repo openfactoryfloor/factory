@@ -412,13 +412,19 @@ def quiet(e: urllib.error.HTTPError) -> HTTPError:
         e.close()
 
 
+def repo_url(repo: str, path: str) -> str:
+    """Where a call about one repository is asked. An empty path asks about the repository itself, as exactly
+    repos/OWNER/REPO: GitHub answers repos/OWNER/REPO/ (a trailing slash) with 404 Not Found (v0.126.1)."""
+    return f"{API}/repos/{repo}" + (f"/{path}" if path else "")
+
+
 class GitHub:
     def __init__(self, repo: str, token: str, reviewer_key: str = ""):
         self.repo, self.token, self.reviewer_key = repo, token, reviewer_key
 
     def _request(self, method: str, path: str, body: dict | None = None, accept: str = "application/vnd.github+json") -> bytes:
         req = urllib.request.Request(
-            f"{API}/repos/{self.repo}/{path}", method=method,
+            repo_url(self.repo, path), method=method,
             data=json.dumps(body).encode() if body is not None else None,
             headers={"Authorization": f"Bearer {self.token}", "Accept": accept,
                      "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "review-gate"})
@@ -443,7 +449,7 @@ class GitHub:
 
     def request_once(self, method: str, path: str, body: dict | None = None) -> bytes:
         """One request, never asked again: for a write whose answer, if lost, must not be repeated (intake.py)."""
-        req = urllib.request.Request(f"{API}/repos/{self.repo}/{path}", method=method, data=json.dumps(body).encode() if body is not None else None,
+        req = urllib.request.Request(repo_url(self.repo, path), method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
                                               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "review-gate"})
         try:

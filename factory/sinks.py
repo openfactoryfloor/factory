@@ -816,7 +816,7 @@ class Once(review_gate.GitHub):
         left = self.deadline - self.ticks()
         if left < 1:
             raise TimeoutError("out of time to read GitHub")
-        req = urllib.request.Request(f"{review_gate.API}/repos/{self.repo}/{path}", method=method,
+        req = urllib.request.Request(review_gate.repo_url(self.repo, path), method=method,
                                      data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Authorization": f"Bearer {self.token}", "Accept": accept,
                                               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "review-gate"})

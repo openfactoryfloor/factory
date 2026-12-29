@@ -47,7 +47,7 @@ class Shop2(Shop):
         return super().write(method, path, body)
 
 
-class Floor(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         app._LOCAL_TALKS = None                          # a fresh store for each test
         self.shop = Shop2()
@@ -66,6 +66,9 @@ class Floor(unittest.TestCase):
     def sent(self, floor, title="Refunds", body="Take refunds off the total."):
         return floor.send_request(PROJECT, {"title": title, "body": body, "talk": True})
 
+
+
+class Floor(Base):
     def test_off_unless_an_engine_is_fitted_and_nothing_changes(self):
         floor = self.floor()
         self.assertNotIn("talk", floor.my_requests(PROJECT))
@@ -100,7 +103,8 @@ class Floor(unittest.TestCase):
         floor = self.floor(engine)
         number = self.sent(floor)["number"]
         reply = engine.replies[0]
-        self.assertFalse(reply.talks.piece(number, reply.turn, 2, "out of order"))
+        self.assertEqual(sorted(k for k in vars(reply) if not k.startswith("_")), ["history"])       # three functions, and the history: no store
+        self.assertFalse(floor._talks(PROJECT).piece(number, 1, 2, "out of order"))
         self.assertTrue(reply.piece("x" * intake.TALK_PIECE))
         self.assertFalse(reply.piece("x" * (intake.TALK_PIECE + 1)))
         with self.assertRaises(decide.Refused):
@@ -124,9 +128,10 @@ class Floor(unittest.TestCase):
         floor = self.floor(Answering())
         talks = floor._talks(PROJECT)
         for n in range(intake.TALK_PER_DAY):
+            talks.reserve(ME)
             talks.begin(1000 + n, ME, "brief")
         with self.assertRaises(intake.TalkError):
-            talks.begin(2000, ME, "brief")
+            talks.reserve(ME)
         value = talks.read(1000)
         talks.done(1000, len(value["turns"]) - 1, None)
         for n in range(intake.TALK_REPLIES - 1):
@@ -183,6 +188,94 @@ class Floor(unittest.TestCase):
         with self.assertRaises(decide.Refused):
             floor.talk_go(PROJECT, number, 1, version["digest"])
         self.assertEqual(floor.talk_read(PROJECT, number, 0, 0)["state"], "open")
+
+
+class TheReviewsFindings(Base):
+    """F210: the shared store used; nothing opened when the conversation is refused; a Go ahead that stopped half-way
+    finished by the same version; and the remarks."""
+
+    def test_a_refused_conversation_opens_nothing(self):
+        floor = self.floor(Answering())
+        talks = floor._talks(PROJECT)
+        for n in range(intake.TALK_PER_DAY):
+            talks.reserve(ME)
+        with self.assertRaises(decide.Refused) as said:
+            self.sent(floor)
+        self.assertIn("Nothing was sent", str(said.exception))
+        self.assertEqual([w for w in self.shop.wrote if w[1] == "issues"], [])
+
+        class Down(stores.Memory):
+            def count(self, *a, **k):
+                raise stores.Unreachable("down")
+        floor = self.floor(Answering())
+        floor.talk_store = Down()
+        with self.assertRaises(decide.Refused):
+            self.sent(floor)
+        self.assertEqual([w for w in self.shop.wrote if w[1] == "issues"], [])
+
+    def test_a_store_that_fails_after_the_count_sends_it_the_ordinary_way(self):
+        class Flaky(stores.Memory):
+            def put_new(self, *a, **k):
+                raise stores.Unreachable("down")
+        floor = self.floor(Answering())
+        floor.talk_store = Flaky()
+        said = self.sent(floor)
+        self.assertFalse(said["talk"])
+        self.assertTrue(said["said"].startswith("Sent the ordinary way"))
+        self.assertIn("factory-go", hoppers._labels(self.shop.issues[said["number"]]))       # never left waiting for a label
+        self.assertEqual(self.shop.dispatched, [{"ref": "main", "inputs": {"item": str(said["number"])}}])
+
+    def test_a_go_ahead_that_stopped_half_way_is_finished_by_the_same_version(self):
+        floor = self.floor(Answering())
+        number = self.sent(floor)["number"]
+        version = floor.talk_read(PROJECT, number, 0, 0)["versions"][0]
+        talks = floor._talks(PROJECT)
+        talks._change(number, lambda held: {**held, "state": "agreed", "agreed": {"n": 1, "by": "alice", "at": 0}})     # stopped after the mark
+        with self.assertRaises(decide.Refused):
+            floor.talk_go(PROJECT, number, 2, version["digest"])                           # another version: no
+        said = floor.talk_go(PROJECT, number, 1, version["digest"])
+        self.assertTrue(said["started"])
+        self.assertIn("factory-go", hoppers._labels(self.shop.issues[number]))
+        self.assertIn("> `Add a refund line to the till, and a test for it.`", self.shop.issues[number]["body"])
+
+    def test_a_lost_answer_after_the_label_is_not_taken_back(self):
+        floor = self.floor(Answering())
+        number = self.sent(floor)["number"]
+        version = floor.talk_read(PROJECT, number, 0, 0)["versions"][0]
+        real = self.shop.write
+
+        def lost(method, path, body):
+            said = real(method, path, body)
+            if path.endswith("/labels"):
+                raise intake.urllib.error.URLError("the answer was lost")
+            return said
+        self.shop.write = lost
+        said = floor.talk_go(PROJECT, number, 1, version["digest"])
+        self.assertTrue(said["started"])
+        self.assertEqual(floor.talk_read(PROJECT, number, 0, 0)["state"], "agreed")
+
+    def test_each_message_asks_the_right_to_write_and_a_closed_request_takes_none(self):
+        floor = self.floor(Answering())
+        number = self.sent(floor)["number"]
+        self.shop.push = False
+        with self.assertRaises(decide.Refused):
+            floor.talk_say(PROJECT, number, "One more thing")                              # even the person who began it
+        self.shop.push = True
+        self.shop.issues[number]["state"] = "closed"
+        with self.assertRaises(decide.Refused) as said:
+            floor.talk_say(PROJECT, number, "One more thing")
+        self.assertIn("closed", str(said.exception))
+        self.shop.issues[number]["state"] = "open"
+        self.assertEqual(floor.talk_say(PROJECT, number, "One more thing")["turns"][0]["who"], "person")
+
+    def test_a_hosted_floor_keeps_its_conversations_in_the_table_it_was_started_with(self):
+        import test_shared_sign_ins as hosted
+        world = hosted.World(copies=1)
+        copy = hosted.Copy(world, "a")
+        mine = copy.signins._person("tok-a")
+        floor = mine.maker("example/shop")
+        self.assertIs(floor.talk_store, copy.store)
+        self.assertIs(floor._talks("example/shop").store, copy.store)                     # the copies' shared table, not a memory of its own
 
 
 class Routes(unittest.TestCase):

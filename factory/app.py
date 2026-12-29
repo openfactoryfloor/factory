@@ -1088,6 +1088,13 @@ class Projects:
         talk = asked.get("talk") is True
         if talk and self.talk_engine is None:
             raise decide.Refused(intake.NOT_ON)
+        if talk:
+            # Before anything is opened: the day's count, which also proves the store can be written. Refused: nothing is
+            # opened, and the page offers the ordinary Send.
+            try:
+                self._talks(project).reserve(me)
+            except intake.TalkError as e:
+                raise decide.Refused(f"{e} Nothing was sent: send it as it is, and the builder starts it.") from None
         try:
             said = page.send(gh, self, cfg, me, asked.get("title"), asked.get("body", ""), talk=talk)
         except intake.PageRefused as e:
@@ -1100,18 +1107,36 @@ class Projects:
             try:
                 value = self._talks(project).begin(said["number"], me, brief)
                 self._hand_over(project, said["number"], value)
-            except intake.TalkError as e:
-                return {**said, "talk": False, "said": f"Sent, but the conversation could not begin ({e}) It waits for a person's go-ahead, as any request does."}
+            except intake.TalkError:
+                # The store failed between the count and the beginning: sent the ordinary way, with the go-ahead, so that
+                # no request is left waiting for a label nobody will give.
+                return {**said, "talk": False, **self._ordinary(page, gh, cfg, said["number"])}
         return said
+
+    def _ordinary(self, page, gh, cfg, number: int) -> dict:
+        """A request opened for a conversation that could not begin: given the go-ahead the ordinary way, as the person,
+        and the builder started for it as for any request. The words say so."""
+        from . import intake
+        try:
+            hopper, wanted, _ = page.setup(cfg)
+            go = str(wanted["builder"]["go"])
+            intake.post_once(gh, f"issues/{number}/labels", {"labels": [go]})
+            back = gh.get(f"issues/{number}")
+            started = page.start_now(gh, self, back, go, str((gh.get("") or {}).get("default_branch") or "main"), page.workflow(gh))
+        except Exception:  # noqa: BLE001
+            return {"said": "Sent, but neither the conversation nor the go-ahead could be given just now: give it the go-ahead from Your requests."}
+        return {**started, "said": "Sent the ordinary way, because the conversation could not begin just now. " + started["said"].replace("Sent. ", "", 1)}
 
     # ── the conversation before building (intake.Talks, intake.Engine) ─────────────────────────────────────────
     talk_engine = None               # THE SEAM: an intake.Engine, or None (the conversation is off: nothing changes for anybody)
+    talk_store = None                # the store the copies of this floor share (shared.SignIns hands its table over), or None
 
     def _talks(self, project: str):
-        """The conversations, in the store the copies of this floor share (a hosted floor's table), else this process's own."""
+        """The conversations, in the store the copies of this floor share (a hosted floor's table), else, on a floor that
+        truly has none, this process's own."""
         from . import intake
         from . import store as stores
-        shared = getattr(self.room, "store", None) if self.room is not None else None
+        shared = self.talk_store
         if shared is None:
             with _LOCAL_TALKS_LOCK:
                 global _LOCAL_TALKS
@@ -1125,7 +1150,7 @@ class Projects:
         from . import intake
         turns = value["turns"]
         history = [{"who": t["who"], "text": t["text"]} for t in turns[:-1]]
-        self.talk_engine.begin(intake.Reply(self._talks(project), number, len(turns) - 1, history, project))
+        self.talk_engine.begin(self._talks(project).reply_for(number, len(turns) - 1, history))
 
     def _talking(self, project: str, number: int) -> tuple:
         from . import intake
@@ -1152,7 +1177,15 @@ class Projects:
         from . import intake
         page, gh, cfg, me, talks, value = self._talking(project, number)
         try:
+            page.writable(gh)                            # each message asks for a reply: only while one may write now
+            issue = gh.get(f"issues/{number}")
+            if not isinstance(issue, dict) or issue.get("state") != "open":
+                raise intake.PageRefused("That request is closed: its conversation takes no more messages.")
             value = talks.say(number, me, text)
+        except intake.PageRefused as e:
+            raise decide.Refused(str(e)) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise decide.Refused("GitHub could not be read just now. Try again in a moment.") from e
         except intake.TalkError as e:
             raise decide.Refused(str(e)) from None
         self._hand_over(project, number, value)

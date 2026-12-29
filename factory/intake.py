@@ -1544,6 +1544,8 @@ class Page(Door):
         value = talks.read(number)
         if value is None:
             raise PageRefused("There is no conversation for that request.")
+        if value["state"] == "agreed" and (value.get("agreed") or {}).get("n") != version:
+            raise PageRefused("Another version of this request was agreed already.")
         shown = next((v for v in value["versions"] if v["n"] == version), None)
         if shown is None or shown["digest"] != digest:
             raise PageRefused("This version has changed: look again.")
@@ -1557,21 +1559,31 @@ class Page(Door):
         body = issue_body(author, text, kind=PERSON, person_merges=True, sentence=sentence)
 
         def agree(held):
-            if held["state"] != "open":
+            # Once: a second press, or another person's, is refused here; except the same version again, while the request
+            # still has no go-ahead (checked above), which finishes a Go ahead that stopped half-way.
+            if held["state"] != "open" and (held.get("agreed") or {}).get("n") != version:
                 raise TalkError("That conversation has been agreed already.")
             held.update(state="agreed", agreed={"n": version, "by": me["login"], "at": self.clock()})
             return held
-        talks._change(number, agree)                     # once: a second press, or another person's, is refused here
+        talks._change(number, agree)
+        same = lambda back: isinstance(back, dict) and str(back.get("body") or "").replace("\r\n", "\n").strip() == body.strip()      # noqa: E731
         try:
             post_once(gh, f"issues/{number}", {"body": body}, method="PATCH")
             back = gh.get(f"issues/{number}")
-            if not (isinstance(back, dict) and str(back.get("body") or "").replace("\r\n", "\n") == body):
+            if not same(back):
                 raise ValueError("not as written")
             post_once(gh, f"issues/{number}/labels", {"labels": [go]})
             back = gh.get(f"issues/{number}")
-        except Exception:                                # noqa: BLE001  not written as agreed: the conversation is open again
-            talks._change(number, lambda held: {**held, "state": "open", "agreed": None})
-            raise PageRefused("The agreed version could not be written to the request just now, so nothing was started. Try again.") from None
+        except Exception:                                # noqa: BLE001
+            # Looked at once more: GitHub may have done it all and only its answer was lost. Otherwise the conversation
+            # is open again, and nothing was started.
+            try:
+                back = gh.get(f"issues/{number}")
+            except Exception:                            # noqa: BLE001
+                back = None
+            if not (same(back) and go.lower() in hoppers._labels(back)):
+                talks._change(number, lambda held: {**held, "state": "open", "agreed": None})
+                raise PageRefused("The agreed version could not be written to the request just now, so nothing was started. Try again.") from None
         return {"number": number, "version": version, **self.start_now(gh, projects, back, go, str(repo.get("default_branch") or "main"), self.workflow(gh))}
 
     def start_revision(self, gh, number: int, branch: str) -> str:
@@ -1624,26 +1636,24 @@ TALK_GONE = "The conversation could not be read just now, so nothing was done. T
 
 
 class Reply:
-    """What an engine is handed for one reply: the conversation so far, to read, and the three ways to answer. It
-    knows nothing of the store or of GitHub."""
+    """What an engine is handed for one reply: the conversation so far (`history`), to read, and three functions to
+    answer with, made by the floor for this one reply. It holds nothing else: not the store, not GitHub."""
 
-    def __init__(self, talks, number: int, turn: int, history: list[dict], project: str):
-        self.talks, self.number, self.turn, self.history, self.project = talks, number, turn, history, project
-        self.n = 0
+    def __init__(self, history: list[dict], piece, done, failed):
+        self.history, self._piece, self._done, self._failed = history, piece, done, failed
 
     def piece(self, text: str) -> bool:
         """Some more of the reply's words. False when the floor will take no more (the reply is sealed, or too long)."""
-        self.n += 1
-        return self.talks.piece(self.number, self.turn, self.n, text)
+        return self._piece(text)
 
     def done(self, proposal: str | None = None) -> bool:
         """The reply is complete. `proposal`: the version of the request the factory now proposes to build, in full, or
         None. The floor seals the reply and numbers the proposal as a snapshot; nothing may change either after."""
-        return self.talks.done(self.number, self.turn, proposal)
+        return self._done(proposal)
 
     def failed(self) -> bool:
         """The engine could not answer. The reply is closed as cut short, in the floor's own words."""
-        return self.talks.done(self.number, self.turn, None, failed=True)
+        return self._failed()
 
 
 class Engine:
@@ -1693,15 +1703,32 @@ class Talks:
                 raise TalkError(TALK_GONE) from None
         raise TalkError(TALK_GONE)
 
-    def begin(self, number: int, me: dict, brief: str) -> dict:
-        """A conversation on request `number`, its brief as the first message. Counted against the person's day
-        first, with a conditional write; one conversation for a request."""
+    def reply_for(self, number: int, turn: int, history: list[dict]) -> Reply:
+        """The three functions an engine answers one reply with, and nothing more (the engine never holds the store)."""
+        count = [0]
+
+        def piece(text):
+            count[0] += 1
+            return self.piece(number, turn, count[0], text)
+        return Reply(history, piece, lambda proposal=None: self.done(number, turn, proposal), lambda: self.done(number, turn, None, failed=True))
+
+    def reserve(self, me: dict) -> None:
+        """Before anything is opened: count this conversation against the person's day, with a conditional write, which
+        also proves the store can be written now. TalkError where refused (past the day's bound, or no store)."""
         from . import store as stores
         day = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y%m%d")
         try:
             count = self.store.count(f"talk-day/{self.project.lower()}/{int(me['id'])}/{day}", 1, self.clock() + 2 * 86400)
-            if count > TALK_PER_DAY:
-                raise TalkError(f"You have begun {TALK_PER_DAY} conversations on this project today, which is as many as may be begun. Send it as it is, or try tomorrow.")
+        except stores.StoreError:
+            raise TalkError(TALK_GONE) from None
+        if count > TALK_PER_DAY:
+            raise TalkError(f"You have begun {TALK_PER_DAY} conversations on this project today, which is as many as may be begun.")
+
+    def begin(self, number: int, me: dict, brief: str) -> dict:
+        """A conversation on request `number`, its brief as the first message (counted already: `reserve`). One
+        conversation for a request."""
+        from . import store as stores
+        try:
             value = {"request": int(number), "by": {"login": me["login"], "id": me["id"]}, "began": self.clock(), "turns": [], "versions": [], "state": "open"}
             if self.store.put_new(self.key(number), value, self._until()) is None:
                 raise TalkError("There is already a conversation for that request.")

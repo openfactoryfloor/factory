@@ -959,6 +959,7 @@ class SignIns(app.SignIns):
         def make(name):
             floor = Projects({name: mine.token}, deciding=self.deciding, whoami=mine.whoami, hub=hub, histories=lambda name: kept_history.History(),
                              room=self.rooms.get(name), **own, **self.entry_for(name))
+            floor.talk_store = self.store                # the conversations (intake.Talks) in the table every copy shares
             if self.listed:                              # (a listed floor makes each floor when it is first wanted, often after the session was
                 floor.session = getattr(mine, "session", None)      # attached to the floors: each is told whose it is as it is made, `_attach`)
             return floor

@@ -474,9 +474,9 @@ def revisable(gh, cfg: dict, listed: dict, reasons=None, issue_too: bool = True)
     if issue_too and not (isinstance(issue, dict) and hoppers.vouched(issue, str(((hoppers.settings(cfg) or {}).get("builder") or {}).get("go") or ""),
                                                                     lambda login: reviewer.can_write(gh, login), hoppers.label_giver(gh))):
         return None                  # nobody who may write stands behind its request now: its words are not built again
-    # Its builds so far: its commits, or, where a rebuild replaced its branch (v0.129.0), the builder's own record of
-    # each build on the pull request (builds_used), whichever is more.
-    commits, allowed = max(pr.get("commits") or 0, builds_used(gh, pr["number"]) if issue_too else 0), hoppers.builds_allowed(issue, the_bin["sent_back"])
+    # Its builds so far, counted as every question about them counts them (builds_used): its commits, and what each
+    # rebuild's force-push took off them (v0.129.0).
+    commits, allowed = builds_used(pr, rebuilds_asked(gh, pr["number"])), hoppers.builds_allowed(issue, the_bin["sent_back"])
     if commits >= allowed:
         if commits < the_bin["sent_back"] and (reasons or sent_back)(gh, cfg, pr):
             return {"pr": pr, "item": item, "why": "", "capped": allowed}
@@ -550,8 +550,8 @@ def to_start_again(gh, cfg: dict, number: int) -> int | None:
 # ── a built change that no longer fits: rebuilt on the latest code (v0.129.0; docs/BUILDER.md) ─────────────────────
 PUSHED_CONTEXT = "factory-builder/pushed"        # a status the builder's record job sets on every commit it pushes, with the workflow's own token
 PUSHED_SAID = "Pushed by the builder"
-REBUILD_ASKED = "<!-- factory-rebuild-asked head={sha} -->"
-REBUILD_SEEN = re.compile(r"<!-- factory-rebuild-asked head=([0-9a-f]{40}) -->")
+REBUILD_ASKED = "<!-- factory-rebuild-asked head={sha} versions={versions} -->"
+REBUILD_SEEN = re.compile(r"<!-- factory-rebuild-asked head=([0-9a-f]{40}) versions=([1-9][0-9]{0,2}) -->")
 REBUILDS_MOST = 2                                # rebuilds asked for one change, at most, whatever the builder then did
 REBUILD_AGAIN = 3600                             # seconds before a rebuild asked at one head may be asked again (the start was refused)
 REBUILD_WHY = ("WHAT YOU BUILT BEFORE NO LONGER FITS. This request was built before, and that change now clashes with what has been merged "
@@ -584,33 +584,38 @@ REVISED_SAID = "**The builder took this up again after it was sent back**"
 REBUILT_SAID = "**Rebuilt on the latest code.**"
 
 
-def builds_used(gh, number: int) -> int:
-    """The builds a built change has had, from the builder's own comments on its pull request (the workflow's account,
-    by login and type), which a force-push cannot take away: the first build, and each new version after a send-back
-    or a rebuild. A pull request's own count of commits is reset when a rebuild replaces its branch."""
-    said = [str((c or {}).get("body") or "") for c in gh.pages(f"issues/{number}/comments", 10_000) if hoppers.own({"user": (c or {}).get("user") or {}})]
-    return 1 + sum(1 for body in said if body.startswith((REVISED_SAID, REBUILT_SAID)))
-
-
-def rebuilds_asked(gh, number: int) -> list[tuple[str, str]]:
-    """The rebuilds the merger asked for on pull request `number`: (head, when), from its own comments only (the
-    workflow's account, by login and type), each beginning with REBUILD_ASKED."""
+def rebuilds_asked(gh, number: int) -> list[tuple[str, str, int]]:
+    """The rebuilds the merger asked for on pull request `number`: (head, when, versions), from its own comments only
+    (the workflow's account, by login and type), each beginning with REBUILD_ASKED: `versions` is how many versions
+    the branch held when it asked (what a rebuild's force-push then takes off the branch's count)."""
     out = []
     for c in gh.pages(f"issues/{number}/comments", 10_000):
         user = (c or {}).get("user") or {}
         found = REBUILD_SEEN.match(str((c or {}).get("body") or ""))
         if found and hoppers.own({"user": user}):
-            out.append((found.group(1), str(c.get("created_at") or "")))
+            out.append((found.group(1), str(c.get("created_at") or ""), int(found.group(2))))
     return out
 
 
-def rebuildable(gh, cfg: dict, item: int) -> dict | None:
+def builds_used(pr: dict, asked: list) -> int:
+    """The builds a built change has had, as one count for every question about it (may it be rebuilt, may it be
+    revised, has it had every build): the commits now on its branch, and for each rebuild asked at another head
+    (its branch replaced since, or moved on), the versions the branch held when it was asked, which a rebuild's
+    force-push takes off the branch's own count. An ask at the present head has not been built yet, and is not counted."""
+    head = str(((pr.get("head") or {}).get("sha")) or "").lower()
+    return max(int(pr.get("commits") or 0), 1) + sum(n for sha, _, n in asked if sha != head)
+
+
+def rebuildable(gh, cfg: dict, item: int, answering: bool = False) -> dict | None:
     """The one built change for `item` to rebuild on the latest code, or None: every one of these holds, or nothing.
     The one open pull request from `factory/item-N` into the default branch (built_change); not a draft, not in the
     bin; GitHub says it clashes (mergeable false, "dirty": never on not known); its head is the commit the builder
-    itself last pushed (pushed_by_builder), so no person's commit is ever replaced; its request open, and somebody who
-    may write still standing behind it (hoppers.vouched, as for a revision); and its builds so far, with the rebuilds
-    asked, under what its request may use (hoppers.builds_allowed). {"pr", "item", "issue", "head", "asked"}."""
+    itself last pushed (pushed_by_builder: a mark given only where every version on the branch is the builder's), so no
+    person's commit is ever replaced; its request open, and somebody who may write still standing behind it
+    (hoppers.vouched, as for a revision); and its builds so far (builds_used), with this one, within what its request
+    may use (hoppers.builds_allowed). `answering` (the builder's run and its record job): only where the merger asked
+    for it at the present head, so that every rebuild is one it counted; that ask is the one being answered, not one
+    more build. {"pr", "item", "issue", "head", "asked"}."""
     the_bin = ((hoppers.settings(cfg) or {}).get("bin") or {})
     listed, _ = built_change(gh, item)
     if listed is None or not the_bin.get("label") or listed.get("draft") or the_bin["label"].lower() in hoppers._labels(listed):
@@ -619,6 +624,9 @@ def rebuildable(gh, cfg: dict, item: int) -> dict | None:
     head = str(((pr.get("head") or {}).get("sha")) or "").lower()
     if pr.get("state") != "open" or pr.get("draft") or pr.get("mergeable") is not False or pr.get("mergeable_state") != "dirty" or not pushed_by_builder(gh, head):
         return None
+    asked = rebuilds_asked(gh, pr["number"])
+    if answering and not any(sha == head for sha, _, _ in asked):
+        return None                                  # started by hand, or after a send-back: never a rebuild nobody counted
     if closed(gh, item) is not False:
         return None
     try:
@@ -628,15 +636,8 @@ def rebuildable(gh, cfg: dict, item: int) -> dict | None:
     go = str(((hoppers.settings(cfg) or {}).get("builder") or {}).get("go") or "")
     if not (isinstance(issue, dict) and hoppers.vouched(issue, go, lambda login: reviewer.can_write(gh, login), hoppers.label_giver(gh))):
         return None
-    asked = rebuilds_asked(gh, pr["number"])
-    # A rebuild is one more build: its builds so far (its commits, or the builder's own record of them, which a rebuild's
-    # force-push does not reset: builds_used), the rebuilds asked that have not been made yet, and this one, may not pass
-    # what its request may use (bin.sent_back, or fewer by its key). By whatever it was started: the merger, by hand.
-    used = max(pr.get("commits") or 1, builds_used(gh, pr["number"]))
-    made = sum(1 for c in gh.pages(f"issues/{pr['number']}/comments", 10_000)
-               if hoppers.own({"user": (c or {}).get("user") or {}}) and str((c or {}).get("body") or "").startswith(REBUILT_SAID))
-    if used + max(0, len(asked) - made) >= hoppers.builds_allowed(issue, the_bin.get("sent_back") or hoppers.DEFAULTS["sent_back"]):
-        return None
+    if builds_used(pr, asked) >= hoppers.builds_allowed(issue, the_bin.get("sent_back") or hoppers.DEFAULTS["sent_back"]):
+        return None                                  # a rebuild is one more build
     return {"pr": pr, "item": item, "issue": issue, "head": head, "asked": asked}
 
 
@@ -649,7 +650,7 @@ def to_rebuild(gh, cfg: dict, now: datetime.datetime) -> dict | None:
         if item is None or listed.get("draft"):
             continue
         found = rebuildable(gh, cfg, item)
-        if found and len(found["asked"]) < REBUILDS_MOST and not any(h == found["head"] and when >= stamp for h, when in found["asked"]):
+        if found and len(found["asked"]) < REBUILDS_MOST and not any(h == found["head"] and when >= stamp for h, when, _ in found["asked"]):
             return found
     return None
 
@@ -658,7 +659,8 @@ def ask_rebuild(gh, found: dict) -> None:
     """The merger's own count of a rebuild it asks for, written as it decides (so a rebuild that never happens still
     counts): one comment from the workflow's account on the pull request."""
     n = len(found["asked"]) + 1
-    gh._request("POST", f"issues/{found['pr']['number']}/comments", {"body": REBUILD_ASKED.format(sha=found["head"]) + "\n"
+    versions = max(int(found["pr"].get("commits") or 0), 1)
+    gh._request("POST", f"issues/{found['pr']['number']}/comments", {"body": REBUILD_ASKED.format(sha=found["head"], versions=versions) + "\n"
                 f"**Asked the builder to rebuild this on the latest code** ({n} of {REBUILDS_MOST}): it clashes with what was merged since. "
                 + ("If that does not mend it, a person brings it up to date (GitHub's Update branch or Resolve conflicts)." if n == REBUILDS_MOST else "")})
 
@@ -726,7 +728,7 @@ def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int
     else:
         # Started for one item (by hand, by the reviewer after a send-back, or by the merger). A built change that no
         # longer fits the latest code is rebuilt on it, when everything that allows that holds (rebuildable).
-        found = rebuildable(gh, cfg, only)
+        found = rebuildable(gh, cfg, only, answering=True)
         if found is not None:
             return _rebuild(gh, environ, work, cfg, model, found, call, run)
         # Being built already, it revises its own pull request, and only when everything that allows that holds:
@@ -927,7 +929,7 @@ def mark_capped(gh, cfg: dict, number: int) -> str:
         issue = gh.get(f"issues/{item}")
     except urllib.error.HTTPError:
         issue = None
-    allowed, commits = hoppers.builds_allowed(issue, the_bin["sent_back"]), pr.get("commits") or 0
+    allowed, commits = hoppers.builds_allowed(issue, the_bin["sent_back"]), builds_used(pr, rebuilds_asked(gh, number))
     if not (allowed <= commits < the_bin["sent_back"] and sent_back(gh, cfg, pr)):
         return f"Pull request #{number} is no longer at its key's limit: nothing recorded for it."
     gh._request("POST", f"issues/{number}/labels", {"labels": [the_bin["label"]]})
@@ -1169,7 +1171,7 @@ def record_rebuild(gh, result: dict, work: str, cfg: dict, branch: str, start, s
     pushed with a lease on the commit the builder last pushed (`head`): a commit that landed on the branch since is
     never overwritten. Everything that allowed it is asked again first, by the job that can write."""
     number, item = result["pr"], result["item"]
-    found = rebuildable(gh, cfg, item)
+    found = rebuildable(gh, cfg, item, answering=True)
     if found is None or found["pr"]["number"] != number or found["head"] != result["head"]:
         return f"Pull request #{number} is no longer a change to rebuild (it moved on, was mended, closed, or its request changed): nothing recorded."
     name = f"factory/item-{item}"

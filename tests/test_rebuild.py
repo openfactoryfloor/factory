@@ -22,8 +22,8 @@ class Clashing(tb.Again):
         super().__init__(pr or built_pr(head=HEAD), **kw)
         self.mergeable, self.state, self.pushed_by, self.writes, self.giver = mergeable, state, pushed_by, writes, giver
         number = next(iter(self.prs))
-        self.comments[number] = [{"id": 9 + n, "body": builder.REBUILD_ASKED.format(sha=sha) + "\nAsked.", "created_at": when, "user": BOT}
-                                 for n, (sha, when) in enumerate(asked)]
+        self.comments[number] = [{"id": 9 + n, "body": builder.REBUILD_ASKED.format(sha=one[0], versions=one[2] if len(one) > 2 else 1) + "\nAsked.",
+                                  "created_at": one[1], "user": BOT} for n, one in enumerate(asked)]
 
     def get(self, path):
         if path.startswith("pulls/") and path.split("/")[1].isdigit():
@@ -59,7 +59,7 @@ class WhatMayBeRebuilt(unittest.TestCase):
             "its request closed (finding 7)": Clashing(),
             "nobody who may write stands behind it (finding 7)": Clashing(writes=()),
             "its go-ahead given by its opener, who may not write": Clashing(writes=("bob",), giver="mallory"),
-            "past the builds its request may use (finding 10)": Clashing(pr=built_pr(head=HEAD, commits=2), asked=((HEAD, "2026-01-15T10:00:00Z"),)),
+            "past the builds its request may use (finding 10)": Clashing(pr=built_pr(head=HEAD, commits=2), asked=(("c" * 40, "2026-01-15T10:00:00Z", 1),)),
         }
         cases["its request closed (finding 7)"].open_issues = [{**BUG, "state": "closed"}]
         for name in ("nobody who may write stands behind it (finding 7)", "its go-ahead given by its opener, who may not write"):
@@ -77,7 +77,7 @@ class TheMergerAsks(unittest.TestCase):
         self.assertEqual(builder.next_to_start(gh, CFG, NOW), 3)
         ((method, path, body),) = [w for w in gh.wrote if w[1].endswith("/comments")]
         self.assertEqual((method, path), ("POST", "issues/60/comments"))
-        self.assertTrue(body["body"].startswith(builder.REBUILD_ASKED.format(sha=HEAD)))
+        self.assertTrue(body["body"].startswith(builder.REBUILD_ASKED.format(sha=HEAD, versions=1)))
         self.assertIn("(1 of 2)", body["body"])
 
     def test_two_asked_whatever_the_builder_did_and_then_never_again(self):
@@ -93,14 +93,14 @@ class TheMergerAsks(unittest.TestCase):
 
     def test_an_asked_comment_by_anybody_else_counts_for_nothing(self):
         gh = Clashing()
-        gh.comments[60] = [{"id": 1, "body": builder.REBUILD_ASKED.format(sha=HEAD), "created_at": "2026-01-15T10:00:00Z", "user": ALICE}] * 2
+        gh.comments[60] = [{"id": 1, "body": builder.REBUILD_ASKED.format(sha="c" * 40, versions=2), "created_at": "2026-01-15T10:00:00Z", "user": ALICE}] * 2
         self.assertIsNotNone(builder.to_rebuild(gh, CFG, NOW))
 
 
 class TheBuilderRebuilds(unittest.TestCase):
     def test_built_again_from_its_words_on_the_latest_code_and_pushed_with_a_lease(self):
         work = repo()
-        gh = Clashing()
+        gh = Clashing(asked=((HEAD, "2026-01-15T11:00:00Z", 1),))                            # the merger asked, at this head
         call = model()
         result = builder.build(gh, ENV, work, CFG, now=NOW, call=call, only=3)
         self.assertEqual((result["action"], result["pr"], result["item"], result["head"]), ("rebuild", 60, 3, HEAD))
@@ -145,36 +145,58 @@ class TheBuilderRebuilds(unittest.TestCase):
         self.assertTrue(builder.door_item(found["issue"], found["pr"]))                     # the issue's mark deleted: still a door request
 
 
-class BuildsAreCountedWhateverTheBranchSays(unittest.TestCase):
-    """The scan's point (a): a rebuild's force-push resets the pull request's count of commits, so the builds a change
-    has had are counted from the builder's own comments on it, which no push can take away; by whatever started them."""
+class OneCount(unittest.TestCase):
+    """F208 findings 1 and 3: one count for every question (builds_used: the commits on the branch, and the versions
+    each earlier rebuild's ask recorded); the builder rebuilds only an ask at the present head, and does not count it.
+    Walked through as it happens: the merger's decision, then the builder's run, then its record job."""
 
-    def said(self, *firsts, by=BOT):
-        return [{"id": 20 + n, "body": f"{first} More words.", "created_at": "2026-01-14T10:00:00Z", "user": by} for n, first in enumerate(firsts)]
+    def walk(self, commits, asked=()):
+        gh = Clashing(pr=built_pr(head=HEAD, commits=commits), asked=asked)
+        item = builder.next_to_start(gh, CFG, NOW)                                          # the merger
+        if item is None:
+            return None, None, gh
+        new = [c for c in gh.wrote if c[1] == "issues/60/comments"]
+        gh.comments[60].append({"id": 99, "body": new[-1][2]["body"], "created_at": "2026-01-15T12:00:00Z", "user": BOT})
+        work = repo()
+        result = builder.build(gh, ENV, work, CFG, now=NOW, call=model(), only=item)           # the builder's run
+        if result["action"] != "rebuild":
+            return item, result, gh
+        subprocess.run(["git", "-C", work, "reset", "-q", "--hard"], check=True)
+        gh.set_status = lambda *a: None
+        said = builder.record(gh, result, work, CFG, "main", now=NOW, run=lambda c, **k: subprocess.CompletedProcess(c, 0, "", "") if "push" in c else subprocess.run(c, **k),
+                              run_gate=lambda: 0)                                               # its record job
+        return item, said, gh
 
-    def test_builds_used_reads_the_builders_own_record(self):
-        gh = Clashing()
-        gh.comments[60] = self.said(builder.REVISED_SAID, builder.REBUILT_SAID) + self.said(builder.REBUILT_SAID, by=ALICE)
-        self.assertEqual(builder.builds_used(gh, 60), 3)                                    # the first, a revision, a rebuild; alice's copy counts for nothing
+    def test_one_version_none_asked_before(self):
+        item, said, _ = self.walk(1)
+        self.assertEqual((item, said), (3, "Rebuilt pull request #60 on the latest code."))
 
-    def test_a_rebuild_is_refused_once_the_builds_are_used_though_the_branch_has_one_commit(self):
-        gh = Clashing(pr=built_pr(head=HEAD, commits=1))                                   # its branch replaced by a rebuild: one commit
-        gh.comments[60] = self.said(builder.REVISED_SAID, builder.REBUILT_SAID)             # three builds so far, of the three allowed
-        self.assertIsNone(builder.rebuildable(gh, CFG, 3))
-        gh.comments[60] = self.said(builder.REVISED_SAID)                                   # two: one more is allowed
-        self.assertIsNotNone(builder.rebuildable(gh, CFG, 3))
+    def test_two_versions_none_asked_before(self):
+        item, said, _ = self.walk(2)
+        self.assertEqual((item, said), (3, "Rebuilt pull request #60 on the latest code."))       # 2 built, this one the third of 3
 
-    def test_a_rebuild_asked_and_not_yet_made_counts_too(self):
-        gh = Clashing(pr=built_pr(head=HEAD, commits=1))
-        gh.comments[60] = self.said(builder.REVISED_SAID) + [{"id": 40, "body": builder.REBUILD_ASKED.format(sha="c" * 40) + "\nAsked.",
-                                                             "created_at": "2026-01-14T10:00:00Z", "user": BOT}]
-        self.assertIsNone(builder.rebuildable(gh, CFG, 3))                                   # 2 built + 1 asked = 3: no more
+    def test_one_version_one_rebuild_before(self):
+        item, said, _ = self.walk(1, asked=(("c" * 40, "2026-01-14T10:00:00Z", 1),))            # built once, rebuilt once: this one the third
+        self.assertEqual((item, said), (3, "Rebuilt pull request #60 on the latest code."))
 
-    def test_a_revision_after_a_rebuild_counts_the_builds_before_it(self):
-        gh = tb.Again(built_pr(head=HEAD, commits=1), failed=["tests"])
-        gh.comments[60] = self.said(builder.REVISED_SAID, builder.REBUILT_SAID)
+    def test_past_what_its_request_may_use_it_is_never_asked(self):
+        item, said, gh = self.walk(2, asked=(("c" * 40, "2026-01-14T10:00:00Z", 1),))           # 1 before the rebuild, 2 since: 3 of 3
+        self.assertIsNone(item)
+        self.assertEqual([c for c in gh.wrote if c[1].endswith("/comments")], [])
+
+    def test_a_revision_after_rebuilds_counts_them(self):
+        gh = tb.Again(built_pr(head=HEAD, commits=1), failed=["tests"])                      # its branch replaced by two rebuilds: one commit now
+        gh.comments[60] = [{"id": 9 + n, "body": builder.REBUILD_ASKED.format(sha=sha, versions=1) + "\nAsked.", "created_at": "2026-01-14T10:00:00Z", "user": BOT}
+                           for n, sha in enumerate(("c" * 40, "d" * 40))]
+        self.assertEqual(builder.builds_used(gh.get("pulls/60"), builder.rebuilds_asked(gh, 60)), 3)
         found = builder.revisable(gh, CFG, built_pr(head=HEAD, commits=1))
         self.assertTrue(found is None or found.get("capped"))                                 # never revised past what its request may use
+
+    def test_a_named_start_with_no_ask_never_rebuilds(self):
+        gh = Clashing()
+        result = builder.build(gh, ENV, repo(), CFG, now=NOW, call=model(), only=3)            # by hand, or the reviewer's start
+        self.assertNotEqual(result["action"], "rebuild")
+        self.assertEqual([c for c in gh.wrote], [])
 
 
 class OnlyTheBuildersOwnBranchIsVouchedFor(unittest.TestCase):
@@ -205,7 +227,11 @@ class OnlyTheBuildersOwnBranchIsVouchedFor(unittest.TestCase):
 
     def test_marked_only_on_the_builders_own_base(self):
         self.assertEqual(self.revise(base_pushed=True), [builder.PUSHED_CONTEXT])
+        # A person's commit beneath (its head carries no builder's mark): the new version is not marked either, so the
+        # branch is never rebuilt over (F208 finding 2).
         self.assertEqual(self.revise(base_pushed=False), [])
+        gh = Clashing(pushed_by=None, asked=((HEAD, "2026-01-15T11:00:00Z", 1),))
+        self.assertIsNone(builder.rebuildable(gh, CFG, 3, answering=True))
 
 
 class UpdateBranch(unittest.TestCase):

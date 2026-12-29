@@ -530,6 +530,104 @@ class BuiltWords(unittest.TestCase):
         self.assertEqual((one["stage"], one["why"]), ("checking", "it passed; whether it can be merged could not be read just now"))
 
 
+class TheResultWithoutGitHub(unittest.TestCase):
+    """v0.130.0: each request's row says what was built and what the review said, and a person finishes the job from the
+    page (Accept, Send it back, Take it out of the bin), with nothing on GitHub needed."""
+
+    def test_what_was_built_is_read_from_the_builders_own_places(self):
+        from factory import builder
+        body = builder.describe({"item": 20, "summary": ["Added a refund line.", "Changed `total`."], "untested": "The tests were not run."}, "alice")
+        self.assertEqual(intake.built_words(body), {"did": ["Added a refund line.", "Changed 'total'."], "unchecked": "The tests were not run."})
+        self.assertEqual(intake.built_words("What it says it did (its own words):\nplain words, not quoted\n> `x`"), {"did": [], "unchecked": ""})
+        self.assertEqual(intake.built_words(None), {"did": [], "unchecked": ""})
+
+    def test_the_reviews_verdict_in_its_own_words(self):
+        from factory import events, status
+        page = intake.Page(PROJECT, clock=lambda: NOW)
+        pr = {"number": 61, "state": "open", "draft": False, "body": "", "labels": [], "created_at": stamp(300), "head": {"ref": "factory/item-20", "sha": "c" * 40,
+                                                                                                                        "repo": {"full_name": PROJECT}}}
+        own = [{"change": {"commit": "c" * 40}, "station": "qa", "type": "station.finished", "outcome": "pass", "time": stamp(60),
+                "evidence": "https://github.com/example/shop/pull/61#issuecomment-555"}]
+
+        class Comments:
+            def get(self, path):
+                assert path == "issues/comments/555", path
+                return {"body": "<!-- independent-review -->\n**In short**\n- It adds the refund line and its test.\n- Nothing else changes.\n"}
+        with mock.patch.object(events, "export", lambda *a, **k: own):
+            found = page._change(Comments(), Floor(), pr)
+        self.assertEqual(found["review"], {"verdict": "passed", "said": ["It adds the refund line and its test.", "Nothing else changes."]})
+        self.assertEqual(status.stand(pr, own)[0], "ready")
+
+    def test_the_row_carries_what_the_page_needs_to_finish_the_job(self):
+        from factory import builder
+        shop = Shop()
+        shop.issue(20, "Built", ago=600)
+        pr = {"number": 61, "state": "open", "merged_at": None, "draft": False, "labels": [], "created_at": stamp(300),
+              "body": builder.describe({"item": 20, "summary": ["Added it."], "untested": "Nothing run."}, "alice"),
+              "head": {"ref": "factory/item-20", "sha": "c" * 40, "repo": {"full_name": PROJECT}}}
+
+        def get(path, real=shop.get):
+            if path == "pulls?state=all&sort=created&direction=desc&per_page=100":
+                return [pr]
+            if path == "pulls/61":
+                return {**pr, "mergeable": True, "mergeable_state": "clean"}
+            return real(path)
+        shop.get = get
+        wire = Writing(shop)
+        with mock.patch("urllib.request.urlopen", wire):
+            gh, page = review_gate.GitHub(PROJECT, "t"), intake.Page(PROJECT, clock=lambda: NOW)
+            page._builder_limit = lambda gh, projects: FREE
+            page._change = lambda gh, projects, opened: {"number": 61, "item": 20, "stands": "ready", "tests": "passed", "draft": False, "labels": [], "sent_back": 0,
+                                                         "since": stamp(60), "last": stamp(60), "versions": 1, "review": {"verdict": "passed", "said": ["Fine."]}}
+            said = page.listing(gh, Floor(), config.parse(ASKED), ME)
+        one = said["requests"][0]
+        self.assertEqual((one["built"], one["review"], one["head"], said["branch"]), ({"did": ["Added it."], "unchecked": "Nothing run."}, {"verdict": "passed", "said": ["Fine."]}, "c" * 40, "main"))
+        self.assertEqual(len(wire.asked), 7)          # what was built comes from the pull request already read; the review's words from its history (stood in for here)
+
+    def test_send_it_back_is_the_floors_own_send_back_then_the_builder_by_name(self):
+        shop = Shop()
+        shop.issue(20, "Mine")
+        shop.issue(23, "Theirs", author={"login": "bob", "id": 99})
+        pr = {"number": 61, "state": "open", "merged_at": None, "head": {"ref": "factory/item-20", "sha": "c" * 40, "repo": {"full_name": PROJECT}}}
+        shop.get = (lambda real: lambda path: [pr] if path == "pulls?state=all&head=example:factory/item-20&per_page=20" else real(path))(shop.get)
+        with mock.patch("urllib.request.urlopen", Writing(shop)):
+            floor = app.Projects({PROJECT: "t"}, hub=lambda name, token: review_gate.GitHub(name, token), whoami=lambda: ME, deciding=True, histories=lambda name: History())
+            acted = []
+            floor.act = lambda project, what, asked: (acted.append((what, asked)), {"did": what, "change": asked["change"]})[1]
+            said = floor.send_back_request(PROJECT, 20, "Please also round the total.")
+            self.assertEqual(acted, [("send-back", {"change": 61, "reason": "Please also round the total."})])
+            self.assertEqual((said["did"], said["said"]), ("send-back", "Sent back with your words. The builder has started on a new version."))
+            self.assertEqual(shop.dispatched, [{"ref": "main", "inputs": {"item": "20"}}])
+            acted.clear()
+            with self.assertRaises(decide.Refused):
+                floor.send_back_request(PROJECT, 23, "Not mine.")                          # somebody else's request
+            shop.issue(24, "Nothing built")
+            with self.assertRaises(decide.Refused):
+                floor.send_back_request(PROJECT, 24, "Nothing to send back.")
+            self.assertEqual(acted, [])
+
+    def test_a_person_must_act_only_where_nothing_else_will(self):
+        shop = Shop()
+        pr = {"number": 61, "state": "open", "merged_at": None, "draft": False, "body": "", "labels": [], "created_at": stamp(300),
+              "head": {"ref": "factory/item-20", "sha": "c" * 40, "repo": {"full_name": PROJECT}}}
+        page = intake.Page(PROJECT, clock=lambda: NOW)
+        page._building = lambda gh, number: ""
+
+        class Asked:
+            def __init__(self, n):
+                self.n = n
+
+            def get(self, path):
+                return {**pr, "mergeable": False, "mergeable_state": "dirty"}
+
+            def pages(self, path, limit):
+                from factory import builder
+                return [{"body": builder.REBUILD_ASKED.format(sha="d" * 40, versions=1), "user": {"login": "github-actions[bot]", "type": "Bot"}}] * self.n
+        self.assertEqual(page._mergeable(Asked(2), pr, 20, "x"), ("conflicts", "it still clashes with what was merged since, after two rebuilds: resolve its conflicts on GitHub, or cancel it"))
+        self.assertIn("a person brings it up to date", page._mergeable(Asked(1), pr, 20, "x")[1])
+        self.assertIsNotNone(shop)
+
+
 class WhoseAndWhetherItStarts(unittest.TestCase):
     """The two rules the page leans on, in hoppers: whose request it is, and that the go-ahead holds only while its opener may write."""
 
@@ -655,7 +753,7 @@ class Routes(unittest.TestCase):
 
     def test_each_route_refuses_without_each_check(self):
         sent = json.dumps({"title": "A title", "body": "x" * 9000}).encode()       # larger than the deciding routes take
-        for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel"):
+        for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel", f"/api/v1/projects/{PROJECT}/my-requests/31/send-back"):
             for missing, code in (("Origin", 403), ("X-Factory", 403), ("Content-Type", 403), ("Cookie", 401)):
                 with self.subTest(path=path, without=missing):
                     self.assertEqual(self.ask("POST", path, {k: v for k, v in self.own.items() if k != missing}, sent)[0], code)
@@ -693,7 +791,7 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.ask("GET", path, {"Host": self.own["Host"], "Cookie": "factory_session=good"}), (200, {"ready": True, "requests": []}))
 
     def test_the_pages_paths_are_never_the_key_doors_and_the_key_doors_are_never_the_pages(self):
-        for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel"):
+        for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel", f"/api/v1/projects/{PROJECT}/my-requests/31/send-back"):
             self.assertIsNone(app.REQUESTS.fullmatch(path))
             self.assertIsNone(app.JOB.fullmatch(path))
             self.assertTrue(app.ASKS.fullmatch(path))

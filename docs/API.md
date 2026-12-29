@@ -84,6 +84,7 @@ Off unless the server was started to allow it (`--decide`); `access.deciding` sa
 | Take out of the bin what a person put there | `POST /api/v1/projects/OWNER/REPO/unbin` | `{"item": <number>}` |
 | Send a request from the Request page | `POST /api/v1/projects/OWNER/REPO/my-requests` | `{"title": "<1 to 200 characters>", "body": "<up to 40,000 characters>"}` |
 | Cancel one of your own requests | `POST /api/v1/projects/OWNER/REPO/my-requests/<number>/cancel` | `{}` |
+| Send one of your own requests' built change back, and start the builder for it | `POST /api/v1/projects/OWNER/REPO/my-requests/<number>/send-back` | `{"reason": "<3 to 600 characters>"}` |
 
 `GET /api/v1/projects/OWNER/REPO/my-requests` is the Request page's reading: `ready` (and `why` in words where it is not), `may` (whether GitHub lets you write now), and `requests`, your newest five with `status` (`asked`, `being built`, `stuck`, `done` or `cancelled`), `why`, and their issue's and pull request's links ([the Request page](REQUESTS.md#the-request-page)). It changes nothing. A send answers `said`, the words the page shows, `started` (true only when the builder was started for this request and GitHub took it), and `number` and `url`; `already` for the same title from you within ten minutes; `not_known` when GitHub did not say whether it opened the issue. These two routes take a body of up to 512 KiB, read in at most 30 seconds, and only after every check above and the sign-in.
 

@@ -83,7 +83,7 @@ REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")  
 JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")    # a request it filed
 # The Request page's own routes (intake.Page), a person's and never a key's: send one, or cancel one of theirs. Each is
 # a deciding route, matched only after the deciding checks and the sign-in, and only these read a body as large as a brief.
-ASKS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests(?:/(?P<number>[1-9][0-9]{0,8})/cancel)?")
+ASKS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests(?:/(?P<number>[1-9][0-9]{0,8})/(?P<what>cancel|send-back))?")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # A hosted server's own address: https, a name (not a bare number), nothing after it. The proxy in front holds the certificate.
 ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?)/?")
@@ -1080,6 +1080,24 @@ class Projects:
         self.prompt.add(project)                         # the floor reads again soon after, and shows the new request
         return said
 
+    def send_back_request(self, project: str, number: int, reason) -> dict:
+        """Send one of the person's requests' built change back with their words, and start the builder for it by
+        name: the floor's own send-back (`act`, with every one of its checks, in the person's name), then the start."""
+        from . import intake
+        page, gh, cfg, me = self._asking(project)
+        try:
+            opened = page.theirs_built(gh, me, number)
+        except intake.PageRefused as e:
+            raise decide.Refused(str(e)) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise decide.Refused("GitHub could not be read just now, so nothing was sent back. Try again in a moment.") from e
+        done = self.act(project, "send-back", {"change": opened["number"], "reason": reason})
+        try:
+            branch = str((gh.get("") or {}).get("default_branch") or "main")
+        except Exception:  # noqa: BLE001
+            branch = "main"
+        return {**done, "said": page.start_revision(gh, number, branch)}
+
     def cancel_request(self, project: str, number: int) -> dict:
         from . import intake
         page, gh, cfg, me = self._asking(project)
@@ -1952,6 +1970,8 @@ def ask(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
     try:
         if isinstance(projects, Floors):
             projects, name = projects.opened(name)
+        if route["number"] and route["what"] == "send-back":
+            return 200, projects.send_back_request(name, int(route["number"]), asked.get("reason"))
         if route["number"]:
             return 200, projects.cancel_request(name, int(route["number"]))
         return 200, projects.send_request(name, asked)

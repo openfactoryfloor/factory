@@ -789,7 +789,20 @@ class Door:
         from . import events, review_gate, status
         now = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         own = events.export(gh, self._cfg(projects), [pr["number"]], context=review_gate.CONTEXT, recorded=now, settle=1)
-        return {**status.as_open(pr, own, self.project), "title": str(pr.get("title") or "")}      # (with its tests on the present version)
+        found = {**status.as_open(pr, own, self.project), "title": str(pr.get("title") or ""),      # (with its tests on the present version)
+                 "review_skipped": status.review_skipped(pr, own)}
+        # What the review last said of this version, in its own "In short" lines (one read of its record), where it said.
+        _, event = status.stand(pr, own)
+        outcome = (event or {}).get("outcome")
+        if outcome in ("pass", "sent_back"):
+            said, ident = [], status.comment_id((event or {}).get("evidence"))
+            if ident:
+                try:
+                    said = status.in_short(gh.get(f"issues/comments/{ident}").get("body"))
+                except Exception:                        # noqa: BLE001  the verdict is still known; its words are not
+                    said = []
+            found["review"] = {"verdict": "passed" if outcome == "pass" else "sent back", "said": said[:3]}
+        return found
 
     def _cfg(self, projects) -> dict:
         """The factory file, as the app reads it."""
@@ -826,6 +839,13 @@ class Door:
         if found.get("mergeable") is False and found.get("mergeable_state") == "dirty":
             if self._building(gh, number) == "item":      # (v0.129.0: a run named for it rebuilds it on the latest code)
                 return "conflicts", "it clashes with what was merged since: the builder is rebuilding it on the latest code"
+            from . import builder as building
+            try:
+                asked = len(building.rebuilds_asked(gh, pr["number"]))
+            except Exception:                            # noqa: BLE001  not known: said as before
+                asked = 0
+            if asked >= building.REBUILDS_MOST:
+                return "conflicts", "it still clashes with what was merged since, after two rebuilds: resolve its conflicts on GitHub, or cancel it"
             return "conflicts", "it clashes with what was merged since: a person brings it up to date (GitHub's Update branch or Resolve conflicts on the pull request)"
         if found.get("mergeable") is False:
             return "person", "it passed, but GitHub says it cannot be merged as it stands: a person looks at it on the pull request"
@@ -839,6 +859,11 @@ class Door:
         answer = {"number": number, "url": f"https://github.com/{self.project}/issues/{number}"}
         if opened or merged:
             answer["pr"] = (opened or merged)["number"]
+            answer["built"] = built_words((opened or merged).get("body"))       # (from the pull request already read: no read more)
+            if opened and isinstance((opened.get("base") or {}).get("ref"), str):
+                answer["base"] = opened["base"]["ref"]                            # what the confirm names: this change's own branch
+            if opened and re.fullmatch(r"[0-9a-f]{40}", str(((opened.get("head") or {}).get("sha")) or "")):
+                answer["head"] = opened["head"]["sha"]
         if issue.get("state") == "closed" and issue.get("state_reason") in ("not_planned", "duplicate"):
             if opened:
                 return {**answer, "status": "being built", "why": "its issue was closed, but the pull request built for it is still open"}
@@ -853,14 +878,18 @@ class Door:
             when = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc)
             binned = hoppers.in_the_bin(the_bin, [issue], [change] if change else [], when)
             if binned:
-                return {**answer, "status": "stuck", "why": f"it is in the bin, for a person to decide ({binned[0]['why']})"}
+                # Where a person's own label put it there, the smallest action is taking that label off (decide.out_of_the_bin).
+                by_hand = binned[0].get("kind") == "by_hand"
+                return {**answer, "status": "stuck", "why": f"it is in the bin, for a person to decide ({binned[0]['why']})",
+                        **({"unbin": binned[0]["number"]} if by_hand else {})}
         if opened:
             # Still "being built" to a key's asks (the door's statuses are its interface); `stage` says where the change
             # stands, and the words say it plainly.
             stage, why = self._stage(change, opened, self._cfg(projects))
             if stage == "ready":
                 stage, why = self._mergeable(gh, opened, number, why)
-            return {**answer, "status": "being built", "stage": stage, "why": why}
+            return {**answer, "status": "being built", "stage": stage, "why": why, **({"review": change["review"]} if change.get("review") else {}),
+                    **({"resolve": True} if stage == "conflicts" and "still clashes" in why else {})}
         going = self._building(gh, number)
         if going == "item":
             return {**answer, "status": "being built", "why": "the builder is working on it"}
@@ -992,6 +1021,28 @@ class Door:
         return True
 
 
+def built_words(body) -> dict:
+    """What the builder said of its own change, read from the fixed places it writes them in a built pull request's
+    description (builder.describe): {"did": its sentences, "unchecked": what it says it could not check}. Each is the
+    model's own words, quoted there as code: given back as plain text, to be shown as text."""
+    lines, out, at = str(body or "").replace("\r\n", "\n").split("\n"), {"did": [], "unchecked": ""}, None
+    for line in lines:
+        if line == "What it says it did (its own words):":
+            at = "did"
+        elif line == "What it says it could not check:":
+            at = "unchecked"
+        elif at and line.startswith("> `") and line.endswith("`") and len(line) > 4:
+            said = line[3:-1]
+            if at == "did":
+                out["did"].append(said)
+            elif not out["unchecked"]:
+                out["unchecked"] = said
+        else:
+            at = None
+    out["did"] = out["did"][:10]
+    return out
+
+
 # ── the Request page: a person's own way through the door ─────────────────────────────────────────────────────────
 PAGE_HOPPER = "requests"         # the hopper the page files into: its id, and it must say `pick_up: agent`
 PAGE_PER_DAY = 10                # requests one person may send from the page in a day, on one project (counted from GitHub)
@@ -1001,6 +1052,7 @@ PAGE_PULLS = 100                 # the newest pull requests read once for the wh
 PAGE_LISTED = 100                # the person's newest issues read to find them, and to count the day's
 PAGE_WORKFLOW = ".github/workflows/" + BUILDER_START
 NOT_WRITER = "Requests are for people who can change this project: GitHub does not let your account write to it."
+NEWER = "This change has a newer version: look again."
 # The builder a project's factory-builder.yml calls must be new enough for the page: one that holds a request by who
 # stands behind it, records who merges it, and takes a start named by its item (v0.127.0 and later). Judged by the
 # commits that file pins, never by anything else in it.
@@ -1034,6 +1086,7 @@ class Page(Door):
     def __init__(self, project: str, clock=time.time, environ=os.environ, run=subprocess.run):
         super().__init__(project, None, False, clock)
         self.environ, self.run, self.known = environ, run, {}       # known: pinned commit -> new enough, asked of this floor's own copy
+        self.sleep = time.sleep
         self.sending = threading.Lock()
         self.sent: dict[str, tuple[float, int | None]] = {}
         self._shared = threading.local()                 # one listing's reads, asked once for all the requests it shows
@@ -1258,7 +1311,7 @@ class Page(Door):
         if hopper is None:
             return {"ready": False, "why": why, "requests": []}
         try:
-            self.writable(gh)
+            self._branch = str(self.writable(gh).get("default_branch") or "") or None
             may, said = True, ""
         except PageRefused as e:
             may, said = False, str(e)
@@ -1276,11 +1329,13 @@ class Page(Door):
                 shown.append({"number": issue["number"], "title": str(issue.get("title") or ""), "url": f"https://github.com/{self.project}/issues/{issue['number']}",
                               "status": where["status"], "why": where.get("why") or "", **({"stage": where["stage"]} if where.get("stage") else {}),
                               **({"pr": where["pr"], "pr_url": f"https://github.com/{self.project}/pull/{where['pr']}"} if where.get("pr") else {}),
-                              "may_cancel": may and where["status"] in ("asked", "being built", "stuck")})
+                              "may_cancel": may and where["status"] in ("asked", "being built", "stuck"),
+                              **{k: where[k] for k in ("built", "review", "head", "base", "unbin", "resolve") if where.get(k)}})
         finally:
             self._unshare()
         today = sum(1 for i in found if (lambda age: age is not None and age < 86400)(self._age(i, now)))
-        return {"ready": True, "may": may, **({"why": said} if said else {}), "requests": shown, "today": today, "per_day": PAGE_PER_DAY}
+        return {"ready": True, "may": may, **({"why": said} if said else {}), "requests": shown, "today": today, "per_day": PAGE_PER_DAY,
+                **({"branch": self._branch} if getattr(self, "_branch", None) else {})}
 
     def send(self, gh, projects, cfg: dict, me: dict, title, body) -> dict:
         """Send one request as the person, with the go-ahead, and start the builder for it when its limits would start
@@ -1380,6 +1435,74 @@ class Page(Door):
     @staticmethod
     def _not_known() -> dict:
         return {"not_known": True, "started": False, "said": "Sent, but we could not tell whether GitHub opened it: look under Your requests."}
+
+    def theirs_built(self, gh, me: dict, number: int) -> dict:
+        """One of the person's requests, and the open pull request built for it: (asked afresh) PageRefused otherwise."""
+        self.writable(gh)
+        try:
+            issue = gh.get(f"issues/{number}")
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 410):
+                raise PageRefused("That is not one of your requests.") from None
+            raise
+        if not self._theirs(issue, me):
+            raise PageRefused("That is not one of your requests.")
+        opened = next((p for p in self._built(gh, number) if p.get("state") == "open"), None)
+        if opened is None:
+            raise PageRefused("Nothing built for that request is open now: there is nothing to send back.")
+        return opened
+
+    def fresh_change(self, gh, projects, cfg: dict, me: dict, number: int, head, merging: bool) -> dict:
+        """One of the person's requests' built change, read afresh from GitHub there and then (its pull request, its
+        history, its checks and, to merge, whether GitHub can merge it), as the floor's deciding reads a change, for
+        the head the page showed and no other: PageRefused when it has a newer version, or is not at the point asked."""
+        if not (isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head)):
+            raise PageRefused("Which version of that change you were shown is not known: look again.")
+        listed = self.theirs_built(gh, me, number)
+        pr = gh.get(f"pulls/{listed['number']}")
+        if not isinstance(pr, dict) or pr.get("state") != "open":
+            raise PageRefused("That change is not open now: look again.")
+        # Into the repository's default branch, and no other: the builder's own rule for its change (built_change).
+        default = str((gh.get("") or {}).get("default_branch") or "")
+        if not default or ((pr.get("base") or {}).get("ref")) != default:
+            raise PageRefused("That change is not into this project's main branch now, so it is not decided from here: look at it on GitHub.")
+        now = str(((pr.get("head") or {}).get("sha")) or "").lower()
+        if now != head:
+            raise PageRefused(NEWER)
+        if merging and pr.get("mergeable") is None:
+            # GitHub works out whether it can be merged only when asked: asked once more after a second, so that the
+            # person need not press again.
+            self.sleep(1)
+            pr = gh.get(f"pulls/{listed['number']}")
+            if not isinstance(pr, dict) or str(((pr.get("head") or {}).get("sha")) or "").lower() != head:
+                raise PageRefused(NEWER)
+        change = self._change(gh, projects, pr)
+        try:
+            label = ((hoppers.settings(cfg) or {}).get("bin") or {}).get("label")
+        except hoppers.HopperError:
+            label = None
+        if label and label.lower() in (change.get("labels") or []):
+            raise PageRefused("That change is in the bin: take it out of the bin first.")
+        if merging:
+            stage, _ = self._stage(change, pr, cfg)
+            if stage != "ready":
+                raise PageRefused("That change has not passed everything it must: it is not ready to merge now.")
+            if pr.get("mergeable") is not True:
+                raise PageRefused("GitHub cannot say that this change can be merged just now: look again in a moment.")
+        return {"number": pr["number"], "draft": bool(pr.get("draft")), "stands": change.get("stands"), "clashes": pr.get("mergeable") is False,
+                "tests": change.get("tests"), "labels": change.get("labels") or [], "head": now, "review_skipped": bool(change.get("review_skipped")),
+                "author": ((pr.get("user") or {}).get("login")), "base": default}
+
+    def start_revision(self, gh, number: int, branch: str) -> str:
+        """After a send-back from the page: the builder started for this item by name (it revises its own pull request,
+        and only within the builds its request may use), unless a run for it is going already. Words to show."""
+        if self._building(gh, number) == "item":
+            return "Sent back with your words. The builder is already working on it."
+        try:
+            post_once(gh, f"actions/workflows/{BUILDER_START}/dispatches", {"ref": branch or "main", "inputs": {"item": str(number)}})
+        except Exception:                                # noqa: BLE001
+            return "Sent back with your words. The builder could not be started from here just now, so its next run takes it up."
+        return "Sent back with your words. The builder has started on a new version."
 
     def cancel(self, gh, cfg: dict, me: dict, number: int) -> dict:
         """Cancel one of the person's own requests, at any stage before it is done (as an owner's key may), by the

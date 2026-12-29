@@ -83,7 +83,7 @@ REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")  
 JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")    # a request it filed
 # The Request page's own routes (intake.Page), a person's and never a key's: send one, or cancel one of theirs. Each is
 # a deciding route, matched only after the deciding checks and the sign-in, and only these read a body as large as a brief.
-ASKS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests(?:/(?P<number>[1-9][0-9]{0,8})/cancel)?")
+ASKS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests(?:/(?P<number>[1-9][0-9]{0,8})/(?P<what>cancel|send-back|accept))?")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # A hosted server's own address: https, a name (not a bare number), nothing after it. The proxy in front holds the certificate.
 ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?)/?")
@@ -1080,6 +1080,49 @@ class Projects:
         self.prompt.add(project)                         # the floor reads again soon after, and shows the new request
         return said
 
+    def _fresh(self, project: str, number: int, head, merging: bool) -> tuple:
+        """(the page's way, its client, the factory file, the change read afresh there and then, at the head shown)."""
+        from . import intake
+        page, gh, cfg, me = self._asking(project)
+        try:
+            change = page.fresh_change(gh, self, cfg, me, number, head, merging)
+        except intake.PageRefused as e:
+            raise decide.Refused(str(e)) from None
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            raise decide.Refused("GitHub could not be read just now, so nothing was done. Try again in a moment.") from e
+        return page, gh, cfg, change
+
+    def _decide_now(self, project: str, what: str, number: int, head, merging: bool, asked: dict) -> tuple:
+        """One decision of the floor's own (`_decide`, with every check it makes: asked once, the kind of merge, the
+        person's name in the history), judged on the one change read afresh just now, in its turn with every other.
+        As `act` does: the reading is made before the one-at-a-time lock, and made again inside it if anybody's
+        decision had its turn in between. (page, its client, the change, what was done)."""
+        turn = self.turns[0]
+        page, gh, cfg, change = self._fresh(project, number, head, merging)
+        with self.acting:
+            try:
+                if self.turns[0] != turn:
+                    page, gh, cfg, change = self._fresh(project, number, head, merging)
+                return page, gh, change, self._decide(project, what, {**asked, "change": change["number"]}, {"open": [change]}, cfg, gh)
+            finally:
+                self.turns[0] += 1
+
+    def accept_request(self, project: str, number: int, head) -> dict:
+        """Merge one of the person's requests' built change, at exactly the head the page showed them: read afresh
+        there and then, so the person presses once and is never sent to read the project again."""
+        *_, done = self._decide_now(project, "merge", number, head, True, {})
+        return {**done, "said": "Merged. It is done."}
+
+    def send_back_request(self, project: str, number: int, reason, head=None) -> dict:
+        """Send one of the person's requests' built change back with their words, at the head the page showed, and
+        start the builder for it by name: the floor's own send-back, in the person's name, on the change read afresh."""
+        page, gh, change, done = self._decide_now(project, "send-back", number, head, False, {"reason": reason})
+        try:
+            branch = str((gh.get("") or {}).get("default_branch") or "main")
+        except Exception:  # noqa: BLE001
+            branch = "main"
+        return {**done, "said": page.start_revision(gh, number, branch)}
+
     def cancel_request(self, project: str, number: int) -> dict:
         from . import intake
         page, gh, cfg, me = self._asking(project)
@@ -1952,6 +1995,10 @@ def ask(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
     try:
         if isinstance(projects, Floors):
             projects, name = projects.opened(name)
+        if route["number"] and route["what"] == "send-back":
+            return 200, projects.send_back_request(name, int(route["number"]), asked.get("reason"), asked.get("head"))
+        if route["number"] and route["what"] == "accept":
+            return 200, projects.accept_request(name, int(route["number"]), asked.get("head"))
         if route["number"]:
             return 200, projects.cancel_request(name, int(route["number"]))
         return 200, projects.send_request(name, asked)

@@ -566,7 +566,8 @@ class OnlyTheBuildersOwnPush(unittest.TestCase):
                 self.statuses, self.now_head = [], None
 
             def set_status(self, sha, state, description, target_url, context="independent-review"):
-                self.statuses.append((sha, context, description))
+                if context != builder.PUSHED_CONTEXT:        # (v0.129.0: the builder's word on every push it makes is not the lessons' word)
+                    self.statuses.append((sha, context, description))
 
             def graphql(self, query, variables):
                 return hop.Answers().graphql(query, variables)

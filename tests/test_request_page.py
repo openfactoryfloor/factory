@@ -514,10 +514,12 @@ class BuiltWords(unittest.TestCase):
 
     def test_a_change_that_clashes_does_not_fit_and_a_person_brings_it_up_to_date(self):
         words = "it clashes with what was merged since: a person brings it up to date (GitHub's Update branch or Resolve conflicts on the pull request)"
-        for runs in ((), ("build item 20",)):                    # a run named for it does not rebuild it (that comes later): the words do not change
+        for runs in ((), ("build item 21", "build the next item")):
             with self.subTest(runs=runs):
                 one, _ = self.listed(mergeable=False, state="dirty", runs=runs)
                 self.assertEqual((one["stage"], one["why"], one["pr_url"]), ("conflicts", words, "https://github.com/example/shop/pull/61"))
+        one, _ = self.listed(mergeable=False, state="dirty", runs=("build item 20",))      # v0.129.0: a run named for it rebuilds it
+        self.assertEqual(one["why"], "it clashes with what was merged since: the builder is rebuilding it on the latest code")
 
     def test_what_github_says_or_cannot_say_about_merging(self):
         one, _ = self.listed(mergeable=None, state="unknown")

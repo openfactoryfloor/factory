@@ -810,6 +810,21 @@ class Door:
             return "person", "its review needs a person to look at it"
         return "checking", "a pull request has been built for it, and its " + ("tests and " if tested else "") + "review are under way"
 
+    def _mergeable(self, gh, pr: dict, number: int, why: str) -> tuple[str, str]:
+        """A change that has passed is ready to merge only when GitHub says it can be merged (`mergeable`, which GitHub
+        gives only when asked about the one pull request: one read). It clashes with what was merged since: `conflicts`,
+        and only while a builder run named for its item is going, that it is being rebuilt. Not worked out yet, or not
+        to be read: still `checking`, as nothing better can be said."""
+        try:
+            found = gh.get(f"pulls/{pr['number']}")
+        except Exception:                                # noqa: BLE001  not known: not said to be ready
+            found = None
+        if isinstance(found, dict) and found.get("mergeable") is True:
+            return "ready", why
+        if isinstance(found, dict) and found.get("mergeable") is False and found.get("mergeable_state") == "dirty":
+            return "conflicts", "it clashes with what was merged since" + ("; the builder is rebuilding it on the latest code" if self._building(gh, number) == "item" else "")
+        return "checking", "it passed, and GitHub is still working out whether it can be merged"
+
     def _status(self, gh, wanted: dict, issue: dict, number: int, projects=None) -> dict:
         """{"number", "url", "status", "why"} (and "pr" where one was built): worked out from GitHub, now."""
         built = self._built(gh, number)
@@ -837,6 +852,8 @@ class Door:
             # Still "being built" to a key's asks (the door's statuses are its interface); `stage` says where the change
             # stands, and the words say it plainly.
             stage, why = self._stage(change, opened, self._cfg(projects))
+            if stage == "ready":
+                stage, why = self._mergeable(gh, opened, number, why)
             return {**answer, "status": "being built", "stage": stage, "why": why}
         going = self._building(gh, number)
         if going == "item":

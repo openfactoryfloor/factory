@@ -477,12 +477,21 @@ class BuiltWords(unittest.TestCase):
         self.assertEqual(self.stage({"stands": "person", "tests": "passed"}), ("person", "its review needs a person to look at it"))
         self.assertEqual(self.stage({"stands": "error", "tests": None})[0], "person")
 
-    def test_the_list_gives_the_stage_with_no_more_calls(self):
+    def listed(self, mergeable=True, state="clean", runs=()):
         shop = Shop()
         shop.issue(20, "Built", ago=600)
         pr = {"number": 61, "state": "open", "merged_at": None, "draft": False, "body": "", "labels": [], "created_at": stamp(300),
               "head": {"ref": "factory/item-20", "sha": "c" * 40, "repo": {"full_name": PROJECT}}}
-        shop.get = (lambda real: lambda path: [pr] if path == "pulls?state=all&sort=created&direction=desc&per_page=100" else real(path))(shop.get)
+
+        def get(path, real=shop.get):
+            if path == "pulls?state=all&sort=created&direction=desc&per_page=100":
+                return [pr]
+            if path == "pulls/61":
+                return {**pr, "mergeable": mergeable, "mergeable_state": state}
+            if path.startswith("actions/workflows/factory-builder.yml/runs?status=in_progress"):
+                return {"workflow_runs": [{"display_title": t} for t in runs]}
+            return real(path)
+        shop.get = get
         wire = Writing(shop)
         with mock.patch("urllib.request.urlopen", wire):
             gh, page = review_gate.GitHub(PROJECT, "t"), intake.Page(PROJECT, clock=lambda: NOW)
@@ -490,11 +499,30 @@ class BuiltWords(unittest.TestCase):
             page._change = lambda gh, projects, opened: {"number": 61, "item": 20, "stands": "ready", "tests": "passed", "draft": False, "labels": [], "sent_back": 0,
                                                          "since": stamp(60), "last": stamp(60), "versions": 1}      # (what events.export and status.as_open read)
             said = page.listing(gh, Floor(), config.parse(ASKED), ME)
-        one = said["requests"][0]
+        return said["requests"][0], wire
+
+    def test_ready_to_merge_only_when_github_says_it_can_be_merged(self):
+        one, wire = self.listed()
         self.assertEqual((one["status"], one["stage"], one["pr"], one["may_cancel"]), ("being built", "ready", 61, True))
         self.assertEqual(one["why"], "it passed its tests and its review: it waits for a person to merge it")
-        self.assertEqual(len(wire.asked), 6)            # the seven of a list of five, but who may write: a built change asks no start rule
-                                                        # (its own history, events.export, is the one read more for each open change, as before)
+        # The seven of a list of five, but who may write (a built change asks no start rule), and one read of the one
+        # pull request that has passed, to ask whether it can be merged. Its history (events.export) is read as before.
+        self.assertEqual(len(wire.asked), 7)
+        self.assertIn("https://api.github.com/repos/example/shop/pulls/61", wire.asked)
+
+    def test_a_change_that_clashes_does_not_fit_and_is_said_to_be_rebuilt_only_while_it_is(self):
+        one, _ = self.listed(mergeable=False, state="dirty")
+        self.assertEqual((one["stage"], one["why"]), ("conflicts", "it clashes with what was merged since"))
+        one, _ = self.listed(mergeable=False, state="dirty", runs=("build item 20",))
+        self.assertEqual(one["why"], "it clashes with what was merged since; the builder is rebuilding it on the latest code")
+        one, _ = self.listed(mergeable=False, state="dirty", runs=("build item 21", "build the next item"))
+        self.assertEqual(one["why"], "it clashes with what was merged since")
+
+    def test_not_yet_worked_out_is_still_being_checked(self):
+        for mergeable, state in ((None, "unknown"), (False, "blocked"), (None, "dirty")):
+            with self.subTest(mergeable=mergeable, state=state):
+                one, _ = self.listed(mergeable=mergeable, state=state)
+                self.assertEqual((one["stage"], one["why"]), ("checking", "it passed, and GitHub is still working out whether it can be merged"))
 
 
 class WhoseAndWhetherItStarts(unittest.TestCase):

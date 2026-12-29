@@ -454,6 +454,49 @@ class YourRequests(unittest.TestCase):
         self.assertNotIn("factory-go", hoppers._labels(self.shop.issues[20]))
 
 
+class BuiltWords(unittest.TestCase):
+    """v0.127.3: once a pull request is built for a request, where that change stands, from what the status report
+    already reads of it (no more calls): its status stays "being built" (the key door's interface), and `stage` says."""
+
+    def stage(self, change, body="", tested=True):
+        page = intake.Page(PROJECT, clock=lambda: NOW)
+        cfg = {"raw": {"intake": [{"uses": "checks"}] if tested else []}}
+        return page._stage({"draft": False, **change}, {"body": body}, cfg)
+
+    def test_each_stage_in_plain_words(self):
+        self.assertEqual(self.stage({"stands": "waiting", "tests": None}), ("checking", "a pull request has been built for it, and its tests and review are under way"))
+        self.assertEqual(self.stage({"stands": "quiet", "tests": "passed"})[0], "checking")
+        self.assertEqual(self.stage({"stands": "ready", "tests": None})[0], "checking")                    # its tests not in yet
+        self.assertEqual(self.stage({"stands": "ready", "tests": "passed"}), ("ready", "it passed its tests and its review: it waits for a person to merge it"))
+        self.assertEqual(self.stage({"stands": "ready", "tests": None}, tested=False), ("ready", "it passed its review: it waits for a person to merge it"))
+        self.assertEqual(self.stage({"stands": "ready", "tests": "passed", "draft": True})[0], "checking")
+        self.assertEqual(self.stage({"stands": "ready", "tests": "passed"}, body="x\n" + hoppers.DOOR_RECORD.format(how="itself"))[1],
+                         "it passed its tests and its review, and merges by itself")
+        self.assertEqual(self.stage({"stands": "sent_back", "tests": "passed"}), ("revising", "it was sent back, and the builder is making a new version"))
+        self.assertEqual(self.stage({"stands": "ready", "tests": "failed"}), ("revising", "its tests failed, and the builder is making a new version"))
+        self.assertEqual(self.stage({"stands": "person", "tests": "passed"}), ("person", "its review needs a person to look at it"))
+        self.assertEqual(self.stage({"stands": "error", "tests": None})[0], "person")
+
+    def test_the_list_gives_the_stage_with_no_more_calls(self):
+        shop = Shop()
+        shop.issue(20, "Built", ago=600)
+        pr = {"number": 61, "state": "open", "merged_at": None, "draft": False, "body": "", "labels": [], "created_at": stamp(300),
+              "head": {"ref": "factory/item-20", "sha": "c" * 40, "repo": {"full_name": PROJECT}}}
+        shop.get = (lambda real: lambda path: [pr] if path == "pulls?state=all&sort=created&direction=desc&per_page=100" else real(path))(shop.get)
+        wire = Writing(shop)
+        with mock.patch("urllib.request.urlopen", wire):
+            gh, page = review_gate.GitHub(PROJECT, "t"), intake.Page(PROJECT, clock=lambda: NOW)
+            page._builder_limit = lambda gh, projects: FREE
+            page._change = lambda gh, projects, opened: {"number": 61, "item": 20, "stands": "ready", "tests": "passed", "draft": False, "labels": [], "sent_back": 0,
+                                                         "since": stamp(60), "last": stamp(60), "versions": 1}      # (what events.export and status.as_open read)
+            said = page.listing(gh, Floor(), config.parse(ASKED), ME)
+        one = said["requests"][0]
+        self.assertEqual((one["status"], one["stage"], one["pr"], one["may_cancel"]), ("being built", "ready", 61, True))
+        self.assertEqual(one["why"], "it passed its tests and its review: it waits for a person to merge it")
+        self.assertEqual(len(wire.asked), 6)            # the seven of a list of five, but who may write: a built change asks no start rule
+                                                        # (its own history, events.export, is the one read more for each open change, as before)
+
+
 class WhoseAndWhetherItStarts(unittest.TestCase):
     """The two rules the page leans on, in hoppers: whose request it is, and that the go-ahead holds only while its opener may write."""
 

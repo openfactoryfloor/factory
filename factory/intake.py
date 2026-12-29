@@ -810,6 +810,25 @@ class Door:
             return "person", "its review needs a person to look at it"
         return "checking", "a pull request has been built for it, and its " + ("tests and " if tested else "") + "review are under way"
 
+    def _mergeable(self, gh, pr: dict, number: int, why: str) -> tuple[str, str]:
+        """A change that has passed is ready to merge only when GitHub says it can be merged (`mergeable`, which GitHub
+        gives only when asked about the one pull request: one read). It clashes with what was merged since: `conflicts`,
+        which a person brings up to date. GitHub says it cannot be merged for another reason: `person`, in those words.
+        Not worked out yet: still `checking`; not to be read: `checking`, saying so."""
+        try:
+            found = gh.get(f"pulls/{pr['number']}")
+        except Exception:                                # noqa: BLE001  not known: not said to be ready
+            found = None
+        if not isinstance(found, dict):
+            return "checking", "it passed; whether it can be merged could not be read just now"
+        if found.get("mergeable") is True:
+            return "ready", why
+        if found.get("mergeable") is False and found.get("mergeable_state") == "dirty":
+            return "conflicts", "it clashes with what was merged since: a person brings it up to date (GitHub's Update branch or Resolve conflicts on the pull request)"
+        if found.get("mergeable") is False:
+            return "person", "it passed, but GitHub says it cannot be merged as it stands: a person looks at it on the pull request"
+        return "checking", "it passed, and GitHub is still working out whether it can be merged"
+
     def _status(self, gh, wanted: dict, issue: dict, number: int, projects=None) -> dict:
         """{"number", "url", "status", "why"} (and "pr" where one was built): worked out from GitHub, now."""
         built = self._built(gh, number)
@@ -837,6 +856,8 @@ class Door:
             # Still "being built" to a key's asks (the door's statuses are its interface); `stage` says where the change
             # stands, and the words say it plainly.
             stage, why = self._stage(change, opened, self._cfg(projects))
+            if stage == "ready":
+                stage, why = self._mergeable(gh, opened, number, why)
             return {**answer, "status": "being built", "stage": stage, "why": why}
         going = self._building(gh, number)
         if going == "item":

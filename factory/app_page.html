@@ -708,7 +708,7 @@ document.getElementById("cost").addEventListener("click", showCost);
 // of your requests is Asked or Being built: never while everything shown is done with.
 const ASKED_WORDS = {"asked": "Asked", "being built": "Being built", "stuck": "Stuck", "done": "Done", "cancelled": "Cancelled", "not known": "Not known just now"};
 // Once a pull request is built for it, where that change stands (the server's `stage`), in place of "Being built".
-const STAGE_WORDS = {"checking": "Being checked", "revising": "Being revised", "ready": "Ready to merge", "person": "Needs a person"};
+const STAGE_WORDS = {"checking": "Being checked", "revising": "Being revised", "ready": "Ready to merge", "person": "Needs a person", "conflicts": "Doesn't fit"};
 function showAsk() {
   const d = drawer("Request a change", []), top = el("div"), form = el("div", "act"), list = el("div");
   d.append(top, form, list);
@@ -743,8 +743,8 @@ function showAsk() {
     if (!(got.requests || []).length) list.append(el("p", "quiet", "None yet."));
     for (const r of got.requests || []) {
       const row = el("div", "asked"), links = el("p");
-      add(row, el("p", null, r.title || "#" + r.number), add(el("p"), el("span", "st", STAGE_WORDS[r.stage] || ASKED_WORDS[r.status] || r.status), document.createTextNode(r.why ? ": " + r.why : "")));
-      for (const [words, url] of [["Issue #" + r.number, r.url], [!r.pr ? "" : r.stage === "ready" ? "Merge it on GitHub (pull request #" + r.pr + ")" : "Pull request #" + r.pr, r.pr_url]]) {
+      add(row, el("p", null, r.title || "#" + r.number), add(el("p"), el("span", "st", r.word || STAGE_WORDS[r.stage] || ASKED_WORDS[r.status] || r.status), document.createTextNode(r.why ? ": " + r.why : "")));
+      for (const [words, url] of [["Issue #" + r.number, r.url], [!r.pr ? "" : r.stage === "ready" ? "Merge it on GitHub (pull request #" + r.pr + ")" : r.stage === "conflicts" ? "Bring it up to date on GitHub (pull request #" + r.pr + ")" : "Pull request #" + r.pr, r.pr_url]]) {
         if (words && /^https:\/\//.test(url || "")) { const a = el("a", null, words); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; links.append(a); }
       }
       row.append(links);
@@ -777,8 +777,9 @@ function showAsk() {
       const back = await send("projects/" + project + "/my-requests", {title: title.value, body: what.value});
       said.textContent = back.said || "Sent.";
       if (typeof back.number === "number" && /^https:\/\//.test(back.url || "") && !sentHere.some(r => r.number === back.number)) {
-        sentHere.unshift({number: back.number, title: title.value.trim(), url: back.url, at: Date.now(), may_cancel: true,
-                          status: back.started ? "being built" : "asked", why: back.started ? "the builder has started on it" : "it waits for the builder"});
+        // Its own words are the send's own answer, which is true; where it stands is read two minutes later.
+        sentHere.unshift({number: back.number, title: title.value.trim(), url: back.url, at: Date.now(), may_cancel: true, word: "Sent just now",
+                          status: back.started ? "being built" : "asked", why: String(back.said || "").replace(/^Sent\.\s*/, "")});
       }
       if (!back.already) { title.value = ""; what.value = ""; }
       if (last) fill(last);                                    // shown at once, from the send's own answer

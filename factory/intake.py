@@ -1086,6 +1086,7 @@ class Page(Door):
     def __init__(self, project: str, clock=time.time, environ=os.environ, run=subprocess.run):
         super().__init__(project, None, False, clock)
         self.environ, self.run, self.known = environ, run, {}       # known: pinned commit -> new enough, asked of this floor's own copy
+        self._writers: dict = {}                         # person's id -> (when, may write): for the conversation's readers, a minute
         self.sleep = time.sleep
         self.sending = threading.Lock()
         self.sent: dict[str, tuple[float, int | None]] = {}
@@ -1337,10 +1338,12 @@ class Page(Door):
         return {"ready": True, "may": may, **({"why": said} if said else {}), "requests": shown, "today": today, "per_day": PAGE_PER_DAY,
                 **({"branch": self._branch} if getattr(self, "_branch", None) else {})}
 
-    def send(self, gh, projects, cfg: dict, me: dict, title, body) -> dict:
+    def send(self, gh, projects, cfg: dict, me: dict, title, body, talk: bool = False) -> dict:
         """Send one request as the person, with the go-ahead, and start the builder for it when its limits would start
         it now (named by its item, as "Run workflow" with an item number does). {"number", "url", "said", "started"}
-        ("not_known" where GitHub did not say whether it opened the issue). PageRefused when nothing was sent."""
+        ("not_known" where GitHub did not say whether it opened the issue). PageRefused when nothing was sent.
+        `talk` (a conversation first, v0.131.0): opened WITHOUT the go-ahead label, and nothing is started: the go-ahead
+        comes with the agreed version (go_ahead)."""
         hopper, wanted, why = self.setup(cfg)
         if hopper is None:
             raise PageRefused(why)
@@ -1373,7 +1376,7 @@ class Page(Door):
             self.sent[name] = (now, None)            # from here on a second press is "already sent", whatever GitHub answers
             try:
                 made = json.loads(post_once(gh, "issues", {"title": name, "body": issue_body(me["login"], asked["body"], kind=PERSON, person_merges=True, sentence=sentence),
-                                                           "labels": [hopper["label"], go]}))
+                                                           "labels": [hopper["label"], *([] if talk else [go])]}))
             except urllib.error.HTTPError as e:
                 if e.code >= 500:
                     return self._not_known()
@@ -1408,9 +1411,17 @@ class Page(Door):
         except Exception:                                # noqa: BLE001 - the issue is open; the history is a picture of it
             pass
         said = {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", "started": False}
-        later = self.next_run(text)
+        if talk:
+            return {**said, "talk": True, "said": "Sent. The factory is reading it."}
         if not isinstance(back, dict):
             return {**said, "said": "Sent, but it could not be read back just now, so nothing was started: look under Your requests."}
+        return {**said, **self.start_now(gh, projects, back, go, str(repo.get("default_branch") or "main"), text)}
+
+    def start_now(self, gh, projects, back: dict, go: str, branch: str, text) -> dict:
+        """For a request with the go-ahead, as read back (`back`): start the builder for it by name when its limits would
+        start it now; otherwise nothing, said. {"started", "said"}. Only a start GitHub took is said as started."""
+        number, said = back["number"], {"started": False}
+        later = self.next_run(text)
         if go.lower() not in hoppers._labels(back):
             return {**said, "said": "Sent. GitHub did not keep its go-ahead label, so it waits for a person to give it one."}
         limit = self.limit_for(self._builder_limit(gh, projects), hoppers.requester(back))
@@ -1421,7 +1432,7 @@ class Page(Door):
         try:
             # Named by its item: the builder builds this request and no other (builder.pick with `only`, which asks
             # the same limits again, and a held requester's too). Only this answer is ever said as "started".
-            post_once(gh, f"actions/workflows/{BUILDER_START}/dispatches", {"ref": str(repo.get("default_branch") or "main"), "inputs": {"item": str(number)}})
+            post_once(gh, f"actions/workflows/{BUILDER_START}/dispatches", {"ref": branch, "inputs": {"item": str(number)}})
         except Exception:                                # noqa: BLE001
             return {**said, "said": " ".join(["Sent. The builder could not be started from here just now, so yours starts at its next run.", later]).strip()}
         return {**said, "started": True, "said": "Sent. The builder has started on it."}
@@ -1452,6 +1463,19 @@ class Page(Door):
             raise PageRefused("Nothing built for that request is open now: there is nothing to send back.")
         return opened
 
+    @staticmethod
+    def _pr_at(gh, number: int, head: str, default: str) -> dict:
+        """Pull request `number` read now, and refused unless it is open, into the repository's default branch (the
+        builder's own rule for its change: built_change), and at exactly `head`. Every read of it is held to these."""
+        pr = gh.get(f"pulls/{number}")
+        if not isinstance(pr, dict) or pr.get("state") != "open":
+            raise PageRefused("That change is not open now: look again.")
+        if not default or ((pr.get("base") or {}).get("ref")) != default:
+            raise PageRefused("That change is not into this project's main branch now, so it is not decided from here: look at it on GitHub.")
+        if str(((pr.get("head") or {}).get("sha")) or "").lower() != head:
+            raise PageRefused(NEWER)
+        return pr
+
     def fresh_change(self, gh, projects, cfg: dict, me: dict, number: int, head, merging: bool) -> dict:
         """One of the person's requests' built change, read afresh from GitHub there and then (its pull request, its
         history, its checks and, to merge, whether GitHub can merge it), as the floor's deciding reads a change, for
@@ -1459,23 +1483,14 @@ class Page(Door):
         if not (isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head)):
             raise PageRefused("Which version of that change you were shown is not known: look again.")
         listed = self.theirs_built(gh, me, number)
-        pr = gh.get(f"pulls/{listed['number']}")
-        if not isinstance(pr, dict) or pr.get("state") != "open":
-            raise PageRefused("That change is not open now: look again.")
-        # Into the repository's default branch, and no other: the builder's own rule for its change (built_change).
         default = str((gh.get("") or {}).get("default_branch") or "")
-        if not default or ((pr.get("base") or {}).get("ref")) != default:
-            raise PageRefused("That change is not into this project's main branch now, so it is not decided from here: look at it on GitHub.")
-        now = str(((pr.get("head") or {}).get("sha")) or "").lower()
-        if now != head:
-            raise PageRefused(NEWER)
+        pr = self._pr_at(gh, listed["number"], head, default)
+        now = head
         if merging and pr.get("mergeable") is None:
             # GitHub works out whether it can be merged only when asked: asked once more after a second, so that the
-            # person need not press again.
+            # person need not press again. Every read of the pull request is held to the same checks (_pr_at).
             self.sleep(1)
-            pr = gh.get(f"pulls/{listed['number']}")
-            if not isinstance(pr, dict) or str(((pr.get("head") or {}).get("sha")) or "").lower() != head:
-                raise PageRefused(NEWER)
+            pr = self._pr_at(gh, listed["number"], head, default)
         change = self._change(gh, projects, pr)
         try:
             label = ((hoppers.settings(cfg) or {}).get("bin") or {}).get("label")
@@ -1492,6 +1507,72 @@ class Page(Door):
         return {"number": pr["number"], "draft": bool(pr.get("draft")), "stands": change.get("stands"), "clashes": pr.get("mergeable") is False,
                 "tests": change.get("tests"), "labels": change.get("labels") or [], "head": now, "review_skipped": bool(change.get("review_skipped")),
                 "author": ((pr.get("user") or {}).get("login")), "base": default}
+
+    def may_talk(self, gh, me: dict, value: dict) -> None:
+        """May this person read and add to this conversation? The person who began it, and people GitHub lets WRITE
+        to the project now (asked afresh, kept for a minute): nobody else, so that drafts are never public. PageRefused."""
+        if type(me.get("id")) is int and (value.get("by") or {}).get("id") == me["id"]:
+            return
+        now, held = self.clock(), self._writers.get(me.get("id"))
+        if held is None or now - held[0] > 60:
+            try:
+                self.writable(gh)
+                held = (now, True)
+            except PageRefused:
+                held = (now, False)
+            self._writers[me.get("id")] = held
+        if not held[1]:
+            raise PageRefused("That conversation is for the person who began it, and people who can change this project.")
+
+    def go_ahead(self, gh, projects, cfg: dict, me: dict, talks, number: int, version, digest) -> dict:
+        """Go ahead with agreed version `version`, which the page showed as `digest` (SHA-256 of its text): only for
+        somebody GitHub lets write now, and only when both match the floor's own snapshot. Then, as that person: the
+        issue's body becomes that version (quoted as the door quotes, the request as first sent below it), the go-ahead
+        label is put on, and the builder is started for it by name as for any request with the go-ahead."""
+        if type(version) is not int or not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise PageRefused("Which version you were shown is not known: look again.")
+        repo = self.writable(gh)
+        hopper, wanted, why = self.setup(cfg)
+        if hopper is None:
+            raise PageRefused(why)
+        go = str(wanted["builder"]["go"])
+        issue = gh.get(f"issues/{number}")
+        if not isinstance(issue, dict) or issue.get("state") != "open" or "pull_request" in issue or not hoppers.came_through_door(issue):
+            raise PageRefused("That request is not open now.")
+        if go.lower() in hoppers._labels(issue):
+            raise PageRefused("That request has the go-ahead already.")
+        value = talks.read(number)
+        if value is None:
+            raise PageRefused("There is no conversation for that request.")
+        shown = next((v for v in value["versions"] if v["n"] == version), None)
+        if shown is None or shown["digest"] != digest:
+            raise PageRefused("This version has changed: look again.")
+        brief = next((t["text"] for t in value["turns"] if t["who"] == "person"), "")
+        author = str(((issue.get("user") or {}).get("login")) or "")
+        text = shown["text"] + "\n\n(The request as it was first sent, for reference:)\n\n" + brief
+        if len(text) > BODY or not whole(text):
+            raise PageRefused("The agreed version and the request together are longer than an issue can hold. Ask for a shorter version.")
+        sentence = (f"This request was sent by `{author}` from the Request page of the project's factory floor and talked over with the factory. "
+                    f"What follows is version {version}, as `{me['login']}` agreed it, then the request as first sent: their words.")
+        body = issue_body(author, text, kind=PERSON, person_merges=True, sentence=sentence)
+
+        def agree(held):
+            if held["state"] != "open":
+                raise TalkError("That conversation has been agreed already.")
+            held.update(state="agreed", agreed={"n": version, "by": me["login"], "at": self.clock()})
+            return held
+        talks._change(number, agree)                     # once: a second press, or another person's, is refused here
+        try:
+            post_once(gh, f"issues/{number}", {"body": body}, method="PATCH")
+            back = gh.get(f"issues/{number}")
+            if not (isinstance(back, dict) and str(back.get("body") or "").replace("\r\n", "\n") == body):
+                raise ValueError("not as written")
+            post_once(gh, f"issues/{number}/labels", {"labels": [go]})
+            back = gh.get(f"issues/{number}")
+        except Exception:                                # noqa: BLE001  not written as agreed: the conversation is open again
+            talks._change(number, lambda held: {**held, "state": "open", "agreed": None})
+            raise PageRefused("The agreed version could not be written to the request just now, so nothing was started. Try again.") from None
+        return {"number": number, "version": version, **self.start_now(gh, projects, back, go, str(repo.get("default_branch") or "main"), self.workflow(gh))}
 
     def start_revision(self, gh, number: int, branch: str) -> str:
         """After a send-back from the page: the builder started for this item by name (it revises its own pull request,
@@ -1524,6 +1605,199 @@ class Page(Door):
         if code != 200:
             raise PageRefused(body["error"])
         return body
+
+
+# ── the conversation before building (v0.131.0) ──────────────────────────────────────────────────────────────────
+# The floor's side of it: the conversation kept in the floor's store, each reply sealed when it is done, each version
+# the factory proposes a numbered snapshot, and Go ahead writing exactly the version the page showed. Who answers is
+# AN ENGINE, behind one narrow seam (Engine, below); none ships, so the conversation is off unless one is fitted.
+TALK_DAYS = 30                   # a conversation is kept this long after its last change, then it is gone
+TALK_PER_DAY = 10                # conversations one person may begin on one project in a day
+TALK_REPLIES = 8                 # the factory's replies in one conversation, at most
+TALK_MESSAGE = 4000              # characters of one message of a person's
+TALK_PIECE = 2000                # characters of one piece of a reply, as the engine hands it over
+TALK_REPLY = 20000               # characters of one reply, in all its pieces
+TALK_WHOLE = 100_000             # characters of a whole conversation
+TALK_STALE = 120                 # seconds a reply may be open with no piece before it is closed as cut short
+NOT_ON = "The conversation is not switched on on this floor: send the request as it is, and the builder starts it."
+TALK_GONE = "The conversation could not be read just now, so nothing was done. Try again in a moment."
+
+
+class Reply:
+    """What an engine is handed for one reply: the conversation so far, to read, and the three ways to answer. It
+    knows nothing of the store or of GitHub."""
+
+    def __init__(self, talks, number: int, turn: int, history: list[dict], project: str):
+        self.talks, self.number, self.turn, self.history, self.project = talks, number, turn, history, project
+        self.n = 0
+
+    def piece(self, text: str) -> bool:
+        """Some more of the reply's words. False when the floor will take no more (the reply is sealed, or too long)."""
+        self.n += 1
+        return self.talks.piece(self.number, self.turn, self.n, text)
+
+    def done(self, proposal: str | None = None) -> bool:
+        """The reply is complete. `proposal`: the version of the request the factory now proposes to build, in full, or
+        None. The floor seals the reply and numbers the proposal as a snapshot; nothing may change either after."""
+        return self.talks.done(self.number, self.turn, proposal)
+
+    def failed(self) -> bool:
+        """The engine could not answer. The reply is closed as cut short, in the floor's own words."""
+        return self.talks.done(self.number, self.turn, None, failed=True)
+
+
+class Engine:
+    """THE SEAM. An engine is anything with `begin(reply)`: it is asked to write one reply (a `Reply`), must return at
+    once, and answers later through the Reply (piece, done, failed), from any thread or any copy of the floor that
+    holds the same store. `reply.history` is the conversation so far: [{"who": "person" or "factory", "text"}], the
+    person's brief first. The floor bounds everything it is handed (TALK_*); an engine's own bounds are its own."""
+
+    def begin(self, reply: Reply) -> None:  # pragma: no cover - an engine fits this
+        raise NotImplementedError
+
+
+class Talks:
+    """The conversations of one project, in a store with conditional writes (store.py). Every change is one
+    compare-and-set of the conversation's one record, so two copies of the floor, or a page and an engine, never lose
+    each other's writes. A store that cannot be read or written refuses (TalkError), and nothing is done."""
+
+    def __init__(self, store, project: str, clock=time.time):
+        self.store, self.project, self.clock = store, project, clock
+
+    def key(self, number: int) -> str:
+        return f"talk/{self.project.lower()}/{int(number)}"
+
+    def _until(self) -> float:
+        return self.clock() + TALK_DAYS * 86400
+
+    def read(self, number: int) -> dict | None:
+        from . import store as stores
+        try:
+            held = self.store.get(self.key(number))
+        except stores.StoreError:
+            raise TalkError(TALK_GONE) from None
+        return held.value if held is not None else None
+
+    def _change(self, number: int, how) -> dict:
+        """Apply `how(value) -> value` to the conversation, compare-and-set, a few tries. TalkError on a refusal."""
+        from . import store as stores
+        for _ in range(8):
+            try:
+                held = self.store.get(self.key(number))
+                if held is None:
+                    raise TalkError("There is no conversation for that request.")
+                value = how(json.loads(json.dumps(held.value)))
+                if self.store.put_if(self.key(number), value, held.version, self._until()) is not None:
+                    return value
+            except stores.StoreError:
+                raise TalkError(TALK_GONE) from None
+        raise TalkError(TALK_GONE)
+
+    def begin(self, number: int, me: dict, brief: str) -> dict:
+        """A conversation on request `number`, its brief as the first message. Counted against the person's day
+        first, with a conditional write; one conversation for a request."""
+        from . import store as stores
+        day = datetime.datetime.fromtimestamp(self.clock(), datetime.timezone.utc).strftime("%Y%m%d")
+        try:
+            count = self.store.count(f"talk-day/{self.project.lower()}/{int(me['id'])}/{day}", 1, self.clock() + 2 * 86400)
+            if count > TALK_PER_DAY:
+                raise TalkError(f"You have begun {TALK_PER_DAY} conversations on this project today, which is as many as may be begun. Send it as it is, or try tomorrow.")
+            value = {"request": int(number), "by": {"login": me["login"], "id": me["id"]}, "began": self.clock(), "turns": [], "versions": [], "state": "open"}
+            if self.store.put_new(self.key(number), value, self._until()) is None:
+                raise TalkError("There is already a conversation for that request.")
+        except stores.StoreError:
+            raise TalkError(TALK_GONE) from None
+        return self.say(number, me, brief, first=True)
+
+    def say(self, number: int, me: dict, text, first: bool = False) -> dict:
+        """The person's message, and a new reply opened for the factory to write. Refused while a reply is being written,
+        once the conversation is agreed, or past its bounds."""
+        if not isinstance(text, str) or not text.strip():
+            raise TalkError("Say something first.")
+        if len(text) > (BODY if first else TALK_MESSAGE):
+            raise TalkError(f"A message is at most {TALK_MESSAGE:,} characters.")
+
+        def how(value):
+            self._close_stale(value)
+            turns = value["turns"]
+            if value["state"] != "open":
+                raise TalkError("This conversation is finished: its version has been agreed.")
+            if turns and turns[-1]["who"] == "factory" and not turns[-1]["sealed"]:
+                raise TalkError("The factory is still answering. Wait for its answer.")
+            if sum(1 for t in turns if t["who"] == "factory") >= TALK_REPLIES:
+                raise TalkError(f"This conversation has had its {TALK_REPLIES} answers. Go ahead with the version proposed, or send a new request.")
+            if sum(len(t["text"]) for t in turns) + len(text) > TALK_WHOLE:
+                raise TalkError("This conversation is as long as one may be. Go ahead with the version proposed, or send a new request.")
+            turns.append({"who": "person", "text": text, "by": me["login"], "at": self.clock(), "sealed": True})
+            turns.append({"who": "factory", "text": "", "at": self.clock(), "last": self.clock(), "sealed": False, "pieces": 0})
+            return value
+        return self._change(number, how)
+
+    def _close_stale(self, value: dict) -> None:
+        last = value["turns"][-1] if value["turns"] else None
+        if last and last["who"] == "factory" and not last["sealed"] and self.clock() - last.get("last", last["at"]) > TALK_STALE:
+            last.update(sealed=True, cut=True)
+
+    def piece(self, number: int, turn: int, n: int, text) -> bool:
+        if not isinstance(text, str) or len(text) > TALK_PIECE:
+            return False
+        ok = []
+
+        def how(value):
+            turns = value["turns"]
+            if not (0 <= turn < len(turns)) or turns[turn]["who"] != "factory" or turns[turn]["sealed"] or n != turns[turn]["pieces"] + 1 \
+                    or len(turns[turn]["text"]) + len(text) > TALK_REPLY:
+                ok.append(False)
+                return value
+            turns[turn].update(text=turns[turn]["text"] + text, pieces=n, last=self.clock())
+            ok.append(True)
+            return value
+        try:
+            self._change(number, how)
+        except TalkError:
+            return False
+        return ok[-1] if ok else False
+
+    def done(self, number: int, turn: int, proposal, failed: bool = False) -> bool:
+        ok = []
+
+        def how(value):
+            turns = value["turns"]
+            if not (0 <= turn < len(turns)) or turns[turn]["who"] != "factory" or turns[turn]["sealed"]:
+                ok.append(False)
+                return value
+            turns[turn].update(sealed=True, **({"cut": True} if failed else {}))
+            if not failed and isinstance(proposal, str) and proposal.strip() and len(proposal) <= BODY:
+                # The snapshot: numbered, taken now, never changed. Go ahead names it, with a digest of what was shown.
+                value["versions"].append({"n": len(value["versions"]) + 1, "text": proposal, "turn": turn,
+                                          "digest": hashlib.sha256(proposal.encode("utf-8")).hexdigest()})
+            ok.append(True)
+            return value
+        try:
+            self._change(number, how)
+        except TalkError:
+            return False
+        return ok[-1] if ok else False
+
+    def view(self, value: dict, turn: int = 0, at: int = 0) -> dict:
+        """What the page is given: every turn from `turn` on, the first of them from character `at`, and the proposed
+        versions; so that a short poll carries only what is new."""
+        self._close_stale(value)
+        turns = [dict(t) for t in value["turns"]]
+        out = []
+        for i, t in enumerate(turns):
+            if i < turn:
+                continue
+            text = t["text"][at:] if i == turn else t["text"]
+            out.append({"i": i, "who": t["who"], "text": text, "from": at if i == turn else 0, "sealed": bool(t["sealed"]),
+                        **({"cut": True} if t.get("cut") else {}), **({"by": t["by"]} if t.get("by") else {})})
+        return {"state": value["state"], "turns": out, "count": len(turns),
+                "versions": [{"n": v["n"], "text": v["text"], "digest": v["digest"]} for v in value["versions"]],
+                **({"agreed": value["agreed"]} if value.get("agreed") else {})}
+
+
+class TalkError(Exception):
+    """Nothing was done, and why, in words safe to show."""
 
 
 # ── the command ────────────────────────────────────────────────────────────────────────────────────────────────────

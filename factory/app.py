@@ -83,7 +83,9 @@ REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")  
 JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")    # a request it filed
 # The Request page's own routes (intake.Page), a person's and never a key's: send one, or cancel one of theirs. Each is
 # a deciding route, matched only after the deciding checks and the sign-in, and only these read a body as large as a brief.
-ASKS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests(?:/(?P<number>[1-9][0-9]{0,8})/(?P<what>cancel|send-back|accept))?")
+ASKS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests(?:/(?P<number>[1-9][0-9]{0,8})/(?P<what>cancel|send-back|accept|talk|go))?")
+# The conversation before building (intake.Talks), read by short polls: what is new since a turn and a character.
+TALK_READ = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests/(?P<number>[1-9][0-9]{0,8})/talk")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # A hosted server's own address: https, a name (not a bare number), nothing after it. The proxy in front holds the certificate.
 ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?)/?")
@@ -1062,23 +1064,109 @@ class Projects:
             return {"ready": False, "why": "This floor was started to look only, so requests are not sent from it.", "requests": []}
         page, gh, cfg, me = self._asking(project)
         try:
-            return page.listing(gh, self, cfg, me)
+            listed = page.listing(gh, self, cfg, me)
         except intake.PageRefused as e:
             raise CannotAnswer(str(e)) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+        if self.talk_engine is not None and listed.get("ready"):
+            # The conversation is on here: the page offers it, and each request that has one says so (one store read each).
+            listed["talk"] = True
+            talks = self._talks(project)
+            for row in listed.get("requests") or []:
+                try:
+                    held = talks.read(row["number"])
+                except intake.TalkError:
+                    held = None
+                if held is not None:
+                    row["talking"] = held.get("state")
+        return listed
 
     def send_request(self, project: str, asked: dict) -> dict:
         from . import intake
         page, gh, cfg, me = self._asking(project)
+        talk = asked.get("talk") is True
+        if talk and self.talk_engine is None:
+            raise decide.Refused(intake.NOT_ON)
         try:
-            said = page.send(gh, self, cfg, me, asked.get("title"), asked.get("body", ""))
+            said = page.send(gh, self, cfg, me, asked.get("title"), asked.get("body", ""), talk=talk)
         except intake.PageRefused as e:
             raise decide.Refused(str(e)) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise decide.Refused("GitHub could not be read just now, so nothing was sent. Try again in a moment.") from e
         self.prompt.add(project)                         # the floor reads again soon after, and shows the new request
+        if said.get("talk") and type(said.get("number")) is int:
+            brief = "\n\n".join(p for p in (str(asked.get("title") or "").strip(), str(asked.get("body") or "")) if p)
+            try:
+                value = self._talks(project).begin(said["number"], me, brief)
+                self._hand_over(project, said["number"], value)
+            except intake.TalkError as e:
+                return {**said, "talk": False, "said": f"Sent, but the conversation could not begin ({e}) It waits for a person's go-ahead, as any request does."}
         return said
+
+    # ── the conversation before building (intake.Talks, intake.Engine) ─────────────────────────────────────────
+    talk_engine = None               # THE SEAM: an intake.Engine, or None (the conversation is off: nothing changes for anybody)
+
+    def _talks(self, project: str):
+        """The conversations, in the store the copies of this floor share (a hosted floor's table), else this process's own."""
+        from . import intake
+        from . import store as stores
+        shared = getattr(self.room, "store", None) if self.room is not None else None
+        if shared is None:
+            with _LOCAL_TALKS_LOCK:
+                global _LOCAL_TALKS
+                if _LOCAL_TALKS is None:
+                    _LOCAL_TALKS = stores.Memory()
+                shared = _LOCAL_TALKS
+        return intake.Talks(shared, project)
+
+    def _hand_over(self, project: str, number: int, value: dict) -> None:
+        """The conversation's newest reply, open and empty, handed to the engine to write."""
+        from . import intake
+        turns = value["turns"]
+        history = [{"who": t["who"], "text": t["text"]} for t in turns[:-1]]
+        self.talk_engine.begin(intake.Reply(self._talks(project), number, len(turns) - 1, history, project))
+
+    def _talking(self, project: str, number: int) -> tuple:
+        from . import intake
+        if self.talk_engine is None:
+            raise decide.Refused(intake.NOT_ON)
+        page, gh, cfg, me = self._asking(project)
+        talks = self._talks(project)
+        try:
+            value = talks.read(number)
+            if value is None:
+                raise decide.Refused("There is no conversation for that request.")
+            page.may_talk(gh, me, value)
+        except (intake.TalkError, intake.PageRefused) as e:
+            raise decide.Refused(str(e)) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise decide.Refused("GitHub could not be read just now. Try again in a moment.") from e
+        return page, gh, cfg, me, talks, value
+
+    def talk_read(self, project: str, number: int, turn: int, at: int) -> dict:
+        page, gh, cfg, me, talks, value = self._talking(project, number)
+        return talks.view(value, turn, at)
+
+    def talk_say(self, project: str, number: int, text) -> dict:
+        from . import intake
+        page, gh, cfg, me, talks, value = self._talking(project, number)
+        try:
+            value = talks.say(number, me, text)
+        except intake.TalkError as e:
+            raise decide.Refused(str(e)) from None
+        self._hand_over(project, number, value)
+        return talks.view(value, len(value["turns"]) - 2, 0)
+
+    def talk_go(self, project: str, number: int, version, digest) -> dict:
+        from . import intake
+        page, gh, cfg, me, talks, value = self._talking(project, number)
+        try:
+            return page.go_ahead(gh, self, cfg, me, talks, number, version, digest)
+        except (intake.TalkError, intake.PageRefused) as e:
+            raise decide.Refused(str(e)) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise decide.Refused("GitHub could not be read just now, so nothing was done. Try again in a moment.") from e
 
     def _fresh(self, project: str, number: int, head, merging: bool) -> tuple:
         """(the page's way, its client, the factory file, the change read afresh there and then, at the head shown)."""
@@ -1921,6 +2009,24 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE) -> 
             return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
         except CannotAnswer as e:
             return 503, {"error": str(e)}
+    talk = TALK_READ.fullmatch(path)
+    if talk and PROJECT.fullmatch(talk["project"]):
+        asked = urllib.parse.parse_qs(query or "")
+        try:
+            turn, at = (int((asked.get(k) or ["0"])[0]) for k in ("turn", "at"))
+        except ValueError:
+            return 400, {"error": "Which part of the conversation is not known."}
+        try:
+            name = talk["project"]
+            if isinstance(projects, Floors):
+                projects, name = projects.opened(name)
+            return 200, projects.talk_read(name, int(talk["number"]), max(0, turn), max(0, at))
+        except NotFound:
+            return 404, {"error": "This server does not answer for that project."}
+        except SignedOut as e:
+            return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
+        except (decide.Refused, CannotAnswer) as e:
+            return 409, {"error": str(e)}
     route = ROUTE.fullmatch(path)
     if not route or not PROJECT.fullmatch(route["project"]):
         return 404, {"error": "There is nothing at that address."}
@@ -1999,6 +2105,10 @@ def ask(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
             return 200, projects.send_back_request(name, int(route["number"]), asked.get("reason"), asked.get("head"))
         if route["number"] and route["what"] == "accept":
             return 200, projects.accept_request(name, int(route["number"]), asked.get("head"))
+        if route["number"] and route["what"] == "talk":
+            return 200, projects.talk_say(name, int(route["number"]), asked.get("text"))
+        if route["number"] and route["what"] == "go":
+            return 200, projects.talk_go(name, int(route["number"]), asked.get("version"), asked.get("digest"))
         if route["number"]:
             return 200, projects.cancel_request(name, int(route["number"]))
         return 200, projects.send_request(name, asked)
@@ -2009,6 +2119,9 @@ def ask(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
     except (decide.Refused, CannotAnswer) as e:
         return 409, {"error": str(e)}
 
+
+_LOCAL_TALKS = None                 # a floor with no shared store keeps its conversations in this process (intake.Talks)
+_LOCAL_TALKS_LOCK = threading.Lock()
 
 COOKIE = "factory_session"
 ATTEMPT_COOKIE = "factory_signin"   # ties a browser to the one-click sign-in it began, for the few minutes that takes

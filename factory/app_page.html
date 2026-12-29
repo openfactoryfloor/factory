@@ -758,7 +758,7 @@ function showAsk() {
       if (got.may && r.stage === "ready" && r.pr && /^[0-9a-f]{40}$/.test(r.head || "")) {
         const yes = el("button", "go", "Accept"); yes.type = "button";
         yes.addEventListener("click", async () => {
-          if (yes.dataset.sure !== "yes") { yes.dataset.sure = "yes"; yes.textContent = "Yes, merge it"; saidHere.textContent = "Merge this change (" + r.head.slice(0, 7) + ") into " + (got.branch || "the main branch") + ", as you."; return; }
+          if (yes.dataset.sure !== "yes") { yes.dataset.sure = "yes"; yes.textContent = "Yes, merge it"; saidHere.textContent = "Merge this change (" + r.head.slice(0, 7) + ") into " + (r.base || "the main branch") + ", as you."; return; }
           yes.disabled = true; saidHere.textContent = "Merging…";
           try { const said = await send("projects/" + project + "/my-requests/" + r.number + "/accept", {head: r.head}); saidHere.textContent = said.said || "Merged. It is done."; read(); }
           catch (e) { saidHere.textContent = String(e.message || e); yes.disabled = false; if (/newer version/.test(String(e.message))) read(); }

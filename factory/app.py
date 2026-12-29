@@ -1092,26 +1092,31 @@ class Projects:
             raise decide.Refused("GitHub could not be read just now, so nothing was done. Try again in a moment.") from e
         return page, gh, cfg, change
 
-    def _decide_now(self, project: str, what: str, asked: dict, change: dict, cfg: dict, gh) -> dict:
+    def _decide_now(self, project: str, what: str, number: int, head, merging: bool, asked: dict) -> tuple:
         """One decision of the floor's own (`_decide`, with every check it makes: asked once, the kind of merge, the
-        person's name in the history), judged on the one change read afresh just now, in its turn with every other."""
+        person's name in the history), judged on the one change read afresh just now, in its turn with every other.
+        As `act` does: the reading is made before the one-at-a-time lock, and made again inside it if anybody's
+        decision had its turn in between. (page, its client, the change, what was done)."""
+        turn = self.turns[0]
+        page, gh, cfg, change = self._fresh(project, number, head, merging)
         with self.acting:
             try:
-                return self._decide(project, what, asked, {"open": [change]}, cfg, gh)
+                if self.turns[0] != turn:
+                    page, gh, cfg, change = self._fresh(project, number, head, merging)
+                return page, gh, change, self._decide(project, what, {**asked, "change": change["number"]}, {"open": [change]}, cfg, gh)
             finally:
                 self.turns[0] += 1
 
     def accept_request(self, project: str, number: int, head) -> dict:
         """Merge one of the person's requests' built change, at exactly the head the page showed them: read afresh
         there and then, so the person presses once and is never sent to read the project again."""
-        page, gh, cfg, change = self._fresh(project, number, head, merging=True)
-        return {**self._decide_now(project, "merge", {"change": change["number"]}, change, cfg, gh), "said": "Merged. It is done."}
+        *_, done = self._decide_now(project, "merge", number, head, True, {})
+        return {**done, "said": "Merged. It is done."}
 
     def send_back_request(self, project: str, number: int, reason, head=None) -> dict:
         """Send one of the person's requests' built change back with their words, at the head the page showed, and
         start the builder for it by name: the floor's own send-back, in the person's name, on the change read afresh."""
-        page, gh, cfg, change = self._fresh(project, number, head, merging=False)
-        done = self._decide_now(project, "send-back", {"change": change["number"], "reason": reason}, change, cfg, gh)
+        page, gh, change, done = self._decide_now(project, "send-back", number, head, False, {"reason": reason})
         try:
             branch = str((gh.get("") or {}).get("default_branch") or "main")
         except Exception:  # noqa: BLE001

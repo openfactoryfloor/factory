@@ -860,6 +860,8 @@ class Door:
         if opened or merged:
             answer["pr"] = (opened or merged)["number"]
             answer["built"] = built_words((opened or merged).get("body"))       # (from the pull request already read: no read more)
+            if opened and isinstance((opened.get("base") or {}).get("ref"), str):
+                answer["base"] = opened["base"]["ref"]                            # what the confirm names: this change's own branch
             if opened and re.fullmatch(r"[0-9a-f]{40}", str(((opened.get("head") or {}).get("sha")) or "")):
                 answer["head"] = opened["head"]["sha"]
         if issue.get("state") == "closed" and issue.get("state_reason") in ("not_planned", "duplicate"):
@@ -1084,6 +1086,7 @@ class Page(Door):
     def __init__(self, project: str, clock=time.time, environ=os.environ, run=subprocess.run):
         super().__init__(project, None, False, clock)
         self.environ, self.run, self.known = environ, run, {}       # known: pinned commit -> new enough, asked of this floor's own copy
+        self.sleep = time.sleep
         self.sending = threading.Lock()
         self.sent: dict[str, tuple[float, int | None]] = {}
         self._shared = threading.local()                 # one listing's reads, asked once for all the requests it shows
@@ -1327,7 +1330,7 @@ class Page(Door):
                               "status": where["status"], "why": where.get("why") or "", **({"stage": where["stage"]} if where.get("stage") else {}),
                               **({"pr": where["pr"], "pr_url": f"https://github.com/{self.project}/pull/{where['pr']}"} if where.get("pr") else {}),
                               "may_cancel": may and where["status"] in ("asked", "being built", "stuck"),
-                              **{k: where[k] for k in ("built", "review", "head", "unbin", "resolve") if where.get(k)}})
+                              **{k: where[k] for k in ("built", "review", "head", "base", "unbin", "resolve") if where.get(k)}})
         finally:
             self._unshare()
         today = sum(1 for i in found if (lambda age: age is not None and age < 86400)(self._age(i, now)))
@@ -1459,9 +1462,20 @@ class Page(Door):
         pr = gh.get(f"pulls/{listed['number']}")
         if not isinstance(pr, dict) or pr.get("state") != "open":
             raise PageRefused("That change is not open now: look again.")
+        # Into the repository's default branch, and no other: the builder's own rule for its change (built_change).
+        default = str((gh.get("") or {}).get("default_branch") or "")
+        if not default or ((pr.get("base") or {}).get("ref")) != default:
+            raise PageRefused("That change is not into this project's main branch now, so it is not decided from here: look at it on GitHub.")
         now = str(((pr.get("head") or {}).get("sha")) or "").lower()
         if now != head:
             raise PageRefused(NEWER)
+        if merging and pr.get("mergeable") is None:
+            # GitHub works out whether it can be merged only when asked: asked once more after a second, so that the
+            # person need not press again.
+            self.sleep(1)
+            pr = gh.get(f"pulls/{listed['number']}")
+            if not isinstance(pr, dict) or str(((pr.get("head") or {}).get("sha")) or "").lower() != head:
+                raise PageRefused(NEWER)
         change = self._change(gh, projects, pr)
         try:
             label = ((hoppers.settings(cfg) or {}).get("bin") or {}).get("label")
@@ -1477,7 +1491,7 @@ class Page(Door):
                 raise PageRefused("GitHub cannot say that this change can be merged just now: look again in a moment.")
         return {"number": pr["number"], "draft": bool(pr.get("draft")), "stands": change.get("stands"), "clashes": pr.get("mergeable") is False,
                 "tests": change.get("tests"), "labels": change.get("labels") or [], "head": now, "review_skipped": bool(change.get("review_skipped")),
-                "author": ((pr.get("user") or {}).get("login"))}
+                "author": ((pr.get("user") or {}).get("login")), "base": default}
 
     def start_revision(self, gh, number: int, branch: str) -> str:
         """After a send-back from the page: the builder started for this item by name (it revises its own pull request,

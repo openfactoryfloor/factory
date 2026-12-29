@@ -584,21 +584,24 @@ class TheResultWithoutGitHub(unittest.TestCase):
         self.assertEqual((one["built"], one["review"], one["head"], said["branch"]), ({"did": ["Added it."], "unchecked": "Nothing run."}, {"verdict": "passed", "said": ["Fine."]}, "c" * 40, "main"))
         self.assertEqual(len(wire.asked), 7)          # what was built comes from the pull request already read; the review's words from its history (stood in for here)
 
-    def deciding_floor(self, head="c" * 40, mergeable=True, stands="ready"):
+    def deciding_floor(self, head="c" * 40, mergeable=True, stands="ready", base="main", later=None):
         """The floor, its made-up GitHub (one request of alice's, #20, with its built change #61 at `head`), and the
         wire. The floor's own reading of the whole project is never asked for: it may be stale, or from before #61."""
         shop = Shop()
         shop.issue(20, "Mine")
         shop.issue(23, "Theirs", author={"login": "bob", "id": 99})
         pr = {"number": 61, "state": "open", "merged_at": None, "draft": False, "labels": [], "body": "", "user": {"login": "github-actions[bot]"},
-              "head": {"ref": "factory/item-20", "sha": head, "repo": {"full_name": PROJECT}}, "mergeable": mergeable, "mergeable_state": "clean"}
+              "head": {"ref": "factory/item-20", "sha": head, "repo": {"full_name": PROJECT}}, "mergeable": mergeable, "mergeable_state": "clean",
+              "base": {"ref": base}}
         real_get, real_write = shop.get, shop.write
+        reads = []
 
         def get(path):
             if path == "pulls?state=all&head=example:factory/item-20&per_page=20":
                 return [pr]
             if path == "pulls/61":
-                return dict(pr)
+                reads.append(path)
+                return {**pr, **(later or {})} if later and len(reads) > 1 else dict(pr)    # what GitHub says when asked again
             return real_get(path)
 
         def write(method, path, body):
@@ -615,6 +618,7 @@ class TheResultWithoutGitHub(unittest.TestCase):
                              histories=lambda name: type("H", (), {"note": lambda self, step: None, "save": lambda self: None, "asked_ago": lambda self, *a, **k: None})(),
                              opener=wire)
         floor._report = lambda project: (_ for _ in ()).throw(AssertionError("the floor's reading of the whole project is not what is decided on"))
+        floor._page(PROJECT).sleep = lambda seconds: None
         floor._page(PROJECT)._change = lambda gh, projects, opened: {"number": 61, "item": 20, "stands": stands, "tests": "passed", "draft": False, "labels": [],
                                                                      "sent_back": 0, "since": stamp(60), "last": stamp(60), "versions": 1, "review_skipped": False}
         return floor, shop, wire
@@ -641,6 +645,49 @@ class TheResultWithoutGitHub(unittest.TestCase):
             with self.subTest(number=number), mock.patch("urllib.request.urlopen", wire), self.assertRaises(decide.Refused):
                 floor.accept_request(PROJECT, number, "c" * 40)
             self.assertEqual([w for w in shop.wrote if w[0] == "PUT"], [])
+
+    def test_a_change_retargeted_to_another_branch_is_not_decided_from_here(self):
+        for go in ("accept", "send back"):
+            floor, shop, wire = self.deciding_floor(base="release")
+            with self.subTest(go), mock.patch("urllib.request.urlopen", wire), self.assertRaises(decide.Refused) as said:
+                floor.accept_request(PROJECT, 20, "c" * 40) if go == "accept" else floor.send_back_request(PROJECT, 20, "Words.", "c" * 40)
+            self.assertIn("not into this project's main branch", str(said.exception))
+            self.assertEqual([w for w in shop.wrote if w[0] == "PUT" or w[1].endswith("/comments")], [])
+
+    def test_read_again_inside_the_lock_when_another_decision_had_its_turn_in_between(self):
+        floor, shop, wire = self.deciding_floor()
+        made, real = [], floor._fresh
+
+        def fresh(*a):
+            made.append(a)
+            found = real(*a)
+            if len(made) == 1:
+                floor.turns[0] += 1                          # somebody else's decision lands in the gap
+            return found
+        floor._fresh = fresh
+        with mock.patch("urllib.request.urlopen", wire):
+            floor.accept_request(PROJECT, 20, "c" * 40)
+        self.assertEqual(len(made), 2)                       # read again, inside the lock
+        floor, shop, wire = self.deciding_floor(later={"head": {"ref": "factory/item-20", "sha": "d" * 40, "repo": {"full_name": PROJECT}}})
+        made, real = [], floor._fresh
+        floor._fresh = fresh
+        with mock.patch("urllib.request.urlopen", wire), self.assertRaises(decide.Refused) as said:
+            floor.accept_request(PROJECT, 20, "c" * 40)      # meanwhile a newer version: refused on the second reading
+        self.assertEqual(str(said.exception), intake.NEWER)
+        self.assertEqual([w for w in shop.wrote if w[0] == "PUT"], [])
+        floor, shop, wire = self.deciding_floor()
+        with mock.patch("urllib.request.urlopen", wire):
+            floor.accept_request(PROJECT, 20, "c" * 40)      # nobody's turn in between: read once
+        self.assertEqual(sum(1 for u in wire.asked if u.endswith("/pulls/61")), 1)
+
+    def test_not_yet_worked_out_is_asked_once_more_within_the_same_press(self):
+        floor, shop, wire = self.deciding_floor(mergeable=None, later={"mergeable": True})
+        with mock.patch("urllib.request.urlopen", wire):
+            said = floor.accept_request(PROJECT, 20, "c" * 40)
+        self.assertEqual(said["head"], "c" * 40)
+        floor, shop, wire = self.deciding_floor(mergeable=None, later={"mergeable": None})
+        with mock.patch("urllib.request.urlopen", wire), self.assertRaises(decide.Refused):
+            floor.accept_request(PROJECT, 20, "c" * 40)
 
     def test_send_it_back_on_the_change_read_afresh_then_the_builder_by_name(self):
         floor, shop, wire = self.deciding_floor()

@@ -824,6 +824,8 @@ class Door:
         if found.get("mergeable") is True:
             return "ready", why
         if found.get("mergeable") is False and found.get("mergeable_state") == "dirty":
+            if self._building(gh, number) == "item":      # (v0.129.0: a run named for it rebuilds it on the latest code)
+                return "conflicts", "it clashes with what was merged since: the builder is rebuilding it on the latest code"
             return "conflicts", "it clashes with what was merged since: a person brings it up to date (GitHub's Update branch or Resolve conflicts on the pull request)"
         if found.get("mergeable") is False:
             return "person", "it passed, but GitHub says it cannot be merged as it stands: a person looks at it on the pull request"

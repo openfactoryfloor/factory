@@ -615,6 +615,16 @@ class Merger:
             return stale
         self.left -= 1
         method = lesson_check.MERGE_METHOD.get(self.cfg.get("merge") or "commit", "MERGE")
+        if latest.get("mergeable_state") == "behind" and hoppers.built_for(latest, self.gh.repo) is not None:
+            # v0.129.0: a change the builder built, only behind the default branch, where the branch's rules require it
+            # to be up to date ("behind" is said only then): GitHub's own Update branch, at exactly this head, with the
+            # builder's account (so that the checks and the review run on the new version, as for any push). Auto-merge
+            # would wait for ever otherwise. A change that clashes is not this: the builder rebuilds it.
+            try:
+                self.asker._request("PUT", f"pulls/{number}/update-branch", {"expected_head_sha": head})
+            except SAFE:
+                return f"#{number}: behind the default branch, and GitHub would not bring it up to date: a person does (Update branch)"
+            return f"#{number}: behind the default branch, which its rules require: asked GitHub to bring it up to date (the new version is judged again)"
         if latest.get("mergeable_state") == "clean":
             # v0.120.4: nothing outstanding: GitHub refuses auto-merge then ("is in clean status"), so it is merged at once,
             # at exactly this commit, with the builder's account (which cannot bypass: GitHub still requires the checks)

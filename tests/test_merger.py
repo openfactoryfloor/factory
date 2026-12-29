@@ -200,7 +200,9 @@ class TheFiles(unittest.TestCase):
         flow = yaml.safe_load(PLAIN.read_text())
         self.assertNotIn("id-token", flow["jobs"]["merge"]["permissions"])
         self.assertNotIn("contents: write", PLAIN.read_text())
-        look, ask = flow["jobs"]["merge"]["steps"][-2:]
+        look, ask, decide = flow["jobs"]["merge"]["steps"][-3:]
+        self.assertEqual(decide["id"], "next")                            # v0.128.0, last: which item, with the workflow's own token alone
+        self.assertEqual(set(decide["env"]), {"GITHUB_TOKEN", "BRANCH"})
         self.assertEqual(ask["env"]["FACTORY_BUILDER_TOKEN"], "${{ secrets.builder_token }}")
         self.assertEqual(ask["env"]["GITHUB_TOKEN"], "${{ github.token }}")
         self.assertNotIn("FACTORY_BUILDER_TOKEN", look["env"])            # looking after what is set: the workflow's token alone

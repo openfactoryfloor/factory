@@ -55,3 +55,48 @@ jobs:
       sweep: ${{ github.event_name == 'schedule' }}
     secrets:
       reviewer_key: ${{ secrets.FACTORY_REVIEWER_KEY }}       # the automatic reviewer's key, where there is one (v0.120.3)
+
+  # v0.128.0 (docs/BUILDER.md, "When a place comes free"): when a place comes free (a review passed, a change merged or
+  # was closed), the merge job above names the waiting request the builder would take next, from GitHub alone, or
+  # nothing. This job runs only with a number. It holds `actions: write` and nothing else, uses no secret, checks
+  # nothing out and runs nothing of yours. It reads the builder's runs of the last day once, and starts nothing if one
+  # is going, if the builder was started HOURLY times in the last hour (by anything), or if this item was started twice
+  # in the last day; otherwise it starts the builder for that item, once. No builder? Delete this job. Your builder's
+  # workflow file has another name (factory-builder-with-pass.yml, say)? Write that name in WORKFLOW below.
+  start:
+    needs: merge
+    if: ${{ !cancelled() && needs.merge.outputs.next != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Start the builder for the next waiting request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ITEM: ${{ needs.merge.outputs.next }}
+          WORKFLOW: factory-builder.yml
+          HOURLY: "6"
+          REPO: ${{ github.repository }}
+          REF: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$ITEM" =~ ^[0-9]{1,9}$ ]] || { echo "No item number: nothing started."; exit 0; }
+          [[ "$WORKFLOW" =~ ^[A-Za-z0-9._-]{1,80}\.ya?ml$ ]] || { echo "::warning::WORKFLOW is not a workflow file's name: nothing started."; exit 0; }
+          [[ "$HOURLY" =~ ^[0-9]{1,2}$ ]] || { echo "::warning::HOURLY is not a number: nothing started."; exit 0; }
+          api="https://api.github.com/repos/$REPO/actions/workflows/$WORKFLOW"
+          day=$(jq -nr 'now - 86400 | floor | todate'); hour=$(jq -nr 'now - 3600 | floor | todate')
+          code=$(curl -sS -o "$RUNNER_TEMP/runs.json" -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" "$api/runs?created=%3E%3D$day&per_page=100")
+          [ "$code" = "200" ] || { echo "::warning::The builder's runs could not be read (status $code): nothing started."; exit 0; }
+          jq -e '.total_count <= 100' "$RUNNER_TEMP/runs.json" > /dev/null || { echo "More builder runs in the last day than one reading holds: nothing started."; exit 0; }
+          going=$(jq '[.workflow_runs[] | select(.status != "completed")] | length' "$RUNNER_TEMP/runs.json")
+          [ "$going" = "0" ] || { echo "A builder run is going already: nothing started."; exit 0; }
+          started=$(jq --arg h "$hour" '[.workflow_runs[] | select(.event == "workflow_dispatch" and .created_at >= $h)] | length' "$RUNNER_TEMP/runs.json")
+          [ "$started" -lt "$HOURLY" ] || { echo "The builder was started $started times in the last hour: nothing more started now."; exit 0; }
+          named=$(jq --arg t "build item $ITEM" '[.workflow_runs[] | select(.display_title == $t)] | length' "$RUNNER_TEMP/runs.json")
+          [ "$named" -lt 2 ] || { echo "Item #$ITEM was started twice in the last day already: nothing started (the builder's daily run takes it up)."; exit 0; }
+          jq -n --arg ref "$REF" --arg item "$ITEM" '{ref: $ref, inputs: {item: $item}}' > "$RUNNER_TEMP/start.json"
+          code=$(curl -sS -o "$RUNNER_TEMP/answer.json" -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+            --data-binary "@$RUNNER_TEMP/start.json" "$api/dispatches")
+          if [ "$code" = "204" ]; then echo "Started $WORKFLOW for item #$ITEM."; else echo "::warning::GitHub would not start $WORKFLOW (status $code): the builder's daily run takes item #$ITEM up."; fi

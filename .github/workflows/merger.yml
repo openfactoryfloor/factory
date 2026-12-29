@@ -15,6 +15,10 @@ name: merger
 
 on:
   workflow_call:
+    outputs:
+      next:
+        description: The item the builder should be started for now, because a place came free (v0.128.0), or empty.
+        value: ${{ jobs.merge.outputs.next }}
     inputs:
       factory_ref:
         description: The version of Open Factory Floor to run. Use the same commit id as in `uses:`.
@@ -53,6 +57,8 @@ jobs:
   merge:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      next: ${{ steps.next.outputs.item }}
     permissions:
       contents: read
       pull-requests: write
@@ -101,3 +107,18 @@ jobs:
           if [ -n "$PR" ]; then python3 -m factory.merger --pr "$PR" --judged "$RUNNER_TEMP/judged.json"
           elif [ -n "$SWEEP" ]; then python3 -m factory.merger --sweep --judged "$RUNNER_TEMP/judged.json"
           else python3 -m factory.merger --from-event --judged "$RUNNER_TEMP/judged.json"; fi
+      - name: Say which waiting request the builder should start, if a place is free (never fails the run)
+        # v0.128.0 (docs/BUILDER.md, "When a place comes free"): after the merger's own work, read only, with the
+        # workflow's own token and nothing else. Hands on one item's number, or nothing, to the caller's `start` job,
+        # which alone may start the builder. Where factory.yml names no builder, it reads nothing more.
+        id: next
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        working-directory: factory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN    # only Open Factory Floor's own fetch may ask for an identity token
+          python3 -m factory.builder next-to-start --branch "$BRANCH"

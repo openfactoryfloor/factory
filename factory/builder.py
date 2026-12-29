@@ -544,6 +544,22 @@ def to_start_again(gh, cfg: dict, number: int) -> int | None:
     return item if found and not found.get("capped") and found["pr"]["number"] == number else None
 
 
+def next_to_start(gh, cfg: dict, now: datetime.datetime) -> int | None:
+    """For the merger, after its own work (v0.128.0): the waiting request the builder should be started for now, or
+    None. It is the builder's own answer (`pick`, with its limits: at_once, the breaker, a held requester, and fair
+    turns between requesters), so it names an item only when a place is free and that item is the fair next one. A
+    factory file that names no builder (no hopper an agent may start from and no go-ahead label, or no bin) reads
+    nothing more. Whether a builder run is going already, how many it started this hour, and how many times this item
+    was started today are asked by the job that starts it, which alone may read the runs."""
+    wanted = hoppers.settings(cfg)
+    if not wanted or not wanted["hoppers"] or not (wanted["bin"] or {}).get("label") \
+            or not (((wanted.get("builder") or {}).get("go")) or any(h.get("pick_up") == "agent" for h in wanted["hoppers"])):
+        return None
+    picked = pick(gh, cfg, now)
+    number = (picked.get("item") or {}).get("number") if "item" in picked else None
+    return number if type(number) is int else None
+
+
 def model_step(prompt: str, environ, work: str, model: str | None, call, run, cfg: dict | None = None, hopper: str | None = None,
                door: bool = False) -> dict:
     """The model works in `work`; what came of it: {"form", "patch"} or {"kind", "said"} (why it cannot be used),
@@ -1004,6 +1020,8 @@ def main(argv: list[str] | None = None) -> int:
     three = steps.add_parser("start-again", help="(the reviewer's record job) the item to start the builder for after this send-back, or nothing")
     three.add_argument("--pr", required=True)
     three.add_argument("--branch", required=True, help="the default branch")
+    four = steps.add_parser("next-to-start", help="(the merger) the waiting request to start the builder for now that a place is free, or nothing")
+    four.add_argument("--branch", required=True, help="the default branch")
     two.add_argument("--result", required=True)
     two.add_argument("--start", default="", help="workflow files to start on the new branch, comma-separated")
     two.add_argument("--start-with-pr", default="", help="workflow files to start with the pull request's number, comma-separated")
@@ -1019,6 +1037,13 @@ def main(argv: list[str] | None = None) -> int:
                 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
                     f.write(f"item={item}\n")
             print(f"Item #{item} was sent back: the builder is started for it." if item is not None else "Nothing to start the builder for.")
+            return 0
+        if args.step == "next-to-start":
+            item = next_to_start(gh, cfg, datetime.datetime.now(datetime.timezone.utc))
+            if item is not None and os.environ.get("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                    f.write(f"item={item}\n")
+            print(f"A place is free: item #{item} is the next to build." if item is not None else "Nothing to start the builder for.")
             return 0
         if args.step == "build":
             result = build(gh, os.environ, args.work, cfg, args.model or None, args.item)

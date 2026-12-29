@@ -52,7 +52,9 @@ import hmac
 import json
 import os
 import re
+import pathlib
 import secrets
+import subprocess
 import sys
 import threading
 import time
@@ -957,6 +959,15 @@ PAGE_PULLS = 100                 # the newest pull requests read once for the wh
 PAGE_LISTED = 100                # the person's newest issues read to find them, and to count the day's
 PAGE_WORKFLOW = ".github/workflows/" + BUILDER_START
 NOT_WRITER = "Requests are for people who can change this project: GitHub does not let your account write to it."
+# The builder a project's factory-builder.yml calls must be new enough for the page: one that holds a request by who
+# stands behind it, records who merges it, and takes a start named by its item (v0.127.0 and later). Judged by the
+# commits that file pins, never by anything else in it.
+OUTDATED = "Your project's builder needs updating before requests can be sent from here."
+FIRST_SAFE = "d544a89b5e0f4cf50880fe72f8a62634b2918ee1"   # v0.127.0: a pinned commit is new enough when this is in its history
+BUILDER_COMMITS = "FACTORY_BUILDER_COMMITS"             # the floor's setting: the builder commits it is told are new enough
+BUILDER_USES = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/builder(?:-with-pass|-with-identity)?\.yml@([0-9a-f]{40})")
+COMMIT = re.compile(r"[0-9a-f]{40}")
+CHECKOUT = pathlib.Path(__file__).resolve().parent.parent    # the floor's own copy of Open Factory Floor
 PAGE_ARCHIVED = "This project is archived on GitHub: it takes no requests."
 
 
@@ -976,8 +987,9 @@ class Page(Door):
     way is refused), what was sent in the last PAGE_AGAIN seconds (so that a press GitHub's list does not show yet is
     still "already sent"), and the door's one-minute reading of the builder's limits (Door._builder_limit)."""
 
-    def __init__(self, project: str, clock=time.time):
+    def __init__(self, project: str, clock=time.time, environ=os.environ, run=subprocess.run):
         super().__init__(project, None, False, clock)
+        self.environ, self.run, self.known = environ, run, {}       # known: pinned commit -> new enough, asked of this floor's own copy
         self.sending = threading.Lock()
         self.sent: dict[str, tuple[float, int | None]] = {}
         self._shared = threading.local()                 # one listing's reads, asked once for all the requests it shows
@@ -1057,6 +1069,64 @@ class Page(Door):
             raise
 
     @staticmethod
+    def pinned(text: str | None) -> list[str] | None:
+        """The commits the builder's workflow file pins, read as GitHub runs it (its YAML, not its comments or words):
+        every job must call one of the factory's builder workflows by a full commit (`uses: …/builder.yml@<40 hex>`, or
+        builder-with-pass, builder-with-identity), and each job's `factory_ref`, where it gives one, is a pinned commit
+        too. None for anything else (no jobs, a job that runs steps of its own, a branch or tag in place of a commit):
+        what such a file runs is not known, so it is not new enough."""
+        try:
+            found = config.read_yaml(text or "")
+        except config.ConfigError:
+            return None
+        jobs = found.get("jobs") if isinstance(found, dict) else None
+        if not isinstance(jobs, dict) or not jobs:
+            return None
+        pins = []
+        for job in jobs.values():
+            uses = job.get("uses") if isinstance(job, dict) else None
+            called = BUILDER_USES.fullmatch(uses) if isinstance(uses, str) else None
+            if called is None:
+                return None
+            pins.append(called.group(1))
+            ref = (job.get("with") or {}).get("factory_ref") if isinstance(job.get("with") or {}, dict) else None
+            if ref is not None:
+                if not (isinstance(ref, str) and COMMIT.fullmatch(ref)):
+                    return None
+                pins.append(ref)
+        return pins
+
+    def trusted(self) -> set[str] | None:
+        """The commits this floor is told are new enough (FACTORY_BUILDER_COMMITS: full commit ids, separated by commas or
+        spaces), or None when it is told none. Told something that is not all full commit ids: an empty set, so that
+        nothing is taken as new enough on a mistake."""
+        said = str(self.environ.get(BUILDER_COMMITS) or "").replace(",", " ").split()
+        if not said:
+            return None
+        return set(said) if all(COMMIT.fullmatch(c) for c in said) else set()
+
+    def _in_own_copy(self, commit: str) -> bool:
+        """Without a set: is v0.127.0 (FIRST_SAFE) in the history of `commit`, as this floor's own copy of Open Factory
+        Floor knows it (git)? No when it cannot say: no copy, an older copy that has never seen the commit, git missing."""
+        if commit not in self.known:
+            try:
+                done = self.run(["git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", FIRST_SAFE, commit], capture_output=True, text=True, timeout=20)
+                self.known[commit] = done.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                return False                             # not remembered: git may be there next time
+        return self.known[commit]
+
+    def new_enough(self, text: str | None) -> bool:
+        """Does the builder this workflow file calls take requests from the page safely? By its pinned commits only:
+        each must be in the set the floor is told (FACTORY_BUILDER_COMMITS); without one, each must have v0.127.0 in
+        its history in this floor's own copy. Anything not known is no."""
+        pins = self.pinned(text)
+        if not pins:
+            return False
+        trusted = self.trusted()
+        return all(p in trusted for p in pins) if trusted is not None else all(self._in_own_copy(p) for p in pins)
+
+    @staticmethod
     def next_run(text: str | None) -> str:
         """When the builder's workflow runs by itself, in words, where its schedule is one daily or one hourly time
         (the starters' own); "" for anything else, so nothing is said that may not be true."""
@@ -1121,8 +1191,12 @@ class Page(Door):
         """What the page shows: whether requests can be sent from here, whether this person may send them, and their
         newest requests with where each stands (Door._status). Changes nothing."""
         hopper, wanted, why = self.setup(cfg)
-        if hopper is not None and self.workflow(gh) is None:
-            hopper, why = None, f"Requests can be sent from here once this project's factory has its builder: the repository has no {PAGE_WORKFLOW} yet."
+        if hopper is not None:
+            text = self.workflow(gh)
+            if text is None:
+                hopper, why = None, f"Requests can be sent from here once this project's factory has its builder: the repository has no {PAGE_WORKFLOW} yet."
+            elif not self.new_enough(text):
+                hopper, why = None, OUTDATED
         if hopper is None:
             return {"ready": False, "why": why, "requests": []}
         try:
@@ -1159,6 +1233,8 @@ class Page(Door):
         text = self.workflow(gh)
         if text is None:
             raise PageRefused(f"Requests can be sent from here once this project's factory has its builder: the repository has no {PAGE_WORKFLOW} yet.")
+        if not self.new_enough(text):
+            raise PageRefused(OUTDATED)
         asked, why = well_formed({"hopper": PAGE_HOPPER, "title": title, "body": body if body is not None else "", "from": "page", "id": "page"})
         if asked is None:
             raise PageRefused(why)

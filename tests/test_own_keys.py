@@ -293,6 +293,21 @@ class WhoMerges(unittest.TestCase):
                 self.assertIn("leaves merging to a person", said)
                 self.assertEqual(asker.did("enable"), [])
 
+    def test_the_record_is_found_where_the_requester_could_not_be_named(self):
+        """F202B remark 4: an issue whose opener could not be named (hoppers.requester said "(not known)") still has its
+        record found, and the change is held for a person."""
+        from test_merger import GitHub, run
+        body = builder.describe({"item": 3, "summary": [], "untested": ""}, hoppers.NOT_KNOWN, "person")
+        self.assertEqual(hoppers.door_recorded({"body": body}), "person")
+        self.assertNotIn("factory-requester", body)                                     # no mark that would not read back
+        built = {"head": {"sha": "a" * 40, "ref": "factory/item-3", "repo": {"id": 1, "full_name": "example/shop"}}, "body": body}
+        gh = GitHub(built)
+        real = gh.get
+        gh.get = lambda path: {"state": "open", "body": "the mark deleted"} if path == "issues/3" else real(path)
+        said, gh, _, asker = run(gh=gh)
+        self.assertIn("leaves merging to a person", said)
+        self.assertEqual(asker.did("enable"), [])
+
     def test_the_record_is_read_from_its_fixed_place_only(self):
         person, itself, who = hoppers.DOOR_RECORD.format(how="person"), hoppers.DOOR_RECORD.format(how="itself"), hoppers.REQUESTER_MARK.format(who="alice")
         self.assertEqual(hoppers.door_recorded({"body": f"Fixes #3\n\n{person}\n{who}\n"}), "person")

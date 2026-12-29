@@ -705,7 +705,7 @@ def describe(result: dict, who: str | None = None, door: str | None = None) -> s
         lines += ["What it says it could not check:", *quote([result["untested"]]), ""]
     # Last, after everything quoted: for a door request, who merges it (hoppers.door_recorded), then whose request it is.
     return "\n".join(lines + [MARK % result["item"], *([hoppers.DOOR_RECORD.format(how=door)] if door in ("person", "itself") else []),
-                              *([hoppers.REQUESTER_MARK.format(who=who)] if who else [])]) + "\n"
+                              *([hoppers.REQUESTER_MARK.format(who=who)] if who and hoppers.REQUESTER_SEEN.fullmatch(hoppers.REQUESTER_MARK.format(who=who)) else [])]) + "\n"
 
 
 def to_the_bin(gh, number: int, label: str, kind: str, said: str, cfg: dict | None = None, who: str | None = None) -> str:

@@ -522,14 +522,17 @@ EVENTS_READ = 1000              # an issue's events read at most, to find who la
 
 def label_giver(gh):
     """`gave(number, label)`: the login that last put `label` on issue `number`, from the issue's own events (GitHub's
-    record, which nobody can edit), or None when there is none or they cannot be read."""
+    record, which nobody can edit), or None when there is none, they cannot be read, or there are EVENTS_READ or more
+    (the newest might not be among those read)."""
     def gave(number: int, label: str) -> str | None:
         try:
             events = gh.pages(f"issues/{int(number)}/events", EVENTS_READ)
         except Exception:                                # noqa: BLE001  not known: nobody is taken to have given it
             return None
+        if not isinstance(events, list) or len(events) >= EVENTS_READ:
+            return None                                  # read to the end of what is read: the newest may be past it, so nobody is taken to have given it
         last = None
-        for e in events if isinstance(events, list) else []:
+        for e in events:
             if isinstance(e, dict) and e.get("event") == "labeled" and str(((e.get("label") or {}).get("name")) or "").lower() == label.lower():
                 last = (e.get("actor") or {}).get("login")
         return last if isinstance(last, str) and LOGIN.fullmatch(last) else None

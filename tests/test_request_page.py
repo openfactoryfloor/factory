@@ -29,7 +29,18 @@ bin:
 builder:
   go: factory-go
 """
-WORKFLOW = 'name: factory-builder\non:\n  schedule:\n    - cron: "53 6 * * *"\n  workflow_dispatch:\n    inputs:\n      item:\n        default: ""\n'
+SAFE = "b" * 40                    # a builder commit the floor is told is new enough (FACTORY_BUILDER_COMMITS)
+OLD = "a" * 40
+JOBS = ("jobs:\n  build:\n    uses: openfactoryfloor/factory/.github/workflows/builder.yml@{sha}\n    with:\n      factory_ref: {ref}\n"
+        "      item: ${{{{ inputs.item }}}}\n")
+WORKFLOW = ('name: factory-builder\non:\n  schedule:\n    - cron: "53 6 * * *"\n  workflow_dispatch:\n    inputs:\n      item:\n        default: ""\n'
+            + JOBS.format(sha=SAFE, ref=SAFE))
+
+
+def setUpModule():
+    told = mock.patch.dict("os.environ", {intake.BUILDER_COMMITS: SAFE})
+    told.start()
+    unittest.addModuleCleanup(told.stop)
 FREE = {"stopped": "", "full": "", "held": {}}
 
 
@@ -189,7 +200,7 @@ class Sending(unittest.TestCase):
     def test_no_scheduled_time_is_said_where_the_schedule_is_not_a_plain_daily_or_hourly_one(self):
         for text, said in ((WORKFLOW, "each day at about 06:53 UTC"), (WORKFLOW.replace("53 6 * * *", "23 * * * *"), "each hour, at about 23 minutes past"),
                            (WORKFLOW.replace("53 6 * * *", "0 6 * * 1"), ""), ("on:\n  workflow_dispatch:\n", ""), ("{", ""),
-                           (WORKFLOW + '    - cron: "0 9 * * *"\n', "")):
+                           (WORKFLOW.replace('    - cron: "53 6 * * *"\n', '    - cron: "53 6 * * *"\n    - cron: "0 9 * * *"\n'), "")):
             with self.subTest(text):
                 found = intake.Page.next_run(text)
                 self.assertIn(said, found) if said else self.assertEqual(found, "")
@@ -298,6 +309,71 @@ class Missing(unittest.TestCase):
             self.assertIn(".github/workflows/factory-builder.yml", said["why"])
             with self.assertRaises(intake.PageRefused):
                 page.send(gh, Floor(), config.parse(ASKED), ME, "A title", "")
+        self.assertEqual(shop.wrote, [])
+
+
+class OldBuilders(unittest.TestCase):
+    """v0.127.1: the page sends nothing unless the builder the project's workflow calls is new enough, judged by the
+    commits the file pins and nothing else in it."""
+
+    def page(self, environ=None, run=None):
+        return intake.Page(PROJECT, clock=lambda: NOW, environ={intake.BUILDER_COMMITS: SAFE} if environ is None else environ,
+                           run=run or (lambda *a, **k: (_ for _ in ()).throw(AssertionError("git is not asked when the floor is told"))))
+
+    def test_only_pinned_commits_the_floor_is_told_are_new_enough(self):
+        page = self.page()
+        header = 'name: factory-builder\non:\n  workflow_dispatch:\n'
+        cases = {
+            "the starter, pinned new": (header + JOBS.format(sha=SAFE, ref=SAFE), True),
+            "pinned old": (header + JOBS.format(sha=OLD, ref=OLD), False),
+            "the builder new, its checkout old": (header + JOBS.format(sha=SAFE, ref=OLD), False),
+            "the checkout new, the builder old": (header + JOBS.format(sha=OLD, ref=SAFE), False),
+            "no factory_ref": (header + "jobs:\n  build:\n    uses: openfactoryfloor/factory/.github/workflows/builder-with-pass.yml@" + SAFE + "\n", True),
+            "a comment and a version word say new": ("# uses: openfactoryfloor/factory/.github/workflows/builder.yml@" + SAFE + "  v0.127.1\n"
+                                                     + header + JOBS.format(sha=OLD, ref=OLD), False),
+            "by a tag": (header + JOBS.format(sha="v0.127.0", ref="v0.127.0"), False),
+            "by a branch": (header + "jobs:\n  build:\n    uses: openfactoryfloor/factory/.github/workflows/builder.yml@main\n", False),
+            "a short commit": (header + JOBS.format(sha=SAFE[:12], ref=SAFE[:12]), False),
+            "a second job, old": (header + JOBS.format(sha=SAFE, ref=SAFE) + "  again:\n    uses: openfactoryfloor/factory/.github/workflows/builder.yml@" + OLD + "\n", False),
+            "a job of its own steps": (header + JOBS.format(sha=SAFE, ref=SAFE) + "  mine:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n", False),
+            "another workflow": (header + "jobs:\n  build:\n    uses: openfactoryfloor/factory/.github/workflows/reviewer.yml@" + SAFE + "\n", False),
+            "no jobs": (header, False),
+            "not YAML": ("{", False),
+        }
+        for name, (text, ok) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(page.new_enough(text), ok)
+
+    def test_a_set_that_is_not_all_commits_trusts_nothing(self):
+        for told in (SAFE + ",v0.127.0", SAFE + " main", "yes"):
+            with self.subTest(told):
+                self.assertFalse(self.page({intake.BUILDER_COMMITS: told}).new_enough(WORKFLOW))
+        self.assertTrue(self.page({intake.BUILDER_COMMITS: OLD + ", " + SAFE}).new_enough(WORKFLOW))
+
+    def test_without_a_set_the_floors_own_copy_says_and_anything_unknown_is_no(self):
+        asked = []
+
+        def git(args, **kw):
+            asked.append(args)
+            import subprocess
+            return subprocess.CompletedProcess(args, {SAFE: 0, OLD: 1}.get(args[-1], 128), "", "")
+        page = self.page({}, git)
+        self.assertTrue(page.new_enough(WORKFLOW))
+        self.assertEqual(asked[0][-4:], ["merge-base", "--is-ancestor", intake.FIRST_SAFE, SAFE])
+        self.assertFalse(page.new_enough(JOBS.format(sha=OLD, ref=OLD)))
+        self.assertFalse(page.new_enough(JOBS.format(sha="c" * 40, ref="c" * 40)))           # a commit this copy has never seen
+        self.assertFalse(self.page({}, lambda *a, **k: (_ for _ in ()).throw(OSError("no git"))).new_enough(WORKFLOW))
+        self.assertEqual(len([a for a in asked if a[-1] == SAFE]), 1)                       # asked once, then remembered
+
+    def test_an_old_builder_sends_nothing_and_says_so_in_one_line(self):
+        shop = Shop(workflow=WORKFLOW.replace(SAFE, OLD))
+        with mock.patch("urllib.request.urlopen", Writing(shop)):
+            gh, page = review_gate.GitHub(PROJECT, "t"), self.page()
+            said = page.listing(gh, Floor(), config.parse(ASKED), ME)
+            self.assertEqual((said["ready"], said["why"], said["requests"]), (False, intake.OUTDATED, []))
+            with self.assertRaises(intake.PageRefused) as refused:
+                page.send(gh, Floor(), config.parse(ASKED), ME, "A title", "")
+            self.assertEqual(str(refused.exception), intake.OUTDATED)
         self.assertEqual(shop.wrote, [])
 
 
@@ -411,6 +487,9 @@ class WhoseAndWhetherItStarts(unittest.TestCase):
         self.assertIsNone(hoppers.label_giver(Events([put("bob", "other")]))(3, "factory-go"))
         self.assertIsNone(hoppers.label_giver(Events(OSError("down")))(3, "factory-go"))
         self.assertIsNone(hoppers.label_giver(Events([put("not a login!")]))(3, "factory-go"))
+        full = [put("mallory", "other")] * (hoppers.EVENTS_READ - 1) + [put("bob")]
+        self.assertIsNone(hoppers.label_giver(Events(full))(3, "factory-go"))          # read to the end of what is read: the newest may be past it, so it holds
+        self.assertEqual(hoppers.label_giver(Events(full[1:]))(3, "factory-go"), "bob")
 
     def test_a_former_writers_change_is_not_built_again_after_a_send_back(self):
         from factory import builder as building

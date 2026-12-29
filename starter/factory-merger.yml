@@ -67,6 +67,9 @@ jobs:
     timeout-minutes: 2
     permissions:
       actions: write
+    concurrency:                   # two merger runs that finish together make one start: the second reads the first's run
+      group: factory-builder-start-${{ github.repository }}
+      cancel-in-progress: false
     steps:
       - name: Start the builder for the next waiting request
         env:
@@ -85,7 +88,14 @@ jobs:
           code=$(curl -sS -o "$RUNNER_TEMP/runs.json" -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" "$api/runs?created=%3E%3D$day&per_page=100")
           [ "$code" = "200" ] || { echo "::warning::The builder's runs could not be read (status $code): nothing started."; exit 0; }
+          jq -e '(.total_count | type) == "number" and (.workflow_runs | type) == "array"' "$RUNNER_TEMP/runs.json" > /dev/null 2>&1 \
+            || { echo "GitHub's list of the builder's runs was not of the shape it should be: nothing started."; exit 0; }
           jq -e '.total_count <= 100' "$RUNNER_TEMP/runs.json" > /dev/null || { echo "More builder runs in the last day than one reading holds: nothing started."; exit 0; }
+          # Started by hand or by a start with no item name of its own: a builder file from before v0.126.0 names no run,
+          # so the bound on one item's starts could not hold.
+          unnamed=$(jq '[.workflow_runs[] | select(.event == "workflow_dispatch") | (.display_title // "" | tostring)
+                         | select((test("^build item [0-9]+$") or . == "build the next item") | not)] | length' "$RUNNER_TEMP/runs.json")
+          [ "$unnamed" = "0" ] || { echo "Your builder's workflow file is older than v0.126.0: update it to have the next request started when a place comes free. Nothing started."; exit 0; }
           going=$(jq '[.workflow_runs[] | select(.status != "completed")] | length' "$RUNNER_TEMP/runs.json")
           [ "$going" = "0" ] || { echo "A builder run is going already: nothing started."; exit 0; }
           started=$(jq --arg h "$hour" '[.workflow_runs[] | select(.event == "workflow_dispatch" and .created_at >= $h)] | length' "$RUNNER_TEMP/runs.json")

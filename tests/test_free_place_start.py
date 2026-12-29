@@ -115,15 +115,30 @@ esac
                 "this item twice today": ([run_of("build item 12", 300), run_of("build item 12", 600)], None, "200", "was started twice in the last day"),
                 "more runs than one reading holds": ([], 101, "200", "More builder runs in the last day than one reading holds"),
                 "the runs not to be read": ([], None, "403", "could not be read (status 403)"),
+                "a builder file older than v0.126.0": ([run_of("factory-builder", 300)], None, "200", "older than v0.126.0"),
+                "a run with no title": ([{**run_of("x", 300), "display_title": None}], None, "200", "older than v0.126.0"),
             }
             for name, (listed, total, code, words) in cases.items():
                 with self.subTest(name):
                     said, started = go("12", listed, total, code)
                     self.assertFalse(started, said)
                     self.assertIn(words, said)
-                    self.assertIn("nothing", said)
+                    self.assertIn("nothing", said.lower())
             said, started = go("12", [run_of(f"build item {n}", 70 + n) for n in range(6)])        # older than the hour: they do not count
             self.assertTrue(started, said)
+            said, started = go("12", [run_of("factory-builder", 300, event="schedule")])            # a scheduled run's name does not matter
+            self.assertTrue(started, said)
+            for shape in ('{"workflow_runs": "x", "total_count": 1}', '[]', 'not json'):             # quietly, with nothing started
+                with self.subTest(shape=shape):
+                    runs.write_text(shape)
+                    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "RUNNER_TEMP": d, "GH_TOKEN": "t", "ITEM": "12", "WORKFLOW": "factory-builder.yml",
+                           "HOURLY": "6", "REPO": "example/shop", "REF": "main", "RUNS_CODE": "200"}
+                    if calls.exists():
+                        calls.unlink()
+                    said = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
+                    self.assertEqual(said.returncode, 0, said.stderr)
+                    self.assertIn("was not of the shape it should be: nothing started", said.stdout)
+                    self.assertNotIn("/dispatches", calls.read_text())
             for item in ("", "12; rm -rf /", "1" * 10, "-1", "12\n13"):
                 with self.subTest(item=item):
                     said, started = go(item)

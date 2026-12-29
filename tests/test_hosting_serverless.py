@@ -2029,6 +2029,67 @@ class SigningInByItself(unittest.TestCase):
         self.assertNotIn("FACTORY_SIGN_IN_AUTO", env_of(cloud))
 
 
+class BuilderCommits(unittest.TestCase):
+    """`--builder-commits` (FACTORY_BUILDER_COMMITS, 0.127.2): the builder commits a floor's Request page may trust. Checked
+    by the app's own rule before anything is changed, shown by `list`, and held by every other change."""
+
+    ONE, TWO = "0123456789abcdef" * 2 + "01234567", "fedcba9876543210" * 2 + "76543210"
+    IMAGES = ("0.127.1-lambda", "0.127.2-lambda")
+
+    def test_it_is_set_kept_by_every_other_change_and_taken_away(self):
+        cloud = Cloud(images=self.IMAGES).function(version="0.127.1")
+        before = dict(env_of(cloud))
+        code, said = run(cloud, "update", "shop", "--version", "0.127.2", "--builder-commits", f"{self.ONE}, {self.TWO} {self.ONE}")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_BUILDER_COMMITS": f"{self.ONE},{self.TWO}"})      # commas between, each once
+        self.assertIn(f"its Request page trusts the builder at 2 commits: {self.ONE},{self.TWO}", said)
+        self.assertIn("FACTORY_BUILDER_COMMITS", tool.SETTINGS)
+        lines = {line.split()[0]: " ".join(line.split()) for line in run(cloud, "list")[1].splitlines()}
+        self.assertTrue(lines["shop"].endswith("trusts 2 builder commits"), lines["shop"])
+        for argv in (("--decide", "on"), ("--theme", "control-room"), ("--version", "0.127.1")):
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual(code, 0, said)
+            self.assertEqual(env_of(cloud)["FACTORY_BUILDER_COMMITS"], f"{self.ONE},{self.TWO}", argv)      # an update without it keeps it
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--builder-commits", f"{self.ONE},{self.TWO}")
+        self.assertEqual((code, cloud.did[since:]), (0, []))
+        self.assertIn("already so, left alone", said)
+        code, said = run(cloud, "update", "shop", "--builder-commits", "none")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("FACTORY_BUILDER_COMMITS", env_of(cloud))
+        self.assertIn("trusts no builder commit, so it sends from no project", said)
+        code, said = run(cloud, "update", "--all", "--builder-commits", self.ONE)              # the same set for every floor: --all is fine
+        self.assertEqual(code, 0, said)
+        self.assertEqual(env_of(cloud)["FACTORY_BUILDER_COMMITS"], self.ONE)
+
+    def test_anything_but_full_commit_ids_is_refused_before_anything_is_touched(self):
+        for bad in ("", "main", "v0.127.0", self.ONE[:12], self.ONE.upper(), self.ONE + "0", f"{self.ONE},main", f"{self.ONE};{self.TWO}", ","):
+            with self.subTest(bad=bad):
+                cloud = Cloud(images=self.IMAGES).function(version="0.127.1")
+                code, said = run(cloud, "update", "shop", "--builder-commits", bad)
+                self.assertEqual((code, cloud.did), (2, []))
+                self.assertIn("--builder-commits takes the full commit ids", said)
+                self.assertIn("Nothing was changed", said)
+                code, said = run(Cloud(images=self.IMAGES), *CREATE[:-1], "0.127.2", "--builder-commits", bad)
+                self.assertEqual(code, 2)
+                self.assertIn("Nothing was made", said)
+        self.assertEqual(tool.builders_fit(f" {self.TWO},,{self.ONE} "), f"{self.TWO},{self.ONE}")
+        from factory import intake
+        for given in (self.ONE, f"{self.ONE} {self.TWO}", f"{self.ONE},{self.TWO}"):
+            self.assertEqual(intake.Page("o/r", environ={intake.BUILDER_COMMITS: tool.builders_fit(given)}).trusted(), set(given.replace(",", " ").split()))   # the app reads it as given
+
+    def test_a_floor_is_made_with_it(self):
+        cloud = Cloud(images=self.IMAGES)
+        made = (*CREATE[:-1], "0.127.2")
+        code, said = run(cloud, *made, "--builder-commits", self.ONE)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(env_of(cloud)["FACTORY_BUILDER_COMMITS"], self.ONE)
+        code, said = run(cloud, *made, "--builder-commits", self.TWO)
+        self.assertEqual(code, 0, said)
+        self.assertIn("so --builder-commits was not used", said)
+        self.assertEqual(env_of(cloud)["FACTORY_BUILDER_COMMITS"], self.ONE)
+
+
 # A FLOOR THAT SERVES THE PROJECTS KEPT AS RECORDS IN ITS STORE (`create --projects store`).
 STORED_IMAGES = ("0.98.0-lambda", "0.99.0-lambda", "0.100.0-lambda")
 STORE_CREATE = ("create", "shop", "--projects", "store", "--client-id", "Iv23abcdefgh", "--version", "0.99.0")

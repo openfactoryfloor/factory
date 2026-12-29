@@ -963,6 +963,8 @@ NOT_WRITER = "Requests are for people who can change this project: GitHub does n
 # stands behind it, records who merges it, and takes a start named by its item (v0.127.0 and later). Judged by the
 # commits that file pins, never by anything else in it.
 OUTDATED = "Your project's builder needs updating before requests can be sent from here."
+OUTDATED_OR_UNKNOWN = ("Your project's builder needs updating before requests can be sent from here, or this floor does not know that builder version yet: "
+                       "update the floor.")
 FIRST_SAFE = "d544a89b5e0f4cf50880fe72f8a62634b2918ee1"   # v0.127.0: a pinned commit is new enough when this is in its history
 BUILDER_COMMITS = "FACTORY_BUILDER_COMMITS"             # the floor's setting: the builder commits it is told are new enough
 BUILDER_USES = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/builder(?:-with-pass|-with-identity)?\.yml@([0-9a-f]{40})")
@@ -1105,26 +1107,36 @@ class Page(Door):
             return None
         return set(said) if all(COMMIT.fullmatch(c) for c in said) else set()
 
-    def _in_own_copy(self, commit: str) -> bool:
+    def _in_own_copy(self, commit: str) -> str:
         """Without a set: is v0.127.0 (FIRST_SAFE) in the history of `commit`, as this floor's own copy of Open Factory
-        Floor knows it (git)? No when it cannot say: no copy, an older copy that has never seen the commit, git missing."""
-        if commit not in self.known:
-            try:
-                done = self.run(["git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", FIRST_SAFE, commit], capture_output=True, text=True, timeout=20)
-                self.known[commit] = done.returncode == 0
-            except (OSError, subprocess.SubprocessError):
-                return False                             # not remembered: git may be there next time
-        return self.known[commit]
+        Floor knows it (git)? "yes"; "no" (the copy knows the commit, and it is older); or "unknown" (the copy has never
+        seen it, or there is no copy, or no git). Only "yes" is remembered: after a `git pull` the copy may know more."""
+        if commit in self.known:
+            return "yes"
+        try:
+            done = self.run(["git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", FIRST_SAFE, commit], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return "unknown"
+        if done.returncode == 0:
+            self.known[commit] = True
+            return "yes"
+        return "no" if done.returncode == 1 else "unknown"
 
-    def new_enough(self, text: str | None) -> bool:
-        """Does the builder this workflow file calls take requests from the page safely? By its pinned commits only:
-        each must be in the set the floor is told (FACTORY_BUILDER_COMMITS); without one, each must have v0.127.0 in
-        its history in this floor's own copy. Anything not known is no."""
+    def refusal(self, text: str | None) -> str:
+        """"" where the builder this workflow file calls takes requests from the page safely; otherwise the one line the
+        page says. By its pinned commits only: each must be in the set the floor is told (FACTORY_BUILDER_COMMITS);
+        without one, each must have v0.127.0 in its history in this floor's own copy. Anything not known is no."""
         pins = self.pinned(text)
         if not pins:
-            return False
+            return OUTDATED
         trusted = self.trusted()
-        return all(p in trusted for p in pins) if trusted is not None else all(self._in_own_copy(p) for p in pins)
+        if trusted is not None:
+            return "" if all(p in trusted for p in pins) else OUTDATED
+        said = [self._in_own_copy(p) for p in pins]
+        return "" if all(a == "yes" for a in said) else OUTDATED_OR_UNKNOWN if "unknown" in said else OUTDATED
+
+    def new_enough(self, text: str | None) -> bool:
+        return not self.refusal(text)
 
     @staticmethod
     def next_run(text: str | None) -> str:
@@ -1195,8 +1207,8 @@ class Page(Door):
             text = self.workflow(gh)
             if text is None:
                 hopper, why = None, f"Requests can be sent from here once this project's factory has its builder: the repository has no {PAGE_WORKFLOW} yet."
-            elif not self.new_enough(text):
-                hopper, why = None, OUTDATED
+            elif (refused := self.refusal(text)):
+                hopper, why = None, refused
         if hopper is None:
             return {"ready": False, "why": why, "requests": []}
         try:
@@ -1233,8 +1245,9 @@ class Page(Door):
         text = self.workflow(gh)
         if text is None:
             raise PageRefused(f"Requests can be sent from here once this project's factory has its builder: the repository has no {PAGE_WORKFLOW} yet.")
-        if not self.new_enough(text):
-            raise PageRefused(OUTDATED)
+        refused = self.refusal(text)
+        if refused:
+            raise PageRefused(refused)
         asked, why = well_formed({"hopper": PAGE_HOPPER, "title": title, "body": body if body is not None else "", "from": "page", "id": "page"})
         if asked is None:
             raise PageRefused(why)

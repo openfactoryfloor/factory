@@ -360,10 +360,28 @@ class OldBuilders(unittest.TestCase):
         page = self.page({}, git)
         self.assertTrue(page.new_enough(WORKFLOW))
         self.assertEqual(asked[0][-4:], ["merge-base", "--is-ancestor", intake.FIRST_SAFE, SAFE])
-        self.assertFalse(page.new_enough(JOBS.format(sha=OLD, ref=OLD)))
-        self.assertFalse(page.new_enough(JOBS.format(sha="c" * 40, ref="c" * 40)))           # a commit this copy has never seen
-        self.assertFalse(self.page({}, lambda *a, **k: (_ for _ in ()).throw(OSError("no git"))).new_enough(WORKFLOW))
-        self.assertEqual(len([a for a in asked if a[-1] == SAFE]), 1)                       # asked once, then remembered
+        self.assertEqual(page.refusal(JOBS.format(sha=OLD, ref=OLD)), intake.OUTDATED)              # known, and older: the project's builder
+        unknown = JOBS.format(sha="c" * 40, ref="c" * 40)                                             # a commit this copy has never seen
+        self.assertEqual(page.refusal(unknown), intake.OUTDATED_OR_UNKNOWN)
+        self.assertIn("or this floor does not know that builder version yet: update the floor", intake.OUTDATED_OR_UNKNOWN)
+        self.assertEqual(self.page({}, lambda *a, **k: (_ for _ in ()).throw(OSError("no git"))).refusal(WORKFLOW), intake.OUTDATED_OR_UNKNOWN)
+        self.assertEqual(self.page({intake.BUILDER_COMMITS: OLD}).refusal(unknown), intake.OUTDATED)     # told a set: never "update the floor"
+        self.assertEqual(page.new_enough(WORKFLOW), True)
+        self.assertEqual(len([a for a in asked if a[-1] == SAFE]), 1)                       # yes is remembered
+
+    def test_only_yes_is_remembered_so_a_git_pull_is_seen_at_once(self):
+        answers = {"c" * 40: 128}
+
+        def git(args, **kw):
+            import subprocess
+            return subprocess.CompletedProcess(args, answers.get(args[-1], 1), "", "")
+        page = self.page({}, git)
+        newer = JOBS.format(sha="c" * 40, ref="c" * 40)
+        self.assertEqual(page.refusal(newer), intake.OUTDATED_OR_UNKNOWN)
+        answers["c" * 40] = 0                                                                   # the floor's copy was pulled
+        self.assertEqual(page.refusal(newer), "")
+        answers["c" * 40] = 1
+        self.assertEqual(page.refusal(newer), "")                                               # once yes, yes: a commit's history does not change
 
     def test_an_old_builder_sends_nothing_and_says_so_in_one_line(self):
         shop = Shop(workflow=WORKFLOW.replace(SAFE, OLD))

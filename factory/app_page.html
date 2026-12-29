@@ -744,7 +744,7 @@ function showAsk() {
     for (const r of got.requests || []) {
       const row = el("div", "asked"), links = el("p");
       add(row, el("p", null, r.title || "#" + r.number), add(el("p"), el("span", "st", r.word || STAGE_WORDS[r.stage] || ASKED_WORDS[r.status] || r.status), document.createTextNode(r.why ? ": " + r.why : "")));
-      for (const [words, url] of [["Issue #" + r.number, r.url], [!r.pr ? "" : r.stage === "ready" ? "Merge it on GitHub (pull request #" + r.pr + ")" : "Pull request #" + r.pr, r.pr_url]]) {
+      for (const [words, url] of [["Issue #" + r.number, r.url], [!r.pr ? "" : r.stage === "ready" ? "Merge it on GitHub (pull request #" + r.pr + ")" : r.stage === "conflicts" ? "Bring it up to date on GitHub (pull request #" + r.pr + ")" : "Pull request #" + r.pr, r.pr_url]]) {
         if (words && /^https:\/\//.test(url || "")) { const a = el("a", null, words); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; links.append(a); }
       }
       row.append(links);

@@ -813,16 +813,20 @@ class Door:
     def _mergeable(self, gh, pr: dict, number: int, why: str) -> tuple[str, str]:
         """A change that has passed is ready to merge only when GitHub says it can be merged (`mergeable`, which GitHub
         gives only when asked about the one pull request: one read). It clashes with what was merged since: `conflicts`,
-        and only while a builder run named for its item is going, that it is being rebuilt. Not worked out yet, or not
-        to be read: still `checking`, as nothing better can be said."""
+        which a person brings up to date. GitHub says it cannot be merged for another reason: `person`, in those words.
+        Not worked out yet: still `checking`; not to be read: `checking`, saying so."""
         try:
             found = gh.get(f"pulls/{pr['number']}")
         except Exception:                                # noqa: BLE001  not known: not said to be ready
             found = None
-        if isinstance(found, dict) and found.get("mergeable") is True:
+        if not isinstance(found, dict):
+            return "checking", "it passed; whether it can be merged could not be read just now"
+        if found.get("mergeable") is True:
             return "ready", why
-        if isinstance(found, dict) and found.get("mergeable") is False and found.get("mergeable_state") == "dirty":
-            return "conflicts", "it clashes with what was merged since" + ("; the builder is rebuilding it on the latest code" if self._building(gh, number) == "item" else "")
+        if found.get("mergeable") is False and found.get("mergeable_state") == "dirty":
+            return "conflicts", "it clashes with what was merged since: a person brings it up to date (GitHub's Update branch or Resolve conflicts on the pull request)"
+        if found.get("mergeable") is False:
+            return "person", "it passed, but GitHub says it cannot be merged as it stands: a person looks at it on the pull request"
         return "checking", "it passed, and GitHub is still working out whether it can be merged"
 
     def _status(self, gh, wanted: dict, issue: dict, number: int, projects=None) -> dict:

@@ -487,6 +487,8 @@ class BuiltWords(unittest.TestCase):
             if path == "pulls?state=all&sort=created&direction=desc&per_page=100":
                 return [pr]
             if path == "pulls/61":
+                if mergeable == "unreadable":
+                    raise httperror.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))
                 return {**pr, "mergeable": mergeable, "mergeable_state": state}
             if path.startswith("actions/workflows/factory-builder.yml/runs?status=in_progress"):
                 return {"workflow_runs": [{"display_title": t} for t in runs]}
@@ -510,19 +512,20 @@ class BuiltWords(unittest.TestCase):
         self.assertEqual(len(wire.asked), 7)
         self.assertIn("https://api.github.com/repos/example/shop/pulls/61", wire.asked)
 
-    def test_a_change_that_clashes_does_not_fit_and_is_said_to_be_rebuilt_only_while_it_is(self):
-        one, _ = self.listed(mergeable=False, state="dirty")
-        self.assertEqual((one["stage"], one["why"]), ("conflicts", "it clashes with what was merged since"))
-        one, _ = self.listed(mergeable=False, state="dirty", runs=("build item 20",))
-        self.assertEqual(one["why"], "it clashes with what was merged since; the builder is rebuilding it on the latest code")
-        one, _ = self.listed(mergeable=False, state="dirty", runs=("build item 21", "build the next item"))
-        self.assertEqual(one["why"], "it clashes with what was merged since")
+    def test_a_change_that_clashes_does_not_fit_and_a_person_brings_it_up_to_date(self):
+        words = "it clashes with what was merged since: a person brings it up to date (GitHub's Update branch or Resolve conflicts on the pull request)"
+        for runs in ((), ("build item 20",)):                    # a run named for it does not rebuild it (that comes later): the words do not change
+            with self.subTest(runs=runs):
+                one, _ = self.listed(mergeable=False, state="dirty", runs=runs)
+                self.assertEqual((one["stage"], one["why"], one["pr_url"]), ("conflicts", words, "https://github.com/example/shop/pull/61"))
 
-    def test_not_yet_worked_out_is_still_being_checked(self):
-        for mergeable, state in ((None, "unknown"), (False, "blocked"), (None, "dirty")):
-            with self.subTest(mergeable=mergeable, state=state):
-                one, _ = self.listed(mergeable=mergeable, state=state)
-                self.assertEqual((one["stage"], one["why"]), ("checking", "it passed, and GitHub is still working out whether it can be merged"))
+    def test_what_github_says_or_cannot_say_about_merging(self):
+        one, _ = self.listed(mergeable=None, state="unknown")
+        self.assertEqual((one["stage"], one["why"]), ("checking", "it passed, and GitHub is still working out whether it can be merged"))
+        one, _ = self.listed(mergeable=False, state="blocked")
+        self.assertEqual((one["stage"], one["why"]), ("person", "it passed, but GitHub says it cannot be merged as it stands: a person looks at it on the pull request"))
+        one, _ = self.listed(mergeable="unreadable")
+        self.assertEqual((one["stage"], one["why"]), ("checking", "it passed; whether it can be merged could not be read just now"))
 
 
 class WhoseAndWhetherItStarts(unittest.TestCase):

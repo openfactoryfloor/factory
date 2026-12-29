@@ -570,14 +570,20 @@ class Wire:
     def __init__(self, site):
         self.site, self.asked = site, []
 
-    def __call__(self, req, timeout=None):
+    def path(self, req) -> str:
+        """The path under the repository that `req` asks for, or the 404 GitHub would give for its address."""
         root = f"https://api.github.com/repos/{self.site.repo}"
         url = req.full_url
         self.asked.append(url)
         where = url[len(root):].split("?", 1)[0] if url.startswith(root) else None
-        if req.get_method() != "GET" or where is None or (where and not where.startswith("/")) or where.endswith("/") or "//" in where:
-            raise httperror.HTTPError(url, 404 if req.get_method() == "GET" else 405, "Not Found", {}, io.BytesIO(b""))
-        path = url[len(root) + 1:]
+        if where is None or (where and not where.startswith("/")) or where.endswith("/") or "//" in where:
+            raise httperror.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b""))
+        return url[len(root) + 1:]
+
+    def __call__(self, req, timeout=None):
+        path = self.path(req)
+        if req.get_method() != "GET":
+            raise httperror.HTTPError(req.full_url, 405, "Not Allowed", {}, io.BytesIO(b""))
         if "per_page=100&page=" in path and "/check-runs" not in path:   # review_gate.pages over a list, one page at a time
             base, page = path.rsplit("per_page=100&page=", 1)
             said = self.site.pages(base.rstrip("?&"), 10_000) if page == "1" else []

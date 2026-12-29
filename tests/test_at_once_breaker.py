@@ -13,7 +13,7 @@ from test_hoppers import ALICE, MALLORY, RULED, Ruled, issue
 NOW = datetime.datetime(2026, 1, 20, 12, tzinfo=datetime.timezone.utc)
 BOB = {"login": "bob", "type": "User"}
 BUILDER_SAID = {"user": {"login": "github-actions[bot]"}, "body": "**The builder could not build this**, so it is in the bin.\n" + hoppers.BUILDER_BINNED}
-WRITERS = ("alice", "bob")
+WRITERS = ("alice", "bob", "example-owner")      # (example-owner: the request door's server account, which may write)
 
 
 def change(number, item, **more):

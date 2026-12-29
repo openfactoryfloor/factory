@@ -218,6 +218,9 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #wins .win p { margin: 0 0 6px; overflow-wrap: anywhere; } #wins .win a { color: var(--accent); }
   #wins .win .act { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); } #wins .win .act button { margin: 6px 8px 0 0; } #wins .win .act .go { background: var(--accent); color: var(--card); border-color: var(--accent); font-weight: 600; }
   #wins .win .act textarea { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; margin: 4px 0 8px; resize: vertical; }
+  #wins .win .act input[type=text] { display: block; width: 100%; font: inherit; color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; margin: 4px 0 8px; }
+  #wins .win .act label { display: block; font-weight: 600; margin-top: 6px; }
+  #wins .win .asked { border-left: 3px solid var(--rule); padding: 4px 0 6px 10px; margin: 0 0 10px; } #wins .win .asked .st { font-weight: 600; } #wins .win .asked a { margin-right: 12px; }
   #wins .win .act .said { margin-top: 10px; font-weight: 600; } #wins .win .act .said.stop { color: var(--stop-ink); }
   #wins .win ul { margin: 0 0 6px; padding-left: 20px; } #wins .win ul.theirs { padding-left: 30px; } #wins .win li { margin: 0 0 3px; overflow-wrap: anywhere; }
   #wins .win .theirs { border-left: 3px solid var(--rule); padding-left: 10px; }
@@ -344,7 +347,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <header>
   <h1>Open Factory Floor</h1>
   <span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span>
-  <span class="meta"><span id="who"></span><span id="showing" hidden></span><span id="asof"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button></span>
+  <span class="meta"><span id="who"></span><span id="showing" hidden></span><span id="asof"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></span>
 </header>
 <div id="notices"></div>
 <p id="next" class="next" hidden></p>
@@ -699,6 +702,76 @@ function showCost() {
   ask();
 }
 document.getElementById("cost").addEventListener("click", showCost);
+// THE REQUEST PAGE: ask the builder for a change in your own words, and see where your requests stand. Sent as you,
+// with your own GitHub access (the server checks that GitHub lets you write to the project, every time). Your list is
+// asked of this page's server again every two minutes, only while this window is open, the tab is in front, and one
+// of your requests is Asked or Being built: never while everything shown is done with.
+const ASKED_WORDS = {"asked": "Asked", "being built": "Being built", "stuck": "Stuck", "done": "Done", "cancelled": "Cancelled", "not known": "Not known just now"};
+function showAsk() {
+  const d = drawer("Request a change", []), top = el("div"), form = el("div", "act"), list = el("div");
+  d.append(top, form, list);
+  const title = el("input"), what = el("textarea"), go = el("button", "go", "Send"), said = el("p", "said");
+  title.type = "text"; title.id = "ask-title"; title.maxLength = 200; title.autocomplete = "off";
+  what.id = "ask-what"; what.rows = 8; what.maxLength = 40000;
+  const tl = el("label", null, "Title"), wl = el("label", null, "What should it do?"); tl.htmlFor = title.id; wl.htmlFor = what.id;
+  go.type = "button"; said.setAttribute("role", "status");
+  add(form, tl, title, wl, what, go, said);
+  form.hidden = true;
+  let timer = null, sending = false;
+  const later = () => { clearTimeout(timer); timer = setTimeout(() => { if (!d.isConnected) return; if (document.hidden) later(); else read(); }, 120000); };
+  const moving = got => !!(got && got.ready && (got.requests || []).some(r => r.status === "asked" || r.status === "being built"));
+  const fill = got => {
+    top.replaceChildren(); list.replaceChildren();
+    if (!got.ready) { top.append(el("p", null, got.why || "Requests cannot be sent from here yet.")); form.hidden = true; return; }
+    form.hidden = !got.may;
+    if (!got.may) top.append(el("p", null, got.why || "Requests are for people who can change this project."));
+    else top.append(el("p", "quiet", "The builder builds it, and it is reviewed and tested like any change. A person merges it. " + plural(got.today || 0, "request") + " sent in the last day, of " + got.per_day + " allowed."));
+    list.append(el("div", "k", "Your requests"));
+    if (!(got.requests || []).length) list.append(el("p", "quiet", "None yet."));
+    for (const r of got.requests || []) {
+      const row = el("div", "asked"), links = el("p");
+      add(row, el("p", null, r.title || "#" + r.number), add(el("p"), el("span", "st", ASKED_WORDS[r.status] || r.status), document.createTextNode(r.why ? ": " + r.why : "")));
+      for (const [words, url] of [["Issue #" + r.number, r.url], [r.pr ? "Pull request #" + r.pr : "", r.pr_url]]) {
+        if (words && /^https:\/\//.test(url || "")) { const a = el("a", null, words); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; links.append(a); }
+      }
+      row.append(links);
+      if (r.may_cancel) {
+        const no = el("button", null, "Cancel"), done = el("span", "quiet"); no.type = "button";
+        no.addEventListener("click", async () => {
+          if (no.dataset.sure !== "yes") { no.dataset.sure = "yes"; no.textContent = "Yes, cancel it"; return; }
+          no.disabled = true; done.textContent = " Cancelling…";
+          try { const back = await send("projects/" + project + "/my-requests/" + r.number + "/cancel", {}); done.textContent = " " + (ASKED_WORDS[back.status] || "Cancelled") + "."; read(); }
+          catch (e) { done.textContent = " " + String(e.message || e); no.disabled = false; }
+        });
+        add(row, no, done);
+      }
+      list.append(row);
+    }
+  };
+  const read = async () => {
+    if (!d.isConnected) return;
+    let got;
+    try { got = await api("projects/" + project + "/my-requests"); }
+    catch (e) { if (e.signIn) return askToSignIn(); if (d.isConnected) { top.replaceChildren(el("p", "warn", String(e.message || e))); later(); } return; }
+    if (!d.isConnected) return;
+    fill(got); if (moving(got)) later(); else clearTimeout(timer);
+  };
+  go.addEventListener("click", async () => {
+    if (sending) return;                                       // one press is one request
+    if (!title.value.trim()) { said.textContent = "Give it a title."; title.focus(); return; }
+    sending = true; go.disabled = true; said.className = "said"; said.textContent = "Sending…";
+    try {
+      const back = await send("projects/" + project + "/my-requests", {title: title.value, body: what.value});
+      said.textContent = back.said || "Sent.";
+      if (!back.already) { title.value = ""; what.value = ""; }
+      read();
+    } catch (e) { said.className = "said stop"; said.textContent = String(e.message || e); }
+    sending = false; go.disabled = false;
+  });
+  top.append(el("p", "quiet", "Reading your requests…"));
+  read();
+}
+document.getElementById("ask").addEventListener("click", showAsk);
 document.addEventListener("keydown", e => {
   // While windows are open, Tab moves among the things in the one on top and does not wander onto the floor behind.
   const open = wins();
@@ -2864,7 +2937,7 @@ async function startAgain() {
 function looking(words) {
   autoStop();
   hideFloor(); briefly("factory.left");
-  document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true;
+  document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("ask").hidden = true;
   document.getElementById("foot").textContent = "Nothing is shown yet: no project of yours has been found here so far.";
   document.getElementById("looking-said").textContent = words || "Open Factory Floor has looked through some of the repositories you can reach on GitHub, and none of them so far is a project it serves that is open to you. There are more to look through.";
   document.getElementById("looking").hidden = false;
@@ -2920,7 +2993,7 @@ function hideFloor() {
 // The project has no factory file yet (the server says `not_set_up`): a card that says so and where to read how to
 // set it up, in place of the floor. The guide's address is the server's, and is used only when it is an https one.
 function notSetUp(guide) {
-  notice(""); document.getElementById("stage").hidden = true; document.getElementById("cost").hidden = true;
+  notice(""); document.getElementById("stage").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("ask").hidden = true;
   const more = document.getElementById("notsetup-more");
   if (typeof guide === "string" && guide.startsWith("https://")) {
     const a = el("a", null, "Read the setup guide"); a.href = guide; a.rel = "noopener noreferrer";
@@ -2932,7 +3005,7 @@ function notSetUp(guide) {
 function noFloor() {
   autoStop();
   hideFloor(); briefly("factory.left");
-  document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true;
+  document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("ask").hidden = true;
   document.getElementById("foot").textContent = "Nothing is shown: no project here is open to this account.";
   document.getElementById("nofloor-who").textContent = "You are signed in" + (me && me.login ? " as @" + me.login : "") + ". GitHub does not say that account may work on any project here, so there is nothing to show you.";
   document.getElementById("nofloor").hidden = false;
@@ -3049,7 +3122,7 @@ async function read(again) {
     notice(state.reading_failed ? "This is the last reading that was kept. A newer one could not be made: " + state.reading_failed : state.open_cut_short ? "This project has more open changes than were read: the newest are shown."
       : state.hoppers && state.hoppers.cut_short ? "This project has more waiting requests than were read: the hoppers show the first of them." : floorNote, !!state.reading_failed);
     floorNote = "";
-    stamp(); writeLog(); snap(); document.getElementById("cost").hidden = false;
+    stamp(); writeLog(); snap(); document.getElementById("cost").hidden = false; document.getElementById("ask").hidden = false;
     if (state.reading) { tries = 0; lookBegan = Date.now(); newer = setTimeout(lookForNewer, waitFor(0)); }
   } catch (e) {
     if (e.signIn) askToSignIn(); else if (e.noFloor) noFloor(); else if (e.notSetUp) notSetUp(e.guide);
@@ -3330,7 +3403,7 @@ function askToSignIn() {
   autoStop();
   if (state || document.getElementById("nofloor").hidden === false) { briefly("factory.ended", endedWhy || "1"); return location.reload(); }      // a session that ended: nothing of it stays in the page
   hideFloor();
-  document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("foot").textContent = "Nothing is shown until you have signed in.";
+  document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("ask").hidden = true; document.getElementById("foot").textContent = "Nothing is shown until you have signed in.";
   // Why the last sign-in ended, when the server said: it signs somebody out when GitHub no longer lets them in to any project here.
   const ended = briefly("factory.ended") || endedWhy, said = document.getElementById("signin-ended");
   if (ended === "no_access") said.textContent = "GitHub no longer lets you in to any project here, so you have been signed out. Ask whoever runs the project for access, then sign in again.";

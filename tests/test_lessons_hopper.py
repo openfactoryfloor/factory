@@ -883,7 +883,8 @@ class TheFactorysOwnRequest(unittest.TestCase):
         self.assertFalse(hoppers.may_start(own_request(), lessons_hopper, builder_rule, writes, lambda n: False)[0])
         self.assertFalse(hoppers.may_start(own_request(user={"login": "alice", "type": "User", "id": 7}), lessons_hopper, builder_rule, writes, yes)[0])
         self.assertTrue(hoppers.may_start(own_request(user={"login": "alice", "type": "User", "id": 7}, labels=[{"name": "go"}]),
-                                          lessons_hopper, {"at_once": 1, "go": "go"}, writes, yes)[0])              # a person's go-ahead still works
+                                          lessons_hopper, {"at_once": 1, "go": "go"}, lambda login: login == "bob", yes,
+                                          gave=lambda n, label: "bob")[0])              # a person's go-ahead still works (bob, who may write, gave it)
 
 
 NO_GO = config.parse(builder_tests.RULED.replace("builder:\n  go: factory-go\n", "").replace(

@@ -317,7 +317,9 @@ def requester(issue: dict | None) -> str:
     """Whose request this is, for the builder's limits and its turns (docs/HOPPERS.md, "Whose request it is"), from
     what nobody can fake: the account that opened the issue, lower case. For an issue that came through the door, also
     the key that filed it: its key line, exactly once in the head block, K sixteen hex characters, as "login#K";
-    anything else reads as "login#door". The server's account opens every door issue, so the opener is the same for
+    anything else reads as "login#door", except a request sent from the Request page (its head block says kind
+    `person` once, and has no key line), which reads as the opener alone, as their own issues do: the person opened it
+    with their own access. (So a renamed person is a new requester, for the page as for their issues.) The server's account opens every key's door issue, so the opener is the same for
     all of them and the key line alone tells keys apart; the opener only separates the door's issues from copies, so
     a typed key line is charged to whoever typed it. An issue that cannot be read: NOT_KNOWN."""
     if not isinstance(issue, dict) or not isinstance(issue.get("body", ""), (str, type(None))):
@@ -328,8 +330,27 @@ def requester(issue: dict | None) -> str:
     login = login.lower().removesuffix("[bot]")
     if not came_through_door(issue):
         return login
-    keys = [m.group(1) for line in head_block(issue.get("body") or "") for m in [KEY_SEEN.fullmatch(line)] if m]
+    block = head_block(issue.get("body") or "")
+    keys = [m.group(1) for line in block for m in [KEY_SEEN.fullmatch(line)] if m]
+    if not keys and block.count(KIND_LINE.format(kind="person")) == 1:
+        return login                 # sent from the Request page by a person, with their own access: the opener is the person
     return f"{login}#{keys[0]}" if len(keys) == 1 else f"{login}#door"
+
+
+DOOR_RECORD = "<!-- factory-door-request merges={how} -->"     # in a built pull request's body: it was built from a door request, and who merges it
+DOOR_RECORD_SEEN = re.compile(r"<!-- factory-door-request merges=(person|itself) -->")
+
+
+def door_recorded(pr: dict | None) -> str | None:
+    """What the builder recorded in a built pull request's body when it opened it (builder.describe): "person" or
+    "itself" for a change built from a door request, from its fixed place only: the line just before the requester
+    mark at the end, or the last line where there is no requester mark. None otherwise (not a door request, or a
+    change built before 0.127.0). The issue's opener cannot edit the pull request, so this holds whatever they edit."""
+    lines = [line for line in str((pr or {}).get("body") or "").replace("\r\n", "\n").split("\n") if line.strip()]
+    if lines and REQUESTER_SEEN.fullmatch(lines[-1]):
+        lines = lines[:-1]
+    found = DOOR_RECORD_SEEN.fullmatch(lines[-1]) if lines else None
+    return found.group(1) if found else None
 
 
 def requester_marked(pr: dict | None) -> str | None:
@@ -496,12 +517,51 @@ def unedited_by(gh):
     return unedited
 
 
-def may_start(issue: dict, hopper: dict, builder: dict, writes, unedited=None) -> tuple[bool, str]:
+EVENTS_READ = 1000              # an issue's events read at most, to find who last gave it the go-ahead (label_giver)
+
+
+def label_giver(gh):
+    """`gave(number, label)`: the login that last put `label` on issue `number`, from the issue's own events (GitHub's
+    record, which nobody can edit), or None when there is none or they cannot be read."""
+    def gave(number: int, label: str) -> str | None:
+        try:
+            events = gh.pages(f"issues/{int(number)}/events", EVENTS_READ)
+        except Exception:                                # noqa: BLE001  not known: nobody is taken to have given it
+            return None
+        last = None
+        for e in events if isinstance(events, list) else []:
+            if isinstance(e, dict) and e.get("event") == "labeled" and str(((e.get("label") or {}).get("name")) or "").lower() == label.lower():
+                last = (e.get("actor") or {}).get("login")
+        return last if isinstance(last, str) and LOGIN.fullmatch(last) else None
+    return gave
+
+
+def vouched(issue: dict, go: str, writes, gave=None) -> bool:
+    """Does somebody who may write stand behind this issue now? Its opener (the factory's own account, or one who may
+    still write); or, when it carries the go-ahead label `go`, somebody else who may write, who put that label on
+    last (`gave`, asked only in that case). Read from GitHub's own record alone: nothing in the issue's body, which
+    its opener can edit, decides it. A person who lost the right to write cannot have their words built, whatever
+    they edit; a stranger's issue a person gave the go-ahead stands as it did."""
+    opener = (issue.get("user") or {}).get("login")
+    if own(issue) or (writes and writes(opener)):
+        return True
+    if not (go and go.lower() in _labels(issue)) or gave is None or type(issue.get("number")) is not int:
+        return False
+    giver = gave(issue["number"], go)
+    return bool(giver) and giver.lower() != str(opener or "").lower() and bool(writes and writes(giver))
+
+
+def may_start(issue: dict, hopper: dict, builder: dict, writes, unedited=None, gave=None) -> tuple[bool, str]:
     """May the builder start on this item without anybody handing it over? (yes or no, why). The whole rule is in
     the module's notes. `writes(login)` says whether that account may write to the repository; `unedited(number)`
     whether an issue was never edited (unedited_by), asked only for what looks like the factory's own request for
-    lessons."""
+    lessons; `gave(number, label)` who last put a label on (label_giver), asked only for an issue with the go-ahead
+    whose opener may not write."""
     if builder["go"] and builder["go"].lower() in _labels(issue):
+        # The go-ahead counts only while somebody who may write stands behind it (vouched): the opener, or whoever
+        # else put the label on. Never by anything in the body, which the opener can edit.
+        if not vouched(issue, builder["go"], writes, gave):
+            return False, "its go-ahead label was put on by whoever opened it, who may not write to this repository, so it waits for a person"
         return True, "a person gave it the go-ahead"
     if came_through_door(issue):
         return False, "it came in through the request door, so it waits for a person's go-ahead"
@@ -655,7 +715,7 @@ def last_served(gh, repo: str) -> dict[str, str]:
 
 
 def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: list[dict], merged: list[dict], landed: dict,
-           lines: dict | None = None, writes=None, unedited=None, review: str = "none", tested: bool = False) -> dict:
+           lines: dict | None = None, writes=None, unedited=None, review: str = "none", tested: bool = False, gave=None) -> dict:
     """What is waiting in each hopper, what is in the bin, and how long requests took.
 
     Each waiting item says whether the builder may start on it (`start`: True or False, and `why`), or that it
@@ -771,7 +831,7 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         return known[login]
 
     def waits(issue: dict, hopper: dict) -> dict:
-        start, why = may_start(issue, hopper, builder, writer, unedited)
+        start, why = may_start(issue, hopper, builder, writer, unedited, gave)
         who = requester(issue)
         return _item(issue, start=start, why=why, building=being_built.get(issue["number"]), requester=who,
                      **({"held": held[who]["why"]} if who in held else {}), **({"door": True} if came_through_door(issue) else {}))

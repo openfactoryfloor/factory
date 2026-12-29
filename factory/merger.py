@@ -282,15 +282,21 @@ class Merger:
         item = hoppers.built_for(pr, self.gh.repo)
         if item is None:
             return ""
-        try:
-            issue = self.gh.get(f"issues/{item}")
-        except SAFE:
-            issue = None
-        if not isinstance(issue, dict) or issue.get("state") not in ("open", "closed") or not isinstance(issue.get("body", ""), (str, type(None))):
-            return f"the request it was built for, #{item}, could not be read, so whether a person must merge it is not known: a person merges it"
-        if not hoppers.merges_itself(issue):
-            return f"it was built from a request filed at the request door (#{item}) whose key leaves merging to a person"
-        if hoppers.came_through_door(issue):
+        # First what the builder recorded on the pull request when it opened it (0.127.0), which the request's opener
+        # cannot edit; for a change built before, the issue as it reads now, which holds wherever it cannot be read.
+        recorded = hoppers.door_recorded(pr)
+        if recorded == "person":
+            return f"it was built from a request filed at the request door (#{item}) that leaves merging to a person"
+        if recorded is None:
+            try:
+                issue = self.gh.get(f"issues/{item}")
+            except SAFE:
+                issue = None
+            if not isinstance(issue, dict) or issue.get("state") not in ("open", "closed") or not isinstance(issue.get("body", ""), (str, type(None))):
+                return f"the request it was built for, #{item}, could not be read, so whether a person must merge it is not known: a person merges it"
+            if not hoppers.merges_itself(issue):
+                return f"it was built from a request filed at the request door (#{item}) whose key leaves merging to a person"
+        if recorded is not None or hoppers.came_through_door(issue):
             # Whatever the key says: a change built from a door request that changes the README or CONTRIBUTING waits for
             # a person, who reads it before it steers any later build. Decided from the files GitHub says it changes.
             try:

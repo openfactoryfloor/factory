@@ -1,0 +1,562 @@
+"""The Request page (intake.Page, and its routes in app.py): a person sends a request in their own words, with their own
+GitHub access, and sees where their requests stand. Offline: GitHub is made up, and every call goes over the made-up
+wire (test_builder.Wire), so an address GitHub would refuse fails here too."""
+import datetime
+import http.client
+import http.server
+import io
+import json
+import threading
+import unittest
+import urllib.parse
+from unittest import mock
+
+from factory import app, config, decide, hoppers, intake, review_gate
+import made_up_http as httperror
+from test_builder import Answer, Wire
+from test_events import RULES
+
+PROJECT = "example/shop"
+NOW = datetime.datetime(2026, 1, 15, 12, 0, tzinfo=datetime.timezone.utc).timestamp()
+ME = {"login": "alice", "name": None, "id": 7}
+ASKED = RULES + """
+hoppers:
+  - id: requests
+    label: request
+    pick_up: agent
+bin:
+  label: factory-bin
+builder:
+  go: factory-go
+"""
+WORKFLOW = 'name: factory-builder\non:\n  schedule:\n    - cron: "53 6 * * *"\n  workflow_dispatch:\n    inputs:\n      item:\n        default: ""\n'
+FREE = {"stopped": "", "full": "", "held": {}}
+
+
+def stamp(seconds_ago: float) -> str:
+    return datetime.datetime.fromtimestamp(NOW - seconds_ago, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Shop:
+    """The made-up GitHub behind the wire: one repository, its issues, and what was written to it."""
+
+    repo = PROJECT
+
+    def __init__(self, push=True, archived=False, workflow=WORKFLOW, create_fails=None, dispatch_fails=None, keeps_labels=True):
+        self.push, self.archived, self.workflow = push, archived, workflow
+        self.create_fails, self.dispatch_fails, self.keeps_labels = create_fails, dispatch_fails, keeps_labels
+        self.issues, self.wrote, self.dispatched = {}, [], []
+
+    def issue(self, number, title="Old one", author=ME, ago=3600, body=None, state="open", labels=("request", "factory-go"), pr=False, repo=PROJECT):
+        self.issues[number] = {"number": number, "title": title, "user": {"login": author["login"], "id": author["id"], "type": "User"},
+                               "created_at": stamp(ago), "state": state, "state_reason": None, "labels": [{"name": n} for n in labels],
+                               "body": body if body is not None else hoppers.DOOR + "\n" + hoppers.KIND_LINE.format(kind="person") + "\n\nwords\n",
+                               "repository_url": f"https://api.github.com/repos/{repo}", **({"pull_request": {}} if pr else {})}
+        return self.issues[number]
+
+    def get(self, path):
+        if path == "":
+            return {"full_name": PROJECT, "default_branch": "main", "archived": self.archived, "permissions": {"admin": False, "push": self.push, "pull": True}}
+        if path == "contents/.github/workflows/factory-builder.yml":
+            if self.workflow is None:
+                raise httperror.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))
+            return self.workflow.encode()
+        if path == "contents/factory.yml":
+            return ASKED.encode()
+        if path == "issues?creator=alice&state=all&sort=created&direction=desc&per_page=100":
+            return sorted(self.issues.values(), key=lambda i: i["created_at"], reverse=True)
+        if path.startswith("issues/") and path.split("/")[1].isdigit() and path.count("/") == 1:
+            if getattr(self, "unreadable", False):
+                raise httperror.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))      # (a 5xx would be asked again, slowly)
+            return self.issues[int(path.split("/")[1])]
+        if path.startswith("pulls?state=all&head=example:factory/item-") and path.endswith("&per_page=20"):
+            return []
+        if path == "pulls?state=all&sort=created&direction=desc&per_page=100":
+            return []
+        if path.startswith("actions/workflows/factory-builder.yml/runs?status=") and path.endswith("&per_page=20"):
+            return {"workflow_runs": []}
+        if path == "collaborators/alice/permission":
+            return {"permission": "write" if self.push else "read"}
+        raise AssertionError(path)
+
+    def write(self, method, path, body):
+        self.wrote.append((method, path, body))
+        if (method, path) == ("POST", "issues"):
+            if self.create_fails:
+                raise httperror.HTTPError(path, self.create_fails, "no", {}, io.BytesIO(b""))
+            number = 100 + len(self.issues)
+            made = self.issue(number, body["title"], ago=0, body=body["body"], labels=body["labels"] if self.keeps_labels else body["labels"][:1])
+            return {"number": made["number"]}
+        if (method, path) == ("POST", "actions/workflows/factory-builder.yml/dispatches"):
+            if self.dispatch_fails:
+                raise httperror.HTTPError(path, self.dispatch_fails, "no", {}, io.BytesIO(b""))
+            self.dispatched.append(body)
+            return None
+        if method == "PATCH" and path.startswith("issues/"):
+            self.issues[int(path.split("/")[1])].update(body)
+            return {}
+        if method == "DELETE" and path.startswith("issues/") and "/labels/" in path:
+            one = self.issues[int(path.split("/")[1])]
+            one["labels"] = [lb for lb in one["labels"] if lb["name"] != urllib.parse.unquote(path.rsplit("/", 1)[1])]
+            return []
+        if method == "POST" and path.endswith("/comments"):
+            return {"id": 1}
+        raise AssertionError((method, path))
+
+
+class Writing(Wire):
+    """The wire, which also takes writes (a send, a start, a cancel), and hands raw files back as they are."""
+
+    def __call__(self, req, timeout=None):
+        path = self.path(req)
+        if req.get_method() == "GET":
+            said = self.site.get(path)
+            return Answer(said if isinstance(said, bytes) else json.dumps(said).encode())
+        said = self.site.write(req.get_method(), path, json.loads(req.data) if req.data else None)
+        return Answer(b"" if said is None else json.dumps(said).encode())
+
+
+class History:
+    def __init__(self):
+        self.steps = []
+
+    def note(self, step):
+        self.steps.append(step)
+
+    def save(self):
+        pass
+
+
+class Floor:
+    """What the page's way asks of the app's Projects: the factory file and the kept history."""
+
+    def __init__(self):
+        self.histories = {PROJECT: History()}
+
+    def _config(self, project):
+        return config.parse(ASKED)
+
+
+class Sending(unittest.TestCase):
+    def setUp(self):
+        self.shop = Shop()
+        self.wire = Writing(self.shop)
+        patched = mock.patch("urllib.request.urlopen", self.wire)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.gh, self.floor = review_gate.GitHub(PROJECT, "t"), Floor()
+        self.page = intake.Page(PROJECT, clock=lambda: NOW)
+        self.limits = FREE
+        self.page._builder_limit = lambda gh, projects: self.limits
+
+    def send(self, title="Export orders as a spreadsheet", body="Add a button.\n@someone #12", me=ME):
+        return self.page.send(self.gh, self.floor, config.parse(ASKED), me, title, body)
+
+    def test_a_send_opens_one_issue_as_the_person_with_the_go_ahead_and_starts_the_builder_for_it(self):
+        said = self.send()
+        self.assertEqual((said["said"], said["started"], said["number"]), ("Sent. The builder has started on it.", True, 100))
+        made = [w for w in self.shop.wrote if w[:2] == ("POST", "issues")]
+        self.assertEqual(len(made), 1)
+        body = made[0][2]
+        self.assertEqual((body["title"], body["labels"]), ("Export orders as a spreadsheet", ["request", "factory-go"]))
+        self.assertEqual(hoppers.head_block(body["body"]), [hoppers.DOOR, hoppers.KIND_LINE.format(kind="person"), hoppers.MERGES_PERSON])
+        self.assertIn("> `@​someone #​12`", body["body"])                         # quoted as the door quotes: no mention, no link
+        self.assertNotIn("factory-request-key", body["body"])
+        self.assertEqual(self.shop.dispatched, [{"ref": "main", "inputs": {"item": "100"}}])     # named by its item
+        self.assertIn("https://api.github.com/repos/example/shop", self.wire.asked)            # the right to write, asked afresh
+        self.assertEqual(hoppers.requester(self.shop.issues[100]), "alice")                     # the person's own requests, as their issues
+        self.assertFalse(hoppers.merges_itself(self.shop.issues[100]))
+        self.assertEqual(self.floor.histories[PROJECT].steps[0]["step"], "requested")
+
+    def test_a_busy_builder_is_not_started_and_the_page_says_when_it_next_runs(self):
+        self.limits = {"stopped": "", "full": "as many items are in progress as at_once allows (1)", "held": {}}
+        said = self.send()
+        self.assertEqual(said["said"], "Sent. The builder is busy; yours starts when it is next free. It also runs by itself each day at about 06:53 UTC.")
+        self.assertEqual((said["started"], self.shop.dispatched), (False, []))
+        self.limits = {"stopped": "", "full": "", "held": {"alice": "no new request of this requester's is started while three are in the bin"}}
+        self.assertEqual((self.send("Another")["started"], self.shop.dispatched), (False, []))
+
+    def test_started_is_said_only_when_github_took_the_start(self):
+        self.shop.dispatch_fails = 403
+        said = self.send()
+        self.assertFalse(said["started"])
+        self.assertTrue(said["said"].startswith("Sent. The builder could not be started from here just now"))
+        self.limits = None
+        said = self.send("Another")
+        self.assertEqual((said["started"], self.shop.dispatched), (False, []))
+        self.assertTrue(said["said"].startswith("Sent. Whether the builder is free could not be read just now"))
+
+    def test_no_scheduled_time_is_said_where_the_schedule_is_not_a_plain_daily_or_hourly_one(self):
+        for text, said in ((WORKFLOW, "each day at about 06:53 UTC"), (WORKFLOW.replace("53 6 * * *", "23 * * * *"), "each hour, at about 23 minutes past"),
+                           (WORKFLOW.replace("53 6 * * *", "0 6 * * 1"), ""), ("on:\n  workflow_dispatch:\n", ""), ("{", ""),
+                           (WORKFLOW + '    - cron: "0 9 * * *"\n', "")):
+            with self.subTest(text):
+                found = intake.Page.next_run(text)
+                self.assertIn(said, found) if said else self.assertEqual(found, "")
+
+    def test_github_not_answering_the_opening_is_said_honestly_and_a_second_press_opens_nothing(self):
+        self.shop.create_fails = 502
+        said = self.send()
+        self.assertEqual(said["said"], "Sent, but we could not tell whether GitHub opened it: look under Your requests.")
+        self.assertTrue(said["not_known"])
+        self.shop.create_fails = None
+        again = self.send()
+        self.assertTrue(again["already"])
+        self.assertEqual(len([w for w in self.shop.wrote if w[:2] == ("POST", "issues")]), 1)
+
+    def test_a_refused_opening_sends_nothing_and_may_be_tried_again(self):
+        self.shop.create_fails = 422
+        with self.assertRaises(intake.PageRefused):
+            self.send()
+        self.shop.create_fails = None
+        self.assertEqual(self.send()["number"], 100)
+
+    def test_only_somebody_who_may_write_now_sends(self):
+        for shop, why in ((Shop(push=False), intake.NOT_WRITER), (Shop(archived=True), intake.PAGE_ARCHIVED)):
+            self.wire.site = shop
+            with self.subTest(why), self.assertRaises(intake.PageRefused) as said:
+                self.send()
+            self.assertEqual(str(said.exception), why)
+            self.assertEqual(shop.wrote, [])
+
+    def test_the_same_title_within_ten_minutes_is_already_sent_even_from_another_copy(self):
+        self.shop.issue(55, "Export orders as a spreadsheet", ago=300)          # sent from another copy of the floor: seen on GitHub
+        said = self.send()
+        self.assertEqual((said["already"], said["number"]), (True, 55))
+        self.shop.issues[55]["created_at"] = stamp(700)
+        self.assertEqual(self.send()["number"], 101)
+
+    def test_ten_a_day_counted_from_github_whatever_the_labels_open_or_closed(self):
+        for n in range(10):
+            self.shop.issue(10 + n, f"Old {n}", ago=3600 + n, labels=() if n % 2 else ("request",), state="closed" if n % 3 else "open")
+        with self.assertRaises(intake.PageRefused) as said:
+            self.send()
+        self.assertIn("10 requests", str(said.exception))
+        self.shop.issues[10]["created_at"] = stamp(86400 + 5)
+        self.assertEqual(self.send()["started"], True)
+
+    def test_what_is_not_the_persons_own_door_issue_does_not_count(self):
+        other = {"login": "alice", "id": 8}                                         # the same name, another account (a rename)
+        for n in range(10):
+            self.shop.issue(10 + n, f"Old {n}", author=other)
+        for n in range(5):
+            self.shop.issue(30 + n, f"Plain {n}", body="no mark here")
+            self.shop.issue(40 + n, f"Pull {n}", pr=True)
+            self.shop.issue(50 + n, f"Moved {n}", repo="example/elsewhere")
+        self.assertEqual(self.send()["started"], True)
+
+    def test_one_send_at_a_time(self):
+        self.page.sending.acquire()
+        try:
+            with self.assertRaises(intake.PageRefused):
+                self.send()
+        finally:
+            self.page.sending.release()
+        self.assertEqual(self.shop.wrote, [])
+
+    def test_what_the_door_refuses_the_page_refuses(self):
+        for title, body in (("", "x"), ("x" * 201, ""), ("Fine", "y" * (intake.BODY + 1)), (3, ""), ("Fine", 4)):
+            with self.subTest(title=str(title)[:10]), self.assertRaises(intake.PageRefused):
+                self.send(title, body)
+        self.assertEqual(self.shop.wrote, [])
+
+    def test_a_read_back_that_fails_outright_is_said_as_that(self):
+        self.shop.unreadable = True
+        said = self.send()
+        self.assertEqual((said["started"], self.shop.dispatched), (False, []))
+        self.assertIn("could not be read back", said["said"])
+        self.assertNotIn("did not keep", said["said"])
+
+    def test_a_label_github_did_not_keep_is_said_and_nothing_is_started(self):
+        self.shop.keeps_labels = False
+        said = self.send()
+        self.assertEqual((said["started"], self.shop.dispatched), (False, []))
+        self.assertIn("did not keep its go-ahead label", said["said"])
+
+
+class Missing(unittest.TestCase):
+    """A project without what the page needs: one line, and nothing is sent. No setting is made up."""
+
+    def test_each_missing_part_is_named(self):
+        cases = {"a hopper with id `requests` and `pick_up: agent`": ASKED.replace("id: requests", "id: asks"),
+                 "`pick_up: agent`": ASKED.replace("    pick_up: agent\n", ""),
+                 "a go-ahead label": ASKED.replace("builder:\n  go: factory-go\n", ""),
+                 "the bin's label": ASKED.replace("bin:\n  label: factory-bin\n", "")}
+        for missing, text in cases.items():
+            with self.subTest(missing):
+                hopper, _, why = intake.Page.setup(config.parse(text))
+                self.assertIsNone(hopper)
+                self.assertIn(missing, why)
+        self.assertEqual(intake.Page.setup(config.parse(ASKED))[2], "")
+
+    def test_no_builder_workflow(self):
+        shop = Shop(workflow=None)
+        with mock.patch("urllib.request.urlopen", Writing(shop)):
+            gh, page = review_gate.GitHub(PROJECT, "t"), intake.Page(PROJECT, clock=lambda: NOW)
+            said = page.listing(gh, Floor(), config.parse(ASKED), ME)
+            self.assertEqual((said["ready"], said["requests"]), (False, []))
+            self.assertIn(".github/workflows/factory-builder.yml", said["why"])
+            with self.assertRaises(intake.PageRefused):
+                page.send(gh, Floor(), config.parse(ASKED), ME, "A title", "")
+        self.assertEqual(shop.wrote, [])
+
+
+class YourRequests(unittest.TestCase):
+    def setUp(self):
+        self.shop = Shop()
+        patched = mock.patch("urllib.request.urlopen", Writing(self.shop))
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.gh, self.page = review_gate.GitHub(PROJECT, "t"), intake.Page(PROJECT, clock=lambda: NOW)
+        self.page._builder_limit = lambda gh, projects: FREE
+
+    def test_only_the_persons_own_with_where_each_stands(self):
+        self.shop.issue(20, "Waiting", ago=600)
+        self.shop.issue(21, "Dropped", ago=500, state="closed")
+        self.shop.issues[21]["state_reason"] = "not_planned"
+        self.shop.issue(22, "Finished", ago=400, state="closed")
+        self.shop.issues[22]["state_reason"] = "completed"
+        self.shop.issue(23, "Somebody else's", author={"login": "alice", "id": 99})
+        self.shop.issue(24, "Plain issue", body="no mark")
+        said = self.page.listing(self.gh, Floor(), config.parse(ASKED), ME)
+        self.assertEqual([(r["number"], r["status"], r["may_cancel"]) for r in said["requests"]],
+                         [(22, "done", False), (21, "cancelled", False), (20, "asked", True)])
+        self.assertEqual((said["ready"], said["may"], said["today"], said["per_day"]), (True, True, 3, 10))
+        self.assertEqual(said["requests"][2]["url"], "https://github.com/example/shop/issues/20")
+
+    def test_a_list_of_five_asks_github_the_same_few_times_whatever_is_in_it(self):
+        for n in range(7):
+            self.shop.issue(20 + n, f"Waiting {n}", ago=600 - n)
+        wire = Writing(self.shop)
+        with mock.patch("urllib.request.urlopen", wire):
+            said = self.page.listing(self.gh, Floor(), config.parse(ASKED), ME)
+        self.assertEqual(len(said["requests"]), 5)
+        self.assertEqual(sorted(u.replace("https://api.github.com/repos/example/shop", "") for u in wire.asked), sorted([
+            "", "/contents/.github/workflows/factory-builder.yml", "/issues?creator=alice&state=all&sort=created&direction=desc&per_page=100",
+            "/pulls?state=all&sort=created&direction=desc&per_page=100", "/actions/workflows/factory-builder.yml/runs?status=in_progress&per_page=20",
+            "/actions/workflows/factory-builder.yml/runs?status=queued&per_page=20", "/collaborators/alice/permission"]))
+        self.assertTrue(all(r["status"] == "asked" for r in said["requests"]))
+
+    def test_somebody_who_may_not_write_sees_why_and_may_cancel_nothing(self):
+        self.shop.push = False
+        self.shop.issue(20, "Waiting")
+        said = self.page.listing(self.gh, Floor(), config.parse(ASKED), ME)
+        self.assertEqual((said["may"], said["why"], said["requests"][0]["may_cancel"]), (False, intake.NOT_WRITER, False))
+
+    def test_cancel_only_ones_own_and_only_while_one_may_write(self):
+        self.shop.issue(20, "Mine")
+        self.shop.issue(23, "Theirs", author={"login": "bob", "id": 99})
+        with self.assertRaises(intake.PageRefused):
+            self.page.cancel(self.gh, config.parse(ASKED), ME, 23)
+        self.assertEqual(self.shop.wrote, [])
+        self.shop.push = False
+        with self.assertRaises(intake.PageRefused):
+            self.page.cancel(self.gh, config.parse(ASKED), ME, 20)
+        self.assertEqual(self.shop.wrote, [])
+        self.shop.push = True
+        said = self.page.cancel(self.gh, config.parse(ASKED), ME, 20)
+        self.assertEqual(said["status"], "cancelled")
+        self.assertEqual((self.shop.issues[20]["state"], self.shop.issues[20]["state_reason"]), ("closed", "not_planned"))
+        self.assertNotIn("factory-go", hoppers._labels(self.shop.issues[20]))
+
+
+class WhoseAndWhetherItStarts(unittest.TestCase):
+    """The two rules the page leans on, in hoppers: whose request it is, and that the go-ahead holds only while its opener may write."""
+
+    def door(self, *lines, login="alice"):
+        return {"number": 3, "user": {"login": login}, "body": "\n".join([hoppers.DOOR, *lines, "words"]), "labels": [{"name": "factory-go"}]}
+
+    def test_whose(self):
+        person = hoppers.KIND_LINE.format(kind="person")
+        self.assertEqual(hoppers.requester(self.door(person)), "alice")
+        self.assertEqual(hoppers.requester(self.door(person, hoppers.KEY_LINE.format(key="a" * 16))), "alice#" + "a" * 16)
+        self.assertEqual(hoppers.requester(self.door(person, person)), "alice#door")
+        self.assertEqual(hoppers.requester(self.door(hoppers.KIND_LINE.format(kind="own"))), "alice#door")
+        self.assertEqual(hoppers.requester_words("alice"), "requests opened by alice")
+
+    def test_the_go_ahead_counts_only_while_somebody_who_may_write_stands_behind_it(self):
+        """Mark or no mark, and whatever the merges line says: a former writer's own go-ahead does not start it; one
+        somebody else who may write put on does; the factory's own issues as before."""
+        hopper, builder = {"id": "requests", "label": "request", "pick_up": "agent"}, {"go": "factory-go"}
+        person = hoppers.KIND_LINE.format(kind="person")
+        forms = {"as sent": self.door(person, hoppers.MERGES_PERSON), "the mark deleted": {**self.door(), "body": "words, rewritten"},
+                 "the line changed": self.door(person, hoppers.MERGES_ITSELF)}
+        writes = lambda login: login == "bob"                    # noqa: E731  alice has lost the right to write; bob has it
+        for name, issue in forms.items():
+            with self.subTest(name):
+                self.assertEqual(hoppers.may_start(issue, hopper, builder, lambda login: True), (True, "a person gave it the go-ahead"))
+                start, why = hoppers.may_start(issue, hopper, builder, writes, gave=lambda n, label: "alice")
+                self.assertFalse(start)
+                self.assertIn("may not write", why)
+                self.assertFalse(hoppers.may_start(issue, hopper, builder, writes)[0])                       # who gave it not known: it waits
+                self.assertFalse(hoppers.may_start(issue, hopper, builder, writes, gave=lambda n, label: "carol")[0])     # carol may not write
+                self.assertTrue(hoppers.may_start(issue, hopper, builder, writes, gave=lambda n, label: "bob")[0])        # a writer gave it
+        bot = {**forms["as sent"], "user": {"login": "github-actions[bot]", "type": "Bot"}}
+        self.assertTrue(hoppers.may_start(bot, hopper, builder, lambda login: False)[0])
+
+    def test_who_gave_it_is_read_from_the_issues_own_events_the_last_time_it_was_put_on(self):
+        class Events:
+            def __init__(self, events):
+                self.events, self.asked = events, []
+
+            def pages(self, path, limit):
+                self.asked.append(path)
+                if isinstance(self.events, Exception):
+                    raise self.events
+                return self.events
+        put = lambda who, name="factory-go", event="labeled": {"event": event, "label": {"name": name}, "actor": {"login": who}}      # noqa: E731
+        gh = Events([put("bob"), put("alice", "other"), put("alice", "factory-go", "unlabeled"), put("alice", "Factory-Go")])
+        self.assertEqual(hoppers.label_giver(gh)(3, "factory-go"), "alice")
+        self.assertEqual(gh.asked, ["issues/3/events"])
+        self.assertIsNone(hoppers.label_giver(Events([put("bob", "other")]))(3, "factory-go"))
+        self.assertIsNone(hoppers.label_giver(Events(OSError("down")))(3, "factory-go"))
+        self.assertIsNone(hoppers.label_giver(Events([put("not a login!")]))(3, "factory-go"))
+
+    def test_a_former_writers_change_is_not_built_again_after_a_send_back(self):
+        from factory import builder as building
+        import test_builder as tb
+        for giver, revised in (("alice", False), ("bob", True)):
+            with self.subTest(giver=giver):
+                shop = tb.Again(tb.built_pr(), failed=["tests"])
+                shop.open_issues = [{**tb.BUG, "user": {"login": "mallory", "type": "User"}, "labels": [{"name": "bug"}, {"name": "factory-go"}]}]
+                gets = shop.get
+                shop.get = lambda path, gets=gets: {"permission": "write" if path.split("/")[1] == "bob" else "read"} if path.startswith("collaborators/") else gets(path)
+                pages = shop.pages
+                shop.pages = lambda path, limit, pages=pages, giver=giver: [{"event": "labeled", "label": {"name": "factory-go"}, "actor": {"login": giver}}] \
+                    if path == "issues/3/events" else pages(path, limit)
+                found = building.revisable(shop, tb.CFG, tb.built_pr())
+                self.assertEqual(found is not None, revised)
+
+
+# ── the routes ──────────────────────────────────────────────────────────────────────────────────────────────────────
+class Person:
+    """A signed-in person's Projects, as the routes see it: what was asked of it."""
+
+    def __init__(self):
+        self.asked = []
+
+    def send_request(self, name, asked):
+        self.asked.append(("send", name, asked))
+        return {"said": "Sent. The builder has started on it.", "started": True, "number": 100}
+
+    def cancel_request(self, name, number):
+        self.asked.append(("cancel", name, number))
+        return {"status": "cancelled"}
+
+    def my_requests(self, name):
+        self.asked.append(("mine", name))
+        return {"ready": True, "requests": []}
+
+
+class SignedIn:
+    """Sign-ins as the handler sees them: the cookie `good` is somebody's."""
+
+    one_click, let_in = False, ""
+
+    def __init__(self, person):
+        self.person = person
+
+    def projects_for(self, sid):
+        return self.person if sid == "good" else None
+
+
+class Routes(unittest.TestCase):
+    def setUp(self):
+        self.person = Person()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), app.handler(None, b"<p>the page</p>", SignedIn(self.person), app.Site()))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+        self.own = {"Host": f"127.0.0.1:{self.port}", "Origin": f"http://127.0.0.1:{self.port}", "X-Factory": "decide",
+                    "Content-Type": "application/json", "Cookie": "factory_session=good"}
+
+    def ask(self, method, path, headers, body=b""):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(method, path, body=body if method == "POST" else None, headers=headers)
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read() or b"null")
+        finally:
+            conn.close()
+
+    def test_each_route_refuses_without_each_check(self):
+        sent = json.dumps({"title": "A title", "body": "x" * 9000}).encode()       # larger than the deciding routes take
+        for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel"):
+            for missing, code in (("Origin", 403), ("X-Factory", 403), ("Content-Type", 403), ("Cookie", 401)):
+                with self.subTest(path=path, without=missing):
+                    self.assertEqual(self.ask("POST", path, {k: v for k, v in self.own.items() if k != missing}, sent)[0], code)
+            for wrong, value in (("Origin", "https://evil.example"), ("Origin", f"https://127.0.0.1:{self.port}"), ("Host", "evil.example"),
+                                 ("Content-Type", "text/plain"), ("X-Factory", "look"), ("Cookie", "factory_session=bad")):
+                with self.subTest(path=path, wrong=wrong):
+                    self.assertIn(self.ask("POST", path, {**self.own, wrong: value}, sent)[0], (401, 403))
+        self.assertEqual(self.person.asked, [])                                     # nothing reached the person's Projects
+
+    def test_past_the_checks_a_whole_brief_is_read(self):
+        brief = "line\n" * 7000
+        code, said = self.ask("POST", f"/api/v1/projects/{PROJECT}/my-requests", self.own, json.dumps({"title": "A title", "body": brief}).encode())
+        self.assertEqual((code, said["started"]), (200, True))
+        self.assertEqual(self.person.asked, [("send", PROJECT, {"title": "A title", "body": brief})])
+        self.assertEqual(self.ask("POST", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel", self.own, b"{}"), (200, {"status": "cancelled"}))
+        self.assertEqual(self.person.asked[-1], ("cancel", PROJECT, 31))
+
+    def test_a_body_larger_than_the_doors_is_refused_before_it_is_read(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.putrequest("POST", f"/api/v1/projects/{PROJECT}/my-requests", skip_host=True)
+            for k, v in {**self.own, "Content-Length": str(intake.LARGEST + 1)}.items():
+                conn.putheader(k, v)
+            conn.endheaders()
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 413)
+            resp.read()
+        finally:
+            conn.close()
+        self.assertEqual(self.person.asked, [])
+
+    def test_the_reading_is_a_get_behind_the_sign_in(self):
+        path = f"/api/v1/projects/{PROJECT}/my-requests"
+        self.assertEqual(self.ask("GET", path, {"Host": self.own["Host"]})[0], 401)
+        self.assertEqual(self.ask("GET", path, {"Host": self.own["Host"], "Cookie": "factory_session=good"}), (200, {"ready": True, "requests": []}))
+
+    def test_the_pages_paths_are_never_the_key_doors_and_the_key_doors_are_never_the_pages(self):
+        for path in (f"/api/v1/projects/{PROJECT}/my-requests", f"/api/v1/projects/{PROJECT}/my-requests/31/cancel"):
+            self.assertIsNone(app.REQUESTS.fullmatch(path))
+            self.assertIsNone(app.JOB.fullmatch(path))
+            self.assertTrue(app.ASKS.fullmatch(path))
+        for path in (f"/api/v1/projects/{PROJECT}/requests", f"/api/v1/projects/{PROJECT}/requests/31/cancel", f"/api/v1/projects/{PROJECT}/my-requests/31",
+                     f"/api/v1/projects/{PROJECT}/my-requests/0/cancel"):
+            self.assertIsNone(app.ASKS.fullmatch(path), path)
+
+
+class ThroughTheApp(unittest.TestCase):
+    """The floor's own Projects, end to end over the wire: deciding must be allowed, and the person known by number."""
+
+    def floor(self, deciding=True, who=ME):
+        return app.Projects({PROJECT: "t"}, hub=lambda name, token: review_gate.GitHub(name, token), whoami=lambda: who, deciding=deciding,
+                            histories=lambda name: History())
+
+    def test_a_floor_that_only_looks_sends_nothing(self):
+        shop = Shop()
+        with mock.patch("urllib.request.urlopen", Writing(shop)):
+            looking = self.floor(deciding=False)
+            self.assertFalse(looking.my_requests(PROJECT)["ready"])
+            with self.assertRaises(decide.Refused):
+                looking.send_request(PROJECT, {"title": "A title"})
+            with self.assertRaises(app.CannotAnswer):
+                self.floor(who={"login": "alice", "name": None}).send_request(PROJECT, {"title": "A title"})
+        self.assertEqual(shop.wrote, [])
+
+    def test_a_send_through_the_floor(self):
+        shop = Shop()
+        with mock.patch("urllib.request.urlopen", Writing(shop)):
+            floor = self.floor()
+            floor._page(PROJECT)._builder_limit = lambda gh, projects: FREE
+            said = floor.send_request(PROJECT, {"title": "A title", "body": "Do it."})
+            self.assertEqual((said["started"], shop.dispatched), (True, [{"ref": "main", "inputs": {"item": "100"}}]))
+            self.assertEqual([r["number"] for r in floor.my_requests(PROJECT)["requests"]], [100])
+            self.assertEqual(floor.cancel_request(PROJECT, 100)["status"], "cancelled")
+
+
+if __name__ == "__main__":
+    unittest.main()

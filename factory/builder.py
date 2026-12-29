@@ -240,7 +240,7 @@ def pick(gh, cfg: dict, now: datetime.datetime, only: int | None = None, limits:
     changes = [status.as_open(p, own.get(p["number"], []), gh.repo) if p in built and limits else
                {"number": p.get("number"), "item": hoppers.built_for(p, gh.repo)} for p in pulls]
     found = hoppers.gather(gh, wanted, now, stamp, changes, [], {}, None, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh),
-                           review=hoppers.reviewed_by(cfg), tested=hoppers.tested_by(cfg))
+                           review=hoppers.reviewed_by(cfg), tested=hoppers.tested_by(cfg), gave=hoppers.label_giver(gh))
     said = limits_said(found["builder"])
     doing, most = found["builder"]["in_progress"], found["builder"]["at_once"]
     if limits and said["stopped"]:
@@ -382,10 +382,20 @@ def guidance(path: str, cfg: dict | None = None) -> bool:
     return hoppers.agent_file(path, cfg)
 
 
-def door_item(issue) -> bool:
+def door_record(issue) -> str | None:
+    """What a built pull request records for a door request (hoppers.DOOR_RECORD): "person" unless its issue says
+    exactly "merges itself"; None for an issue that did not come through the door."""
+    if not hoppers.came_through_door(issue):
+        return None
+    return "itself" if hoppers.merges_itself(issue) else "person"
+
+
+def door_item(issue, pr: dict | None = None) -> bool:
     """Is this item one whose built change keeps off the guidance (`guidance`)? One that came through the request door,
-    or one whose issue could not be read: not known, so taken as one."""
-    return not isinstance(issue, dict) or not isinstance(issue.get("body", ""), (str, type(None))) or hoppers.came_through_door(issue)
+    or one whose issue could not be read: not known, so taken as one; or one whose pull request recorded that it did
+    when it was built (`pr`, hoppers.door_recorded), whatever its issue says now."""
+    return not isinstance(issue, dict) or not isinstance(issue.get("body", ""), (str, type(None))) or hoppers.came_through_door(issue) \
+        or hoppers.door_recorded(pr) is not None
 
 
 def staged(work: str, run=subprocess.run, lessons: str | None = None, only: str | None = None, guarded: dict | None = None) -> tuple[str | None, str]:
@@ -460,6 +470,9 @@ def revisable(gh, cfg: dict, listed: dict, reasons=None, issue_too: bool = True)
         issue = gh.get(f"issues/{item}") if issue_too else None       # (for the builds its key allows)
     except (urllib.error.URLError, OSError, ValueError):
         return None
+    if issue_too and not (isinstance(issue, dict) and hoppers.vouched(issue, str(((hoppers.settings(cfg) or {}).get("builder") or {}).get("go") or ""),
+                                                                    lambda login: reviewer.can_write(gh, login), hoppers.label_giver(gh))):
+        return None                  # nobody who may write stands behind its request now: its words are not built again
     commits, allowed = pr.get("commits") or 0, hoppers.builds_allowed(issue, the_bin["sent_back"])
     if commits >= allowed:
         if commits < the_bin["sent_back"] and (reasons or sent_back)(gh, cfg, pr):
@@ -592,7 +605,7 @@ def _build(gh, environ, work, cfg, model, only, now, call, run, fetch, again) ->
         issue = gh.get(f"issues/{again['item']}")
         if too_long(issue):
             return {"action": "stuck", "pr": number, "item": again["item"], "kind": "too-long", "said": ""}
-        done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run, cfg, hopper_now(gh, cfg, issue, again["item"]), door_item(issue))
+        done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run, cfg, hopper_now(gh, cfg, issue, again["item"]), door_item(issue, pr))
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}
         if "kind" in done:
@@ -679,7 +692,7 @@ def _check_result(result) -> dict:
             "summary": [reviewer.tidy(s, 300) for s in result["summary"][:10]], "untested": reviewer.tidy(result["untested"], 300), **again}
 
 
-def describe(result: dict, who: str | None = None) -> str:
+def describe(result: dict, who: str | None = None, door: str | None = None) -> str:
     """The pull request's description. The first line is GitHub's own closing words; the model's sentences are
     quoted in code spans, where nothing in them is acted on."""
     quote = lambda words: [f"> `{reviewer.clean_code(w, 300)}`" for w in words if w]      # noqa: E731
@@ -690,7 +703,9 @@ def describe(result: dict, who: str | None = None) -> str:
         lines += ["What it says it did (its own words):", *quote(result["summary"]), ""]
     if result["untested"]:
         lines += ["What it says it could not check:", *quote([result["untested"]]), ""]
-    return "\n".join(lines + [MARK % result["item"], *([hoppers.REQUESTER_MARK.format(who=who)] if who else [])]) + "\n"
+    # Last, after everything quoted: for a door request, who merges it (hoppers.door_recorded), then whose request it is.
+    return "\n".join(lines + [MARK % result["item"], *([hoppers.DOOR_RECORD.format(how=door)] if door in ("person", "itself") else []),
+                              *([hoppers.REQUESTER_MARK.format(who=who)] if who else [])]) + "\n"
 
 
 def to_the_bin(gh, number: int, label: str, kind: str, said: str, cfg: dict | None = None, who: str | None = None) -> str:
@@ -790,7 +805,7 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
         return f"Item #{number} was closed while it was being built: nothing recorded."
     git(work, "push", "-q", "origin", f"HEAD:refs/heads/{name}", run=run)
     try:
-        made = json.loads((opener or gh)._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result, hoppers.requester(picked["item"]))}))
+        made = json.loads((opener or gh)._request("POST", "pulls", {"title": title, "head": name, "base": branch, "body": describe(result, hoppers.requester(picked["item"]), door_record(picked["item"]))}))
     except urllib.error.HTTPError as e:
         # The branch would otherwise be left behind and read, next run, as a change that was built and not accepted.
         gh._request("DELETE", f"git/refs/heads/{name}")
@@ -924,7 +939,7 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
         item_issue = gh.get(f"issues/{result['item']}")
     except (urllib.error.URLError, OSError, ValueError):
         item_issue = None                # not to be read: taken as a door item, so the guidance is kept off too
-    wrong, _ = staged(work, run, kept_from_builds(cfg, now), only_lessons(cfg, now), cfg if door_item(item_issue) else None)
+    wrong, _ = staged(work, run, kept_from_builds(cfg, now), only_lessons(cfg, now), cfg if door_item(item_issue, pr) else None)
     if wrong:
         return stuck(wrong, "")
     git(work, *BOT, "commit", "-q", "-m", f"{result['title'] or 'Put right what the review found'}\n\nA new version after pull request #{number} was sent back.\nBuilt by the factory's builder.", run=run)

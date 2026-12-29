@@ -245,7 +245,16 @@ ALICE, MALLORY = {"login": "alice", "type": "User"}, {"login": "mallory", "type"
 
 
 class Ruled(Shop):
-    """A shop where alice may write and nobody else may."""
+    """A shop where alice may write and nobody else may, and every label was put on by `giver` (alice, unless said)."""
+
+    giver = "alice"
+
+    def pages(self, path, limit):
+        if path.startswith("issues/") and path.endswith("/events") and path.split("/")[1].isdigit():
+            self.asked.append(path)
+            found = next((i for i in self.open_issues if isinstance(i, dict) and i.get("number") == int(path.split("/")[1])), {})
+            return [{"event": "labeled", "label": {"name": lb["name"]}, "actor": {"login": self.giver}} for lb in found.get("labels") or []]
+        return super().pages(path, limit)
 
     def get(self, path):
         if path.startswith("collaborators/"):
@@ -277,7 +286,8 @@ class Rules(unittest.TestCase):
     def test_the_whole_rule(self):
         agent, person = {"pick_up": "agent"}, {"pick_up": "person"}
         builder, writes = {"at_once": 1, "go": "factory-go"}, lambda login: login == "alice"
-        ask = lambda i, h: hoppers.may_start(i, h, builder, writes)[0]      # noqa: E731
+        gave = lambda number, label: "alice"                                 # noqa: E731  (who put the go-ahead on: one of the project's own)
+        ask = lambda i, h: hoppers.may_start(i, h, builder, writes, gave=gave)[0]      # noqa: E731
         self.assertTrue(ask(issue(1, user=ALICE), agent))                      # one of the project's own people
         self.assertTrue(ask(issue(1), agent))                                  # the factory's own (a review's leftovers)
         self.assertFalse(ask(issue(1, user=MALLORY), agent))                   # anybody can open an issue
@@ -285,6 +295,9 @@ class Rules(unittest.TestCase):
         self.assertFalse(ask(issue(1, user=ALICE), person))                    # this hopper waits for a person
         self.assertTrue(ask(issue(1, user=MALLORY, labels=["Factory-Go"]), person))     # and a person has said go
         self.assertFalse(hoppers.may_start(issue(1, user=MALLORY, labels=["factory-go"]), agent, {"at_once": 1, "go": None}, writes)[0])
+        # The go-ahead counts only while somebody who may write stands behind it: mallory putting it on herself does not.
+        self.assertFalse(hoppers.may_start(issue(1, user=MALLORY, labels=["factory-go"]), person, builder, writes, gave=lambda n, label: "mallory")[0])
+        self.assertFalse(hoppers.may_start(issue(1, user=MALLORY, labels=["factory-go"]), person, builder, writes)[0])      # nobody to ask: it waits
 
     def test_the_report_says_what_may_start_what_waits_and_what_is_being_built(self):
         built = {**pull(50), "created_at": "2026-01-16T11:30:00Z", "head": {"sha": A, "ref": "factory/item-2", "repo": {"full_name": "example/shop"}}}

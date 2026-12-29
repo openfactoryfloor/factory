@@ -61,7 +61,7 @@ from . import __version__, config, cost, decide, describe, keep, kept, kms, revi
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
-ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history|access|cost)")
+ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history|access|cost|my-requests)")
 PAGE = pathlib.Path(__file__).with_name("app_page.html")
 # The fonts the page's Transit drawing is set in, shipped with the app (factory/fonts, each beside its licence) and
 # served by it at /fonts/NAME: these names and no others, so that no other file can ever be asked for this way. The
@@ -81,6 +81,9 @@ ACT = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>release|go
 BODY_SECONDS = 30                # time a keyed caller of the request door has to send its body
 REQUESTS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/?")      # the request door (intake.py), with --intake
 JOB = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/requests/(?P<number>[1-9][0-9]{0,8})(?P<cancel>/cancel)?/?")    # a request it filed
+# The Request page's own routes (intake.Page), a person's and never a key's: send one, or cancel one of theirs. Each is
+# a deciding route, matched only after the deciding checks and the sign-in, and only these read a body as large as a brief.
+ASKS = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/my-requests(?:/(?P<number>[1-9][0-9]{0,8})/cancel)?")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # A hosted server's own address: https, a name (not a bare number), nothing after it. The proxy in front holds the certificate.
 ADDRESS = re.compile(r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::\d{1,5})?)/?")
@@ -305,7 +308,8 @@ def not_served_link(address: str) -> str:
 
 
 def github_login(token: str, opener=urllib.request.urlopen) -> dict | None:
-    """Whose access this is, as GitHub names them: {"login", "name"}. None when GitHub will not say. One request."""
+    """Whose access this is, as GitHub names them: {"login", "name"}, and "id", the account's number, where GitHub gives it.
+    None when GitHub will not say. One request."""
     req = urllib.request.Request(f"{review_gate.API}/user", headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                                                                        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "factory"})
     try:
@@ -316,7 +320,8 @@ def github_login(token: str, opener=urllib.request.urlopen) -> dict | None:
             e.close()                                    # nothing of it is read: nothing is left open
         return None
     login = found.get("login") if isinstance(found, dict) else None
-    return {"login": login, "name": " ".join(str(found.get("name") or "").split())[:80] or None} if isinstance(login, str) and login else None
+    return {"login": login, "name": " ".join(str(found.get("name") or "").split())[:80] or None,
+            **({"id": found["id"]} if type(found.get("id")) is int else {})} if isinstance(login, str) and login else None
 
 
 # What a person's standing on the repository lets them do there, in GitHub's own terms. Deciding from the app
@@ -548,6 +553,7 @@ class Projects:
         # held beside the access answer, and the record's rules are applied to it every time the door asks
         # (`_still_let_in`), and its `decide` every time deciding is (`_decides`). None on the fixed list.
         self.entry_of, self.repository = entry_of, None
+        self.pages = {}              # project: the Request page's way for this person (intake.Page), made when first used
 
     def _entry(self):
         """(Listed.) The project's record as it is now: its Entry, or None when it is not served. CannotAnswer when
@@ -1026,6 +1032,65 @@ class Projects:
         self.histories[project].note({**note, "when": when, "by": (self.login() or {}).get("login")})
         self.histories[project].save()
         return {**done, "when": when}
+
+    # ── the Request page (intake.Page): with this person's own access, as deciding is ──────────────────────────
+    def _page(self, project: str):
+        from . import intake                             # loaded only when the Request page is used
+        with self.small:
+            if project not in self.pages:
+                self.pages[project] = intake.Page(project)
+            return self.pages[project]
+
+    def _asking(self, project: str) -> tuple:
+        """(the page's way for this project, its GitHub client, the factory file, who is asking) for the Request
+        page, or Refused: only where the app was started to decide and the person is known by their account's number."""
+        if project not in self.hubs:
+            raise NotFound(project)
+        if not self._decides():
+            raise decide.Refused("This floor was started to look only, so requests are not sent from it.")
+        me = self.login() or {}
+        if type(me.get("id")) is not int or not isinstance(me.get("login"), str):
+            raise CannotAnswer("Who you are on GitHub could not be told just now. Try again in a moment.")
+        return self._page(project), self.hubs[project], self._config(project), me
+
+    def my_requests(self, project: str) -> dict:
+        """The Request page's reading: whether requests can be sent from here, and the person's own, where each stands."""
+        from . import intake
+        if project not in self.hubs:
+            raise NotFound(project)
+        if not self._decides():
+            return {"ready": False, "why": "This floor was started to look only, so requests are not sent from it.", "requests": []}
+        page, gh, cfg, me = self._asking(project)
+        try:
+            return page.listing(gh, self, cfg, me)
+        except intake.PageRefused as e:
+            raise CannotAnswer(str(e)) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
+
+    def send_request(self, project: str, asked: dict) -> dict:
+        from . import intake
+        page, gh, cfg, me = self._asking(project)
+        try:
+            said = page.send(gh, self, cfg, me, asked.get("title"), asked.get("body", ""))
+        except intake.PageRefused as e:
+            raise decide.Refused(str(e)) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise decide.Refused("GitHub could not be read just now, so nothing was sent. Try again in a moment.") from e
+        self.prompt.add(project)                         # the floor reads again soon after, and shows the new request
+        return said
+
+    def cancel_request(self, project: str, number: int) -> dict:
+        from . import intake
+        page, gh, cfg, me = self._asking(project)
+        try:
+            said = page.cancel(gh, cfg, me, number)
+        except intake.PageRefused as e:
+            raise decide.Refused(str(e)) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise decide.Refused("GitHub could not be read just now, so nothing was cancelled. Try again in a moment.") from e
+        self.prompt.add(project)
+        return said
 
     def state(self, project: str) -> dict:
         report = self._report(project)
@@ -1825,7 +1890,7 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE) -> 
         if query == "watch=1" and route["what"] == "state":     # after a decision: read again behind, and hand out what there is
             projects.watch(name)
         # The cost is asked for by its own request alone (the page's "Cost"): nothing else works it out.
-        body = getattr(projects, {"cost": "what_it_cost"}.get(route["what"], route["what"]))(name)
+        body = getattr(projects, {"cost": "what_it_cost", "my-requests": "my_requests"}.get(route["what"], route["what"]))(name)
         if route["what"] == "describe":                    # whether this server takes requests through the door (docs/REQUESTS.md); nothing about keys
             body = {**body, "intake": "on" if getattr(projects, "intake", False) else "off"}
     except NotFound:
@@ -1865,6 +1930,35 @@ def act(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]
         return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
     except decide.NotKnown as e:
         return 409, {"error": str(e), "not_known": True}
+    except (decide.Refused, CannotAnswer) as e:
+        return 409, {"error": str(e)}
+
+
+def ask(projects: Projects, path: str, headers, body: bytes) -> tuple[int, dict]:
+    """(status, body) for a POST of the Request page (ASKS): send a request, or cancel one of the person's own."""
+    asker = who(headers)
+    if LOOK not in asker["may"]:
+        return 403, {"error": "You may not do this."}
+    route = ASKS.fullmatch(path)
+    if not route or not PROJECT.fullmatch(route["project"]):
+        return 404, {"error": "There is nothing at that address."}
+    try:
+        asked = json.loads(body.decode("utf-8")) if body else {}
+        if not isinstance(asked, dict):
+            raise ValueError
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return 400, {"error": "The request could not be read."}
+    name = route["project"]
+    try:
+        if isinstance(projects, Floors):
+            projects, name = projects.opened(name)
+        if route["number"]:
+            return 200, projects.cancel_request(name, int(route["number"]))
+        return 200, projects.send_request(name, asked)
+    except NotFound:
+        return 404, {"error": "This server does not answer for that project."}
+    except SignedOut as e:
+        return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
     except (decide.Refused, CannotAnswer) as e:
         return 409, {"error": str(e)}
 
@@ -2865,6 +2959,36 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                     code, body, more = 500, {"error": "Something went wrong here. Look on GitHub before asking again."}, ()
             self._send(code, "application/json; charset=utf-8", json.dumps(body).encode(), tuple(more))
 
+        def _ask(self, where: str, length: int) -> None:
+            """The Request page (`ask`): reached only past the deciding checks above. The sign-in is asked before
+            anything is read; then a body up to the door's own size (a brief), in the door's own time."""
+            from . import intake
+            if not 0 <= length <= intake.LARGEST:
+                self.close_connection = True             # its body is not read: nothing of it is read as another request
+                return self._send(413, "application/json; charset=utf-8", json.dumps({"error": intake.TOO_LARGE[1]["error"]}).encode())
+            mine = self._mine()
+            if mine is None:
+                self.close_connection = True
+                return self._json(401, {"error": "Sign in with GitHub first.", "sign_in": True})
+            try:
+                if self.connection is None:              # (handed over whole, as on AWS Lambda: there is nothing to wait for)
+                    sent = self.rfile.read(length)
+                else:
+                    try:
+                        sent = self._read_by(BODY_SECONDS)(length)
+                    finally:
+                        self.connection.settimeout(self.timeout)
+            except TimeoutError:
+                self.close_connection = True             # what is left of its body is not read as another request
+                return self._send(408, "application/json; charset=utf-8", json.dumps({"error": intake.SLOW[1]["error"]}).encode())
+            try:
+                code, body = ask(mine, where, self.headers, sent)
+            except Exception as e:  # noqa: BLE001  it may or may not have been sent: say so, never just hang up
+                code, body = 409, {"error": f"Something went wrong here ({type(e).__name__}), so it is not known whether this was done. Look under Your requests before trying again.", "not_known": True}
+            if code == 401 and signins is not None:
+                return self._json(code, body, cookie="", more=self._ended())
+            self._send(code, "application/json; charset=utf-8", json.dumps(body).encode())
+
         def do_POST(self):                               # noqa: N802
             requested = REQUESTS.fullmatch(self.path.split("?", 1)[0])
             if requested:
@@ -2882,9 +3006,12 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = -1
+            where = self.path.split("?", 1)[0].rstrip("/")
+            if ASKS.fullmatch(where):
+                return self._ask(where, length)
             if not 0 <= length <= 4096:
                 return self._send(400, "application/json; charset=utf-8", b'{"error": "The request could not be read."}')
-            sent, where = self.rfile.read(length), self.path.split("?", 1)[0].rstrip("/")
+            sent = self.rfile.read(length)
             if signins is not None and signins.one_click and where in ("/api/v1/sign-in", "/api/v1/sign-in/check"):
                 # A server that signs people in with one click refuses the code way, whole: nothing is begun,
                 # nothing is asked of GitHub, nobody is signed out, and no cookie is set.

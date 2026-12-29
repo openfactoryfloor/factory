@@ -277,6 +277,35 @@ class WhoMerges(unittest.TestCase):
         said, gh, _, asker = run(gh=with_issue({"state": "open", "body": "An ordinary issue."}))
         self.assertNotEqual(asker.did("enable"), [])
 
+    def test_what_the_builder_recorded_on_the_pull_request_holds_whatever_the_issue_says_now(self):
+        """0.127.0: the issue's opener can edit it (delete the door's mark, or change "person" to "itself"); the pull
+        request's own record, which they cannot edit, is read first."""
+        from test_merger import GitHub, run
+        recorded = builder.describe({"item": 3, "summary": [], "untested": ""}, "alice", "person")
+        self.assertEqual(recorded.strip().split("\n")[-2:], [hoppers.DOOR_RECORD.format(how="person"), hoppers.REQUESTER_MARK.format(who="alice")])
+        built = {"head": {"sha": "a" * 40, "ref": "factory/item-3", "repo": {"id": 1, "full_name": "example/shop"}}, "body": recorded}
+        for body in ("An ordinary issue: the mark deleted.", "\n".join([hoppers.DOOR, hoppers.MERGES_ITSELF, "> `words`"])):
+            with self.subTest(body=body[:30]):
+                gh = GitHub(built)
+                real = gh.get
+                gh.get = lambda path, real=real, body=body: {"state": "open", "body": body} if path == "issues/3" else real(path)
+                said, gh, _, asker = run(gh=gh)
+                self.assertIn("leaves merging to a person", said)
+                self.assertEqual(asker.did("enable"), [])
+
+    def test_the_record_is_read_from_its_fixed_place_only(self):
+        person, itself, who = hoppers.DOOR_RECORD.format(how="person"), hoppers.DOOR_RECORD.format(how="itself"), hoppers.REQUESTER_MARK.format(who="alice")
+        self.assertEqual(hoppers.door_recorded({"body": f"Fixes #3\n\n{person}\n{who}\n"}), "person")
+        self.assertEqual(hoppers.door_recorded({"body": f"Fixes #3\n{itself}\n"}), "itself")
+        for body in (f"{person}\nmore words\n{who}", f"> `{person}`\n{who}", f"{who}\n{person}x", "Fixes #3", "", None):
+            with self.subTest(body=body):
+                self.assertIsNone(hoppers.door_recorded({"body": body}))
+        self.assertEqual(builder.door_record({"body": "\n".join([hoppers.DOOR, hoppers.MERGES_ITSELF])}), "itself")
+        self.assertEqual(builder.door_record({"body": "\n".join([hoppers.DOOR, hoppers.MERGES_PERSON])}), "person")
+        self.assertIsNone(builder.door_record({"body": "An ordinary issue."}))
+        self.assertTrue(builder.door_item({"body": "the mark deleted"}, {"body": f"Fixes #3\n{person}\n{who}"}))     # its rules stay with the change
+        self.assertFalse(builder.door_item({"body": "an ordinary issue"}, {"body": "Fixes #3"}))
+
 
 class WhatItMayNotTouch(unittest.TestCase):
     REFUSED = ["AGENTS.md", "src/AGENTS.md", "AGENTS.override.md", "claude.md", "lib/CLAUDE.md", "CLAUDE.local.md", "web/GEMINI.md", ".cursorrules",

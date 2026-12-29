@@ -476,7 +476,7 @@ def waiting(gh, cfg: dict, now: datetime.datetime, since: str, open_changes: lis
         gates = {}
     try:
         found = hoppers.gather(gh, wanted, now, since, open_changes, merged, landed, gates, lambda login: reviewer.can_write(gh, login), hoppers.unedited_by(gh),
-                               review=hoppers.reviewed_by(cfg), tested=hoppers.tested_by(cfg))
+                               review=hoppers.reviewed_by(cfg), tested=hoppers.tested_by(cfg), gave=hoppers.label_giver(gh))
     except (urllib.error.URLError, TimeoutError):
         return None
     for item in [i for h in found["hoppers"] for i in h["waiting"]] + (found["bin"] or {}).get("items", []):

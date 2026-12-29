@@ -822,8 +822,7 @@ class Door:
             return {**answer, "status": "being built", "why": "the builder is working on it"}
         hopper = hoppers.hopper_of(issue, wanted)
         builder = wanted.get("builder") or {"at_once": hoppers.AT_ONCE, "go": None}
-        from . import reviewer
-        start, why = hoppers.may_start(issue, hopper, builder, lambda login: reviewer.can_write(gh, login)) if hopper else (False, "it is in no hopper the factory file names")
+        start, why = hoppers.may_start(issue, hopper, builder, self._writes(gh), gave=self._gave(gh)) if hopper else (False, "it is in no hopper the factory file names")
         if start and projects is not None:
             # Its hopper lets it start: the builder's own limits say whether it will now (at_once, the breaker, the
             # waiting brake), in the builder's own words, as it decides them.
@@ -837,6 +836,17 @@ class Door:
             elif limit is not None:
                 why = "its hopper lets it start: the builder takes waiting requests in turn between requesters, one a run"
         return {**answer, "status": "asked", "why": why}
+
+    @staticmethod
+    def _writes(gh):
+        """Who may write to the project, asked of GitHub (for the start rule, hoppers.may_start)."""
+        from . import reviewer
+        return lambda login: reviewer.can_write(gh, login)
+
+    @staticmethod
+    def _gave(gh):
+        """Who last put a label on an issue, from its events (hoppers.label_giver)."""
+        return hoppers.label_giver(gh)
 
     def _builder_limit(self, gh, projects) -> dict | None:
         """The builder's limits in its own words (builder.limits_said: "stopped", "full", and "held" for each requester),
@@ -942,7 +952,8 @@ class Door:
 PAGE_HOPPER = "requests"         # the hopper the page files into: its id, and it must say `pick_up: agent`
 PAGE_PER_DAY = 10                # requests one person may send from the page in a day, on one project (counted from GitHub)
 PAGE_AGAIN = 600                 # seconds within which the same title from the same person is taken as the same request
-PAGE_SHOWN = 10                  # the person's newest requests shown under "Your requests"
+PAGE_SHOWN = 5                   # the person's newest requests shown under "Your requests"
+PAGE_PULLS = 100                 # the newest pull requests read once for the whole list, to find what was built for each
 PAGE_LISTED = 100                # the person's newest issues read to find them, and to count the day's
 PAGE_WORKFLOW = ".github/workflows/" + BUILDER_START
 NOT_WRITER = "Requests are for people who can change this project: GitHub does not let your account write to it."
@@ -969,6 +980,52 @@ class Page(Door):
         super().__init__(project, None, False, clock)
         self.sending = threading.Lock()
         self.sent: dict[str, tuple[float, int | None]] = {}
+        self._shared = threading.local()                 # one listing's reads, asked once for all the requests it shows
+
+    # What every request in one listing asks alike is asked once for the list (`listing` fills these); asked outside
+    # a listing (a cancel), each is asked as the door asks it.
+    def _built(self, gh, number: int) -> list[dict]:
+        held = getattr(self._shared, "pulls", None)
+        if held is None:
+            return super()._built(gh, number)
+        return [p for p in held if hoppers.built_for(p, self.project) == number]
+
+    def _building(self, gh, number: int) -> str:
+        held = getattr(self._shared, "runs", None)
+        if held is None:
+            return super()._building(gh, number)
+        return "item" if f"build item {number}" in held else "next" if "build the next item" in held else ""
+
+    def _writes(self, gh):
+        held = getattr(self._shared, "writes", None)
+        if held is None:
+            return super()._writes(gh)
+        def writes(login):
+            if login not in held:
+                held[login] = super(Page, self)._writes(gh)(login)
+            return held[login]
+        return writes
+
+    def _share(self, gh) -> None:
+        """Read, once for the whole list: the newest pull requests (what was built for each request), and the builder's
+        runs going now. Where either cannot be read, each request asks for itself."""
+        try:
+            pulls = gh.get(f"pulls?state=all&sort=created&direction=desc&per_page={PAGE_PULLS}")
+            self._shared.pulls = [p for p in pulls if isinstance(p, dict)] if isinstance(pulls, list) else None
+        except Exception:                                # noqa: BLE001
+            self._shared.pulls = None
+        titles: set = set()
+        try:
+            for state in ("in_progress", "queued"):
+                listed = gh.get(f"actions/workflows/{BUILDER_WORKFLOW}/runs?status={state}&per_page=20")
+                titles |= {r.get("display_title") for r in (listed.get("workflow_runs") if isinstance(listed, dict) else None) or [] if isinstance(r, dict)}
+            self._shared.runs = titles
+        except Exception:                                # noqa: BLE001
+            self._shared.runs = set()                    # (as the door: runs that cannot be read say nothing is going)
+        self._shared.writes = {}
+
+    def _unshare(self) -> None:
+        self._shared.pulls = self._shared.runs = self._shared.writes = None
 
     @staticmethod
     def setup(cfg: dict) -> tuple[dict | None, dict, str]:
@@ -1075,15 +1132,20 @@ class Page(Door):
             may, said = False, str(e)
         found, now = self.mine(gh, me), self.clock()
         shown = []
-        for issue in found[:PAGE_SHOWN]:
-            try:
-                where = self._status(gh, wanted, issue, issue["number"], projects)
-            except Exception:                            # noqa: BLE001  one that cannot be read says so; the others still show
-                where = {"status": "not known", "why": "GitHub could not be read for it just now"}
-            shown.append({"number": issue["number"], "title": str(issue.get("title") or ""), "url": f"https://github.com/{self.project}/issues/{issue['number']}",
-                          "status": where["status"], "why": where.get("why") or "",
-                          **({"pr": where["pr"], "pr_url": f"https://github.com/{self.project}/pull/{where['pr']}"} if where.get("pr") else {}),
-                          "may_cancel": may and where["status"] in ("asked", "being built", "stuck")})
+        if found:
+            self._share(gh)
+        try:
+            for issue in found[:PAGE_SHOWN]:
+                try:
+                    where = self._status(gh, wanted, issue, issue["number"], projects)
+                except Exception:                        # noqa: BLE001  one that cannot be read says so; the others still show
+                    where = {"status": "not known", "why": "GitHub could not be read for it just now"}
+                shown.append({"number": issue["number"], "title": str(issue.get("title") or ""), "url": f"https://github.com/{self.project}/issues/{issue['number']}",
+                              "status": where["status"], "why": where.get("why") or "",
+                              **({"pr": where["pr"], "pr_url": f"https://github.com/{self.project}/pull/{where['pr']}"} if where.get("pr") else {}),
+                              "may_cancel": may and where["status"] in ("asked", "being built", "stuck")})
+        finally:
+            self._unshare()
         today = sum(1 for i in found if (lambda age: age is not None and age < 86400)(self._age(i, now)))
         return {"ready": True, "may": may, **({"why": said} if said else {}), "requests": shown, "today": today, "per_day": PAGE_PER_DAY}
 
@@ -1156,7 +1218,9 @@ class Page(Door):
             pass
         said = {"number": number, "url": f"https://github.com/{self.project}/issues/{number}", "started": False}
         later = self.next_run(text)
-        if not isinstance(back, dict) or go.lower() not in hoppers._labels(back):
+        if not isinstance(back, dict):
+            return {**said, "said": "Sent, but it could not be read back just now, so nothing was started: look under Your requests."}
+        if go.lower() not in hoppers._labels(back):
             return {**said, "said": "Sent. GitHub did not keep its go-ahead label, so it waits for a person to give it one."}
         limit = self.limit_for(self._builder_limit(gh, projects), hoppers.requester(back))
         if limit is None:

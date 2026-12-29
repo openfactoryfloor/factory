@@ -704,7 +704,8 @@ function showCost() {
 document.getElementById("cost").addEventListener("click", showCost);
 // THE REQUEST PAGE: ask the builder for a change in your own words, and see where your requests stand. Sent as you,
 // with your own GitHub access (the server checks that GitHub lets you write to the project, every time). Your list is
-// asked of this page's server at most once a minute while this window is open and the tab is in front.
+// asked of this page's server again every two minutes, only while this window is open, the tab is in front, and one
+// of your requests is Asked or Being built: never while everything shown is done with.
 const ASKED_WORDS = {"asked": "Asked", "being built": "Being built", "stuck": "Stuck", "done": "Done", "cancelled": "Cancelled", "not known": "Not known just now"};
 function showAsk() {
   const d = drawer("Request a change", []), top = el("div"), form = el("div", "act"), list = el("div");
@@ -717,7 +718,8 @@ function showAsk() {
   add(form, tl, title, wl, what, go, said);
   form.hidden = true;
   let timer = null, sending = false;
-  const later = () => { clearTimeout(timer); timer = setTimeout(() => { if (!d.isConnected) return; if (document.hidden) later(); else read(); }, 60000); };
+  const later = () => { clearTimeout(timer); timer = setTimeout(() => { if (!d.isConnected) return; if (document.hidden) later(); else read(); }, 120000); };
+  const moving = got => !!(got && got.ready && (got.requests || []).some(r => r.status === "asked" || r.status === "being built"));
   const fill = got => {
     top.replaceChildren(); list.replaceChildren();
     if (!got.ready) { top.append(el("p", null, got.why || "Requests cannot be sent from here yet.")); form.hidden = true; return; }
@@ -752,7 +754,7 @@ function showAsk() {
     try { got = await api("projects/" + project + "/my-requests"); }
     catch (e) { if (e.signIn) return askToSignIn(); if (d.isConnected) { top.replaceChildren(el("p", "warn", String(e.message || e))); later(); } return; }
     if (!d.isConnected) return;
-    fill(got); later();
+    fill(got); if (moving(got)) later(); else clearTimeout(timer);
   };
   go.addEventListener("click", async () => {
     if (sending) return;                                       // one press is one request

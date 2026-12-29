@@ -66,8 +66,12 @@ class Shop:
         if path == "issues?creator=alice&state=all&sort=created&direction=desc&per_page=100":
             return sorted(self.issues.values(), key=lambda i: i["created_at"], reverse=True)
         if path.startswith("issues/") and path.split("/")[1].isdigit() and path.count("/") == 1:
+            if getattr(self, "unreadable", False):
+                raise httperror.HTTPError(path, 404, "Not Found", {}, io.BytesIO(b""))      # (a 5xx would be asked again, slowly)
             return self.issues[int(path.split("/")[1])]
         if path.startswith("pulls?state=all&head=example:factory/item-") and path.endswith("&per_page=20"):
+            return []
+        if path == "pulls?state=all&sort=created&direction=desc&per_page=100":
             return []
         if path.startswith("actions/workflows/factory-builder.yml/runs?status=") and path.endswith("&per_page=20"):
             return {"workflow_runs": []}
@@ -256,6 +260,13 @@ class Sending(unittest.TestCase):
                 self.send(title, body)
         self.assertEqual(self.shop.wrote, [])
 
+    def test_a_read_back_that_fails_outright_is_said_as_that(self):
+        self.shop.unreadable = True
+        said = self.send()
+        self.assertEqual((said["started"], self.shop.dispatched), (False, []))
+        self.assertIn("could not be read back", said["said"])
+        self.assertNotIn("did not keep", said["said"])
+
     def test_a_label_github_did_not_keep_is_said_and_nothing_is_started(self):
         self.shop.keeps_labels = False
         said = self.send()
@@ -313,6 +324,19 @@ class YourRequests(unittest.TestCase):
         self.assertEqual((said["ready"], said["may"], said["today"], said["per_day"]), (True, True, 3, 10))
         self.assertEqual(said["requests"][2]["url"], "https://github.com/example/shop/issues/20")
 
+    def test_a_list_of_five_asks_github_the_same_few_times_whatever_is_in_it(self):
+        for n in range(7):
+            self.shop.issue(20 + n, f"Waiting {n}", ago=600 - n)
+        wire = Writing(self.shop)
+        with mock.patch("urllib.request.urlopen", wire):
+            said = self.page.listing(self.gh, Floor(), config.parse(ASKED), ME)
+        self.assertEqual(len(said["requests"]), 5)
+        self.assertEqual(sorted(u.replace("https://api.github.com/repos/example/shop", "") for u in wire.asked), sorted([
+            "", "/contents/.github/workflows/factory-builder.yml", "/issues?creator=alice&state=all&sort=created&direction=desc&per_page=100",
+            "/pulls?state=all&sort=created&direction=desc&per_page=100", "/actions/workflows/factory-builder.yml/runs?status=in_progress&per_page=20",
+            "/actions/workflows/factory-builder.yml/runs?status=queued&per_page=20", "/collaborators/alice/permission"]))
+        self.assertTrue(all(r["status"] == "asked" for r in said["requests"]))
+
     def test_somebody_who_may_not_write_sees_why_and_may_cancel_nothing(self):
         self.shop.push = False
         self.shop.issue(20, "Waiting")
@@ -350,17 +374,58 @@ class WhoseAndWhetherItStarts(unittest.TestCase):
         self.assertEqual(hoppers.requester(self.door(hoppers.KIND_LINE.format(kind="own"))), "alice#door")
         self.assertEqual(hoppers.requester_words("alice"), "requests opened by alice")
 
-    def test_a_door_request_with_the_go_ahead_starts_only_while_its_opener_may_write(self):
+    def test_the_go_ahead_counts_only_while_somebody_who_may_write_stands_behind_it(self):
+        """Mark or no mark, and whatever the merges line says: a former writer's own go-ahead does not start it; one
+        somebody else who may write put on does; the factory's own issues as before."""
         hopper, builder = {"id": "requests", "label": "request", "pick_up": "agent"}, {"go": "factory-go"}
-        issue = self.door(hoppers.KIND_LINE.format(kind="person"))
-        self.assertEqual(hoppers.may_start(issue, hopper, builder, lambda login: True), (True, "a person gave it the go-ahead"))
-        start, why = hoppers.may_start(issue, hopper, builder, lambda login: False)
-        self.assertFalse(start)
-        self.assertIn("may no longer write", why)
-        plain = {**issue, "body": "no mark"}
-        self.assertEqual(hoppers.may_start(plain, hopper, builder, lambda login: False)[0], True)       # not a door issue: as before
-        bot = {**issue, "user": {"login": "github-actions[bot]", "type": "Bot"}}
-        self.assertEqual(hoppers.may_start(bot, hopper, builder, lambda login: False)[0], True)
+        person = hoppers.KIND_LINE.format(kind="person")
+        forms = {"as sent": self.door(person, hoppers.MERGES_PERSON), "the mark deleted": {**self.door(), "body": "words, rewritten"},
+                 "the line changed": self.door(person, hoppers.MERGES_ITSELF)}
+        writes = lambda login: login == "bob"                    # noqa: E731  alice has lost the right to write; bob has it
+        for name, issue in forms.items():
+            with self.subTest(name):
+                self.assertEqual(hoppers.may_start(issue, hopper, builder, lambda login: True), (True, "a person gave it the go-ahead"))
+                start, why = hoppers.may_start(issue, hopper, builder, writes, gave=lambda n, label: "alice")
+                self.assertFalse(start)
+                self.assertIn("may not write", why)
+                self.assertFalse(hoppers.may_start(issue, hopper, builder, writes)[0])                       # who gave it not known: it waits
+                self.assertFalse(hoppers.may_start(issue, hopper, builder, writes, gave=lambda n, label: "carol")[0])     # carol may not write
+                self.assertTrue(hoppers.may_start(issue, hopper, builder, writes, gave=lambda n, label: "bob")[0])        # a writer gave it
+        bot = {**forms["as sent"], "user": {"login": "github-actions[bot]", "type": "Bot"}}
+        self.assertTrue(hoppers.may_start(bot, hopper, builder, lambda login: False)[0])
+
+    def test_who_gave_it_is_read_from_the_issues_own_events_the_last_time_it_was_put_on(self):
+        class Events:
+            def __init__(self, events):
+                self.events, self.asked = events, []
+
+            def pages(self, path, limit):
+                self.asked.append(path)
+                if isinstance(self.events, Exception):
+                    raise self.events
+                return self.events
+        put = lambda who, name="factory-go", event="labeled": {"event": event, "label": {"name": name}, "actor": {"login": who}}      # noqa: E731
+        gh = Events([put("bob"), put("alice", "other"), put("alice", "factory-go", "unlabeled"), put("alice", "Factory-Go")])
+        self.assertEqual(hoppers.label_giver(gh)(3, "factory-go"), "alice")
+        self.assertEqual(gh.asked, ["issues/3/events"])
+        self.assertIsNone(hoppers.label_giver(Events([put("bob", "other")]))(3, "factory-go"))
+        self.assertIsNone(hoppers.label_giver(Events(OSError("down")))(3, "factory-go"))
+        self.assertIsNone(hoppers.label_giver(Events([put("not a login!")]))(3, "factory-go"))
+
+    def test_a_former_writers_change_is_not_built_again_after_a_send_back(self):
+        from factory import builder as building
+        import test_builder as tb
+        for giver, revised in (("alice", False), ("bob", True)):
+            with self.subTest(giver=giver):
+                shop = tb.Again(tb.built_pr(), failed=["tests"])
+                shop.open_issues = [{**tb.BUG, "user": {"login": "mallory", "type": "User"}, "labels": [{"name": "bug"}, {"name": "factory-go"}]}]
+                gets = shop.get
+                shop.get = lambda path, gets=gets: {"permission": "write" if path.split("/")[1] == "bob" else "read"} if path.startswith("collaborators/") else gets(path)
+                pages = shop.pages
+                shop.pages = lambda path, limit, pages=pages, giver=giver: [{"event": "labeled", "label": {"name": "factory-go"}, "actor": {"login": giver}}] \
+                    if path == "issues/3/events" else pages(path, limit)
+                found = building.revisable(shop, tb.CFG, tb.built_pr())
+                self.assertEqual(found is not None, revised)
 
 
 # ── the routes ──────────────────────────────────────────────────────────────────────────────────────────────────────

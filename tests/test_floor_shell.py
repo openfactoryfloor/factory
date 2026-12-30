@@ -37,7 +37,7 @@ class Sections(unittest.TestCase):
     def test_six_sections_in_order_each_from_a_closed_list(self):
         self.assertIn('const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];', PAGE)
         labels = re.findall(r'\{id: "(\w+)", label: "([^"]+)", show: (\w+)\}', BLOCK)
-        self.assertEqual(labels, [("floor", "Floor", "sectionFloor"), ("requests", "Requests", "sectionRequests"), ("changes", "Changes", "sectionChanges"),
+        self.assertEqual(labels, [("home", "All projects", "sectionHome"), ("floor", "Floor", "sectionFloor"), ("requests", "Requests", "sectionRequests"), ("changes", "Changes", "sectionChanges"),
                                   ("releases", "Releases", "sectionReleases"), ("numbers", "Numbers and cost", "sectionNumbers"), ("settings", "Project settings", "sectionSettings")])
         self.assertIn("SECTION_IDS.includes(bits[2])", function("hashParts"))          # an address names only a known section
 
@@ -182,6 +182,35 @@ intake:
         self.assertEqual(sum(1 for p in gh.asked if p.startswith(f"commits/{A}/statuses")), 1)             # the gate's own read, once
 
 
+class Summaries(unittest.TestCase):
+    """All projects (0.140.0): beside each project of a person's own listing, what the reading the server already holds
+    says is waiting. Nothing is asked of GitHub for it, and a project not in the listing gets nothing."""
+
+    REPORT = {"as_of": "2026-01-16T12:00:00Z", "open": [
+        {"number": 1, "stands": "ready", "tests": "passed", "last": "2026-01-16T10:00:00Z"}, {"number": 2, "stands": "ready", "tests": "failed"},
+        {"number": 3, "stands": "ready", "merges_by_itself": True}, {"number": 4, "stands": "ready", "clashes": True}, {"number": 5, "stands": "ready", "draft": True},
+        {"number": 6, "stands": "person"}, {"number": 7, "stands": "waiting", "item": 30}],
+        "accepted": [{"number": 9, "ended": "2026-01-16T11:30:00Z"}], "lines": [{"line": "web", "now": {"what": "held"}}, {"line": "api", "now": {"what": "released"}}]}
+
+    def test_it_counts_as_the_changes_section_does(self):
+        self.assertEqual(app.summary_of(self.REPORT), {"as_of": "2026-01-16T12:00:00Z", "merge": 1, "review": 1, "held": 1, "building": 1, "last": "2026-01-16T11:30:00Z"})
+        self.assertIsNone(app.summary_of(None))
+
+    def test_only_the_listings_own_projects_get_one_and_nothing_is_asked(self):
+        class Asked(Exception):
+            pass
+
+        class Floor:                                     # what a project's floor holds already; asking it anything fails
+            def __init__(self, report): self.kept, self.room = ({("o/a", "report"): (1.0, report)} if report else {}), None
+            def __getattr__(self, name): raise Asked(name)
+        people = app.Floors.__new__(app.Floors)
+        people.floors = {"o/a": Floor(self.REPORT), "o/b": Floor(None), "o/secret": Floor(self.REPORT)}
+        listed = app.with_summaries(people, {"projects": [{"id": "o/a"}, {"id": "o/b"}, {"id": "o/c"}]})
+        self.assertEqual([p.get("summary") and p["summary"]["merge"] for p in listed["projects"]], [1, None, None])
+        self.assertEqual(listed["projects"][1], {"id": "o/b"})                                 # nothing held: the item as it was
+        self.assertNotIn("o/secret", [p["id"] for p in listed["projects"]])                # what is not theirs is not added
+
+
 HARNESS = r"""
 class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.hidden = false; this.parent = null; this.className = "";
     const me = this; this.classList = {add(c) { const s = new Set(me.className.split(" ").filter(Boolean)); s.add(c); me.className = [...s].join(" "); }, remove(c) { me.className = me.className.split(" ").filter(x => x && x !== c).join(" "); },
@@ -198,13 +227,15 @@ class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs =
   text() { return [this.textContent || "", ...this.children.map(c => c.text())].join(" ").replace(/\s+/g, " ").trim(); }
   click() { if (this.onclick) this.onclick({preventDefault() {}}); } }
 const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];
-let section = "floor", sectionHost = null, project = given.project, state = given.state, shape = given.shape, past = {changes: {}};
+let section = "floor", sectionHost = null, org = null, project = given.project, state = given.state, shape = given.shape, past = {changes: {}};
+let floors = given.floors || [], me = given.me || null, access = null; const gone = []; function goToFloor(id) { gone.push(id); }
+const agoWords = s => s < 90 ? "a moment" : Math.round(s / 60) + " minutes";
 const FLOOR = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
 const location = {hash: given.hash || ""};
 const pushed = [];
 const history = {pushState: (a, b, url) => { pushed.push(url); location.hash = url; }, replaceState: () => {}};
 const window = {scrollTo: () => {}, addEventListener: () => {}};
-const els = {}; for (const id of ["panel", "sections", "menu", "cost", "ask", "floorhead", "waiting"]) { els[id] = new Node("div"); els[id].id = id; }
+const els = {}; for (const id of ["panel", "sections", "menu", "cost", "ask", "floorhead", "waiting", "where"]) { els[id] = new Node("div"); els[id].id = id; }
 els.cost.hidden = !!given.costHidden; els.ask.hidden = !!given.askHidden;
 const document = {body: new Node("body"), getElementById: id => els[id], addEventListener: () => {}, createTextNode: t => { const n = new Node("#text"); n.textContent = t; return n; }};
 if (given.ready) document.body.classList.add("ready");
@@ -226,7 +257,10 @@ const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 
 
 def run_node(driver, **given):
-    script = HARNESS + function("hashParts") + BLOCK + "\n(() => {\n" + driver + "\n})();"
+    shared = PAGE[PAGE.index("const OWNER = "):PAGE.index("\n", PAGE.index("const OWNER = "))] + "\n" \
+        + PAGE[PAGE.index("const orgNow = "):PAGE.index("function waitingOf(")] + function("waitingOf") \
+        + PAGE[PAGE.index("const waitingTotal = "):PAGE.index("\n", PAGE.index("const waitingTotal = "))] + "\n"
+    script = HARNESS + shared + function("hashParts") + BLOCK + "\n(() => {\n" + driver + "\n})();"
     done = subprocess.run([NODE, "-e", "const given = " + json.dumps(given) + ";\n" + script], capture_output=True, text=True, timeout=60)
     if done.returncode:
         raise AssertionError(done.stderr[-3000:])
@@ -264,7 +298,7 @@ console.log(JSON.stringify({seen, links: els.sections.children.length, asked}));
         self.assertEqual(out["seen"]["changes"], ["example / shop", "Changes", "Every open change on this project, whoever made it, and what it is waiting for."])
         self.assertEqual({k: v[1] for k, v in out["seen"].items()}, {"floor": "Floor", "requests": "Requests", "changes": "Changes", "releases": "Releases",
                                                                      "numbers": "Numbers and cost", "settings": "Project settings"})
-        self.assertEqual(out["links"], 6)
+        self.assertEqual(out["links"], 9)                                  # (0.140.0) the organisation's heading and All projects, the project's heading and its six
         self.assertEqual(out["asked"], ["my-requests"])                    # the person's requests, when Requests opens; never the cost
 
     def test_changes_are_a_table_with_who_made_each_its_pill_and_the_action_that_fits(self):
@@ -290,7 +324,7 @@ const counts = els.sections.children.map(li => li.text());
 console.log(JSON.stringify({said, where, counts, pushed}));""", **EVERY)
         self.assertEqual(out["said"], ["1 change is ready to merge #13", "1 change needs a person's review #14", "A release is held on “web” #9 touches payments"])
         self.assertEqual(out["where"], ["changes", "changes", "releases"])
-        self.assertEqual(out["counts"], ["Floor", "Requests", "Changes 2", "Releases 1", "Numbers and cost", "Project settings"])
+        self.assertEqual(out["counts"], ["example", "All projects 3", "shop", "Floor", "Requests", "Changes 2", "Releases 1", "Numbers and cost", "Project settings"])
 
     def test_releases_say_what_is_held_and_how_the_last_went_and_release_through_the_gate(self):
         out = run_node("""showSection("releases"); const text = els.panel.text(); const b = els.panel.all().find(n => n.tag === "button"); b.click();
@@ -342,6 +376,28 @@ console.log(JSON.stringify({on, text: els.panel.text(), buttons: els.panel.all()
         for said in ("npm test", "/, /checkout", "api/billing/**", "payments (moves money)", "web: releases by itself unless held"):
             self.assertIn(said, out["text"])
         self.assertEqual(out["buttons"], 0)
+
+    def test_all_projects_shows_each_of_the_organisations_projects_from_what_the_server_held(self):
+        floors = [{"id": "example/shop"}, {"id": "example/blog", "summary": {"merge": 2, "review": 1, "held": 0, "building": 1, "last": "2026-01-16T11:00:00Z"}},
+                  {"id": "example/docs", "summary": {"merge": 0, "review": 0, "held": 0, "building": 0, "last": None}}, {"id": "example/new"}, {"id": "other/site", "summary": {"merge": 5, "review": 0, "held": 0, "building": 0}}]
+        out = run_node("""showSection("home"); const head = els.panel.all().find(n => n.className === "s-head").children.map(n => n.textContent);
+const rows = els.panel.all().filter(n => n.className === "s-row").map(r => [r.children[0].text(), r.children[1].text()]);
+const buttons = els.panel.all().filter(n => n.tag === "button"); buttons[1].click(); buttons[0].click();
+console.log(JSON.stringify({head, rows, gone, section, pushed}));""", **EVERY, floors=floors, me={"login": "Example"})
+        self.assertEqual(out["head"], ["Your own repositories", "example (you)", "4 projects. 6 things are waiting for you."])
+        self.assertEqual([r[0].split(" ")[0] for r in out["rows"]], ["shop", "blog", "docs", "new"])          # only this organisation's: not other/site
+        self.assertEqual(out["rows"][1][1], "2 to merge 1 needs your review 1 being built")
+        self.assertEqual(out["rows"][2], ["docs read, no activity in these days", "Nothing waiting"])
+        self.assertEqual(out["rows"][3], ["new not read here yet", "Not read yet"])
+        self.assertEqual(out["gone"], ["example/blog"])                                       # another project: its own floor
+        self.assertEqual(out["section"], "floor")                                             # the one on show: its floor section
+
+    def test_an_organisations_address_is_its_home(self):
+        out = run_node("""const read = h => { location.hash = h; return hashParts(); };
+console.log(JSON.stringify([read("#example"), read("#example/shop"), read("#ex ample")]));""")
+        self.assertEqual(out[0], {"name": "", "section": "home", "org": "example"})
+        self.assertEqual(out[1], {"name": "example/shop", "section": ""})
+        self.assertEqual(out[2], {"name": "", "section": ""})
 
     def test_an_address_names_a_project_and_only_a_known_section(self):
         out = run_node("""const read = h => { location.hash = h; return hashParts(); };

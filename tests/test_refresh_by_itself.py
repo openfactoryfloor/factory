@@ -60,7 +60,11 @@ class Page(unittest.TestCase):
     def test_the_control_is_a_labelled_checkbox_beside_the_readings_time_with_its_words_in_text(self):
         # (0.139.0) the reading's time is the foot's quiet line; the control is in the account's small menu, under it
         header = PAGE[PAGE.index('<div id="railfoot">'):PAGE.index("</nav>")]
-        self.assertIn('<span id="asof"></span> <button id="refresh" class="textbtn"', header)
+        self.assertIn('<span id="asof"></span> <span id="auto-note" role="status"></span> <button id="refresh" class="textbtn"', header)
+        # (0.140.0) paused, or could not check: said on the reading's own line, beside "Read again", without opening the menu
+        say = function("autoSay")
+        self.assertIn('seen = !box.hidden && autoOn && (autoPaused || autoFailures) ? words : ""', say)
+        self.assertIn('note.textContent = seen', say)
         self.assertIn('<div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on"', header)
         self.assertIn('<input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span>', header)
         for words in ("paused: press “Read again” to carry on", "could not check just now: trying again in ", "waits while the history is shown", '"every " + minutes(AUTO_EVERY)'):

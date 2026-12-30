@@ -2,7 +2,8 @@
 
 - By reading the page: the constants, the control and its words, where the next ask is planned from.
 - By running the page's own "reading again by itself" part under Node (where there is a `node`: GitHub's runners have
-  one), with the clock, the timers, the server's answers and the document made up: when it asks and what, that it
+  one), with the clock, the timers, the server's answers and the document made up: when it asks and what (v0.144.0:
+  "has it changed?" every half minute while somebody is at the page, the state only when the answer moves), that it
   never asks `fresh=1` or `watch=1`, stops while the tab is hidden and after hours with nobody at it, is turned off
   and on and remembered, backs off when the server cannot answer or the allowance is low, never asks while another
   reading or the watch after a decision is under way, and hands a reading that is being made to the page's own wait.
@@ -37,11 +38,15 @@ def function(name):
 
 
 class Page(unittest.TestCase):
-    def test_it_asks_a_little_after_the_servers_five_minutes_and_backs_off_to_half_an_hour(self):
-        self.assertIn("const AUTO_EVERY = 5 * 60 * 1000;", BLOCK)
-        self.assertEqual(app.KEPT_SECONDS * 1000, 5 * 60 * 1000)                 # the server's own five minutes
-        self.assertIn("const AUTO_SPREAD = [15 * 1000, 60 * 1000];", BLOCK)
-        self.assertIn("const AUTO_SOONEST = 60 * 1000;", BLOCK)
+    def test_it_asks_whether_anything_changed_every_half_minute_and_backs_off_to_half_an_hour(self):
+        # (0.144.0) how old a reading may be is the server's to decide (app.kept_for); the page only asks whether there
+        # is a newer one, a question the server answers from what it holds
+        self.assertIn("const AUTO_EVERY = 30 * 1000;", BLOCK)
+        self.assertIn("const AUTO_QUIET = 2 * 60 * 1000;", BLOCK)
+        self.assertIn("const AUTO_SLOW = 2 * 60 * 1000;", BLOCK)
+        self.assertIn("const AUTO_SPREAD = [0, 5 * 1000];", BLOCK)
+        self.assertIn("const AUTO_SOONEST = 15 * 1000;", BLOCK)
+        self.assertIn("const AUTO_BACK = 5 * 60 * 1000;", BLOCK)
         self.assertIn("const AUTO_MOST = 30 * 60 * 1000;", BLOCK)
         self.assertIn("const AUTO_IDLE = 8 * 60 * 60 * 1000;", BLOCK)
         self.assertIn('const AUTO_KEY = "factory.refresh";', BLOCK)
@@ -49,7 +54,7 @@ class Page(unittest.TestCase):
 
     def test_it_asks_plainly_and_only_for_the_state_and_the_history(self):
         asked = re.findall(r'api\(([^)]*)\)', BLOCK)
-        self.assertEqual(asked, ['"projects/" + project + "/state"', '"projects/" + project + "/history"'])
+        self.assertEqual(asked, ['"projects/" + project + "/version"', '"projects/" + project + "/state"', '"projects/" + project + "/history"'])
         code = "\n".join(line.split("//")[0] for line in BLOCK.splitlines() if not line.lstrip().startswith(("//", "/*")))
         self.assertEqual([s for s in re.findall(r'"[^"\n]*"', code) if "?" in s or "=1" in s], [])      # no `fresh=1`, no `watch=1`, nothing added to what is asked
         for never in ("forget", "watchFor(", "read(true)", "listed", "floorsNext"):
@@ -70,7 +75,7 @@ class Page(unittest.TestCase):
         self.assertIn('>Refresh</button>', header)
         self.assertIn('<div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on"', header)
         self.assertIn('<input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span>', header)
-        for words in ("paused: press “Refresh” to carry on", "could not check just now: trying again in ", "waits while the history is shown", '"every " + minutes(AUTO_EVERY)'):
+        for words in ("paused: press “Refresh” to carry on", "could not check just now: trying again in ", "waits while the history is shown", '"while this tab is in front"'):
             self.assertIn(words, BLOCK)
         self.assertIn("#auto input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent);", PAGE)
         self.assertIn("select:focus-visible, input:focus-visible { outline: 2px solid var(--accent);", PAGE)      # a visible focus, in every theme
@@ -145,9 +150,21 @@ async function closedToMe() { return false; }
 function leaveFloor() {}
 // What the server answers: `answer(path)` -> a body, or throws as `api` does.
 let answer = path => path.endsWith("/history") ? {steps: []} : {...state};
-async function api(path) { asked.push(path); return answer(path); }
+// "Has it changed?" (`version`): asked of the server first; counted apart (`checks`), so that `asked` is what it always
+// was, the state and the history. Answered as the server would: the word of the reading it would hand out now, from
+// `answer`, unless a test gives `answerVersion`.
+let checks = [], answerVersion = null;
+async function api(path) {
+  if (path.endsWith("/version")) {
+    checks.push(path);
+    if (answerVersion) return answerVersion();
+    const s = await answer(path.slice(0, -"/version".length) + "/state");
+    return {version: s && (s.version || (s.as_of && "v" + s.as_of + "/" + (s.serial || ""))) || null, reading: !!(s && s.reading), failed: !!(s && s.reading_failed)};
+  }
+  asked.push(path); return answer(path);
+}
 const iso = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
-const floor = (n, made) => ({as_of: iso(made), open: [{number: n}], accepted: [], closed: [], lines: null, github: {last_reading: {paid: 1}}});
+const floor = (n, made) => ({as_of: iso(made), open: [{number: n}], accepted: [], closed: [], lines: null, github: {last_reading: {paid: 1}}, version: "v" + iso(made) + "/"});
 const fails = (how) => () => { const e = new Error(how.error || "The server could not answer."); Object.assign(e, {signIn: false, gone: false, reading: false, notSetUp: false}, how); throw e; };      // as api() makes them for an answer that is not ok
 const broken = (message) => () => { throw new TypeError(message); };      // the network, or an answer that was not JSON: api() adds nothing
 const later = () => { let done; const p = new Promise(r => { done = r; }); return [p, done]; };
@@ -167,29 +184,27 @@ def run_node(driver, given=None):
 
 @unittest.skipUnless(NODE, "no node here to run the page's own functions")
 class Runs(unittest.TestCase):
-    def test_it_asks_plainly_a_little_after_the_reading_lapses_and_a_reading_unchanged_changes_nothing(self):
+    def test_it_asks_whether_anything_changed_and_asks_for_the_state_only_when_it_has(self):
         out = run_node("""
           show(floor(1, now));
-          const plan = [];
-          await advance(5 * 60 * 1000); plan.push(asked.length);                    // not before the five minutes are up
-          await advance(40 * 1000); plan.push(asked.length);                        // 15 to 60 seconds after: here 37.5
-          const before = stamped;
-          answer = path => ({...state});                                          // the same reading: nothing changes, not even the time
-          const shownBefore = state;
-          await advance(10 * 60 * 1000);
-          console.log(JSON.stringify({plan, asked, drawn, restamped: stamped - before, same: state === shownBefore, text: els["auto-said"].textContent, hidden: els["auto"].hidden}));
+          const shownBefore = state, before = stamped;
+          await advance(10 * 60 * 1000);                                           // nothing newer on the server
+          const quiet = {asked: asked.length, checks: checks.length, drawn, restamped: stamped - before, same: state === shownBefore};
+          const made = now; answer = path => ({...floor(1, made)});                 // a newer reading of the same floor
+          await advance(3 * 60 * 1000);
+          console.log(JSON.stringify({quiet, asked, drawn, checks: checks.length, text: els["auto-said"].textContent, hidden: els["auto"].hidden}));
         """)
-        self.assertEqual(out["plan"], [0, 1])
-        self.assertTrue(all(p == "projects/example/shop/state" for p in out["asked"]), out["asked"])
-        self.assertEqual((out["drawn"], out["restamped"], out["same"]), (0, 0, True))
-        self.assertLessEqual(len(out["asked"]), 1 + 10 * 60 // 97 + 1)            # the same reading back: asked again no sooner than a minute and a little after
-        self.assertEqual((out["text"], out["hidden"]), ("every 5 minutes", False))
+        self.assertEqual({k: v for k, v in out["quiet"].items() if k != "checks"}, {"asked": 0, "drawn": 0, "restamped": 0, "same": True})
+        self.assertTrue(5 <= out["quiet"]["checks"] <= 9, out)                    # every half minute, then every two and a half with nobody at it
+        self.assertEqual(out["asked"], ["projects/example/shop/state"])           # the newer reading, asked for once, plainly
+        self.assertEqual(out["drawn"], 0)                                          # the same floor: nothing drawn again
+        self.assertEqual((out["text"], out["hidden"]), ("while this tab is in front", False))
 
     def test_a_changed_floor_is_taken_up_with_its_history_and_a_new_time_alone_only_restamped(self):
         out = run_node("""
           show(floor(1, now));
           answer = path => path.endsWith("/history") ? {steps: [1]} : floor(2, now);
-          await advance(6 * 60 * 1000);
+          await advance(60 * 1000);
           const first = {drawn, asked: asked.slice(), open: state.open};
           answer = path => floor(2, now);                                          // the same floor, a newer reading of it
           const before = stamped;
@@ -207,32 +222,32 @@ class Runs(unittest.TestCase):
           document.hidden = true; fire("visibilitychange");
           const pending = timers.length;
           await advance(3 * 60 * 60 * 1000);
-          const whileHidden = asked.length;
+          const whileHidden = asked.length - checks.length;
           document.hidden = false; fire("visibilitychange");
-          await advance(2000);
-          console.log(JSON.stringify({pending, whileHidden, after: asked.length}));
+          await advance(3000);
+          console.log(JSON.stringify({pending, whileHidden: whileHidden + checks.length, after: asked.length + checks.length}));
         """)
-        self.assertEqual(out, {"pending": 0, "whileHidden": 0, "after": 1})
+        self.assertEqual(out, {"pending": 0, "whileHidden": 1, "after": 1})      # (the one: asked at once on being shown, after the three hours)
 
-    def test_shown_again_before_the_reading_lapses_it_waits_for_it(self):
+    def test_shown_again_soon_it_keeps_to_its_own_half_minute(self):
         out = run_node("""
           show(floor(1, now));
-          await advance(60 * 1000);
+          await advance(10 * 1000);
           document.hidden = true; fire("visibilitychange");
-          await advance(60 * 1000);
+          await advance(10 * 1000);
           document.hidden = false; fire("visibilitychange");
-          await advance(2 * 60 * 1000); const early = asked.length;
-          await advance(2 * 60 * 1000);
-          console.log(JSON.stringify({early, later: asked.length}));
+          await advance(5 * 1000); const early = checks.length;
+          await advance(10 * 1000);
+          console.log(JSON.stringify({early, later: checks.length}));
         """)
         self.assertEqual(out, {"early": 0, "later": 1})
 
     def test_it_is_always_on_and_a_choice_kept_from_before_to_turn_it_off_is_let_go(self):
         # (0.142.0) there is no switch to see: a browser that kept "off" from an earlier version updates all the same
-        remembered = run_node("""show(floor(1, now)); await advance(60 * 60 * 1000); console.log(JSON.stringify({asked: asked.length, on: autoOn, kept}));""", {"kept": {"factory.refresh": "off"}})
+        remembered = run_node("""show(floor(1, now)); await advance(60 * 60 * 1000); console.log(JSON.stringify({asked: checks.length, on: autoOn, kept}));""", {"kept": {"factory.refresh": "off"}})
         self.assertGreaterEqual(remembered["asked"], 1)
         self.assertEqual((remembered["on"], remembered["kept"]), (True, {}))
-        nothing = run_node("""show(floor(1, now)); await advance(6 * 60 * 1000); console.log(JSON.stringify({asked: asked.length, on: autoOn}));""", {"keeps": False})
+        nothing = run_node("""show(floor(1, now)); await advance(40 * 1000); console.log(JSON.stringify({asked: checks.length, on: autoOn}));""", {"keeps": False})
         self.assertEqual(nothing, {"asked": 1, "on": True})                       # a browser that keeps nothing: on
 
     def test_it_backs_off_when_the_server_cannot_answer_and_comes_back_after_a_good_answer(self):
@@ -242,20 +257,20 @@ class Runs(unittest.TestCase):
               show(floor(1, now));
               answer = %s;
               const at = [];
-              for (let i = 0; i < 5; i++) { const n = asked.length; const from = now; while (asked.length === n) await advance(10 * 1000); at.push(minutes(now - from)); }
+              for (let i = 0; i < 5; i++) { const n = checks.length; const from = now; while (checks.length === n) await advance(10 * 1000); at.push(minutes(now - from)); }
               const text = els["auto-said"].textContent, kept = state.open, words = said.filter(Boolean);
               answer = path => ({...state});
               const n = asked.length; await advance(31 * 60 * 1000);
               const back = els["auto-said"].textContent, cleared = said[said.length - 1];
-              const m = asked.length; const from = now; while (asked.length === m) await advance(10 * 1000);
+              const m = checks.length; const from = now; while (checks.length === m) await advance(10 * 1000);
               console.log(JSON.stringify({at, text, kept, words, back, cleared, drawn, next: minutes(now - from)}));
             """ % failing)
             self.assertEqual(out["at"][1:], [10, 20, 30, 30], out)                 # twice as long each time, up to half an hour
             self.assertEqual(out["text"], "could not check just now: trying again in 30 minutes")
             self.assertEqual((out["kept"], out["drawn"]), ([{"number": 1}], 0))     # what is shown is kept
             self.assertTrue(all(w.startswith("Could not check for a newer reading just now: ") for w in out["words"]), out["words"])
-            self.assertEqual((out["back"], out["cleared"]), ("every 5 minutes", ""))
-            self.assertLessEqual(out["next"], 7)                                    # and back to every five minutes or so
+            self.assertEqual((out["back"], out["cleared"]), ("while this tab is in front", ""))
+            self.assertLessEqual(out["next"], 3)                                    # and back to its own pace
 
     def test_it_never_asks_while_another_reading_or_the_watch_is_under_way_or_its_own_ask_is_unanswered(self):
         out = run_node("""
@@ -265,12 +280,12 @@ class Runs(unittest.TestCase):
                                           ["being read", () => { state = {...state, reading: true}; }, () => { state = {...state, reading: false}; }],
                                           ["history", () => { at = 3; }, () => { at = null; }], ["playing", () => { playing = true; }, () => { playing = false; }],
                                           ["deciding", () => { open = [{dataset: {deciding: "1"}}]; }, () => { open = []; }], ["selecting", () => { picked = "a title"; }, () => { picked = ""; }]]) {
-            on(); const n = asked.length; await advance(60 * 60 * 1000); counts[name] = asked.length - n; off();
+            on(); const n = asked.length + checks.length; await advance(60 * 60 * 1000); counts[name] = asked.length + checks.length - n; off();
           }
-          await advance(2 * 60 * 1000); const free = asked.length;
+          const was = checks.length; await advance(10 * 1000); const free = checks.length - was;
           answer = () => new Promise(() => {});                                    // an ask that is never answered
-          const n = asked.length; await advance(3 * 60 * 60 * 1000);
-          console.log(JSON.stringify({counts, free, unanswered: asked.length - n}));
+          const n = checks.length; await advance(3 * 60 * 60 * 1000);
+          console.log(JSON.stringify({counts, free, unanswered: checks.length - n}));
         """)
         self.assertEqual(out["counts"], {"reading": 0, "watching": 0, "being read": 0, "history": 0, "playing": 0, "deciding": 0, "selecting": 0})
         self.assertEqual(out["free"], 1)                                            # and then it carries on by itself
@@ -278,7 +293,7 @@ class Runs(unittest.TestCase):
 
     def test_the_history_being_shown_is_said(self):
         out = run_node("""show(floor(1, now)); at = 2; autoSay(); const then = els["auto-said"].textContent; at = null; autoSay(); console.log(JSON.stringify([then, els["auto-said"].textContent]));""")
-        self.assertEqual(out, ["waits while the history is shown", "every 5 minutes"])
+        self.assertEqual(out, ["waits while the history is shown", "while this tab is in front"])
         self.assertIn("autoSay();", function("words"))                          # said as soon as a step of the history is shown, and as soon as it is left
 
     def test_a_reading_being_made_is_left_to_the_pages_own_wait_and_ask_again(self):
@@ -295,19 +310,19 @@ class Runs(unittest.TestCase):
           console.log(JSON.stringify({first, asked: asked.length, looked: looked.length}));
         """)
         self.assertEqual(out["first"], {"asked": 1, "reading": True, "looked": 1})
-        self.assertEqual((out["asked"], out["looked"]), (2, 2))
+        self.assertEqual((out["asked"], out["looked"]), (1, 2))                   # (the second said so to "has it changed?" itself)
 
     def test_signed_out_or_the_floor_gone_it_stops_and_the_pages_own_handling_applies(self):
         out = run_node("""
           show(floor(1, now));
           answer = fails({signIn: true, error: "Sign in with GitHub first."});
           await advance(6 * 60 * 1000);
-          const n = asked.length; await advance(5 * 60 * 60 * 1000);
-          const signed = {asked: asked.length - n, signedIn};
+          const n = checks.length; await advance(5 * 60 * 60 * 1000);
+          const signed = {asked: checks.length - n, signedIn};
           autoWake(); answer = fails({gone: true, error: "This server does not answer for that project."}); stamp();
           await advance(6 * 60 * 1000);
-          const m = asked.length; await advance(5 * 60 * 60 * 1000);
-          console.log(JSON.stringify({signed, gone: asked.length - m, said: said[said.length - 1], text: els["auto-said"].textContent}));
+          const m = checks.length; await advance(5 * 60 * 60 * 1000);
+          console.log(JSON.stringify({signed, gone: checks.length - m, said: said[said.length - 1], text: els["auto-said"].textContent}));
         """)
         self.assertEqual(out["signed"], {"asked": 0, "signedIn": 1})
         self.assertEqual(out["gone"], 0)
@@ -320,15 +335,16 @@ class Runs(unittest.TestCase):
           answer = path => path.endsWith("/history") ? {steps: []} : floor(1, now);
           await advance(7.9 * 60 * 60 * 1000); const going = asked.length;
           await advance(10 * 60 * 1000); const text = els["auto-said"].textContent;
-          const n = asked.length; await advance(24 * 60 * 60 * 1000); const asleep = asked.length - n;
+          const n = asked.length; await advance(24 * 60 * 60 * 1000); const asleep = asked.length - n + 0 * checks.length;
           autoWake(); stamp(); await advance(5 * 60 * 1000); const woken = asked.length - n;
           for (let h = 0; h < 12; h++) { fire("pointermove"); await advance(60 * 60 * 1000); }
           console.log(JSON.stringify({going, text, asleep, woken, still: els["auto-said"].textContent}));
         """)
-        self.assertGreater(out["going"], 70)                                        # about one every five and a half minutes for eight hours
-        self.assertLessEqual(out["going"], 8 * 60 // 5)
-        self.assertEqual((out["text"], out["asleep"], out["woken"]), ("paused: press “Refresh” to carry on", 0, 1))
-        self.assertEqual(out["still"], "every 5 minutes")                          # somebody about: it goes on
+        self.assertGreater(out["going"], 150)                                       # a newer reading at every "has it changed?": about one every two and a half minutes with nobody at it
+        self.assertLessEqual(out["going"], 8 * 60 * 60 // 120)
+        self.assertEqual((out["text"], out["asleep"]), ("paused: press “Refresh” to carry on", 0))
+        self.assertGreaterEqual(out["woken"], 1)
+        self.assertEqual(out["still"], "while this tab is in front")              # somebody about: it goes on
 
     def test_paused_while_you_were_away_is_said_only_when_that_is_why(self):
         # (0.142.0, review) a floor no longer open to you, a project no longer set up, a sign-in ended: each said as itself
@@ -353,6 +369,7 @@ class Runs(unittest.TestCase):
           const numbered = () => ({...floor(1, now), serial: ++n, github: {last_reading: {paid: n}}, open: [{number: 1, waited: n + " min", since: "2026-12-08T11:00:00Z"}]});
           show(numbered());
           answer = path => path.endsWith("/history") ? {steps: []} : numbered();
+          answerVersion = () => ({version: "newer at " + now});                    // a newer reading at every "has it changed?"
           const before = stamped, firstWrites = writes; open = [{dataset: {}, isConnected: true, querySelector: () => null, marked: 0}];
           const heldPast = past = {steps: ["kept"]};
           await advance(60 * 60 * 1000);
@@ -363,7 +380,7 @@ class Runs(unittest.TestCase):
         self.assertEqual(out["builds"], out["asks"])                               # drawn again in place at each newer reading,
         self.assertEqual(out["shownAges"], [f"{n + 2} min" for n in range(out["asks"])])      # showing the newer ages each time
         self.assertEqual((out["moved"], out["statusWrites"]), (False, 0))          # with nothing riding, and the status not said again
-        self.assertTrue(9 <= out["asks"] <= 11, out)                               # about one ask every five and a half minutes
+        self.assertTrue(20 <= out["asks"] <= 36, out)                              # one at every "has it changed?": half a minute, then two and a half with nobody at it
         self.assertGreaterEqual(out["restamped"], out["asks"])                     # each time, only "as of" (and what it cost) is said again
         self.assertEqual(out["serial"], out["asks"] + 1)                           # the newest reading is the one kept, ages and all
         self.assertEqual(out["waited"], f"{out['asks'] + 1} min")
@@ -384,19 +401,19 @@ class Runs(unittest.TestCase):
           show(floor(1, now));
           answer = fails({notSetUp: true, guide: "https://openfactoryfloor.org/SETUP", error: "No factory.yml on the default branch: this project is not set up yet."});
           await advance(6 * 60 * 1000);
-          const card = {setUp, asked: asked.length, pending: timers.length, hidden: els["auto"].hidden, said: said.filter(Boolean)};
+          const card = {setUp, asked: asked.length + checks.length, pending: timers.length, hidden: els["auto"].hidden, said: said.filter(Boolean)};
           await advance(5 * 60 * 60 * 1000);
-          card.later = asked.length;
+          card.later = asked.length + checks.length;
           const ways = {};
           for (const id of ["notsetup", "signin", "nofloor", "looking"]) {        // a timer planned before the page turned to one of these never asks
             for (const other of ["notsetup", "signin", "nofloor", "looking"]) els[other].hidden = true;
-            answer = path => ({...state}); autoWake(); show({...floor(1, now - 10 * 60 * 1000)}); const n = asked.length; const planned = timers.length;
+            answer = path => ({...state}); autoWake(); show({...floor(1, now - 10 * 60 * 1000)}); const n = asked.length + checks.length; const planned = timers.length;
             els[id].hidden = false; await advance(60 * 60 * 1000);
-            ways[id] = {planned, asked: asked.length - n, hidden: els["auto"].hidden};
+            ways[id] = {planned, asked: asked.length + checks.length - n, hidden: els["auto"].hidden};
           }
           console.log(JSON.stringify({card, ways}));
         """)
-        self.assertEqual(out["card"], {"setUp": 1, "asked": 1, "pending": 0, "hidden": True, "said": [], "later": 1})
+        self.assertEqual(out["card"], {"setUp": 1, "asked": 1, "pending": 0, "hidden": True, "said": [], "later": 1})      # (asked: "has it changed?", which said so)
         for id_, way in out["ways"].items():
             self.assertEqual(way, {"planned": 1, "asked": 0, "hidden": True}, id_)
 
@@ -425,25 +442,22 @@ class Runs(unittest.TestCase):
         self.assertEqual(out["text"], "could not check just now: trying again in 10 minutes")
         self.assertIn("hourly allowance", out["said"])
 
-    def test_never_sooner_than_a_minute_after_the_last_ask_whatever_the_readings_time_says(self):
+    def test_never_sooner_than_its_half_minute_after_the_last_ask_whatever_the_answers_say(self):
         out = run_node("""
           show(floor(1, now));
-          await advance(5 * 60 * 1000 + 40 * 1000);                                 // the first ask, at 5 min 37.5 s
-          const first = asked.length;
-          answer = path => ({...floor(1, now - 4.5 * 60 * 1000)});                  // a reading made four and a half minutes before this ask
-          await advance(5 * 60 * 1000);
-          const at = []; let n = asked.length;
-          console.log(JSON.stringify({first}));
+          await advance(29 * 1000); const early = checks.length;
+          await advance(10 * 1000); const first = checks.length;
+          console.log(JSON.stringify({early, first}));
         """)
-        self.assertEqual(out["first"], 1)
+        self.assertEqual(out, {"early": 0, "first": 1})
         gap = run_node("""
           show(floor(1, now));
-          answer = path => ({...floor(1, now - 4.5 * 60 * 1000)});
+          answer = path => path.endsWith("/history") ? {steps: []} : {...floor(1, now)};      // a newer reading every time
           const times = [];
-          for (let i = 0; i < 4; i++) { const n = asked.length; while (asked.length === n) await advance(1000); times.push(now); }
+          for (let i = 0; i < 6; i++) { const n = asked.length; while (asked.length === n) await advance(1000); times.push(now); }
           console.log(JSON.stringify(times.slice(1).map((t, i) => (t - times[i]) / 1000)));
         """)
-        self.assertTrue(all(g >= 60 + 15 for g in gap), gap)                    # the reading says it lapses in half a minute: a minute and the spread, all the same
+        self.assertTrue(all(g >= 30 for g in gap), gap)
 
     def test_an_answer_that_comes_after_read_again_has_shown_a_newer_floor_is_dropped(self):
         out = run_node("""
@@ -636,7 +650,7 @@ if _Rooms is not None and NODE:
             with mock.patch.object(app.status, "gather", lambda gh, cfg, days, keep_events=True, remembered=None, **more: (self.world.read.append(gh.token), gather(gh, cfg, days, keep_events, remembered, **more))[1]):
                 answers = [self.a.ask(self.ann, "state")[1]]
                 for one, who in ((self.b, self.bob), (self.a, self.ann)):
-                    self.world.later(app.KEPT_SECONDS + 60)
+                    self.world.later(app.QUIET_SECONDS + 60)       # (a project where nothing has happened for a day is read again after a quarter of an hour: app.kept_for)
                     self.a.runs = self.b.runs = "nobody"
                     one.ask(who, "state")
                     self.b.signins.run_jobs()

@@ -83,7 +83,9 @@ class Numbers(unittest.TestCase):
     def test_the_runs_are_one_question_a_hundred(self):
         gh = self.floor()
         report(gh)
-        self.assertEqual(len([p for p in gh.asked if p.startswith("actions/runs?")]), 1)
+        # (0.144.0) in two spans whose addresses stay the same, today's and the days before (status.run_spans), so that
+        # GitHub can answer "not modified": one question a hundred runs in each
+        self.assertEqual(len([p for p in gh.asked if p.startswith("actions/runs?")]), 2)
 
     def test_a_revert_of_another_project_or_unmerged_is_not_an_undo(self):
         prs = [merged(1), merged(2, body="Reverts example/other#1"), {**pull(3, state="closed", closed_at="2026-01-15T12:00:00Z"), "body": "Reverts example/shop#1"}]

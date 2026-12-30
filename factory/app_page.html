@@ -3873,23 +3873,26 @@ async function lookForNewer() {
 }
 /* ── reading again by itself ─────────────────────────────────────────────────── */
 // A floor left open in a tab keeps up by itself. While the tab is in front and a floor is shown, the page asks its
-// server for the state again a little after the reading it has would stop being handed out again: the server hands
-// the same reading out for five minutes (app.KEPT_SECONDS), so asking sooner would bring the same one back. It asks
-// plainly, never `fresh=1` (that is a person's "Read again") or `watch=1` (the watch after a decision): the server
-// makes one new reading in five minutes at most, as somebody pressing "Read again" every five minutes would cause,
-// and GitHub is asked only what changed. It asks nothing while the tab is hidden, after eight hours with no sign of
+// server whether the project has changed (`version`, v0.144.0): a small question the server answers from what it
+// holds, never by asking GitHub. Only when the answer moves is the state asked for, and drawn. How old a reading may
+// be before GitHub is read again is the server's to decide (app.kept_for, from how busy the project is), never the
+// page's: asking more often does not read GitHub more often. It asks plainly, never `fresh=1` (that is a person's
+// "Read again") or `watch=1` (the watch after a decision). It asks nothing while the tab is hidden, after eight hours with no sign of
 // a person, while another reading or the watch after a decision is under way, while a decision is being confirmed,
 // while the history is shown, while text is selected or the keyboard is on the floor; and it backs off when the
 // server cannot answer. "Update by itself", beside the reading's time, turns it off and on; that is kept in this
 // browser alone (AUTO_KEY), like the theme.
-const AUTO_EVERY = 5 * 60 * 1000;                           // the server's five minutes (app.KEPT_SECONDS)
-const AUTO_SPREAD = [15 * 1000, 60 * 1000];                 // asked this much after the reading lapses, at random, so that pages left open together do not ask together
-const AUTO_SOONEST = 60 * 1000;                             // never sooner than this after the last ask, whatever the times say
-const AUTO_MOST = 30 * 60 * 1000;                           // when the server cannot answer: twice as long each time, up to this
+const AUTO_EVERY = 30 * 1000;                               // "has it changed?" this long after the last ask, while somebody is at the page
+const AUTO_QUIET = 2 * 60 * 1000;                           // no pointer or key for this long: asked only every AUTO_SLOW
+const AUTO_SLOW = 2 * 60 * 1000;
+const AUTO_SPREAD = [0, 5 * 1000];                          // and a little more, at random, so that pages left open together do not ask together
+const AUTO_SOONEST = 15 * 1000;                             // never sooner than this after the last ask
+const AUTO_BACK = 5 * 60 * 1000;                            // when the server cannot answer: twice this, then twice as long each time,
+const AUTO_MOST = 30 * 60 * 1000;                           // up to this
 const AUTO_LATER = 30 * 1000;                               // something else is under way: looked at again after this, and nothing asked
 const AUTO_IDLE = 8 * 60 * 60 * 1000;                       // no pointer, key or tab shown again for this long: it stops until "Read again"
 const AUTO_KEY = "factory.refresh";
-let autoWhy = "", autoTimer = null, autoOn = true, autoPaused = false, autoFailures = 0, autoBusy = false, autoHeldBy = "stop", autoAsOf = null, autoSaid = null;
+let autoWhy = "", autoTimer = null, autoOn = true, autoPaused = false, autoFailures = 0, autoBusy = false, autoHeldBy = "stop", autoAsOf = null, autoSaid = null, autoVersion = null;
 let autoLast = Date.now(), autoGot = Date.now(), autoSeen = Date.now();
 // (v0.142.0) Updating by itself is always on: there is no switch to see, and a choice kept from before is let go.
 try { localStorage.removeItem(AUTO_KEY); } catch (e) { /* a browser that keeps nothing */ }
@@ -3902,7 +3905,7 @@ try { localStorage.removeItem(AUTO_KEY); } catch (e) { /* a browser that keeps n
 // happened: they are not a change. They are taken up quietly with the reading, and drawn when the floor next
 // changes or a window is opened.
 const AUTO_FLOOR = ["repository", "days", "rules", "review_station", "unattended", "note", "open", "accepted", "closed", "open_cut_short", "closed_cut_short", "lines", "hoppers", "summary", "numbers", "stands"];
-const AUTO_READING = ["as_of", "github", "reading", "reading_failed", "progress", "serial", "gaveUp"];      // when it was made, what it cost, whether a newer one is being made, its number on a shared store
+const AUTO_READING = ["as_of", "github", "reading", "reading_failed", "progress", "serial", "gaveUp", "version"];      // when it was made, what it cost, whether a newer one is being made, its number on a shared store
 const AUTO_AGEING = ["waited", "ago", "waited_hours", "oldest_hours", "oldest_waited_hours"];      // "waiting 3 hours", "48 min" ago, a batch's hours: the same floor, read later
 const autoFloor = (s, ageing) => s ? JSON.stringify(AUTO_FLOOR.map(k => s[k] === undefined ? null : s[k]), (k, v) => !ageing && AUTO_AGEING.includes(k) ? undefined : v) : "";
 function autoSame(a, b) {
@@ -3927,19 +3930,19 @@ function autoHold() {
 const autoAway = () => document.getElementById("refresh").hidden || ["notsetup", "signin", "nofloor", "looking"].some(id => { const e = document.getElementById(id); return e && !e.hidden; });
 function autoStop() { clearTimeout(autoTimer); autoTimer = null; autoSay(); }
 function autoWait() {
-  // From now until the next ask: a little after the reading shown lapses (its own time, `as_of`, or when the page
-  // was given it, whichever is sooner), at once if it already has; never sooner than AUTO_SOONEST after the last ask.
+  // From now until the next ask: AUTO_EVERY after the last one while somebody is at the page, AUTO_SLOW when nobody
+  // has moved or typed for a while, twice as long each time the server could not answer; never sooner than
+  // AUTO_SOONEST after the last ask. Each ask plans the next from when it was made.
   const now = Date.now();
-  if (autoFailures) return autoLast + Math.min(AUTO_MOST, AUTO_EVERY * 2 ** autoFailures) - now;
-  const made = Date.parse(state.as_of);
-  let lapses = Math.min(Number.isFinite(made) ? made + AUTO_EVERY : Infinity, autoGot + AUTO_EVERY);
-  if (lapses <= autoLast) lapses = autoLast + AUTO_EVERY;    // it had lapsed when last asked, and this came back: the server's five minutes are counted from that ask
-  const due = Math.max(autoLast + AUTO_SOONEST, lapses);
-  return due <= now ? Math.random() * 2000 : due - now + AUTO_SPREAD[0] + Math.random() * (AUTO_SPREAD[1] - AUTO_SPREAD[0]);
+  if (autoFailures) return autoLast + Math.min(AUTO_MOST, AUTO_BACK * 2 ** autoFailures) - now;
+  const every = now - autoSeen >= AUTO_QUIET ? AUTO_SLOW : AUTO_EVERY;
+  const due = Math.max(autoLast + AUTO_SOONEST, autoLast + every);
+  return Math.max(0, due - now) + AUTO_SPREAD[0] + Math.random() * (AUTO_SPREAD[1] - AUTO_SPREAD[0]);
 }
 function autoPlan() {
   clearTimeout(autoTimer); autoTimer = null;
   if (state && state.as_of !== autoAsOf) { autoAsOf = state.as_of; autoGot = Date.now(); }
+  if (state) autoVersion = state.version || null;           // the word the server gives for the reading shown (`version`)
   if (autoOn && !autoPaused && !document.hidden && Date.now() - autoSeen >= AUTO_IDLE) { autoPaused = true; autoWhy = "away"; }      // a tab nobody has looked at for hours does not read GitHub for days
   autoHeldBy = autoHold();
   autoSay();
@@ -3951,8 +3954,8 @@ function autoSay() {
   box.hidden = !state || autoAway();
   document.getElementById("auto-on").checked = autoOn;
   const words = !autoOn ? "" : autoPaused ? "paused: press “Refresh” to carry on"
-    : autoFailures ? "could not check just now: trying again in " + minutes(Math.min(AUTO_MOST, AUTO_EVERY * 2 ** autoFailures))
-    : playing || at != null ? "waits while the history is shown" : "every " + minutes(AUTO_EVERY);
+    : autoFailures ? "could not check just now: trying again in " + minutes(Math.min(AUTO_MOST, AUTO_BACK * 2 ** autoFailures))
+    : playing || at != null ? "waits while the history is shown" : "while this tab is in front";
   if (said.textContent !== words) said.textContent = words;      // a status is written only when its words change: some screen readers say again whatever is written
   // (v0.140.0) paused, or could not check: said on the reading's own line too, where it is seen without opening the menu
   // (v0.142.0) in plain words, beside "Refresh": paused while nobody was at the page, or could not check
@@ -3969,7 +3972,7 @@ function autoFailed(why) {
   autoFailures++;
   why = String(why || "").trim() || "The server could not be reached, or its answer could not be read.";
   if (!/[.!?…]$/.test(why)) why += ".";
-  autoSaid = notice("Could not check for a newer reading just now: " + why + " What is shown is kept, and it is asked again in " + plural(Math.round(Math.min(AUTO_MOST, AUTO_EVERY * 2 ** autoFailures) / 60000), "minute") + ".", false);
+  autoSaid = notice("Could not check for a newer reading just now: " + why + " What is shown is kept, and it is asked again in " + plural(Math.round(Math.min(AUTO_MOST, AUTO_BACK * 2 ** autoFailures) / 60000), "minute") + ".", false);
 }
 function autoFine() {
   autoFailures = 0;
@@ -4000,6 +4003,11 @@ async function autoAsk() {
   const shown = state, moved = () => reading || watching || state !== shown;      // something else read meanwhile: what it shows stands
   autoBusy = true; autoLast = Date.now();
   try {
+    // Has it changed? Answered by the server from what it holds. The same word as the reading shown carries, no newer
+    // reading being made and none that failed: nothing else is asked.
+    const checked = await api("projects/" + project + "/version");
+    if (moved()) return;
+    if (checked && checked.version && checked.version === autoVersion && !checked.reading && !checked.failed) { autoFine(); return; }
     const fresh = await api("projects/" + project + "/state");
     if (moved()) return;
     // A newer reading could not be made: said, and backed off. But a kept reading newer than the one shown (another

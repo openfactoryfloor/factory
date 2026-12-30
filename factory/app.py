@@ -61,7 +61,7 @@ from . import __version__, config, cost, decide, describe, keep, kept, kms, revi
 from . import history as kept_history
 
 PROJECT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
-ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history|access|cost|my-requests)")
+ROUTE = re.compile(r"/api/v1/projects/(?P<project>[^/]+/[^/]+)/(?P<what>describe|state|history|access|cost|my-requests|version)")
 PAGE = pathlib.Path(__file__).with_name("app_page.html")
 # The fonts the page's Transit drawing is set in, shipped with the app (factory/fonts, each beside its licence) and
 # served by it at /fonts/NAME: these names and no others, so that no other file can ever be asked for this way. The
@@ -94,6 +94,14 @@ def as_files(page: bytes) -> tuple[bytes, dict[str, tuple[bytes, str]]]:
 FONT_FILES = ("InterVariable.woff2", "IBMPlexMono-Variable.woff2")
 KEPT_SECONDS = 300               # how long an answer worked out from GitHub is handed out again. A reading of a busy
                                  # project is several hundred requests, and a person has 5,000 an hour for everything
+# (0.144.0) HOW OLD A READING MAY BE is the server's to decide (kept_for), from how busy the project is and what a
+# reading of it costs: a project where something happened in the last hour is read again after QUICK_SECONDS; one
+# where nothing has happened for a day, after QUIET_SECONDS; anything between, KEPT_SECONDS. Never so often that
+# readings of one project by one person would spend more than READING_SHARE of the hourly allowance, at what the
+# last one cost: a reading that GitHub answers "not modified" costs nothing, one that has to read everything does.
+# WHAT IS KEPT IS FOR SHOWING: no deciding route decides on a kept reading alone (decide.py, "what is decided on").
+QUICK_SECONDS, QUIET_SECONDS, READING_SHARE = 60, 900, 0.2
+VERSION_EVERY = 2                # one session's "has it changed?" is answered at most this often; sooner, from memory
 COST_SECONDS = 3600              # how long a cost report is handed out again: it is several hundred questions to GitHub, sometimes far more
 COST_DAYS = 7                    # how far back the app's cost report looks
 COST_WAIT = 20                   # how long an ask waits for a report being worked out before it says "still working": shorter than any proxy waits
@@ -531,6 +539,30 @@ class OnDemand:
         return self.made().items()
 
 
+def kept_for(report, cost=None, quick: float = QUICK_SECONDS, quiet: float = QUIET_SECONDS) -> float:
+    """Seconds a reading is handed out again before GitHub is read again (see QUICK_SECONDS). `cost`: what the
+    reading cost to make ({"last_reading": {"paid"}, "allowance": {"limit"}}), when known."""
+    if not isinstance(report, dict):
+        return KEPT_SECONDS
+    times = [str(c.get(k) or "") for part in ("open", "accepted", "closed") for c in report.get(part) or [] if isinstance(c, dict)
+             for k in ("last", "updated", "ended", "since")]
+    times += [str(i.get("when") or "") for ln in report.get("lines") or [] if isinstance(ln, dict) for i in ln.get("recent") or [] if isinstance(i, dict)]
+    times = [t for t in times if len(t) >= 19 and t[:4].isdigit()]
+    seconds = KEPT_SECONDS
+    try:
+        made = datetime.datetime.strptime(str(report.get("as_of")), "%Y-%m-%dT%H:%M:%SZ")
+        if times:
+            idle = (made - datetime.datetime.strptime(max(times)[:19], "%Y-%m-%dT%H:%M:%S")).total_seconds()
+            seconds = quick if idle <= 3600 else quiet if idle >= 86400 else KEPT_SECONDS
+    except ValueError:
+        pass
+    paid = ((cost or {}).get("last_reading") or {}).get("paid") if isinstance(cost, dict) else None
+    limit = ((cost or {}).get("allowance") or {}).get("limit") if isinstance(cost, dict) else None
+    if type(paid) is int and paid > 0:
+        seconds = max(seconds, min(3600.0, paid * 3600 / (READING_SHARE * (limit if type(limit) is int and limit > 0 else 5000))))
+    return float(seconds)
+
+
 class Room:
     """What the people let in to one hosted project share: its kept history (with the last reading whole), and the
     newest reading anybody made. Every one of them may read the project (the door asked GitHub), so one person's
@@ -612,6 +644,7 @@ class Projects:
         # (`_still_let_in`), and its `decide` every time deciding is (`_decides`). None on the fixed list.
         self.entry_of, self.repository = entry_of, None
         self.pages = {}              # project: the Request page's way for this person (intake.Page), made when first used
+        self.versioned = {}          # (0.144.0) project: (when, the last "has it changed?" answer), for VERSION_EVERY
 
     def _entry(self):
         """(Listed.) The project's record as it is now: its Entry, or None when it is not served. CannotAnswer when
@@ -706,7 +739,7 @@ class Projects:
         # with a lock of its own, so that drawing the building never waits behind a reading of the week's work.
         with self.lock if what == "report" else self.small:
             held = self.kept.get((project, what))
-            if held and self.clock() - held[0] < KEPT_SECONDS:
+            if held and self.clock() - held[0] < (self._kept_for(project, held[1]) if what == "report" else KEPT_SECONDS):
                 return held[1]
             gh = self.hubs[project]
             if what == "report" and hasattr(gh, "start_counting"):
@@ -836,7 +869,7 @@ class Projects:
     def _read(self, project: str) -> dict:
         """Read GitHub now (or hand out a reading young enough), and add what it says happened to the kept history."""
         def work():
-            report = status.gather(self.hubs[project], self._config(project), 7, keep_events=True, remembered=self._settled(project))
+            report = status.gather(kept.Reading(self.hubs[project]), self._config(project), 7, keep_events=True, remembered=self._settled(project))
             found = history(report)
             self.histories[project].add(report, found["steps"], found["changes"], shown=everybodys)
             return report
@@ -921,16 +954,16 @@ class Projects:
         self._still_let_in(project)
         held = self.kept.get((project, "report"))
         shared = self.room.newest if self.room is not None else None
-        if shared and self.clock() - shared[0] < KEPT_SECONDS and project not in self.afresh and (not held or shared[0] > held[0]):
+        if shared and self.clock() - shared[0] < self._kept_for(project, shared[1]) and project not in self.afresh and (not held or shared[0] > held[0]):
             return shared[1]                             # somebody else read it since: GitHub is not asked again
-        if held and self.clock() - held[0] < KEPT_SECONDS:
+        if held and self.clock() - held[0] < self._kept_for(project, held[1]):
             return held[1]
         old = held[1] if held else self.histories[project].reading
         if project in self.afresh or not isinstance(old, dict) or "as_of" not in old:
             self.afresh.discard(project)
             return self._read(project)
         began, failed, going = self.behind.get(project) or (None, None, False)
-        if not going and (began is None or self.clock() - began >= KEPT_SECONDS):
+        if not going and (began is None or self.clock() - began >= self._kept_for(project, old)):
             self.behind[project] = (self.clock(), None, True)
 
             def behind():
@@ -944,10 +977,48 @@ class Projects:
                 self.behind[project] = (self.behind[project][0], why, False)
             self.start(behind)
             held = self.kept.get((project, "report"))    # a `start` that ran it there and then has it already
-            if held and self.clock() - held[0] < KEPT_SECONDS:
+            if held and self.clock() - held[0] < self._kept_for(project, held[1]):
                 return held[1]
         began, failed, going = self.behind[project]
         return {**old, "reading": going, "reading_failed": failed}
+
+    # ── how old a reading may be, and "has this project changed?" (0.144.0) ───────────────────────────────────
+    def _kept_for(self, project: str, report) -> float:
+        """How long a reading is handed out again before the next ask has GitHub read again: the server's to
+        decide, never the page's (kept_for). What the reading cost is this person's own last reading's."""
+        own = (self.kept.get((project, "report")) or (None, None))[1]
+        return kept_for(report, (report or {}).get("github") if isinstance(report, dict) and report.get("github") else (own or {}).get("github") if isinstance(own, dict) else None)
+
+    def version(self, project: str) -> dict:
+        """Has this project changed? `version`: an opaque word for the reading this person would be shown now, which
+        moves when a newer reading is there to be shown; None when there is none yet to compare (the page asks for
+        the state). `reading`: a newer one is being made; `failed`: the last try at one failed (the state says why). Answered from what this server holds, never by asking
+        GitHub about the project; the door is the state's own (`_report` asks it), so somebody not let in is
+        answered as for a project that does not exist. A reading too old for how busy the project is (kept_for)
+        is begun behind the answer, as asking for the state would begin it. One session asks at most once in
+        VERSION_EVERY seconds: sooner, it is told what it was told last, from memory."""
+        if project not in self.hubs:
+            raise NotFound(project)
+        last = self.versioned.get(project)
+        if last is not None and 0 <= self.clock() - last[0] < VERSION_EVERY:
+            return last[1]
+        self._still_let_in(project)
+        held = self.kept.get((project, "report"))
+        known = held[1] if held else self.histories[project].reading
+        if project in self.afresh or not isinstance(known, dict) or "as_of" not in known:
+            said = {"version": None, "reading": False, "failed": False}
+        else:
+            report = self._report(project)
+            said = {"version": self._word(project, report), "reading": bool(report.get("reading")), "failed": bool(report.get("reading_failed"))}
+        self.versioned[project] = (self.clock(), said)
+        return said
+
+    def _word(self, project: str, report: dict) -> str:
+        """The opaque word for a reading (`version`): the same reading, the same word; a newer one, another. Made from
+        the reading's time and number and what GitHub lets this person do, so a reader's and a writer's differ. It
+        opens nothing: the server is never given it back, it is only compared by the page that was given it."""
+        mark = json.dumps([project, self.standing, report.get("as_of"), report.get("serial")], default=str)
+        return hashlib.sha256(mark.encode()).hexdigest()[:20]
 
     def login(self) -> dict | None:
         if not self.me:              # not asked yet, or GitHub would not say last time: a blip at the start is not for ever
@@ -1375,12 +1446,13 @@ class Projects:
 
     def state(self, project: str) -> dict:
         report = self._report(project)
+        word = self._word(project, report)              # (0.144.0) what "has it changed?" says of this reading (`version`)
         strip = lambda changes: [{k: v for k, v in c.items() if k != "events"} for c in changes]      # noqa: E731
         # The words for where an open change stands are the report's own; the page shows them, it does not coin them.
         if self.room is not None and self.standing not in ("admin", "write"):
             report = for_a_reader(report)                # the reading may be a writer's: see for_a_reader
         return {**report, "open": strip(report["open"]), "accepted": strip(report["accepted"]), "closed": strip(report["closed"]),
-                "stands": [{"id": key, "label": label} for key, label in status.STANDS]}
+                "stands": [{"id": key, "label": label} for key, label in status.STANDS], "version": word}
 
     def history(self, project: str) -> dict:
         report = self._report(project)

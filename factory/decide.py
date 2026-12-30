@@ -82,6 +82,7 @@ def release_held(gh, cfg: dict, report: dict, line_id: str, opener=urllib.reques
     now = next((ln.get("now") for ln in report.get("lines") or [] if ln.get("line") == line_id), None)
     if not now or now.get("what") != "held":
         raise Refused("Nothing is held on that line now. Read the project again: it may have been released already.")
+    now = _release_now(gh, cfg, report, line_id)        # (0.144.0) and GitHub says so now: what is kept is for showing
     raw = cfg.get("raw") or {}
     branch = raw["branch"] if isinstance(raw.get("branch"), str) and raw["branch"] else "main"
     send(gh, f"actions/workflows/{urllib.parse.quote(line['workflow'], safe='')}/dispatches", {"ref": branch, "inputs": {line.get("release_input") or INPUT: release.TYPED}}, opener)
@@ -105,6 +106,7 @@ def go_ahead(gh, cfg: dict, report: dict, number: int, opener=urllib.request.url
         raise Refused("That request is already being built.")
     if item.get("start"):
         raise Refused("That request may already start: it needs no go-ahead.")
+    _waiting_now(gh, cfg, report, number)                # (0.144.0) and it is so on GitHub now: what is kept is for showing
     send(gh, f"issues/{number}/labels", {"labels": [label]}, opener)
     return {"did": "go-ahead", "request": number, "label": label}
 
@@ -256,3 +258,97 @@ def out_of_the_bin(gh, cfg: dict, report: dict, number: int, opener=urllib.reque
         raise Refused("That is in the bin by the factory's own reckoning, not by a person's label: it leaves when what put it there is dealt with.")
     send(gh, f"issues/{number}/labels/{urllib.parse.quote(label, safe='')}", None, opener, method="DELETE")
     return {"did": "out-of-the-bin", "number": number, "label": label, "change": bool(item.get("change"))}
+
+
+# ── what is decided on: GitHub at the press (0.144.0) ──────────────────────────────────────────────────────────────
+# THE RULE. What the floor keeps (its last reading, everybody's newest reading behind a door) is for SHOWING a
+# signed-in person their page, and for nothing else. Nothing is decided on it alone. Every deciding route reads
+# GitHub at the moment of the press, with the person's own access, and GitHub's answer is what decides:
+#   merge          sent with the head shown (`sha`): GitHub refuses a head that has moved, or the project's own rules
+#                  not met (a review status that no longer passes, where the rules require it), and that refusal is
+#                  what the person is told;
+#   send back      a record for the head shown, and no other: the gate reads it for that version alone;
+#   bin, out of it the label given or taken away on GitHub; taking it away is refused by GitHub when it is not there;
+#   release        a workflow can always be started, so GitHub is no lock: the line is read afresh (_release_now) and
+#                  nothing is started unless GitHub's account of its runs says the release shown is still held;
+#   go-ahead       a label can always be given, so the request is read afresh (_waiting_now) and refused unless it
+#                  is open, still in its hopper, without the label, and unchanged since the reading shown;
+#   the Request page's Accept, Send it back, cancel and send read GitHub afresh already (intake.Page).
+# The connector, the status report and the event sinks read GitHub as they always did; none reads what the floor
+# keeps. (docs/APP.md, "What is decided on")
+CHANGED = "it has changed since this page read it: read the project again and look at it once more"
+
+
+def _issue_now(gh, number) -> dict:
+    try:
+        issue = gh.get(f"issues/{int(number)}")
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 410):
+            raise Refused("That is not on GitHub now. Read the project again.") from None
+        raise Refused(f"GitHub could not be asked about it just now (HTTP {e.code}), so nothing was sent. Try again in a moment.") from None
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, ValueError):
+        raise Refused("GitHub could not be asked about it just now, so nothing was sent. Try again in a moment.") from None
+    if not isinstance(issue, dict):
+        raise Refused("GitHub's answer about it could not be read, so nothing was sent.")
+    return issue
+
+
+def _labels(thing: dict) -> list[str]:
+    return [str(lb.get("name") or "").lower() for lb in thing.get("labels") or [] if isinstance(lb, dict)]
+
+
+def _waiting_now(gh, cfg: dict, report: dict, number) -> dict:
+    """A go-ahead is given to the request as it is NOW: open, still in the hopper it was shown in, without the label
+    already, and not changed on GitHub since the reading the page showed (its words may be other words now)."""
+    if type(number) is not int:
+        raise Refused("Which request?")
+    found = report.get("hoppers") if isinstance(report.get("hoppers"), dict) else {}
+    shown = next((h for h in found.get("hoppers") or [] for i in h.get("waiting") or [] if i.get("number") == number), None)
+    if shown is None:
+        raise Refused("That request is not waiting in a hopper now. Read the project again.")
+    try:
+        wanted = hoppers.settings(cfg) or {}
+    except hoppers.HopperError as e:
+        raise Refused(f"The factory file's hoppers cannot be used: {e}") from e
+    label = next((str(h.get("label") or "").lower() for h in wanted.get("hoppers") or [] if h.get("id") == shown.get("id")), None)
+    go = str(((wanted.get("builder") or {}).get("go")) or "").lower()
+    issue = _issue_now(gh, number)
+    labels = _labels(issue)
+    if issue.get("state") != "open" or "pull_request" in issue:
+        raise Refused("That request is not open on GitHub now. Read the project again.")
+    if not label or label not in labels:
+        raise Refused("That request is no longer in that hopper on GitHub. Read the project again.")
+    if go and go in labels:
+        raise Refused("That request has the go-ahead already.")
+    if str(issue.get("updated_at") or "9") > str(report.get("as_of") or ""):
+        raise Refused(f"That request {CHANGED}.")
+    return issue
+
+
+def _release_now(gh, cfg: dict, report: dict, line_id) -> dict:
+    """A release is started only while GitHub's own account of the line's runs says the gate is holding one for a
+    person NOW, and it is the one the page showed: not one that has gone out since, or a later one."""
+    import datetime
+    from . import kept, status
+    if not isinstance(line_id, str):
+        raise Refused("Which line?")
+    shown = next((ln.get("now") for ln in report.get("lines") or [] if ln.get("line") == line_id), None)
+    if not shown or shown.get("what") != "held":
+        raise Refused("Nothing is held on that line now. Read the project again: it may have been released already.")
+    when = datetime.datetime.now(datetime.timezone.utc)
+    stamp = when.strftime("%Y-%m-%dT%H:%M:%SZ")
+    since = (when - datetime.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        # One reading of the line, here and now: a finished run's jobs, once held, are not asked again (they cannot
+        # change); the list of runs is asked again, conditionally.
+        lines = status.release_lines(kept.Reading(gh), cfg, since, stamp, when, batch=False)
+    except Exception:  # noqa: BLE001  nothing has been sent: said in words
+        lines = None
+    if lines is None:
+        raise Refused("GitHub could not be asked how that line stands just now, so nothing was sent. Try again in a moment.")
+    now = next((ln.get("now") for ln in lines if ln.get("line") == line_id), None)
+    if not now or now.get("what") != "held":
+        raise Refused("Nothing is held on that line on GitHub now. Read the project again: it may have been released already.")
+    if (now.get("when"), sorted(now.get("carries") or [])) != (shown.get("when"), sorted(shown.get("carries") or [])):
+        raise Refused(f"What is held on that line: {CHANGED}.")
+    return now

@@ -58,7 +58,7 @@ import time
 import urllib.error
 import urllib.parse
 
-from . import config, release, release_gate, review_gate, watch
+from . import config, kept, release, release_gate, review_gate, watch
 
 SPEC = "factory.event/0.1"
 TYPES = ("change.opened", "change.updated", "change.closed", "station.entered", "station.finished", "change.merged",
@@ -217,8 +217,14 @@ def carried(gh, last: str | None, head: str) -> list[int]:
     """The pull requests a release carries: those whose merges lie between the last release and this commit, read
     from the commits' first lines (GitHub's own merge and squash messages). With no last release, this commit's.
     A best reading: a commit pushed without a pull request carries no number, and at most 250 commits are read."""
+    # Two commits compared by their ids, and one commit, never change: on the floor's reading they are not asked
+    # again once held (kept.final). Anything not named by a whole id is asked as ever.
+    whole = lambda sha: isinstance(sha, str) and bool(release_gate.SHA.fullmatch(sha))      # noqa: E731
     try:
-        commits = gh.get(f"compare/{last}...{head}").get("commits") if last else [gh.get(f"commits/{head}")]
+        if last:
+            commits = (kept.final(gh, f"compare/{last}...{head}") if whole(last) and whole(head) else gh.get(f"compare/{last}...{head}")).get("commits")
+        else:
+            commits = [kept.final(gh, f"commits/{head}") if whole(head) else gh.get(f"commits/{head}")]
     except urllib.error.HTTPError:
         return []
     found = []
@@ -240,7 +246,8 @@ def watch_ended(gh, jobs: list, line_id: str, of_run: bool = False):
         if job.get("conclusion") not in ("failure", "cancelled", "timed_out") or type(job.get("id")) is not int:
             continue
         try:
-            notes = gh.get(f"check-runs/{job['id']}/annotations?per_page=50")
+            # A finished job's notes are what it left: they do not change (kept.final, on the floor's reading).
+            notes = kept.final(gh, f"check-runs/{job['id']}/annotations?per_page=50")
         except urllib.error.HTTPError:
             continue
         for note in notes if isinstance(notes, list) else []:
@@ -275,12 +282,25 @@ def watches_apart(gh, line: dict, branch: str, limit: int) -> dict:
         if run.get("conclusion") not in ("failure", "cancelled", "timed_out") or type(run.get("id")) is not int \
                 or not (run.get("event") == "workflow_run" or (run.get("event") == "workflow_dispatch" and run.get("head_branch") == branch)):
             continue
-        jobs = [j for j in (gh.get(f"actions/runs/{run['id']}/jobs?per_page=100") or {}).get("jobs") or [] if isinstance(j, dict)]
+        jobs = [j for j in (run_jobs(gh, run) or {}).get("jobs") or [] if isinstance(j, dict)]
         said = watch_ended(gh, jobs, line["id"], True)
         if said and said[1]:
             link = run.get("html_url") if str(run.get("html_url") or "").startswith("https://") else None
             found.setdefault(said[1], (said[0], run.get("updated_at"), link))
     return found
+
+
+def run_jobs(gh, run: dict):
+    """A finished run's jobs. A run's jobs are those of its newest attempt; an attempt that has finished never changes
+    (running it again is a new attempt, and the run is then listed as not finished). So on the floor's reading the
+    jobs held are not asked for again while the run is listed as finished in the attempt they are of (kept.final)."""
+    path = f"actions/runs/{run['id']}/jobs?per_page=100"
+    attempt = run.get("run_attempt")
+    if run.get("status") != "completed" or type(attempt) is not int:
+        return gh.get(path)
+    of_it = lambda said: isinstance(said, dict) and isinstance(said.get("jobs"), list) and all(      # noqa: E731
+        isinstance(j, dict) and j.get("run_attempt") == attempt and j.get("status") == "completed" for j in said["jobs"])
+    return kept.final(gh, path, of_it)
 
 
 JOB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
@@ -319,7 +339,7 @@ def release_events(out: Writer, gh, line: dict, branch: str, limit: int, request
 
     # Each run's jobs are one request; read a few side by side, as the changes are, and not one after another.
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(runs) or 1)) as pool:
-        jobs_of = dict(zip([r["id"] for r in runs], pool.map(lambda r: gh.get(f"actions/runs/{r['id']}/jobs?per_page=100"), runs)))
+        jobs_of = dict(zip([r["id"] for r in runs], pool.map(lambda r: run_jobs(gh, r), runs)))
     def parts(run):
         """A run's jobs, its gate's answer if it gave one, its go job if the gate said go, and whether there was nothing to release."""
         jobs = [j for j in (jobs_of[run["id"]] or {}).get("jobs") or [] if isinstance(j, dict) and isinstance(j.get("name"), str)]
@@ -479,9 +499,16 @@ def check_results(gh, sha: str, names: list[str]) -> dict:
         if len(batch) < 100:
             break
         page += 1
-    combined = gh.get(f"commits/{sha}/status?per_page=100")
-    statuses = [st for st in (combined.get("statuses") if isinstance(combined, dict) else None) or []
-                if isinstance(st, dict) and isinstance(st.get("context"), str) and type(st.get("id")) is int]
+    # (0.144.0) The newest status of each name, from the commit's list of statuses (newest first), the very list the
+    # review station's events are read from, and not from GitHub's "combined status": that answer carries the
+    # repository's own fields (when it was last pushed to, how many issues it has), so it is new, and paid for, after
+    # every push to any branch, where the list is answered "not modified" until a status is set on this commit.
+    newest_first, seen = [], set()
+    for st in gh.pages(f"commits/{sha}/statuses", MAX_STATUSES):
+        if isinstance(st, dict) and isinstance(st.get("context"), str) and type(st.get("id")) is int and st["context"] not in seen:
+            seen.add(st["context"])
+            newest_first.append(st)
+    statuses = newest_first
     found: dict = {}
     for name in names:
         newest: dict = {}
@@ -757,7 +784,7 @@ def head_review_events(gh, cfg: dict, pr: dict, statuses: list[dict], comments: 
 
 def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
            context: str = review_gate.CONTEXT, recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None,
-           requests: bool = False, authors: dict | None = None) -> list[dict]:
+           requests: bool = False, authors: dict | None = None, given: dict | None = None, unsettled: list | None = None) -> list[dict]:
     """The events of the named pull requests, or of the `limit` changed most recently (not before `since`), in order
     of time. Only pull requests into the factory file's `branch` are read, when it names one and none is named here.
 
@@ -766,7 +793,12 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
 
     `made_by`, when given, is filled with {event id: the page the gate's status it was made from names (its run)}
     for the review station's events: so the sender can tell which run made an event (sinks.py). `authors`, when
-    given, is filled with {pull request: commit_authors}, from the commit list each is read with anyway."""
+    given, is filled with {pull request: commit_authors}, from the commit list each is read with anyway.
+
+    `given` (0.144.0): {number: the pull request as GitHub listed it in this same reading}, for a named change that
+    need not be asked about once more (the floor's reading of open changes: status.gather). `unsettled`, when
+    given, is filled with the events left out for being in the last `settle` seconds, so that a caller that keeps
+    the events can cut them again later (status.read_changes)."""
     now = datetime.datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if recorded \
         else datetime.datetime.now(datetime.timezone.utc)
     recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -777,7 +809,7 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
     branch = raw["branch"] if isinstance(raw.get("branch"), str) and raw["branch"] else None
     out = Writer(factory, building, recorded)
     if numbers:
-        prs = [gh.get(f"pulls/{n}") for n in dict.fromkeys(numbers)]
+        prs = [(given or {}).get(n) or gh.get(f"pulls/{n}") for n in dict.fromkeys(numbers)]
     else:
         prs, page = [], 1
         while len(prs) < limit:
@@ -807,14 +839,29 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
     else:
         for pr in ordered:
             out.events += one(pr)
-    # In order of time. Events of one second stay in the order they were worked out in, which for one station on
-    # one commit is the order GitHub recorded them: sorting them by kind could put a pass after the wait that
-    # followed it. (Python's sort keeps equal keys in their first order.)
+    if unsettled is not None:
+        unsettled.extend(e for e in out.events if e["time"][:19] + "Z" > settled_until)
+    return settled(out.events, settled_until)
+
+
+def settled(found: list[dict], until: str) -> list[dict]:
+    """The events up to `until`, each once, in order of time. Events of one second stay in the order they were worked
+    out in, which for one station on one commit is the order GitHub recorded them: sorting them by kind could put a
+    pass after the wait that followed it. (Python's sort keeps equal keys in their first order.)"""
     unique: dict = {}
-    for e in out.events:
-        if e["time"][:19] + "Z" <= settled_until:
+    for e in found:
+        if e["time"][:19] + "Z" <= until:
             unique.setdefault(e["id"], e)
     return sorted(unique.values(), key=lambda e: e["time"])
+
+
+def pr_key(pr: dict) -> str:
+    """What of a pull request its events are worked out from (pull_request_events), as one string: when any of it
+    differs, its events are worked out again. (Its title, labels and the repository's own fields are not in it.)"""
+    pick = lambda d, *keys: [(d or {}).get(k) for k in keys] if isinstance(d, dict) else None      # noqa: E731
+    return json.dumps([pick(pr, "number", "state", "created_at", "merged_at", "closed_at", "html_url", "merge_commit_sha"),
+                       pick(pr.get("user"), "login", "type", "id"), pick(pr.get("merged_by"), "login", "type", "id"),
+                       pick(pr.get("head"), "sha"), pick(pr.get("base"), "ref")], sort_keys=True, default=str)
 
 
 # ── checking an event ──────────────────────────────────────────────────────────────────────────────────────────────

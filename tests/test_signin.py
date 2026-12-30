@@ -535,7 +535,7 @@ class SharedReading(unittest.TestCase):
             read.append((gh.token, sorted(k for k in (remembered or {}) if isinstance(k, int))))
             short = {"hoppers": None} if rights.get(gh.token) == {"pull": True} and getattr(self, "short", False) else {}      # GitHub tells a reader nothing of other people's standing
             return {**self.REPORT, **getattr(self, "more", {}), **short, "as_of": f"2026-01-16T12:{len(read):02d}:00Z",
-                    "accepted": [{"number": 9, "title": "Done", "url": "u", "item": None, "updated": "2026-01-14T09:30:00Z", "ended": "2026-01-14T09:30:00Z", "events": []}]}
+                    "accepted": [{"number": 9, "title": "Done", "url": "u", "item": None, "updated": "2026-01-16T10:30:00Z", "ended": "2026-01-16T10:30:00Z", "events": []}]}      # (ended a while ago: a reading is kept the five minutes these were written for, app.kept_for)
         self.patches = [mock.patch.object(app.status, "gather", gather), mock.patch.object(app.config, "parse", lambda text: {})]
         for p in self.patches:
             p.start()

@@ -291,6 +291,10 @@ class KeptHub(review_gate.GitHub):
     def _request(self, method: str, path: str, body: dict | None = None, accept: str = "application/vnd.github+json") -> bytes:
         if method != "GET":
             return super()._request(method, path, body, accept)
+        return self.conditional(path, accept)[0]
+
+    def conditional(self, path: str, accept: str = "application/vnd.github+json") -> tuple[bytes, bool]:
+        """(the answer, whether GitHub said anything new): False when it answered "not modified" to the tag kept."""
         key = accept + " " + path
         held = self.store.get(key)
         if held is None and self.low():
@@ -312,12 +316,12 @@ class KeptHub(review_gate.GitHub):
                             self.store.put(key, tag, raw.decode("utf-8"))
                         except UnicodeDecodeError:
                             pass                         # not text: asked for again next time
-                    return raw
+                    return raw, True
             except urllib.error.HTTPError as e:
                 if e.code == 304 and held:               # nothing changed: free, and what was kept is the answer
                     self._note(e.headers, free=True, path=path)
                     e.close()                            # (its body is not wanted: nothing is left for the garbage collector)
-                    return held[1].encode("utf-8")
+                    return held[1].encode("utf-8"), False
                 if e.code in (403, 429) and e.headers is not None and e.headers.get("x-ratelimit-remaining") == "0":
                     self._note(e.headers, free=False, path=path)
                     raise review_gate.quiet(e) from None  # the allowance is used up: trying again only waits
@@ -329,3 +333,126 @@ class KeptHub(review_gate.GitHub):
                     raise
             self.sleep(review_gate.RETRY_SECONDS * attempt)
         raise RuntimeError("unreachable")
+
+
+# ── one reading of a project, for the floor's page (0.144.0) ──────────────────────────────────────────────────────
+class Reading:
+    """GitHub as ONE reading of a project for the floor's page sees it: what it asks once is not asked again in the
+    same reading, and what has finished and cannot change is not asked again at all once it is held.
+
+    It wraps a hub (KeptHub, or a test's own) and is made afresh for each reading (app.Projects._read): nothing it
+    holds outlives the reading but what the hub itself keeps. Three things only:
+
+        asked once     the same question twice in one reading (a commit on two stacked changes, a change's comments
+                       read for its events and again for the merger's mark) is answered from the first answer.
+        final          `final(path)` is for what CANNOT change once it is so: a finished attempt of a workflow run
+                       (its jobs), a finished job's notes, two commits compared by their ids, one commit. When the
+                       hub already holds it, no request is sent at all. Callers say what is final (events.py);
+                       anything else is asked conditionally, which costs nothing when GitHub says "not modified".
+        watching       `watching()` lists what was asked within it and whether any answer was new, so that a change
+                       whose every answer was "not modified" need not be worked out again (status.read_changes).
+
+    WHAT IT IS FOR: SHOWING. It reads only, and only a page's reading is made through it. Nothing that decides
+    (app.Projects.act and the Request page's presses, decide.py) and nothing that leaves the page (the connector,
+    the status report, the event sinks) reads through it: they read GitHub at the moment, as they always did."""
+
+    def __init__(self, hub):
+        self.hub, self.lock, self.answers, self.flying, self.local = hub, threading.Lock(), {}, {}, threading.local()
+        self.real = callable(getattr(hub, "conditional", None))      # a KeptHub: asked conditionally, with tags
+
+    OWN = ("hub", "lock", "answers", "flying", "local", "real")
+
+    def __getattr__(self, name):
+        return getattr(self.hub, name)
+
+    def __setattr__(self, name, value):                  # anything else said of the reading is said of the hub it reads through
+        if name in Reading.OWN:
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self.hub, name, value)
+
+    def _note(self, key, changed: bool) -> None:
+        seen = getattr(self.local, "seen", None)
+        if seen is not None:
+            seen.append((key, changed))
+
+    def _once(self, key, fetch):
+        """The answer to `key` in this reading: asked of the hub the first time (`fetch() -> (value, changed)`),
+        and the same answer after, even to a question asked at the same moment on another thread."""
+        while True:
+            with self.lock:
+                if key in self.answers:
+                    value = self.answers[key]
+                    break
+                flying = self.flying.get(key)
+                if flying is None:
+                    self.flying[key] = threading.Event()
+            if flying is not None:
+                flying.wait()
+                continue                                 # answered meanwhile (or it failed: then asked here)
+            try:
+                value, changed = fetch()
+            finally:
+                with self.lock:
+                    self.flying.pop(key).set()
+            with self.lock:
+                self.answers[key] = value
+            self._note(key, changed)
+            return value
+        self._note(key, False)
+        return value
+
+    def _request(self, method: str, path: str, body: dict | None = None, accept: str = "application/vnd.github+json") -> bytes:
+        if method != "GET" or not self.real:
+            return self.hub._request(method, path, body, accept)
+        return self._once((accept, path), lambda: self.hub.conditional(path, accept))
+
+    def get(self, path: str):
+        if self.real:
+            return json.loads(self._request("GET", path))
+        return self._once(("get", path), lambda: (self.hub.get(path), True))
+
+    def pages(self, path: str, limit: int) -> list:
+        if self.real:
+            return review_gate.GitHub.pages(self, path, limit)
+        return self._once(("pages", path, limit), lambda: (self.hub.pages(path, limit), True))
+
+    def raw_file(self, path: str, ref: str) -> str:
+        if self.real:
+            return review_gate.GitHub.raw_file(self, path, ref)
+        return self.hub.raw_file(path, ref)
+
+    def final(self, path: str, still=None):
+        """What cannot change once it is so (the caller says it is): the answer the hub holds, with no request sent,
+        when `still(answer)` says the answer held is of the thing as it is now final (a run's jobs: of the attempt
+        that finished); asked (conditionally) when nothing is held, or what is held is not that."""
+        accept = "application/vnd.github+json"
+        held = self.hub.store.get(accept + " " + path) if self.real and getattr(self.hub, "store", None) is not None else None
+        if held is not None:
+            try:
+                found = json.loads(held[1])
+            except ValueError:
+                found = None
+            if found is not None and (still is None or still(found)):
+                self._note((accept, path), False)
+                return found
+        return self.get(path)
+
+    def watching(self):
+        """`with reading.watching() as seen:` -> what this thread asked inside it, [(key, whether it was new)]."""
+        reading = self
+
+        class Watch:
+            def __enter__(self):
+                self.before, reading.local.seen = getattr(reading.local, "seen", None), []
+                return reading.local.seen
+
+            def __exit__(self, *exc):
+                reading.local.seen = self.before
+                return False
+        return Watch()
+
+
+def final(gh, path: str, still=None):
+    """`gh.final(path)` where the reading offers it (Reading), else an ordinary read: GitHub as everybody else reads it."""
+    return gh.final(path, still) if isinstance(gh, Reading) else gh.get(path)

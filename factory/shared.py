@@ -1715,7 +1715,7 @@ class Projects(app.Projects):
                 serial = room.store.count("made/" + room.kept_as, 1)
             except stores.StoreError:
                 pass
-            report = app.status.gather(self.hubs[project], self._config(project), 7, keep_events=True, remembered=self._settled(project),
+            report = app.status.gather(app.kept.Reading(self.hubs[project]), self._config(project), 7, keep_events=True, remembered=self._settled(project),
                                        **({"progress": progress} if progress is not None else {}))      # (asked for only where it is said to somebody: otherwise the reading is called exactly as it always was)
             if serial is not None:
                 report = {**report, "serial": serial}
@@ -1745,7 +1745,7 @@ class Projects(app.Projects):
     def _newest(self, said: dict, held) -> dict | None:
         """Everybody's newest reading, when it is young and newer than this person's own."""
         newest = said.get("newest")
-        if not isinstance(newest, dict) or self.room.clock() - newest["at"] >= app.KEPT_SECONDS or (held and later_of(held[1], newest) is held[1]):
+        if not isinstance(newest, dict) or self.room.clock() - newest["at"] >= self._kept_for(next(iter(self.tokens), ""), self.room.history.reading) or (held and later_of(held[1], newest) is held[1]):
             return None                                  # (their own, when it is that very reading or a later one: it says what it cost them)
         reading = self.room.history.reading
         return {k: v for k, v in reading.items() if k != "github"} if isinstance(reading, dict) and "as_of" in reading else None
@@ -1768,7 +1768,7 @@ class Projects(app.Projects):
             return self._honestly(shared, said, said["newest"]["at"])      # somebody else read it since, on whichever copy: GitHub is not asked again
         # (Their own reading is current only if nobody has decided anything since it was made, through any copy.)
         # (...and only if no later reading is everybody's. A copy never hands out a reading made before one it could know of.)
-        if held and self.clock() - held[0] < app.KEPT_SECONDS and not (said.get("decided") is not None and self._wall(held[0]) < said["decided"]) \
+        if held and self.clock() - held[0] < self._kept_for(project, held[1]) and not (said.get("decided") is not None and self._wall(held[0]) < said["decided"]) \
                 and later_of(held[1], said.get("newest")) is held[1]:
             return self._honestly(held[1], said, self._wall(held[0]))
         # Nothing young: the latest reading this copy can know of is handed out while a newer one is made. That is
@@ -1791,7 +1791,7 @@ class Projects(app.Projects):
                 return self._read(project)               # it cannot be left to be done: it is done now
             room.kick()
             held = self.kept.get((project, "report"))    # a kick that did it there and then has it already
-            if held and self.clock() - held[0] < app.KEPT_SECONDS:
+            if held and self.clock() - held[0] < self._kept_for(project, held[1]):
                 return held[1]
             said = room.glance()
             room.history.catch_up(said.get("history"))

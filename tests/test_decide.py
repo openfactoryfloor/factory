@@ -64,7 +64,18 @@ class Hub:
         self.said = {"permissions": {"push": True, "pull": True} if rights is None else rights, "archived": archived}
 
     def get(self, path):
+        if path.startswith("issues/"):                   # a request, as GitHub has it now: open, in its hopper, unchanged since the reading
+            return {"number": int(path.split("/")[1]), "state": "open", "labels": [{"name": "feature"}], "updated_at": "2026-01-04T00:00:00Z"}
         return self.said
+
+
+def setUpModule():
+    # (0.144.0) A release is started only when GitHub's account of the line's runs, read at the press, still says it is
+    # held (decide._release_now). These tests are of what is sent and when; that reading is tested on a made-up project
+    # whose runs can be read (tests/test_read_what_changed.py). Here GitHub is taken to say what the page showed.
+    held = mock.patch.object(decide, "_release_now", lambda gh, cfg, report, line_id: next(ln["now"] for ln in report["lines"] if ln["line"] == line_id))
+    held.start()
+    unittest.addModuleCleanup(held.stop)
 
 
 HEAD = "a" * 40

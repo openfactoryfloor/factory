@@ -751,6 +751,11 @@ function showAsk() {
       // What was built, in the builder's own words, and what the review said: other people's words, shown as text.
       if (r.built && (r.built.did || []).length) { add(row, el("p", "quiet", "The builder says it:")); const ul = el("ul"); for (const line of r.built.did) ul.append(el("li", null, line)); row.append(ul); }
       if (r.built && r.built.unchecked) add(row, el("p", "quiet", "It says it could not check: " + r.built.unchecked));
+      // Its own check before it was opened (0.134.0): the builder's word; a failing check's last lines are other people's words, shown as text.
+      const ck = r.built && r.built.check;
+      if (ck && ck.verdict === "passed") add(row, el("p", "quiet", "Its own check passed before it was opened."));
+      else if (ck && ck.verdict === "failed") { add(row, el("p", "warn", "Its own check still fails:")); const ul = el("ul", "theirs"); for (const line of ck.lines || []) ul.append(el("li", null, line)); row.append(ul); }
+      else if (ck && ck.verdict === "not run") add(row, el("p", "quiet", "Its own check could not be run before it was opened."));
       if (r.review) add(row, el("p", "quiet", "The review " + r.review.verdict + (r.review.said && r.review.said.length ? ": " + r.review.said.join(" ") : ".")));
       // The change itself on GitHub: there to look at, never needed to finish.
       for (const [words, url] of [["See the request", r.url], [r.pr ? "See the change" : "", r.pr_url], [r.resolve ? "Resolve its conflicts on GitHub" : "", r.pr_url ? r.pr_url + "/conflicts" : ""]]) {

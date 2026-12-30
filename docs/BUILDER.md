@@ -15,7 +15,7 @@ Anybody else's request waits for a person. One item is built each time the build
 
 ## What happens to an item
 
-1. **It is built.** The model works on a copy of your main branch. It can read and edit files there. It cannot run a command, run your tests, or reach the network.
+1. **It is built.** The model works on a copy of your main branch. It can read and edit files there. It cannot run a command, run your tests, or reach the network. Where the factory file declares a check, the change is checked in a job of its own before its pull request is opened ([below](#its-own-check-before-the-pull-request)).
 2. **A pull request is opened** from the branch `factory/item-<number>`, saying `Fixes #<number>`, what the model says it did, and what it says it could not check. The item shows in the report as "Being built as #N".
 3. **The line judges it.** The builder starts your test workflows and the automatic reviewer on it. From here it is an ordinary change: it merges when your rules let it, by whoever merges for you.
 4. **Or it goes to the bin.** If the model judges the request too large or too unclear, or what it made cannot be used, the item is given the bin's label with the reason as a comment, for a person to decide. So is a request longer than the builder reads whole (60,000 characters), or one the request door had to cut short: the model is never given half a request. Take the label off to have it tried again.
@@ -65,6 +65,64 @@ At most 8,000 characters in all, fenced as material, under these fixed words: "T
 - **It is somebody else's words.** Anything the change pulled in (a dependency's install script, a test that prints) can write it. It is bounded as a request is: the model can only read and edit files in its copy, a built change may not touch the agents' or the review's rules, and what it makes is judged by your tests, the review and a person's merge.
 - **Reading the log** needs `actions: read`, which the builder's model job now asks for: the starters already give the builder workflow `actions: write`, so nothing new is asked of a project. GitHub answers with a redirect to a short-lived address at another host; that address is asked without the workflow's token, over HTTPS only, and no further redirect is followed. Of a long log only its last 1 MB is kept (it is read through, and a log longer than 25 MB is not read at all). A log that cannot be read (no `actions: read`, gone, broken off part-way, too long) is no output, never a failed build: that check's own title, summary and annotations are still given.
 - **Cost:** a few more reads of GitHub when a change is taken up again for failed tests (the check runs, their annotations, one log), and up to 8,000 more characters in that build's prompt.
+
+### Its own check, before the pull request
+
+From 0.134.0 a project can say, once, how to check itself, and the builder's change is checked that way before its pull request is opened:
+
+```yaml
+builder:
+  check:
+    setup: "npm ci"                             # optional: runs WITH the network
+    run: "npm test"                             # runs with the network CUT
+```
+
+| Key | What it is |
+|---|---|
+| `run` | The command that checks the project, as your tests workflow would run it. Required. It runs with no network |
+| `setup` | Optional: what installs what `run` needs. It runs with the network, before the change is applied (below) |
+| `minutes` | How long `setup`, and then `run`, may each take: 1 to 30, 10 unless said |
+| `attempts` | How many more builds the same run may make after a failed check: 0 to 2, 2 unless said. Each is a model call outside the count of builds: a request allowed three versions (`bin.sent_back: 3`) can now take up to six model calls where it took three (three in its first run, as the versions left allow, and so on), and with two allowed, up to three. Set 0 to keep the calls as they were |
+| `setup_after_change` | `true` to apply the change before `setup`, for a change that adds what setup installs (below). `false` unless said |
+
+Everything is read strictly: anything else makes the factory file unusable. **Nothing declared, nothing runs,** and the pull request says "Not checked before it was opened", as before.
+
+**What happens.** One run of the builder workflow holds the attempts, one after another:
+
+```
+build  ->  check  ->  build again, only if the check failed  ->  check  ->  build again  ->  check  ->  record
+```
+
+- The commands are read from the default branch's `factory.yml` by the build job as the build begins, before the model changes anything; never from the change. A built change may not touch `factory.yml` (it is off limits), and a person's change to it is high risk to the review gate. **These two settings are commands that will be run:** treat a change to them as you would a change to your CI.
+- Before each further build, and again before a new version is pushed, the builder asks again whether somebody who may write still stands behind the request, as it does before taking a change up again; when nobody does, nothing more is built or pushed.
+- A check that passes skips the rest. A check that fails hands its last lines to another build job, which gives them to the model with its own change still in place, under the same fixed words and the same 8,000-character bound as [a failed check's output](#when-its-tests-failed) (and `builder.failed_output: false` keeps them from the model here too). The new version is checked again.
+- **At most three builds in a run:** three build jobs in the workflow, and a cap in the builder's own code. The further build jobs ask the model with the stored credential (`claude_code_oauth_token` or `anthropic_api_key`) only: no identity token is given to them. The further ones stay inside the builds the request may still use (`bin.sent_back`, or fewer where its door key says), and `attempts`. They are model calls in one run; only the version that is opened counts as a build.
+- **The pull request says which:** "Its own check passed before it was opened (`npm test`)", or "Its own check still fails (`npm test`)" with its last ten lines quoted as other people's words, or that it could not be run. A change that still fails is opened, marked, not hidden; your tests and review then judge it as before. The Request page's row says the same, with the last three lines. A new version after a send-back, or a rebuild, puts its own check's words in the description in place of the old.
+
+**Where the project's code runs.** In the `check` job, and nowhere else:
+
+- it holds `contents: read` and nothing else: no secret, no write token, no identity token, and no cache is saved or restored;
+- on GitHub's own runners only (`ubuntu-latest`; it checks the runner says it is GitHub-hosted, which stops a mistake, not an owner who edits the workflow);
+- the commands run as another user, in a sandbox (bubblewrap), over a copy of the checkout without its `.git`: the system read-only, a home and a `/tmp` of their own, and none of the runner's processes or files in sight;
+- in this order: the default branch's commit the build began from, copied; `setup` with the network; the network cut; the change put in (for a new version of a change, its earlier commits too) and the build's patch applied; `run`, with the network cut. So `setup` never runs anything the change wrote while the network is there;
+- the check's output is never printed to the job's log (only "passed", "failed" or "not run" is): it goes to the record job alone, bounded, read in pieces so that one endless line cannot outgrow the bound;
+- nothing it writes is trusted, cached or pushed: the change that is pushed is the build job's own, carried past it untouched, and the record job takes from it only "passed", "failed" or "not run", and the bounded lines, checked against the change it was about.
+
+A test of the factory's own workflows holds this for good: no job that holds a secret, a write token or an identity token ever runs a project's code, and the check job uses no cache.
+
+**`setup` and the network.** `setup` runs with the network, so whatever it installs can send your code anywhere: **on a private project, an install script can copy your private code out.** That is the same in kind as your own CI, but it now happens before any person has read the change. So:
+
+- **install from your lock files** (`npm ci`, `uv sync --frozen`, or pip with `--require-hashes` and a requirements file that pins every hash), so that what is installed is what your default branch already names;
+- by default `setup` runs **before the change is applied**, on your default branch's own files, for a new version of a change too: the change cannot add an install script that runs with the network. A change that adds a dependency then fails its check, honestly;
+- `setup_after_change: true` applies the change first, so that it can add a dependency; then the change's own install scripts run with the network. Turn it on only if you accept that.
+
+**How long, at worst.** Each check job may run `setup` and then `run` for up to `minutes` each (30 at most), and there are three check jobs with two build jobs between them: at most about three hours of check time and two more builds in one run, paid for on a private repository. **The whole run holds the builder's one-at-a-time place while it lasts:** nothing else is built meanwhile. Keep `minutes` near what your check really takes.
+
+**If the sandbox cannot start** on the runner (its rules change, say), nothing of the project's is judged: the check says "could not be run", no further build is asked for, and the pull request says so. A command of the factory's own is run in the very sandbox first, to tell the two apart. If the default branch's commit cannot be told, `setup` is not run with the network, and the check says it could not be run.
+
+**What it costs.** Nothing for a project that declares no check. For one that does, each check job is a machine of its own for a few minutes: about 15 seconds of start, checkout and sandbox (measured on GitHub's runners), plus your `setup` and your `run`. On a private repository each job that runs is rounded up to a minute. A check that fails adds a build job (a minute or so of start, plus the model's time) and another check, at most twice. Free on public repositories' standard runners.
+
+**To turn it on in an existing project:** add `builder.check` to `factory.yml`, and pin the builder workflow (`uses:` and `factory_ref`) to 0.134.0 or later, in the same change. A starter that pins an older version keeps working unchanged: it never runs a check, and its pull requests say nothing new. Update every pinned workflow that reads the factory file before you write the key: an older version refuses a `builder` key it does not know.
 
 ### When a place comes free
 
@@ -160,7 +218,7 @@ It works, with a person in the loop. Switch on **Settings, Actions, General, "Al
 
 - **How often.** The starter runs once a day, shortly after the daily lessons check. A run with nothing to start is about a minute of machine time and asks no model, but on a private repository it is billed: daily is about 30 minutes a month, hourly about 720 ([every starter's minutes](COST.md#minutes)). While items are waiting, start a build by hand (Actions, factory-builder, Run workflow), or use the hourly line the starter shows.
 - **Cost.** Building is a much bigger job than reviewing: one build is many model calls, up to 80 steps and 40 minutes. `at_once: 1` and one item a run keep it to one at a time. A run with nothing to start asks the model nothing.
-- **The model cannot run your tests,** so a first version fails them more often than a person's would. Your tests and review are the check. Whether its first versions are good enough is the thing to learn from real use.
+- **The model cannot run your tests,** so a first version fails them more often than a person's would, unless the factory file declares a check for it to be held to before its pull request is opened ([below](#its-own-check-before-the-pull-request)). Your tests and review are still the judges. Whether its first versions are good enough is the thing to learn from real use.
 - **Your tests run the built code,** as they run any pull request's from a branch in your repository. If a test workflow holds secrets, a built change's code runs beside them, exactly as a collaborator's would.
 - **The same model family builds and reviews.** The automatic reviewer is a fresh model that has seen nothing but the change, and its pass counts only for the levels your factory file says (`passes`); a high-risk change still needs a person. If you want a person to look at every built change, require a person's review in your branch rules.
 - **A `go` label is a person vouching for the request as it reads then.** If its author rewrites it afterwards, the builder builds what it says now. The result is still only a pull request, judged like any other.
@@ -174,5 +232,6 @@ It works, with a person in the loop. Switch on **Settings, Actions, General, "Al
 
 ## What is not built
 
-- Running your tests before opening the pull request.
+- Further builds after a failed check with no stored credential: with `builder-with-identity.yml` and no stored credential, a change is checked once, and a failing one is opened and marked as still failing.
+- Pictures of the change's pages, and a replay of past send-backs.
 - Building more than one item in a run.

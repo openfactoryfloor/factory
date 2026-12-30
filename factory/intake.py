@@ -1021,25 +1021,38 @@ class Door:
         return True
 
 
+CHECK_SEEN = re.compile(r"<!-- factory-check (passed|failed|not run|none) -->")      # (builder.CHECK_SEEN: intake does not load the builder)
+CHECK_LINES = 3                  # of a failing check's last lines, at most this many on the Request page
+
+
 def built_words(body) -> dict:
     """What the builder said of its own change, read from the fixed places it writes them in a built pull request's
     description (builder.describe): {"did": its sentences, "unchecked": what it says it could not check}. Each is the
     model's own words, quoted there as code: given back as plain text, to be shown as text."""
-    lines, out, at = str(body or "").replace("\r\n", "\n").split("\n"), {"did": [], "unchecked": ""}, None
+    lines, out, at = str(body or "").replace("\r\n", "\n").split("\n"), {"did": [], "unchecked": "", "check": None}, None
     for line in lines:
-        if line == "What it says it did (its own words):":
+        seen = CHECK_SEEN.fullmatch(line)
+        if seen:
+            # Its own check before it was opened (builder.check_words, 0.134.0): the builder's word, and a failing
+            # check's last lines, quoted as code, as other people's words.
+            out["check"], at = {"verdict": seen.group(1), "lines": []}, "check"
+        elif line == "What it says it did (its own words):":
             at = "did"
         elif line == "What it says it could not check:":
             at = "unchecked"
         elif at and line.startswith("> `") and line.endswith("`") and len(line) > 4:
             said = line[3:-1]
-            if at == "did":
+            if at == "check":
+                out["check"]["lines"] = (out["check"]["lines"] + [said])[-CHECK_LINES:]
+            elif at == "did":
                 out["did"].append(said)
             elif not out["unchecked"]:
                 out["unchecked"] = said
-        else:
+        elif not (at == "check" and line.startswith("Its own check")):
             at = None
     out["did"] = out["did"][:10]
+    if out["check"] is None:
+        del out["check"]                                 # (a change built before 0.134.0, or by a workflow that runs no check)
     return out
 
 

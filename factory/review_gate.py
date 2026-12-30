@@ -88,6 +88,7 @@ RECHECKS = 3                     # times the commit is judged again when the ans
 WRITE_PERMISSIONS = ("admin", "maintain", "write")
 LOG_MOST = 1_000_000              # of a job log, at most this many bytes from its end are kept (builder failed_output)
 LOG_READ_MOST = 25_000_000        # a job log longer than this is not read at all (bytes)
+LOG_SECONDS = 90                  # and one that takes longer than this to read is given up
 ATTEMPTS = 3                     # per API call, for a network fault or a 5xx / rate-limit answer
 RETRY_SECONDS = 2
 RANK = {"success": 0, "failure": 1, "error": 2}
@@ -501,7 +502,10 @@ class GitHub:
                     return None
                 # A long log is read through and only its END kept (where a failure is): at most `most` bytes, and
                 # never more than LOG_READ_MOST read in all.
+                ends = time.monotonic() + LOG_SECONDS
                 while read < LOG_READ_MOST:
+                    if time.monotonic() > ends:
+                        return None                      # too slow: not left to the job's own time limit
                     piece = got.read(min(65536, LOG_READ_MOST - read))
                     if not piece:
                         break

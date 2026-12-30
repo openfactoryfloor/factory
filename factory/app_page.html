@@ -245,6 +245,69 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   /* The fonts the Transit drawing is set in, shipped with the app and served by it (factory/fonts, each beside its licence): nothing is fetched from anywhere else. A browser that cannot load them keeps the system faces its theme names after them. */
   @font-face { font-family: "Inter"; src: url("/fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
   @font-face { font-family: "IBM Plex Mono"; src: url("/fonts/IBMPlexMono-Variable.woff2") format("woff2"); font-weight: 100 700; font-style: normal; font-display: swap; }
+  /* THE SHELL: a menu down the left (the project, then its sections) and one working area. On a narrow screen the menu
+     folds away behind "Menu". The floor's drawing is one section; the windows that were opened over it (requests, the
+     merge, the cost) are sections of their own, each with its own address: #OWNER/REPO/SECTION. */
+  .shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh; }
+  #rail { position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; border-right: 1px solid var(--rule); background: var(--card); padding: 16px 12px 24px; display: flex; flex-direction: column; gap: 14px; }
+  #rail h1 { font: 600 16px/1.25 var(--sans); padding: 0 6px; }
+  #rail .pick { display: flex; flex-direction: column; gap: 4px; padding: 0 6px; }
+  #rail .pick .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--soft); }
+  /* The project picker: a control, as on the prototype. One project: its name in the same box, with nothing to choose. */
+  #rail .project { display: block; box-sizing: border-box; width: 100% !important; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    background: var(--floor); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; font: 600 14px var(--sans); color: var(--ink); }
+  #rail select.project { appearance: none; -webkit-appearance: none; cursor: pointer; padding-right: 28px;
+    background-image: linear-gradient(45deg, transparent 50%, var(--soft) 50%), linear-gradient(135deg, var(--soft) 50%, transparent 50%);
+    background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+  #rail select.project:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #sections { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  #sections a { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 7px; color: var(--ink); text-decoration: none; font-size: 14px; }
+  #sections a:hover { background: var(--floor); } #sections a[aria-current="page"] { background: var(--ink); color: var(--card); font-weight: 600; }
+  #sections a[aria-current="page"] .n { background: var(--wait); color: var(--ink); }
+  #sections a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #sections a .n { margin-left: auto; font: 500 11px var(--mono); border-radius: 999px; padding: 1px 7px; background: color-mix(in srgb, var(--wait) 22%, var(--card)); color: var(--wait-ink); }
+  body:not(.ready) #sections { display: none; }
+  #work { min-width: 0; }
+  #menu { display: none; }
+  #cost, #ask { display: none !important; }      /* (v0.138.0) "Numbers and cost" and "Requests" in the menu are the way there now */
+  #panel { padding: 6px 22px 24px; } #panel:empty { display: none; }
+  #panel { display: flex; flex-direction: column; gap: 16px; max-width: 1040px; }
+  #panel .win, .s-card { position: static; transform: none; width: auto; max-width: none; max-height: none; margin: 0 !important; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 16px 18px; overflow: visible; box-shadow: none; }
+  :is(#panel .win, .s-card) > h3 { font-size: 15px; margin: 0 0 8px; }
+  /* Each section's heading: the project, small; the section's name; one sentence. */
+  .s-head .crumb { margin: 0; font: 500 12px var(--mono); color: var(--soft); } .s-head h2 { margin: 2px 0 0; font: 700 24px/1.2 var(--sans); letter-spacing: -.02em; }
+  .s-head .sub { margin: 4px 0 0; color: var(--soft); max-width: 65ch; }
+  .pill, .asked .st { display: inline-block; font: 500 12px var(--mono); border-radius: 999px; padding: 2px 9px; white-space: nowrap; background: color-mix(in srgb, var(--idle) 18%, var(--card)); color: var(--ink); }
+  .pill.go, .asked .st.go { background: color-mix(in srgb, var(--go) 20%, var(--card)); color: var(--go-ink); } .pill.wait, .asked .st.wait { background: color-mix(in srgb, var(--wait) 24%, var(--card)); color: var(--wait-ink); }
+  .pill.stop, .asked .st.stop { background: color-mix(in srgb, var(--stop) 20%, var(--card)); color: var(--stop-ink); }
+  .s-card .pills { display: flex; gap: 6px; flex-wrap: wrap; } .s-card .note, .s-card .quiet { color: var(--soft); font-size: 13px; margin: 2px 0 0; }
+  .s-card .scroll { overflow-x: auto; } .s-card table.wide { min-width: 600px; }
+  .s-two .win > div > .k:first-child { display: none; }      /* the list's own "Your requests": the column's heading says it */
+  .s-card table { border-collapse: collapse; width: 100%; } .s-card th, .s-card td { text-align: left; padding: 9px 8px; border-top: 1px solid var(--rule); vertical-align: middle; }
+  .s-card th { font: 500 11px var(--mono); color: var(--soft); text-transform: uppercase; letter-spacing: .06em; border-top: 0; } .s-card td.num { font-variant-numeric: tabular-nums; }
+  .s-card td code, .s-card p code { font: 13px var(--mono); overflow-wrap: anywhere; }
+  .s-card button.small, #waiting button.small { padding: 4px 10px; font-size: 13px; } .s-card button.primary, #waiting button.primary { background: var(--accent); border-color: var(--accent); color: var(--card); }
+  .s-rows { display: flex; flex-direction: column; } .s-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.4fr) auto; gap: 12px; align-items: center; padding: 12px 4px; border-top: 1px solid var(--rule); }
+  .s-row:first-child { border-top: 0; } .s-row .t { font-weight: 600; min-width: 0; } .s-row .t small { display: block; font: 400 12px var(--mono); color: var(--soft); }
+  .s-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .s-tiles .s-card > span { color: var(--soft); font-size: 13px; } .s-tiles .s-card > b { display: block; font: 600 26px var(--sans); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .s-tiles .s-card > small { display: block; color: var(--soft); font: 400 12px var(--mono); margin-top: 6px; }
+  .s-two { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .s-two .win { min-width: 0; }
+  .s-opt { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--rule); border-radius: 8px; margin-bottom: 8px; }
+  .s-opt .dot { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--soft); flex: none; margin-top: 2px; box-sizing: border-box; }
+  .s-opt.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); } .s-opt.on .dot { border-color: var(--accent); background: radial-gradient(var(--accent) 45%, transparent 50%); }
+  #floorhead, #waiting { margin: 0 22px; max-width: 1040px; } #floorhead { margin-top: 14px; } #waiting { margin-top: 12px; margin-bottom: 8px; } #floorhead:empty, #waiting:empty { display: none; }
+  body:not([data-section="floor"]) :is(#stage, #key, #history, #transit-below, #logbox, #next, #floorhead, #waiting) { display: none !important; }
+  @media (max-width: 760px) {
+    .shell { grid-template-columns: minmax(0, 1fr); }
+    #rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 45; transform: translateX(-105%); transition: transform .18s ease; box-shadow: 0 0 40px rgb(0 0 0 / .3); }
+    body.menu-open #rail { transform: none; }
+    #menu { display: inline-block; }
+    #panel { padding: 6px 10px 24px; } :is(#panel .win, .s-card) { padding: 14px; } #floorhead, #waiting { margin-left: 10px; margin-right: 10px; }
+    .s-row, .s-two { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) { #rail { transition: none; } }
   /* The Transit drawing (a theme that names it puts on data-drawing="transit"). Its colours are its theme's tokens. */
   #scrubbox { display: contents; } #from, #to, #marks, #showing { font: 500 13px var(--mono); color: var(--soft); }
   [data-drawing="transit"] body { font-feature-settings: "cv11"; }
@@ -340,36 +403,6 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #star { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 560px; margin: 18px auto 6px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--rule); border-radius: 10px; font-size: 13px; color: var(--soft); }
   #star p { margin: 0; } #star a { color: var(--accent); } #star button { font-size: 13px; padding: 4px 10px; flex: none; }
-  /* THE SHELL: a menu down the left (the project, then its sections) and one working area. On a narrow screen the menu
-     folds away behind "Menu". The floor's drawing is one section; the windows that were opened over it (requests, the
-     merge, the cost) are sections of their own, each with its own address: #OWNER/REPO/SECTION. */
-  .shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh; }
-  #rail { position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; border-right: 1px solid var(--rule); background: var(--card); padding: 16px 12px 24px; display: flex; flex-direction: column; gap: 14px; }
-  #rail h1 { font: 600 16px/1.25 var(--sans); padding: 0 6px; }
-  #rail .pick { display: flex; flex-direction: column; gap: 4px; padding: 0 6px; }
-  #rail .pick .k { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--soft); }
-  #rail select.project { margin: 0; width: 100% !important; border-color: var(--rule); background: var(--floor); padding: 5px 6px; }
-  #rail .project { overflow-wrap: anywhere; }
-  #sections { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-  #sections a { display: block; padding: 7px 10px; border-radius: 7px; color: var(--ink); text-decoration: none; font-size: 14px; }
-  #sections a:hover { background: var(--floor); } #sections a[aria-current="page"] { background: color-mix(in srgb, var(--accent) 14%, var(--card)); color: var(--accent); font-weight: 600; }
-  #sections a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  body:not(.ready) #sections { display: none; }
-  #work { min-width: 0; }
-  #menu { display: none; }
-  #cost, #ask { display: none !important; }      /* (v0.137.0) "Numbers and cost" and "Requests" in the menu are the way there now */
-  #panel { padding: 6px 22px 24px; } #panel:empty { display: none; }
-  #panel .win { position: static; transform: none; width: auto; max-width: 920px; max-height: none; margin: 0 !important; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 18px 22px 24px; overflow: visible; box-shadow: none; }
-  #panel .win > h3 { font-size: 20px; margin-top: 0; }
-  body:not([data-section="floor"]) :is(#stage, #key, #history, #transit-below, #logbox, #next) { display: none !important; }
-  @media (max-width: 760px) {
-    .shell { grid-template-columns: minmax(0, 1fr); }
-    #rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 45; transform: translateX(-105%); transition: transform .18s ease; box-shadow: 0 0 40px rgb(0 0 0 / .3); }
-    body.menu-open #rail { transform: none; }
-    #menu { display: inline-block; }
-    #panel { padding: 6px 10px 24px; } #panel .win { padding: 14px 14px 20px; }
-  }
-  @media (prefers-reduced-motion: reduce) { #rail { transition: none; } }
   #star[hidden], #signin:not([hidden]) ~ #star, #nofloor:not([hidden]) ~ #star, #looking:not([hidden]) ~ #star, #notsetup:not([hidden]) ~ #star { display: none; }
 </style>
 </head>
@@ -419,7 +452,9 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   <p>Setting a project up is done in its own repository, by a pull request that adds the file. Once that is merged, press “Read again”.</p>
   <p id="notsetup-more" hidden></p>
 </section>
+<div id="floorhead"></div>
 <div id="stage"><p class="notice" id="reading">Reading the factory's shape…</p></div>
+<div id="waiting"></div>
 <div class="key" id="key" hidden>
   <span><i class="k-raw"></i>a request, not started</span><span><i></i>a change, on its way</span><span><i class="k-wait"><svg viewBox="-5 -3.5 10 7" aria-hidden="true"><path d="M-2 -3.5 v7 M2 -3.5 v7"/></svg></i>needs a person</span>
   <span><i class="k-stop"><svg viewBox="-5 -3.5 10 7" aria-hidden="true"><path d="M-3 -3 l6 6 M3 -3 l-6 6"/></svg></i>sent back, or failing</span><span><i class="k-go"><svg viewBox="-5 -3.5 10 7" aria-hidden="true"><path d="M-4 0 l3 3 l5 -6"/></svg></i>passed</span><span><i class="k-draft"></i>a draft</span><span>a station's lamp and its verdict: ✓ passed · ✗ sent back · ‖ held</span>
@@ -550,7 +585,7 @@ function reveal(d) {
   if (box.top < 12) host.scrollTop += box.top - 12; else if (box.bottom > window.innerHeight - 12) host.scrollTop += Math.min(box.top - 12, box.bottom - window.innerHeight + 12);
 }
 function closeWin(d) {
-  if (d.parentElement && d.parentElement.id === "panel") return showSection(section);      // a section's own "Cancel": the section afresh
+  if (d.closest("#panel")) return showSection(section);      // a section's own "Cancel": the section afresh
   d.remove();
   const left = wins();
   if (!left.length) document.getElementById("shade").hidden = true; else { const top = left[left.length - 1], x = top.querySelector(".x"); if (x) x.focus({preventScroll: true}); reveal(top); }
@@ -644,7 +679,7 @@ function drawer(title, rows, url, list, action, place) {
     }
     d.append(box);
   } else if (list && list.note) d.append(el("p", "theirs", list.note));
-  if (inSection) { sectionHost.replaceChildren(d); return d; }
+  if (inSection) { sectionHost.append(d); return d; }      // after the section's heading and whatever it put before it
   document.getElementById("wins").append(d); document.getElementById("shade").hidden = false; close.focus({preventScroll: true}); reveal(d);
   return d;
 }
@@ -746,9 +781,10 @@ function showCost(rows) {
     if (!d.isConnected) return;
     fillCost(box, got);
     // The server works it out behind the scenes and answers "working" meanwhile: ask it (never GitHub) again, a bounded number of times.
-    if (got.working) { if (++tries < 60) setTimeout(ask, 2000); else box.prepend(el("p", "warn", "It is still being worked out. Press “Cost” again in a few minutes.")); }
+    if (got.working) { if (++tries < 60) setTimeout(ask, 2000); else box.prepend(el("p", "warn", "It is still being worked out. Open “Numbers and cost” again in a few minutes.")); }
   };
   ask();
+  return d;
 }
 document.getElementById("cost").addEventListener("click", () => goSection("numbers"));
 // THE REQUEST PAGE: ask the builder for a change in your own words, and see where your requests stand. Sent as you,
@@ -758,6 +794,8 @@ document.getElementById("cost").addEventListener("click", () => goSection("numbe
 const ASKED_WORDS = {"asked": "Asked", "being built": "Being built", "stuck": "Stuck", "done": "Done", "cancelled": "Cancelled", "not known": "Not known just now"};
 // Once a pull request is built for it, where that change stands (the server's `stage`), in place of "Being built".
 const STAGE_WORDS = {"checking": "Being checked", "revising": "Being revised", "ready": "Ready to merge", "person": "Needs a person", "conflicts": "Doesn't fit"};
+// The colour of a request's stage (v0.138.0): green ready, amber waiting on somebody, red stuck, grey done with.
+const askTone = r => r.stage === "ready" ? "go" : r.stage === "conflicts" || r.status === "stuck" ? "stop" : r.stage === "person" ? "wait" : "idle";
 function showAsk() {
   const d = drawer("Request a change", []), top = el("div"), form = el("div", "act"), chat = el("div", "talk"), list = el("div");
   d.append(top, form, chat, list);
@@ -793,7 +831,7 @@ function showAsk() {
     if (!(got.requests || []).length) list.append(el("p", "quiet", "None yet."));
     for (const r of got.requests || []) {
       const row = el("div", "asked"), links = el("p");
-      add(row, el("p", null, r.title || "#" + r.number), add(el("p"), el("span", "st", r.word || STAGE_WORDS[r.stage] || ASKED_WORDS[r.status] || r.status), document.createTextNode(r.why ? ": " + r.why : "")));
+      add(row, el("p", null, r.title || "#" + r.number), add(el("p"), el("span", "st " + askTone(r), r.word || STAGE_WORDS[r.stage] || ASKED_WORDS[r.status] || r.status), document.createTextNode(r.why ? ": " + r.why : "")));
       // What was built, in the builder's own words, and what the review said: other people's words, shown as text.
       if (r.built && (r.built.did || []).length) { add(row, el("p", "quiet", "The builder says it:")); const ul = el("ul"); for (const line of r.built.did) ul.append(el("li", null, line)); row.append(ul); }
       if (r.built && (r.built.mended || []).length) { add(row, el("p", "quiet", "Then, after its own check failed, it says it changed:")); const ul = el("ul"); for (const line of r.built.mended) ul.append(el("li", null, line)); row.append(ul); }
@@ -973,6 +1011,7 @@ function showAsk() {
   }
   top.append(el("p", "quiet", "Reading your requests…"));
   read();
+  return d;
 }
 document.getElementById("ask").addEventListener("click", () => goSection("requests"));
 document.addEventListener("keydown", e => {
@@ -1542,13 +1581,16 @@ const hopperCount = (key, waited) => waited ? (waited[key] || 0) : nowTallies()[
 // What each place's window says: the same rows in every drawing, so that no drawing tells a person less. Only the
 // words about the picture differ (belts, valves and bays, or lines, rings and dots), by `look`: "factory" or "transit".
 const WINDOWS = {
+  // What the factory file says about merging by itself (v0.138.0), in the merge window's words: true for this project.
+  mergesItself: () => ({"ordinary": "Ordinary changes merge by themselves once they pass; one in a risk area waits here for a person.",
+    "everything": "A change that passes merges by itself; one GitHub refuses, or one waiting on a person by its own rules, waits here."})[shape && shape.merge_by_itself] || "The factory does not merge by itself.",
   built: look => [["What it is", "Where a request becomes a change: a person, or their agent, or the factory's builder writes it and opens a pull request."],
     ["Sent back", "A change that fails its tests or its review comes round the rework loop to here, and waits " + (look === "transit" ? "on the loop" : "below") + " until a new version is pushed."]],
   tests: st => [["What it does", "Runs the project's checks on every change."], ["Must pass", st.requires], ["A change that fails", "Goes round the rework loop, back to whoever built it."]],
   review: st => [["What it does", "A reviewer who did not write the change reads it."], ["Automatic reviewer", st.automatic_reviewer ? "Yes. Its pass counts for: " + st.automatic_passes.join(", ") + ". A higher-risk change still needs a person." : "No: a person or their agent records each review."],
     ["Skipped for", st.skipped_when_only && st.skipped_when_only.length ? "Changes that touch only: " + st.skipped_when_only.slice(0, 8).join(", ") : null], ["Sent back", "Goes round the rework loop."]],
   merge: look => [["What it is", "Where a change that has passed is accepted onto the branch. From here it rides to the line that releases it, or it is done."],
-    [look === "transit" ? "Waiting before it" : "Waiting below", "Changes that have passed their tests and their review, and are waiting for a person to merge them. The factory does not merge by itself."],
+    [look === "transit" ? "Waiting before it" : "Waiting below", "Changes that have passed their tests and their review, and are waiting for a person to merge them. " + WINDOWS.mergesItself()],
     ["When nothing waits", "A change merged as soon as it passed (by a person, or by GitHub's own auto-merge where the project has switched it on) goes straight through " + (look === "transit" ? "the merge and never waits before it." : "this station and never sits in the bay.")]],
   done: look => [["What it is", "A change that was accepted and that no release line carries: a document, a test, a setting. It is finished the moment it is accepted" + (look === "transit" ? ", and leaves the interchange along the short grey “no release” line." : ": this station takes it in, ticks it as done, and it carries straight on down the right side into “completed”.")],
     ["Other accepted work", look === "transit" ? "Leaves the interchange on its release line, and waits there for that line's next release." : "Rides past, is turned back along the return belt at the turntable, and goes round to its release line to wait for that line's next release."],
@@ -3099,7 +3141,7 @@ function listFloors() {
   if (floors.length >= 2) {
     label.hidden = true; pick.hidden = false;
     const options = floors.map(f => { const o = el("option", null, f.id); o.value = f.id; o.selected = f.id === project; return o; });
-    // (v0.137.0) grouped by the account that owns them, where there are several: the owner's name as the group's label, as text
+    // (v0.138.0) grouped by the account that owns them, where there are several: the owner's name as the group's label, as text
     const owners = [...new Set(floors.map(f => f.id.split("/")[0]))];
     pick.replaceChildren(...(owners.length < 2 ? options : owners.map(owner => { const g = el("optgroup"); g.label = owner; g.append(...options.filter(o => o.value.split("/")[0] === owner)); return g; })));
     chooserWidth(pick);
@@ -3352,7 +3394,7 @@ async function read(again) {
       : state.hoppers && state.hoppers.cut_short ? "This project has more waiting requests than were read: the hoppers show the first of them." : floorNote, !!state.reading_failed);
     floorNote = "";
     stamp(); writeLog(); snap(); document.getElementById("cost").hidden = false; document.getElementById("ask").hidden = false;
-    document.body.classList.add("ready"); showSection(section);
+    document.body.classList.add("ready"); freshSection();
     if (state.reading) { tries = 0; lookBegan = Date.now(); newer = setTimeout(lookForNewer, waitFor(0)); }
   } catch (e) {
     if (e.signIn) askToSignIn(); else if (e.noFloor) noFloor(); else if (e.notSetUp) notSetUp(e.guide);
@@ -3746,45 +3788,159 @@ startLoading();
 // while its tab is in front ("reading again by itself", above). One reading of a busy project is several hundred
 // requests of your hourly GitHub allowance, most of them "not modified" and free; never more than one in five minutes.
 /* ── the sections ───────────────────────────────────────────────────────────── */
-// Each section shows what the floor already shows, in its own place: nothing here asks GitHub anything the floor did not
-// already ask, and every button that decides is the same one, with the same checks behind it, as in the windows.
-const MERGE_SAID = {"nothing": "A person merges every change.", "ordinary": "Ordinary changes merge by themselves once their tests and review pass; risky ones wait for a person.",
-  "everything": "Every change that passes its tests and review merges by itself; the release gate still holds what it is told to."};
-function sectionFloor() { return null; }
+// Each section shows what the floor already reads, laid out for its own job (the approved picture). Nothing here asks
+// GitHub anything the floor did not already ask: Requests asks for the person's own requests and Numbers and cost for
+// the cost report, each when it is opened, as the old Request and Cost buttons did. Every button that decides is the
+// one in today's windows, with the same checks behind it: a section's button opens that window.
+const MERGE_SAID = {"nothing": ["Nothing", "A person merges every change."],
+  "ordinary": ["Ordinary changes", "A change outside the risk areas merges by itself once its tests and review pass. One in a risk area waits for a person."],
+  "everything": ["Everything that passes", "Every change that passes its tests and review merges by itself. A high-risk change still needs a person's review first."]};
+const SECTION_SAID = {floor: "Where every change stands, from request to live.", requests: "Say what you want in your own words. The builder builds it, checks it, and brings it back here.",
+  changes: "Every open change on this project, whoever made it, and what it is waiting for.", releases: "What is waiting to go live, and how the last releases went.",
+  numbers: "How the factory itself is doing, over the days this reading covers.", settings: "How this project's factory behaves, as its factory file says. Read only here."};
+const put = (...kids) => add(sectionHost, ...kids);
+const pill = (tone, words) => el("span", "pill " + tone, words);
+function sectionHead(title) {
+  return add(el("div", "s-head"), el("p", "crumb", project.split("/").join(" / ")), el("h2", null, title), el("p", "sub", SECTION_SAID[section]));
+}
+function card(title) { return add(el("section", "s-card"), title ? el("h3", null, title) : null); }
+function smallButton(words, primary, then) { const b = el("button", "small" + (primary ? " primary" : ""), words); b.type = "button"; b.addEventListener("click", then); return b; }
+function tableOf(heads, rows) {
+  const t = el("table", heads.some(Boolean) ? "wide" : null), head = el("tr");
+  for (const h of heads) head.append(el("th", null, h));
+  add(t, heads.some(Boolean) ? add(el("thead"), head) : null, add(el("tbody"), ...rows.map(cells => add(el("tr"), ...cells.map(c => c instanceof Node ? add(el("td"), c) : el("td", typeof c === "number" ? "num" : null, c == null ? "" : String(c)))))));
+  return add(el("div", "scroll"), t);
+}
+const tested = () => ((shape && shape.front_door) || []).some(st => st.kind === "checks");
+// Where an open change stands, as a coloured pill, and the one action that fits. Each action opens today's window.
+function changeStands(c) {
+  if (c.draft) return ["idle", "A draft", "See"];
+  if (c.clashes) return ["stop", "Doesn't fit: bring it up to date", "See"];
+  if (c.tests === "failed") return ["stop", "Sent back: tests fail", "See"];
+  if (c.stands === "sent_back") return ["stop", "Sent back" + ((c.in_short || []).length ? ": " + short(c.in_short[0], 70) : ""), "See"];
+  if (c.stands === "error") return ["stop", "The review could not decide", "See"];
+  if (c.stands === "person") return ["wait", "Needs your review", "Review"];
+  if (tested() && c.tests !== "passed") return ["idle", "Being tested", "See"];
+  if (c.stands === "ready") return c.merges_by_itself === true ? ["go", "Merging by itself", "See"] : ["go", "Ready to merge", "Merge"];
+  return ["idle", "Waiting for review", "See"];
+}
+const whoMade = c => c.item ? "The builder" + (c.requester ? ", for " + c.requester.split("#")[0] : "") : c.author || "Not known";
+function openChanges() {
+  const rank = c => ({Merge: 0, Review: 1})[changeStands(c)[2]] ?? 2;
+  return ((state && state.open) || []).slice().sort((a, b) => rank(a) - rank(b) || b.number - a.number);
+}
+// What waits for a person now, by section: the rows of "Waiting for you" on the floor, and the numbers in the menu.
+function waitingNow() {
+  const open = (state && state.open) || [], out = {changes: [], releases: []};
+  const ready = open.filter(c => changeStands(c)[2] === "Merge"), person = open.filter(c => changeStands(c)[2] === "Review");
+  if (ready.length) out.changes.push({words: plural(ready.length, "change is", "changes are") + " ready to merge", small: ready.slice(0, 4).map(c => "#" + c.number).join(", "),
+    pills: [...(tested() ? [["go", "Tests passed"]] : []), ["go", "Review passed"]], go: "changes", button: ready.length === 1 ? "See it" : "See them", n: ready.length});
+  if (person.length) out.changes.push({words: plural(person.length, "change needs", "changes need") + " a person's review", small: person.slice(0, 4).map(c => "#" + c.number).join(", "),
+    pills: [["wait", "A person decides"]], go: "changes", button: "Review", n: person.length});
+  for (const l of (state && state.lines) || []) {
+    if (l.now && l.now.what === "held") out.releases.push({words: "A release is held on “" + l.line + "”", small: l.now.why || plural(l.now.carries.length, "change") + " waiting to go live",
+      pills: [["wait", "Held for a person"]], go: "releases", button: "See it", n: 1});
+    if ((l.stopped_by || []).length) out.releases.push({words: "Nothing more goes out on “" + l.line + "” until an alert is closed", small: l.stopped_by.map(x => "#" + x.number).join(", "),
+      pills: [["stop", "Stopped"]], go: "releases", button: "See it", n: 1});
+  }
+  return out;
+}
+function drawFloorBits() {
+  const head = document.getElementById("floorhead"), box = document.getElementById("waiting");
+  head.replaceChildren(); box.replaceChildren();
+  if (section !== "floor" || !document.body.classList.contains("ready")) return;
+  head.append(sectionHead("Floor"));
+  const w = waitingNow(), rows = w.changes.concat(w.releases), c = card("Waiting for you");
+  if (!rows.length) c.append(el("p", "note", "Nothing. The factory is running by itself."));
+  else c.append(add(el("div", "s-rows"), ...rows.map(r => add(el("div", "s-row"), add(el("div", "t", r.words), el("small", null, r.small)),
+    add(el("div", "pills"), ...r.pills.map(([tone, words]) => pill(tone, words))), smallButton(r.button, false, () => goSection(r.go))))));
+  box.append(c);
+}
+function sectionFloor() { drawFloorBits(); }
 function sectionRequests() {
-  if (document.getElementById("ask").hidden) return drawer("Requests", [["Not here", "Requests can be sent from a project's factory floor once it has been read. Sign in, or read the floor again."]]);
-  return showAsk();
+  put(sectionHead("Requests"));
+  if (document.getElementById("ask").hidden) return put(add(card("Not here"), el("p", null, "Requests can be sent from a project's factory floor once it has been read. Sign in, or read the floor again.")));
+  // Today's request window, in two columns: the form on the left, the list on the right. The same elements, so its
+  // sending, its reading again and its Accept and Send it back are exactly as they were.
+  const two = el("div", "s-two");
+  put(two);
+  const prev = sectionHost; sectionHost = two;
+  let d;
+  try { d = showAsk(); } finally { sectionHost = prev; }
+  const h = d.querySelector("h3"), list = d.lastElementChild, right = add(el("section", "win"), el("h3", null, "Your requests"),
+    el("p", "note", "Only your own, for now. Everyone's requests, with who asked each, come with the organisation lists."));
+  if (h) h.textContent = "New request";
+  right.append(list); two.append(right);
 }
 function sectionChanges() {
-  const open = ((state && state.open) || []).slice().sort((a, b) => (b.stands === "ready") - (a.stands === "ready") || b.number - a.number);
-  return drawer("Changes", WINDOWS.merge("factory").concat(numberRows()), null,
-    {title: "Open changes", items: open.map(c => ({number: c.number, title: c.title, waited: null, open: () => openChange(c)})), note: open.length ? null : "No change is open."}, null, "merge");
+  put(sectionHead("Changes"));
+  const open = openChanges(), c = card(null);
+  if (!open.length) c.append(el("p", "note", "No change is open."));
+  else c.append(tableOf(["Change", "Who", "Where it stands", ""], open.map(x => { const [tone, words, act] = changeStands(x);
+    return [add(el("div"), el("b", null, x.title || "Change #" + x.number), el("div", "note", "#" + x.number)), whoMade(x), pill(tone, words), smallButton(act, act === "Merge", () => openChange(x))]; })));
+  put(c);
 }
+const RELEASE_SAID = {released: ["go", "Released"], undone: ["stop", "Undone after release"], failed: ["stop", "Failed part-way"], held: ["wait", "Held for a person"], stopped: ["idle", "Stopped before the gate"]};
 function sectionReleases() {
-  const lines = (shape && shape.lines) || [], rows = [];
-  if (shape && shape.lines_error) rows.push(["The release lines", "The factory file's lines cannot be used: " + short(shape.lines_error, 150)]);
-  if (!lines.length && !(shape && shape.lines_error)) rows.push(["The release lines", "This factory names no release lines yet."]);
-  for (const line of lines) rows.push(["Line “" + line.id + "”", lineNow(line.id)]);
-  const gated = lines.map(line => ({line, st: (line.stations || []).find(s => s.kind === "gate")})).filter(x => x.st);
-  return drawer("Releases", rows, null, gated.length ? {title: "Gates", items: gated.map(({line, st}) => ({label: line.id, title: "The gate on “" + line.id + "”", open: () => openGate(line, st)}))} : null);
-}
-function sectionNumbers() { return document.getElementById("cost").hidden ? drawer("Numbers and cost", numberRows()) : showCost(numberRows()); }
-function sectionSettings() {
-  const b = (shape && shape.builder) || null, rows = [["What this is", "What the project's factory file says, read only. To change it, change factory.yml in a pull request, which is reviewed like any other change."]];
-  if (shape) {
-    rows.push(["How changes merge", MERGE_SAID[shape.merge_by_itself] || "As GitHub's rules for the project say: the factory merges nothing by itself."]);
-    if (shape.branch) rows.push(["Main branch", shape.branch]);
-    rows.push(["Risk areas", (shape.risk_areas || []).map(a => a.area + (a.why ? ": " + a.why : "")), true]);
-    rows.push(["Release lines", (shape.lines || []).map(l => l.id + (l.unattended ? " (releases by itself unless held)" : " (a person starts every release)"))]);
-    rows.push(["Hoppers", (shape.hoppers || []).map(h => h.id + " (label “" + h.label + "”" + (h.pick_up === "agent" ? ", built by the builder" : ", picked up by a person") + ")")]);
-    if (b) {
-      rows.push(["The builder", "Works on at most " + plural(b.at_once, "change") + " at a time" + (b.go ? "; the go-ahead label is “" + b.go + "”" : "") + "."]);
-      rows.push(["The builder's check", b.check ? "Each built change is checked before it is opened, as the factory file says." : "Not set: a built change goes straight to the project's own tests."]);
-      rows.push(["Pictures", b.show ? "Each built change carries before and after pictures, as the factory file says." : "Not set."]);
-    }
-    if (shape.hoppers_error) rows.push(["Hoppers", "The factory file's hoppers cannot be used: " + short(shape.hoppers_error, 150)]);
+  put(sectionHead("Releases"));
+  const lines = (shape && shape.lines) || [], wait = card("Waiting to release");
+  if (shape && shape.lines_error) wait.append(el("p", "warn", "The factory file's lines cannot be used: " + short(shape.lines_error, 150)));
+  else if (!lines.length) wait.append(el("p", "note", "This factory names no release lines yet."));
+  for (const line of lines) {
+    const now = ((state && state.lines) || []).find(l => l.line === line.id), held = now && now.now && now.now.what === "held" ? now.now : null, gate = (line.stations || []).find(s => s.kind === "gate");
+    if (!held) { wait.append(add(el("p"), el("b", null, "“" + line.id + "”: "), document.createTextNode(lineNow(line.id)))); continue; }
+    wait.append(add(el("p"), el("b", null, "“" + line.id + "”: "), document.createTextNode(plural(held.carries.length, "change is", "changes are") + " held, " + held.ago + " ago. " + (held.why || ""))));
+    wait.append(add(el("ul"), ...held.carries.map(k => el("li", null, "#" + k + " " + (((state.accepted || []).find(x => x.number === k) || (past && past.changes[k]) || {}).title || "")))));
+    if (gate) wait.append(smallButton(held.carries.length === 1 ? "Release this change" : "Release these " + held.carries.length, true, () => openGate(line, gate)));
   }
-  return drawer("Project settings", rows);
+  put(wait);
+  const recent = ((state && state.lines) || []).flatMap(l => (l.recent || []).map(r => ({...r, line: l.line}))).sort((a, b) => String(b.when).localeCompare(String(a.when))).slice(0, 20), c = card("Recent releases");
+  if (!recent.length) c.append(el("p", "note", lines.some(l => l.workflow) ? "No release in the days this reading covers." : "No line names a release workflow, so releases are not followed."));
+  else c.append(tableOf(["When", "Line", "Changes", "How it went"], recent.map(r => { const [tone, words] = RELEASE_SAID[r.what] || ["idle", r.what];
+    return [r.ago + " ago", r.line, (r.carries || []).length, pill(tone, words + (r.by ? ", by " + r.by : r.unattended ? ", with no person" : ""))]; })));
+  put(c);
+}
+function sectionNumbers() {
+  put(sectionHead("Numbers and cost"));
+  const N = state && state.numbers, said = f => f.value !== null && f.value !== undefined;
+  if (!N || !N.merged) put(add(card(null), el("p", "note", "No change was merged in the days this reading covers, so there is nothing to count each one by.")));
+  else {
+    for (const k of ["minutes", "send_backs", "undone", "builder_alone"]) N[k] = N[k] || {value: null, why: "Not read."};
+    const tile = (label, big, small) => add(el("div", "s-card"), el("span", null, label), el("b", null, big), el("small", null, small));
+    put(add(el("div", "s-tiles"),
+      tile("Machine minutes per merged change", said(N.minutes) ? "at least " + N.minutes.value : "Not known", said(N.minutes) ? N.minutes.untied_minutes + " minutes tied to no change" : N.minutes.why),
+      tile("Send-backs per change", said(N.send_backs) ? String(N.send_backs.value) : "Not known", said(N.send_backs) ? "recorded send-backs only" : N.send_backs.why),
+      tile("Undone later", said(N.undone) ? N.undone.undone.length + " of " + N.undone.changes : "Not known", said(N.undone) ? plural(N.merged, "change") + " merged in these days" : N.undone.why),
+      tile("Builder's changes merged untouched", said(N.builder_alone) ? N.builder_alone.builder_only + " of " + N.builder_alone.changes : "None", said(N.builder_alone) ? "every commit from the builder's own account" : N.builder_alone.why)));
+  }
+  if (document.getElementById("cost").hidden) return;
+  const d = showCost(), h = d && d.querySelector("h3");          // asked of the server now, as pressing "Cost" did
+  if (h) h.textContent = "Where the minutes went";
+}
+function sectionSettings() {
+  put(sectionHead("Project settings"));
+  if (!shape) return;
+  const merging = card("What may merge by itself");
+  for (const [id, [title, words]] of Object.entries(MERGE_SAID)) merging.append(add(el("div", "s-opt" + (shape.merge_by_itself === id ? " on" : "")), el("span", "dot"), add(el("div"), el("b", null, title + (shape.merge_by_itself === id ? " (this project)" : "")), el("div", "note", words))));
+  merging.append(el("p", "note", "To change it, change factory.yml in a pull request: it is reviewed like any other change."));
+  put(merging);
+  const b = shape.builder, builder = card("The builder"), none = "Not set";
+  if (shape.hoppers_error) builder.append(el("p", "warn", "The factory file's hoppers cannot be used: " + short(shape.hoppers_error, 150)));
+  if (!b) builder.append(el("p", "note", "This factory names no builder."));
+  else builder.append(tableOf(["", ""], [
+    [add(el("div"), el("b", null, "At once"), el("div", "note", "Changes it works on at a time")), plural(b.at_once, "change")],
+    [add(el("div"), el("b", null, "Go-ahead label")), b.go ? "“" + b.go + "”" : none],
+    [add(el("div"), el("b", null, "Its own check"), el("div", "note", "Run on a machine that holds nothing, before a change is opened")), b.check ? el("code", null, b.check.run) : none],
+    [add(el("div"), el("b", null, "Pictures, before and after"), el("div", "note", "Pages it takes a picture of")), b.show ? b.show.pages.join(", ") : none],
+    [add(el("div"), el("b", null, "Keep the builder off"), el("div", "note", "Parts of the project it may never touch")), (b.keep_off || []).length ? b.keep_off.join(", ") : none],
+    ...((b.only || []).length ? [[add(el("div"), el("b", null, "Only here"), el("div", "note", "The only parts it may change")), b.only.join(", ")]] : [])]));
+  put(builder);
+  const project_ = card("The project");
+  project_.append(tableOf(["", ""], [["Main branch", shape.branch || "The default branch"],
+    ["Risk areas", (shape.risk_areas || []).length ? shape.risk_areas.map(a => a.area + (a.why ? " (" + a.why + ")" : "")).join("; ") : "None named"],
+    ["Release lines", (shape.lines || []).length ? shape.lines.map(l => l.id + (l.unattended ? ": releases by itself unless held" : ": a person starts every release")).join("; ") : "None named"],
+    ["Hoppers", (shape.hoppers || []).length ? shape.hoppers.map(h => h.id + " (label “" + h.label + "”, " + (h.pick_up === "agent" ? "built by the builder" : "picked up by a person") + ")").join("; ") : "None named"]]));
+  put(project_);
 }
 const SECTIONS = [{id: "floor", label: "Floor", show: sectionFloor}, {id: "requests", label: "Requests", show: sectionRequests}, {id: "changes", label: "Changes", show: sectionChanges},
   {id: "releases", label: "Releases", show: sectionReleases}, {id: "numbers", label: "Numbers and cost", show: sectionNumbers}, {id: "settings", label: "Project settings", show: sectionSettings}];
@@ -3795,19 +3951,36 @@ function goSection(s) {
   showSection(s);
 }
 function listSections() {
-  const list = document.getElementById("sections");
-  list.replaceChildren(...SECTIONS.map(s => { const a = el("a", null, s.label); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page"); a.addEventListener("click", e => { e.preventDefault(); goSection(s.id); }); return add(el("li"), a); }));
+  const list = document.getElementById("sections"), w = state ? waitingNow() : {changes: [], releases: []};
+  const count = id => (w[id] || []).reduce((a, r) => a + r.n, 0);
+  list.replaceChildren(...SECTIONS.map(s => { const a = el("a", null, s.label), n = count(s.id); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page");
+    if (n) { const b = el("span", "n", String(n)); b.setAttribute("aria-label", plural(n, "thing", "things") + " waiting"); a.append(b); }
+    a.addEventListener("click", e => { e.preventDefault(); goSection(s.id); }); return add(el("li"), a); }));
+}
+let drawnSection = null;          // the project and section last drawn from a reading, so a new reading redraws it in place rather than afresh
+function drawSection() {
+  const panel = document.getElementById("panel");
+  panel.replaceChildren();
+  if (project) listSections();
+  drawFloorBits();
+  const ready = document.body.classList.contains("ready");
+  drawnSection = ready ? project + "/" + section : null;
+  if (section === "floor" || !ready) return;
+  sectionHost = panel;
+  try { SECTIONS.find(x => x.id === section).show(); } finally { sectionHost = null; }
 }
 function showSection(s) {
   section = SECTIONS.some(x => x.id === s) ? s : "floor";
   document.body.dataset.section = section;
-  const panel = document.getElementById("panel");
-  closeAll(); panel.replaceChildren();
-  if (project) listSections();
-  if (section === "floor" || !document.body.classList.contains("ready")) return;
-  sectionHost = panel;
-  try { SECTIONS.find(x => x.id === section).show(); } finally { sectionHost = null; }
+  closeAll(); drawSection();
   window.scrollTo(0, 0);
+}
+// A new reading: the menu's numbers and the section in front, drawn again from it, leaving any window open over it.
+// Requests and Numbers and cost keep what they show (a request being written, the cost being asked) and are not asked again.
+function freshSection() {
+  if (drawnSection !== project + "/" + section) return showSection(section);
+  if (section === "requests" || section === "numbers") { listSections(); return; }
+  drawSection();
 }
 document.getElementById("menu").addEventListener("click", () => { const open = document.body.classList.toggle("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", String(open)); });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && document.body.classList.contains("menu-open")) { document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false"); } });

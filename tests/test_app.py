@@ -819,7 +819,7 @@ class Page(unittest.TestCase):
         self.assertIn('api("projects/" + project + "/cost")', show)              # the section "Numbers and cost" asks for it,
         # (v0.137.0) and nothing else does: no reading. "Cost" goes to that section, and the section is the one caller
         self.assertEqual(page.replace("function showCost(", "").count("showCost("), 1)
-        self.assertIn('showCost(numberRows())', self.part("function sectionNumbers()", "function sectionSettings()"))
+        self.assertIn('const d = showCost()', self.part("function sectionNumbers()", "function sectionSettings()"))      # asked when the section opens
         self.assertIn("if (!d.isConnected) return;", show)                       # closed, it asks no more
         self.assertIn("++tries < 60", show)                                      # and it never asks without end
         fill = self.part("function fillCost(", "function showCost(")

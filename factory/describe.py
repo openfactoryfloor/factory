@@ -134,7 +134,7 @@ def describe(cfg: dict, project: str) -> dict:
             "unattended": {"acknowledged_by": _words(mode["acknowledged_by"], 40), "acknowledged_on": _words(mode["acknowledged_on"], 10)} if mode else None,
             "branch": _words(raw.get("branch") or "", 100) or None,
             "merge": cfg.get("merge") if cfg.get("merge") in config.MERGE else None,      # how the app merges, when the file says
-            # v0.137.0 (the floor's Project settings section): which changes merge by themselves, when the file says
+            # v0.138.0 (the floor's Project settings section): which changes merge by themselves, when the file says
             "merge_by_itself": config.merge_by_itself(cfg),      # everything, ordinary or nothing (the default)
             "front_door": front_door(cfg),
             "risk_areas": [{"area": _words(a.get("area"), 80), "why": _words(a.get("why"))} for a in cfg.get("risk") or [] if isinstance(a, dict)],

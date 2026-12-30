@@ -1,16 +1,17 @@
-"""The floor's menu down the left and its one working area (from 0.137.0).
+"""The floor's menu down the left and its one working area (from 0.138.0).
 
 What it promises:
 - six sections, each with its own address (#OWNER/REPO/SECTION), the back button working, and only known sections accepted;
+- each section laid out for its job (the approved picture), from what the floor already reads;
 - what the pop-up windows did is still reachable from a section, through the same functions and so the same checks:
-  Request is the Requests section (showAsk), Cost is Numbers and cost (showCost, asked only when opened), Merge is
-  Changes (each open change opens openChange, where the deciding buttons and their checks live), the gates are Releases
-  (openGate);
+  Requests is today's request window (showAsk) in two columns; Changes opens each change's window (openChange), where
+  the deciding buttons and their checks live; Releases opens the gate's window (openGate) to release; Numbers and cost
+  asks for the cost report (showCost) only when it is opened;
 - Project settings is read only: nothing in it writes, and it is made from the factory file's shape as text;
-- no section asks GitHub anything new: the sections block calls no api() and no send();
+- no section asks GitHub anything new: the sections block calls no api(), no send() and no fetch();
 - on a phone the menu folds behind a Menu button;
-- run under Node where there is one: the sections render, an unknown section falls back to the floor, and a section is
-  not drawn before the floor has been read (not set up, signed out, GitHub refusing: nothing to draw from, no error).
+- run under Node where there is one: every section renders, the menu counts what waits, an unknown section falls back
+  to the floor, and a section is not drawn before the floor has been read (not set up, signed out, GitHub refusing).
 """
 import json
 import pathlib
@@ -23,12 +24,13 @@ from factory import app, config, describe
 
 PAGE = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
 NODE = shutil.which("node")
-BLOCK = PAGE[PAGE.index("/* ── the sections ─"):PAGE.index("</script>", PAGE.index("/* ── the sections ─"))]
+START = PAGE.index("/* ── the sections ─")
+BLOCK = PAGE[START:PAGE.index("</script>", START)]
 
 
-def function(name):
-    found = re.search(r"^(?:async )?function " + re.escape(name) + r"\(", PAGE, re.M)
-    return PAGE[found.start():PAGE.index("\n}\n", found.start()) + 2]
+def function(name, text=PAGE):
+    found = re.search(r"^(?:async )?function " + re.escape(name) + r"\(", text, re.M)
+    return text[found.start():text.index("\n}\n", found.start()) + 2]
 
 
 class Sections(unittest.TestCase):
@@ -40,29 +42,35 @@ class Sections(unittest.TestCase):
         self.assertIn("SECTION_IDS.includes(bits[2])", function("hashParts"))          # an address names only a known section
 
     def test_the_old_windows_actions_are_reached_through_the_same_functions(self):
-        self.assertIn("return showAsk();", function("sectionRequests"))
-        self.assertIn("showCost(numberRows())", function("sectionNumbers"))
-        self.assertIn("open: () => openChange(c)", function("sectionChanges"))
-        self.assertIn('WINDOWS.merge("factory")', function("sectionChanges"))
-        self.assertIn("open: () => openGate(line, st)", function("sectionReleases"))
+        self.assertIn("d = showAsk();", function("sectionRequests"))
+        self.assertIn("showCost()", function("sectionNumbers"))
+        self.assertIn("() => openChange(x)", function("sectionChanges"))
+        self.assertIn("() => openGate(line, gate)", function("sectionReleases"))
         self.assertIn('() => goSection("requests")', PAGE)                               # the old Request button
         self.assertIn('() => goSection("numbers")', PAGE)                                # the old Cost button
         # The deciding buttons are where they were, in openChange and openGate, untouched by the sections.
-        for decides in ("/accept", "/send-back", "/release", "/merge"):
+        for decides in ("/accept", "/send-back", "/release", "/merge", "/bin", "/go-ahead"):
             self.assertNotIn(decides, BLOCK, decides)
+
+    def test_a_merge_button_is_offered_only_where_the_change_window_would_offer_merging(self):
+        # changeStands says "Merge" for exactly the changes openChange calls `waits`: passed, no draft, no clash,
+        # tests passed where the project tests; one set to merge by itself is shown, not offered.
+        stands = function("changeStands")
+        for need in ('if (c.draft) return', 'if (c.clashes) return', 'tested() && c.tests !== "passed"', 'c.merges_by_itself === true ? ["go", "Merging by itself", "See"] : ["go", "Ready to merge", "Merge"]'):
+            self.assertIn(need, stands)
+        self.assertIn('waits = c.stands === "ready" && !c.draft && !c.clashes && (!tested || c.tests === "passed")', function("openChange"))
 
     def test_the_sections_ask_github_nothing_new_and_write_nothing(self):
         self.assertNotIn("api(", BLOCK)
         self.assertNotIn("send(", BLOCK)
         self.assertNotIn("fetch(", BLOCK)
-        self.assertNotIn("<form", function("sectionSettings"))
-        self.assertNotIn('el("input"', function("sectionSettings"))
-        self.assertNotIn('el("button"', function("sectionSettings"))
+        settings = function("sectionSettings")
+        for never in ("<form", 'el("input"', 'el("button"', 'el("select"', "smallButton("):
+            self.assertNotIn(never, settings, never)
 
     def test_their_words_are_set_as_text(self):
-        self.assertNotIn("innerHTML", PAGE)
-        self.assertNotIn("outerHTML", PAGE)
-        self.assertNotIn("insertAdjacentHTML", PAGE)
+        for never in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
+            self.assertNotIn(never, PAGE, never)
 
     def test_each_section_has_its_own_address_and_the_back_button_works(self):
         self.assertIn("history.pushState(null, \"\", address(s))", function("goSection"))
@@ -74,50 +82,76 @@ class Sections(unittest.TestCase):
         self.assertRegex(PAGE, r"@media \(max-width: ?760px\)[^@]*#rail \{[^}]*transform")
         self.assertIn("body.menu-open #rail", PAGE)
 
+    def test_a_new_reading_redraws_in_place_and_keeps_a_request_being_written(self):
+        fresh = function("freshSection")
+        self.assertIn('if (section === "requests" || section === "numbers") { listSections(); return; }', fresh)
+        self.assertNotIn("closeAll", function("drawSection"))              # a window open over a section stays open
+        self.assertIn("document.body.classList.add(\"ready\"); freshSection();", PAGE)
 
-class Shape(unittest.TestCase):
+
+class Words(unittest.TestCase):
     def test_merging_by_itself_is_told_only_as_one_of_its_three_words(self):
         base = "spec: factory/0.1\nfactory: example\nbuilding: example/shop\nbranch: main\nintake: []\n"
         for word in ("everything", "ordinary", "nothing"):
             self.assertEqual(describe.describe(config.parse(base + "merge_by_itself: " + word + "\n"), "example/shop")["merge_by_itself"], word)
         self.assertEqual(describe.describe(config.parse(base), "example/shop")["merge_by_itself"], "nothing")      # unnamed: a person merges
 
+    @unittest.skipUnless(NODE, "no node here to run the page's own functions")
+    def test_the_merge_window_says_what_is_true_for_the_project(self):
+        at = PAGE.index("const WINDOWS = {")
+        script = "let shape;\n" + PAGE[at:PAGE.index("\n};\n", at) + 4] + """
+const out = []; for (const m of [undefined, "nothing", "ordinary", "everything"]) { shape = m ? {merge_by_itself: m} : {}; out.push(WINDOWS.mergesItself()); } shape = null; out.push(WINDOWS.mergesItself());
+console.log(JSON.stringify(out));"""
+        got = json.loads(subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60, check=True).stdout)
+        self.assertEqual(got[0], "The factory does not merge by itself.")
+        self.assertEqual(got[1], got[0])
+        self.assertEqual(got[4], got[0])
+        self.assertIn("Ordinary changes merge by themselves", got[2])
+        self.assertIn("merges by itself", got[3])
+
 
 HARNESS = r"""
+class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.hidden = false; this.parent = null; this.className = "";
+    const me = this; this.classList = {add(c) { const s = new Set(me.className.split(" ").filter(Boolean)); s.add(c); me.className = [...s].join(" "); }, remove(c) { me.className = me.className.split(" ").filter(x => x && x !== c).join(" "); },
+      toggle(c) { if (this.contains(c)) { this.remove(c); return false; } this.add(c); return true; }, contains(c) { return me.className.split(" ").includes(c); }}; }
+  append(...k) { for (const n of k) { if (typeof n === "string") continue; if (n.parent) n.parent.children = n.parent.children.filter(x => x !== n); n.parent = this; this.children.push(n); } }
+  replaceChildren(...k) { for (const n of this.children) n.parent = null; this.children = []; this.append(...k); }
+  setAttribute(k, v) { this.attrs[k] = v; } addEventListener(t, f) { this["on" + t] = f; }
+  get lastElementChild() { return this.children[this.children.length - 1]; }
+  all() { return [this, ...this.children.flatMap(c => c.all())]; }
+  querySelector(tag) { return this.all().slice(1).find(n => n.tag === tag) || null; }
+  closest(sel) { for (let n = this; n; n = n.parent) if (sel === "#" + n.id) return n; return null; }
+  text() { return [this.textContent || "", ...this.children.map(c => c.text())].join(" ").replace(/\s+/g, " ").trim(); }
+  click() { if (this.onclick) this.onclick({preventDefault() {}}); } }
 const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];
-let section = "floor", sectionHost = null, project = given.project, state = given.state, shape = given.shape;
+let section = "floor", sectionHost = null, project = given.project, state = given.state, shape = given.shape, past = {changes: {}};
 const FLOOR = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
 const location = {hash: given.hash || ""};
 const pushed = [];
 const history = {pushState: (a, b, url) => { pushed.push(url); location.hash = url; }, replaceState: () => {}};
 const window = {scrollTo: () => {}, addEventListener: () => {}};
-const node = tag => ({tag, children: [], attrs: {}, classList: {set: new Set(), add(c) { this.set.add(c); }, remove(c) { this.set.delete(c); }, toggle(c) { if (this.set.has(c)) { this.set.delete(c); return false; } this.set.add(c); return true; }, contains(c) { return this.set.has(c); }},
-  dataset: {}, hidden: false, append(...k) { this.children.push(...k); }, replaceChildren(...k) { this.children = k; }, setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(t, f) { this["on" + t] = f; }});
-const els = {panel: node("div"), sections: node("ul"), menu: node("button"), cost: node("button"), ask: node("button")};
+const els = {}; for (const id of ["panel", "sections", "menu", "cost", "ask", "floorhead", "waiting"]) { els[id] = new Node("div"); els[id].id = id; }
 els.cost.hidden = !!given.costHidden; els.ask.hidden = !!given.askHidden;
-const document = {body: node("body"), getElementById: id => els[id], addEventListener: () => {}};
+const document = {body: new Node("body"), getElementById: id => els[id], addEventListener: () => {}, createTextNode: t => { const n = new Node("#text"); n.textContent = t; return n; }};
 if (given.ready) document.body.classList.add("ready");
-const el = (tag, cls, text) => { const n = node(tag); n.className = cls; n.textContent = text; return n; };
-const add = (p, ...k) => { p.append(...k.filter(Boolean)); return p; };
-const drawn = [];
-function drawer(title, rows, url, list) { const d = {title, rows, list}; drawn.push(d); if (sectionHost) sectionHost.replaceChildren(d); return d; }
+const el = (tag, cls, text) => { const n = new Node(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const add = (p, ...k) => { for (const x of k) if (x) p.append(x); return p; };
+let deeper = false; const asked = [];
+function drawer(title, rows) { const d = el(sectionHost && !deeper ? "section" : "aside", "win"); d.append(el("h3", null, title)); if (sectionHost && !deeper) sectionHost.append(d); return d; }
 function closeAll() {}
-function showAsk() { return drawer("Request a change", []); }
-function showCost(rows) { return drawer("Numbers and cost", rows); }
-function numberRows() { return [["Merged in these days", "2 changes"]]; }
+function showAsk() { asked.push("my-requests"); const d = drawer("Request a change", []); d.append(el("div", "top"), el("div", "act"), el("div", "talk"), el("div", "list", "Your requests")); return d; }
+function showCost() { asked.push("cost"); return drawer("What this factory cost to run", []); }
 function lineNow(id) { return "nothing held on " + id; }
 const opened = [];
 function openChange(c) { opened.push(["change", c.number]); }
 function openGate(line, st) { opened.push(["gate", line.id]); }
 const short = (s, n) => String(s).slice(0, n);
-const plural = (n, w) => n + " " + w + (n === 1 ? "" : "s");
-const WINDOWS = {merge: () => [["What it is", "Where a change is accepted."]]};
+const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 """
 
 
 def run_node(driver, **given):
-    hash_parts = function("hashParts")
-    script = HARNESS + hash_parts + BLOCK + "\n(() => {\n" + driver + "\n})();"
+    script = HARNESS + function("hashParts") + BLOCK + "\n(() => {\n" + driver + "\n})();"
     done = subprocess.run([NODE, "-e", "const given = " + json.dumps(given) + ";\n" + script], capture_output=True, text=True, timeout=60)
     if done.returncode:
         raise AssertionError(done.stderr[-3000:])
@@ -125,29 +159,99 @@ def run_node(driver, **given):
 
 
 SHAPE = {"branch": "main", "merge_by_itself": "ordinary", "risk_areas": [{"area": "payments", "why": "moves money"}],
-         "lines": [{"id": "web", "unattended": True, "stations": [{"id": "gate", "kind": "gate"}]}],
-         "hoppers": [{"id": "requests", "label": "request", "pick_up": "agent"}], "builder": {"at_once": 1, "go": "go", "check": {"run": "make check"}, "show": None}}
-STATE = {"open": [{"number": 12, "title": "Add a <b>thing</b>", "stands": "waiting"}, {"number": 13, "title": "Ready one", "stands": "ready"}]}
+         "front_door": [{"id": "testing", "kind": "checks"}, {"id": "qa", "kind": "review"}],
+         "lines": [{"id": "web", "workflow": "release.yml", "unattended": True, "stations": [{"id": "gate", "kind": "gate"}]}],
+         "hoppers": [{"id": "requests", "label": "request", "pick_up": "agent"}],
+         "builder": {"at_once": 1, "go": "go", "check": {"run": "npm test"}, "show": {"pages": ["/", "/checkout"]}, "only": None, "keep_off": ["api/billing/**"]}}
+OPEN = [{"number": 12, "title": "Add a <b>thing</b>", "author": "alice", "stands": "waiting", "tests": None},
+        {"number": 13, "title": "Ready one", "author": "factory-builder[bot]", "item": 30, "requester": "priya#key", "stands": "ready", "tests": "passed", "clashes": False},
+        {"number": 14, "title": "Risky one", "author": "sam", "stands": "person", "tests": "passed"},
+        {"number": 15, "title": "Merging alone", "author": "sam", "stands": "ready", "tests": "passed", "merges_by_itself": True},
+        {"number": 16, "title": "Failing", "author": "sam", "stands": "waiting", "tests": "failed"},
+        {"number": 17, "title": "Clashes", "author": "sam", "stands": "ready", "tests": "passed", "clashes": True}]
+HELD = {"what": "held", "when": "2026-01-16T10:00:00Z", "ago": "2 hours", "carries": [9], "why": "#9 touches payments"}
+STATE = {"open": OPEN, "accepted": [{"number": 9, "title": "Tidy the footer"}],
+         "lines": [{"line": "web", "now": HELD, "stopped_by": [], "recent": [HELD, {"what": "released", "when": "2026-01-15T10:00:00Z", "ago": "1 day", "carries": [7, 8]},
+                                                                           {"what": "undone", "when": "2026-01-14T10:00:00Z", "ago": "2 days", "carries": [6]}]}],
+         "numbers": {"merged": 23, "minutes": {"value": 11, "untied_minutes": 38}, "send_backs": {"value": 0.4}, "undone": {"value": 0.04, "undone": [1], "changes": 23},
+                     "builder_alone": {"value": None, "why": "no change the builder built was merged in these days"}}}
+EVERY = dict(project="example/shop", state=STATE, shape=SHAPE, ready=True)
 
 
 @unittest.skipUnless(NODE, "no node here to run the page's own functions")
 class Runs(unittest.TestCase):
-    def test_every_section_renders_from_a_reading(self):
+    def test_every_section_renders_with_its_heading_from_a_reading(self):
         out = run_node("""const seen = {};
-for (const s of SECTION_IDS) { showSection(s); seen[s] = els.panel.children.map(d => d.title); }
-console.log(JSON.stringify({seen, section: document.body.dataset.section, links: els.sections.children.length}));""",
-                       project="example/shop", state=STATE, shape=SHAPE, ready=True)
-        self.assertEqual(out["seen"], {"floor": [], "requests": ["Request a change"], "changes": ["Changes"], "releases": ["Releases"],
-                                       "numbers": ["Numbers and cost"], "settings": ["Project settings"]})
+for (const s of SECTION_IDS) { showSection(s); const host = s === "floor" ? els.floorhead : els.panel; const h = host.all().find(n => n.className === "s-head");
+  seen[s] = h ? h.children.map(n => n.textContent) : null; }
+console.log(JSON.stringify({seen, links: els.sections.children.length, asked}));""", **EVERY)
+        self.assertEqual(out["seen"]["changes"], ["example / shop", "Changes", "Every open change on this project, whoever made it, and what it is waiting for."])
+        self.assertEqual({k: v[1] for k, v in out["seen"].items()}, {"floor": "Floor", "requests": "Requests", "changes": "Changes", "releases": "Releases",
+                                                                     "numbers": "Numbers and cost", "settings": "Project settings"})
         self.assertEqual(out["links"], 6)
+        self.assertEqual(out["asked"], ["my-requests", "cost"])                    # each asked once, by its own section, when opened
 
-    def test_changes_lists_ready_first_and_each_opens_the_change_window(self):
-        out = run_node("""showSection("changes"); const list = els.panel.children[0].list;
-for (const i of list.items) i.open();
-showSection("releases"); for (const i of els.panel.children[0].list.items) i.open();
-console.log(JSON.stringify({titles: list.items.map(i => i.title), opened}));""", project="example/shop", state=STATE, shape=SHAPE, ready=True)
-        self.assertEqual(out["titles"], ["Ready one", "Add a <b>thing</b>"])               # passed on as data; the drawer sets it as text
-        self.assertEqual(out["opened"], [["change", 13], ["change", 12], ["gate", "web"]])
+    def test_changes_are_a_table_with_who_made_each_its_pill_and_the_action_that_fits(self):
+        out = run_node("""showSection("changes"); const rows = els.panel.all().filter(n => n.tag === "tr").slice(1);
+const table = rows.map(r => [r.children[0].text(), r.children[1].text(), r.children[2].children[0].className, r.children[2].text(), r.children[3].text()]);
+for (const r of rows) r.children[3].children[0].click();
+console.log(JSON.stringify({table, opened}));""", **EVERY)
+        self.assertEqual(out["table"], [
+            ["Ready one #13", "The builder, for priya", "pill go", "Ready to merge", "Merge"],
+            ["Risky one #14", "sam", "pill wait", "Needs your review", "Review"],
+            ["Clashes #17", "sam", "pill stop", "Doesn't fit: bring it up to date", "See"],
+            ["Failing #16", "sam", "pill stop", "Sent back: tests fail", "See"],
+            ["Merging alone #15", "sam", "pill go", "Merging by itself", "See"],
+            ["Add a <b>thing</b> #12", "alice", "pill idle", "Being tested", "See"]])           # their words passed on as text
+        self.assertEqual(out["opened"], [["change", n] for n in (13, 14, 17, 16, 15, 12)])
+
+    def test_the_floor_says_what_waits_for_you_and_each_row_goes_to_its_section(self):
+        out = run_node("""showSection("floor"); const rows = els.waiting.all().filter(n => n.className === "s-row");
+const said = rows.map(r => r.children[0].text()); const where = [];
+for (const r of rows) { r.children[2].click(); where.push(section); }
+const counts = els.sections.children.map(li => li.text());
+console.log(JSON.stringify({said, where, counts, pushed}));""", **EVERY)
+        self.assertEqual(out["said"], ["1 change is ready to merge #13", "1 change needs a person's review #14", "A release is held on “web” #9 touches payments"])
+        self.assertEqual(out["where"], ["changes", "changes", "releases"])
+        self.assertEqual(out["counts"], ["Floor", "Requests", "Changes 2", "Releases 1", "Numbers and cost", "Project settings"])
+
+    def test_releases_say_what_is_held_and_how_the_last_went_and_release_through_the_gate(self):
+        out = run_node("""showSection("releases"); const text = els.panel.text(); const b = els.panel.all().find(n => n.tag === "button"); b.click();
+const pills = els.panel.all().filter(n => (n.className || "").startsWith("pill")).map(n => n.className + ": " + n.textContent);
+console.log(JSON.stringify({text, button: b.textContent, opened, pills}));""", **EVERY)
+        self.assertIn("“web”: 1 change is held, 2 hours ago. #9 touches payments", out["text"])
+        self.assertIn("#9 Tidy the footer", out["text"])
+        self.assertEqual(out["button"], "Release this change")
+        self.assertEqual(out["opened"], [["gate", "web"]])
+        self.assertEqual(out["pills"], ["pill wait: Held for a person", "pill go: Released", "pill stop: Undone after release"])
+
+    def test_numbers_are_tiles_from_the_reading_and_say_what_is_not_known(self):
+        out = run_node("""showSection("numbers"); const tiles = els.panel.all().filter(n => n.className === "s-tiles")[0].children.map(t => t.text());
+console.log(JSON.stringify({tiles, asked}));""", **EVERY)
+        self.assertEqual(out["tiles"], ["Machine minutes per merged change at least 11 38 minutes tied to no change", "Send-backs per change 0.4 recorded send-backs only",
+                                        "Undone later 1 of 23 23 changes merged in these days", "Builder's changes merged untouched None no change the builder built was merged in these days"])
+        self.assertEqual(out["asked"], ["cost"])
+
+    def test_numbers_without_the_cost_button_ask_nothing(self):
+        out = run_node("""showSection("numbers"); console.log(JSON.stringify({asked}));""", **EVERY, costHidden=True)
+        self.assertEqual(out["asked"], [])
+
+    def test_requests_are_two_columns_and_say_only_the_persons_own_are_shown(self):
+        out = run_node("""showSection("requests"); const two = els.panel.all().find(n => n.className === "s-two");
+console.log(JSON.stringify(two.children.map(c => c.children.map(k => k.tag + ":" + (k.className || "") + ":" + (k.textContent || "")))));""", **EVERY)
+        self.assertEqual(out[0][0], "h3::New request")
+        self.assertEqual(out[1][0], "h3::Your requests")
+        self.assertIn("Only your own, for now.", out[1][1])
+        self.assertEqual(out[1][2], "div:list:Your requests")                      # today's list itself, moved, not copied
+
+    def test_settings_are_read_from_the_factory_file(self):
+        out = run_node("""showSection("settings"); const on = els.panel.all().filter(n => n.className === "s-opt on").map(n => n.text());
+console.log(JSON.stringify({on, text: els.panel.text(), buttons: els.panel.all().filter(n => n.tag === "button").length}));""", **EVERY)
+        self.assertEqual(len(out["on"]), 1)
+        self.assertIn("Ordinary changes (this project)", out["on"][0])
+        for said in ("npm test", "/, /checkout", "api/billing/**", "payments (moves money)", "web: releases by itself unless held"):
+            self.assertIn(said, out["text"])
+        self.assertEqual(out["buttons"], 0)
 
     def test_an_address_names_a_project_and_only_a_known_section(self):
         out = run_node("""const read = h => { location.hash = h; return hashParts(); };
@@ -158,28 +262,38 @@ console.log(JSON.stringify([read("#example/shop"), read("#example/shop/changes")
     def test_going_to_a_section_gives_it_an_address_and_closes_the_menu(self):
         out = run_node("""els.menu.onclick(); const open = document.body.classList.contains("menu-open");
 goSection("settings"); goSection("settings"); goSection("nonsense");
-console.log(JSON.stringify({open, shut: document.body.classList.contains("menu-open"), expanded: els.menu.attrs["aria-expanded"], pushed, section}));""",
-                       project="example/shop", state=STATE, shape=SHAPE, ready=True)
+console.log(JSON.stringify({open, shut: document.body.classList.contains("menu-open"), expanded: els.menu.attrs["aria-expanded"], pushed, section}));""", **EVERY)
         self.assertTrue(out["open"])
         self.assertFalse(out["shut"])
         self.assertEqual(out["expanded"], "false")
         self.assertEqual(out["pushed"][:1], ["#example/shop/settings"])                    # once: pressing it again adds no step to go back through
         self.assertEqual(out["section"], "floor")                                          # an unknown name shows the floor
 
+    def test_a_new_reading_keeps_the_request_section_and_redraws_the_changes(self):
+        out = run_node("""showSection("requests"); const before = els.panel.children[1]; freshSection(); const kept = els.panel.children[1] === before;
+showSection("changes"); const t = els.panel.children[1]; state = {...state, open: state.open.slice(0, 1)}; freshSection();
+console.log(JSON.stringify({kept, redrawn: els.panel.children[1] !== t, rows: els.panel.all().filter(n => n.tag === "tr").length - 1, asked}));""", **EVERY)
+        self.assertTrue(out["kept"])
+        self.assertTrue(out["redrawn"])
+        self.assertEqual(out["rows"], 1)
+        self.assertEqual(out["asked"], ["my-requests"])
+
     def test_nothing_is_drawn_before_the_floor_is_read(self):
         # Not set up, signed out, or GitHub refusing: the page is never "ready", so a section has nothing to draw from.
-        out = run_node("""for (const s of SECTION_IDS) showSection(s); console.log(JSON.stringify({drawn: drawn.length, panel: els.panel.children.length}));""",
+        out = run_node("""for (const s of SECTION_IDS) showSection(s); console.log(JSON.stringify({panel: els.panel.children.length, head: els.floorhead.children.length, asked}));""",
                        project="example/shop", state=None, shape=None, ready=False)
-        self.assertEqual(out, {"drawn": 0, "panel": 0})
+        self.assertEqual(out, {"panel": 0, "head": 0, "asked": []})
 
     def test_settings_and_releases_say_so_when_the_factory_file_names_nothing(self):
-        out = run_node("""showSection("settings"); const s = els.panel.children[0].rows.map(r => r[0]);
-showSection("releases"); const r = els.panel.children[0].rows;
-showSection("requests"); const q = els.panel.children[0];
-console.log(JSON.stringify({s, r, q: [q.title, q.rows[0][0]]}));""", project="example/shop", state={"open": []}, shape={"branch": "main"}, ready=True, askHidden=True)
-        self.assertIn("How changes merge", out["s"])
-        self.assertEqual(out["r"], [["The release lines", "This factory names no release lines yet."]])
-        self.assertEqual(out["q"], ["Requests", "Not here"])
+        out = run_node("""showSection("settings"); const s = els.panel.text();
+showSection("releases"); const r = els.panel.text();
+showSection("requests"); const q = els.panel.text();
+showSection("changes"); const c = els.panel.text();
+console.log(JSON.stringify({s, r, q, c}));""", project="example/shop", state={"open": []}, shape={"branch": "main", "merge_by_itself": "nothing"}, ready=True, askHidden=True)
+        self.assertIn("This factory names no builder.", out["s"])
+        self.assertIn("This factory names no release lines yet.", out["r"])
+        self.assertIn("Not here", out["q"])
+        self.assertIn("No change is open.", out["c"])
 
 
 if __name__ == "__main__":

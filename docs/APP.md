@@ -14,18 +14,18 @@ Without `--repo` it takes `GITHUB_REPOSITORY`, or the `origin` of the checkout i
 
 ## What you see
 
-**A menu down the left, and one working area** (from 0.137.0). At the top of the menu is the project, or a chooser of your projects grouped by their owner, then the project's sections:
+**A menu down the left, and one working area** (from 0.138.0). At the top of the menu is the project, or a chooser of your projects grouped by their owner, then the project's sections. Beside Changes and Releases a small number says how many things there wait for a person. Each section opens with the project's name, the section's name and one sentence saying what it is for.
 
 | Section | What it holds |
 |---|---|
-| Floor | The drawing of the factory, below, with its history and its key |
-| Requests | Ask the builder for a change in your own words, and see where your requests stand ([the Request page](REQUESTS.md)): what was the "Request" window |
-| Changes | Every open change, the ones that have passed first, and the numbers for merged changes: what was the merge's window. A change opens over it, with its own buttons |
-| Releases | Where each release line stands, and each gate: a held release can be started from the gate, as before |
-| Numbers and cost | How the factory is doing, and what it cost to run over the last seven days, worked out only when you open it: what was the "Cost" window |
-| Project settings | What the project's factory file says (how changes merge, the risk areas, the release lines, the hoppers, the builder, its check and its pictures), read only. A setting is changed in `factory.yml`, in a pull request, which is reviewed like any other change |
+| Floor | The drawing of the factory, then "Waiting for you": the changes ready to merge, the changes that need a person's review and any release held for a person, each with a button that takes you to the section where it is decided. The history and the key follow |
+| Requests | Ask the builder for a change in your own words, on the left, and see where your own requests stand, on the right, with what the builder says it did, its own check, the review and its pictures ([the Request page](REQUESTS.md)). Everyone's requests come later, with the lists of your organisations |
+| Changes | A table of every open change: what it is, who made it (a person, or the builder for whoever asked), where it stands, and the one action that fits (Merge, Review or See). The action opens the change's own window, with its own buttons and checks |
+| Releases | What is waiting to release on each line and why it is held, with a button that opens the gate to release it; then the releases of the days the reading covers, and how each went |
+| Numbers and cost | Minutes per merged change, send-backs, changes undone later and the builder's changes merged untouched; then where the minutes went and what they cost, worked out only when you open it |
+| Project settings | What the project's factory file says, read only: what may merge by itself, the builder (its check, its pictures, what it is kept off), and the branch, risk areas, release lines and hoppers. A setting is changed in `factory.yml`, in a pull request, which is reviewed like any other change |
 
-Each section has its own address, `#OWNER/REPO/SECTION` (`requests`, `changes`, `releases`, `numbers`, `settings`; the floor has none), so a section can be linked and the back button goes back through them. On a narrow screen the menu folds away behind "Menu". Nothing here asks GitHub anything the floor did not already ask: each section shows what the floor's readings already hold, and every button that decides is the same one, with the same checks behind it.
+Each section has its own address, `#OWNER/REPO/SECTION` (`requests`, `changes`, `releases`, `numbers`, `settings`; the floor has none), so a section can be linked and the back button goes back through them. On a narrow screen the menu folds away behind "Menu". Nothing here asks GitHub anything the floor did not already ask: each section shows what the floor's readings already hold, and every button that decides is the same one, with the same checks behind it. A new reading redraws the section you are on in place, and leaves a request you are writing, and any window you have open, as they are.
 
 **While it loads** (from 0.105.0), every part of the page is already in its place, at about its size: the drawing, the playback bar, "Needs a person", the key and the history to read. What has not come yet is a quiet grey placeholder that pulses gently (and stands still if your device asks for less motion), never a number; the key is there at once. Each part fills in where it stands as its reading arrives: the factory's shape first, then today's work, then the history. If a reading fails, the page says so in its usual words and nothing is left waiting. A screen reader hears the one line that says what is being read.
 

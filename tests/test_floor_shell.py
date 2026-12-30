@@ -113,8 +113,8 @@ console.log(JSON.stringify(out));"""
         self.assertEqual(got[0], "The factory does not merge by itself.")
         self.assertEqual(got[1], got[0])
         self.assertEqual(got[4], got[0])
-        self.assertIn("Ordinary changes merge by themselves", got[2])
-        self.assertIn("merges by itself", got[3])
+        self.assertIn("Ordinary changes are set to merge by themselves", got[2])        # set to: it follows the factory file
+        self.assertIn("Every change that passes is set to merge by itself", got[3])
 
 
 HARNESS = r"""
@@ -127,6 +127,7 @@ class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs =
   get lastElementChild() { return this.children[this.children.length - 1]; }
   all() { return [this, ...this.children.flatMap(c => c.all())]; }
   querySelector(sel) { return this.all().slice(1).find(n => sel.startsWith(".") ? n.className.split(" ").includes(sel.slice(1)) : n.tag === sel) || null; }
+  replaceWith(n) { const p = this.parent, i = p.children.indexOf(this); if (n.parent) n.parent.children = n.parent.children.filter(x => x !== n); n.parent = p; p.children[i] = n; this.parent = null; }
   after(n) { const p = this.parent, i = p.children.indexOf(this); if (n.parent) n.parent.children = n.parent.children.filter(x => x !== n); n.parent = p; p.children.splice(p.children.indexOf(this) + 1, 0, n); }
   closest(sel) { for (let n = this; n; n = n.parent) if (sel === "#" + n.id) return n; return null; }
   text() { return [this.textContent || "", ...this.children.map(c => c.text())].join(" ").replace(/\s+/g, " ").trim(); }
@@ -172,10 +173,10 @@ SHAPE = {"branch": "main", "merge_by_itself": "ordinary", "risk_areas": [{"area"
          "hoppers": [{"id": "requests", "label": "request", "pick_up": "agent"}],
          "builder": {"at_once": 1, "go": "go", "check": {"run": "npm test"}, "show": {"pages": ["/", "/checkout"]}, "only": None, "keep_off": ["api/billing/**"]}}
 OPEN = [{"number": 12, "title": "Add a <b>thing</b>", "author": "alice", "stands": "waiting", "tests": None},
-        {"number": 13, "title": "Ready one", "author": "factory-builder[bot]", "item": 30, "requester": "priya#key", "stands": "ready", "tests": "passed", "clashes": False},
+        {"number": 13, "title": "Ready one", "author": "github-actions[bot]", "item": 30, "requester": "priya#key", "stands": "ready", "tests": "passed", "clashes": False},
         {"number": 14, "title": "Risky one", "author": "sam", "stands": "person", "tests": "passed"},
         {"number": 15, "title": "Merging alone", "author": "sam", "stands": "ready", "tests": "passed", "merges_by_itself": True},
-        {"number": 16, "title": "Failing", "author": "sam", "stands": "waiting", "tests": "failed"},
+        {"number": 16, "title": "Failing", "author": "sam", "item": 31, "requester": "lee", "stands": "waiting", "tests": "failed"},
         {"number": 17, "title": "Clashes", "author": "sam", "stands": "ready", "tests": "passed", "clashes": True}]
 HELD = {"what": "held", "when": "2026-01-16T10:00:00Z", "ago": "2 hours", "carries": [9], "why": "#9 touches payments"}
 STATE = {"open": OPEN, "accepted": [{"number": 9, "title": "Tidy the footer"}],
@@ -197,7 +198,7 @@ console.log(JSON.stringify({seen, links: els.sections.children.length, asked}));
         self.assertEqual({k: v[1] for k, v in out["seen"].items()}, {"floor": "Floor", "requests": "Requests", "changes": "Changes", "releases": "Releases",
                                                                      "numbers": "Numbers and cost", "settings": "Project settings"})
         self.assertEqual(out["links"], 6)
-        self.assertEqual(out["asked"], ["my-requests", "cost"])                    # each asked once, by its own section, when opened
+        self.assertEqual(out["asked"], ["my-requests"])                    # the person's requests, when Requests opens; never the cost
 
     def test_changes_are_a_table_with_who_made_each_its_pill_and_the_action_that_fits(self):
         out = run_node("""showSection("changes"); const rows = els.panel.all().filter(n => n.tag === "tr").slice(1);
@@ -208,7 +209,7 @@ console.log(JSON.stringify({table, opened}));""", **EVERY)
             ["Ready one #13", "The builder, for priya", "pill go", "Ready to merge", "Merge"],
             ["Risky one #14", "sam", "pill wait", "Needs your review", "Review"],
             ["Clashes #17", "sam", "pill stop", "Doesn't fit: bring it up to date", "See"],
-            ["Failing #16", "sam", "pill stop", "Sent back: tests fail", "See"],
+            ["Failing #16", "sam, marked as built for lee", "pill stop", "Sent back: tests fail", "See"],      # not the workflow's account: a claim
             ["Merging alone #15", "sam", "pill go", "Merging by itself", "See"],
             ["Add a <b>thing</b> #12", "alice", "pill idle", "Being tested", "See"]])           # their words passed on as text
         self.assertEqual(out["opened"], [["change", n] for n in (13, 14, 17, 16, 15, 12)])
@@ -238,7 +239,20 @@ console.log(JSON.stringify({text, button: b.textContent, opened, pills}));""", *
 console.log(JSON.stringify({tiles, asked}));""", **EVERY)
         self.assertEqual(out["tiles"], ["Machine minutes per merged change at least 11 38 minutes tied to no change", "Send-backs per change 0.4 recorded send-backs only",
                                         "Undone later 1 of 23 23 changes merged in these days", "Builder's changes merged untouched None no change the builder built was merged in these days"])
-        self.assertEqual(out["asked"], ["cost"])
+        self.assertEqual(out["asked"], [])                                          # drawing it asks nothing
+
+    def test_where_the_minutes_went_is_asked_only_when_pressed(self):
+        out = run_node("""showSection("numbers"); const drawn = asked.length;
+freshSection(); const fresh = asked.length;
+location.hash = "#example/shop/numbers"; showSection(hashParts().section); const byAddress = asked.length;
+showSection("floor"); showSection("numbers"); const back = asked.length;
+project = "example/other"; freshSection(); const other = asked.length;
+const button = els.panel.all().find(n => n.tag === "button" && n.textContent === "Work out where the minutes went"); button.click();
+const titles = els.panel.all().filter(n => n.tag === "h3").map(n => n.textContent);
+console.log(JSON.stringify({drawn, fresh, byAddress, back, other, pressed: asked, titles}));""", **EVERY)
+        self.assertEqual([out[k] for k in ("drawn", "fresh", "byAddress", "back", "other")], [0, 0, 0, 0, 0])
+        self.assertEqual(out["pressed"], ["cost"])
+        self.assertEqual(out["titles"].count("Where the minutes went"), 1)                    # the report in the button's place
 
     def test_numbers_without_the_cost_button_ask_nothing(self):
         out = run_node("""showSection("numbers"); console.log(JSON.stringify({asked}));""", **EVERY, costHidden=True)

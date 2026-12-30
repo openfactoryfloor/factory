@@ -1591,8 +1591,8 @@ const hopperCount = (key, waited) => waited ? (waited[key] || 0) : nowTallies()[
 // words about the picture differ (belts, valves and bays, or lines, rings and dots), by `look`: "factory" or "transit".
 const WINDOWS = {
   // What the factory file says about merging by itself (v0.138.0), in the merge window's words: true for this project.
-  mergesItself: () => ({"ordinary": "Ordinary changes merge by themselves once they pass; one in a risk area waits here for a person.",
-    "everything": "A change that passes merges by itself; one GitHub refuses, or one waiting on a person by its own rules, waits here."})[shape && shape.merge_by_itself] || "The factory does not merge by itself.",
+  mergesItself: () => ({"ordinary": "Ordinary changes are set to merge by themselves once they pass; one in a risk area waits here for a person.",
+    "everything": "Every change that passes is set to merge by itself; one GitHub refuses, or one waiting on a person by its own rules, waits here."})[shape && shape.merge_by_itself] || "The factory does not merge by itself.",
   built: look => [["What it is", "Where a request becomes a change: a person, or their agent, or the factory's builder writes it and opens a pull request."],
     ["Sent back", "A change that fails its tests or its review comes round the rework loop to here, and waits " + (look === "transit" ? "on the loop" : "below") + " until a new version is pushed."]],
   tests: st => [["What it does", "Runs the project's checks on every change."], ["Must pass", st.requires], ["A change that fails", "Goes round the rework loop, back to whoever built it."]],
@@ -3802,8 +3802,8 @@ startLoading();
 // the cost report, each when it is opened, as the old Request and Cost buttons did. Every button that decides is the
 // one in today's windows, with the same checks behind it: a section's button opens that window.
 const MERGE_SAID = {"nothing": ["Nothing", "A person merges every change."],
-  "ordinary": ["Ordinary changes", "A change outside the risk areas merges by itself once its tests and review pass. One in a risk area waits for a person."],
-  "everything": ["Everything that passes", "Every change that passes its tests and review merges by itself. A high-risk change still needs a person's review first."]};
+  "ordinary": ["Ordinary changes", "A change outside the risk areas is set to merge by itself once its tests and review pass. One in a risk area waits for a person."],
+  "everything": ["Everything that passes", "Every change that passes its tests and review is set to merge by itself. A high-risk change still needs a person's review first."]};
 const SECTION_SAID = {floor: "Where every change stands, from request to live.", requests: "Say what you want in your own words. The builder builds it, checks it, and brings it back here.",
   changes: "Every open change on this project, whoever made it, and what it is waiting for.", releases: "What is waiting to go live, and how the last releases went.",
   numbers: "How the factory itself is doing, over the days this reading covers.", settings: "How this project's factory behaves, as its factory file says. Read only here."};
@@ -3833,7 +3833,15 @@ function changeStands(c) {
   if (c.stands === "ready") return c.merges_by_itself === true ? ["go", "Merging by itself", "See"] : ["go", "Ready to merge", "Merge"];
   return ["idle", "Waiting for review", "See"];
 }
-const whoMade = c => c.item ? "The builder" + (c.requester ? ", for " + c.requester.split("#")[0] : "") : c.author || "Not known";
+// Who made a change. "The builder" only where the workflow's own account opened it (the reading's `author`); a
+// change on a builder's branch opened by anybody else is named by its opener, with what it says of itself as a claim.
+const OWN_ACCOUNT = "github-actions[bot]";
+function whoMade(c) {
+  const asked = c.requester ? c.requester.split("#")[0] : null;
+  if (c.item && c.author === OWN_ACCOUNT) return "The builder" + (asked ? ", for " + asked : "");
+  if (c.item) return (c.author || "Not known") + ", marked as built for " + (asked || "request #" + c.item);
+  return c.author || "Not known";
+}
 function openChanges() {
   const rank = c => ({Merge: 0, Review: 1})[changeStands(c)[2]] ?? 2;
   return ((state && state.open) || []).slice().sort((a, b) => rank(a) - rank(b) || b.number - a.number);
@@ -3925,8 +3933,17 @@ function sectionNumbers() {
       tile("Builder's changes merged untouched", said(N.builder_alone) ? N.builder_alone.builder_only + " of " + N.builder_alone.changes : "None", said(N.builder_alone) ? "every commit from the builder's own account" : N.builder_alone.why)));
   }
   if (document.getElementById("cost").hidden) return;
-  const d = showCost(), h = d && d.querySelector("h3");          // asked of the server now, as pressing "Cost" did
-  if (h) h.textContent = "Where the minutes went";
+  // Where the minutes went is several hundred questions to GitHub: asked only when this is pressed, as "Cost" was,
+  // never by drawing the section (by its address, by coming back to it, or on another project).
+  const ask = card("Where the minutes went"), go = smallButton("Work out where the minutes went", true, () => {
+    const panel = document.getElementById("panel"), prev = sectionHost; sectionHost = panel;
+    let d;
+    try { d = showCost(); } finally { sectionHost = prev; }
+    const h = d && d.querySelector("h3");
+    if (h) h.textContent = "Where the minutes went";
+    if (d) ask.replaceWith(d);
+  });
+  put(add(ask, el("p", "note", "Working it out asks GitHub several hundred questions, so it is done only when you ask. A report worked out in the last hour is shown again without asking."), go));
 }
 function sectionSettings() {
   put(sectionHead("Project settings"));

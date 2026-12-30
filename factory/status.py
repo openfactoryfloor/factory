@@ -470,15 +470,17 @@ def run_minutes(gh, cfg: dict, since: str, pulls: list[dict]) -> dict | None:
             cut = True
     except (urllib.error.URLError, TimeoutError, http.client.HTTPException):
         return None
-    tied: dict[int, int] = {}
-    for run in {r.get("id"): r for r in runs}.values():
-        if run.get("status") != "completed":
-            continue                                     # still going: its minutes are not known yet
-        builder = known.get(str(run.get("path") or "").rsplit("/", 1)[-1]) == "the builder"
-        number = cost.change_of(run, pulls, builder)
-        if number is not None:
-            tied[number] = tied.get(number, 0) + cost.minutes(run.get("run_started_at") or run.get("created_at"), run.get("updated_at"))
-    return {"by_change": tied, "runs": len(runs), "cut_short": cut}
+    runs = [r for r in {r.get("id"): r for r in runs}.values() if r.get("status") == "completed"]      # one still going: its minutes are not known yet
+    of = cost.ties(runs, pulls, lambda run: known.get(str(run.get("path") or "").rsplit("/", 1)[-1]) == "the builder")
+    tied: dict[int, list[int]] = {}
+    untied = 0
+    for run in runs:
+        took = cost.minutes(run.get("run_started_at") or run.get("created_at"), run.get("updated_at"))
+        if of.get(run.get("id")) is None:
+            untied += took
+        else:
+            tied.setdefault(of[run["id"]], [0, 0])[0] += took
+    return {"by_change": tied, "runs": len(runs), "cut_short": cut, "untied": untied}
 
 
 def per_merged(gh, out: dict, since: str, listed_closed: list[dict], open_prs: list[dict], release_events: list[dict], ran: dict | None) -> dict:
@@ -497,8 +499,11 @@ def per_merged(gh, out: dict, since: str, listed_closed: list[dict], open_prs: l
     elif ran is None:
         minutes_each = unknown("not recorded here: GitHub would not list this project's workflow runs to this reader")
     else:
-        spent = sum(ran["by_change"].get(c["number"], 0) for c in whole)
-        minutes_each = {"value": round(spent / len(whole), 1), "changes": len(whole), "runs_read": ran["runs"], "cut_short": ran["cut_short"]}
+        from . import cost                               # (the one way both reports count minutes per merged change)
+        each = cost.each_merged(ran["by_change"], [c["number"] for c in whole], ran["untied"])
+        minutes_each = unknown("not recorded here: no workflow run in these days could be tied to a change merged in them") if each is None else \
+            {"value": each["minutes"], "changes": each["changes"], "left_out": each["left_out"], "untied_minutes": each["untied_minutes"],
+             "runs_read": ran["runs"], "cut_short": ran["cut_short"]}
     # Model calls are noted on each run's jobs, which takes several questions for every run: the cost report reads
     # them, the status report does not.
     calls_each = unknown("not recorded here: the cost report reads model calls (they take several questions to GitHub for every run)")
@@ -520,7 +525,8 @@ def per_merged(gh, out: dict, since: str, listed_closed: list[dict], open_prs: l
     undone = sorted(reverted | rolled)
     undo = unknown(none_merged) if not merged else {"value": round(len(undone) / len(merged), 2), "changes": len(merged), "undone": undone,
                                                      "releases_read": out.get("lines") is not None and bool(out.get("lines"))}
-    # Builder changes with no person's commit: every commit written as the workflow's own account.
+    # Builder changes whose every commit GitHub lists as written by the workflow's own account (which the builder writes as;
+    # another workflow writing as it would count too).
     built = [c for c in merged if c.get("item") is not None]
     told = [c for c in built if isinstance(c.get("commit_authors"), dict) and c["commit_authors"].get("whole")]
     if not built:
@@ -529,7 +535,7 @@ def per_merged(gh, out: dict, since: str, listed_closed: list[dict], open_prs: l
         alone = unknown("not recorded here: who wrote the builder's merged changes could not be read")
     else:
         by_itself = [c["number"] for c in told if not c["commit_authors"]["others"]]
-        alone = {"value": round(len(by_itself) / len(told), 2), "changes": len(told), "with_no_person": len(by_itself), "not_read": len(built) - len(told)}
+        alone = {"value": round(len(by_itself) / len(told), 2), "changes": len(told), "builder_only": len(by_itself), "not_read": len(built) - len(told)}
     return {"merged": len(merged), "minutes": minutes_each, "model_calls": calls_each, "send_backs": backs_each, "undone": undo, "builder_alone": alone}
 
 
@@ -540,8 +546,13 @@ def number_lines(found: dict | None) -> list[str]:
     share = lambda v: f"{round(v * 100)}%"      # noqa: E731
     out = ["", f"Per merged change ({found['merged']} merged)"]
     m = found["minutes"]
-    out.append(f"  Machine minutes: {m['value']:g} each, over the {plural(m['changes'], 'change')} opened and merged in these days"
-               + (" (at least: there were more runs than were read)" if m.get("cut_short") else "") + "." if m["value"] is not None else f"  Machine minutes: {m['why']}.")
+    if m["value"] is not None:
+        out.append(f"  Machine minutes: at least {m['value']:g} each, over the {plural(m['changes'], 'change')} opened and merged in these days"
+                   + (f" ({m['left_out']} with no run tied to it left out)" if m.get("left_out") else "")
+                   + (", from fewer runs than there were" if m.get("cut_short") else "")
+                   + f". {m['untied_minutes']:,} minutes of runs were tied to no change, and some may be theirs.")
+    else:
+        out.append(f"  Machine minutes: {m['why']}.")
     out.append(f"  Model calls: {found['model_calls']['why']}.")
     b = found["send_backs"]
     out.append(f"  Send-backs: {b['value']:g} each ({plural(b['send_backs'], 'recorded send-back')}). Only recorded send-backs count." if b["value"] is not None else f"  Send-backs: {b['why']}.")
@@ -553,10 +564,10 @@ def number_lines(found: dict | None) -> list[str]:
     else:
         out.append(f"  Undone later: {u['why']}.")
     a = found["builder_alone"]
-    out.append(f"  Built by the builder and merged with no person's commit: {share(a['value'])} ({a['with_no_person']} of {a['changes']}"
-               + (f"; {a['not_read']} more could not be read" if a.get("not_read") else "") + ")." if a["value"] is not None else f"  Built by the builder and merged with no person's commit: {a['why']}.")
+    out.append(f"  Builder's changes merged with every commit from its own account (github-actions[bot]): {share(a['value'])} ({a['builder_only']} of {a['changes']}"
+               + (f"; {a['not_read']} more could not be read" if a.get("not_read") else "") + ")." if a["value"] is not None else f"  Builder's changes merged with every commit from its own account (github-actions[bot]): {a['why']}.")
     # The report's own words, kept to its 78 columns: a long one carries on, indented, on the rows after it.
-    return out[:2] + [row for line in out[2:] for row in textwrap.wrap(line, 78, initial_indent="", subsequent_indent="    ", drop_whitespace=True)]
+    return out[:2] + [row for line in out[2:] for row in textwrap.wrap(line, 78, initial_indent="", subsequent_indent="    ", drop_whitespace=True, break_on_hyphens=False)]
 
 
 def plural(n: int, word: str) -> str:

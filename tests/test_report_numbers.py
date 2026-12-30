@@ -27,9 +27,9 @@ def written(sha, author):
     return {"sha": sha, "author": author, "commit": {"committer": {"date": "2026-01-15T11:00:00Z"}}}
 
 
-def run(ident, number, started, ended):
-    return {"id": ident, "status": "completed", "path": ".github/workflows/ci.yml", "event": "pull_request", "pull_requests": [{"number": number}],
-            "run_started_at": started, "created_at": started, "updated_at": ended}
+def run(ident, number, started, ended, **more):
+    return {"id": ident, "status": "completed", "path": ".github/workflows/ci.yml", "event": "pull_request", "pull_requests": [{"number": number}] if number else [],
+            "run_started_at": started, "created_at": started, "updated_at": ended, **more}
 
 
 def report(gh, rules=RULES, days=7, remembered=None):
@@ -42,17 +42,30 @@ class Numbers(unittest.TestCase):
                merged(4, opened="2025-12-01T10:00:00Z")]      # opened before the days: its minutes are not counted
         gh = Hub(prs, commits={1: [written(A, BOT_AUTHOR)], 2: [written(A, BOT_AUTHOR), written(B, PERSON)]})
         gh.runs = [run(10, 1, "2026-01-15T10:00:00Z", "2026-01-15T10:10:00Z"), run(11, 2, "2026-01-15T10:00:00Z", "2026-01-15T10:20:00Z"),
-                   run(12, 4, "2026-01-15T10:00:00Z", "2026-01-15T11:00:00Z")]
+                   run(12, 4, "2026-01-15T10:00:00Z", "2026-01-15T11:00:00Z"),
+                   # started after another workflow: the reviewer after #1's tests ended (tied to #1 by them), and a gate
+                   # after the reviewer (tied the same way, one step on)
+                   run(13, None, "2026-01-15T10:10:30Z", "2026-01-15T10:14:00Z", event="workflow_run", path=".github/workflows/factory-reviewer.yml"),
+                   run(14, None, "2026-01-15T10:14:20Z", "2026-01-15T10:15:00Z", event="workflow_run", path=".github/workflows/factory-gate.yml"),
+                   # the builder, started for item 6: it revised #2
+                   run(15, None, "2026-01-15T11:00:00Z", "2026-01-15T11:08:00Z", event="workflow_dispatch", path=".github/workflows/factory-builder.yml",
+                       display_title="build item 6", head_branch="main"),
+                   # after another workflow, but two changes' runs ended just before it: tied to neither
+                   run(16, 1, "2026-01-15T11:30:00Z", "2026-01-15T11:31:00Z"), run(17, 2, "2026-01-15T11:30:00Z", "2026-01-15T11:31:00Z"),
+                   run(18, None, "2026-01-15T11:31:30Z", "2026-01-15T11:36:00Z", event="workflow_run", path=".github/workflows/factory-reviewer.yml")]
         return gh
 
     def test_each_number_from_what_the_report_reads(self):
         found = report(self.floor())["numbers"]
         self.assertEqual(found["merged"], 4)
-        self.assertEqual(found["minutes"]["value"], 10.0)       # (10 + 20 + 0) over the three opened and merged in the days
-        self.assertEqual(found["minutes"]["changes"], 3)
+        # #1: 10 + 4 (its reviewer) + 1 (its gate) + 1; #2: 20 + 8 (the builder's run for item 6) + 1; #3 had no run
+        # tied to it, and is left out, not averaged in as nought; #4 was opened before the days.
+        self.assertEqual(found["minutes"]["value"], 22.5)
+        self.assertEqual((found["minutes"]["changes"], found["minutes"]["left_out"]), (2, 1))
+        self.assertEqual(found["minutes"]["untied_minutes"], 5)      # the run after two changes' runs, and nothing else
         self.assertEqual(found["undone"]["undone"], [2])          # reverted by a merged change in GitHub's own words
         self.assertEqual(found["undone"]["value"], 0.25)
-        self.assertEqual(found["builder_alone"], {"value": 0.5, "changes": 2, "with_no_person": 1, "not_read": 0})
+        self.assertEqual(found["builder_alone"], {"value": 0.5, "changes": 2, "builder_only": 1, "not_read": 0})
         self.assertEqual(found["send_backs"]["value"], 0)         # a review station records them, and none was recorded
         self.assertIsNone(found["model_calls"]["value"])
         self.assertIn("cost report", found["model_calls"]["why"])
@@ -60,11 +73,12 @@ class Numbers(unittest.TestCase):
     def test_the_report_says_them_and_says_what_is_not_recorded(self):
         text = " ".join(status.render(report(self.floor())).split())
         self.assertIn("Per merged change (4 merged)", text)
-        self.assertIn("Machine minutes: 10 each, over the 3 changes opened and merged in these days.", text)
+        self.assertIn("Machine minutes: at least 22.5 each, over the 2 changes opened and merged in these days (1 with no run tied to it left out). "
+                      "5 minutes of runs were tied to no change, and some may be theirs.", text)
         self.assertIn("Model calls: not recorded here:", text)
         self.assertIn("Send-backs: 0 each (0 recorded send-backs). Only recorded send-backs count.", text)
         self.assertIn("Undone later: 25% (1 of 4: #2), by a merged revert.", text)
-        self.assertIn("Built by the builder and merged with no person's commit: 50% (1 of 2).", text)
+        self.assertIn("Builder's changes merged with every commit from its own account (github-actions[bot]): 50% (1 of 2).", text)
 
     def test_the_runs_are_one_question_a_hundred(self):
         gh = self.floor()
@@ -118,7 +132,7 @@ class Numbers(unittest.TestCase):
         again = Hub(prs, commits={1: [written(A, PERSON)]})       # not asked again: what was read stands
         found = report(again, remembered=memory)["numbers"]
         self.assertFalse([p for p in again.asked if p.startswith("pulls/1/")])
-        self.assertEqual(found["builder_alone"]["with_no_person"], 1)
+        self.assertEqual(found["builder_alone"]["builder_only"], 1)
         # What was remembered before commit authors were (three parts) is read once more.
         old = {1: memory[1][:3], "rules": memory["rules"]}
         third = Hub(prs, commits={1: [written(A, BOT_AUTHOR)]})
@@ -141,10 +155,11 @@ class OnTheFloor(unittest.TestCase):
         found = report(Numbers.floor(None))["numbers"]
         rows = self.rows(found)
         self.assertEqual(rows["Merged in these days"], "4 changes")
-        self.assertEqual(rows["Machine minutes each"], "10, over the 3 changes opened and merged in these days")
+        self.assertEqual(rows["Machine minutes each"], "at least 22.5, over the 2 changes opened and merged in these days (1 with no run tied to it left out); "
+                                                       "5 minutes of runs were tied to no change, and some may be theirs")
         self.assertTrue(rows["Model calls each"].startswith("not recorded here"))
         self.assertEqual(rows["Undone later"], "25% (1 of 4)")
-        self.assertEqual(rows["Built and merged with no person's commit"], "50% (1 of 2)")
+        self.assertEqual(rows["Builder's changes, every commit from its own account"], "50% (1 of 2)")
 
     def test_nothing_merged_adds_no_rows(self):
         self.assertEqual(self.rows({"merged": 0}), {})

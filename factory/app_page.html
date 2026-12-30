@@ -657,7 +657,7 @@ function fillCost(box, got, wrong) {
       if (r.on_no_change.runs) rows.push(["on no one change", "", r.on_no_change.runs, money(r.on_no_change.machine_usd), money(r.on_no_change.model_usd), ""]);
       box.append(table(["", "changes", "runs", "machines", "model", "each"], rows));
       const m = r.merged_each;
-      if (m) box.append(el("p", null, "Each merged change took " + m.minutes + " machine minutes and " + m.calls + " model calls, on average (counted, not priced)."));
+      if (m) box.append(el("p", null, "Each merged change opened in these days took at least " + m.minutes + " machine minutes and " + m.calls + " model calls, on average (counted, not priced; over " + plural(m.changes, "change") + (m.left_out ? ", " + m.left_out + " with no run tied to it left out" : "") + "). " + m.untied_minutes + " machine minutes were tied to no change: some of them may be these changes'."));
       box.append(el("p", "quiet", "A run is put to a change by the branch it ran on. Runs started by a schedule, a release or a push to the main branch are on no one change."
         + (r.changes_cut_short ? " Not every change was read: some runs counted as on no change are a change's." : "")));
     }
@@ -1571,11 +1571,11 @@ function numberRows() {
   if (!N || !N.merged) return [];
   const pct = v => Math.round(v * 100) + "%", said = (f, words) => f.value === null || f.value === undefined ? f.why : words(f);
   return [["Merged in these days", plural(N.merged, "change")],
-    ["Machine minutes each", said(N.minutes, f => f.value + ", over the " + plural(f.changes, "change") + " opened and merged in these days" + (f.cut_short ? " (at least)" : ""))],
+    ["Machine minutes each", said(N.minutes, f => "at least " + f.value + ", over the " + plural(f.changes, "change") + " opened and merged in these days" + (f.left_out ? " (" + f.left_out + " with no run tied to it left out)" : "") + "; " + f.untied_minutes + " minutes of runs were tied to no change, and some may be theirs")],
     ["Model calls each", said(N.model_calls, () => "")],
     ["Send-backs each", said(N.send_backs, f => f.value + " (only recorded send-backs count)")],
     ["Undone later", said(N.undone, f => pct(f.value) + " (" + f.undone.length + " of " + f.changes + ")")],
-    ["Built and merged with no person's commit", said(N.builder_alone, f => pct(f.value) + " (" + f.with_no_person + " of " + f.changes + ")")]];
+    ["Builder's changes, every commit from its own account", said(N.builder_alone, f => pct(f.value) + " (" + f.builder_only + " of " + f.changes + ")")]];
 }
 function openMerged(n) { const c = state && (state.accepted || []).find(x => x.number === n); if (c) openChange(c); else drawer((past && past.changes[n] || {}).title || "Change #" + n, [["Change", "#" + n], ["Where it stands", "Accepted, and on its release line."], ["Author", past && past.changes[n] && past.changes[n].author ? "@" + past.changes[n].author : null]], past && past.changes[n] ? past.changes[n].url : null, null, null, "change|" + n); }
 const STEP_WORDS = {opened: "was opened", new_version: "was reworked: a new version", tests_passed: "passed its tests", tests_failed: "failed its tests", review_passed: "passed review", sent_back: "was sent back by review", merged: "was accepted", closed: "was closed without being accepted",

@@ -17,6 +17,7 @@ bucket, its keys, its images and its rules.
     python3 hosting/aws_serverless.py update shop --not-served-link URL|none
     python3 hosting/aws_serverless.py update shop --sign-in-auto on|off
     python3 hosting/aws_serverless.py update shop --measure-readings on|off
+    python3 hosting/aws_serverless.py update shop --github-news on|off --check-often on|off
     python3 hosting/aws_serverless.py update shop --app-slug SLUG | --no-app-slug
     python3 hosting/aws_serverless.py update shop --account https://account.example.com/setup | --no-account
     python3 hosting/aws_serverless.py update shop --builder-commits COMMIT[,COMMIT…]|none
@@ -160,7 +161,7 @@ ASKS = {
 # The function's settings this tool gives, reads and sends back. Of any other it keeps the name alone, never the value.
 SETTINGS = ("FACTORY_HOSTED", "FACTORY_SIGN_IN", "GITHUB_REPOSITORY", "GITHUB_REPOSITORIES", "FACTORY_DECIDE", "FACTORY_LET_IN", "FACTORY_KEEP", floor.KEY_VAR, "FACTORY_STORE", "FACTORY_SIGN_IN_SECRET_FROM", floor.THEME_VAR,
             "FACTORY_SETUP_GUIDE", "FACTORY_PROJECTS", "FACTORY_NOT_SERVED_LINK", "FACTORY_SIGN_IN_AUTO", "FACTORY_BUILDER_COMMITS",
-            "FACTORY_MEASURE_READINGS", "FACTORY_APP_SLUG", "FACTORY_ACCOUNT")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
+            "FACTORY_MEASURE_READINGS", "FACTORY_APP_SLUG", "FACTORY_ACCOUNT", "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN")       # (FACTORY_SETUP_GUIDE only ever put there by hand: the tool keeps it and sends it back, and never sets it)
 
 # A FLOOR THAT SIGNS PEOPLE IN BY ITSELF (`--sign-in-auto on`: docs/APP.md, "Signing in by itself"). Only with one click
 # (`--secret`), which is what it begins; the app refuses to start with it otherwise.
@@ -169,6 +170,14 @@ AUTO = "FACTORY_SIGN_IN_AUTO"                    # its one value here is `on`: o
 # made of"). On, the floor writes one line to its log for each reading, naming the project read: meant to be switched
 # on briefly, to measure, and off again. Never at create, never for --all; `list` says so beside a floor that has it on.
 MEASURE = "FACTORY_MEASURE_READINGS"             # its one value here is `1`: off is the setting taken away
+# TOLD WHAT GITHUB SAYS (`update NAME --github-news on|off`, from 0.146.0: docs/SERVERLESS.md, "Told by GitHub"). On, the
+# floor reads the marks that the function which takes GitHub's deliveries (factory/github_events.py) leaves in a table of
+# their own, and its role may read that table and nothing more. This tool makes neither that function nor that table yet:
+# turning it on is refused until the table is there. `--check-often on` lets a page in use ask the floor every few seconds,
+# and goes with it. Neither at create nor for --all; `list` says which floors have them.
+NEWS, OFTEN = "FACTORY_GITHUB_NEWS", "FACTORY_CHECK_OFTEN"
+NEWS_SINCE = "0.146.0"
+NEWS_LEAVE = "read-github-news"                  # the one leave a floor's role may carry that `create` does not give (LEAVES)
 # THE REPOSITORIES LISTING'S TWO LINKS (`update NAME --app-slug SLUG` / `--account ADDRESS`, from 0.144.0: docs/APP.md,
 # "Every repository you can reach"). The GitHub App's slug, for GitHub's page to install it on another account; and an
 # account service's setup page, where "Set it up" hands over. Each held to the app's own form (`slug_fits`,
@@ -355,6 +364,28 @@ def auto_fits(version: str, name: str) -> None:
         raise Stop(f"{name} would run version {version}, which does not sign people in by itself: that came with {AUTO_SINCE}. Nothing was changed. Give --version {AUTO_SINCE} or later as well.")
 
 
+def news_name(name: str) -> str:
+    """The table the marks of a floor's deliveries are in: its own, apart from the floor's."""
+    return table_name(name) + "-inbox"
+
+
+def news_fits(aws: Aws, one: dict, version: str, told, often, account: str) -> None:
+    """Can this floor be told what GitHub says, and its pages ask often? Refused here, before anything is changed."""
+    name = one["name"]
+    if one["role"] != role_name(name) or role_there(aws, name, account) is None:
+        raise Stop(f"{name} does not run with the role this tool makes ({role_name(name)}). Nothing was changed.")
+    if told is not True and often is not True:
+        return
+    if not one["stored"]:
+        raise Stop(f"{name} serves the projects it was given, and --github-news and --check-often are only for a floor that serves {STORED_WORDS} (the app refuses to start with them otherwise). Nothing was changed.")
+    if version_of(version) is None or version_of(version) < version_of(NEWS_SINCE):
+        raise Stop(f"{name} would run version {version}, which cannot be told what GitHub says: that came with {NEWS_SINCE}. Nothing was changed. Give --version {NEWS_SINCE} or later as well.")
+    if told is False or (told is KEEP and not one["news"]):
+        raise Stop("--check-often on goes with --github-news on: without it there is nothing sooner to see. Nothing was changed.")
+    if told is True and aws("dynamodb", "describe-table", "--table-name", news_name(name), missing=("ResourceNotFoundException",)) is None:
+        raise Stop(f"There is no table {news_name(name)} yet, where GitHub's deliveries are marked. Nothing was changed: docs/SERVERLESS.md, \"Told by GitHub\", says what is made first.")
+
+
 def serving(one: dict) -> str:
     """What a floor serves, in words, after its name: "for" its projects, or "which serves" the records."""
     return "which serves " + STORED_WORDS if one["stored"] else "for " + (", ".join(one["repos"]) or "no project")
@@ -504,7 +535,7 @@ def function_there(aws: Aws, name: str) -> dict | None:
                    f"This tool does not handle secrets, so nothing was changed. Put the secret in Secrets Manager, take that setting off the function by hand, and give `update {name} --secret NAME`.")
     return {"name": name, "arn": config.get("FunctionArn"), "state": config.get("State") or "Active", "updating": config.get("LastUpdateStatus") or "Successful", "env": env, "others": others,
             "version": uri.rsplit(":", 1)[-1][:-len(SUFFIX)], "image": uri, "address": env.get("FACTORY_HOSTED"), "repos": floor.repos_of(env), "decide": env.get("FACTORY_DECIDE") == "1",
-            "stored": bool(env.get(PROJECTS)), "link": env.get(LINK) or None, "auto": env.get(AUTO) == "on", "measuring": env.get(MEASURE) == "1", "slug": env.get(SLUG) or None, "account": env.get(ACCOUNT) or None, "builders": env.get(BUILDERS) or None,      # (any value at all counts as the records' kind: the app takes `store` and refuses to start with any other)
+            "stored": bool(env.get(PROJECTS)), "link": env.get(LINK) or None, "auto": env.get(AUTO) == "on", "measuring": env.get(MEASURE) == "1", "news": bool(env.get(NEWS)), "often": env.get(OFTEN) == "1", "slug": env.get(SLUG) or None, "account": env.get(ACCOUNT) or None, "builders": env.get(BUILDERS) or None,      # (any value at all counts as the records' kind: the app takes `store` and refuses to start with any other)
             "secret": env.get(SECRET_FROM) or None, "key": env.get(floor.KEY_VAR) or None, "theme": env.get(floor.THEME_VAR) or floor.plain_theme(uri.rsplit(":", 1)[-1][:-len(SUFFIX)]), "role": (config.get("Role") or "").rsplit("/", 1)[-1],
             "memory": config.get("MemorySize") or MEMORY, "arch": (config.get("Architectures") or ["x86_64"])[0], "timeout": config.get("Timeout"),
             "copies": (found.get("Concurrency") or {}).get("ReservedConcurrentExecutions")}
@@ -539,7 +570,7 @@ def role_there(aws: Aws, name: str, account: str) -> dict | None:
         return None
     inline = aws("iam", "list-role-policies", "--role-name", role).get("PolicyNames") or []
     attached = aws("iam", "list-attached-role-policies", "--role-name", role).get("AttachedPolicies") or []
-    if attached or set(inline) - set(LEAVES):
+    if attached or set(inline) - {*LEAVES, NEWS_LEAVE}:
         raise Stop(f"There is already a role called {role} that allows other things. Nothing was changed: remove it, or choose another name for the floor.")
     said = (found.get("Role") or {}).get("AssumeRolePolicyDocument")
     if isinstance(said, str):                            # IAM itself answers with it packed for a web address; the aws command unpacks it
@@ -1265,7 +1296,7 @@ def at_own_address_last(aws: Aws, name: str, host: str, zone: str, cert: str, fo
 
 
 def update(aws: Aws, names: list[str], everything: bool, version: str | None, decide: bool | None, repos: list[str] | None = None, secret=KEEP, key=KEEP, theme=KEEP,
-           link=KEEP, stored: bool = False, auto=KEEP, builders=KEEP, measure=KEEP, slug=KEEP, setup_page=KEEP) -> int:
+           link=KEEP, stored: bool = False, auto=KEEP, builders=KEEP, measure=KEEP, slug=KEEP, setup_page=KEEP, told=KEEP, often=KEEP) -> int:
     """`key`: "shared" or "own", to move the floors named from the key they lock with to the other kind. `theme`:
     the floor's own theme (the one its version has without the setting: the setting taken away). `link`: FACTORY_NOT_SERVED_LINK, on a floor that serves
     the records only (None: taken away). `stored` (`--projects store`): only ever says what such a floor is already;
@@ -1274,11 +1305,12 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     `builders`: the builder commits its Request page may trust (FACTORY_BUILDER_COMMITS), as builders_fit gives them,
     or None to take the setting away. `measure`: True or False to have the floor write each reading's log line
     (FACTORY_MEASURE_READINGS=1), or not; for floors named, never --all. `slug`, `setup_page`: FACTORY_APP_SLUG and
-    FACTORY_ACCOUNT, each held to the app's form, or None to take it away; for floors named, never --all. Left out
+    FACTORY_ACCOUNT, each held to the app's form, or None to take it away; for floors named, never --all. `told`, `often`:
+    True or False for FACTORY_GITHUB_NEWS and FACTORY_CHECK_OFTEN, on a floor that serves the records. Left out
     (KEEP), the floor keeps what it has, whatever else changes."""
-    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and not stored and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP:
+    if version is None and decide is None and repos is None and secret is KEEP and key is KEEP and theme is KEEP and link is KEEP and not stored and auto is KEEP and builders is KEEP and measure is KEEP and slug is KEEP and setup_page is KEEP and told is KEEP and often is KEEP:
         raise Stop("Update what? Give --version, --decide on|off, --repo, --secret, --shared-key, --own-key, --theme, --not-served-link, --sign-in-auto on|off, --builder-commits, "
-                   "--measure-readings on|off, --app-slug or --account.")
+                   "--measure-readings on|off, --app-slug, --account, --github-news on|off or --check-often on|off.")
     if slug is not KEEP and slug is not None and not slug_fits(slug):
         raise Stop(SLUG_WORDS + " `--no-app-slug` takes it away. Nothing was changed.")
     if setup_page is not KEEP and setup_page is not None and not account_fits(setup_page):
@@ -1297,7 +1329,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
     for what, given in (("Deciding is turned on or off", decide is not None), ("The secret is set or taken away", secret is not KEEP),
                         ("The key is changed (which signs everybody on a floor out, once)", key is not KEEP), ("The link for people none of whose projects is served is set or taken away", link is not KEEP),
                         ("Signing people in by itself is turned on or off", auto is not KEEP), ("Measuring readings is turned on or off", measure is not KEEP),
-                        ("The GitHub App's slug is set or taken away", slug is not KEEP), ("The account service's setup page is set or taken away", setup_page is not KEEP)):
+                        ("The GitHub App's slug is set or taken away", slug is not KEEP), ("The account service's setup page is set or taken away", setup_page is not KEEP),
+                        ("Being told by GitHub is turned on or off", told is not KEEP), ("Checking often is turned on or off", often is not KEEP)):
         if given and everything:
             raise Stop(f"{what} for floors you name, never for --all.")
     if repos is not None and (everything or len(chosen) != 1):
@@ -1337,6 +1370,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                        f"with. Nothing was changed. Give --sign-in-auto off as well.")
         if auto is True:
             auto_fits(version or one["version"], one["name"])
+        if told is not KEEP or often is True:
+            news_fits(aws, one, version or one["version"], told, often, account)
     if secret is not KEEP and secret is not None:
         secret = floor.secret_there(aws, secret, account, region)
     # The key each floor is to have, asked for (and only asked for) before anything is touched: there already and
@@ -1389,6 +1424,15 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             env[MEASURE] = "1"
         elif measure is False:
             env.pop(MEASURE, None)
+        if told is True:
+            env[NEWS] = "dynamodb://" + news_name(name)
+        elif told is False:                              # and asking often with it: the app refuses to start with that alone
+            env.pop(NEWS, None)
+            env.pop(OFTEN, None)
+        if often is True:
+            env[OFTEN] = "1"
+        elif often is False:
+            env.pop(OFTEN, None)
         if builders is None:
             env.pop(BUILDERS, None)
         elif builders is not KEEP:
@@ -1396,7 +1440,12 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
         newer = bool(version) and version != one["version"]
         if env != one["env"]:
             not_ours(name, one["others"])
+        if told is True:                                 # the leave before the setting: to read what is marked in that one table, and nothing more
+            aws("iam", "put-role-policy", "--role-name", role, "--policy-name", NEWS_LEAVE, "--policy-document", json.dumps({"Version": "2012-10-17", "Statement": [
+                {"Effect": "Allow", "Action": "dynamodb:GetItem", "Resource": f"arn:aws:dynamodb:{region}:{account}:table/{news_name(name)}"}]}))
         if env == one["env"] and not newer:
+            if told is False:
+                aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", NEWS_LEAVE, missing=("NoSuchEntity",))
             if secret is None:
                 floor.take_leave(aws, role)              # a leave left behind without the setting
             if new_key:                                  # its leave is written again all the same: held to this key and this address, whatever an earlier run left
@@ -1429,6 +1478,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
             raise
         if moving:
             floor.give_key_leave(aws, role, new_key, one["address"])      # the key it had before is no longer its to use
+        if told is False:                                # only once the floor no longer reads it
+            aws("iam", "delete-role-policy", "--role-name", role, "--policy-name", NEWS_LEAVE, missing=("NoSuchEntity",))
         if secret is None:
             floor.take_leave(aws, role)                  # only once the floor no longer asks for it
         elif changing and had:
@@ -1441,6 +1492,8 @@ def update(aws: Aws, names: list[str], everything: bool, version: str | None, de
                                           *([] if setup_page is KEEP else [f"\"Set it up\" hands over to {setup_page}" if setup_page else "\"Set it up\" shows the steps to set a project up by a pull request"]),
                                           *([] if measure is KEEP else ["it writes a line to its log for each reading, naming the project read: turn it off when you have measured" if measure
                                                                         else "it no longer writes a line for each reading"]),
+                                          *([] if told is KEEP else ["it is told when something happens on GitHub, and its page shows it sooner" if told else "it is no longer told when something happens on GitHub, and reads GitHub as it did before"]),
+                                          *([] if often is KEEP else ["a page in use asks it every few seconds whether anything changed" if often else "a page in use asks it every half minute whether anything changed"]),
                                           *([] if auto is KEEP else ["it signs people in by itself when they arrive with no sign-in" if auto else "it shows the button to sign in, and begins nothing by itself"]),
                                           *([] if builders is KEEP else [f"its Request page trusts the builder at {len(builders.split(','))} commit{'' if len(builders.split(',')) == 1 else 's'}: {builders}"
                                                                          if builders else "its Request page trusts no builder commit, so it sends from no project"]),
@@ -1478,7 +1531,7 @@ def show(aws: Aws) -> int:
             else "running" if f["state"] == "Active" else "asleep"
         key = "shared key" if shared and f["key"] == shared else "own key   "
         aws.say(f"{f['name']:<16} {f['version']:<9} {running:<10} {'decides' if f['decide'] else 'looks  '}  {'click' if f['secret'] else 'code '}  {key}  {f['address'] or '(no address yet)'}  ({STORED_WORDS if f['stored'] else floor.shown(f['repos'])})"
-                + ("  signs in by itself" if f["auto"] else "") + ("  measuring readings" if f.get("measuring") else "")
+                + ("  signs in by itself" if f["auto"] else "") + ("  measuring readings" if f.get("measuring") else "") + ("  told by GitHub" if f.get("news") else "") + ("  checks often" if f.get("often") else "")
                 + (f"  app {f['slug']}" if f.get("slug") else "") + (f"  sets up at {f['account']}" if f.get("account") else "") + (f"  trusts {len(f['builders'].split(','))} builder commit{'' if len(f['builders'].split(',')) == 1 else 's'}" if f["builders"] else ""))
     if any(not f["address"] for f in there):
         aws.say("A floor with no address yet was stopped part-way through being made: `create` with the same words carries on.")
@@ -1924,6 +1977,9 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
     accounts.add_argument("--no-account", action="store_true", help="take the setup page away: the page then shows the steps to set a project up by a pull request")
     up.add_argument("--measure-readings", choices=("on", "off"), help="for floors named: `on` writes one line to the floor's log for each reading, naming the project read "
                     "and what the reading was made of (docs/APP.md); meant to be on briefly, to measure. `off` takes it away")
+    up.add_argument("--github-news", choices=("on", "off"), help="for floors named that serve the projects kept as records: `on` has the floor read what GitHub's deliveries marked in its table "
+                    "factory-floor-NAME-inbox, which must be there (docs/SERVERLESS.md, \"Told by GitHub\"). `off` takes it away. Needs version " + NEWS_SINCE + " or later")
+    up.add_argument("--check-often", choices=("on", "off"), help="with --github-news: `on` lets a page in use ask every few seconds whether anything changed; `off` puts it back to every half minute")
     which = up.add_mutually_exclusive_group()
     which.add_argument("--shared-key", action="store_true", help="move the floors named to the one KMS key the floors here share. Everybody on them signs in again, once")
     which.add_argument("--own-key", action="store_true", help="give each floor named a KMS key of its own. Everybody on them signs in again, once")
@@ -1975,7 +2031,8 @@ def main(argv: list[str] | None = None, aws: Aws | None = None) -> int:
                           args.projects == STORED, KEEP if args.sign_in_auto is None else args.sign_in_auto == "on", given,
                           KEEP if args.measure_readings is None else args.measure_readings == "on",
                           None if args.no_app_slug or args.app_slug == "" else KEEP if args.app_slug is None else args.app_slug,
-                          None if args.no_account or args.account == "" else KEEP if args.account is None else args.account)
+                          None if args.no_account or args.account == "" else KEEP if args.account is None else args.account,
+                          KEEP if args.github_news is None else args.github_news == "on", KEEP if args.check_often is None else args.check_often == "on")
         stored = args.projects == STORED
         builders = builders_fit(args.builder_commits) if args.builder_commits is not None else None
         if args.builder_commits is not None and builders is None:

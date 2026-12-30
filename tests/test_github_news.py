@@ -1,0 +1,303 @@
+"""A floor that GitHub's deliveries are marked for (factory/news.py): when it reads GitHub again, when it asks again who
+may look, that nothing is decided from a mark, and that a floor given no such table is exactly as it was."""
+import ast
+import datetime
+import os
+import pathlib
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import made_up_busy as mb  # noqa: E402
+import test_listed as tl  # noqa: E402
+import test_on_lambda as lam  # noqa: E402
+import test_read_what_changed as slice_one  # noqa: E402
+import test_refresh_by_itself as refresh  # noqa: E402
+from factory import app, github_events, kept, news, shared, store  # noqa: E402
+
+REAL = news.News                 # (whatever a fixture patches later)
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SHOP, SHOP_ID = tl.SHOP, tl.REPOS[tl.SHOP][0]
+NEWS = {"FACTORY_GITHUB_NEWS": "dynamodb://factory-floor"}      # (the made-up AWS has one table: the marks have names of their own in it)
+
+
+class Told(tl.Floor):
+    """A listed floor on Lambda, as test_listed's, told what GitHub's deliveries marked. Readings bear the time of
+    the made-up clock, and each one is of what GitHub then holds (`self.world.read` counts them)."""
+
+    def __init__(self, test, **settings):
+        patch = mock.patch.object(news, "News", lambda *a, **k: REAL(*a, clock=lambda: self.wall[0], **k))
+        patch.start()
+        test.addCleanup(patch.stop)
+        super().__init__(test, **{**NEWS, **settings})
+        self.paid = 0
+        real = app.status.gather
+
+        def gather(*a, **k):
+            stamp = datetime.datetime.fromtimestamp(self.wall[0], datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return {**real(*a, **k), "as_of": stamp}
+        cost = lambda projects, name: {"last_reading": {"paid": self.paid}, "allowance": {"limit": 5000}}      # noqa: E731
+        for patch in (mock.patch.object(app.status, "gather", gather), mock.patch.object(app.Projects, "cost", cost)):
+            patch.start()
+            test.addCleanup(patch.stop)
+
+    def later(self, seconds):
+        super().later(seconds)
+        for room in self.copy.signins.rooms.values():                             # everybody's clock, for what is shared
+            room.clock = lambda: self.wall[0]
+
+    def came(self, moved=False, number=SHOP_ID):
+        """A delivery is marked, by the very code the receiver marks with."""
+        news.leave(store.named(NEWS["FACTORY_GITHUB_NEWS"], os.environ, space=lam.HOST), number, self.wall[0], moved)
+
+    def look(self, mine, copy=None):
+        """What an open page does at each check: asks for the version; any reading left to be done is then done."""
+        status, said = self.about(mine, SHOP, "version", copy)
+        (copy or self.copy)(tl.named(SHOP))
+        return status, said
+
+
+class Opened(unittest.TestCase):
+    def setUp(self):
+        self.floor = Told(self)
+        self.mine = self.floor.sign_in()[2]
+        self.floor.later(1)
+        self.floor.about(self.mine, SHOP, "state")
+        self.floor.copy(tl.named(SHOP))
+        self.floor.later(1)
+
+    @property
+    def readings(self):
+        return len(self.floor.world.read)
+
+    def word(self):
+        return self.floor.look(self.mine)[1]["version"]
+
+
+class WhenItIsReadAgain(Opened):
+    def test_the_version_moves_within_seconds_of_a_delivery(self):
+        was = self.word()
+        self.floor.later(20)
+        self.assertEqual((self.word(), self.readings), (was, 1))
+        self.floor.came()
+        self.floor.later(3)
+        self.floor.look(self.mine)                                                # this check finds the mark, and has GitHub read behind it
+        self.assertEqual(self.readings, 2)
+        self.floor.later(3)
+        self.assertNotEqual(self.word(), was)
+
+    def test_with_nothing_marked_since_it_is_served_as_it_is_and_read_again_all_the_same_in_time(self):
+        self.floor.came()
+        self.floor.later(20)
+        self.floor.look(self.mine)
+        self.assertEqual(self.readings, 2)
+        for _ in range(9):
+            self.floor.later(30)
+            self.floor.look(self.mine)
+        self.assertEqual(self.readings, 2)
+        self.floor.later(31)                                                      # a lost delivery is made up for: five minutes, as a floor that is not told
+        self.floor.look(self.mine)
+        self.assertEqual(self.readings, 3)
+
+    def test_a_burst_of_deliveries_is_a_few_readings_and_nobody_looking_is_none(self):
+        for _ in range(60):
+            self.floor.later(1)
+            self.floor.came()
+        self.assertEqual(self.readings, 1)
+        for _ in range(60):
+            self.floor.later(1)
+            self.floor.came()
+            self.floor.look(self.mine)
+        self.assertLessEqual(self.readings, 1 + 60 // shared.MARKED_SECONDS + 1)
+        self.assertGreater(self.readings, 2)
+
+    def test_deliveries_never_have_it_read_beyond_the_share_of_the_allowance_nor_later_than_untold(self):
+        self.floor.paid = 60                                                      # 60 of 5,000 each: no more than one in 216 seconds
+        self.floor.came()
+        self.floor.later(20)
+        self.floor.look(self.mine)
+        self.assertEqual(self.readings, 2)
+        for _ in range(10):
+            self.floor.later(20)
+            self.floor.came()
+            self.floor.look(self.mine)
+        self.assertEqual(self.readings, 2)
+        self.floor.later(20)
+        self.floor.look(self.mine)
+        self.assertEqual(self.readings, 3)
+
+    def test_a_reading_begun_as_the_delivery_came_counts_as_from_before_it(self):
+        self.floor.later(400)
+        self.floor.came()
+        self.floor.later(1.5)
+        self.floor.look(self.mine)                                                # read a second after it was marked: GitHub may not have shown it yet
+        self.floor.later(shared.MARKED_SECONDS + 1)
+        self.floor.look(self.mine)
+        self.assertEqual(self.readings, 3)
+
+    def test_another_projects_mark_and_a_mark_that_cannot_be_used_change_nothing(self):
+        marks = self.floor.copy.signins.store
+        for put in (lambda: self.floor.came(number=tl.REPOS[tl.TILL][0]), *(lambda at=at: marks.put(f"news/{SHOP_ID}", {"at": at}) for at in
+                    (None, "now", True, [], -1, float("1e300"), self.floor.wall[0] + 9999))):
+            put()
+            self.floor.later(5)
+            self.floor.look(self.mine)
+        self.assertEqual(self.readings, 1)
+
+    def test_marks_that_cannot_be_read_leave_it_as_a_floor_that_is_not_told(self):
+        self.floor.came()
+        with mock.patch.object(REAL, "_read", return_value=None):
+            self.floor.later(20)
+            self.floor.look(self.mine)
+            self.assertEqual(self.readings, 1)
+            self.floor.later(300)
+            self.assertEqual(self.floor.look(self.mine)[0], 200)
+            self.assertEqual(self.readings, 2)
+
+        class Down:
+            def get(self, key):
+                raise store.Unreachable("no")
+        self.assertEqual(REAL(Down()).of(1), (None, None))
+
+    def test_the_page_may_ask_often_only_where_the_floor_was_told_so(self):
+        self.assertNotIn("often", self.floor.look(self.mine)[1])
+        often = Told(self, FACTORY_CHECK_OFTEN="1")
+        mine = often.sign_in()[2]
+        self.assertIs(often.look(mine)[1]["often"], True)
+
+
+class WhoMayLook(Opened):
+    def test_access_taken_away_shuts_the_door_at_the_next_request_and_looks_like_no_such_project(self):
+        self.floor.gh.rights[SHOP] = "gone"
+        self.assertEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)      # GitHub's yes of a moment ago still stands
+        self.floor.came()                                                         # something happened, and nothing about who may see it
+        self.floor.later(2)
+        self.assertEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)
+        self.floor.came(moved=True)
+        self.floor.later(2)
+        nothing = self.floor.about(self.mine, tl.NOTHING, "state")
+        for what in ("state", "history", "version", "describe", "access", "cost"):
+            self.assertEqual(self.floor.about(self.mine, SHOP, what), nothing, what)
+        self.assertEqual(nothing, tuple(tl.NOT_HERE))
+
+    def test_the_while_a_yes_is_good_for_when_github_is_down_ends_too(self):
+        self.floor.gh.rights[SHOP] = "down"
+        self.floor.later(app.KEPT_SECONDS + 1)
+        self.assertEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)      # GitHub cannot answer: yesterday's yes, for a while
+        self.floor.came(moved=True)
+        self.floor.later(2)
+        self.floor.about(self.mine, SHOP, "state")
+        self.assertNotEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)
+
+    def test_a_mark_never_says_no_by_itself_and_never_says_yes(self):
+        self.floor.came(moved=True)                                               # wrong: nothing about access has changed
+        self.floor.later(2)
+        self.assertEqual(self.floor.about(self.mine, SHOP, "state")[0], 200)      # GitHub was asked, and still says yes
+        other = self.floor.sign_in()[2]
+        self.floor.gh.rights[SHOP] = "gone"
+        self.floor.later(app.KEPT_SECONDS + 61)
+        self.floor.came()                                                         # "nothing to do with access": GitHub's no still counts when it is due
+        self.assertEqual(self.floor.about(other, SHOP, "state"), tuple(tl.NOT_HERE))
+
+
+class NothingIsDecidedFromAMark(slice_one.DecidedOnGitHubNotOnWhatIsKept):
+    """[F1] Every one of the guards of 0.145.0 again, on a shared floor whose marks are WRONG ON PURPOSE: they say
+    nothing has come since long before the reading, which is itself wrong. GitHub's answer at the press decides."""
+
+    def floor(self):
+        with mock.patch.object(app, "Projects", self.told):
+            return super().floor()
+
+    @staticmethod
+    def told(tokens, hub, histories, deciding, opener, clock, whoami):
+        lying = store.Memory()
+        lying.put("news/1", {"at": 1.0})
+        room = shared.Room(mb.SHOP, ("admin", "write"), store.Memory(clock), Place(), "h", "c", clock=clock, own_clock=clock)
+        room.news = news.News(lying)
+        floor = shared.Projects(tokens, hub=hub, deciding=deciding, opener=opener, clock=clock, whoami=whoami, room=room)
+        floor.repository = (1, False)
+        assert room.news.of(1) == (1.0, None)
+        return floor
+
+
+class Place:
+    """A kept place that keeps nothing."""
+
+    def __getattr__(self, name):
+        raise app.keep.KeepError("nothing is kept here")
+
+
+class OnlyWhereItSays(unittest.TestCase):
+    def test_the_marks_are_read_in_two_places_and_by_nothing_that_decides(self):
+        """Every use of a mark in the package, by the innermost function it is in. A new one fails here: a mark says
+        "ask GitHub again" and nothing else, so a new use is a reviewed change to this list and never a decision."""
+        loads, reads = set(), set()
+
+        def walk(node, path, where):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.ImportFrom) and child.level == 1:
+                    loads.update({path.name} if "news" in {a.name for a in child.names} | {child.module} else ())
+                if isinstance(child, ast.Attribute) and child.attr in ("news", "_marks", "_ask_again"):
+                    reads.add((path.name, where, child.attr))
+                walk(child, path, child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else where)
+        for path in sorted((ROOT / "factory").glob("*.py")):
+            walk(ast.parse(path.read_text(encoding="utf-8")), path, "")
+        self.assertEqual(loads, {"app.py", "github_events.py"})
+        self.assertEqual({one for one in reads if one[0] != "github_events.py"}, {
+            ("shared.py", "__init__", "news"), ("shared.py", "room_for", "news"),      # handed on
+            ("shared.py", "_marks", "news"),                                            # read, for these two:
+            ("shared.py", "_kept_for", "_marks"), ("shared.py", "_ask_again", "_marks"),
+            ("shared.py", "_still_let_in", "_ask_again"),
+            ("shared.py", "version", "news"), ("shared.py", "share", "news")})         # whether there are any, not what they say
+        for name in ("decide.py", "intake.py"):
+            self.assertNotIn("news", (ROOT / "factory" / name).read_text(encoding="utf-8").replace("newest", ""))
+
+    def test_a_server_given_no_such_table_loads_neither_module(self):
+        done = subprocess.run([sys.executable, "-c", "import sys; from factory import app, on_lambda, shared; print([m for m in sys.modules if m in ('factory.news', 'factory.github_events')])"],
+                              cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "[]"), done.stderr)
+
+    def test_the_floors_own_server_has_no_such_address(self):
+        floor = Told(self)
+        mine = floor.sign_in()[2]
+        for method, headers in (("POST", ()), ("POST", lam.OWN), ("GET", ())):
+            status, said, cookies, _ = lam.read(floor.copy(lam.event(method, github_events.PATH, headers, b"{}" if method == "POST" else None, cookies=(mine,))))
+            self.assertIn(status, (403, 404), (method, said))
+            self.assertEqual(cookies, [])
+
+
+class Settings(unittest.TestCase):
+    refused = tl.Settings.refused
+
+    def test_what_cannot_be_is_refused_at_start(self):
+        store_floor = {"FACTORY_PROJECTS": "store", "GITHUB_REPOSITORY": None}
+        self.refused("goes with --projects store", **NEWS)
+        self.refused("takes dynamodb://TABLE", **store_floor, FACTORY_GITHUB_NEWS="factory-inbox")
+        self.refused("goes with --github-news", **store_floor, FACTORY_CHECK_OFTEN="1")
+
+
+@unittest.skipUnless(refresh.NODE, "no node here")
+class ThePage(unittest.TestCase):
+    def test_it_asks_every_few_seconds_while_in_use_only_where_the_server_says_it_may(self):
+        script = """
+          const said = %s;
+          answerVersion = () => ({version: "v" + iso(shownAt) + "/", reading: false, failed: false, ...said});
+          const shownAt = now; show(floor(1, now));
+          await advance(40 * 1000); checks = [];
+          autoSeen = Date.now(); await advance(60 * 1000); const used = checks.length;
+          autoSeen = Date.now() - 10 * 60 * 1000; await advance(40 * 1000); checks = []; await advance(10 * 60 * 1000);
+          console.log(JSON.stringify([used, checks.length]));"""
+        used, quiet = refresh.run_node(script % '{often: true}')
+        self.assertTrue(14 <= used <= 21, used)
+        self.assertTrue(18 <= quiet <= 21, quiet)
+        used, quiet = refresh.run_node(script % '{}')
+        self.assertTrue(1 <= used <= 3, used)
+        self.assertTrue(3 <= quiet <= 6, quiet)
+
+
+if __name__ == "__main__":
+    unittest.main()

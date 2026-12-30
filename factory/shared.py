@@ -57,6 +57,7 @@ decided: the answer is the sign-in card, or a refusal in words. Nothing is ever 
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import hmac
 import json
@@ -93,6 +94,9 @@ PROGRESS_EVERY = 5               # how far a reading has got is written to the s
 PROGRESS_BEAT = 15               # and no less often than this while the reading goes on, though nothing has changed: that the copy making it is alive
 PROGRESS_STALE = 40              # progress written longer ago than this is said to nobody: the copy that was writing it has died, or been cut off
 PROGRESS_MOST = 30               # writes of it at most, for one reading
+MARKED_SECONDS = 15              # a reading that a delivery has come since is still handed out this long after it was made: a burst of deliveries is one reading, not one each
+SETTLE = 2                       # a reading, or GitHub's yes, from less than this after a delivery's mark counts as from before it: GitHub's answers can run
+                                 # a moment behind its deliveries, and two machines' clocks differ a little
 STAGES = ("changes", "lines", "hoppers")      # the stages of a reading that are said (status.gather)
 
 
@@ -191,7 +195,7 @@ class SignIns(app.SignIns):
     shared = True                    # said in /me: a restart leaves people signed in
 
     def __init__(self, client_id: str, project, store, key, address: str, deciding: bool = False, opener=signin.straight, clock=time.time, make=None, let_in: str = "",
-                 standing=None, secret: str = "", say=None, places=None, start=None, own_clock=None, later: bool = False, serving=None, listed: bool = False, reaching=None, listing=None):
+                 standing=None, secret: str = "", say=None, places=None, start=None, own_clock=None, later: bool = False, serving=None, listed: bool = False, reaching=None, listing=None, news=None):
         super().__init__(client_id, project, deciding, opener, clock, make, let_in, standing, secret=secret, address=address, serving=serving, listed=listed, reaching=reaching,
                          listing=listing)
         self.store, self.key, self.server, self.say = store, key, address, say or (lambda text: None)
@@ -224,6 +228,7 @@ class SignIns(app.SignIns):
                 room = Room(name, app.LET_IN[let_in], store, *where, clock=clock, say=self.say, lazy=self.later, **({"own_clock": own_clock} if own_clock else {}),
                             **({"kept_as": kept_as} if kept_as else {}))
                 room.kick, room.later = (lambda: start(Kick(self, room.project))), self.later      # (the name the Room has now: app.OnDemand)
+                room.news = news                         # what GitHub's deliveries have marked (news.py), on a floor that is told
                 return room
             # (A listed floor keeps ROOMS_KEPT Rooms at most on a copy, the least recently used let go first:
             # a shared Room may be, app.OnDemand says why.)
@@ -1499,6 +1504,7 @@ class Room(app.Room):
         # name on the fixed list; on a listed floor its name and its repository's number (app.kept_name).
         self.kept_as = kept_as or project
         self.key, self.kick, self.woke = "room/" + self.kept_as, (lambda: None), threading.Event()
+        self.news = None             # news.News, on a floor that GitHub's deliveries are marked for (0.146.0)
         self.later = False           # True: nothing is read from GitHub inside a request. Every reading, the first and "Read again" too, is left as a job
         self.asked, self.acting, self.turns = Asked(self), Turn(self), Turns(self)
         self.cost_kept, self.cost_lock = (None, None), threading.Lock()      # (which version, the report): this copy's own copy of the cost report
@@ -1689,6 +1695,47 @@ class Projects(app.Projects):
         """A time by this copy's own clock, as the time by everybody's clock."""
         return self.room.clock() - (self.clock() - when)
 
+    def _still_let_in(self, project: str) -> None:
+        self._ask_again(project)
+        super()._still_let_in(project)
+
+    def _marks(self) -> tuple:
+        """What GitHub's deliveries have marked for this very repository (news.News.of), by the number GitHub gave this
+        person for it. (None, None) on a floor that is not told, and before the door has asked."""
+        return self.room.news.of(self.repository[0]) if self.room.news is not None and self.repository is not None else (None, None)
+
+    def _ask_again(self, project: str) -> None:
+        """A delivery said that who can see this repository may have changed: GitHub's yes to this person from before
+        it no longer stands, and neither does the while a yes is good for when GitHub cannot answer. GitHub is asked
+        again now, with their own access, and its answer decides. The mark itself never says yes or no."""
+        moved, held = self._marks()[1], self.kept.get((project, "access"))
+        if moved is not None and held and self._wall(held[0]) < moved + SETTLE:
+            self.kept.pop((project, "access"), None)
+            self.let_in_at = None
+
+    def _kept_for(self, project: str, report) -> float:
+        """How long a reading is handed out again. On a floor GitHub's deliveries are marked for (news.py): when
+        nothing has come since the reading was begun, there is nothing newer to read, so it is kept KEPT_SECONDS or
+        longer, and then read again all the same, in case a delivery was lost; when something has, MARKED_SECONDS.
+        Either way no more often than the allowance allows (app.afforded). Not told: as it always was."""
+        usual, came = super()._kept_for(project, report), self._marks()[0]
+        if came is None or not isinstance(report, dict):
+            return usual
+        try:
+            begun = calendar.timegm(time.strptime(str(report.get("as_of")), "%Y-%m-%dT%H:%M:%SZ"))      # (when its reading of GitHub began: status.gather)
+        except ValueError:
+            return usual
+        if begun >= came + SETTLE:
+            return max(app.KEPT_SECONDS, usual)
+        # What the last reading cost: this person's own, or else what everybody's newest cost whoever made it (a copy that
+        # has just started holds none of GitHub's earlier answers, and pays for a whole reading). Never slower than untold.
+        cost = self._last_cost(project, report) or (self.room.glance().get("newest") or {}).get("cost")
+        return min(usual, max(MARKED_SECONDS, app.afforded(cost)))
+
+    def version(self, project: str) -> dict:
+        said = super().version(project)
+        return {**said, "often": True} if self.room.news is not None and self.room.news.often else said
+
     def _do(self, kind: str, work):
         """Do a piece of work only one copy should do at a time. NOT_MINE when another has it."""
         held = Held(self.room.store, f"job/{kind}/{self.room.kept_as}")
@@ -1737,7 +1784,8 @@ class Projects(app.Projects):
                 was = said.get("newest")
                 if isinstance(was, dict) and later_of(report, was) is not report:      # a later reading is everybody's already: an earlier one that ended after it does not take its place
                     return {**said, "history": tag} if said.get("history") != tag else None
-                return {**said, "history": tag, "newest": {"began": began, "at": at, "as_of": report.get("as_of"), "tag": tag, **({"serial": report["serial"]} if "serial" in report else {})}}
+                return {**said, "history": tag, "newest": {"began": began, "at": at, "as_of": report.get("as_of"), "tag": tag, **({"serial": report["serial"]} if "serial" in report else {}),
+                                                           **({"cost": report.get("github")} if room.news is not None else {})}}
             quietly(lambda: room.alter(share))
             self.shared_one = report
         return report

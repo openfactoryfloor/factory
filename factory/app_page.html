@@ -3918,13 +3918,14 @@ const AUTO_EVERY = 30 * 1000;                               // "has it changed?"
 const AUTO_QUIET = 2 * 60 * 1000;                           // no pointer or key for this long: asked only every AUTO_SLOW
 const AUTO_SLOW = 2 * 60 * 1000;
 const AUTO_SPREAD = [0, 5 * 1000];                          // and a little more, at random, so that pages left open together do not ask together
+const AUTO_OFTEN = 3 * 1000;                                // in place of AUTO_EVERY where the server says it may be asked often (`often`, v0.146.0), and AUTO_EVERY then in place of AUTO_SLOW
 const AUTO_SOONEST = 15 * 1000;                             // never sooner than this after the last ask
 const AUTO_BACK = 5 * 60 * 1000;                            // when the server cannot answer: twice this, then twice as long each time,
 const AUTO_MOST = 30 * 60 * 1000;                           // up to this
 const AUTO_LATER = 30 * 1000;                               // something else is under way: looked at again after this, and nothing asked
 const AUTO_IDLE = 8 * 60 * 60 * 1000;                       // no pointer, key or tab shown again for this long: it stops until "Read again"
 const AUTO_KEY = "factory.refresh";
-let autoWhy = "", autoTimer = null, autoOn = true, autoPaused = false, autoFailures = 0, autoBusy = false, autoHeldBy = "stop", autoAsOf = null, autoSaid = null, autoVersion = null;
+let autoWhy = "", autoTimer = null, autoOn = true, autoPaused = false, autoFailures = 0, autoBusy = false, autoHeldBy = "stop", autoAsOf = null, autoSaid = null, autoVersion = null, autoOften = false;
 let autoLast = Date.now(), autoGot = Date.now(), autoSeen = Date.now();
 // (v0.142.0) Updating by itself is always on: there is no switch to see, and a choice kept from before is let go.
 try { localStorage.removeItem(AUTO_KEY); } catch (e) { /* a browser that keeps nothing */ }
@@ -3967,7 +3968,8 @@ function autoWait() {
   // AUTO_SOONEST after the last ask. Each ask plans the next from when it was made.
   const now = Date.now();
   if (autoFailures) return autoLast + Math.min(AUTO_MOST, AUTO_BACK * 2 ** autoFailures) - now;
-  const every = now - autoSeen >= AUTO_QUIET ? AUTO_SLOW : AUTO_EVERY;
+  const quiet = now - autoSeen >= AUTO_QUIET, every = quiet ? AUTO_SLOW : AUTO_EVERY;
+  if (autoOften) return Math.max(0, autoLast + (quiet ? AUTO_EVERY : AUTO_OFTEN) - now) + Math.random() * 1000;
   const due = Math.max(autoLast + AUTO_SOONEST, autoLast + every);
   return Math.max(0, due - now) + AUTO_SPREAD[0] + Math.random() * (AUTO_SPREAD[1] - AUTO_SPREAD[0]);
 }
@@ -4038,6 +4040,7 @@ async function autoAsk() {
     // Has it changed? Answered by the server from what it holds. The same word as the reading shown carries, no newer
     // reading being made and none that failed: nothing else is asked.
     const checked = await api("projects/" + project + "/version");
+    autoOften = !!(checked && checked.often === true);
     if (moved()) return;
     if (checked && checked.version && checked.version === autoVersion && !checked.reading && !checked.failed) { autoFine(); return; }
     const fresh = await api("projects/" + project + "/state");

@@ -173,6 +173,10 @@ class Costs(unittest.TestCase):
         text = cost.render(report)
         self.assertIn("in the bin                  2 changes     2 runs", text)
         self.assertIn("on no one change", text)
+        # Counted, not priced (0.132.0): #1's two runs took 2 and 1 minutes, and asked no model.
+        self.assertEqual(report["merged_each"], {"changes": 1, "left_out": 0, "minutes": 3.0, "calls": 0.0, "untied_minutes": 7})
+        self.assertIn("Each merged change opened in these days took at least 3 machine minutes and 0 model calls, on average", text)
+        self.assertIn("(counted, not priced; over 1 change). 7 machine minutes were tied to no change: some of them may be these changes'.", text)
         self.assertFalse(report["changes_cut_short"])
         without = cost.gather(Hub(runs, pulls=pulls), None, 7, self.PRICES, False, NOW)      # no factory file: no bin to be in
         self.assertEqual([o["ended"] for o in without["outcomes"]], ["merged", "closed without merging", "still open"])

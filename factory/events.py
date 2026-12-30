@@ -176,6 +176,7 @@ class Writer:
         self.base = {"spec": SPEC, "factory": factory, "building": building, "line": None}
         self.recorded, self.events = recorded, []
         self.made_by: dict = {}      # {event id: the page the status it was made from names}: never part of an event
+        self.authors: dict = {}      # {pull request: who wrote its commits (commit_authors)}: never part of an event
         self.by = None
 
     def add(self, type_: str, time: str | None, number: int, commit: str | None, source: tuple, **more) -> None:
@@ -637,11 +638,21 @@ def review_events(out: Writer, gh, number: int, sha: str, station: str, context:
     out.by = None
 
 
+def commit_authors(commits: list) -> dict:
+    """Who wrote a pull request's commits, as GitHub names each commit's author: {"builder": how many were written
+    as the workflow's own account (the builder writes as it), "others": how many by anybody else or by nobody GitHub
+    knows, "whole": whether the list is all of them}. A commit's author is whatever the person who pushed it set,
+    so this is a figure for the report, never a check that decides anything."""
+    builder = sum(1 for c in commits if isinstance(c, dict) and ((c.get("author") or {}).get("login"), (c.get("author") or {}).get("type")) == (release.OWN_ACCOUNT, "Bot"))
+    return {"builder": builder, "others": len(commits) - builder, "whole": len(commits) < MAX_COMMITS}
+
+
 def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str, requests: bool = False) -> None:
     number, opened = pr["number"], pr.get("created_at")
     review = cfg.get("review") or {}
     automatic, review_station = review.get("automatic"), str(review["station"]) if review.get("station") else None
     commits = gh.pages(f"pulls/{number}/commits", MAX_COMMITS)
+    out.authors[number] = commit_authors(commits)
     dated = [(c["sha"], ((c.get("commit") or {}).get("committer") or {}).get("date")) for c in commits if c.get("sha")]
     link = pr.get("html_url") if isinstance(pr.get("html_url"), str) else None
     # Nothing that can be edited later (the title, the base branch) and nothing GitHub does not keep (which commit
@@ -726,7 +737,7 @@ def head_review_events(gh, cfg: dict, pr: dict, statuses: list[dict], comments: 
 
 def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, since: str | None = None,
            context: str = review_gate.CONTEXT, recorded: str | None = None, settle: int = SETTLE_SECONDS, made_by: dict | None = None,
-           requests: bool = False) -> list[dict]:
+           requests: bool = False, authors: dict | None = None) -> list[dict]:
     """The events of the named pull requests, or of the `limit` changed most recently (not before `since`), in order
     of time. Only pull requests into the factory file's `branch` are read, when it names one and none is named here.
 
@@ -734,7 +745,8 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
     that happens in it, and GitHub's lists can run a little behind. The next export has it.
 
     `made_by`, when given, is filled with {event id: the page the gate's status it was made from names (its run)}
-    for the review station's events: so the sender can tell which run made an event (sinks.py)."""
+    for the review station's events: so the sender can tell which run made an event (sinks.py). `authors`, when
+    given, is filled with {pull request: commit_authors}, from the commit list each is read with anyway."""
     now = datetime.datetime.strptime(recorded, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if recorded \
         else datetime.datetime.now(datetime.timezone.utc)
     recorded = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -764,6 +776,8 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
         pull_request_events(mine, gh, pr, cfg, context, requests)
         if made_by is not None:
             made_by.update(mine.made_by)
+        if authors is not None:
+            authors.update(mine.authors)
         return mine.events
     ordered = sorted(prs, key=lambda p: p["number"])
     if len(ordered) > 1:

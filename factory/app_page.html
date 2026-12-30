@@ -656,6 +656,8 @@ function fillCost(box, got, wrong) {
       const rows = r.outcomes.map(o => [o.ended, changes(o.changes), o.runs, money(o.machine_usd), money(o.model_usd), money((o.machine_usd + o.model_usd) / o.changes)]);
       if (r.on_no_change.runs) rows.push(["on no one change", "", r.on_no_change.runs, money(r.on_no_change.machine_usd), money(r.on_no_change.model_usd), ""]);
       box.append(table(["", "changes", "runs", "machines", "model", "each"], rows));
+      const m = r.merged_each;
+      if (m) box.append(el("p", null, "Each merged change opened in these days took at least " + m.minutes + " machine minutes and " + m.calls + " model calls, on average (counted, not priced; over " + plural(m.changes, "change") + (m.left_out ? ", " + m.left_out + " with no run tied to it left out" : "") + "). " + m.untied_minutes + " machine minutes were tied to no change: some of them may be these changes'."));
       box.append(el("p", "quiet", "A run is put to a change by the branch it ran on. Runs started by a schedule, a release or a push to the main branch are on no one change."
         + (r.changes_cut_short ? " Not every change was read: some runs counted as on no change are a change's." : "")));
     }
@@ -1280,7 +1282,7 @@ function build() {
   }
   // The merge: its own station, the last of the front door. Work that has passed waits in the bay under it until
   // it is accepted; then the station takes it in, ticks it, and sends it on to its line.
-  svg.append(hit(portal(G.merge, BELT, PW, "merge", "accepted", "st:merge"), "The merge", () => drawer("Merge", WINDOWS.merge("factory"), null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))})));
+  svg.append(hit(portal(G.merge, BELT, PW, "merge", "accepted", "st:merge"), "The merge", () => drawer("Merge", WINDOWS.merge("factory").concat(numberRows()), null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))})));
   svg.append(opens(holdingBay(G.merge, BELT + BT + 40, BAYW, 52, ["waiting for a person to merge", "waits for a person", "to be merged"], "go", labelRoom), "The bay of changes waiting for a person to merge", "The merge"));
   spots.ready = {x: G.merge - BAYW / 2 + 6, y: BELT + BT + 44, cols: Math.floor((BAYW - 8) / STEP), rows: 2, dx: STEP, dy: CH + 3, at: G.merge};
   spots["in:merge"] = inside(G.merge, BELT, PW, G.merge, "ready");
@@ -1561,6 +1563,19 @@ function liveLayout() {
         : {id, n: sha, commit: true, where: "wait:" + l.line, tone: batchTone, data: {commit: sha}, open: () => openBatch(l.line, b)}); }
   }
   return out;
+}
+// The numbers per merged change over the reading's days (status.gather's `numbers`): each a figure, or the
+// report's own words for why it is not recorded here. Nothing here is anybody else's words.
+function numberRows() {
+  const N = state && state.numbers;
+  if (!N || !N.merged) return [];
+  const pct = v => Math.round(v * 100) + "%", said = (f, words) => f.value === null || f.value === undefined ? f.why : words(f);
+  return [["Merged in these days", plural(N.merged, "change")],
+    ["Machine minutes each", said(N.minutes, f => "at least " + f.value + ", over the " + plural(f.changes, "change") + " opened and merged in these days" + (f.left_out ? " (" + f.left_out + " with no run tied to it left out)" : "") + "; " + f.untied_minutes + " minutes of runs were tied to no change, and some may be theirs")],
+    ["Model calls each", said(N.model_calls, () => "")],
+    ["Send-backs each", said(N.send_backs, f => f.value + " (only recorded send-backs count)")],
+    ["Undone later", said(N.undone, f => pct(f.value) + " (" + f.undone.length + " of " + f.changes + ")")],
+    ["Builder's changes, every commit from its own account", said(N.builder_alone, f => pct(f.value) + " (" + f.builder_only + " of " + f.changes + ")")]];
 }
 function openMerged(n) { const c = state && (state.accepted || []).find(x => x.number === n); if (c) openChange(c); else drawer((past && past.changes[n] || {}).title || "Change #" + n, [["Change", "#" + n], ["Where it stands", "Accepted, and on its release line."], ["Author", past && past.changes[n] && past.changes[n].author ? "@" + past.changes[n].author : null]], past && past.changes[n] ? past.changes[n].url : null, null, null, "change|" + n); }
 const STEP_WORDS = {opened: "was opened", new_version: "was reworked: a new version", tests_passed: "passed its tests", tests_failed: "failed its tests", review_passed: "passed review", sent_back: "was sent back by review", merged: "was accepted", closed: "was closed without being accepted",
@@ -2648,7 +2663,7 @@ function trOpenMain(key) {
   if (key === "built") return drawer("Built here", WINDOWS.built("transit"), null, {title: "Sent back, waiting to be reworked", items: placedAt("back").map(c => ({...c, open: () => openChange(c)}))}, null, "built");
   if ((key === "tests" || key === "review") && st) return drawer(key === "tests" ? "Tests (“" + st.id + "”)" : "Review (“" + st.id + "”)", WINDOWS[key](st), null,
     {title: "Here now", items: placedAt(key).concat(key === "review" || !reviewed ? placedAt("hold:review") : []).map(c => ({...c, open: () => openChange(c)}))}, null, key);
-  if (key === "merge") return drawer("Merge", WINDOWS.merge("transit"), null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))}, null, "merge");
+  if (key === "merge") return drawer("Merge", WINDOWS.merge("transit").concat(numberRows()), null, {title: "Passed, waiting for a person to merge", items: placedAt("ready").map(c => ({...c, open: () => openChange(c)}))}, null, "merge");
   if (key === "done") return drawer("Done: no release needed", WINDOWS.done("transit"), null, null, null, "done");
 }
 function trOpenHopper(h) {
@@ -3376,7 +3391,7 @@ try { autoOn = localStorage.getItem(AUTO_KEY) !== "off"; } catch (e) { /* a brow
 // words that only say how long ago something was (AUTO_AGEING) change at every reading of a floor where nothing
 // happened: they are not a change. They are taken up quietly with the reading, and drawn when the floor next
 // changes or a window is opened.
-const AUTO_FLOOR = ["repository", "days", "rules", "review_station", "unattended", "note", "open", "accepted", "closed", "open_cut_short", "closed_cut_short", "lines", "hoppers", "summary", "stands"];
+const AUTO_FLOOR = ["repository", "days", "rules", "review_station", "unattended", "note", "open", "accepted", "closed", "open_cut_short", "closed_cut_short", "lines", "hoppers", "summary", "numbers", "stands"];
 const AUTO_READING = ["as_of", "github", "reading", "reading_failed", "progress", "serial", "gaveUp"];      // when it was made, what it cost, whether a newer one is being made, its number on a shared store
 const AUTO_AGEING = ["waited", "ago", "waited_hours", "oldest_hours", "oldest_waited_hours"];      // "waiting 3 hours", "48 min" ago, a batch's hours: the same floor, read later
 const autoFloor = (s, ageing) => s ? JSON.stringify(AUTO_FLOOR.map(k => s[k] === undefined ? null : s[k]), (k, v) => !ageing && AUTO_AGEING.includes(k) ? undefined : v) : "";

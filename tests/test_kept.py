@@ -1,11 +1,14 @@
 """Asking GitHub without paying twice: answers are kept with their tags, and a "not modified" costs nothing."""
+import contextlib
 import io
+import os
 import json
 import pathlib
 import tempfile
 import time
 import unittest
 import urllib.error
+from unittest import mock
 
 from factory import app, kept
 import made_up_http as httperror
@@ -59,6 +62,63 @@ class Kept(unittest.TestCase):
         self.assertEqual((gh.counts["paid"], gh.allowance["remaining"]), (2, 3998))
         gh.start_counting()
         self.assertEqual(gh.counts, {"asked": 0, "free": 0, "paid": 0})
+
+    def test_each_request_is_counted_under_its_kind_with_nothing_of_the_project_named(self):
+        # (0.143.0) slice 0 of the freshness plan: what a reading is made of, when FACTORY_MEASURE_READINGS=1
+        self.enterContext(mock.patch.dict(os.environ, {kept.MEASURE: "1"}))
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        seen = set()
+
+        def github(req, timeout=None):                                           # any path: a tag, and "not modified" the second time
+            headers = {**LIMITS, "ETag": '"t"', "x-ratelimit-remaining": "4000"}
+            if req.full_url in seen and req.get_header("If-none-match") == '"t"':
+                raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", headers, io.BytesIO(b""))
+            seen.add(req.full_url)
+            return Answer(b"{}", headers)
+        gh = kept.KeptHub("example/shop", "t", opener=github)
+        for path in ("pulls/12/commits?per_page=100", "pulls/13/commits?per_page=100", f"commits/{sha}/status", "contents/secret-plan/notes.md?ref=hidden-branch", ""):
+            gh.get(path)
+        gh.get("pulls/12/commits?per_page=100")                                 # asked again: not modified, free
+        self.assertEqual(gh.kinds, {"pulls/N/commits": [2, 1], "commits/SHA/status": [1, 0], "contents/*": [1, 0], "(the repository)": [1, 0]})
+        for private in ("secret", "notes", "hidden", "12", sha):
+            self.assertNotIn(private, " ".join(gh.kinds))
+        gh.start_counting()
+        self.assertEqual(gh.kinds, {})
+
+    def test_after_contents_branches_and_a_ref_everything_is_one_star_whatever_words_it_holds(self):
+        for path, kind in (("contents/pulls/12/commits/runs.md?ref=x", "contents/*"), ("contents/a", "contents/*"), ("branches/main/protection", "branches/*"),
+                           ("branches/issues/pulls/actions/runs", "branches/*"), ("git/ref/heads/pulls/commits", "git/ref/*"), ("git/ref/tags/v1", "git/ref/*"),
+                           ("contents", "contents"), ("git/trees/" + "a" * 40, "git/trees/SHA"), ("pulls/12/commits", "pulls/N/commits")):
+            with self.subTest(path=path):
+                self.assertEqual(kept.path_kind(path), kind)
+
+    def test_the_log_line_is_off_unless_the_setting_is_exactly_1(self):
+        def github(req, timeout=None):
+            return Answer(b"{}", {**LIMITS, "x-ratelimit-remaining": "4000"})
+        for value, on in ((None, False), ("1", True), ("0", False), ("true", False), ("yes", False), (" 1", False), ("1 ", False), ("", False), ("on", False)):
+            with self.subTest(value=value):
+                env = {k: v for k, v in os.environ.items() if k != kept.MEASURE}
+                if value is not None:
+                    env[kept.MEASURE] = value
+                err = io.StringIO()
+                with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(err):
+                    floor = app.Projects({"example/shop": "t"}, hub=lambda name, token: kept.KeptHub(name, token, kept.Store(), opener=github))
+                    gh = floor.hubs["example/shop"]
+                    said = floor._ask("example/shop", "report", lambda: {"read": gh.get("pulls/12/commits")})      # a reading, as the server makes one
+                self.assertEqual(said["read"], {})
+                self.assertEqual(gh.counts, {"asked": 1, "free": 0, "paid": 1})       # counted as before, either way
+                self.assertEqual(gh.kinds, {"pulls/N/commits": [1, 0]} if on else None)
+                self.assertEqual(bool(err.getvalue()), on)
+
+    def test_a_readings_log_line_says_what_it_was_made_of_charged_first(self):
+        gh = kept.KeptHub("example/shop", "t", opener=None)
+        gh.counts, gh.kinds = {"asked": 6, "free": 2, "paid": 4}, {"issues": [1, 0], "pulls/N/commits": [3, 1], "actions/runs": [0, 1]}
+        import contextlib
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            app.Projects.made_of(None, "example/shop", gh)
+        self.assertEqual(err.getvalue(), "Reading of example/shop: 4 charged, 2 free (not modified), 6 asked; by kind, charged+free: "
+                                         "pulls/N/commits 3+1, issues 1+0, actions/runs 0+1\n")
 
     def test_what_was_kept_survives_a_restart_in_a_file_only_its_owner_can_read(self):
         with tempfile.TemporaryDirectory() as home:

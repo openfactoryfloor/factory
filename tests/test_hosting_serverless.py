@@ -2029,6 +2029,49 @@ class SigningInByItself(unittest.TestCase):
         self.assertNotIn("FACTORY_SIGN_IN_AUTO", env_of(cloud))
 
 
+class MeasuringReadings(unittest.TestCase):
+    """`update NAME --measure-readings on|off` (FACTORY_MEASURE_READINGS=1, from 0.143.0): for one floor named, never at
+    create or for --all; shown by `list`; held and sent back by every other change; and nothing else of the floor's
+    settings changed or said."""
+
+    def test_it_is_turned_on_and_off_for_one_floor_and_list_says_so(self):
+        cloud = Cloud().function(FACTORY_SIGN_IN_SECRET_FROM=SECRET)
+        before = dict(env_of(cloud))
+        code, said = run(cloud, "update", "shop", "--measure-readings", "on")
+        self.assertEqual((code, did(cloud)), (0, ["lambda update-function-configuration"]), said)
+        self.assertIn("it writes a line to its log for each reading, naming the project read: turn it off when you have measured", said)
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_MEASURE_READINGS": "1"})      # that one setting, and nothing else changed
+        for value in before.values():
+            if len(value) > 3:
+                self.assertNotIn(value, said)                                            # no other setting's value is said
+        self.assertIn("FACTORY_MEASURE_READINGS", tool.SETTINGS)                         # so later updates are not refused
+        lines = {line.split()[0]: " ".join(line.split()) for line in run(cloud, "list")[1].splitlines()}
+        self.assertIn("measuring readings", lines["shop"])
+        for argv in (("--decide", "on"), ("--secret", "floor/next")):
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual(code, 0, said)
+            self.assertEqual(env_of(cloud)["FACTORY_MEASURE_READINGS"], "1", argv)      # every other change keeps it
+            self.assertNotIn("each reading", said)
+        before = dict(env_of(cloud))
+        code, said = run(cloud, "update", "shop", "--measure-readings", "off")
+        self.assertEqual(code, 0, said)
+        self.assertIn("it no longer writes a line for each reading", said)
+        self.assertEqual(env_of(cloud), {k: v for k, v in before.items() if k != "FACTORY_MEASURE_READINGS"})
+        self.assertNotIn("measuring readings", run(cloud, "list")[1])
+        since = len(cloud.did)
+        code, said = run(cloud, "update", "shop", "--measure-readings", "off")
+        self.assertEqual((code, cloud.did[since:]), (0, []))
+        self.assertIn("already so, left alone", said)
+
+    def test_never_for_all_and_never_at_create(self):
+        cloud = Cloud().function()
+        code, said = run(cloud, "update", "--all", "--measure-readings", "on")
+        self.assertEqual((code, cloud.did), (2, []))
+        self.assertIn("Measuring readings is turned on or off for floors you name, never for --all.", said)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            run(Cloud(), "create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--measure-readings", "on")
+
+
 class BuilderCommits(unittest.TestCase):
     """`--builder-commits` (FACTORY_BUILDER_COMMITS, 0.127.2): the builder commits a floor's Request page may trust. Checked
     by the app's own rule before anything is changed, shown by `list`, and held by every other change."""

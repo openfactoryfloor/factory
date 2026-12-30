@@ -184,13 +184,20 @@ def collect(when: str, count: int, into: pathlib.Path) -> list[str]:
         for n in range(1, count + 1):
             name = f"{when}-{n}.png"
             try:
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=shots)
+                # Never blocks: a pipe (FIFO) opens at once with O_NONBLOCK, and is then refused as not a regular file,
+                # as a device or a folder is.
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=shots)
             except OSError:
                 continue                                 # not there, or a link: no picture
             try:
                 if not stat_regular(fd):
                     continue
-                data = os.read(fd, PICTURE_BYTES + 1)
+                data = b""
+                while len(data) <= PICTURE_BYTES:        # bounded: at most one byte past the limit is ever read
+                    piece = os.read(fd, PICTURE_BYTES + 1 - len(data))
+                    if not piece:
+                        break
+                    data += piece
             finally:
                 os.close(fd)
             size = png_size(data)
@@ -255,15 +262,17 @@ def check(plan: dict, patch: str, work: pathlib.Path, environ=os.environ, run=su
         if code != 0:
             return {**word, "verdict": "failed", "said": ("Setup ran out of time." if code is None else f"Setup failed (exit {code}).") + "\n" + said}
     show = plan.get("show") if isinstance(plan.get("show"), dict) else None
+    if show and not after and not re_sha(plan.get("setup_base")):
+        show = None                                      # the default branch's commit not told: no setup with the network, so no pictures
     if show and show.get("setup"):
         step(show["setup"], True, minutes, popen)        # what the app needs, on the same tree as setup (its failure: no pictures)
-    taken = pictures(plan, "before", popen) if show and not after else []      # the default branch's app, before the change goes in
+    taken = pictures({**plan, "show": show}, "before", popen) if show and not after else []      # the default branch's app, before the change goes in
     if not after:
         code, said = step(APPLY, False, 2, popen)
         if code != 0:
             return {**word, "verdict": "not run", "said": "The change could not be applied to the copy:\n" + said}
     code, said = step(plan["run"], False, minutes, popen)
-    taken += pictures(plan, "after", popen) if show else []
+    taken += pictures({**plan, "show": show}, "after", popen) if show else []
     pics = {"pictures": {"name": "factory-pictures-" + word["patch_sha"][:16], "pages": show["pages"], "files": taken}} if show and taken else {}
     if code == 0:
         return {**word, **pics, "verdict": "passed", "said": ""}

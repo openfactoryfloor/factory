@@ -1076,6 +1076,9 @@ def open_pictures(data: bytes, allowed: list[str]) -> list[dict]:
     what is read), each a PNG by its header. Anything else in it makes it none."""
     import io
     import zipfile
+    import zlib
+    if not isinstance(data, (bytes, bytearray)) or len(data) > PICTURES_ZIP_MOST:
+        return []
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as found:
             entries = found.infolist()
@@ -1083,16 +1086,19 @@ def open_pictures(data: bytes, allowed: list[str]) -> list[dict]:
                 return []
             out = []
             for entry in entries:
-                if not PICTURE_FILE.fullmatch(entry.filename) or entry.filename not in allowed or entry.file_size > PICTURE_MOST:
+                # What the zip says of an entry is its own word: each is held to it AND to what is read. Only stored
+                # or deflated, never encrypted, and neither its packed nor its unpacked size over the bound.
+                if not PICTURE_FILE.fullmatch(entry.filename) or entry.filename not in allowed or entry.file_size > PICTURE_MOST \
+                        or entry.compress_size > PICTURE_MOST or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or entry.flag_bits & 0x1:
                     return []
                 with found.open(entry) as f:
-                    png = f.read(PICTURE_MOST + 1)
+                    png = f.read(PICTURE_MOST + 1)      # at most this much is ever unpacked, whatever the zip says
                 if len(png) > PICTURE_MOST or png[:8] != b"\x89PNG\r\n\x1a\n":
                     return []
                 when, n = PICTURE_FILE.fullmatch(entry.filename).groups()
                 out.append({"file": entry.filename, "when": when, "n": int(n), "png": png})
             return sorted(out, key=lambda p: (p["n"], p["when"] != "before"))
-    except (zipfile.BadZipFile, OSError, ValueError, EOFError, RuntimeError, NotImplementedError):
+    except (zipfile.BadZipFile, zlib.error, OSError, ValueError, EOFError, RuntimeError, NotImplementedError):
         return []
 
 

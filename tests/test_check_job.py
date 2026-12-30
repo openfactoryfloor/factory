@@ -78,14 +78,15 @@ class TheRuleInTheWorkflows(unittest.TestCase):
 
 
 PINNED_STEP = ("uses", "run", "working-directory", "shell", "env", "with")
-PINNED_JOB = ("env", "container", "services", "defaults", "uses", "with")
+PINNED_JOB = ("env", "container", "services", "defaults", "uses", "with", "secrets", "strategy", "runs-on")
 PINNED_FLOW = ("env", "defaults")
 
 
 def power_steps() -> dict:
-    """{"folder/file:job": a digest of what it runs} for every job that holds a secret, a write token or an identity
-    token, or calls another workflow: each step's uses, run, working-directory, shell, env and with; the job's own
-    env, container, services, defaults, and what it calls with what; and the workflow's env and defaults. So a
+    """{"folder/file:job": a digest of what it runs and where} for every job that holds a secret, a write token or an
+    identity token, or calls another workflow: each step's uses, run, working-directory, shell, env and with; the
+    job's own env, container, services, defaults, runs-on, strategy (its matrix), and what it calls with what and
+    which secrets (`secrets: inherit` among them); and the workflow's env and defaults. So a
     start-up file named in an env, or a `with: script:`, changes the digest too."""
     found = {}
     for path in WORKFLOWS:
@@ -111,6 +112,9 @@ class ThePinnedSteps(unittest.TestCase):
         base = {"on": {"push": {}}, "jobs": {"j": {"runs-on": "ubuntu-latest", "permissions": {"contents": "write"},
                                                    "steps": [{"uses": "actions/github-script@v7", "with": {"script": "core.info(1)"}}, {"run": "make"}]}}}
         changes = [lambda f: f["jobs"]["j"]["steps"][0]["with"].update(script="require('./evil')"),
+                   lambda f: f["jobs"]["j"].update({"runs-on": "self-hosted"}),
+                   lambda f: f["jobs"]["j"].update(strategy={"matrix": {"cmd": ["make", "./work/run.sh"]}}),
+                   lambda f: f["jobs"]["j"].update(secrets="inherit"),
                    lambda f: f["jobs"]["j"]["steps"][1].update(env={"BASH_ENV": "work/.bashrc"}),
                    lambda f: f["jobs"]["j"].update(env={"NODE_OPTIONS": "--require ./work/x.js"}),
                    lambda f: f.update(env={"PYTHONSTARTUP": "work/x.py"}),
@@ -134,7 +138,9 @@ class ThePinnedSteps(unittest.TestCase):
         pinned = json.loads((ROOT / "tests/power_steps.json").read_text(encoding="utf-8"))
         now = power_steps()
         changed = sorted(k for k in set(pinned) | set(now) if pinned.get(k) != now.get(k))
-        self.assertEqual(changed, [], "A job that holds power changed its steps, or is new: read it, then update tests/power_steps.json")
+        self.assertEqual(changed, [], "A job that holds power changed what it runs, or is new. Read it and see that it runs nothing of the project's; then write "
+                                      "the new values with: .venv/bin/python -c \"import json,sys; sys.path.insert(0,'tests'); import test_check_job as t; "
+                                      "open('tests/power_steps.json','w').write(json.dumps(t.power_steps(), indent=0, sort_keys=True))\"")
 
 
 class Declared(unittest.TestCase):

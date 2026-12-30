@@ -180,3 +180,56 @@ class OnlyYourOwn(unittest.TestCase):
         with self.assertRaises(decide.Refused):
             app.Projects.request_pictures(stub, "example/shop", 5)
         self.assertEqual(Hub.asked, ["issues/5"])
+
+
+class TheSecurityScanOfThePictures(unittest.TestCase):
+    """Three points from an automated security scan of the pictures, each held here."""
+
+    def test_a_zip_that_lies_about_its_sizes_or_packs_oddly_is_none(self):
+        # 1. A decompression bomb: an entry whose header says small, packed a gigabyte of zeros, is cut at the bound.
+        big = io.BytesIO()
+        with zipfile.ZipFile(big, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("before-1.png", png(extra=b"\0" * (5 * intake.PICTURE_MOST)))
+        self.assertEqual(intake.open_pictures(big.getvalue(), ["before-1.png"]), [])
+        lied = bytearray(big.getvalue())
+        at = lied.rfind(b"PK\x01\x02")                                    # the central directory's word on the entry
+        lied[at + 24:at + 28] = (1000).to_bytes(4, "little")              # "1,000 bytes unpacked"
+        self.assertEqual(intake.open_pictures(bytes(lied), ["before-1.png"]), [])
+        for kind in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            odd = io.BytesIO()
+            with zipfile.ZipFile(odd, "w", kind) as z:
+                z.writestr("before-1.png", png())
+            self.assertEqual(intake.open_pictures(odd.getvalue(), ["before-1.png"]), [])
+        locked = bytearray(zipped({"before-1.png": png()}))
+        at = locked.rfind(b"PK\x01\x02")
+        locked[at + 8] |= 0x1                                             # "encrypted"
+        self.assertEqual(intake.open_pictures(bytes(locked), ["before-1.png"]), [])
+        self.assertEqual(intake.open_pictures(b"PK" + b"\0" * (intake.PICTURES_ZIP_MOST + 1), ["before-1.png"]), [])
+
+    def test_the_apps_setup_is_held_to_the_same_guard_as_the_checks(self):
+        # 2. No default branch's commit told: no setup with the network for the pictures either, and no pictures.
+        plan = {**Taken.PLAN, "setup_base": "", "show": {**Taken.PLAN["show"], "setup": "npm ci"}}
+        popen = Popen([(0, "")] * 6)
+        found = check_job.check(plan, "a patch", pathlib.Path("/nowhere"), {"RUNNER_ENVIRONMENT": "github-hosted"},
+                                run=lambda c, **k: __import__("subprocess").CompletedProcess(c, 0, b"", b""), popen=popen)
+        self.assertFalse([c for c in popen.ran if "--share-net" in c])
+        self.assertFalse([c for c in popen.ran if "npm ci" in c[-1] or "screenshot" in c[-1]])
+        self.assertNotIn("pictures", found)
+
+    def test_a_pipe_a_folder_or_a_device_named_as_a_picture_never_blocks_and_is_refused(self):
+        # 3. A FIFO would block an ordinary open for ever.
+        home = pathlib.Path(tempfile.mkdtemp())
+        shots = home / "home" / "shots"
+        shots.mkdir(parents=True)
+        os.mkfifo(shots / "after-1.png")
+        (shots / "after-2.png").mkdir()
+        os.symlink("/dev/zero", shots / "after-3.png")
+        (shots / "after-4.png").write_bytes(png())
+        import threading
+        kept = []
+        with mock.patch.object(check_job, "ROOT", home):
+            t = threading.Thread(target=lambda: kept.extend(check_job.collect("after", 4, pathlib.Path(tempfile.mkdtemp()))), daemon=True)
+            t.start()
+            t.join(10)
+        self.assertFalse(t.is_alive(), "collect blocked")
+        self.assertEqual(kept, ["after-4.png"])

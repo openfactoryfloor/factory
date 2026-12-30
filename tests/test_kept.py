@@ -60,6 +60,37 @@ class Kept(unittest.TestCase):
         gh.start_counting()
         self.assertEqual(gh.counts, {"asked": 0, "free": 0, "paid": 0})
 
+    def test_each_request_is_counted_under_its_kind_with_nothing_of_the_project_named(self):
+        # (0.143.0) slice 0 of the freshness plan: what a reading is made of
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        seen = set()
+
+        def github(req, timeout=None):                                           # any path: a tag, and "not modified" the second time
+            headers = {**LIMITS, "ETag": '"t"', "x-ratelimit-remaining": "4000"}
+            if req.full_url in seen and req.get_header("If-none-match") == '"t"':
+                raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", headers, io.BytesIO(b""))
+            seen.add(req.full_url)
+            return Answer(b"{}", headers)
+        gh = kept.KeptHub("example/shop", "t", opener=github)
+        for path in ("pulls/12/commits?per_page=100", "pulls/13/commits?per_page=100", f"commits/{sha}/status", "contents/secret-plan/notes.md?ref=hidden-branch", ""):
+            gh.get(path)
+        gh.get("pulls/12/commits?per_page=100")                                 # asked again: not modified, free
+        self.assertEqual(gh.kinds, {"pulls/N/commits": [2, 1], "commits/SHA/status": [1, 0], "contents/*": [1, 0], "(the repository)": [1, 0]})
+        for private in ("secret", "notes", "hidden", "12", sha):
+            self.assertNotIn(private, " ".join(gh.kinds))
+        gh.start_counting()
+        self.assertEqual(gh.kinds, {})
+
+    def test_a_readings_log_line_says_what_it_was_made_of_charged_first(self):
+        gh = kept.KeptHub("example/shop", "t", opener=None)
+        gh.counts, gh.kinds = {"asked": 6, "free": 2, "paid": 4}, {"issues": [1, 0], "pulls/N/commits": [3, 1], "actions/runs": [0, 1]}
+        import contextlib
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            app.Projects.made_of(None, "example/shop", gh)
+        self.assertEqual(err.getvalue(), "Reading of example/shop: 4 charged, 2 free (not modified), 6 asked; by kind, charged+free: "
+                                         "pulls/N/commits 3+1, issues 1+0, actions/runs 0+1\n")
+
     def test_what_was_kept_survives_a_restart_in_a_file_only_its_owner_can_read(self):
         with tempfile.TemporaryDirectory() as home:
             path = pathlib.Path(home) / "factory" / "example__shop.json"

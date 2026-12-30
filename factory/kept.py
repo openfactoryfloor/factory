@@ -211,6 +211,30 @@ class Keepalive:
         return _Answer(body, resp.headers)
 
 
+# (0.143.0) WHAT A READING IS MADE OF: each request is counted under its kind, the shape of its path with every name and
+# number taken out, so that a log line can say where the charged requests went without naming anything in the
+# project (no branch, file, change or commit). A word GitHub's REST paths use is kept; anything else is `*`, a number
+# `N`, a commit id `SHA`. Counted only, never sent anywhere: the reading's log line says it (app.Projects._ask).
+PATH_WORDS = frozenset(("actions", "artifacts", "branches", "check-runs", "check-suites", "commits", "comments", "compare", "contents",
+                        "events", "git", "issues", "jobs", "labels", "merge", "protection", "pulls", "ref", "refs", "releases",
+                        "required_status_checks", "reviews", "rules", "rulesets", "runs", "status", "statuses", "tags", "timeline",
+                        "trees", "workflows", "installations", "repositories", "user", "files", "heads", "branch"))
+
+
+def path_kind(path: str) -> str:
+    """`pulls/123/commits?per_page=100` -> `pulls/N/commits`; `commits/<40 hex>/status` -> `commits/SHA/status`."""
+    words = [w for w in path.split("?", 1)[0].split("/") if w]
+    if not words:
+        return "(the repository)"
+    out = []
+    for w in words:
+        out.append(w if w in PATH_WORDS else "N" if w.isdigit() else "SHA" if len(w) == 40 and all(c in "0123456789abcdef" for c in w) else "*")
+    kind = "/".join(out)
+    while "*/*" in kind:
+        kind = kind.replace("*/*", "*")                      # a file's path, however deep, is one `*`
+    return kind
+
+
 class KeptHub(review_gate.GitHub):
     """GitHub, asked conditionally. Reads (GET) go through the store; anything else is passed straight on.
 
@@ -221,15 +245,18 @@ class KeptHub(review_gate.GitHub):
         super().__init__(repo, token)
         self.store, self.opener, self.sleep = store or Store(), opener, sleep
         self.counts, self.allowance, self.tally = {"asked": 0, "free": 0, "paid": 0}, None, threading.Lock()
+        self.kinds: dict[str, list[int]] = {}           # (0.143.0) path_kind -> [charged, free], since start_counting
 
     def start_counting(self) -> None:
         with self.tally:
             self.counts = {"asked": 0, "free": 0, "paid": 0}
+            self.kinds = {}
 
-    def _note(self, headers, free: bool) -> None:
+    def _note(self, headers, free: bool, path: str = "") -> None:
         with self.tally:
             self.counts["asked"] += 1
             self.counts["free" if free else "paid"] += 1
+            self.kinds.setdefault(path_kind(path), [0, 0])[1 if free else 0] += 1
             try:
                 self.allowance = {"limit": int(headers.get("x-ratelimit-limit")), "remaining": int(headers.get("x-ratelimit-remaining")),
                                   "resets": int(headers.get("x-ratelimit-reset"))}
@@ -262,7 +289,7 @@ class KeptHub(review_gate.GitHub):
             try:
                 with self.opener(req, timeout=60) as resp:
                     raw = resp.read()
-                    self._note(resp.headers, free=False)
+                    self._note(resp.headers, free=False, path=path)
                     tag = resp.headers.get("ETag")
                     if tag and len(raw) <= MAX_BODY:
                         try:
@@ -272,11 +299,11 @@ class KeptHub(review_gate.GitHub):
                     return raw
             except urllib.error.HTTPError as e:
                 if e.code == 304 and held:               # nothing changed: free, and what was kept is the answer
-                    self._note(e.headers, free=True)
+                    self._note(e.headers, free=True, path=path)
                     e.close()                            # (its body is not wanted: nothing is left for the garbage collector)
                     return held[1].encode("utf-8")
                 if e.code in (403, 429) and e.headers is not None and e.headers.get("x-ratelimit-remaining") == "0":
-                    self._note(e.headers, free=False)
+                    self._note(e.headers, free=False, path=path)
                     raise review_gate.quiet(e) from None  # the allowance is used up: trying again only waits
                 if attempt == review_gate.ATTEMPTS or e.code not in (403, 429, 500, 502, 503, 504):
                     raise review_gate.quiet(e) from None

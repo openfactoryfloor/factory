@@ -785,3 +785,28 @@ class OverTheWire(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReleaseOnce(Rooms):
+    """(0.145.2) A release pressed on two copies is started once: the mark for that line's hold is in the store every
+    copy shares. Another line, or a later hold on the same line, is its own."""
+
+    def release(self, copy, sid, line, when):
+        mine = copy.signins.projects_for(sid)
+        body = json.dumps({"line": line, "held": {"when": when, "carries": [7]}}).encode()
+        return app.act(mine, f"/api/v1/projects/{SHOP}/release", {}, body)
+
+    def test_two_copies_start_one_hold_once_and_another_line_or_hold_is_not_held_up(self):
+        world, lines = self.world, {"api": 1, "web": 2}
+
+        def release_held(gh, cfg, report, line_id, opener, shown=None):
+            decide.send(gh, f"issues/{lines[line_id]}/labels", {"labels": ["started"]}, opener)      # the real sending, through the person's opener
+            return {"did": "release", "line": line_id, "carries": shown["carries"], "workflow": "deploy.yml", "branch": "main"}
+        with mock.patch.object(app.decide, "release_held", release_held):
+            self.assertEqual(self.release(self.a, self.ann, "api", "2026-01-16T12:00:00Z")[0], 200)
+            code, body = self.release(self.b, self.bob, "api", "2026-01-16T12:00:00Z")      # the same hold, pressed on the other copy
+            self.assertEqual(code, 409)
+            self.assertIn("so the release was not started again", body["error"])
+            self.assertEqual(self.release(self.b, self.bob, "web", "2026-01-16T12:00:00Z")[0], 200)      # another line
+            self.assertEqual(self.release(self.b, self.bob, "api", "2026-01-16T12:05:00Z")[0], 200)      # a later hold on the line
+        self.assertEqual([n for _, n in world.sent], [1, 2, 1])

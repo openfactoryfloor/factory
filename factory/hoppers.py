@@ -930,9 +930,9 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         label = hopper["label"].lower()
         waiting = sorted((waits(i, hopper) for i in issues if label in _labels(i) and i["number"] not in taken), key=lambda i: str(i["since"] or ""))
         taken |= {i["number"] for i in waiting}                     # an issue with two hoppers' labels waits in the first
-        # (0.145.0) Asked from the start of `since`'s hour, not its second: the same address all hour, so that GitHub can
+        # (0.145.0) Asked from the start of `since`'s day (0.145.2; its hour before, which turned every hour), not its second: the same address all day, so that GitHub can
         # answer "not modified", which costs nothing. The issues closed before `since` itself are passed over below.
-        closed = gh.get(f"issues?state=closed&labels={urllib.parse.quote(hopper['label'], safe='')}&since={urllib.parse.quote(since[:13] + ':00:00Z' if len(since) >= 13 else since, safe='')}&per_page={MAX_DONE}")
+        closed = gh.get(f"issues?state=closed&labels={urllib.parse.quote(hopper['label'], safe='')}&since={urllib.parse.quote(since[:10] + 'T00:00:00Z' if len(since) >= 10 else since, safe='')}&per_page={MAX_DONE}")
         done = dropped = 0
         for issue in closed if isinstance(closed, list) else []:
             if not isinstance(issue, dict) or "pull_request" in issue or str(issue.get("closed_at") or "") < since or issue.get("number") in counted:

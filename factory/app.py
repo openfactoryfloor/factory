@@ -1151,7 +1151,7 @@ class Projects:
             else:
                 if type(number) is not int:
                     raise decide.Refused("Which request?")
-                done = decide.go_ahead(gh, cfg, report, number, self.opener, shown=asked.get("as_of"))      # (0.145.0) the reading it was shown from
+                done = decide.go_ahead(gh, cfg, report, number, self.opener, shown=asked.get("updated"))      # (0.145.0) GitHub's time for the request as it was shown
                 note = {"request": number, "step": "go_ahead"}
         except decide.NotKnown:
             self.prompt.add(project)                 # it may have been done: their next watch reads at once,

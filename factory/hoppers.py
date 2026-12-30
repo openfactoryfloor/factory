@@ -923,6 +923,7 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         start, why = may_start(issue, hopper, builder, writer, unedited, gave)
         who = requester(issue)
         return _item(issue, start=start, why=why, building=being_built.get(issue["number"]), requester=who,
+                     updated=issue.get("updated_at"),        # (0.145.0) GitHub's own time for it, as read: a go-ahead is given only while it is still this
                      **({"held": held[who]["why"]} if who in held else {}), **({"door": True} if came_through_door(issue) else {}))
 
     for hopper in wanted["hoppers"]:

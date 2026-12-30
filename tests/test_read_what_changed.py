@@ -150,6 +150,22 @@ class WhatAReadingCosts(unittest.TestCase):
         self.assertEqual(([c for _, c in first], [c for _, c in second]), ([True], [True]))
         self.assertEqual(side.counted()[0], 2)                       # (asked of GitHub once in the reading, after the first time)
 
+    def test_a_readings_tag_is_the_tag_of_the_answer_it_was_given_whatever_another_reading_was_told_since(self):
+        side = mb.GitHub(mb.Busy())
+        hub = kept.KeptHub(mb.SHOP, "t", opener=side)
+        one, two = kept.Reading(hub), kept.Reading(hub)
+        key = ("application/vnd.github+json", "issues/10")
+        first = one.get("issues/10")
+        tag = one.tag(key)
+        side.busy.issues[10] = {**side.busy.issues[10], "title": "Other words"}
+        self.assertEqual(two.get("issues/10")["title"], "Other words")      # the other reading, on the same hub, is told the new answer
+        self.assertNotEqual(two.tag(key), tag)
+        self.assertEqual((one.get("issues/10"), one.tag(key)), (first, tag))  # and this one keeps the answer, and the tag, it was given
+        self.assertEqual(hub.store.get(key[0] + " " + key[1])[0], two.tag(key))      # (the hub's own now holds the newer)
+        held = kept.Reading(hub)
+        held.final("issues/10")
+        self.assertEqual(held.tag(key), two.tag(key))                # a final answer is known by the tag it was held with
+
     def test_what_is_kept_for_a_change_is_tied_to_the_tags_of_the_answers_it_came_from(self):
         floor = Floor()
         floor.read()
@@ -334,11 +350,13 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
     def press(self, floor, what, asked):
         return floor.projects.act(mb.SHOP, what, asked)
 
-    def seen(self, floor):
-        """What the page sends of what it showed: the reading's time (a go-ahead), the held release (a release)."""
+    def seen(self, floor, request=10):
+        """What the page sends of what it showed: the request's own time as shown with it (a go-ahead), the held release
+        as shown (a release)."""
         shown = floor.projects.state(mb.SHOP)
         held = next(ln for ln in shown["lines"] if ln["line"] == "api")["now"]
-        return {"as_of": shown["as_of"]}, {"held": {"when": held["when"], "carries": held["carries"]}}
+        item = next((i for h in shown["hoppers"]["hoppers"] for i in h["waiting"] if i["number"] == request), {})
+        return {"updated": item.get("updated")}, {"held": {"when": held["when"], "carries": held["carries"]}}
 
     def shown(self, floor, number):
         return next(c for c in floor.projects.state(mb.SHOP)["open"] if c["number"] == number)
@@ -421,24 +439,37 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
 
     def test_go_ahead_with_nothing_said_of_what_was_shown_is_refused(self):
         floor = self.floor()
-        for asked in ({}, {"as_of": None}, {"as_of": "9"}, {"as_of": "not a time"}):
+        request, _ = self.seen(floor)
+        for asked in ({}, {"updated": None}, {"updated": "9"}, {"updated": "not a time"}):
             with self.subTest(asked=asked):
-                self.refused(floor, "go-ahead", {"request": 10, **asked}, "Which reading of the project you were shown is not known")
+                self.refused(floor, "go-ahead", {"request": 10, **asked}, "Which version of that request you were shown is not known")
+        # A time earlier than GitHub's now (a window built from an older list) is refused too: only the very same time is the same request.
+        self.refused(floor, "go-ahead", {"request": 10, "updated": mb.at(800)}, "changed since this page read it")
         floor.busy.issues[10].pop("updated_at")                     # GitHub gives no time for it: never taken as unchanged
-        self.refused(floor, "go-ahead", {"request": 10, **self.seen(floor)[0]}, "changed since this page read it")
+        self.refused(floor, "go-ahead", {"request": 10, **request}, "changed since this page read it")
 
     def test_go_ahead_to_a_request_that_has_changed_since_it_was_shown(self):
         floor = self.floor()
-        shown = app.datetime.datetime.strptime(floor.projects.state(mb.SHOP)["as_of"], "%Y-%m-%dT%H:%M:%SZ")
-        floor.busy.issues[10].update(title="Something else entirely", updated_at=(shown + app.datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        self.refused(floor, "go-ahead", {"request": 10, **self.seen(floor)[0]}, "changed since this page read it")
+        request, _ = self.seen(floor)
+        floor.busy.issues[10].update(title="Something else entirely", updated_at=mb.at(1))      # edited on GitHub after the reading shown
+        self.refused(floor, "go-ahead", {"request": 10, **request}, "changed since this page read it")
 
     def test_go_ahead_to_a_request_given_it_already_or_closed_since(self):
         floor = self.floor()
         floor.busy.issues[12]["labels"] = [{"name": "feature"}, {"name": "factory-go"}]
-        self.refused(floor, "go-ahead", {"request": 12, **self.seen(floor)[0]}, "has the go-ahead already")
+        self.refused(floor, "go-ahead", {"request": 12, **self.seen(floor, 12)[0]}, "has the go-ahead already")
         floor.busy.issues[13]["state"] = "closed"
-        self.refused(floor, "go-ahead", {"request": 13, **self.seen(floor)[0]}, "not open on GitHub now")
+        self.refused(floor, "go-ahead", {"request": 13, **self.seen(floor, 13)[0]}, "not open on GitHub now")
+
+
+class ThePageSendsWhatItShowed(unittest.TestCase):
+    def test_the_buttons_send_the_item_on_show_not_whatever_reading_the_page_has_by_then(self):
+        page = app.PAGE.read_text(encoding="utf-8")
+        go = page[page.index("function openRequest(i, where) {"):page.index("\n}\n", page.index("function openRequest(i, where) {"))]
+        self.assertIn('send("projects/" + project + "/go-ahead", {request: i.number, updated: i.updated})', go)      # the request's own time, as shown with it
+        self.assertNotIn("state.as_of", go)
+        gate = page[page.index("function openGate(line, st) {"):page.index("\n}\n", page.index("function openGate(line, st) {"))]
+        self.assertIn('send("projects/" + project + "/release", {line: line.id, held: {when: n.when, carries: n.carries}})', gate)      # the release the window shows (`n`, taken as it opened)
 
 
 class TheRequestPagesPressesNeverReadWhatIsKept(unittest.TestCase):

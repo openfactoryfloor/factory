@@ -1156,13 +1156,12 @@ function openChange(c) {
 }
 function openRequest(i, where) {
   const waits = where !== "the bin" && i.start === false && !i.building && shape.builder && shape.builder.go;
-  const seen = state ? state.as_of : null;                  // (v0.145.0) the reading this was shown from: the server refuses if GitHub has the request otherwise since
   drawer(i.title || "Request #" + i.number, [["Request", "#" + i.number], ["Waiting in", where], ["For", i.waited],
     ["May work start by itself?", i.building ? "It is being built, as change #" + i.building : i.start === undefined ? null : (i.start ? "Yes: " : "No: ") + (i.why || "")], ["Why it is here", i.kind ? i.why : null]], i.url,
     waits && !mayDecide() ? {items: [], note: "A person GitHub lets write to this project can give this the go-ahead: on GitHub with the “" + shape.builder.go + "” label, or from here when the app is started with --decide."} : null,
     waits && mayDecide() ? {label: "Give the go-ahead", yes: "Yes, give the go-ahead",
       confirm: ["Request #" + i.number + (i.title ? " “" + short(i.title, 80) + "”" : "") + " gets the label “" + shape.builder.go + "” on GitHub, as " + asWho() + ".", "That is your say-so that the builder may start on it as it reads now. What it builds still goes through the tests, the review and the release gate."],
-      run: async () => { await send("projects/" + project + "/go-ahead", {request: i.number, as_of: seen});
+      run: async () => { await send("projects/" + project + "/go-ahead", {request: i.number, updated: i.updated});      // (v0.145.0) GitHub's own time for the request on show: given only while it is still that
         watchFor("the go-ahead on #" + i.number, st => { const w = ((st.hoppers && st.hoppers.hoppers) || []).flatMap(h => h.waiting).find(x => x.number === i.number); return !w || w.start || w.building; });
         return "The go-ahead is given. The builder takes it up on its next run. This page keeps reading GitHub for a while and shows it when it moves."; }} : where === "the bin" ? outOfBin(i) : null, "request|" + i.number);
 }

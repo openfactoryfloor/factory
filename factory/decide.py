@@ -91,8 +91,8 @@ def release_held(gh, cfg: dict, report: dict, line_id: str, opener=urllib.reques
 
 
 def go_ahead(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlopen, shown=None) -> dict:
-    """Give request `number` the go-ahead label. Returns what was asked for. `shown`: the time of the reading the page
-    showed the request from (`as_of`); it is given only if GitHub has the request unchanged since then."""
+    """Give request `number` the go-ahead label. Returns what was asked for. `shown`: GitHub's own time for the request
+    (`updated_at`) as the page showed it; it is given only while GitHub's time for it now is exactly that."""
     try:
         wanted = hoppers.settings(cfg)
     except hoppers.HopperError as e:
@@ -301,12 +301,13 @@ def _labels(thing: dict) -> list[str]:
 
 def _waiting_now(gh, cfg: dict, report: dict, number, shown) -> dict:
     """A go-ahead is given to the request as it is NOW: open, still in the hopper it was shown in, without the label
-    already, and not changed on GitHub since the reading the page showed it from (`shown`, that reading's time, as the
-    page sent it: its words may be other words now). Nothing known of what was shown is never taken as "unchanged"."""
+    already, and exactly as the page showed it: GitHub's own time for it now (`updated_at`) is the time shown with it
+    (`shown`, as the page sent it), so not edited, relabelled or commented on since. Nothing known of what was shown is
+    never taken as "unchanged"."""
     if type(number) is not int:
         raise Refused("Which request?")
     if not (isinstance(shown, str) and events_time(shown)):
-        raise Refused(f"Which reading of the project you were shown is not known: {CHANGED}.")
+        raise Refused(f"Which version of that request you were shown is not known: {CHANGED}.")
     found = report.get("hoppers") if isinstance(report.get("hoppers"), dict) else {}
     hopper = next((h for h in found.get("hoppers") or [] for i in h.get("waiting") or [] if i.get("number") == number), None)
     if hopper is None:
@@ -325,7 +326,7 @@ def _waiting_now(gh, cfg: dict, report: dict, number, shown) -> dict:
         raise Refused("That request is no longer in that hopper on GitHub. Read the project again.")
     if go and go in labels:
         raise Refused("That request has the go-ahead already.")
-    if not (isinstance(issue.get("updated_at"), str) and events_time(issue["updated_at"])) or issue["updated_at"] > shown:
+    if issue.get("updated_at") != shown:
         raise Refused(f"That request {CHANGED}.")
     return issue
 

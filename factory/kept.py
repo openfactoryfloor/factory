@@ -293,8 +293,9 @@ class KeptHub(review_gate.GitHub):
             return super()._request(method, path, body, accept)
         return self.conditional(path, accept)[0]
 
-    def conditional(self, path: str, accept: str = "application/vnd.github+json") -> tuple[bytes, bool]:
-        """(the answer, whether GitHub said anything new): False when it answered "not modified" to the tag kept."""
+    def conditional(self, path: str, accept: str = "application/vnd.github+json") -> tuple[bytes, bool, str | None]:
+        """(the answer, whether GitHub said anything new, GitHub's tag for that very answer): False when it answered
+        "not modified" to the tag kept, and the tag is then the one kept with the answer handed back."""
         key = accept + " " + path
         held = self.store.get(key)
         if held is None and self.low():
@@ -316,12 +317,12 @@ class KeptHub(review_gate.GitHub):
                             self.store.put(key, tag, raw.decode("utf-8"))
                         except UnicodeDecodeError:
                             pass                         # not text: asked for again next time
-                    return raw, True
+                    return raw, True, tag if tag and len(raw) <= MAX_BODY else None
             except urllib.error.HTTPError as e:
                 if e.code == 304 and held:               # nothing changed: free, and what was kept is the answer
                     self._note(e.headers, free=True, path=path)
                     e.close()                            # (its body is not wanted: nothing is left for the garbage collector)
-                    return held[1].encode("utf-8"), False
+                    return held[1].encode("utf-8"), False, held[0]
                 if e.code in (403, 429) and e.headers is not None and e.headers.get("x-ratelimit-remaining") == "0":
                     self._note(e.headers, free=False, path=path)
                     raise review_gate.quiet(e) from None  # the allowance is used up: trying again only waits
@@ -377,12 +378,12 @@ class Reading:
             seen.append((key, changed))
 
     def tag(self, key) -> str | None:
-        """GitHub's tag for the answer to `key` as this reading has it (None where it has none, or the hub keeps none):
-        what an answer is known by, so that what was worked out from answers is tied to those very answers."""
-        if not self.real or getattr(self.hub, "store", None) is None or not isinstance(key, tuple) or len(key) != 2:
-            return None
-        held = self.hub.store.get(key[0] + " " + key[1])
-        return held[0] if held else None
+        """GitHub's tag for the very answer THIS reading was given for `key`, kept beside it when it was given (None
+        where it has none): what an answer is known by, so that what was worked out from answers is tied to those very
+        answers, whatever another reading on the same hub has been told since."""
+        with self.lock:
+            held = self.answers.get(key)
+        return held[2] if held else None
 
     def _once(self, key, fetch):
         """The answer to `key` in this reading: asked of the hub the first time (`fetch() -> (value, changed)`),
@@ -392,7 +393,7 @@ class Reading:
         while True:
             with self.lock:
                 if key in self.answers:
-                    value, changed = self.answers[key]
+                    value, changed, _ = self.answers[key]
                     break
                 flying = self.flying.get(key)
                 if flying is None:
@@ -401,12 +402,13 @@ class Reading:
                 flying.wait()
                 continue                                 # answered meanwhile (or it failed: then asked here)
             try:
-                value, changed = fetch()
+                got = fetch()
+                value, changed, tag = got if len(got) == 3 else (*got, None)
             finally:
                 with self.lock:
                     self.flying.pop(key).set()
             with self.lock:
-                self.answers[key] = (value, changed)
+                self.answers[key] = (value, changed, tag)
             self._note(key, changed)
             return value
         self._note(key, changed)
@@ -444,6 +446,8 @@ class Reading:
             except ValueError:
                 found = None
             if found is not None and (still is None or still(found)):
+                with self.lock:
+                    self.answers.setdefault((accept, path), (held[1].encode("utf-8"), False, held[0]))
                 self._note((accept, path), False)
                 return found
         return self.get(path)

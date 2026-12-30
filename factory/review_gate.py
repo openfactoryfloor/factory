@@ -45,6 +45,7 @@ import copy
 import datetime
 import hashlib
 import hmac
+import http.client
 import io
 import json
 import os
@@ -85,7 +86,8 @@ PROOF = re.compile(r"^<!--\s*factory-reviewer-proof\s+v1\s+([0-9a-f]{64})\s*-->\
 KEY_MIN = 32                     # characters; a shorter key is treated as no key
 RECHECKS = 3                     # times the commit is judged again when the answer changes while the gate runs
 WRITE_PERMISSIONS = ("admin", "maintain", "write")
-LOG_MOST = 1_000_000              # a job log larger than this is not read (bytes; builder failed_output)
+LOG_MOST = 1_000_000              # of a job log, at most this many bytes from its end are kept (builder failed_output)
+LOG_READ_MOST = 25_000_000        # a job log longer than this is not read at all (bytes)
 ATTEMPTS = 3                     # per API call, for a network fault or a 5xx / rate-limit answer
 RETRY_SECONDS = 2
 RANK = {"success": 0, "failure": 1, "error": 2}
@@ -471,8 +473,8 @@ class GitHub:
             raise quiet(e) from None
 
     def job_log(self, job: int, most: int) -> str | None:
-        """A workflow job's log as text, at most `most` bytes from its end, or None when it cannot be read (no
-        `actions: read`, gone, too large, or anything else). GitHub answers with a redirect to a short-lived address
+        """A workflow job's log as text: its last `most` bytes (LOG_MOST at most), or None when it cannot be read
+        (no `actions: read`, gone, broken off part-way, longer than LOG_READ_MOST, or anything else). GitHub answers with a redirect to a short-lived address
         at another host: that address is asked WITHOUT this client's token, over https only, and never followed
         further (v0.133.0; docs/BUILDER.md)."""
         class Stay(urllib.request.HTTPRedirectHandler):
@@ -487,21 +489,36 @@ class GitHub:
         except urllib.error.HTTPError as e:
             where = (e.headers or {}).get("Location") if e.code in (301, 302, 303, 307, 308) else None
             e.close()
-        except (urllib.error.URLError, OSError, ValueError):
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
             return None
         if not isinstance(where, str) or not where.startswith("https://"):
             return None
+        kept, read = b"", 0
         try:
             with urllib.request.build_opener(Stay).open(urllib.request.Request(where, headers={"User-Agent": "review-gate"}), timeout=60) as got:
                 size = got.headers.get("Content-Length")
-                if size is not None and (not size.isdigit() or int(size) > LOG_MOST):
+                if size is not None and (not size.isdigit() or int(size) > LOG_READ_MOST):
                     return None
-                data = got.read(LOG_MOST + 1)
-        except (urllib.error.URLError, OSError, ValueError):
+                # A long log is read through and only its END kept (where a failure is): at most `most` bytes, and
+                # never more than LOG_READ_MOST read in all.
+                while read < LOG_READ_MOST:
+                    piece = got.read(min(65536, LOG_READ_MOST - read))
+                    if not piece:
+                        break
+                    read += len(piece)
+                    kept = (kept + piece)[-min(most, LOG_MOST):]
+                else:
+                    if got.read(1):
+                        return None                      # longer than it said, or than is read: not a log to trust
+        except urllib.error.HTTPError as e:
+            e.close()                                    # refused, or a further redirect: not followed
             return None
-        if len(data) > LOG_MOST:
-            return None
-        return data[-most:].decode("utf-8", "replace")
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+            return None                                  # (a transfer that ends early is http.client.IncompleteRead)
+        text = kept.decode("utf-8", "replace")
+        if read > len(kept) and "\n" in text:
+            text = text.split("\n", 1)[1]               # the first line kept was cut: it is left out
+        return text
 
     def pages(self, path: str, limit: int) -> list:
         out: list = []

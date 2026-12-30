@@ -70,11 +70,19 @@ for showing alone, never in the door's digest of the list."""
 
 WHEN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")       # GitHub's own form of a time
 
-Reach = collections.namedtuple("Reach", "candidates more accounts", defaults=((),))
+Reach = collections.namedtuple("Reach", "candidates more accounts installations", defaults=((), ()))
 Reach.__doc__ = """What `reachable` found: `candidates`, in GitHub's order, each repository once; `more` True when a
 cap was reached, so there may be repositories it did not ask about; `accounts` (0.144.0), the login of each account
 the app is installed on that GitHub lists for this person (not suspended), in GitHub's order, each once: only for
 showing (the organisation picker, and whether the app is on the person's own account), never for letting in."""
+
+Installation = collections.namedtuple("Installation", "account selected settings count")
+Installation.__doc__ = """(0.145.1) One installation of the app GitHub lists for this person, for showing why a list holds what it
+does: `account` its login (or None), `selected` True when it was given selected repositories only (GitHub's
+`repository_selection` "selected"), `settings` its own settings page on GitHub (`html_url`, held to GITHUB_SETTINGS; or
+None), `count` how many of the candidates came from it. Reach.installations holds one for each, in GitHub's order."""
+# An installation's own settings page, as GitHub gives it: a person's, or an organisation's. Nothing else is shown as one.
+GITHUB_SETTINGS = re.compile(r"https://github\.com/(?:settings|organizations/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/settings)/installations/[1-9][0-9]{0,15}")
 
 ACCOUNT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")      # an account's login, as the first half of served.PROJECT
 
@@ -219,6 +227,7 @@ def _reachable(page) -> Reach:
     more = False
     installations: list[int] = []
     accounts: list[str] = []
+    seats: dict[int, list] = {}                          # installation -> [account, selected, settings, count] (Installation)
     for number in range(1, INSTALLATION_PAGES + 1):
         items = page(f"user/installations?per_page={PER_PAGE}&page={number}", "installations")
         for item in items:
@@ -228,6 +237,9 @@ def _reachable(page) -> Reach:
                 login = _account(item)
                 if login is not None and login.lower() not in {one.lower() for one in accounts}:
                     accounts.append(login)
+                settings = item.get("html_url")
+                seats[found] = [login, item.get("repository_selection") == "selected",
+                                settings if isinstance(settings, str) and GITHUB_SETTINGS.fullmatch(settings) else None, 0]
         if len(items) < PER_PAGE:
             break
     else:
@@ -238,22 +250,27 @@ def _reachable(page) -> Reach:
     for installation in installations:
         for number in range(1, REPOSITORY_PAGES + 1):
             if asked[0] >= MOST_REQUESTS or len(candidates) >= MOST:
-                return Reach(tuple(candidates), True, tuple(accounts))
+                return Reach(tuple(candidates), True, tuple(accounts), _seated(seats))
             items = page(f"user/installations/{installation}/repositories?per_page={PER_PAGE}&page={number}", "repositories")
             for item in items:
                 found = _candidate(item)
                 if found is None or found.repo in numbers or found.name.lower() in names:
                     continue
                 if len(candidates) >= MOST:
-                    return Reach(tuple(candidates), True, tuple(accounts))
+                    return Reach(tuple(candidates), True, tuple(accounts), _seated(seats))
                 candidates.append(found)
+                seats[installation][3] += 1
                 numbers.add(found.repo)
                 names.add(found.name.lower())
             if len(items) < PER_PAGE:
                 break
         else:
             more = True
-    return Reach(tuple(candidates), more, tuple(accounts))
+    return Reach(tuple(candidates), more, tuple(accounts), _seated(seats))
+
+
+def _seated(seats: dict) -> tuple:
+    return tuple(Installation(*one) for one in seats.values())
 
 
 def served_entry(one, serving):

@@ -147,6 +147,7 @@ PAGE_ASKED = 100                 # projects asked about with the person's own ac
 # repositories' records it reads at most (one read of the store's list each; served.Listed keeps each five seconds).
 LISTING_SECONDS = 600
 LISTING_CHECKED = 300
+LISTING_AGAIN_SECONDS = 60       # (0.145.1) "Look again" lets go of the kept listing only once it is this old
 SIGN_IN_ROUNDS = 3               # at sign-in, pages walked at most to find ONE project the person is let in to (Floors._door_listed)
 NONE_SECONDS = 5                 # listed: a sign-out on "none" rests on a walk of every candidate begun at most this long before (served.CACHE_SECONDS: the list's own memory)
 FLOORS_KEPT = 200                # listed: a person's floors kept at most, the least recently used let go first (they are made again when wanted)
@@ -309,7 +310,7 @@ class BadCursor(Exception):
 # each candidate's place, by its name in small letters.
 # (0.144.0) And the accounts the app is installed on that GitHub lists for the person (reach.Reach.accounts): for the
 # repositories listing alone (Floors.available), never for the door.
-Hint = collections.namedtuple("Hint", "when candidates cut fresh digest index accounts", defaults=((),))
+Hint = collections.namedtuple("Hint", "when candidates cut fresh digest index accounts installations", defaults=((), ()))
 
 
 NO_ACCESS = "GitHub no longer lets you in to any project here, so you have been signed out."
@@ -1785,7 +1786,8 @@ class Floors:
             candidates = tuple(found.candidates)
             said = "\n".join(f"{one.name}\t{one.repo}\t{int(one.public)}" for one in candidates) + ("\n+" if found.more else "")
             index = {one.name.lower(): n for n, one in enumerate(candidates)}      # (reach.reachable gives each name once, whatever its capitals)
-            self.reached = Hint(self.clock(), candidates, bool(found.more), bool(fresh), hashlib.sha256(said.encode()).hexdigest()[:12], index, tuple(found.accounts))
+            self.reached = Hint(self.clock(), candidates, bool(found.more), bool(fresh), hashlib.sha256(said.encode()).hexdigest()[:12], index, tuple(found.accounts),
+                               tuple(found.installations))
             self.reach_failed = None
             # What is held for projects no longer among them is let go: such a project is answered as one never let
             # in (`floor`) until it is a candidate again. (Whatever its capitals: a record put again in other capitals
@@ -1976,22 +1978,29 @@ class Floors:
     #     It reads the store's list for at most LISTING_CHECKED repositories (one read each; the rest "unchecked").
     #   - The listing's own client, kept answer and lock are named here, where they are made, and in `renew` alone
     #     (tests/test_reach.py, ListingIsApart).
-    def available(self) -> dict:
+    def available(self, again: bool = False) -> dict:
         """{"you": the person's login, "accounts": the accounts the app is installed on that GitHub lists for them,
         "repositories": [{"id": OWNER/REPO as GitHub gives it, "public", "pushed" (when GitHub says it was last pushed to, where it says), "factory": "here" (served here; "project" is
         then its name here), "none" (not served here), "not_listed" (a fixed list's: not on this floor's list) or
-        "unchecked" (past LISTING_CHECKED)}], "more": GitHub's list was cut, "kind": "list" or "records"}.
+        "unchecked" (past LISTING_CHECKED)}], "more": GitHub's list was cut, "kind": "list" or "records",
+        "installations": [{"account", "selected": given selected repositories only, "count": how many came from it,
+        "settings": its own settings page on GitHub, where GitHub gave one of the right form}], "as_of": how many seconds old}.
+        `again` (0.145.1, "Look again"): the kept answer is let go if it is a minute old or more (LISTING_AGAIN_SECONDS),
+        so GitHub is asked by this at most once a minute for a person. On a listed floor the door's own ask is reused as
+        it always is (kept KEPT_SECONDS): the listing never asks it afresh.
         NotFound when this floor does not list (no `listing_reach`); CannotAnswer when GitHub or the list cannot say."""
         if self.listing_reach is None:
             raise NotFound("repositories")
         with self.listing_lock:
             held = self.listing_held
-            if held is not None and 0 <= self.clock() - held[0] < LISTING_SECONDS:
-                return held[1]
+            age = self.clock() - held[0] if held is not None else None
+            if held is not None and 0 <= age < (LISTING_AGAIN_SECONDS if again else LISTING_SECONDS):
+                return {**held[1], "as_of": int(age)}
             reach = self.listing_reach
             if self.listed:
                 hint, _ = self._reach()                  # (CannotAnswer passes)
-                candidates, more, accounts = hint.candidates, hint.cut, hint.accounts
+                candidates, more, accounts, seats = hint.candidates, hint.cut, hint.accounts, hint.installations
+                made = hint.when                         # (as old as the door's own ask it was made from)
             else:
                 with self.making:                        # (made once, under the lock a renewal takes, so it has the token held now)
                     if self.listing_hub is None:
@@ -2001,7 +2010,8 @@ class Floors:
                     found = reach.reachable(hub)
                 except reach.Unknown as e:
                     raise CannotAnswer(str(e)) from e
-                candidates, more, accounts = found.candidates, found.more, found.accounts
+                candidates, more, accounts, seats = found.candidates, found.more, found.accounts, found.installations
+                made = self.clock()
             rows = []
             if self.listed:
                 for n, one in enumerate(candidates):
@@ -2025,9 +2035,11 @@ class Floors:
                     if one.pushed:
                         rows[-1]["pushed"] = one.pushed
             body = {"you": (self.login() or {}).get("login"), "accounts": list(accounts), "repositories": rows, "more": bool(more),
-                    "kind": "records" if self.listed else "list"}
-            self.listing_held = (self.clock(), body)
-            return body
+                    "kind": "records" if self.listed else "list",
+                    "installations": [{"account": one.account, "selected": bool(one.selected), "count": one.count, **({"settings": one.settings} if one.settings else {})}
+                                      for one in seats]}
+            self.listing_held = (made, body)
+            return {**body, "as_of": max(0, int(self.clock() - made))}
 
     def _none_here(self) -> None:
         """(Listed.) A definite answer that nothing here is open to this person: the session is ended (`closer`), and
@@ -2297,7 +2309,8 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, off
         if not isinstance(projects, Floors) or projects.listing_reach is None:
             return 404, {"error": "This floor does not list repositories: it signs nobody in."}
         try:
-            return 200, {**projects.available(), "guide": guide, **(offers or {})}
+            again = urllib.parse.parse_qs(query or "").get("again") == ["1"]      # (0.145.1) "Look again", at most once a minute
+            return 200, {**projects.available(again), "guide": guide, **(offers or {})}
         except SignedOut as e:
             return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
         except CannotAnswer as e:

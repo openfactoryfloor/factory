@@ -315,6 +315,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   /* (0.144.0) with no project chosen, the foot of the menu says nothing about the project that was last on show */
   body.no-project :is(#who, #reading-line, #where-asof) { display: none !important; }
   .s-card .s-where { display: block; margin-top: 4px; font: 400 12px var(--mono); color: var(--soft); overflow-wrap: anywhere; }
+  .s-more { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; } .s-more a.s-go { margin-top: 0; }
   .s-card a.s-go { display: inline-block; background: var(--accent); color: var(--card); border-radius: 6px; padding: 6px 14px; font-weight: 600; text-decoration: none; margin-top: 8px; }
   .s-steps { list-style: none; counter-reset: step; margin: 0; padding: 0; } .s-steps > li { counter-increment: step; position: relative; padding: 2px 0 16px 40px; }
   .s-steps > li:last-child { padding-bottom: 0; } .s-steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 26px; height: 26px; box-sizing: border-box; border-radius: 50%;
@@ -3324,7 +3325,7 @@ function picker(host, name, items, current, pick, none, more) {
   let footLink = null;                                  // a plain link, followed by the person's own press: the page never goes anywhere by itself
   if (more.foot && more.foot.href) {
     const f = el("li", "pick-foot"); f.setAttribute("role", "presentation");
-    footLink = el("a", null, more.foot.short || more.foot.label); footLink.href = more.foot.href; if (more.foot.short) { footLink.setAttribute("aria-label", more.foot.label); footLink.title = more.foot.label; } footLink.rel = "noopener noreferrer"; f.append(footLink); list.append(f);
+    footLink = el("a", null, more.foot.short || more.foot.label); footLink.href = more.foot.href; if (more.foot.newTab) footLink.target = "_blank"; if (more.foot.short) { footLink.setAttribute("aria-label", more.foot.label); footLink.title = more.foot.label; } footLink.rel = "noopener noreferrer"; f.append(footLink); list.append(f);
   } else if (more.foot) { const f = el("li", "pick-note", more.foot.words); f.setAttribute("role", "presentation"); list.append(f); }
   const shownOptions = () => options.filter(o => !o.hidden);
   const open = () => { if (!list.hidden) return; closePickers(); list.hidden = false; button.setAttribute("aria-expanded", "true");
@@ -3406,7 +3407,7 @@ function drawProjectPicker() {
   const mine = inOrg(here), current = bare || (projectChosen() ? project : null);
   picker(Object.assign(document.getElementById("project-pick"), {hidden: false}), "Project",
     mine.map(x => ({id: x.id, label: x.id.split("/")[1] + (NO_FACTORY[x.factory] ? " · " + NO_FACTORY[x.factory] : ""), button: x.id.split("/")[1], count: x.factory === "open" ? waitingOf(x.id) : 0})),
-    mine.some(x => x.id === current) ? current : null, openRepository, "Choose a project", {search: mine.length > SEARCH_FROM});
+    mine.some(x => x.id === current) ? current : null, openRepository, "Choose a project", {search: mine.length > SEARCH_FROM, foot: projectFoot(here)});
 }
 // Whose projects are shown: the organisation chosen, or the project's owner, or the person's own account. Who is signed in, as the server says.
 const orgNow = () => org || (bare ? bare.split("/")[0] : project ? project.split("/")[0] : myLogin() || ((repos && repos.accounts) || [])[0] || null);
@@ -3444,6 +3445,26 @@ function orgsKnown() {
 }
 const linkOf = (url, base) => typeof url === "string" && url.startsWith(base) && !/[\s"'<>\\]/.test(url) ? url : null;
 const connectLink = () => linkOf(repos && repos.connect, "https://github.com/apps/");
+// An installation's own settings page on GitHub, as the server passed it on: a person's or an organisation's, nothing else.
+const settingsPage = url => typeof url === "string" && /^https:\/\/github\.com\/(?:settings|organizations\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/settings)\/installations\/[1-9][0-9]{0,15}$/.test(url) ? url : null;
+// (0.145.1) The project picker's last entry: the way to add repositories not shown, as All projects has it (addMore).
+function projectFoot(o) { const more = addMore(o); return more && more.href ? {label: more.label, short: more.label === "Add repositories not shown here" ? "Add repositories" : "", href: more.href, newTab: true} : more && more.words && repos ? {words: more.words} : null; }
+// (0.145.1, the owner's word) The way to add repositories this floor does not see, for an organisation or the person's
+// own account: to that installation's own settings page on GitHub where it was given selected repositories only
+// ("Add repositories not shown here"), or GitHub's page to install the app where it is not installed ("Connect this
+// account"; without the slug, the words alone). Where it was given all repositories there is nothing more to add: null.
+function addMore(o) {
+  if (!repos || !o) return null;
+  const back = "GitHub asks which repositories the factory may see. Come back and press Look again.";
+  if (!(repos.accounts || []).some(a => same(a, o))) {
+    const go = connectLink();
+    return go ? {label: "Connect this account", href: go, words: back} : {words: "To connect this account, install the factory's GitHub App on it, on GitHub."};
+  }
+  const seat = (repos.installations || []).find(i => i && typeof i.account === "string" && same(i.account, o));
+  if (!seat || seat.selected !== true) return null;
+  const where = settingsPage(seat.settings);
+  return where ? {label: "Add repositories not shown here", href: where, words: back} : {words: "Which repositories the factory may see is chosen in the app's settings on GitHub."};
+}
 const setUpLink = id => { const a = linkOf(repos && repos.set_up, "https://"); return a && !/[?#]/.test(a) ? a + "?repository=" + encodeURIComponent(id) : null; };
 const projectChosen = () => !bare && !!project && same(ownerOf(project), orgNow());
 // (0.144.0) A repository with no factory has an address of its own, #OWNER/REPO/setup: not a project's address
@@ -3602,6 +3623,17 @@ function nothingRead() {
 }
 // (0.144.0) What the person can reach, asked once as the page opens on a floor that signs people in: kept ten minutes
 // by the server for this person, so opening the pickers or All projects again asks GitHub nothing more.
+// (0.145.1) "Look again" on All projects: the listing asked for with `again=1`, which lets go of what the server kept
+// for this person once it is a minute old. Once a minute at most from here too.
+const LOOK_AGAIN_MS = 60 * 1000;
+let lookedAgain = 0;
+async function lookAgain() {
+  if (lookedAgain && Date.now() - lookedAgain < LOOK_AGAIN_MS) return;
+  lookedAgain = Date.now();
+  try { const r = await api("repositories?again=1"); repos = r && Array.isArray(r.repositories) ? r : repos; reposWhy = ""; }
+  catch (e) { if (e.signIn) { askToSignIn(); return; } reposWhy = String(e.message || e); }
+  drawProjectPicker(); if (section === "home" || section === "setup") drawSection();
+}
 function askRepositories() {
   if (!(me && me.sign_in && me.signed_in)) return null;
   reposAsked = api("repositories").then(r => { repos = r && Array.isArray(r.repositories) ? r : null; reposWhy = ""; },
@@ -4381,13 +4413,21 @@ function sectionHome() {
       : plural(set.length, "project") + (rest.length ? " and " + plural(rest.length, "repository", "repositories") + " with no factory here" : "")) + ". "
       + (total ? plural(total, "thing is", "things are") + " waiting for a person." : "Nothing is waiting for a person."))));
   // (0.144.0) The app not installed on the person's own account: one line, with GitHub's own page to install it where the floor names it.
-  if (own && repos && !(repos.accounts || []).some(a => same(a, o))) {
-    const line = add(el("p", "note"), document.createTextNode("The factory's GitHub App is not installed on your account yet, so your own repositories are not listed here. "));
-    const go = connectLink();
-    if (go) { const a = el("a", null, "Connect it"); a.href = go; a.rel = "noopener noreferrer"; line.append(a, document.createTextNode(".")); }
-    else line.append(document.createTextNode("Install it on your account to see them."));
-    put(add(card(null), line));
+  // (0.145.1) And never a list that leaves the person guessing why it holds what it does: the app not installed on
+  // this account; installed for selected repositories only (with that installation's own settings page on GitHub);
+  // a list cut short; and how old it is, with "Look again". All from the listing's own answer: nothing more is asked.
+  const why = [];
+  if (repos && o && !(repos.accounts || []).some(a => same(a, o))) {
+    why.push(el("p", "note", own ? "The factory's GitHub App is not installed on your account yet, so your own repositories are not listed here."
+      : "The factory's GitHub App is not installed on " + o + ", so its repositories are not listed here." + (connectLink() ? "" : " Somebody who can administer " + o + " on GitHub installs it there.")));
   }
+  const seat = repos && o ? (repos.installations || []).find(i => i && i.selected === true && typeof i.account === "string" && same(i.account, o)) : null;
+  if (seat) {
+    const n = Number.isInteger(seat.count) && seat.count >= 0 ? seat.count : 0;
+    why.push(el("p", "note", "The factory can see " + n + " of this account's repositories."));
+  }
+  if (repos && repos.more === true) why.push(el("p", "note", "Showing the first " + plural((repos.repositories || []).length, "repository", "repositories") + " GitHub listed for you: there are more than the factory asks for at once."));
+  if (why.length) put(add(card(null), ...why));
   if (reposWhy) put(add(card(null), el("p", "warn", "The repositories you can reach on GitHub could not be listed just now: " + reposWhy)));
   const c = card(null), rows = el("div", "s-rows");
   if (all.length > SEARCH_FROM) {
@@ -4423,6 +4463,17 @@ function sectionHome() {
   }
   if (!all.length) rows.append(el("p", "note", "No project of this organisation is open to you here."));
   put(add(c, rows));
+  // (0.145.1, the owner's word) Under the list: the way to add repositories not shown here (addMore), in a tab of its
+  // own, and "Look again" beside it, with how old the list is.
+  if (repos) {
+    const more = addMore(o), row = el("div", "s-more");
+    if (more && more.href) { const a = el("a", "s-go", more.label); a.href = more.href; a.target = "_blank"; a.rel = "noopener noreferrer"; row.append(a); }
+    const old = Number.isInteger(repos.as_of) && repos.as_of >= 0 ? repos.as_of : 0, wait = lookedAgain && Date.now() - lookedAgain < LOOK_AGAIN_MS;
+    const again = smallButton("Look again", false, () => lookAgain());
+    if (wait) { again.setAttribute("aria-disabled", "true"); again.title = "Asked a moment ago: once a minute at most."; }
+    row.append(again);
+    put(add(card(null), row, more && more.words ? el("p", "note", more.words) : null, el("p", "note", "Listed from GitHub " + (old < 90 ? "just now" : agoWords(old) + " ago") + ".")));
+  }
 }
 // (0.144.0) SET UP THE FACTORY: a repository the person can reach that has no factory here. One sentence on what
 // happens, then the steps: handed over to the account service's own page where the floor names one (the repository

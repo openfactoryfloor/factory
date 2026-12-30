@@ -67,7 +67,7 @@ PAGE = pathlib.Path(__file__).with_name("app_page.html")
 # served by it at /fonts/NAME: these names and no others, so that no other file can ever be asked for this way. The
 # page loads nothing from anywhere else; a font that is missing is a 404, and the page falls back to the system's.
 FONTS = pathlib.Path(__file__).with_name("fonts")
-# THE PAGES ARE STRICT (from 0.139.0). Every page this server sends runs only script, and uses only styles, that are
+# THE PAGES ARE STRICT (from 0.141.0). Every page this server sends runs only script, and uses only styles, that are
 # files from this server itself: no inline script, no inline event handler, no style attribute and no <style> in a
 # page, and a policy that refuses them. The floor's page is still written as one file (app_page.html, which the
 # tests read); the server serves its scripts and styles as files of their own (`as_files`), each named by a digest

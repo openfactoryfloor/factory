@@ -1,4 +1,4 @@
-"""The floor's pages are strict (from 0.139.0): no inline script, no inline event handler, no style attribute and
+"""The floor's pages are strict (from 0.141.0): no inline script, no inline event handler, no style attribute and
 no inline style in any page this server sends; its scripts and styles are files from this server, each named by a
 digest of what it holds; and a policy without 'unsafe-inline', as tight on connect, frame, form and base as the
 account service's. This file fails if any of that comes back.

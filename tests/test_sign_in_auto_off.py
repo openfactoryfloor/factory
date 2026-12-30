@@ -24,10 +24,25 @@ those answers (status, every header, every cookie) is still compared with the fi
 body included, is still compared with the fixture byte for byte, exactly as before. Separately, every 200 answer
 to those two routes must be the page its world was given, byte for byte (the current page, or the stand-in some
 worlds are made with, whose answers stay pinned whole): with the setting off nothing is added to it. The fixture
-was not made again and no case was dropped: the number of answers whose page was set aside is pinned (PAGE_ANSWERS)."""
+was not made again and no case was dropped: the number of answers whose page was set aside is pinned (PAGE_ANSWERS).
+
+NARROWED AGAIN on 30 Dec 2026, on Edd Dawson's word ("If you think you need to do it, you need to do it"), for
+0.141.0, which makes every page strict (tests/test_strict_pages.py): no inline script or style, and a policy without
+'unsafe-inline'. Exactly three things are allowed, and nothing else:
+(a) a Content-Security-Policy header equal to app.STRICT_POLICY is digested as 0.102.0's own policy (THEN_POLICY),
+    and every other header is still compared;
+(b) the page set aside on the page routes is looked for as it is now served (app.as_files of the page, its scripts and
+    styles as files), and PAGE_ANSWERS stays 616;
+(c) the body of a sign-in page that is exactly what app.said_page makes now, for its title, words, ways and where it
+    goes, is digested as what 0.102.0's said_page made for the same (THEN_SAID_PAGE and then_said, kept here, copied
+    from 0.102.0), and the number of answers so set aside is pinned (SAID_ANSWERS, 15).
+Every status, every cookie, every other header and every other body is still compared byte for byte with the
+fixture, which was not made again."""
+import html as html_text
 import hashlib
 import json
 import pathlib
+import re
 import sys
 import unittest
 import urllib.parse
@@ -43,8 +58,56 @@ KEPT = pathlib.Path(__file__).with_name("fixtures") / "sign_in_auto_off.json"
 THEN_PAGE = KEPT.with_name("app_page_0_102_0.html")             # the page 0.102.0 served, byte for byte (narrowed 10 Dec 2026: see above)
 THEN_PAGE_SHA256 = "31537cbc1c76c2ac642c7685fe2d21b02f5b4b3fe90fffa9efc7711e4dcd21b7"
 PAGE_ROUTES = ("/", "/index.html")
+SERVED = app.as_files(same.PAGE)[0]                             # (30 Dec 2026, (b)) the page as it is now served: its scripts and styles as files
 STAND_IN = b"<p>the page</p>"                                   # the page some worlds are made with (tests/test_on_lambda_same.py): never set aside
 PAGE_ANSWERS = 616                                               # answers, of every conversation together, whose body is the page
+SAID_ANSWERS = 15                                                # (30 Dec 2026, (c)) answers whose body is a sign-in page, set aside
+THEN_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; font-src 'self'; "
+               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")          # (30 Dec 2026, (a)) 0.102.0's policy, as it sent it
+# (30 Dec 2026, (c)) 0.102.0's sign-in page, as it made it: its template and its function, copied from factory/app.py of 0.102.0.
+THEN_SAID_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{go}
+<title>{title}</title>
+<style>
+  :root {{ --floor: #efece3; --card: #fffdf8; --ink: #23211d; --soft: #6a655a; --rule: #d6d0c0; --accent: #1f4e79; color-scheme: light; }}
+  @media (prefers-color-scheme: dark) {{ :root {{ --floor: #17181c; --card: #1f2127; --ink: #ecebe6; --soft: #a19f97; --rule: #353842; --accent: #8fbce6; color-scheme: dark; }} }}
+  body {{ margin: 0; background: var(--floor); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }}
+  main {{ max-width: 560px; margin: 64px auto; padding: 24px 28px; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; }}
+  h1 {{ font-size: 19px; margin: 0 0 10px; }} p {{ margin: 0 0 12px; }} a {{ color: var(--accent); }}
+  a.go {{ display: inline-block; margin-right: 14px; padding: 8px 16px; border: 1px solid var(--rule); border-radius: 6px; color: var(--ink); text-decoration: none; }}
+  a.go:hover {{ border-color: var(--soft); }}
+</style></head>
+<body><main><h1>{title}</h1>
+{words}
+<p>{ways}</p>
+</main>{script}</body></html>
+"""
+
+
+def then_said(title, words, ways, go=""):
+    """0.102.0's said_page, for the same title, words, ways and where it goes (0.102.0 had no keep_floor)."""
+    text = lambda t: html_text.escape(str(t), quote=True)      # noqa: E731
+    return THEN_SAID_PAGE.format(title=text(title), words="\n".join(f"<p>{text(w)}</p>" for w in words),
+                                 ways=" ".join(f'<a class="go" href="{text(to)}">{text(label)}</a>' for to, label in ways),
+                                 go=f'\n<meta http-equiv="refresh" content="0;url={text(go)}">' if go else "",
+                                 script=f"<script>location.replace({json.dumps(go)});</script>" if go else "").encode("utf-8")
+
+
+def said_now(body: bytes):
+    """(title, words, ways, go) where `body` is exactly what app.said_page makes now for them (with no keep_floor,
+    which a floor without the setting never asks for), and None for any other body."""
+    try:
+        page = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    found = re.fullmatch(r'(?s)<!doctype html>\n<html lang="en"><head>.*?<title>(.*?)</title>.*?<main(?: data-go="([^"]*)")?><h1>.*?</h1>\n(.*)\n<p>((?:(?!</p>).)*)</p>\n</main>.*', page)
+    if not found:
+        return None
+    title, go, words, ways = found.groups()
+    words = [html_text.unescape(w) for w in re.findall(r"<p>(.*?)</p>", words)]
+    ways = tuple((html_text.unescape(to), html_text.unescape(label)) for to, label in re.findall(r'<a class="go" href="([^"]*)">(.*?)</a>', ways))
+    told = (html_text.unescape(title), words, ways, html_text.unescape(go or ""))
+    return told if app.said_page(told[0], told[1], told[2], told[3]) == body else None
 
 NAV = (("Sec-Fetch-Dest", "document"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Site", "none"), ("Sec-Fetch-User", "?1"))
 VISITS = {
@@ -78,12 +141,18 @@ def page_route(asked: str) -> bool:
 
 
 def as_kept(found, asked: str, then_page: bytes):
-    """-> (the answer to digest, whether its page was set aside). Only on a page route, and only when the body is the
-    current page byte for byte, is it replaced by 0.102.0's page; everything else of the answer is left as it was."""
+    """-> (the answer to digest, what was set aside: "page", "said" or None). Only on a page route, and only when the
+    body is the current page as it is served byte for byte, is it replaced by 0.102.0's page; a sign-in page that is
+    exactly what said_page makes now, by what 0.102.0's made of the same; a policy that is the strict one, by 0.102.0's.
+    Everything else of the answer is left as it was (narrowed on 30 Dec 2026: see above)."""
     status, headers, cookies, body = found
-    if page_route(asked) and body == same.PAGE:
-        return (status, headers, cookies, then_page), True
-    return found, False
+    headers = [(name, THEN_POLICY if name == "content-security-policy" and value == app.STRICT_POLICY else value) for name, value in headers]
+    if page_route(asked) and body == SERVED:
+        return (status, headers, cookies, then_page), "page"
+    told = said_now(body) if not page_route(asked) else None
+    if told is not None:
+        return (status, headers, cookies, then_said(*told)), "said"
+    return (status, headers, cookies, body), None
 
 
 def probes(ask, cookies=()):
@@ -162,7 +231,8 @@ class Worlds(same.Same):
         for name, (make, talk, hosted) in worlds.items():
             first, asked = self.held(self._told(lambda proxied, make=make: make(self, proxied)), talk, hosted=hosted)
             kept = [as_kept(one, asked[n], then_page) for n, one in enumerate(first)]
-            found[name] = {"asked": asked, "statuses": self.statuses(first), "answers": [digest(one) for one, _ in kept], "pages": sum(set_aside for _, set_aside in kept),
+            found[name] = {"asked": asked, "statuses": self.statuses(first), "answers": [digest(one) for one, _ in kept], "pages": sum(aside == "page" for _, aside in kept),
+                           "said": sum(aside == "said" for _, aside in kept),
                            "served": [(asked[n], one[0], one[3]) for n, one in enumerate(first) if page_route(asked[n])]}
         return found
 
@@ -177,8 +247,9 @@ class Off(Worlds):
         for name in found:                                           # with the setting off, nothing is added to the page
             for asked, status, body in found[name]["served"]:
                 if status == 200:                                    # the page, or the stand-in some worlds are given (whose answers stay pinned whole)
-                    self.assertIn(body, (same.PAGE, STAND_IN), f"{name}: {asked}")
+                    self.assertIn(body, (SERVED, STAND_IN), f"{name}: {asked}")
         self.assertEqual(sum(one["pages"] for one in found.values()), PAGE_ANSWERS)
+        self.assertEqual(sum(one["said"] for one in found.values()), SAID_ANSWERS)
         for name in kept:
             self.assertEqual(found[name]["asked"], kept[name]["asked"], name)
             self.assertEqual(found[name]["statuses"], kept[name]["statuses"], name)

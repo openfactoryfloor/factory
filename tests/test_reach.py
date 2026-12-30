@@ -411,8 +411,16 @@ class Loading(unittest.TestCase):
       - FOR THE LISTING, the one new place: one line in `build`, for a floor that signs people in (`args.sign_in`),
         handed to SignIns as `listing` and from there to each person's Floors as `listing_reach`, used by the repositories
         route alone (Floors.available, GET /api/v1/repositories), which only shows.
-    A floor given a fixed list never has it as `reaching`: its door never asks reach who may come in, and answers
-    byte for byte as before (below). A floor that signs nobody in never loads it, and has no repositories route."""
+    ON EACH KIND OF FLOOR (worded as the security review of #227 asked, 30 Dec 2026):
+      - A floor given a fixed list: the door is exactly as it was. It never has reach as `reaching`, never asks reach
+        who may come in, and answers byte for byte as before (below).
+      - A floor whose projects are records in its store: the door's own ask (`Floors._reach`) may also be started by
+        the listing. It is the same ask the projects page starts, kept as long, and it can only narrow what the door
+        holds (it lets go of what is no longer among the candidates); it never lets anybody in.
+    The listing's own client, its kept answer and its lock (`listing_hub`, `listing_held`, `listing_lock`) are named
+    only where they are made, in the token's renewal, and in the listing's own function (ListingIsApart, below), so the
+    door cannot read them on either kind of floor. A floor that signs nobody in never loads reach, and has no
+    repositories route."""
 
     def run_alone(self, body: str) -> str:
         """Run `body` in a fresh Python with nothing loaded, made-up AWS and GitHub only, and no network to reach.
@@ -523,6 +531,64 @@ class Loading(unittest.TestCase):
         from factory import app
         status, said = app.answer(app.Projects({"example/shop": "t"}), "/api/v1/repositories", {})
         self.assertEqual((status, said), (404, {"error": "This floor does not list repositories: it signs nobody in."}))
+
+
+class ListingIsApart(unittest.TestCase):
+    """(0.144.1, security review of #227) The listing's own client, its kept answer and its lock are named, in the whole
+    of factory/, only where they are made (Floors.__init__), in the token's renewal (Floors.renew, which hands the
+    client the renewed token and does nothing else with it) and in the listing's own function (Floors.available). So
+    no later edit can let the door, on either kind of floor, read what the listing asked or kept. And the reach the
+    listing is handed is named only where it is made, handed on, asked whether it is there, and used."""
+
+    OWN = {"listing_hub": {"Floors.__init__", "Floors.renew", "Floors.available"},
+           "listing_held": {"Floors.__init__", "Floors.available"},
+           "listing_lock": {"Floors.__init__", "Floors.available"},
+           "listing_reach": {"Floors.__init__", "Floors.available", "SignIns.floors_for", "answer"}}
+
+    def where_named(self):
+        import ast
+        found = {name: set() for name in self.OWN}
+        for path in sorted((ROOT / "factory").glob("*.py")):
+            tree = ast.parse(path.read_text(), str(path))
+
+            def walk(node, inside):
+                for child in ast.iter_child_nodes(node):
+                    here = inside
+                    if isinstance(child, ast.ClassDef):
+                        here = child.name
+                    elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and "." not in inside and not (inside and inside.islower()):
+                        here = f"{inside}.{child.name}" if inside else child.name      # Class.method, or a function; anything nested keeps its outer name
+                    if isinstance(child, ast.Attribute) and child.attr in found:
+                        found[child.attr].add((path.name, here))
+                    if isinstance(child, ast.Name) and child.id in found:
+                        found[child.id].add((path.name, here))
+                    if isinstance(child, ast.Constant) and isinstance(child.value, str) and child.value in found:
+                        found[child.value].add((path.name, here))      # (getattr by name counts too)
+                    walk(child, here)
+            walk(tree, "")
+        return found
+
+    def test_each_is_named_only_where_it_is_made_renewed_and_used(self):
+        found = self.where_named()
+        for name, allowed in self.OWN.items():
+            with self.subTest(name=name):
+                self.assertEqual({file for file, _ in found[name]}, {"app.py"})
+                self.assertEqual({where for _, where in found[name]}, allowed)
+
+    def test_the_renewal_only_hands_the_listings_client_the_new_token(self):
+        import ast
+        tree = ast.parse((ROOT / "factory" / "app.py").read_text())
+        floors = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Floors")
+        renew = next(n for n in floors.body if isinstance(n, ast.FunctionDef) and n.name == "renew")
+        uses = [ast.unparse(n) for n in ast.walk(renew) if isinstance(n, ast.If) and "listing_hub" in ast.unparse(n.test)]
+        self.assertEqual(uses, ["if self.listing_hub is not None:\n    self.listing_hub.token = token"])
+
+    def test_the_doors_own_functions_name_none_of_them(self):
+        found = self.where_named()
+        door = {"Floors._reach", "Floors._walk", "Floors._let_in", "Floors.door", "Floors._door_listed", "Floors.page", "Floors.listing", "Floors.names",
+                "Floors._ask_all", "Floors._ask_each", "Floors.floor", "Floors._floor", "Floors.opened", "Floors._floor_listed", "Floors.door_one"}
+        for name in self.OWN:
+            self.assertFalse({where for _, where in found[name]} & door, name)
 
 
 if __name__ == "__main__":

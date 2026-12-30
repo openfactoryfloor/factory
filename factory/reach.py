@@ -5,7 +5,8 @@ LOADED IN app.build ALONE, in two places and for two uses (tests/test_reach.py s
   - FOR THE DOOR, by a listed floor alone (FACTORY_PROJECTS=store): handed to the floor's door (app.Floors._reach).
   - FOR THE LISTING (from 0.144.0, on Edd's word of 30 Dec 2026), by any floor that signs people in: handed to the
     repositories route alone (app.Floors.available, GET /api/v1/repositories), which only shows. On a floor given a
-    fixed list it never decides who comes in: that floor's door is exactly as it was, and asks this nothing.
+    fixed list the door is exactly as it was, and asks this nothing. On a listed floor the door's own ask may also be
+    started by the listing: the same ask the projects page starts, which can only narrow what the door holds.
 A floor that signs nobody in never loads it. A floor
 given a fixed list of projects asks GitHub about every one of them for each person (app.Floors._ask_all). A floor whose projects are
 records in the store (served.Listed) cannot do that: the store finds a record only by its name, so there is no list

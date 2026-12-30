@@ -106,6 +106,36 @@ def checked_settings(check) -> dict:
     return {"setup": check.get("setup") or "", "run": check["run"], "minutes": minutes, "attempts": attempts, "setup_after_change": after}
 
 
+SHOW_KEYS = ("setup", "build", "start", "at", "pages", "minutes")
+SHOW_PAGES = 6                   # pages pictured at most, each before and after
+SHOW_AT = re.compile(r"http://127\.0\.0\.1:[1-9][0-9]{1,4}")
+SHOW_PAGE = re.compile(r"/[A-Za-z0-9._~/?=&%+-]{0,200}")
+
+
+def shown_settings(show) -> dict:
+    """`builder.show` read strictly (docs/BUILDER.md, "Pictures of the change"): the commands are run."""
+    if not isinstance(show, dict):
+        raise HopperError("`builder.show` is a mapping with `start`, `at` and `pages` (and optionally `setup`, `minutes`)")
+    unknown = sorted((k for k in show if k not in SHOW_KEYS), key=str)
+    if unknown:
+        raise HopperError(f"`builder.show` has a key it does not know: {str(unknown[0])[:40]}")
+    command = lambda v: isinstance(v, str) and 0 < len(v.strip()) and len(v) <= 2000 and "\0" not in v      # noqa: E731
+    if not command(show.get("start")):
+        raise HopperError("`builder.show.start` is the command that serves the app, as text of at most 2,000 characters")
+    for key in ("setup", "build"):
+        if key in show and not command(show[key]):
+            raise HopperError(f"`builder.show.{key}` is a command, as text of at most 2,000 characters")
+    if not (isinstance(show.get("at"), str) and SHOW_AT.fullmatch(show["at"])):
+        raise HopperError("`builder.show.at` is where the app answers in the sandbox: http://127.0.0.1:PORT")
+    pages = show.get("pages")
+    if not (isinstance(pages, list) and 1 <= len(pages) <= SHOW_PAGES and all(isinstance(p, str) and SHOW_PAGE.fullmatch(p) for p in pages)):
+        raise HopperError(f"`builder.show.pages` is a list of 1 to {SHOW_PAGES} paths, each starting with /")
+    minutes = show.get("minutes", 3)
+    if type(minutes) is not int or not 1 <= minutes <= 10:
+        raise HopperError("`builder.show.minutes` must be a whole number from 1 to 10")
+    return {"setup": show.get("setup") or "", "build": show.get("build") or "", "start": show["start"], "at": show["at"], "pages": list(dict.fromkeys(pages)), "minutes": minutes}
+
+
 def settings(cfg: dict) -> dict | None:
     """{"hoppers": [{"id", "label"}], "bin": {...} or None} from the factory file; None when it names neither.
     Raises HopperError for anything it cannot use: a misspelt key read as absent would hide a hopper."""
@@ -178,7 +208,7 @@ def settings(cfg: dict) -> dict | None:
     if "builder" in raw and not isinstance(builder, dict):
         raise HopperError("`builder` must be a mapping; take the key out if there is nothing to say")
     builder = builder or {}
-    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "stuck_most_project", "waiting_most", "agent_files", "failed_output", "check")), key=str)
+    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "stuck_most_project", "waiting_most", "agent_files", "failed_output", "check", "show")), key=str)
     if unknown:
         raise HopperError(f"`builder` has a key it does not know: {str(unknown[0])[:40]}")
     at_once, go = builder.get("at_once", AT_ONCE), builder.get("go")
@@ -202,6 +232,9 @@ def settings(cfg: dict) -> dict | None:
     if type(failed_output) is not bool:
         raise HopperError("`builder.failed_output` is true or false: whether a failed check's own output is shown to the builder's model")
     check = checked_settings(builder.get("check")) if "check" in builder else None
+    show = shown_settings(builder.get("show")) if "show" in builder else None
+    if show and not check:
+        raise HopperError("`builder.show` needs `builder.check`: the pictures are taken in the check's own job")
     taken_labels = seen_labels | ({the_bin["label"].lower()} if the_bin and the_bin["label"] else set())
     if go is not None and not (isinstance(go, str) and LABEL.fullmatch(go) and go.strip() == go and go.lower() not in taken_labels):
         raise HopperError("`builder.go` is the name of a GitHub label of its own, not a hopper's or the bin's")
@@ -211,7 +244,7 @@ def settings(cfg: dict) -> dict | None:
                              "to keep it for people)" if any(h.get("unattended") for h in out) else ""))
     return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go, "stuck_most": stuck_most, "stuck_most_project": stuck_most_project, "waiting_most": waiting_most,
                                                            "agent_files": [n.lower() for n in agent_files], "failed_output": failed_output,
-                                                           "check": check}}
+                                                           "check": check, "show": show}}
 
 
 def _labels(issue: dict) -> set[str]:

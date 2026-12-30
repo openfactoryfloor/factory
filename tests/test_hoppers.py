@@ -270,7 +270,7 @@ class Rules(unittest.TestCase):
     def test_a_hopper_waits_for_a_person_unless_it_says_agent(self):
         found = self.read("hoppers:\n  - id: a\n    label: a\n  - id: b\n    label: b\n    pick_up: agent\nbin:\n  label: out\n")
         self.assertEqual([h["pick_up"] for h in found["hoppers"]], ["person", "agent"])
-        self.assertEqual(found["builder"], {"at_once": 1, "go": None, "stuck_most": 3, "stuck_most_project": 10, "waiting_most": 5, "agent_files": [], "failed_output": True, "check": None})
+        self.assertEqual(found["builder"], {"at_once": 1, "go": None, "stuck_most": 3, "stuck_most_project": 10, "waiting_most": 5, "agent_files": [], "failed_output": True, "check": None, "show": None})
 
     def test_settings_that_cannot_be_used_are_refused(self):
         base = "hoppers:\n  - id: a\n    label: a\n    pick_up: agent\n"

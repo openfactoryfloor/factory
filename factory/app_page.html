@@ -756,6 +756,28 @@ function showAsk() {
       if (ck && ck.verdict === "passed") add(row, el("p", "quiet", "Its own check passed before it was opened."));
       else if (ck && ck.verdict === "failed") { add(row, el("p", "warn", "Its own check still fails:")); const ul = el("ul", "theirs"); for (const line of ck.lines || []) ul.append(el("li", null, line)); row.append(ul); }
       else if (ck && ck.verdict === "not run") add(row, el("p", "quiet", "Its own check could not be run before it was opened."));
+      // Pictures its own check took (0.135.0): fetched by this server with your own GitHub access, never by the
+      // browser from GitHub; drawn from their bytes as PNG images only (checked here again), labelled as the change's own.
+      if (r.built && r.built.pictures) {
+        const box = el("div", "pictures"), show = el("button", null, "Pictures, before and after");
+        show.type = "button";
+        show.addEventListener("click", async () => {
+          show.disabled = true; box.replaceChildren(el("p", "quiet", "Fetching the pictures…"));
+          let got;
+          try { got = await api("projects/" + project + "/my-requests/" + r.number + "/pictures"); }
+          catch (e) { box.replaceChildren(el("p", "warn", String(e.message || e))); show.disabled = false; return; }
+          box.replaceChildren(el("p", "quiet", got.words || got.why || ""));
+          for (const p of got.pictures || []) {
+            const bytes = Uint8Array.from(atob(p.png), c => c.charCodeAt(0));
+            if (bytes.length < 8 || bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) continue;      // PNG, or nothing
+            const img = el("img"); img.src = "data:image/png;base64," + p.png;      // (the page's own rules let images in only so)
+            img.style.maxWidth = "100%"; img.style.height = "auto";
+            img.alt = (p.when === "before" ? "Before the change" : "After the change") + (p.page ? ", " + p.page : "");
+            box.append(add(el("figure"), img, el("figcaption", "quiet", img.alt)));
+          }
+        });
+        add(row, show, box);
+      }
       if (r.review) add(row, el("p", "quiet", "The review " + r.review.verdict + (r.review.said && r.review.said.length ? ": " + r.review.said.join(" ") : ".")));
       // The change itself on GitHub: there to look at, never needed to finish.
       for (const [words, url] of [["See the request", r.url], [r.pr ? "See the change" : "", r.pr_url], [r.resolve ? "Resolve its conflicts on GitHub" : "", r.pr_url ? r.pr_url + "/conflicts" : ""]]) {

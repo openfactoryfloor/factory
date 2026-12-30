@@ -116,13 +116,43 @@ A test of the factory's own workflows holds this for good: no job that holds a s
 - by default `setup` runs **before the change is applied**, on your default branch's own files, for a new version of a change too: the change cannot add an install script that runs with the network. A change that adds a dependency then fails its check, honestly;
 - `setup_after_change: true` applies the change first, so that it can add a dependency; then the change's own install scripts run with the network. Turn it on only if you accept that.
 
-**How long, at worst.** Each check job may run `setup` and then `run` for up to `minutes` each (30 at most), and there are three check jobs with two build jobs between them: at most about three hours of check time and two more builds in one run, paid for on a private repository. **The whole run holds the builder's one-at-a-time place while it lasts:** nothing else is built meanwhile. Keep `minutes` near what your check really takes.
+**How long, at worst.** Each check job may run `setup` and then `run` for up to `minutes` each (30 at most); with pictures, `show.setup` up to `minutes` too and two rounds of up to `show.minutes` (10 at most) each. A check job is given 125 minutes, more than all of that together, so it ends with its verdict rather than being cut off. There are three check jobs with two build jobs between them: at most about six hours of check time (about three without pictures) and two more builds in one run, paid for on a private repository. **The whole run holds the builder's one-at-a-time place while it lasts:** nothing else is built meanwhile. Keep `minutes` near what your check really takes.
 
 **If the sandbox cannot start** on the runner (its rules change, say), nothing of the project's is judged: the check says "could not be run", no further build is asked for, and the pull request says so. A command of the factory's own is run in the very sandbox first, to tell the two apart. If the default branch's commit cannot be told, `setup` is not run with the network, and the check says it could not be run.
 
 **What it costs.** Nothing for a project that declares no check. For one that does, each check job is a machine of its own for a few minutes: about 15 seconds of start, checkout and sandbox (measured on GitHub's runners), plus your `setup` and your `run`. On a private repository each job that runs is rounded up to a minute. A check that fails adds a build job (a minute or so of start, plus the model's time) and another check, at most twice. Free on public repositories' standard runners.
 
 **To turn it on in an existing project:** add `builder.check` to `factory.yml`, and pin the builder workflow (`uses:` and `factory_ref`) to 0.134.0 or later, in the same change. A starter that pins an older version keeps working unchanged: it never runs a check, and its pull requests say nothing new. Update every pinned workflow that reads the factory file before you write the key: an older version refuses a `builder` key it does not know.
+
+### Pictures of the change
+
+From 0.135.0 a project that declares a check can also ask for pictures of its pages, before and after the change, taken in the check's own job:
+
+```yaml
+builder:
+  check:
+    run: "npm test"
+  show:
+    setup: "npm ci"                     # optional: FETCHES what the app needs, WITH the network, once, on the default branch's files
+    build: "npm run build"              # optional: BUILDS the app, with the network cut, in each round (before and after)
+    start: "npm run serve"              # SERVES it; it must answer at `at`
+    at: "http://127.0.0.1:3000"         # http://127.0.0.1:PORT, and nothing else
+    pages: ["/", "/pricing"]            # 1 to 6 paths, each starting with /
+    minutes: 3                          # optional: how long each round of pictures may take, 1 to 10
+```
+
+Read strictly, from the default branch's factory file as the build begins, like the check. `builder.show` needs `builder.check`.
+
+**Setup fetches, build builds, start serves.** `show.setup` runs once, with the network, before the change goes in, so it must only fetch what the app needs: anything it builds is the default branch's, and would be served again "after". Put the build in `show.build`, which runs in each round with the network cut, so "after" is the change's own build. `show.setup` is held to the same rule as the check's `setup`: only on the default branch's own commit, and where that commit cannot be told, neither it nor any picture is taken. With the check's `setup_after_change: true` it runs after the change is in, as the check's `setup` then does, and the same warning applies: the change's own install scripts run with the network.
+
+- **Where they are taken:** in the check job, which holds `contents: read` and nothing else. They are taken as the project's own user, in the same sandbox, **with the network cut**, by the runner image's own Chrome (headless, its own sandbox off, which is safe only because the job holds nothing). The app serves on the sandbox's own loopback. "Before" is the default branch's app, before the change is put in; "after" is the change's, after its check has run. Both run the project's code under the same rules as the check.
+- **Each picture is checked from outside the project's processes,** after every one of them has ended. It must be a regular file (never a link, a pipe, a device or a folder, and its folder not a link; opened so that nothing the app leaves can make the job wait), a PNG by its header, at most 1280×800 and 1 MB, read with a bound. Anything else is dropped, never an SVG or a web page. At most twelve pictures (six pages, before and after). Each page is given 30 seconds, each round `minutes`.
+- **Where they are kept:** only as an Actions artifact of the builder's run, kept 14 days, never in the project's history. Whoever can read the repository can see it. On a public repository that is everybody; on a private one, its members.
+- **On the pull request:** a line with a link to the run's artifacts, labelled as the change's own: "Pictures of its pages, made by the change's own app on a test machine … They show what it looks like, not that it is right."
+- **When nothing changed on them:** where every "after" picture is byte for byte its "before" picture, the pull request and the page say "The pictures are the same before and after: they show no change to these pages", not the usual sentence. Where the app never answered at `at` in a round, that round has no pictures, and both say so ("No pictures after the change: the app did not answer at its address").
+- **On the Request page:** the request's row gains "Pictures, before and after". Pressing it asks the floor, which finds the artifact with **your own GitHub access** (so on a private project only people GitHub lets read it see them), asks its size first (at most 14 MB), and fetches the zip through GitHub's redirect itself. GitHub's short-lived address is never handed to the browser. It opens the zip strictly (at most 14 MB in all and twelve entries, each named as the builder names them, only stored or deflated and never encrypted, at most 1 MB packed and unpacked by the zip's own word and by what is read, and a PNG) and shows each picture from its bytes, with the same sentence; the floor checks each one's size (1280×800 at most) as well as its header. The pictures can show anything the change's app draws, a false "passed" among them: they are the change's own, and labelled so.
+- **Fetches on the floor are bounded:** two at a time for the whole of one copy of the floor; anyone else is told plainly to try again in a moment. An answer is held two minutes by run and artifact, so pressing again costs nothing. On a hosted floor with several copies the bound is per copy: two for each copy running. The floor's questions about the artifact need **Actions: read** on the access it reads with; a hosted floor's GitHub App is registered with Actions: read and write ([signing in](APP.md#signing-in-with-github)) for starting the builder, which covers it.
+- **What it costs:** two rounds of pictures in each check job that runs: the app's build and start, and a few seconds a page (about 2.6 seconds for one page, measured), each round within `minutes`. Nothing for a project that declares no `builder.show`. Each run's pictures are an artifact: on a private repository artifacts count towards the account's Actions storage for the 14 days they are kept (a few hundred kilobytes a run, typically).
 
 ### When a place comes free
 
@@ -233,5 +263,5 @@ It works, with a person in the loop. Switch on **Settings, Actions, General, "Al
 ## What is not built
 
 - Further builds after a failed check with no stored credential: with `builder-with-identity.yml` and no stored credential, a change is checked once, and a failing one is opened and marked as still failing.
-- Pictures of the change's pages, and a replay of past send-backs.
+- A replay of past send-backs. Copies of the pictures kept anywhere but GitHub's own artifacts.
 - Building more than one item in a run.

@@ -850,7 +850,9 @@ def check_plan(gh, cfg: dict, result: dict, work: str, attempt: int = 1, left: i
         except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
             room = 0                                     # not known: no build more than this one
         left = max(0, min(wanted["attempts"], room, ATTEMPTS_MOST - 1))
+    show = (((hoppers.settings(cfg) or {}).get("builder") or {}).get("show")) if cfg else None
     return {"setup": wanted["setup"], "run": wanted["run"], "minutes": wanted["minutes"], "setup_after_change": wanted["setup_after_change"],
+            **({"show": show} if show else {}),
             "base": git(work, "rev-parse", "HEAD", run=run).strip().lower(), "setup_base": setup_base(work, branch, run), "attempt": attempt, "left": left,
             "patch_sha": hashlib.sha256(result["patch"].encode()).hexdigest()}
 
@@ -878,8 +880,44 @@ def verdict(checked, patch: str) -> dict | None:
             or checked.get("patch_sha") != hashlib.sha256(str(patch or "").encode()).hexdigest():
         return None
     from . import failed_output
-    return {"verdict": checked["verdict"], "said": failed_output.clean(checked.get("said", ""))[-CHECK_SAID_MOST:],
-            "run": reviewer.tidy(str(checked.get("run") or ""), 200)}
+    found = {"verdict": checked["verdict"], "said": failed_output.clean(checked.get("said", ""))[-CHECK_SAID_MOST:],
+             "run": reviewer.tidy(str(checked.get("run") or ""), 200)}
+    pics = checked.get("pictures")
+    name = pics.get("name") if isinstance(pics, dict) else None
+    if isinstance(name, str) and re.fullmatch(r"factory-pictures-[1-3]-" + checked["patch_sha"][:16], name) and isinstance(pics.get("files"), list) \
+            and len(pics["files"]) <= 12 and all(isinstance(f, str) and PICTURE_NAME.fullmatch(f) for f in pics["files"]):
+        missing = [w for w in ("before", "after") if w in (pics.get("unanswered") or [])]
+        if pics["files"] or missing:                     # names and marks only: the pages' own paths are not carried
+            found["pictures"] = {"name": name, "files": sorted(set(pics["files"])), **({"same": True} if pics.get("same") is True else {}),
+                                 **({"unanswered": missing} if missing else {})}
+    return found
+
+
+PICTURE_NAME = re.compile(r"(before|after)-[1-6]\.png")
+PICTURES_SAID = "<!-- factory-pictures run={run} name={name} files={files}{flags} -->"
+PICTURES_SEEN = re.compile(r"<!-- factory-pictures run=([1-9][0-9]{0,15}) name=(factory-pictures-[1-3]-[0-9a-f]{16}) files=((?:(?:before|after)-[1-6]\.png,?){0,12})"
+                           r"( same)?(?: unanswered=(before|after|before,after))? -->")
+SAME_SAID = "The pictures are the same before and after: they show no change to these pages."
+PICTURES_WORDS = "They show what it looks like, not that it is right."
+
+
+def picture_words(seen: dict | None, environ=os.environ) -> list[str]:
+    """The pull request's lines about the pictures its own check took, linked to this run's artifacts."""
+    pics = (seen or {}).get("pictures")
+    run, repo, server = environ.get("GITHUB_RUN_ID", ""), environ.get("GITHUB_REPOSITORY", ""), environ.get("GITHUB_SERVER_URL", "https://github.com")
+    if not pics or not re.fullmatch(r"[1-9][0-9]{0,15}", run) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        return []
+    before = sum(1 for f in pics["files"] if f.startswith("before"))
+    after = len(pics["files"]) - before
+    flags = (" same" if pics.get("same") else "") + (f" unanswered={','.join(pics['unanswered'])}" if pics.get("unanswered") else "")
+    said = [PICTURES_SAID.format(run=run, name=pics["name"], files=",".join(pics["files"]), flags=flags)]
+    if pics["files"]:
+        said.append(f"Pictures of its pages, made by the change's own app on a test machine ({before} before, {after} after): in [this run's artifacts]"
+                    f"({server}/{repo}/actions/runs/{run}), as `{pics['name']}`, kept 14 days. "
+                    + (SAME_SAID if pics.get("same") else PICTURES_WORDS))
+    for when in pics.get("unanswered") or []:
+        said.append(f"No pictures {when} the change: the app did not answer at its address.")
+    return said + [""]
 
 
 CHECK_SAID = "<!-- factory-check {verdict} -->"
@@ -1057,7 +1095,8 @@ def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (),
     marked = [marked_or_said(gh, cfg, n) for n in result.get("capped") or []]
     # The words about its own check, only from a run that knows of the check jobs (`checked` given, even as None: a
     # workflow from before 0.134.0 gives nothing and its pull requests say nothing new).
-    check = None if checked == "absent" or result["action"] not in ("build", "revise", "rebuild") else check_words(cfg, verdict(checked, result.get("patch")))
+    seen = None if checked == "absent" else verdict(checked, result.get("patch"))
+    check = None if checked == "absent" or result["action"] not in ("build", "revise", "rebuild") else check_words(cfg, seen) + picture_words(seen)
     said = _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_gate, opener, check)
     return " ".join([*marked, said]) if marked else said
 
@@ -1381,7 +1420,7 @@ def new_check_block(gh, number: int, check: list[str]) -> None:
         body = str((gh.get(f"pulls/{number}") or {}).get("body") or "").replace("\r\n", "\n")
         rows, out, skipping = body.split("\n"), [], False
         for row in rows:
-            if CHECK_SEEN.fullmatch(row):
+            if CHECK_SEEN.fullmatch(row) or PICTURES_SEEN.fullmatch(row):
                 skipping = True
                 continue
             if skipping:

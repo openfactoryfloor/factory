@@ -183,7 +183,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && needs.build.outputs.plan != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 125            # setup and run up to 30 minutes each, the app's setup up to 30, two rounds of pictures up to 10 each, and room to spare
     permissions:
       contents: read
     outputs:
@@ -216,6 +216,14 @@ jobs:
         run: |
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"; printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           python3 -m factory.check_job --plan "$RUNNER_TEMP/plan.json" --result "$RUNNER_TEMP/result.json" --work "$GITHUB_WORKSPACE/work" --setup "$GITHUB_WORKSPACE/setup"
+      - name: Keep the pictures, checked to be PNGs by the step before, as this run's own (never in the project's history)
+        if: ${{ steps.check.outputs.pictures != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: ${{ steps.check.outputs.pictures }}
+          path: ${{ runner.temp }}/factory-pictures/*.png
+          retention-days: 14
+          if-no-files-found: ignore
 
   build2:
     needs: [build, check1]
@@ -285,7 +293,7 @@ jobs:
     needs: build2
     if: ${{ !cancelled() && needs.build2.outputs.plan != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 125            # setup and run up to 30 minutes each, the app's setup up to 30, two rounds of pictures up to 10 each, and room to spare
     permissions:
       contents: read
     outputs:
@@ -318,6 +326,14 @@ jobs:
         run: |
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"; printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           python3 -m factory.check_job --plan "$RUNNER_TEMP/plan.json" --result "$RUNNER_TEMP/result.json" --work "$GITHUB_WORKSPACE/work" --setup "$GITHUB_WORKSPACE/setup"
+      - name: Keep the pictures, checked to be PNGs by the step before, as this run's own (never in the project's history)
+        if: ${{ steps.check.outputs.pictures != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: ${{ steps.check.outputs.pictures }}
+          path: ${{ runner.temp }}/factory-pictures/*.png
+          retention-days: 14
+          if-no-files-found: ignore
 
   build3:
     needs: [build2, check2]
@@ -387,7 +403,7 @@ jobs:
     needs: build3
     if: ${{ !cancelled() && needs.build3.outputs.plan != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 125            # setup and run up to 30 minutes each, the app's setup up to 30, two rounds of pictures up to 10 each, and room to spare
     permissions:
       contents: read
     outputs:
@@ -420,6 +436,14 @@ jobs:
         run: |
           printf '%s' "$PLAN" > "$RUNNER_TEMP/plan.json"; printf '%s' "$RESULT" > "$RUNNER_TEMP/result.json"
           python3 -m factory.check_job --plan "$RUNNER_TEMP/plan.json" --result "$RUNNER_TEMP/result.json" --work "$GITHUB_WORKSPACE/work" --setup "$GITHUB_WORKSPACE/setup"
+      - name: Keep the pictures, checked to be PNGs by the step before, as this run's own (never in the project's history)
+        if: ${{ steps.check.outputs.pictures != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: ${{ steps.check.outputs.pictures }}
+          path: ${{ runner.temp }}/factory-pictures/*.png
+          retention-days: 14
+          if-no-files-found: ignore
 
   record:
     needs: [build, check1, build2, check2, build3, check3]

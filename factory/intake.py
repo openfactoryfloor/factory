@@ -1023,7 +1023,8 @@ class Door:
 
 CHECK_SEEN = re.compile(r"<!-- factory-check (passed|failed|not run|none) -->")      # (builder.CHECK_SEEN: intake does not load the builder)
 CHECK_LINES = 3                  # of a failing check's last lines, at most this many on the Request page
-PICTURES_SEEN = re.compile(r"<!-- factory-pictures run=([1-9][0-9]{0,15}) name=(factory-pictures-[0-9a-f]{16}) files=((?:(?:before|after)-[1-6]\.png,?){1,12}) -->")
+PICTURES_SEEN = re.compile(r"<!-- factory-pictures run=([1-9][0-9]{0,15}) name=(factory-pictures-[1-3]-[0-9a-f]{16}) files=((?:(?:before|after)-[1-6]\.png,?){0,12})"
+                           r"( same)?(?: unanswered=(before|after|before,after))? -->")      # (builder.PICTURES_SEEN)
 
 
 def built_words(body) -> dict:
@@ -1035,7 +1036,8 @@ def built_words(body) -> dict:
         pics = PICTURES_SEEN.fullmatch(line)
         if pics:
             # The pictures its own check took (builder.picture_words, 0.135.0): which run's artifact, by name.
-            out["pictures"] = {"run": int(pics.group(1)), "name": pics.group(2), "files": pics.group(3).split(",")[:12]}
+            out["pictures"] = {"run": int(pics.group(1)), "name": pics.group(2), "files": [f for f in pics.group(3).split(",") if f][:12],
+                               **({"same": True} if pics.group(4) else {}), **({"unanswered": pics.group(5).split(",")} if pics.group(5) else {})}
             at = None
             continue
         seen = CHECK_SEEN.fullmatch(line)
@@ -1068,6 +1070,7 @@ PICTURES_ZIP_MOST = 14_000_000   # an artifact's zip larger than this, by GitHub
 PICTURE_MOST = 1_000_000         # each picture in it, unpacked
 PICTURE_FILE = re.compile(r"(before|after)-([1-6])\.png")
 PICTURES_WORDS = "Made by the change's own app on a test machine. They show what it looks like, not that it is right."
+PICTURES_SAME = "Made by the change's own app on a test machine. The pictures are the same before and after: they show no change to these pages."
 
 
 def open_pictures(data: bytes, allowed: list[str]) -> list[dict]:
@@ -1093,8 +1096,9 @@ def open_pictures(data: bytes, allowed: list[str]) -> list[dict]:
                     return []
                 with found.open(entry) as f:
                     png = f.read(PICTURE_MOST + 1)      # at most this much is ever unpacked, whatever the zip says
-                if len(png) > PICTURE_MOST or png[:8] != b"\x89PNG\r\n\x1a\n":
-                    return []
+                if len(png) > PICTURE_MOST or png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR" \
+                        or not 0 < int.from_bytes(png[16:20], "big") <= 1280 or not 0 < int.from_bytes(png[20:24], "big") <= 800:
+                    return []                            # a PNG of at most 1280 by 800, by its own header, or none
                 when, n = PICTURE_FILE.fullmatch(entry.filename).groups()
                 out.append({"file": entry.filename, "when": when, "n": int(n), "png": png})
             return sorted(out, key=lambda p: (p["n"], p["when"] != "before"))
@@ -1110,6 +1114,9 @@ def pictures_of(gh, cfg: dict, built: dict) -> dict:
     pics = (built or {}).get("pictures")
     if not pics:
         return {"why": "No pictures were taken of this change."}
+    missing = [f"No pictures {w} the change: the app did not answer at its address." for w in pics.get("unanswered") or []]
+    if not pics.get("files"):
+        return {"why": " ".join(missing) or "No pictures were taken of this change."}
     try:
         listed = gh.get(f"actions/runs/{pics['run']}/artifacts?name={pics['name']}&per_page=5") or {}
     except urllib.error.HTTPError as e:
@@ -1126,7 +1133,8 @@ def pictures_of(gh, cfg: dict, built: dict) -> dict:
     if not opened:
         return {"why": "The pictures could not be read as the builder keeps them, so they are not shown."}
     pages = ((((hoppers.settings(cfg) or {}).get("builder") or {}).get("show") or {}).get("pages")) or []
-    return {"words": PICTURES_WORDS, "pictures": [{"when": p["when"], "page": pages[p["n"] - 1] if p["n"] <= len(pages) else None,
+    words = " ".join([PICTURES_SAME if pics.get("same") else PICTURES_WORDS, *missing])
+    return {"words": words, "same": bool(pics.get("same")), "pictures": [{"when": p["when"], "page": pages[p["n"] - 1] if p["n"] <= len(pages) else None,
                                                     "png": base64.b64encode(p["png"]).decode()} for p in opened]}
 
 

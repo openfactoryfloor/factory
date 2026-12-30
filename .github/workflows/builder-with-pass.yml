@@ -183,7 +183,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && needs.build.outputs.plan != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 125            # setup and run up to 30 minutes each, the app's setup up to 30, two rounds of pictures up to 10 each, and room to spare
     permissions:
       contents: read
     outputs:
@@ -293,7 +293,7 @@ jobs:
     needs: build2
     if: ${{ !cancelled() && needs.build2.outputs.plan != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 125            # setup and run up to 30 minutes each, the app's setup up to 30, two rounds of pictures up to 10 each, and room to spare
     permissions:
       contents: read
     outputs:
@@ -403,7 +403,7 @@ jobs:
     needs: build3
     if: ${{ !cancelled() && needs.build3.outputs.plan != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 125            # setup and run up to 30 minutes each, the app's setup up to 30, two rounds of pictures up to 10 each, and room to spare
     permissions:
       contents: read
     outputs:

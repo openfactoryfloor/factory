@@ -106,7 +106,7 @@ def checked_settings(check) -> dict:
     return {"setup": check.get("setup") or "", "run": check["run"], "minutes": minutes, "attempts": attempts, "setup_after_change": after}
 
 
-SHOW_KEYS = ("setup", "start", "at", "pages", "minutes")
+SHOW_KEYS = ("setup", "build", "start", "at", "pages", "minutes")
 SHOW_PAGES = 6                   # pages pictured at most, each before and after
 SHOW_AT = re.compile(r"http://127\.0\.0\.1:[1-9][0-9]{1,4}")
 SHOW_PAGE = re.compile(r"/[A-Za-z0-9._~/?=&%+-]{0,200}")
@@ -122,8 +122,9 @@ def shown_settings(show) -> dict:
     command = lambda v: isinstance(v, str) and 0 < len(v.strip()) and len(v) <= 2000 and "\0" not in v      # noqa: E731
     if not command(show.get("start")):
         raise HopperError("`builder.show.start` is the command that serves the app, as text of at most 2,000 characters")
-    if "setup" in show and not command(show["setup"]):
-        raise HopperError("`builder.show.setup` is a command, as text of at most 2,000 characters")
+    for key in ("setup", "build"):
+        if key in show and not command(show[key]):
+            raise HopperError(f"`builder.show.{key}` is a command, as text of at most 2,000 characters")
     if not (isinstance(show.get("at"), str) and SHOW_AT.fullmatch(show["at"])):
         raise HopperError("`builder.show.at` is where the app answers in the sandbox: http://127.0.0.1:PORT")
     pages = show.get("pages")
@@ -132,7 +133,7 @@ def shown_settings(show) -> dict:
     minutes = show.get("minutes", 3)
     if type(minutes) is not int or not 1 <= minutes <= 10:
         raise HopperError("`builder.show.minutes` must be a whole number from 1 to 10")
-    return {"setup": show.get("setup") or "", "start": show["start"], "at": show["at"], "pages": list(dict.fromkeys(pages)), "minutes": minutes}
+    return {"setup": show.get("setup") or "", "build": show.get("build") or "", "start": show["start"], "at": show["at"], "pages": list(dict.fromkeys(pages)), "minutes": minutes}
 
 
 def settings(cfg: dict) -> dict | None:

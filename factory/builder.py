@@ -883,15 +883,21 @@ def verdict(checked, patch: str) -> dict | None:
     found = {"verdict": checked["verdict"], "said": failed_output.clean(checked.get("said", ""))[-CHECK_SAID_MOST:],
              "run": reviewer.tidy(str(checked.get("run") or ""), 200)}
     pics = checked.get("pictures")
-    if isinstance(pics, dict) and pics.get("name") == "factory-pictures-" + checked["patch_sha"][:16] and isinstance(pics.get("files"), list) \
-            and 0 < len(pics["files"]) <= 12 and all(isinstance(f, str) and PICTURE_NAME.fullmatch(f) for f in pics["files"]):
-        found["pictures"] = {"name": pics["name"], "files": sorted(set(pics["files"]))}      # names only: the pages' own paths are not carried
+    name = pics.get("name") if isinstance(pics, dict) else None
+    if isinstance(name, str) and re.fullmatch(r"factory-pictures-[1-3]-" + checked["patch_sha"][:16], name) and isinstance(pics.get("files"), list) \
+            and len(pics["files"]) <= 12 and all(isinstance(f, str) and PICTURE_NAME.fullmatch(f) for f in pics["files"]):
+        missing = [w for w in ("before", "after") if w in (pics.get("unanswered") or [])]
+        if pics["files"] or missing:                     # names and marks only: the pages' own paths are not carried
+            found["pictures"] = {"name": name, "files": sorted(set(pics["files"])), **({"same": True} if pics.get("same") is True else {}),
+                                 **({"unanswered": missing} if missing else {})}
     return found
 
 
 PICTURE_NAME = re.compile(r"(before|after)-[1-6]\.png")
-PICTURES_SAID = "<!-- factory-pictures run={run} name={name} files={files} -->"
-PICTURES_SEEN = re.compile(r"<!-- factory-pictures run=([1-9][0-9]{0,15}) name=(factory-pictures-[0-9a-f]{16}) files=((?:(?:before|after)-[1-6]\.png,?){1,12}) -->")
+PICTURES_SAID = "<!-- factory-pictures run={run} name={name} files={files}{flags} -->"
+PICTURES_SEEN = re.compile(r"<!-- factory-pictures run=([1-9][0-9]{0,15}) name=(factory-pictures-[1-3]-[0-9a-f]{16}) files=((?:(?:before|after)-[1-6]\.png,?){0,12})"
+                           r"( same)?(?: unanswered=(before|after|before,after))? -->")
+SAME_SAID = "The pictures are the same before and after: they show no change to these pages."
 PICTURES_WORDS = "They show what it looks like, not that it is right."
 
 
@@ -903,13 +909,15 @@ def picture_words(seen: dict | None, environ=os.environ) -> list[str]:
         return []
     before = sum(1 for f in pics["files"] if f.startswith("before"))
     after = len(pics["files"]) - before
-    return [PICTURES_SAID.format(run=run, name=pics["name"], files=",".join(pics["files"])),
-            f"Pictures of its pages, made by the change's own app on a test machine ({before} before, {after} after): in [this run's artifacts]"
-            f"({server}/{repo}/actions/runs/{run}), as `{pics['name']}`, kept 14 days. {PICTURES_WORDS}", ""]
-
-
-CHECK_SAID = "<!-- factory-check {verdict} -->"
-CHECK_SEEN = re.compile(r"<!-- factory-check (passed|failed|not run|none) -->")
+    flags = (" same" if pics.get("same") else "") + (f" unanswered={','.join(pics['unanswered'])}" if pics.get("unanswered") else "")
+    said = [PICTURES_SAID.format(run=run, name=pics["name"], files=",".join(pics["files"]), flags=flags)]
+    if pics["files"]:
+        said.append(f"Pictures of its pages, made by the change's own app on a test machine ({before} before, {after} after): in [this run's artifacts]"
+                    f"({server}/{repo}/actions/runs/{run}), as `{pics['name']}`, kept 14 days. "
+                    + (SAME_SAID if pics.get("same") else PICTURES_WORDS))
+    for when in pics.get("unanswered") or []:
+        said.append(f"No pictures {when} the change: the app did not answer at its address.")
+    return said + [""]
 
 
 def check_words(cfg: dict, seen: dict | None) -> list[str]:

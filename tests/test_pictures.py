@@ -27,7 +27,7 @@ def png(width=1280, height=800, extra=b""):
 class Declared(unittest.TestCase):
     def test_read_strictly_and_only_beside_a_check(self):
         self.assertEqual(hoppers.settings(CFG)["builder"]["show"],
-                         {"setup": "", "start": "python3 -m http.server 8000", "at": "http://127.0.0.1:8000", "pages": ["/", "/about.html"], "minutes": 3})
+                         {"setup": "", "build": "", "start": "python3 -m http.server 8000", "at": "http://127.0.0.1:8000", "pages": ["/", "/about.html"], "minutes": 3})
         for bad in ("    at: http://example.com\n", "    at: https://127.0.0.1:8000\n", "    pages: []\n", "    pages: [a]\n",
                     "    pages: [/1, /2, /3, /4, /5, /6, /7]\n", "    minutes: 11\n", "    extra: 1\n"):
             text = SHOWN.replace("    at: http://127.0.0.1:8000\n", "    at: http://127.0.0.1:8000\n" if "at:" not in bad else "")
@@ -57,8 +57,9 @@ class Taken(unittest.TestCase):
         self.assertIn("--screenshot=/home/check/shots/after-$n.png", after)
         for command in popen.ran[1:]:
             self.assertNotIn("--share-net", command)        # every picture with the network cut
-        self.assertEqual(found["pictures"], {"name": "factory-pictures-" + found["patch_sha"][:16], "pages": ["/", "/about.html"],
-                                             "files": ["before-1.png", "before-2.png", "after-1.png", "after-2.png"]})
+        self.assertEqual({k: v for k, v in found["pictures"].items() if k != "same"},
+                         {"name": "factory-pictures-1-" + found["patch_sha"][:16], "pages": ["/", "/about.html"],
+                          "files": ["before-1.png", "before-2.png", "after-1.png", "after-2.png"]})
         self.assertIn("for page in / /about.html;", before)   # each page through shlex.quote (these need no quotes)
 
     def test_each_picture_is_checked_from_outside_and_anything_else_dropped(self):
@@ -84,10 +85,10 @@ class Taken(unittest.TestCase):
 
 class OnThePullRequest(unittest.TestCase):
     def test_carried_only_for_this_patch_and_said_with_the_sentence(self):
-        checked = {**word("passed", "p"), "pictures": {"name": "factory-pictures-" + hashlib.sha256(b"p").hexdigest()[:16], "files": ["before-1.png", "after-1.png"]}}
+        checked = {**word("passed", "p"), "pictures": {"name": "factory-pictures-2-" + hashlib.sha256(b"p").hexdigest()[:16], "files": ["before-1.png", "after-1.png"]}}
         seen = builder.verdict(checked, "p")
         self.assertEqual(seen["pictures"]["files"], ["after-1.png", "before-1.png"])
-        self.assertNotIn("pictures", builder.verdict({**checked, "pictures": {**checked["pictures"], "name": "factory-pictures-" + "0" * 16}}, "p"))
+        self.assertNotIn("pictures", builder.verdict({**checked, "pictures": {**checked["pictures"], "name": "factory-pictures-2-" + "0" * 16}}, "p"))
         self.assertNotIn("pictures", builder.verdict({**checked, "pictures": {**checked["pictures"], "files": ["x.svg"]}}, "p"))
         lines = builder.picture_words(seen, {"GITHUB_RUN_ID": "123", "GITHUB_REPOSITORY": "example/shop", "GITHUB_SERVER_URL": "https://github.com"})
         text = "\n".join(lines)
@@ -118,7 +119,7 @@ class OnTheRequestPage(unittest.TestCase):
         self.assertEqual(intake.open_pictures(b"not a zip", self.ALLOWED), [])
 
     def test_fetched_by_the_server_with_the_persons_access_its_size_asked_first(self):
-        built = {"pictures": {"run": 7, "name": "factory-pictures-" + "a" * 16, "files": self.ALLOWED}}
+        built = {"pictures": {"run": 7, "name": "factory-pictures-1-" + "a" * 16, "files": self.ALLOWED}}
 
         class Hub:
             def __init__(self, size=1000, data=None):
@@ -133,7 +134,7 @@ class OnTheRequestPage(unittest.TestCase):
                 return self.data
         gh = Hub(data=zipped({"before-1.png": png(), "after-1.png": png()}))
         found = intake.pictures_of(gh, CFG, built)
-        self.assertEqual(gh.asked, ["actions/runs/7/artifacts?name=factory-pictures-" + "a" * 16 + "&per_page=5", "actions/artifacts/9/zip"])
+        self.assertEqual(gh.asked, ["actions/runs/7/artifacts?name=factory-pictures-1-" + "a" * 16 + "&per_page=5", "actions/artifacts/9/zip"])
         self.assertEqual([(p["when"], p["page"]) for p in found["pictures"]], [("before", "/"), ("after", "/")])
         self.assertEqual(base64.b64decode(found["pictures"][0]["png"])[:8], b"\x89PNG\r\n\x1a\n")
         self.assertEqual(found["words"], intake.PICTURES_WORDS)
@@ -233,3 +234,120 @@ class TheSecurityScanOfThePictures(unittest.TestCase):
             t.join(10)
         self.assertFalse(t.is_alive(), "collect blocked")
         self.assertEqual(kept, ["after-4.png"])
+
+
+
+class TheSecondReview(unittest.TestCase):
+    """The review of #215 at 0b3bd1b: "after" must be the change's own build, and say so when nothing changed;
+    picture fetches on the floor are bounded; and the remarks."""
+
+    SHOW = {"setup": "npm ci", "build": "npm run build", "start": "npm run serve", "at": "http://127.0.0.1:3000", "pages": ["/"], "minutes": 3}
+
+    def test_the_app_is_built_in_each_round_before_it_is_started(self):
+        for when in ("before", "after"):
+            script = check_job.capture_script(self.SHOW, when)
+            self.assertLess(script.index("npm run build"), script.index("npm run serve"))
+            self.assertNotIn("npm ci", script)                   # setup fetches, once, with the network; build builds, each round, without
+        self.assertEqual(hoppers.shown_settings({"build": "npm run build", "start": "x", "at": "http://127.0.0.1:3000", "pages": ["/"]})["build"], "npm run build")
+
+    def test_a_file_setup_built_does_not_stand_in_for_the_changes_own(self):
+        # As the check job runs it (with the sandbox's paths here a folder of ours): setup builds out.txt from the default
+        # branch's index.html; the change goes in (tracked files swapped, setup's untracked out.txt left); the after
+        # round's build makes out.txt from the change's index.html. Without the build, out.txt would still be "before".
+        import subprocess
+        root = pathlib.Path(tempfile.mkdtemp())
+        work, nxt = root / "work", root / "next"
+        work.mkdir(); nxt.mkdir()
+        (work / "index.html").write_text("before")
+        (nxt / "index.html").write_text("after")
+        (root / "old.list").write_bytes(b"index.html\0")
+        (root / "new.list").write_bytes(b"index.html\0")
+        build = "cp index.html out.txt"
+        apply = check_job.APPLY.split(" && git apply")[0].replace("/old.list", str(root / "old.list")).replace("/new.list", str(root / "new.list")) \
+            .replace("-C /next", f"-C {nxt}").replace("-C /work", f"-C {work}")
+        for command in (build, apply, build):
+            subprocess.run(["bash", "-c", command], cwd=work, check=True)
+        self.assertEqual((work / "out.txt").read_text(), "after")
+
+    def test_pictures_the_same_before_and_after_are_said_so(self):
+        folder = pathlib.Path(tempfile.mkdtemp())
+        (folder / "before-1.png").write_bytes(png())
+        (folder / "after-1.png").write_bytes(png())
+        self.assertTrue(check_job.same_pictures(folder, ["before-1.png", "after-1.png"]))
+        (folder / "after-1.png").write_bytes(png(extra=b"!"))
+        self.assertFalse(check_job.same_pictures(folder, ["before-1.png", "after-1.png"]))
+        sha = hashlib.sha256(b"p").hexdigest()[:16]
+        seen = builder.verdict({**word("passed", "p"), "pictures": {"name": f"factory-pictures-1-{sha}", "files": ["before-1.png", "after-1.png"], "same": True}}, "p")
+        text = "\n".join(builder.picture_words(seen, {"GITHUB_RUN_ID": "5", "GITHUB_REPOSITORY": "example/shop"}))
+        self.assertIn("The pictures are the same before and after", text)
+        self.assertNotIn("They show what it looks like", text)
+        found = intake.built_words(text)["pictures"]
+        self.assertTrue(found["same"])
+        hub = type("H", (), {"get": lambda self, p: {"artifacts": [{"id": 1, "name": found["name"], "size_in_bytes": 10, "expired": False}]},
+                             "redirected": lambda self, p, most, seconds=90: zipped({"before-1.png": png(), "after-1.png": png()})})()
+        self.assertTrue(intake.pictures_of(hub, CFG, {"pictures": found})["words"].startswith(intake.PICTURES_SAME))
+
+    def test_a_round_whose_app_never_answered_has_no_pictures_and_says_so(self):
+        home = pathlib.Path(tempfile.mkdtemp())
+        (home / "home" / "shots").mkdir(parents=True)
+        (home / "home" / "shots" / "after-unanswered").write_bytes(b"")
+        (home / "home" / "shots" / "after-1.png").write_bytes(png())     # left by the app itself: not taken, so not kept
+        with mock.patch.object(check_job, "ROOT", home), mock.patch.object(check_job, "step", lambda *a, **k: (0, "")):
+            self.assertEqual(check_job.pictures({"show": self.SHOW}, "after"), [])
+        sha = hashlib.sha256(b"p").hexdigest()[:16]
+        seen = builder.verdict({**word("passed", "p"), "pictures": {"name": f"factory-pictures-1-{sha}", "files": [], "unanswered": ["after"]}}, "p")
+        text = "\n".join(builder.picture_words(seen, {"GITHUB_RUN_ID": "5", "GITHUB_REPOSITORY": "example/shop"}))
+        self.assertIn("No pictures after the change: the app did not answer at its address.", text)
+        self.assertIn("did not answer", intake.pictures_of(None, CFG, intake.built_words(text))["why"])
+
+    def test_two_attempts_on_the_same_patch_name_their_pictures_apart(self):
+        names = set()
+        for attempt in (1, 2):
+            with mock.patch.object(check_job, "collect", lambda when, count, into: [f"{when}-1.png"]), mock.patch.object(check_job, "same_pictures", lambda f, t: False):
+                found = check_job.check({**Taken.PLAN, "attempt": attempt}, "a patch", pathlib.Path("/nowhere"), {"RUNNER_ENVIRONMENT": "github-hosted"},
+                                        run=lambda c, **k: __import__("subprocess").CompletedProcess(c, 0, b"", b""), popen=Popen([(0, "")] * 6))
+            names.add(found["pictures"]["name"])
+        self.assertEqual(len(names), 2)
+
+    def test_the_floor_checks_each_pictures_size_as_well_as_its_header(self):
+        self.assertEqual(intake.open_pictures(zipped({"before-1.png": png(1281, 800)}), ["before-1.png"]), [])
+        self.assertEqual(intake.open_pictures(zipped({"before-1.png": png(1280, 801)}), ["before-1.png"]), [])
+        self.assertEqual(len(intake.open_pictures(zipped({"before-1.png": png(1280, 800)}), ["before-1.png"])), 1)
+
+    def test_two_fetches_at_once_on_the_floor_and_a_repeat_costs_nothing(self):
+        from factory import app, decide
+        sha = "b" * 16
+        body = builder.PICTURES_SAID.format(run=9, name=f"factory-pictures-1-{sha}", files="before-1.png,after-1.png", flags="")
+
+        class Hub:
+            def __init__(self):
+                self.asked = []
+
+            def get(self, path):
+                self.asked.append(path)
+                if path.startswith("issues/"):
+                    return {"number": 5, "user": {"id": 1}}
+                return {"artifacts": [{"id": 3, "name": f"factory-pictures-1-{sha}", "size_in_bytes": 10, "expired": False}]}
+
+            def redirected(self, path, most, seconds=90):
+                self.asked.append(path)
+                return zipped({"before-1.png": png(), "after-1.png": png()})
+        hub = Hub()
+        page = type("P", (), {"_built": lambda self, gh, n: [{"number": 6, "state": "open", "body": body}]})()
+        stub = type("S", (), {"_asking": lambda self, project: (page, hub, CFG, {"id": 1, "login": "alice"})})()
+        app.Projects.pictures_kept.clear()
+        taken = [app.Projects.PICTURES_AT_ONCE.acquire(blocking=False) for _ in range(2)]
+        try:
+            with self.assertRaises(decide.Refused) as said:
+                app.Projects.request_pictures(stub, "example/shop", 5)
+            self.assertIn("Try again in a moment", str(said.exception))
+        finally:
+            for held in taken:
+                if held:
+                    app.Projects.PICTURES_AT_ONCE.release()
+        first = app.Projects.request_pictures(stub, "example/shop", 5)
+        asked = len(hub.asked)
+        again = app.Projects.request_pictures(stub, "example/shop", 5)
+        self.assertEqual(first, again)
+        self.assertEqual(len(hub.asked), asked + 1)                   # only whose request it is was asked again
+        app.Projects.pictures_kept.clear()

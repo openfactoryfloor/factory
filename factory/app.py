@@ -1170,6 +1170,11 @@ class Projects:
             raise decide.Refused("GitHub could not be read just now. Try again in a moment.") from e
         return page, gh, cfg, me, talks, value
 
+    PICTURES_AT_ONCE = threading.BoundedSemaphore(2)      # picture fetches at once, for the whole of this copy of the floor
+    PICTURES_KEPT_SECONDS = 120                              # a fetched answer is held this long, by run and artifact
+    pictures_kept: dict = {}
+    pictures_lock = threading.Lock()
+
     def request_pictures(self, project: str, number: int) -> dict:
         """The pictures its own check took of the change built for the person's own request `number` (0.135.0), read
         with their own GitHub access: so on a private project only people GitHub lets read it see them."""
@@ -1181,7 +1186,26 @@ class Projects:
                 raise decide.Refused("That is not one of your requests.")
             built = [p for p in page._built(gh, number) if isinstance(p, dict)]
             newest = max(built, key=lambda p: (p.get("state") == "open", p.get("number") or 0), default=None)
-            return intake.pictures_of(gh, cfg, intake.built_words((newest or {}).get("body")))
+            words = intake.built_words((newest or {}).get("body"))
+            pics = words.get("pictures") or {}
+            key = (project, pics.get("run"), pics.get("name"), tuple(pics.get("files") or ()))
+            now = time.monotonic()
+            with Projects.pictures_lock:
+                held = Projects.pictures_kept.get(key)
+                if held and now - held[0] < Projects.PICTURES_KEPT_SECONDS:
+                    return held[1]                       # the same run's same pictures, asked again soon: nothing asked of GitHub
+            if not Projects.PICTURES_AT_ONCE.acquire(blocking=False):
+                raise decide.Refused("Pictures are being fetched for other people just now. Try again in a moment.")
+            try:
+                answer = intake.pictures_of(gh, cfg, words)
+            finally:
+                Projects.PICTURES_AT_ONCE.release()
+            if "pictures" in answer:
+                with Projects.pictures_lock:
+                    Projects.pictures_kept = {k: v for k, v in Projects.pictures_kept.items() if now - v[0] < Projects.PICTURES_KEPT_SECONDS}
+                    if len(Projects.pictures_kept) < 8:
+                        Projects.pictures_kept[key] = (now, answer)
+            return answer
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise CannotAnswer("GitHub could not be read just now. Try again in a moment.") from e
 

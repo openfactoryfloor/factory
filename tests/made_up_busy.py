@@ -14,7 +14,9 @@ from factory import review_gate
 import made_up_http as httperror
 
 SHOP = "example/shop"
-NOW = datetime.datetime.now(datetime.timezone.utc).replace(second=0, microsecond=0)      # the made-up times are all a while before now
+# The made-up project's own "now", fixed, so that no run of the tests depends on the hour or the day it is run at. The
+# floor's readings are told it (tests/test_read_what_changed.py, Floor.timed), moved on with the floor's own clock.
+NOW = datetime.datetime(2026, 3, 10, 12, 20, tzinfo=datetime.timezone.utc)
 BOT = "github-actions[bot]"
 RULES = """
 spec: factory/0.1

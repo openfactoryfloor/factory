@@ -232,6 +232,24 @@ class WhatAReadingCosts(unittest.TestCase):
         _, _, asked = floor.read()
         self.assertEqual([p for p in asked if p.startswith("actions/runs/") and "/jobs" in p], [f"actions/runs/{run['id']}/jobs?per_page=100"])
 
+    def test_an_unchanged_reading_across_the_turn_of_an_hour_costs_nothing(self):
+        # The lists asked with a time in them are asked from the start of the day: their addresses do not turn with the
+        # hour (in 0.145.0 they did, and every page of the week's runs was paid for again once an hour).
+        floor = Floor()
+        floor.at[0] = 1000 + 35 * 60 - 400                           # readings at 12:55:00 and 13:01:40 by the project's clock
+        floor.read()
+        paid, free, asked = floor.read()
+        self.assertEqual(paid, 0)
+        self.assertEqual(free, len(asked))
+
+    def test_across_midnight_only_the_new_days_addresses_are_paid_for(self):
+        floor = Floor()
+        floor.at[0] = 1000 + (11 * 60 + 35) * 60 - 400               # 23:55:00, then 00:01:40, by the project's clock
+        floor.read()
+        paid, _, asked = floor.read()
+        timed = [p for p in asked if p.startswith("actions/runs?") or p.startswith("issues?state=closed")]
+        self.assertTrue(0 < paid <= len(timed), (paid, timed))      # once a day: the new day's addresses, and nothing else
+
     def test_lists_asked_with_a_time_in_them_are_asked_at_an_address_that_stays(self):
         floor = Floor()
         _, _, first = floor.read()
@@ -427,6 +445,26 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
         floor.busy.runs.append({**floor.busy.runs[-1], "id": 5101, "run_number": 61, "event": "workflow_dispatch", "created_at": mb.at(2),
                                 "run_started_at": mb.at(2), "updated_at": mb.at(1)})      # somebody released it on GitHub
         self.refused(floor, "release", {"line": "api", **self.seen(floor)[1]}, "Nothing is held on that line on GitHub now")
+
+    def test_a_release_pressed_twice_is_started_once_and_a_later_hold_may_be_started(self):
+        # GitHub goes on listing the hold as held until the new run appears: a second press is refused in plain words.
+        floor = self.floor()
+        _, release = self.seen(floor)
+        self.press(floor, "release", {"line": "api", **release})
+        floor.at[0] += 3
+        with self.assertRaises(decide.Refused) as said:
+            self.press(floor, "release", {"line": "api", **release})
+        self.assertIn("so the release was not started again", str(said.exception))
+        self.assertEqual([w[1] for w in floor.wire.wrote], ["actions/workflows/deploy.yml/dispatches"])
+        # A later hold on the same line is its own: started at once.
+        floor.busy.runs.append({**floor.busy.runs[-1], "id": 5102, "run_number": 62, "head_sha": mb.sha(9102, 0), "created_at": mb.at(5),
+                                "run_started_at": mb.at(5), "updated_at": mb.at(4)})
+        floor.read(later=60)
+        floor.at[0] += 5
+        _, later = self.seen(floor)
+        self.assertNotEqual(later["held"]["when"], release["held"]["when"])
+        self.press(floor, "release", {"line": "api", **later})
+        self.assertEqual([w[1] for w in floor.wire.wrote], ["actions/workflows/deploy.yml/dispatches"] * 2)
 
     def test_release_with_nothing_said_of_what_was_shown_or_another_release_shown_is_refused(self):
         floor = self.floor()

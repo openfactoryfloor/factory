@@ -1113,19 +1113,28 @@ class Projects:
             raise decide.Refused("Which line?" if what == "release" else "Which change?" if of_change else "Which one?" if what == "unbin" else "Which request?")
         # A send-back is of one version: a new version may be sent back again at once.
         version = next((c.get("head") for c in report.get("open") or [] if c.get("number") == number), None) if what == "send-back" else None
-        mark = (project, "release", line) if what == "release" else (project, what, number, version) if version else (project, what, number)
+        # (0.145.2) A release is of one hold: the hold shown (when the gate held it), so that a later hold on the line
+        # may be started at once, and the same one is not started twice while GitHub's list goes on saying "held".
+        held = asked.get("held") if what == "release" and isinstance(asked.get("held"), dict) else {}
+        if what == "release" and isinstance(held.get("when"), str):
+            version = held["when"]
+        mark = (project, "release", line, version) if what == "release" and version else (project, "release", line) if what == "release" \
+            else (project, what, number, version) if version else (project, what, number)
         # The reading this is checked against is a few minutes old, and goes on saying "held" or "waiting" after
         # the thing was asked for. Asked once, it is not asked again until GitHub has had time to show it:
         # whether or not GitHub's answer came back.
         before = self.asked.get(mark)
         ago = self.clock() - before if before is not None else self.histories[project].asked_ago(what, mark[2], head=version)      # the note outlives a restart
         if ago is not None and 0 <= ago < ASKED_SECONDS:
+            if what == "release":
+                raise decide.Refused(f"This was already asked for from here {max(1, round(ago / 60))} minute(s) ago, so the release was not started again. "
+                                     "GitHub goes on showing it as held until its new run appears: give it a few minutes, then read the project again.")
             raise decide.Refused(f"This was already asked for from here {max(1, round(ago / 60))} minute(s) ago. Give GitHub a few minutes, "
                                  "then read the project again; look on GitHub if it has not moved.")
         try:
             if what == "release":
                 done = decide.release_held(gh, cfg, report, mark[2], self.opener, shown=asked.get("held"))      # (0.145.0) what the person was shown
-                note = {"line": done["line"], "step": "asked_release", "carries": done["carries"]}
+                note = {"line": done["line"], "step": "asked_release", "carries": done["carries"], **({"head": version} if version else {})}
             elif what == "unbin":
                 done = decide.out_of_the_bin(gh, cfg, report, number, self.opener)
                 note = {"item": number, "step": "asked_unbin", "change" if done["change"] else "request": number}
@@ -1159,7 +1168,7 @@ class Projects:
             self.asked[mark] = self.clock()          # and it is not sent again in a hurry,
             when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             in_bin = next((i for i in ((report.get("hoppers") or {}).get("bin") or {}).get("items") or [] if i.get("number") == number), {}) if what == "unbin" else {}
-            unsure = {"line": line, "step": "asked_release", "carries": []} if what == "release" \
+            unsure = {"line": line, "step": "asked_release", "carries": [], **({"head": version} if version else {})} if what == "release" \
                 else {"item": number, "step": "asked_unbin", "change" if in_bin.get("change") else "request": number} if what == "unbin" \
                 else {"request": number, "step": "go_ahead"} if not of_change \
                 else {"change": number, "step": {"merge": "asked_merge", "send-back": "asked_send_back", "bin": "asked_bin"}[what], **({"head": version} if version else {})}

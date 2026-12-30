@@ -551,12 +551,14 @@ def run_minutes(gh, cfg: dict, since: str, pulls: list[dict], now: datetime.date
 
 
 def run_spans(since: str, now: datetime.datetime | None = None) -> list[str]:
-    """(0.145.0) The days' runs, asked in two spans whose addresses stay the same all day or all hour: today's (from
+    """(0.145.0) The days' runs, asked in two spans whose addresses stay the same all day: today's (from
     midnight), and the days before (from `since`'s hour to just before midnight). The second changes only when an
     old run is run again, so it is almost always answered "not modified", which costs nothing; asked as one span
-    from `since` to the second, the address was new at every reading and every page of it was paid for. Newest
+    from `since` to the second, the address was new at every reading and every page of it was paid for. (0.145.2:
+    the days before are asked from the start of `since`'s day, not its hour: from the hour, the address was new at
+    every turn of the hour, and every page of the days before was paid for again then, with nothing changed.) Newest
     first, as GitHub lists runs. Runs begun before `since` itself are left out where they are read."""
-    hour = since[:13] + ":00:00Z"
+    hour = since[:10] + "T00:00:00Z"
     today = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT00:00:00Z")
     if hour >= today:
         return [f"%3E%3D{hour}"]

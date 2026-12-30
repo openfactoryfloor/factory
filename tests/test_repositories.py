@@ -81,6 +81,28 @@ class OnAListedFloor(unittest.TestCase):
             said = self.floor.ask(self.mine, "/api/v1/repositories")
         self.assertEqual([f for _, f, _ in rows(said)], ["here", "here", "unchecked", "unchecked"])
 
+    def test_look_again_with_an_older_door_ask_does_not_read_the_store_again_within_a_minute(self):
+        # (scan of #230) the door's own ask is 60-300 seconds old: the minute is counted from when the listing was worked out
+        reads = []
+        serving = self.floor.copy.signins.serving
+        real = serving.has
+        serving.has = lambda name: (reads.append(name), real(name))[1]
+        self.addCleanup(setattr, serving, "has", real)
+        self.floor.later(120)                                                    # the door's ask (at sign-in) is now two minutes old
+        first = self.floor.ask(self.mine, "/api/v1/repositories?again=1")
+        self.assertEqual(first[0], 200)
+        self.assertGreaterEqual(first[1]["as_of"], 120)                         # its data's age is what is said
+        read = len(reads)
+        self.assertGreater(read, 0)
+        for _ in range(5):
+            self.floor.later(5)
+            said = self.floor.ask(self.mine, "/api/v1/repositories?again=1")
+            self.assertEqual(said[0], 200)
+        self.assertEqual(len(reads), read)                                       # not read again within the minute
+        self.floor.later(app.LISTING_AGAIN_SECONDS)
+        self.floor.ask(self.mine, "/api/v1/repositories?again=1")
+        self.assertGreater(len(reads), read)                                     # and again once it has passed
+
     def test_github_not_answering_is_said_and_not_kept(self):
         self.floor.later(app.KEPT_SECONDS + 1)                                   # the door's ask is old: asked afresh
         self.floor.gh.fail = 500

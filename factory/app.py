@@ -1537,7 +1537,7 @@ class Floors:
         # could not tell (None: it could), and why.
         self.reach_count, self.reach_asks, self.reach_going, self.reach_failed, self.reach_failed_why = threading.Lock(), 0, False, None, ""
         # (0.144.0) THE REPOSITORIES LISTING (`available`): `listing_reach` is factory.reach, handed over by SignIns on any
-        # floor that signs people in, for the listing alone. `listing_held`: (when, the answer), kept LISTING_SECONDS
+        # floor that signs people in, for the listing alone. `listing_held`: (when it was worked out here, when its data was asked of GitHub, the answer), kept LISTING_SECONDS from the first
         # in this memory only; `listing_hub`: the fixed list's own hub for it (a listed floor uses the door's, `_reach`).
         self.listing_reach, self.listing_held, self.listing_hub, self.listing_lock = None, None, None, threading.Lock()
         # What this server serves (served.Fixed: the projects given at start), handed over by SignIns. Floors made
@@ -1993,9 +1993,11 @@ class Floors:
             raise NotFound("repositories")
         with self.listing_lock:
             held = self.listing_held
-            age = self.clock() - held[0] if held is not None else None
-            if held is not None and 0 <= age < (LISTING_AGAIN_SECONDS if again else LISTING_SECONDS):
-                return {**held[1], "as_of": int(age)}
+            # Both limits are held to when the answer was worked out HERE (held[0]), never to its data's age: on a listed
+            # floor the data is the door's own ask, up to KEPT_SECONDS old, and "Look again" must not read the store's
+            # list again on every press while it is (scan of #230). The data's age (held[1]) is only what is said.
+            if held is not None and 0 <= self.clock() - held[0] < (LISTING_AGAIN_SECONDS if again else LISTING_SECONDS):
+                return {**held[2], "as_of": max(0, int(self.clock() - held[1]))}
             reach = self.listing_reach
             if self.listed:
                 hint, _ = self._reach()                  # (CannotAnswer passes)
@@ -2038,7 +2040,7 @@ class Floors:
                     "kind": "records" if self.listed else "list",
                     "installations": [{"account": one.account, "selected": bool(one.selected), "count": one.count, **({"settings": one.settings} if one.settings else {})}
                                       for one in seats]}
-            self.listing_held = (made, body)
+            self.listing_held = (self.clock(), made, body)
             return {**body, "as_of": max(0, int(self.clock() - made))}
 
     def _none_here(self) -> None:

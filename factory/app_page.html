@@ -314,6 +314,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .pick-option[hidden] { display: none; }
   /* (0.144.0) with no project chosen, the foot of the menu says nothing about the project that was last on show */
   body.no-project :is(#who, #reading-line, #where-asof) { display: none !important; }
+  .s-card .s-where { display: block; margin-top: 4px; font: 400 12px var(--mono); color: var(--soft); overflow-wrap: anywhere; }
   .s-card a.s-go { display: inline-block; background: var(--accent); color: var(--card); border-radius: 6px; padding: 6px 14px; font-weight: 600; text-decoration: none; margin-top: 8px; }
   .s-steps { list-style: none; counter-reset: step; margin: 0; padding: 0; } .s-steps > li { counter-increment: step; position: relative; padding: 2px 0 16px 40px; }
   .s-steps > li:last-child { padding-bottom: 0; } .s-steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 26px; height: 26px; box-sizing: border-box; border-radius: 50%;
@@ -4427,7 +4428,10 @@ function sectionSetup() {
   const steps = el("ol", "s-steps"), guide = linkOf(repos && repos.guide, "https://");
   if (go) {
     const a = el("a", "s-go", "Set it up"); a.href = go; a.rel = "noopener noreferrer";
-    steps.append(step("Press “Set it up”", "On your account's page you choose how much runs by itself, and one change is opened in " + name + " with the factory's files.", a),
+    // (0.144.1) where it goes, said before the person leaves: the account service's own host, from the floor's setting
+    let host = ""; try { host = new URL(go).host; } catch (e) { host = ""; }
+    const there = add(el("div"), a, host ? el("small", "s-where", "Goes to " + host) : null);
+    steps.append(step("Press “Set it up”", "On your account's page you choose how much runs by itself, and one change is opened in " + name + " with the factory's files.", there),
       step("Merge that change", records ? "The floor, requests and the rest of the menu appear here once it is merged." : "Then whoever runs this floor adds " + name + " to its list of projects."));
   } else {
     const a = guide ? el("a", null, "Read the setup guide") : null;

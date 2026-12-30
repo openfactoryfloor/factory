@@ -1896,11 +1896,14 @@ class Floors:
     # questions (factory.reach), asked with THIS person's token, kept LISTING_SECONDS in this memory for this person
     # alone, never on disk, never shared. FOR SHOWING ONLY: every action on a listed repository asks GitHub afresh,
     # as it always did; a repository that left their reach inside the ten minutes may still be named to them.
-    #   - On a floor given a fixed list it NEVER touches the door: it asks with a hub of its own (`listing_hub`), keeps
-    #     its own answer, and never calls `_reach` (which lets go of floors, `known` and `refused`). Who is let in to
-    #     a project is decided exactly as before. Whether a repository is on the list is the list itself (no I/O).
-    #   - On a listed floor it takes the door's own ask (`_reach`, kept KEPT_SECONDS: no second ask of GitHub), and
-    #     reads the store's list for at most LISTING_CHECKED repositories (one read each; the rest "unchecked").
+    #   - On a floor given a fixed list the door is exactly as it was: the listing asks with a hub of its own
+    #     (`listing_hub`), keeps its own answer, and never calls `_reach` (which lets go of floors, `known` and
+    #     `refused`). Whether a repository is on the list is the list itself (no I/O).
+    #   - On a listed floor the door's own ask may also be started by the listing (`_reach`, kept KEPT_SECONDS: the
+    #     same ask the projects page starts, no second ask of GitHub, and it can only narrow what the door holds).
+    #     It reads the store's list for at most LISTING_CHECKED repositories (one read each; the rest "unchecked").
+    #   - The listing's own client, kept answer and lock are named here, where they are made, and in `renew` alone
+    #     (tests/test_reach.py, ListingIsApart).
     def available(self) -> dict:
         """{"you": the person's login, "accounts": the accounts the app is installed on that GitHub lists for them,
         "repositories": [{"id": OWNER/REPO as GitHub gives it, "public", "pushed" (when GitHub says it was last pushed to, where it says), "factory": "here" (served here; "project" is
@@ -3876,7 +3879,8 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         from . import reach as reaching                  # noqa: PLC0415
     if args.sign_in:
         # (0.144.0, on Edd's word of 30 Dec 2026) The same, for the repositories listing alone (Floors.available), on
-        # any floor that signs people in: never handed to a fixed list's door, which is exactly as it was. Never on a
+        # any floor that signs people in: never handed to a fixed list's door, which is exactly as it was (on a listed
+        # floor the listing may also start the door's own ask, which can only narrow). Never on a
         # floor that signs nobody in (tests/test_reach.py: the one line in factory/ that loads it for the listing).
         from . import reach as listing                   # noqa: PLC0415
     history, staying, places, later = None, None, None, []

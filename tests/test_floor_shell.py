@@ -501,6 +501,7 @@ console.log(JSON.stringify({there, after, docs, gone}));""", **EVERY, floors=flo
         self.assertEqual(t["head"], ["example / blog", "Set up the factory", "This project has no factory yet. Setting one up takes about a minute, and nothing changes in the project until you merge the one change that adds it."])
         self.assertEqual((t["section"], t["pushed"][-1]), ("setup", "#example/blog/setup"))      # an address of its own, naming no project
         self.assertEqual(t["link"], "https://account.example.com/setup?repository=example%2Fblog")    # handed over, the repository a hint only
+        self.assertIn("Goes to account.example.com", t["text"])                              # where it goes, said before the person leaves
         self.assertTrue(t["noProject"])
         self.assertEqual(out["after"], {"org": "northgate", "project": "Choose a project", "menu": ["northgate", "All projects"], "section": "home", "bare": None})
         self.assertEqual(out["docs"], {"org": "northgate", "project": "docs", "section": "setup"})      # another with no factory: both follow again

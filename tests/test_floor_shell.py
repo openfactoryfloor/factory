@@ -378,16 +378,19 @@ console.log(JSON.stringify({on, text: els.panel.text(), buttons: els.panel.all()
         self.assertEqual(out["buttons"], 0)
 
     def test_all_projects_shows_each_of_the_organisations_projects_from_what_the_server_held(self):
-        floors = [{"id": "example/shop"}, {"id": "example/blog", "summary": {"merge": 2, "review": 1, "held": 0, "building": 1, "last": "2026-01-16T11:00:00Z"}},
+        floors = [{"id": "example/shop"}, {"id": "example/blog", "summary": {"merge": 2, "review": 1, "held": 0, "building": 1, "last": "2026-01-16T11:00:00Z", "as_of": "2026-01-16T12:00:00Z"}},
                   {"id": "example/docs", "summary": {"merge": 0, "review": 0, "held": 0, "building": 0, "last": None}}, {"id": "example/new"}, {"id": "other/site", "summary": {"merge": 5, "review": 0, "held": 0, "building": 0}}]
         out = run_node("""showSection("home"); const head = els.panel.all().find(n => n.className === "s-head").children.map(n => n.textContent);
 const rows = els.panel.all().filter(n => n.className === "s-row").map(r => [r.children[0].text(), r.children[1].text()]);
 const buttons = els.panel.all().filter(n => n.tag === "button"); buttons[1].click(); buttons[0].click();
 console.log(JSON.stringify({head, rows, gone, section, pushed}));""", **EVERY, floors=floors, me={"login": "Example"})
-        self.assertEqual(out["head"], ["Your own repositories", "example (you)", "4 projects. 6 things are waiting for you."])
+        self.assertEqual(out["head"], ["Your own repositories", "example (you)", "4 projects. 6 things are waiting for a person."])      # for any person: not "you"
         self.assertEqual([r[0].split(" ")[0] for r in out["rows"]], ["shop", "blog", "docs", "new"])          # only this organisation's: not other/site
-        self.assertEqual(out["rows"][1][1], "2 to merge 1 needs your review 1 being built")
-        self.assertEqual(out["rows"][2], ["docs read, no activity in these days", "Nothing waiting"])
+        self.assertTrue(out["rows"][1][0].endswith(" ago"), out["rows"][1][0])                 # how old its counts are
+        self.assertIn("· read ", out["rows"][1][0])
+        self.assertTrue(out["rows"][1][1].startswith("2 to merge 1 needs a person's review 1 being built these counts are from "), out["rows"][1][1])
+        self.assertTrue(out["rows"][1][1].endswith(" ago: open it to read again"), out["rows"][1][1])     # older than a day: said plainly
+        self.assertEqual(out["rows"][2], ["docs no activity in these days", "Nothing waiting"])
         self.assertEqual(out["rows"][3], ["new not read here yet", "Not read yet"])
         self.assertEqual(out["gone"], ["example/blog"])                                       # another project: its own floor
         self.assertEqual(out["section"], "floor")                                             # the one on show: its floor section

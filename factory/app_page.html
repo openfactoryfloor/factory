@@ -52,7 +52,6 @@
       --sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color-scheme: dark;
     }
   }
-.pictures figure{margin:8px 0}.pictures img{max-width:100%;height:auto;border:1px solid #8884}
 </style>
 <script>
 "use strict";
@@ -772,6 +771,7 @@ function showAsk() {
             const bytes = Uint8Array.from(atob(p.png), c => c.charCodeAt(0));
             if (bytes.length < 8 || bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) continue;      // PNG, or nothing
             const img = el("img"); img.src = "data:image/png;base64," + p.png;      // (the page's own rules let images in only so)
+            img.style.maxWidth = "100%"; img.style.height = "auto";
             img.alt = (p.when === "before" ? "Before the change" : "After the change") + (p.page ? ", " + p.page : "");
             box.append(add(el("figure"), img, el("figcaption", "quiet", img.alt)));
           }

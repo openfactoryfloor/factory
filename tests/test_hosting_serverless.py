@@ -2072,6 +2072,77 @@ class MeasuringReadings(unittest.TestCase):
             run(Cloud(), "create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", "--measure-readings", "on")
 
 
+class TheListingsLinks(unittest.TestCase):
+    """`update NAME --app-slug SLUG | --no-app-slug` and `--account ADDRESS | --no-account` (FACTORY_APP_SLUG,
+    FACTORY_ACCOUNT, from 0.144.0): for floors named, never at create or for --all; each held to the app's own form;
+    an empty value takes it away; shown by `list`; held by every other change; nothing else changed or said."""
+
+    SLUG, PAGE = "factory-floor", "https://account.example.com/setup"
+
+    def test_each_is_set_and_taken_away_for_one_floor_and_list_says_so(self):
+        cloud = Cloud().function(FACTORY_SIGN_IN_SECRET_FROM=SECRET)
+        before = dict(env_of(cloud))
+        code, said = run(cloud, "update", "shop", "--app-slug", self.SLUG, "--account", self.PAGE)
+        self.assertEqual((code, did(cloud)), (0, ["lambda update-function-configuration"]), said)
+        self.assertEqual(env_of(cloud), {**before, "FACTORY_APP_SLUG": self.SLUG, "FACTORY_ACCOUNT": self.PAGE})     # those two, and nothing else changed
+        self.assertIn("https://github.com/apps/factory-floor/installations/new", said)
+        self.assertIn("hands over to " + self.PAGE, said)
+        for value in before.values():
+            if len(value) > 3:
+                self.assertNotIn(value, said)                                            # no other setting's value is said
+        self.assertIn("FACTORY_APP_SLUG", tool.SETTINGS)
+        self.assertIn("FACTORY_ACCOUNT", tool.SETTINGS)                                  # so later updates are not refused
+        line = " ".join(next(l for l in run(cloud, "list")[1].splitlines() if l.startswith("shop")).split())
+        self.assertIn("app factory-floor", line)
+        self.assertIn("sets up at " + self.PAGE, line)
+        code, said = run(cloud, "update", "shop", "--decide", "on")
+        self.assertEqual((code, env_of(cloud)["FACTORY_APP_SLUG"], env_of(cloud)["FACTORY_ACCOUNT"]), (0, self.SLUG, self.PAGE), said)      # every other change keeps them
+        for argv in (("--no-app-slug",), ("--app-slug", "")):
+            run(cloud, "update", "shop", "--app-slug", self.SLUG)
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual(code, 0, said)
+            self.assertNotIn("FACTORY_APP_SLUG", env_of(cloud))
+            self.assertIn("a plain sentence, with no link", said)
+        for argv in (("--no-account",), ("--account", "")):
+            run(cloud, "update", "shop", "--account", self.PAGE)
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual(code, 0, said)
+            self.assertNotIn("FACTORY_ACCOUNT", env_of(cloud))
+        self.assertNotIn("sets up at", run(cloud, "list")[1])
+
+    def test_anything_the_app_would_refuse_is_refused_before_anything_is_touched(self):
+        for argv, words in ((("--app-slug", "Factory Floor"), "--app-slug takes"), (("--app-slug=-x",), "--app-slug takes"), (("--app-slug", "a" * 101), "--app-slug takes"),
+                            (("--account", "http://account.example.com/"), "--account takes"), (("--account", self.PAGE + "?x=1"), "--account takes"),
+                            (("--account", self.PAGE + "#x"), "--account takes"), (("--account", "https://u@account.example.com/"), "--account takes")):
+            cloud = Cloud().function()
+            code, said = run(cloud, "update", "shop", *argv)
+            self.assertEqual((code, cloud.did), (2, []), argv)
+            self.assertIn(words, said)
+            self.assertIn("Nothing was changed", said)
+        cloud = Cloud().function()
+        for argv, words in ((("--app-slug", self.SLUG), "slug is set or taken away for floors you name, never for --all."),
+                            (("--account", self.PAGE), "setup page is set or taken away for floors you name, never for --all.")):
+            code, said = run(cloud, "update", "--all", *argv)
+            self.assertEqual((code, cloud.did), (2, []))
+            self.assertIn(words, said)
+        for flag in ("--app-slug", "--account"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                run(Cloud(), "create", "shop", "--repo", "example/shop", "--client-id", "Iv23abcdefgh", flag, "x")
+
+    def test_the_tools_rules_are_the_apps(self):
+        from factory import app
+        for slug in ("factory-floor", "a", "a1-b2", "", "-a", "a-", "a--b", "A", "a_b", "a" * 100, "a" * 101, "a/b"):
+            app_takes = bool(slug) and len(slug) <= 100 and bool(app.APP_SLUG.fullmatch(slug))
+            self.assertEqual(tool.slug_fits(slug), app_takes, slug)
+        for address in (self.PAGE, "https://account.example.com", "https://account.example.com/setup?x", self.PAGE + "#", "http://a.example.com/", "https://", "https://a b.example.com/",
+                        "https://u:p@a.example.com/", "https://a.example.com:x/", "https://a.example.com/" + "x" * 500, "https://a.example.com/\\x"):
+            try:
+                app_takes = bool(app.account_page(address))
+            except ValueError:
+                app_takes = False
+            self.assertEqual(tool.account_fits(address), app_takes, address)
+
+
 class BuilderCommits(unittest.TestCase):
     """`--builder-commits` (FACTORY_BUILDER_COMMITS, 0.127.2): the builder commits a floor's Request page may trust. Checked
     by the app's own rule before anything is changed, shown by `list`, and held by every other change."""

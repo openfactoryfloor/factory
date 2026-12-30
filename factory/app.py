@@ -135,6 +135,10 @@ MORE = "Show more projects"      # the page's button for the listing's next page
 PAGE_PROJECTS = 50               # projects the person is let in to, found (app.PAGE is the page itself)
 PAGE_EXAMINED = 300              # repositories looked at: one read of the store's list for each (served.Listed keeps each five seconds)
 PAGE_ASKED = 100                 # projects asked about with the person's own access (`_let_in`: one question to GitHub each, unless kept)
+# (0.144.0) The repositories listing (Floors.available): how long one person's is kept, and on a listed floor how many
+# repositories' records it reads at most (one read of the store's list each; served.Listed keeps each five seconds).
+LISTING_SECONDS = 600
+LISTING_CHECKED = 300
 SIGN_IN_ROUNDS = 3               # at sign-in, pages walked at most to find ONE project the person is let in to (Floors._door_listed)
 NONE_SECONDS = 5                 # listed: a sign-out on "none" rests on a walk of every candidate begun at most this long before (served.CACHE_SECONDS: the list's own memory)
 FLOORS_KEPT = 200                # listed: a person's floors kept at most, the least recently used let go first (they are made again when wanted)
@@ -295,7 +299,9 @@ class BadCursor(Exception):
 # GitHub's list was cut (reach.Reach.more); whether it was asked afresh before a possible sign-out; a short digest of
 # the whole list (a page's `next` names it, so that a place in one list is never taken as a place in another); and
 # each candidate's place, by its name in small letters.
-Hint = collections.namedtuple("Hint", "when candidates cut fresh digest index")
+# (0.144.0) And the accounts the app is installed on that GitHub lists for the person (reach.Reach.accounts): for the
+# repositories listing alone (Floors.available), never for the door.
+Hint = collections.namedtuple("Hint", "when candidates cut fresh digest index accounts", defaults=((),))
 
 
 NO_ACCESS = "GitHub no longer lets you in to any project here, so you have been signed out."
@@ -324,6 +330,31 @@ def setup_guide(address: str) -> str:
     except ValueError:
         raise ValueError(address) from None
     if found.scheme != "https" or not found.hostname or "@" in found.netloc:
+        raise ValueError(address)
+    return address
+
+
+# (0.144.0) The floor's GitHub App, by its slug (FACTORY_APP_SLUG): GitHub's own pattern, and used for one link alone,
+# `install_page`. And the account service's setup page (FACTORY_ACCOUNT): https, one host, no query or fragment, the
+# repository added only as a hint (`?repository=OWNER/REPO`, by the page): the account service checks everything itself.
+APP_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+def install_page(slug: str) -> str:
+    """GitHub's page for installing the app on another account: the one link the slug is used for."""
+    if len(slug) > 100 or not APP_SLUG.fullmatch(slug):
+        raise ValueError(slug)
+    return f"https://github.com/apps/{slug}/installations/new"
+
+
+def account_page(address: str) -> str:
+    """FACTORY_ACCOUNT as given, or "" when none is: checked as the setup guide's address is (`setup_guide`), and with
+    no query or fragment either (the page adds the repository as the query). ValueError otherwise."""
+    if not address:
+        return ""
+    setup_guide(address)
+    found = urllib.parse.urlsplit(address)
+    if found.query or found.fragment or "?" in address or "#" in address:
         raise ValueError(address)
     return address
 
@@ -1432,6 +1463,10 @@ class Floors:
         # Asks of `reaching` begun, and whether one is under way (under `reach_count`); the number of the last if it
         # could not tell (None: it could), and why.
         self.reach_count, self.reach_asks, self.reach_going, self.reach_failed, self.reach_failed_why = threading.Lock(), 0, False, None, ""
+        # (0.144.0) THE REPOSITORIES LISTING (`available`): `listing_reach` is factory.reach, handed over by SignIns on any
+        # floor that signs people in, for the listing alone. `listing_held`: (when, the answer), kept LISTING_SECONDS
+        # in this memory only; `listing_hub`: the fixed list's own hub for it (a listed floor uses the door's, `_reach`).
+        self.listing_reach, self.listing_held, self.listing_hub, self.listing_lock = None, None, None, threading.Lock()
         # What this server serves (served.Fixed: the projects given at start), handed over by SignIns. Floors made
         # without it (a maker of the caller's own, as in the tests) serve exactly the floors they were given.
         self._serving, self._given = serving, None
@@ -1511,6 +1546,8 @@ class Floors:
                 floor.renew(token)
             if self.user_hub is not None:                # (listed: the hub that asks which projects the person can reach)
                 self.user_hub.token = token
+            if self.listing_hub is not None:             # (the fixed list's hub for the repositories listing)
+                self.listing_hub.token = token
 
     def _let_in(self, project: str) -> bool | None:
         """Does GitHub let this person in to this project now? True, False, or None when it cannot be known."""
@@ -1676,7 +1713,7 @@ class Floors:
             candidates = tuple(found.candidates)
             said = "\n".join(f"{one.name}\t{one.repo}\t{int(one.public)}" for one in candidates) + ("\n+" if found.more else "")
             index = {one.name.lower(): n for n, one in enumerate(candidates)}      # (reach.reachable gives each name once, whatever its capitals)
-            self.reached = Hint(self.clock(), candidates, bool(found.more), bool(fresh), hashlib.sha256(said.encode()).hexdigest()[:12], index)
+            self.reached = Hint(self.clock(), candidates, bool(found.more), bool(fresh), hashlib.sha256(said.encode()).hexdigest()[:12], index, tuple(found.accounts))
             self.reach_failed = None
             # What is held for projects no longer among them is let go: such a project is answered as one never let
             # in (`floor`) until it is a candidate again. (Whatever its capitals: a record put again in other capitals
@@ -1852,6 +1889,70 @@ class Floors:
             return "not_allowed"
         verdict = self._let_in(entry.id)
         return "" if verdict is True else "not_allowed" if verdict is False else "unchecked"
+
+    # THE REPOSITORIES LISTING (0.144.0, on Edd's word of 30 Dec 2026: "all the other repositories available ... even if
+    # they haven't had the Factory installed yet"). What this person can reach where the floor's GitHub App is
+    # installed, set up here or not, for the pickers and "All projects": GitHub's own answer to the two /user
+    # questions (factory.reach), asked with THIS person's token, kept LISTING_SECONDS in this memory for this person
+    # alone, never on disk, never shared. FOR SHOWING ONLY: every action on a listed repository asks GitHub afresh,
+    # as it always did; a repository that left their reach inside the ten minutes may still be named to them.
+    #   - On a floor given a fixed list it NEVER touches the door: it asks with a hub of its own (`listing_hub`), keeps
+    #     its own answer, and never calls `_reach` (which lets go of floors, `known` and `refused`). Who is let in to
+    #     a project is decided exactly as before. Whether a repository is on the list is the list itself (no I/O).
+    #   - On a listed floor it takes the door's own ask (`_reach`, kept KEPT_SECONDS: no second ask of GitHub), and
+    #     reads the store's list for at most LISTING_CHECKED repositories (one read each; the rest "unchecked").
+    def available(self) -> dict:
+        """{"you": the person's login, "accounts": the accounts the app is installed on that GitHub lists for them,
+        "repositories": [{"id": OWNER/REPO as GitHub gives it, "public", "pushed" (when GitHub says it was last pushed to, where it says), "factory": "here" (served here; "project" is
+        then its name here), "none" (not served here), "not_listed" (a fixed list's: not on this floor's list) or
+        "unchecked" (past LISTING_CHECKED)}], "more": GitHub's list was cut, "kind": "list" or "records"}.
+        NotFound when this floor does not list (no `listing_reach`); CannotAnswer when GitHub or the list cannot say."""
+        if self.listing_reach is None:
+            raise NotFound("repositories")
+        with self.listing_lock:
+            held = self.listing_held
+            if held is not None and 0 <= self.clock() - held[0] < LISTING_SECONDS:
+                return held[1]
+            reach = self.listing_reach
+            if self.listed:
+                hint, _ = self._reach()                  # (CannotAnswer passes)
+                candidates, more, accounts = hint.candidates, hint.cut, hint.accounts
+            else:
+                with self.making:                        # (made once, under the lock a renewal takes, so it has the token held now)
+                    if self.listing_hub is None:
+                        self.listing_hub = reach.UserHub(self.token, opener=Renewing(kept.Keepalive(), self))
+                    hub = self.listing_hub
+                try:
+                    found = reach.reachable(hub)
+                except reach.Unknown as e:
+                    raise CannotAnswer(str(e)) from e
+                candidates, more, accounts = found.candidates, found.more, found.accounts
+            rows = []
+            if self.listed:
+                for n, one in enumerate(candidates):
+                    if n >= LISTING_CHECKED:
+                        rows.append({"id": one.name, "public": one.public, "factory": "unchecked", **({"pushed": one.pushed} if one.pushed else {})})
+                        continue
+                    try:
+                        entry = reach.served_entry(one, self._serving)      # one read of the store's list
+                    except served.Unavailable as e:
+                        raise CannotAnswer(str(e)) from e
+                    rows.append({"id": one.name, "public": one.public, "factory": "here", "project": entry.id} if entry is not None
+                                else {"id": one.name, "public": one.public, "factory": "none"})
+                    if one.pushed:
+                        rows[-1]["pushed"] = one.pushed
+            else:
+                given = {name.lower(): name for name in every_one(self.serving)}      # A WALK (the fixed list itself: no I/O)
+                for one in candidates:
+                    name = given.get(one.name.lower())
+                    rows.append({"id": one.name, "public": one.public, "factory": "here", "project": name} if name
+                                else {"id": one.name, "public": one.public, "factory": "not_listed"})
+                    if one.pushed:
+                        rows[-1]["pushed"] = one.pushed
+            body = {"you": (self.login() or {}).get("login"), "accounts": list(accounts), "repositories": rows, "more": bool(more),
+                    "kind": "records" if self.listed else "list"}
+            self.listing_held = (self.clock(), body)
+            return body
 
     def _none_here(self) -> None:
         """(Listed.) A definite answer that nothing here is open to this person: the session is ended (`closer`), and
@@ -2101,9 +2202,11 @@ def history(report: dict) -> dict:
             "kept": False}
 
 
-def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE) -> tuple[int, dict]:
+def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE, offers: dict | None = None) -> tuple[int, dict]:
     """(status, body) for a GET of an API path. Every route asks who is asking first. `guide`: the setup guide's
-    address, handed to the page when a project is not set up yet (NotSetUp)."""
+    address, handed to the page when a project is not set up yet (NotSetUp). `offers`: what the repositories listing
+    is sent with, from the floor's own settings (`connect`: GitHub's page to install the app on another account;
+    `set_up`: the account service's setup page), each only where set."""
     asker = who(headers)
     if LOOK not in asker["may"]:
         return 403, {"error": "You may not look at this."}
@@ -2113,6 +2216,17 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE) -> 
         me = (projects.login() or {}) if asker["where"] == "local" else {}      # on your own machine, you are whoever the GitHub access is
         return 200, {**asker, "login": asker["login"] or me.get("login"), "name": me.get("name"), "factory_version": __version__,
                      "read_only": not getattr(projects, "deciding", False)}
+    if path == "/api/v1/repositories":
+        # (0.144.0) What this person can reach where the floor's GitHub App is installed, set up here or not: only on
+        # a floor that signs people in (Floors.available). Anywhere else there is no such thing here.
+        if not isinstance(projects, Floors) or projects.listing_reach is None:
+            return 404, {"error": "This floor does not list repositories: it signs nobody in."}
+        try:
+            return 200, {**projects.available(), "guide": guide, **(offers or {})}
+        except SignedOut as e:
+            return 401, {"error": str(e), "sign_in": True, "ended": e.ended}
+        except CannotAnswer as e:
+            return 503, {"error": str(e)}
     if path == "/api/v1/projects":
         # Behind a sign-in: only the projects this person is let in to, each with what they may do there (Floors).
         try:
@@ -2322,13 +2436,16 @@ class SignIns:
     is kept anywhere but here, in memory."""
 
     def __init__(self, client_id: str, project, deciding: bool = False, opener=signin.straight, clock=time.time, make=None, let_in: str = "", standing=None, history=None,
-                 secret: str = "", address: str = "", staying=None, serving=None, listed: bool = False, reaching=None):
+                 secret: str = "", address: str = "", staying=None, serving=None, listed: bool = False, reaching=None, listing=None):
         # The clock is the wall's: a session's hours pass while the machine sleeps too.
         self.client_id, self.deciding, self.opener, self.clock = client_id, deciding, opener, clock
         # A LISTED FLOOR (`listed`): its projects are records in the store (`serving`, a served.Listed), added and
         # removed while it runs, and none is given at start. It has no first project: `project` is None, `projects`
         # is empty, `room` is None, and the door is each person's own (Floors.door, with `reaching`: factory.reach).
         self.listed, self.reaching = bool(listed), reaching
+        # (0.144.0) `listing`: factory.reach for the repositories listing alone (Floors.available), on any floor that
+        # signs people in. Never the door's: on the fixed list `reaching` stays None and the door is as it was.
+        self.listing = listing
         if self.listed:
             if type(serving) is not served.Listed or reaching is None or standing is not None or (project if isinstance(project, str) else list(project)):
                 raise ValueError("A listed floor is given its list (served.Listed) and the way to ask GitHub what a person can reach, and no projects, and asks the door itself.")
@@ -2422,6 +2539,7 @@ class SignIns:
         person can reach."""
         mine = Floors(token, serving=self.serving, listed=self.listed, **more)
         mine.reaching = self.reaching
+        mine.listing_reach = self.listing                # (for the repositories listing alone)
         return mine
 
     def entry_for(self, name: str) -> dict:
@@ -3000,14 +3118,15 @@ def with_summaries(projects, listed: dict) -> dict:
 
 
 def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None, site: Site | None = None, callers: Callers | None = None, proxied: bool = True,
-            guide: str = SETUP_GUIDE, not_served: str = "", auto: bool = False, auto_callers=None, door=None):
+            guide: str = SETUP_GUIDE, not_served: str = "", auto: bool = False, auto_callers=None, door=None, offers: dict | None = None):
     """The request handler. `proxied`: there may be a proxy of ours in front, whose X-Forwarded-For says who is
     calling when the connection comes from where such a proxy is (`caller`). False where whoever hands the request
     over states the caller's address itself (AWS Lambda, on_lambda.py): then no header is ever believed about it.
     `guide`: the setup guide the page points to for a project that is not set up yet (`setup_guide`).
     `not_served`: on a listed floor, where to read how to have a project served there (`not_served_link`), or "".
     `auto`: sign people in by itself (`--sign-in-auto on`), only on a hosted floor that signs people in with one
-    click; `auto_callers`, how often each caller may have that done (AUTO_MOST; shared.Callers where copies share a store)."""
+    click; `auto_callers`, how often each caller may have that done (AUTO_MOST; shared.Callers where copies share a store).
+    `offers`: what the repositories listing is sent with (`answer`), from FACTORY_APP_SLUG and FACTORY_ACCOUNT."""
     site = site or Site()
     page, page_files = as_files(page)                    # its scripts and styles as files of their own: STRICT_POLICY
     page_files = {**page_files, **SAID_FILES}
@@ -3266,7 +3385,7 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                 return self._json(401, {"error": "Sign in with GitHub to see this.", "sign_in": True})
             extra = ()
             try:
-                code, body = answer(mine, self.path, self.headers, guide)
+                code, body = answer(mine, self.path, self.headers, guide, offers)
                 if signins is not None and where.rstrip("/") == "/api/v1/me":
                     body = {**body, "where": "sign-in", "sign_in": True, "signed_in": True, "one_click": one_click, "sign_ins_kept": kept_in, **self._lasting(self._sid()), **by_records}
                     # Signed in, on a floor that signs people in by itself, from a browser not yet told so (a sign-in
@@ -3579,6 +3698,11 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
                         "(docs/SERVERLESS.md)")
     parser.add_argument("--not-served-link", metavar="URL", default=os.environ.get("FACTORY_NOT_SERVED_LINK", ""), help="with --projects store: the https address of a page "
                         "that says how to have a project served here, linked from what somebody none of whose projects is served is told (default: no link)")
+    parser.add_argument("--app-slug", metavar="SLUG", default=os.environ.get("FACTORY_APP_SLUG", ""), help="with --sign-in: the GitHub App's slug, as in "
+                        "https://github.com/apps/SLUG, for the page's \"Connect another organisation\" links to GitHub's own page for installing it (default: no link)")
+    parser.add_argument("--account", metavar="URL", default=os.environ.get("FACTORY_ACCOUNT", ""), help="with --sign-in: the https address of the account service's page "
+                        "that sets the factory up in a repository, where \"Set it up\" hands over, the repository named only as a hint (default: the page shows the steps "
+                        "to set it up by a pull request)")
     parser.add_argument("--bind", metavar="IP", default="", help="with --hosted: the address to listen on (default: every address). Without --hosted the app listens on 127.0.0.1 only.")
     parser.add_argument("--sign-in-auto", metavar="on|off", default=os.environ.get("FACTORY_SIGN_IN_AUTO", ""), help="on a hosted floor that signs people in with one click: `on` "
                         "begins that sign-in by itself when a person arrives with no sign-in here, in place of showing the button (default: off). docs/APP.md, \"Signing in by itself\"")
@@ -3619,6 +3743,20 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     if args.not_served_link and not by_records:
         print("--not-served-link (or FACTORY_NOT_SERVED_LINK) goes with --projects store (FACTORY_PROJECTS=store): only a floor whose projects are records in its store "
               "says it. Nothing was started.", file=sys.stderr)
+        return 2
+    if args.app_slug and (len(args.app_slug) > 100 or not APP_SLUG.fullmatch(args.app_slug)):
+        print("--app-slug (or FACTORY_APP_SLUG) is a GitHub App's slug, as in https://github.com/apps/SLUG: small letters, digits and single dashes between them, "
+              "at most 100 characters. Nothing was started.", file=sys.stderr)
+        return 2
+    try:
+        args.account = account_page(args.account)
+    except ValueError:
+        print("--account (or FACTORY_ACCOUNT) takes the https address of the account service's setup page, such as https://account.example.com/setup: a name after "
+              "https://, no user name, password, query or fragment, plain ASCII with no spaces, at most 500 characters. Nothing was started.", file=sys.stderr)
+        return 2
+    if (args.app_slug or args.account) and not args.sign_in:
+        print("--app-slug and --account (FACTORY_APP_SLUG, FACTORY_ACCOUNT) go with --sign-in: only a floor that signs people in lists the repositories they can reach. "
+              "Nothing was started.", file=sys.stderr)
         return 2
     try:
         site = Site(args.hosted)
@@ -3731,11 +3869,16 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
     # address), read one at a time by name (served.Listed). Nothing is walked there: each place below that walks
     # the fixed list asks `by_records` first.
     serving = served.Listed(table) if by_records else served.Fixed(projects)
-    reaching = None
+    reaching = listing = None
     if by_records:
         # The way a listed floor's door asks GitHub which repositories a person can reach (factory/reach.py): loaded
-        # here, for such a floor alone, and nowhere else (tests/test_reach.py: the one line in factory/ that loads it).
+        # here, for such a floor alone (tests/test_reach.py: the one line in factory/ that loads it for the door).
         from . import reach as reaching                  # noqa: PLC0415
+    if args.sign_in:
+        # (0.144.0, on Edd's word of 30 Dec 2026) The same, for the repositories listing alone (Floors.available), on
+        # any floor that signs people in: never handed to a fixed list's door, which is exactly as it was. Never on a
+        # floor that signs nobody in (tests/test_reach.py: the one line in factory/ that loads it for the listing).
+        from . import reach as listing                   # noqa: PLC0415
     history, staying, places, later = None, None, None, []
     if args.keep:
         try:
@@ -3807,6 +3950,9 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         # (The setup guide is handed on only when it is not the usual one: the handler's own default is that.)
         guide = {"guide": args.setup_guide} if args.setup_guide != SETUP_GUIDE else {}
         how = {**({} if proxied else {"proxied": False}), **guide, **({"not_served": args.not_served_link} if args.not_served_link else {})}
+        offers = {**({"connect": install_page(args.app_slug)} if args.app_slug else {}), **({"set_up": args.account} if args.account else {})}
+        if offers:                                       # (said only when set: a floor without them is made exactly as before)
+            how["offers"] = offers
         if auto:                                         # (said only when it is on: a floor without it is made exactly as before)
             how["auto"] = True
             if table is not None:                        # counted once for all copies, apart from every other sign-in begun
@@ -3814,11 +3960,11 @@ def build(argv: list[str] | None = None, sharing: dict | None = None, proxied: b
         if table is not None:
             signins = shared.SignIns(args.sign_in, () if by_records else project if len(projects) == 1 else projects, table, locker, "https://" + site.host, deciding=args.decide,
                                      let_in=args.let_in, secret=secret, places=places, serving=serving, say=lambda text: print(f"The store: {text}", file=sys.stderr, flush=True),
-                                     **({"listed": True, "reaching": reaching} if by_records else {}), **(sharing or {}))
+                                     **({"listed": True, "reaching": reaching} if by_records else {}), listing=listing, **(sharing or {}))
             return handler(None, page, signins, site, shared.Callers(table), **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins
         if args.sign_in:
             signins = SignIns(args.sign_in, project if len(projects) == 1 else projects, args.decide, let_in=args.let_in if site.hosted else "", history=history, secret=secret,
-                              address="https://" + site.host if site.hosted else "", staying=staying, serving=serving)
+                              address="https://" + site.host if site.hosted else "", staying=staying, serving=serving, listing=listing)
             return handler(None, page, signins, site, **({"door": intake.Door("", hosted=True)} if args.intake else {}), **how), signins
         door = {"door": intake.Door(project, intake.place_for(project, args.keep))} if args.intake else {}      # (made exactly as before without it)
         return handler(Projects({project: token}, deciding=args.decide, **({"intake": True} if args.intake else {})), page, **door, **guide), None

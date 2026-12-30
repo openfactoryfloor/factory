@@ -267,7 +267,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #sections a[aria-current="page"] .n { background: var(--wait); color: var(--ink); }
   #sections a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   #sections a .n { margin-left: auto; font: 500 11px var(--mono); border-radius: 999px; padding: 1px 7px; background: color-mix(in srgb, var(--wait) 22%, var(--card)); color: var(--wait-ink); }
-  body:not(.ready) #sections { display: none; }
+  body:not(.ready):not(.no-read) #sections { display: none; }      /* (0.144.0) no-read: nothing to read, the menu is there at once */
   #work { min-width: 0; }
   #menu { display: none; }
   /* (v0.139.0) No bar across the working area: on a phone, "Menu" and where you are; the rest is in the menu's foot. */
@@ -305,6 +305,20 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .pick-option:hover, .pick-option:focus, .pick-option[aria-selected="true"] { background: color-mix(in srgb, var(--ink) 8%, var(--card)); outline: none; }
   .pick-option[aria-selected="true"] .name { font-weight: 600; }
   .pick-group { font: 500 11px var(--mono); color: var(--soft); text-transform: uppercase; letter-spacing: .06em; padding: 8px 8px 2px; }
+  /* (0.144.0) a long list's search box at its top, and the foot of the organisation picker */
+  .pick-search { padding: 2px 2px 6px; } .pick-search input, .s-find { width: 100%; box-sizing: border-box; font: 14px var(--sans); color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; }
+  .s-find { max-width: 360px; margin: 0 0 6px; }
+  .pick-foot { border-top: 1px solid var(--rule); margin-top: 4px; padding: 4px 0 0; } .pick-foot a { display: block; white-space: nowrap; padding: 7px 8px; border-radius: 6px; color: var(--accent); font-weight: 600; text-decoration: none; font-size: 14px; }
+  .pick-foot a:hover, .pick-foot a:focus { background: color-mix(in srgb, var(--ink) 8%, var(--card)); outline: none; }
+  .pick-note { padding: 8px; margin-top: 4px; border-top: 1px solid var(--rule); color: var(--soft); font-size: 13px; }
+  .pick-option[hidden] { display: none; }
+  /* (0.144.0) with no project chosen, the foot of the menu says nothing about the project that was last on show */
+  body.no-project :is(#who, #reading-line, #where-asof) { display: none !important; }
+  .s-card a.s-go { display: inline-block; background: var(--accent); color: var(--card); border-radius: 6px; padding: 6px 14px; font-weight: 600; text-decoration: none; margin-top: 8px; }
+  .s-steps { list-style: none; counter-reset: step; margin: 0; padding: 0; } .s-steps > li { counter-increment: step; position: relative; padding: 2px 0 16px 40px; }
+  .s-steps > li:last-child { padding-bottom: 0; } .s-steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 26px; height: 26px; box-sizing: border-box; border-radius: 50%;
+    background: var(--ink); color: var(--card); display: grid; place-items: center; font: 600 12px var(--mono); }
+  .s-card ul.s-get { margin: 0; padding-left: 20px; }
   .picker .count { margin-left: auto; font: 500 11px var(--mono); border-radius: 999px; padding: 1px 7px; background: color-mix(in srgb, var(--wait) 22%, var(--card)); color: var(--wait-ink); }
   #cost, #ask { display: none !important; }      /* (v0.138.0) "Numbers and cost" and "Requests" in the menu are the way there now */
   #panel { padding: 6px 22px 24px; } #panel:empty { display: none; }
@@ -3230,6 +3244,9 @@ function drawingChanged() {
 // read, drawn or opened for one floor is ever carried into another.
 const FLOOR = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
 let floors = [], floorNote = "", me = null, endedWhy = "";
+// (0.144.0) What the person can reach where the floor's GitHub App is installed, set up or not (GET /api/v1/repositories:
+// null where the floor does not list them), why it could not be listed, and the repository with no factory chosen.
+let repos = null, reposWhy = "", reposAsked = null, bare = null;
 const recall = () => { try { return localStorage.getItem("factory.floor") || ""; } catch (e) { return ""; } };
 const remember = name => { try { if (name) localStorage.setItem("factory.floor", name); else localStorage.removeItem("factory.floor"); } catch (e) { /* a browser that keeps nothing: the address still says which */ } };
 const briefly = (key, value) => { try { if (value === undefined) { const was = sessionStorage.getItem(key); sessionStorage.removeItem(key); return was; } sessionStorage.setItem(key, value); } catch (e) { /* said or not, the page goes on */ } return null; };
@@ -3238,6 +3255,7 @@ function hashParts() {
   let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ }
   if (OWNER.test(name)) return {name: "", section: "home", org: name};      // (v0.140.0) #OWNER: the organisation's "All projects"
   const bits = name.split("/"), last = bits.length === 3 && SECTION_IDS.includes(bits[2]) ? bits.pop() : "";
+  if (bits.length === 3 && bits[2] === "setup" && FLOOR.test(bits[0] + "/" + bits[1])) return {name: "", section: "", setup: bits[0] + "/" + bits[1]};      // (0.144.0) a repository with no factory: names no project
   name = bits.join("/");
   return {name: FLOOR.test(name) ? name : "", section: last};
 }
@@ -3270,40 +3288,71 @@ function chooseFloor() {
 // click elsewhere, and worked by keyboard (arrows, Home, End, Enter, Space) and screen readers (listbox and options).
 // `items`: [{id, label, count, group}]; `pick(id)` is what choosing one does. Every word is set as text.
 let pickerSeq = 0;
-function picker(host, name, items, current, pick, none) {
+// (0.144.0) `more.search`: a box at the top of a long list that narrows it as you type. `more.foot`: the last entry, a
+// link of the floor's own ({label, href}: GitHub's page for installing the app, the address held to that page), or
+// where there is none a plain sentence ({words}).
+function picker(host, name, items, current, pick, none, more) {
+  more = more || {};
   const n = ++pickerSeq, chosen = items.find(i => i.id === current);
-  const button = el("button", "pick-btn"), list = el("ul", "pick-list"), shown = el("span", "name" + (chosen ? "" : " none"), chosen ? chosen.label : none || "Choose one");
+  const button = el("button", "pick-btn"), list = el("ul", "pick-list"), shown = el("span", "name" + (chosen ? "" : " none"), chosen ? chosen.button || chosen.label : none || "Choose one");
   button.type = "button"; button.id = "picker-" + n; list.id = "picker-" + n + "-list";
   button.setAttribute("aria-haspopup", "listbox"); button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-controls", list.id);
-  button.setAttribute("aria-label", name + ": " + (chosen ? chosen.label : "none"));
+  button.setAttribute("aria-label", name + ": " + (chosen ? chosen.label : "none"));      // (`button`: the shorter words on the button itself, where an entry has them)
   add(button, chosen && chosen.badge ? el("span", "badge", chosen.badge) : null, shown, el("span", "chev", "▾"));      // (the counts are in the list, as the picture has them)
   list.setAttribute("role", "listbox"); list.setAttribute("aria-label", name); list.tabIndex = -1; list.hidden = true;
   const options = [], groups = [...new Set(items.map(i => i.group || ""))];
+  let find = null;
+  if (more.search) {
+    const li = el("li", "pick-search"); li.setAttribute("role", "presentation");
+    find = el("input"); find.type = "search"; find.placeholder = "Find a " + name.toLowerCase(); find.setAttribute("aria-label", "Find a " + name.toLowerCase()); find.autocomplete = "off";
+    find.addEventListener("input", () => { const q = find.value.trim().toLowerCase(); for (const o of options) o.hidden = !!q && !o.dataset.find.includes(q); });
+    li.append(find); list.append(li);
+  }
   items = items.slice().sort((a, b) => groups.indexOf(a.group || "") - groups.indexOf(b.group || ""));      // each group once, whatever order they came in
   let group = null;
   for (const it of items) {
     if (it.group && it.group !== group) { group = it.group; const g = el("li", "pick-group", group); g.setAttribute("role", "presentation"); list.append(g); }
     const o = el("li", "pick-option"); o.id = list.id + "-" + options.length; o.setAttribute("role", "option"); o.setAttribute("aria-selected", String(it.id === (chosen && chosen.id)));
-    o.dataset.id = it.id; o.tabIndex = -1;
+    o.dataset.id = it.id; o.dataset.find = String(it.label).toLowerCase(); o.tabIndex = -1;
     add(o, it.badge ? el("span", "badge", it.badge) : null, el("span", "name", it.label), it.count ? add(el("span", "count", String(it.count)), null) : null);
     if (it.count) o.setAttribute("aria-label", it.label + ", " + plural(it.count, "thing") + " waiting");
     o.addEventListener("click", () => choose(it.id));
     o.addEventListener("mousemove", () => { if (document.activeElement !== o) o.focus({preventScroll: true}); });
     options.push(o); list.append(o);
   }
+  let footLink = null;                                  // a plain link, followed by the person's own press: the page never goes anywhere by itself
+  if (more.foot && more.foot.href) {
+    const f = el("li", "pick-foot"); f.setAttribute("role", "presentation");
+    footLink = el("a", null, more.foot.short || more.foot.label); footLink.href = more.foot.href; if (more.foot.short) { footLink.setAttribute("aria-label", more.foot.label); footLink.title = more.foot.label; } footLink.rel = "noopener noreferrer"; f.append(footLink); list.append(f);
+  } else if (more.foot) { const f = el("li", "pick-note", more.foot.words); f.setAttribute("role", "presentation"); list.append(f); }
+  const shownOptions = () => options.filter(o => !o.hidden);
   const open = () => { if (!list.hidden) return; closePickers(); list.hidden = false; button.setAttribute("aria-expanded", "true");
+    if (find) { find.value = ""; for (const o of options) o.hidden = false; find.focus(); return; }
     (options.find(o => o.getAttribute("aria-selected") === "true") || options[0] || list).focus(); };
   const close = back => { if (list.hidden) return; const inside = list.contains(document.activeElement); list.hidden = true; button.setAttribute("aria-expanded", "false"); if (back || inside) button.focus(); };      // never left on a hidden option
   const choose = id => { close(true); if (!chosen || id !== chosen.id) pick(id); };
   button.addEventListener("click", e => { e.stopPropagation(); if (list.hidden) open(); else close(true); });
   button.addEventListener("keydown", e => { if (["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) { e.preventDefault(); open(); } });
   list.addEventListener("keydown", e => {
-    const at = options.indexOf(document.activeElement), go = i => { const o = options[Math.max(0, Math.min(options.length - 1, i))]; if (o) o.focus(); };
+    const seen = shownOptions(), at = seen.indexOf(document.activeElement), go = i => { const o = seen[Math.max(0, Math.min(seen.length - 1, i))]; if (o) o.focus(); };
+    if (footLink && e.target === footLink) {             // the link at the foot: Enter follows it, as any link; Up goes back to the list
+      if (e.key === "ArrowUp") { e.preventDefault(); go(seen.length - 1); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+      return;
+    }
+    if (footLink && e.key === "ArrowDown" && at === seen.length - 1) { e.preventDefault(); footLink.focus(); return; }
+    if (find && e.target === find) {                     // typing in the search box: only these keys are the list's
+      if (e.key === "ArrowDown") { e.preventDefault(); go(0); }
+      else if (e.key === "Enter") { e.preventDefault(); if (seen.length) choose(seen[0].dataset.id); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+      else if (e.key === "Tab") close(false);
+      return;
+    }
     if (e.key === "ArrowDown") { e.preventDefault(); go(at + 1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); go(at - 1); }
     else if (e.key === "Home") { e.preventDefault(); go(0); }
     else if (e.key === "End") { e.preventDefault(); go(options.length - 1); }
-    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (at >= 0) choose(options[at].dataset.id); }
+    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (at >= 0) choose(seen[at].dataset.id); }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
     else if (e.key === "Tab") close(false);
   });
@@ -3339,24 +3388,72 @@ function listFloors() {
   pick.hidden = true; label.hidden = true;
   drawProjectPicker();
 }
-// The project picker: the projects listed so far, grouped by owner where there are several; the number of things
-// waiting beside the one on show (the others' are not read here).
+// The pickers (0.144.0): every organisation the person can reach where the floor's GitHub App is installed, and always
+// their own account, "(you)", with "Connect another organisation" at the foot; and every repository there they can
+// reach, those with a factory first, the rest saying why they have none here. Each shows where you are, at once.
 function drawProjectPicker() {
-  if (!project) return;
-  document.getElementById("where").textContent = section === "home" ? orgNow() : project;
-  const ids = floors.length ? floors.map(f => f.id) : [project], here = orgNow(), mine = ids.filter(id => id.split("/")[0] === here);
-  // The organisations: the owners of the projects in the person's own list, the person's own account marked "(you)".
-  const owners = [...new Set(ids.map(id => id.split("/")[0]))], me_ = myLogin();
+  const here = orgNow();
+  if (!here) return;
+  document.getElementById("where").textContent = section === "home" ? here : bare || project || here;
+  if (projectChosen()) document.body.classList.remove("no-project"); else document.body.classList.add("no-project");
+  const me_ = myLogin(), all = everything();
   const box = document.getElementById("org-box"); box.hidden = false;
-  picker(document.getElementById("org-pick"), "Organisation", owners.map(o => ({id: o, label: o + (me_ && o.toLowerCase() === me_.toLowerCase() ? " (you)" : ""),
-    badge: o.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase(), count: ids.filter(id => id.split("/")[0] === o).reduce((a, id) => a + waitingOf(id), 0)})), here, o => { org = o; goSection("home"); }, "Choose an organisation");
+  const connect = connectLink(), foot = me && me.sign_in ? {label: "Connect another organisation", short: "Connect another", href: connect, words: "To connect another organisation, install the factory's GitHub App on it."} : null;
+  picker(document.getElementById("org-pick"), "Organisation", orgsKnown().map(o => ({id: o, label: o + (me_ && same(o, me_) ? " (you)" : ""),
+    badge: o.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase(), count: all.filter(x => x.factory === "open" && same(ownerOf(x.id), o)).reduce((a, x) => a + waitingOf(x.id), 0)})),
+    here, o => { org = o; bare = null; goSection("home"); }, "Choose an organisation", {foot});
+  const mine = inOrg(here), current = bare || (projectChosen() ? project : null);
   picker(Object.assign(document.getElementById("project-pick"), {hidden: false}), "Project",
-    mine.map(id => ({id, label: id.split("/")[1], count: waitingOf(id)})), mine.includes(project) ? project : null, id => id === project ? goSection("floor") : goToFloor(id), "Choose a project");
+    mine.map(x => ({id: x.id, label: x.id.split("/")[1] + (NO_FACTORY[x.factory] ? " · " + NO_FACTORY[x.factory] : ""), button: x.id.split("/")[1], count: x.factory === "open" ? waitingOf(x.id) : 0})),
+    mine.some(x => x.id === current) ? current : null, openRepository, "Choose a project", {search: mine.length > SEARCH_FROM});
 }
-// Whose projects are shown: the organisation chosen, or the project's owner. Who is signed in, as the server says.
-const orgNow = () => org || (project ? project.split("/")[0] : null);
+// Whose projects are shown: the organisation chosen, or the project's owner, or the person's own account. Who is signed in, as the server says.
+const orgNow = () => org || (bare ? bare.split("/")[0] : project ? project.split("/")[0] : myLogin() || ((repos && repos.accounts) || [])[0] || null);
 const myLogin = () => (me && me.login) || (access && access.login) || null;
-// Things waiting on a project: the one on show from its reading, any other from what the server already held (summary).
+const ownerOf = id => String(id).split("/")[0], same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+const SEARCH_FROM = 12;                                     // a list longer than this has a search box
+const NO_FACTORY = {none: "no factory yet", not_listed: "not on this floor's list", unchecked: "not checked here"};
+// Everything the person can reach, once each: the projects open to them here ("open"), then the rest of what GitHub
+// lists for them: served here ("set": its name here), "none", "not_listed" or "unchecked", as the server said.
+// Each carries what GitHub's same answer said of it, where it did: `public`, and `pushed`, when it was last pushed to.
+function everything() {
+  const out = floors.length ? floors.map(f => ({id: f.id, factory: "open"})) : project ? [{id: project, factory: "open"}] : [];
+  for (const r of (repos && Array.isArray(repos.repositories) && repos.repositories) || []) {
+    if (!r || typeof r.id !== "string" || !FLOOR.test(r.id)) continue;
+    const as = r.factory === "here" && typeof r.project === "string" && FLOOR.test(r.project) ? r.project : r.id;
+    const said = {public: r.public === true, pushed: typeof r.pushed === "string" && !isNaN(Date.parse(r.pushed)) ? r.pushed : null};
+    const held = out.find(x => same(x.id, as) || same(x.id, r.id));
+    if (held) { Object.assign(held, said); continue; }
+    out.push({id: as, factory: r.factory === "here" ? "set" : NO_FACTORY[r.factory] ? r.factory : "unchecked", ...said});
+  }
+  return out;
+}
+// "Private · last activity 3 days ago": what GitHub's listing said, where the floor holds it (nothing more is asked for it).
+const seenWords = x => x.public === undefined ? "" : (x.public ? "Public" : "Private") + (x.pushed ? " · last activity " + agoWords(Math.max(0, (Date.now() - Date.parse(x.pushed)) / 1000)) + " ago" : "");
+const isSetUp = x => x.factory === "open" || x.factory === "set";
+function inOrg(o) { const all = everything().filter(x => same(ownerOf(x.id), o)); return all.filter(isSetUp).concat(all.filter(x => !isSetUp(x))); }
+function orgsKnown() {
+  const you = me && me.sign_in ? myLogin() : null, seen = [];
+  const put = o => { if (o && OWNER.test(o) && !seen.some(x => same(x, o))) seen.push(o); };
+  for (const x of everything()) if (!you || !same(ownerOf(x.id), you)) put(ownerOf(x.id));
+  for (const a of (repos && repos.accounts) || []) if (!you || !same(a, you)) put(a);
+  if (org && !(you && same(org, you))) put(org);
+  put(you);
+  return seen;
+}
+const linkOf = (url, base) => typeof url === "string" && url.startsWith(base) && !/[\s"'<>\\]/.test(url) ? url : null;
+const connectLink = () => linkOf(repos && repos.connect, "https://github.com/apps/");
+const setUpLink = id => { const a = linkOf(repos && repos.set_up, "https://"); return a && !/[?#]/.test(a) ? a + "?repository=" + encodeURIComponent(id) : null; };
+const projectChosen = () => !bare && !!project && same(ownerOf(project), orgNow());
+// (0.144.0) A repository with no factory has an address of its own, #OWNER/REPO/setup: not a project's address
+// (hashParts names no project for it, so going back to it reloads nothing), and only ever a repository listed.
+const setupNamed = () => hashParts().setup || "";
+// Choosing a repository: one with a factory here is opened on its floor; one without shows "Set up the factory".
+function openRepository(id) {
+  const x = everything().find(y => y.id === id);
+  if (!x || isSetUp(x) || x.factory === "unchecked") { bare = null; if (id === project) { org = null; goSection("floor"); } else goToFloor(id); return; }
+  bare = x.id; org = null; goSection("setup");
+}
 function waitingOf(id) {
   if (id === project && state) return waitingTotal();
   const s = (floors.find(f => f.id === id) || {}).summary;
@@ -3459,9 +3556,11 @@ async function linkedFloor() {
 }
 window.addEventListener("hashchange", () => { const name = named(); if (name && name !== project) location.reload(); });
 // The back button, and an address typed in for the same project: its section, in place.
-window.addEventListener("popstate", () => { const {name, section: wanted, org: o} = hashParts(); if (o) { org = o; drawProjectPicker(); }
-  else if (name === project) { org = null; drawProjectPicker(); }
-  if (!name || name === project) showSection(wanted || "floor"); });
+window.addEventListener("popstate", () => { const {name, section: wanted, org: o} = hashParts(), setUp = setupNamed();
+  if (setUp) { const x = everything().find(y => same(y.id, setUp)); if (x && !isSetUp(x)) { org = null; bare = x.id; showSection("setup"); return; } }      // (0.144.0) back to a repository with no factory, in place
+  if (o) { org = o; bare = null; drawProjectPicker(); }
+  else if (name === project) { org = null; bare = null; drawProjectPicker(); }
+  if (!name || name === project) showSection(wanted || (project ? "floor" : "home")); });
 // The floor being looked at has stopped being open to this person (GitHub says so now), while they are still
 // signed in: the page starts afresh, on another floor of theirs if there is one.
 async function closedToMe() {
@@ -3489,6 +3588,25 @@ function notSetUp(guide) {
   } else { more.replaceChildren(); more.hidden = true; }
   document.getElementById("notsetup").hidden = false;
   autoStop();                                               // nothing is asked by itself behind the card: "Read again" begins again
+}
+// (0.144.0) Nothing read: no project is chosen yet. The person's own name at the foot of the menu, and what they can reach.
+function nothingRead() {
+  hideFloor(); document.body.classList.add("no-read"); document.getElementById("project").hidden = true;
+  for (const id of ["refresh", "cost", "ask"]) document.getElementById(id).hidden = true;
+  document.getElementById("foot").textContent = bare ? "Nothing is read from a repository with no factory." : "Choose a project, or a repository to set up.";
+  const login = myLogin();
+  document.getElementById("login").textContent = login ? "@" + login : "";
+  document.getElementById("badge").textContent = login ? login.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "";
+  showSection(bare ? "setup" : "home");
+}
+// (0.144.0) What the person can reach, asked once as the page opens on a floor that signs people in: kept ten minutes
+// by the server for this person, so opening the pickers or All projects again asks GitHub nothing more.
+function askRepositories() {
+  if (!(me && me.sign_in && me.signed_in)) return null;
+  reposAsked = api("repositories").then(r => { repos = r && Array.isArray(r.repositories) ? r : null; reposWhy = ""; },
+    e => { repos = null; reposWhy = e.gone || e.signIn ? "" : String(e.message || e); })
+    .then(() => { drawProjectPicker(); if (section === "home" || section === "setup") drawSection(); });
+  return reposAsked;
 }
 function noFloor() {
   autoStop();
@@ -3613,6 +3731,15 @@ async function read(again) {
         listed = await pageAfter(floorsNext); floors = listed.projects; floorsNext = nextOf(listed);
       }
       if (!floors.length && floorsNext) { looking(); button.disabled = false; reading = false; document.getElementById("play").disabled = false; return; }
+      // (0.144.0) The address names a repository with no factory here, or no project here is open to them at all: what
+      // they can reach is shown (All projects, or "Set up the factory"), and no project is read.
+      const wanted = named() || setupNamed();
+      if (reposAsked && (!floors.length || (wanted && !floors.some(f => same(f.id, wanted))))) {
+        await reposAsked;
+        const x = wanted && everything().find(y => same(y.id, wanted));
+        if (x && !isSetUp(x)) bare = x.id;
+        if (bare || (!floors.length && repos)) { nothingRead(); button.disabled = false; reading = false; document.getElementById("play").disabled = false; stopLoading(); return; }
+      }
       if (!floors.length) { const none = new Error("No project here is open to you."); none.noFloor = true; throw none; }
       chooseFloor();
       if (briefly("factory.left")) floorNote = floorNote || "The project you were on is no longer open to you. This is " + project + ".";
@@ -4041,6 +4168,7 @@ startLoading();
   }
   if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.getElementById("signout-place").append(out);
     const words = stayWords(me); if (words) { out.title = words; document.getElementById("nofloor-out").title = words; } }
+  askRepositories();
   read();
 })();
 // It reads when it opens, when you press "Read again", after you decide something, and by itself every five minutes
@@ -4236,27 +4364,81 @@ function sectionSettings() {
 // list, what is waiting there and when anything last happened, from what this server already held (the listing's
 // `summary`: no question to GitHub), and the project on show from its own reading. Open goes to its floor.
 function sectionHome() {
-  const o = orgNow(), me_ = myLogin(), own = me_ && o && o.toLowerCase() === me_.toLowerCase();
-  const ids = (floors.length ? floors.map(f => f.id) : project ? [project] : []).filter(id => id.split("/")[0] === o);
-  const total = ids.reduce((a, id) => a + waitingOf(id), 0);
-  put(add(el("div", "s-head"), el("p", "crumb", own ? "Your own repositories" : "Organisation"), el("h2", null, o + (own ? " (you)" : "")),
-    el("p", "sub", plural(ids.length, "project") + ". " + (total ? plural(total, "thing is", "things are") + " waiting for a person." : "Nothing is waiting for a person."))));
-  const c = card(null), rows = el("div", "s-rows");
-  for (const id of ids) {
-    const s = id === project && state ? summaryNow() : (floors.find(f => f.id === id) || {}).summary;
-    const pills = !s ? [["idle", "Not read yet"]] : [...(s.merge ? [["wait", s.merge + " to merge"]] : []), ...(s.review ? [["wait", plural(s.review, "needs", "need") + " a person's review"]] : []),
-      ...(s.held ? [["wait", plural(s.held, "release") + " held"]] : []), ...(s.building ? [["idle", s.building + " being built"]] : [])];
-    if (s && !pills.length) pills.push(["go", "Nothing waiting"]);
-    const ago = s && s.last ? (Date.now() - Date.parse(s.last)) / 1000 : null, read = s && s.as_of ? (Date.now() - Date.parse(s.as_of)) / 1000 : null;
-    const open = smallButton("Open", false, () => id === project ? goSection("floor") : goToFloor(id));
-    // (v0.141.0) how old the counts are, from the reading's own time; older than a day, said plainly beside them
-    const age = !s ? "" : read == null || isNaN(read) ? "" : id === project && read < 90 ? " · read just now" : " · read " + agoWords(Math.max(0, read)) + " ago";
-    const stale = s && read != null && read > 86400 ? el("span", "note stale", "these counts are from " + agoWords(read) + " ago: open it to read again") : null;
-    rows.append(add(el("div", "s-row"), add(el("div", "t", id.split("/")[1]), el("small", null, (ago == null || isNaN(ago) ? (s ? "no activity in these days" : "not read here yet") : "last activity " + agoWords(Math.max(0, ago)) + " ago") + age)),
-      add(el("div", "pills"), ...pills.map(([tone, words]) => pill(tone, words)), stale), open));
+  const o = orgNow(), me_ = myLogin(), own = !!(me_ && o && same(o, me_));
+  const all = o ? inOrg(o) : [], set = all.filter(isSetUp), rest = all.filter(x => !isSetUp(x));
+  const total = set.filter(x => x.factory === "open").reduce((a, x) => a + waitingOf(x.id), 0);
+  put(add(el("div", "s-head"), el("p", "crumb", own ? "Your own repositories" : "Organisation"), el("h2", null, (o || "") + (own ? " (you)" : "")),
+    el("p", "sub", (!set.length && rest.length ? plural(rest.length, "repository", "repositories") + ", none with a factory here yet"
+      : plural(set.length, "project") + (rest.length ? " and " + plural(rest.length, "repository", "repositories") + " with no factory here" : "")) + ". "
+      + (total ? plural(total, "thing is", "things are") + " waiting for a person." : "Nothing is waiting for a person."))));
+  // (0.144.0) The app not installed on the person's own account: one line, with GitHub's own page to install it where the floor names it.
+  if (own && repos && !(repos.accounts || []).some(a => same(a, o))) {
+    const line = add(el("p", "note"), document.createTextNode("The factory's GitHub App is not installed on your account yet, so your own repositories are not listed here. "));
+    const go = connectLink();
+    if (go) { const a = el("a", null, "Connect it"); a.href = go; a.rel = "noopener noreferrer"; line.append(a, document.createTextNode(".")); }
+    else line.append(document.createTextNode("Install it on your account to see them."));
+    put(add(card(null), line));
   }
-  if (!ids.length) rows.append(el("p", "note", "No project of this organisation is open to you here."));
+  if (reposWhy) put(add(card(null), el("p", "warn", "The repositories you can reach on GitHub could not be listed just now: " + reposWhy)));
+  const c = card(null), rows = el("div", "s-rows");
+  if (all.length > SEARCH_FROM) {
+    const find = el("input", "s-find"); find.type = "search"; find.placeholder = "Find a project"; find.setAttribute("aria-label", "Find a project"); find.autocomplete = "off";
+    find.addEventListener("input", () => { const q = find.value.trim().toLowerCase(); for (const r of rows.children) r.hidden = !!q && !String(r.dataset.find).includes(q); });
+    c.append(find);
+  }
+  for (const x of all) {
+    const id = x.id;
+    const s = x.factory !== "open" ? null : id === project && state ? summaryNow() : (floors.find(f => f.id === id) || {}).summary;
+    let pills, open, small;
+    if (isSetUp(x)) {
+      pills = !s ? [["idle", "Not read yet"]] : [...(s.merge ? [["wait", s.merge + " to merge"]] : []), ...(s.review ? [["wait", plural(s.review, "needs", "need") + " a person's review"]] : []),
+        ...(s.held ? [["wait", plural(s.held, "release") + " held"]] : []), ...(s.building ? [["idle", s.building + " being built"]] : [])];
+      if (s && !pills.length) pills.push(["go", "Nothing waiting"]);
+      const ago = s && s.last ? (Date.now() - Date.parse(s.last)) / 1000 : null, read = s && s.as_of ? (Date.now() - Date.parse(s.as_of)) / 1000 : null;
+      open = smallButton("Open", false, () => openRepository(id));
+      // (v0.141.0) how old the counts are, from the reading's own time; older than a day, said plainly beside them
+      const age = !s ? "" : read == null || isNaN(read) ? "" : id === project && read < 90 ? " · read just now" : " · read " + agoWords(Math.max(0, read)) + " ago";
+      const stale = s && read != null && read > 86400 ? el("span", "note stale", "these counts are from " + agoWords(read) + " ago: open it to read again") : null;
+      small = ago == null || isNaN(ago) ? (x.pushed ? seenWords(x) + (s ? " · no change in these days" : " · not read here yet") : (x.public !== undefined ? seenWords(x) + " · " : "") + (s ? "no activity in these days" : "not read here yet"))
+        : (x.public !== undefined ? (x.public ? "Public" : "Private") + " · " : "") + "last activity " + agoWords(Math.max(0, ago)) + " ago";
+      small += age;
+      pills = [...pills.map(([tone, words]) => pill(tone, words)), stale];
+    } else {
+      pills = [pill("idle", {none: "No factory yet", not_listed: "Not on this floor's list", unchecked: "Not checked here"}[x.factory])];
+      open = smallButton(x.factory === "none" ? "Set it up" : x.factory === "not_listed" ? "See how" : "Open", false, () => openRepository(id));
+      small = x.pushed ? seenWords(x) : (x.public ? "Public" : "Private") + " repository";
+    }
+    const row = add(el("div", "s-row"), add(el("div", "t", id.split("/")[1]), el("small", null, small)), add(el("div", "pills"), ...pills), open);
+    row.dataset.find = id.split("/")[1].toLowerCase();
+    rows.append(row);
+  }
+  if (!all.length) rows.append(el("p", "note", "No project of this organisation is open to you here."));
   put(add(c, rows));
+}
+// (0.144.0) SET UP THE FACTORY: a repository the person can reach that has no factory here. One sentence on what
+// happens, then the steps: handed over to the account service's own page where the floor names one (the repository
+// in its address as a hint only: that service checks everything itself), otherwise the setup guide's steps.
+function sectionSetup() {
+  const id = bare, name = id.split("/")[1], x = everything().find(y => y.id === id) || {factory: "none"}, go = setUpLink(id), records = !!(repos && repos.kind === "records");
+  put(add(el("div", "s-head"), el("p", "crumb", id.split("/").join(" / ")), el("h2", null, "Set up the factory"),
+    el("p", "sub", x.factory === "not_listed" ? "This floor shows only the projects it was given when it started, and " + name + " is not one of them. If it has no factory yet, set one up as below. Then whoever runs this floor adds it to the floor's list."
+      : "This project has no factory yet. Setting one up takes about a minute, and nothing changes in the project until you merge the one change that adds it.")));
+  const step = (title, words, more) => add(el("li"), el("b", null, title), el("div", "note", words), more);
+  const steps = el("ol", "s-steps"), guide = linkOf(repos && repos.guide, "https://");
+  if (go) {
+    const a = el("a", "s-go", "Set it up"); a.href = go; a.rel = "noopener noreferrer";
+    steps.append(step("Press “Set it up”", "On your account's page you choose how much runs by itself, and one change is opened in " + name + " with the factory's files.", a),
+      step("Merge that change", records ? "The floor, requests and the rest of the menu appear here once it is merged." : "Then whoever runs this floor adds " + name + " to its list of projects."));
+  } else {
+    const a = guide ? el("a", null, "Read the setup guide") : null;
+    if (a) { a.href = guide; a.rel = "noopener noreferrer"; }
+    steps.append(step("Add the factory's files", "Open a pull request in " + name + " that adds factory.yml and the factory's workflows, as the setup guide says.", a ? add(el("div", "note"), a) : null),
+      step("Merge it", records ? "The floor, requests and the rest of the menu appear here once it is merged and this floor serves it." : "Its tests and review then run on every change, and the builder takes requests."));
+    if (!records) steps.append(step("Have it added to this floor", "Whoever runs this floor adds " + name + " to its list of projects and starts it again. Until then it says “Not on this floor's list” here."));
+  }
+  put(add(card(null), steps));
+  put(add(card("What you get"), add(el("ul", "s-get"), el("li", null, "Every change tested and independently reviewed before it merges."), el("li", null, "A Request page: say what you want, and the builder builds it."),
+    el("li", null, "Releases watched afterwards, and undone if failures rise."))));
 }
 // The project on show, counted from its own reading the way the server counts the others (app.summary_of).
 function summaryNow() {
@@ -4266,45 +4448,57 @@ function summaryNow() {
     last: times[times.length - 1] || null, as_of: state && state.as_of};
 }
 const SECTIONS = [{id: "home", label: "All projects", show: sectionHome}, {id: "floor", label: "Floor", show: sectionFloor}, {id: "requests", label: "Requests", show: sectionRequests}, {id: "changes", label: "Changes", show: sectionChanges},
-  {id: "releases", label: "Releases", show: sectionReleases}, {id: "numbers", label: "Numbers and cost", show: sectionNumbers}, {id: "settings", label: "Project settings", show: sectionSettings}];
-function address(s) { return s === "home" ? "#" + orgNow() : "#" + project + (s && s !== "floor" ? "/" + s : ""); }
+  {id: "releases", label: "Releases", show: sectionReleases}, {id: "numbers", label: "Numbers and cost", show: sectionNumbers}, {id: "settings", label: "Project settings", show: sectionSettings},
+  {id: "setup", label: "Set up the factory", show: sectionSetup}];
+function address(s) { return s === "home" ? "#" + orgNow() : s === "setup" ? "#" + bare + "/setup" : "#" + project + (s && s !== "floor" ? "/" + s : ""); }
 function goSection(s) {
   document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false");
-  if (project && (s !== section || address(s) !== shownAt)) history.pushState(null, "", address(s));      // its own address: a link to it, and the back button, work
-  shownAt = project ? address(s) : null;
+  s = sectionFor(s);
+  const somewhere = !!(project || bare || (s === "home" && orgNow()));
+  if (somewhere && (s !== section || address(s) !== shownAt)) history.pushState(null, "", address(s));      // its own address: a link to it, and the back button, work
+  shownAt = somewhere ? address(s) : null;
   showSection(s);
+}
+// (0.144.0) The section that can be shown: a repository with no factory has "Set up the factory" alone; with no
+// project read, All projects.
+function sectionFor(s) {
+  if (!SECTIONS.some(x => x.id === s)) s = "floor";
+  if (bare) return s === "home" ? s : "setup";
+  if (s === "setup") return project ? "floor" : "home";
+  return !project && s !== "home" && (repos || reposWhy) ? "home" : s;
 }
 function listSections() {
   const list = document.getElementById("sections"), w = state ? waitingNow() : {changes: [], releases: []};
-  const count = id => id === "home" ? (floors.length ? floors.map(f => f.id) : [project]).filter(x => x.split("/")[0] === orgNow()).reduce((a, x) => a + waitingOf(x), 0) : (w[id] || []).reduce((a, r) => a + r.n, 0);
+  const o = orgNow();
+  if (!o) { list.replaceChildren(); return; }
+  const count = id => id === "home" ? everything().filter(x => x.factory === "open" && same(ownerOf(x.id), o)).reduce((a, x) => a + waitingOf(x.id), 0) : (w[id] || []).reduce((a, r) => a + r.n, 0);
   // (v0.140.0) the organisation's own entry under its name, then the project's sections under the project's name,
-  // when the project shown is one of that organisation's
-  const here = project && project.split("/")[0] === orgNow(), shown = SECTIONS.filter(s => s.id === "home" || here);
+  // when the project shown is one of that organisation's; (0.144.0) for a repository with no factory, "Set up the factory" alone
+  const shown = bare ? SECTIONS.filter(s => s.id === "home" || s.id === "setup") : SECTIONS.filter(s => s.id === "home" || (s.id !== "setup" && projectChosen()));
   const heading = words => { const h = el("li", "group", words); h.setAttribute("role", "presentation"); return h; };
   list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.label), n = count(s.id); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page");
     if (n) { const b = el("span", "n", String(n)); b.setAttribute("aria-label", plural(n, "thing", "things") + " waiting"); a.append(b); }
     a.addEventListener("click", e => { e.preventDefault(); goSection(s.id); }); const li = add(el("li"), a);
-    return s.id === "home" ? [heading(orgNow()), li] : s.id === "floor" ? [heading(project.split("/")[1]), li] : [li]; }));
+    return s.id === "home" ? [heading(o), li] : s.id === "floor" || s.id === "setup" ? [heading((bare || project).split("/")[1]), li] : [li]; }));
 }
 let shownAt = null;              // the address last given to a section (another organisation's home is another address)
 let drawnSection = null;          // the project and section last drawn from a reading, so a new reading redraws it in place rather than afresh
 function drawSection() {
   const panel = document.getElementById("panel");
   panel.replaceChildren();
-  if (project) listSections();
+  listSections();
   drawFloorBits();
   const ready = document.body.classList.contains("ready");
   drawnSection = ready ? project + "/" + section : null;
-  if (section === "floor" || (!ready && !(section === "home" && project))) return;      // All projects needs only the listing
+  if (section === "floor" || (!ready && section !== "setup" && !(section === "home" && (project || repos || reposWhy)))) return;      // All projects needs only the listing; Set up, nothing
   sectionHost = panel;
   try { SECTIONS.find(x => x.id === section).show(); } finally { sectionHost = null; }
 }
 function showSection(s) {
-  section = SECTIONS.some(x => x.id === s) ? s : "floor";
+  section = sectionFor(s);
   document.body.dataset.section = section;
   if (typeof trFold === "function") trFold();      // (the floor alone may fold the menu away: trFold)
-  if (project) document.getElementById("where").textContent = section === "home" ? orgNow() : project;      // the phone's top bar says where you are
-  if (project) drawProjectPicker();      // (v0.142.1) both pickers say where you are: another organisation chosen, or come back to by an address
+  drawProjectPicker();      // (v0.142.1) both pickers say where you are, and the phone's top bar: another organisation chosen, or come back to by an address
   closeAll(); drawSection();
   window.scrollTo(0, 0);
 }

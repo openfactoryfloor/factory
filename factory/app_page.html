@@ -3833,13 +3833,15 @@ function changeStands(c) {
   if (c.stands === "ready") return c.merges_by_itself === true ? ["go", "Merging by itself", "See"] : ["go", "Ready to merge", "Merge"];
   return ["idle", "Waiting for review", "See"];
 }
-// Who made a change. "The builder" only where the workflow's own account opened it (the reading's `author`); a
-// change on a builder's branch opened by anybody else is named by its opener, with what it says of itself as a claim.
-const OWN_ACCOUNT = "github-actions[bot]";
+// Who made a change. "The builder" only where the factory itself can show it: the change's present version carries
+// the builder's own mark (`builder_pushed`: the status its record job sets with the workflow's token, which nobody
+// else can set so), as the rebuild decides it. Whoever's token opened the pull request (the workflow's, a person's
+// given to the builder, a pass's bot) is not the test. A change on a builder's branch without the mark says only
+// whom it was built for, as its branch and description say: no claim about who made it.
 function whoMade(c) {
-  const asked = c.requester ? c.requester.split("#")[0] : null;
-  if (c.item && c.author === OWN_ACCOUNT) return "The builder" + (asked ? ", for " + asked : "");
-  if (c.item) return (c.author || "Not known") + ", marked as built for " + (asked || "request #" + c.item);
+  const asked = c.requester ? c.requester.split("#")[0] : null, forWhom = asked || "request #" + c.item;
+  if (c.item && c.builder_pushed === true) return "The builder, for " + forWhom;
+  if (c.item) return "Built for " + forWhom;
   return c.author || "Not known";
 }
 function openChanges() {

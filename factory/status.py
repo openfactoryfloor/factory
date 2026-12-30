@@ -348,6 +348,9 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
                 "labels": [str(lb.get("name") or "").lower() for lb in pr.get("labels") or [] if isinstance(lb, dict)][:30], "author": one_line(str((pr.get("user") or {}).get("login") or ""), 60) or None, "sent_back": len(backs), "events": own,
                 "item": hoppers.built_for(pr, gh.repo),      # the request this was built for, when the builder built it
                 "commit_authors": authors.get(pr["number"]),     # who wrote its commits, as GitHub names them (None: not known)
+                # (v0.138.0) whether its present version carries the builder's own mark (events.pushed_mark: only the
+                # workflow's token can set it), read with the gate's statuses at no more cost; None where not read.
+                "builder_pushed": (authors.get(pr["number"]) or {}).get("pushed"),
                 # Let through with no person as the factory's own lessons edit (lessons.merge_when_clean): the gate
                 # said so on its last version.
                 **({"lessons_alone": True} if lessons_alone(own, head) else {}),

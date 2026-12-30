@@ -177,6 +177,7 @@ class Writer:
         self.recorded, self.events = recorded, []
         self.made_by: dict = {}      # {event id: the page the status it was made from names}: never part of an event
         self.authors: dict = {}      # {pull request: who wrote its commits (commit_authors)}: never part of an event
+        self.pushed: dict = {}       # {commit: whether the builder's record job marked it as pushed (pushed_mark)}: read with the gate's statuses
         self.by = None
 
     def add(self, type_: str, time: str | None, number: int, commit: str | None, source: tuple, **more) -> None:
@@ -583,7 +584,9 @@ def review_events(out: Writer, gh, number: int, sha: str, station: str, context:
     A status belongs to a commit, not to a pull request, and a commit can be on more than one pull request. Only
     statuses set while this pull request was open (from `opened` to `ended`, when it has ended) are read; which
     commits are read at all is decided by the caller (see pull_request_events)."""
-    statuses = [s for s in gh.pages(f"commits/{sha}/statuses", MAX_STATUSES)
+    listed = gh.pages(f"commits/{sha}/statuses", MAX_STATUSES)
+    out.pushed[sha] = pushed_mark(listed)          # (v0.138.0) the builder's mark, from the very list read for the gate's
+    statuses = [s for s in listed
                 if s.get("context") == context and s.get("created_at") and s.get("id") is not None
                 and (not opened or s["created_at"] >= opened) and (not ended or s["created_at"] <= ended)]
     last, waiting_for_person = None, False
@@ -647,6 +650,21 @@ def commit_authors(commits: list) -> dict:
     return {"builder": builder, "others": len(commits) - builder, "whole": len(commits) < MAX_COMMITS}
 
 
+# The builder's word on a commit it pushed (builder.PUSHED_CONTEXT, from v0.129.0), set with the workflow's own token.
+PUSHED_CONTEXT = "factory-builder/pushed"
+OWN_ACCOUNT_ID = 41898282          # GitHub's numeric id of release.OWN_ACCOUNT (hoppers.OWN_ACCOUNT_ID)
+
+
+def pushed_mark(statuses: list) -> bool:
+    """As builder.pushed_by_builder decides it, from a commit's statuses as GitHub lists them (newest first): the
+    newest PUSHED_CONTEXT status a success, set by the workflow's own account (by login, type and id). Only the
+    workflow's token can set it so; a branch made by hand that copies the builder's marks has none."""
+    newest = next((s for s in statuses if isinstance(s, dict) and s.get("context") == PUSHED_CONTEXT), None)
+    creator = (newest or {}).get("creator") or {}
+    return bool(newest) and newest.get("state") == "success" and creator.get("login") == release.OWN_ACCOUNT and creator.get("type") == "Bot" \
+        and creator.get("id") == OWN_ACCOUNT_ID
+
+
 def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str, requests: bool = False) -> None:
     number, opened = pr["number"], pr.get("created_at")
     review = cfg.get("review") or {}
@@ -691,6 +709,8 @@ def pull_request_events(out: Writer, gh, pr: dict, cfg: dict, context: str, requ
         for sha in dict.fromkeys(listed):
             if sha == head or sha.lower() in reviewed:
                 review_events(out, gh, number, sha, review_station, context, records, automatic, opened, ended)
+        if head and head in out.pushed and number in out.authors:
+            out.authors[number]["pushed"] = out.pushed[head]     # whether its present version is the builder's own push
     if pr.get("merged_at"):
         asked = closed_requests(gh, number) if requests else []
         out.add("change.merged", pr["merged_at"], number, head, ("pull request", number, "merged"), actor=actor_of(pr.get("merged_by")),

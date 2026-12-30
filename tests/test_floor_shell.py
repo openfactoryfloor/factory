@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import unittest
 
-from factory import app, config, describe
+from factory import app, builder, config, describe, events, hoppers
 
 PAGE = pathlib.Path(app.PAGE).read_text(encoding="utf-8")
 NODE = shutil.which("node")
@@ -117,6 +117,55 @@ console.log(JSON.stringify(out));"""
         self.assertIn("Every change that passes is set to merge by itself", got[3])
 
 
+class TheBuildersMark(unittest.TestCase):
+    """"The builder" is shown only where the factory can show it: the present version carries the mark the builder's
+    record job sets with the workflow's own token (events.pushed_mark, as builder.pushed_by_builder decides it), read
+    from the statuses the reading reads for the gate anyway. Not by who opened the pull request."""
+
+    @staticmethod
+    def mark(by="github-actions[bot]", ident=41898282, state="success", kind=None, context=builder.PUSHED_CONTEXT):
+        return {"id": 9, "created_at": "2026-01-15T12:10:00Z", "state": state, "description": builder.PUSHED_SAID, "context": context,
+                "creator": {"login": by, "type": kind or ("Bot" if by.endswith("[bot]") else "User"), "id": ident}}
+
+    def test_it_is_the_builders_own_test(self):
+        self.assertEqual(events.PUSHED_CONTEXT, builder.PUSHED_CONTEXT)
+        self.assertEqual(events.OWN_ACCOUNT_ID, hoppers.OWN_ACCOUNT_ID)
+        self.assertTrue(events.pushed_mark([self.mark()]))
+        self.assertTrue(events.pushed_mark([self.mark(), self.mark(state="failure")]))                  # the newest counts
+        for imitation in ([self.mark(by="edd", ident=5)], [self.mark(kind="User")], [self.mark(ident=1)], [self.mark(state="failure"), self.mark()],
+                          [self.mark(context="factory-builder/pushed-too")], []):
+            self.assertFalse(events.pushed_mark(imitation), imitation)
+
+    def test_a_reading_carries_it_and_asks_nothing_more_for_it(self):
+        import datetime
+        from test_events import A, B, pull
+        from test_status import Hub, PASS
+        from test_events import status as gate_status
+        rules = config.parse("""
+spec: factory/0.1
+factory: example
+building: example/shop
+branch: main
+intake:
+  - station: qa
+    uses: independent-review
+    standard: docs/REVIEW_STANDARD.md
+""")
+        on_branch = lambda n, head, by: {**pull(n, head=head), "user": {"login": by, "type": "User"},                     # noqa: E731
+                                          "head": {"sha": head, "ref": f"factory/item-{n + 100}", "repo": {"full_name": "example/shop"}},
+                                          "body": "Built for you.\n" + hoppers.REQUESTER_MARK.format(who="edd")}
+        # #12: built by the builder, opened with a person's token given to it: its mark is on its head.
+        # #13: a branch made by hand that copies the builder's branch name and description: a mark set by a person.
+        gh = Hub([on_branch(12, A, "edd"), on_branch(13, B, "edd")],
+                 statuses={A: [self.mark(), gate_status("2026-01-15T12:20:00Z", "success", PASS)],
+                           B: [self.mark(by="edd", ident=5), gate_status("2026-01-15T12:20:00Z", "success", PASS, ident=2)]})
+        from factory import status as report
+        found = {c["number"]: c for c in report.gather(gh, rules, 7, datetime.datetime(2026, 1, 16, 12, 0, tzinfo=datetime.timezone.utc))["open"]}
+        self.assertEqual((found[12]["item"], found[12]["builder_pushed"]), (112, True))
+        self.assertEqual((found[13]["item"], found[13]["builder_pushed"]), (113, False))
+        self.assertEqual(sum(1 for p in gh.asked if p.startswith(f"commits/{A}/statuses")), 1)             # the gate's own read, once
+
+
 HARNESS = r"""
 class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.hidden = false; this.parent = null; this.className = "";
     const me = this; this.classList = {add(c) { const s = new Set(me.className.split(" ").filter(Boolean)); s.add(c); me.className = [...s].join(" "); }, remove(c) { me.className = me.className.split(" ").filter(x => x && x !== c).join(" "); },
@@ -173,10 +222,10 @@ SHAPE = {"branch": "main", "merge_by_itself": "ordinary", "risk_areas": [{"area"
          "hoppers": [{"id": "requests", "label": "request", "pick_up": "agent"}],
          "builder": {"at_once": 1, "go": "go", "check": {"run": "npm test"}, "show": {"pages": ["/", "/checkout"]}, "only": None, "keep_off": ["api/billing/**"]}}
 OPEN = [{"number": 12, "title": "Add a <b>thing</b>", "author": "alice", "stands": "waiting", "tests": None},
-        {"number": 13, "title": "Ready one", "author": "github-actions[bot]", "item": 30, "requester": "priya#key", "stands": "ready", "tests": "passed", "clashes": False},
+        {"number": 13, "title": "Ready one", "author": "edd", "item": 30, "requester": "priya#key", "builder_pushed": True, "stands": "ready", "tests": "passed", "clashes": False},
         {"number": 14, "title": "Risky one", "author": "sam", "stands": "person", "tests": "passed"},
         {"number": 15, "title": "Merging alone", "author": "sam", "stands": "ready", "tests": "passed", "merges_by_itself": True},
-        {"number": 16, "title": "Failing", "author": "sam", "item": 31, "requester": "lee", "stands": "waiting", "tests": "failed"},
+        {"number": 16, "title": "Failing", "author": "github-actions[bot]", "item": 31, "requester": "lee", "builder_pushed": False, "stands": "waiting", "tests": "failed"},
         {"number": 17, "title": "Clashes", "author": "sam", "stands": "ready", "tests": "passed", "clashes": True}]
 HELD = {"what": "held", "when": "2026-01-16T10:00:00Z", "ago": "2 hours", "carries": [9], "why": "#9 touches payments"}
 STATE = {"open": OPEN, "accepted": [{"number": 9, "title": "Tidy the footer"}],
@@ -206,10 +255,10 @@ const table = rows.map(r => [r.children[0].text(), r.children[1].text(), r.child
 for (const r of rows) r.children[3].children[0].click();
 console.log(JSON.stringify({table, opened}));""", **EVERY)
         self.assertEqual(out["table"], [
-            ["Ready one #13", "The builder, for priya", "pill go", "Ready to merge", "Merge"],
+            ["Ready one #13", "The builder, for priya", "pill go", "Ready to merge", "Merge"],                 # opened with a person's token, the builder's mark on it
             ["Risky one #14", "sam", "pill wait", "Needs your review", "Review"],
             ["Clashes #17", "sam", "pill stop", "Doesn't fit: bring it up to date", "See"],
-            ["Failing #16", "sam, marked as built for lee", "pill stop", "Sent back: tests fail", "See"],      # not the workflow's account: a claim
+            ["Failing #16", "Built for lee", "pill stop", "Sent back: tests fail", "See"],                  # the marks without the builder's own: only whom for
             ["Merging alone #15", "sam", "pill go", "Merging by itself", "See"],
             ["Add a <b>thing</b> #12", "alice", "pill idle", "Being tested", "See"]])           # their words passed on as text
         self.assertEqual(out["opened"], [["change", n] for n in (13, 14, 17, 16, 15, 12)])

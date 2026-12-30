@@ -8,6 +8,9 @@ takes each of its scripts and styles out into a file of its own, in the same pla
 page a browser gets is the strict one, and every test of the page's code still reads the code itself.
 """
 import hashlib
+import json
+import shutil
+import subprocess
 import http.client
 import http.server
 import pathlib
@@ -129,6 +132,36 @@ class Served(unittest.TestCase):
             self.assertEqual((code, got, headers["Content-Type"]), (200, body, kind))
         self.assertIn(app.KEEP_FLOOR, app.SAID_JS)
         self.assertIn('go.charAt(0) !== "/" || go.charAt(1) === "/"', app.SAID_JS)      # only ever this server's own path
+
+    def test_the_languages_own_error_page_is_sent_as_every_answer_is(self):
+        for method in ("OPTIONS", "PUT", "DELETE", "PATCH"):
+            conn = http.client.HTTPConnection(f"127.0.0.1:{self.server.server_address[1]}", timeout=5)
+            conn.request(method, "/")
+            r = conn.getresponse()
+            headers, body = dict(r.getheaders()), r.read()
+            conn.close()
+            self.assertEqual(r.status, 501, method)
+            self.assertEqual(headers["Content-Security-Policy"], POLICY, method)
+            self.assertEqual((headers["X-Content-Type-Options"], headers["Cache-Control"], headers["Content-Type"]), ("nosniff", "no-store", "text/plain; charset=utf-8"), method)
+            self.assertNotIn(b"<", body)
+        import socket
+        # A request whose own HTTP version cannot be read is answered as HTTP/0.9 answers: the words alone, with no
+        # status line and no header at all, which no browser shows as a page. Nothing in it is markup.
+        for raw_request in (b"GARBAGE\r\n\r\n", b"GET / HTTP/1.1 junk\r\n\r\n", b"GET / HTTP/2.5\r\n\r\n"):
+            with socket.create_connection(("127.0.0.1", self.server.server_address[1]), timeout=5) as raw:
+                raw.sendall(raw_request)
+                got = raw.recv(4096).decode("latin-1")
+            self.assertFalse(got.startswith("HTTP/"), got)
+            self.assertNotIn("<", got)
+
+    @unittest.skipUnless(shutil.which("node"), "no node here to run the forward script")
+    def test_the_forward_script_goes_only_to_this_servers_own_path(self):
+        out = {}
+        for go in ("/", "/#x", "//evil.example", "/\\evil.example", "https://evil.example", "/a\\b", ""):
+            driver = ("let went = null; const document = {querySelector: () => ({getAttribute: k => k === 'data-go' ? " + json.dumps(go) + " : null})};"
+                      "const location = {replace: u => { went = u; }, hash: ''}; const localStorage = {setItem() {}};" + app.SAID_JS + "console.log(JSON.stringify(went));")
+            out[go] = json.loads(subprocess.run([shutil.which("node"), "-e", driver], capture_output=True, text=True, timeout=30, check=True).stdout)
+        self.assertEqual(out, {"/": "/", "/#x": "/#x", "//evil.example": None, "/\\evil.example": None, "https://evil.example": None, "/a\\b": None, "": None})
 
     def test_the_page_offline_on_aws_is_strict_and_still_styled(self):
         event = {"requestContext": {"http": {"method": "GET"}}, "rawPath": "/"}

@@ -29,17 +29,21 @@ was not made again and no case was dropped: the number of answers whose page was
 NARROWED AGAIN on 30 Dec 2026, on Edd Dawson's word ("If you think you need to do it, you need to do it"), for
 0.141.0, which makes every page strict (tests/test_strict_pages.py): no inline script or style, and a policy without
 'unsafe-inline'. Exactly three things are allowed, and nothing else:
-(a) a Content-Security-Policy header equal to app.STRICT_POLICY is digested as 0.102.0's own policy (THEN_POLICY),
-    and every other header is still compared;
+(a) a Content-Security-Policy header equal to the strict policy written out here (STRICT_WRITTEN: not the app's
+    constant, so that weakening the constant fails here) is digested as 0.102.0's own policy (THEN_POLICY), and every
+    other header is still compared;
 (b) the page set aside on the page routes is looked for as it is now served (app.as_files of the page, its scripts and
     styles as files), and PAGE_ANSWERS stays 616;
 (c) the body of a sign-in page that is exactly what app.said_page makes now, for its title, words, ways and where it
     goes, is digested as what 0.102.0's said_page made for the same (THEN_SAID_PAGE and then_said, kept here, copied
-    from 0.102.0), and the number of answers so set aside is pinned (SAID_ANSWERS, 15).
+    from 0.102.0), and the number of answers so set aside is pinned (SAID_ANSWERS, 15). So that (c) cannot let the
+    sign-in page's own fixed parts change unseen, the present template, its style file, its script and the function that
+    puts them together (said_page) are pinned by their digests (SAID_PINNED): a change to any of them fails here until somebody has looked at it and pinned it again.
 Every status, every cookie, every other header and every other body is still compared byte for byte with the
 fixture, which was not made again."""
 import html as html_text
 import hashlib
+import inspect
 import json
 import pathlib
 import re
@@ -62,6 +66,9 @@ SERVED = app.as_files(same.PAGE)[0]                             # (30 Dec 2026, 
 STAND_IN = b"<p>the page</p>"                                   # the page some worlds are made with (tests/test_on_lambda_same.py): never set aside
 PAGE_ANSWERS = 616                                               # answers, of every conversation together, whose body is the page
 SAID_ANSWERS = 15                                                # (30 Dec 2026, (c)) answers whose body is a sign-in page, set aside
+STRICT_WRITTEN = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; font-src 'self'; "
+                  "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")      # (30 Dec 2026, (a)) the strict policy, as Edd was told it
+SAID_PINNED = {"said_page": "30094d28407a9a649faf7fc62f537fd9f3550f77694b71a5ffe145835edfb323", "SAID_PAGE": "de99cbbca54d1504f53282596d4f2549710b01ab89f45a3a0e6f45be6aab68a3", "SAID_CSS": "59a376fb1d6c3849fd425f214ccdb4acdf0191deba0228b7e1bff3442dac7125", "SAID_JS": "93c62f8f19410f3f79c0359cc99533ed569b231776af850eddceb3f8e1eee1d0"}      # (30 Dec 2026, (c)) the sign-in page's template, style and script now
 THEN_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; font-src 'self'; "
                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")          # (30 Dec 2026, (a)) 0.102.0's policy, as it sent it
 # (30 Dec 2026, (c)) 0.102.0's sign-in page, as it made it: its template and its function, copied from factory/app.py of 0.102.0.
@@ -146,7 +153,7 @@ def as_kept(found, asked: str, then_page: bytes):
     exactly what said_page makes now, by what 0.102.0's made of the same; a policy that is the strict one, by 0.102.0's.
     Everything else of the answer is left as it was (narrowed on 30 Dec 2026: see above)."""
     status, headers, cookies, body = found
-    headers = [(name, THEN_POLICY if name == "content-security-policy" and value == app.STRICT_POLICY else value) for name, value in headers]
+    headers = [(name, THEN_POLICY if name == "content-security-policy" and value == STRICT_WRITTEN else value) for name, value in headers]
     if page_route(asked) and body == SERVED:
         return (status, headers, cookies, then_page), "page"
     told = said_now(body) if not page_route(asked) else None
@@ -241,6 +248,9 @@ class Off(Worlds):
     def test_without_the_setting_every_answer_is_what_0_102_0_gave_byte_for_byte(self):
         kept = json.loads(KEPT.read_text())
         self.assertEqual(hashlib.sha256(THEN_PAGE.read_bytes()).hexdigest(), THEN_PAGE_SHA256)
+        # (30 Dec 2026, (c)) the sign-in page's fixed parts are the ones looked at when this was narrowed: a change fails here
+        made = lambda name: inspect.getsource(app.said_page) if name == "said_page" else getattr(app, name)      # noqa: E731  the function's own words, and the template, style and script
+        self.assertEqual({name: hashlib.sha256(made(name).encode()).hexdigest() for name in SAID_PINNED}, SAID_PINNED)
         self.assertEqual(same.PAGE, themes.page_for(app.PAGE.read_bytes(), themes.DEFAULT))      # the page the current code serves with no theme set
         found = self.conversations()
         self.assertEqual(sorted(found), sorted(kept))

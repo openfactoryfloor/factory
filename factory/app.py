@@ -2920,7 +2920,7 @@ KEEP_FLOOR = ('try { var asked = decodeURIComponent(location.hash.slice(1)); '
 # The script of the pages that send the browser on: where to is the page's own `data-go`, which the server wrote,
 # and only ever one of its own paths; `data-keep` asks it first to keep the project the address names (KEEP_FLOOR).
 SAID_JS = ('(function () { var m = document.querySelector("main"), go = m && m.getAttribute("data-go"); '
-           'if (!go || go.charAt(0) !== "/" || go.charAt(1) === "/") return; '
+           'if (!go || go.charAt(0) !== "/" || go.charAt(1) === "/" || go.indexOf("\\\\") !== -1) return; '
            'if (m.getAttribute("data-keep") === "1") { ' + KEEP_FLOOR + '} '
            'location.replace(go); })();\n')
 SAID_FILES = {f"/page/said-{hashlib.sha256(body.encode()).hexdigest()[:16]}.{kind}": (body.encode(), KINDS[kind]) for body, kind in ((SAID_CSS, "css"), (SAID_JS, "js"))}
@@ -3182,6 +3182,16 @@ def handler(projects: Projects | None, page: bytes, signins: SignIns | None = No
                                    "Nothing was signed in. Ask whoever runs the project for access. To come in as somebody else, change accounts on github.com first.", *paused], more=gone)
             code, title, words = SIGN_IN_SAID.get(how, SIGN_IN_SAID["expired"])
             return self._said(code, title, [*words, *paused], more=gone)
+
+        def send_error(self, code, message=None, explain=None):
+            """(v0.141.0) The language's own small error page (a method other than GET or POST, a request it could not
+            read) is sent as every other answer is: with the strict policy, nosniff and no-store (`_send`)."""
+            self.close_connection = True
+            words = message or self.responses.get(code, ("Something went wrong",))[0]
+            try:
+                self._send(code, "text/plain; charset=utf-8", f"{code} {words}\n".encode("utf-8", "replace") if self.command != "HEAD" else b"")
+            except Exception:                            # noqa: BLE001  nothing more can be said on this connection
+                pass
 
         def do_GET(self):                                # noqa: N802
             # A program asking where a request it filed stands: the request door's rules, before anything else (as a

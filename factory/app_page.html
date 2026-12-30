@@ -282,7 +282,11 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .pill.stop, .asked .st.stop { background: color-mix(in srgb, var(--stop) 20%, var(--card)); color: var(--stop-ink); }
   .s-card .pills { display: flex; gap: 6px; flex-wrap: wrap; } .s-card .note, .s-card .quiet { color: var(--soft); font-size: 13px; margin: 2px 0 0; }
   .s-card .scroll { overflow-x: auto; } .s-card table.wide { min-width: 600px; }
-  .s-two .win > div > .k:first-child { display: none; }      /* the list's own "Your requests": the column's heading says it */
+  .s-two .win > div > .k:first-child { display: none; }
+  .s-two .win > .note { color: var(--soft); font-size: 13px; margin: 0 0 8px; }
+  .s-two .win > .act { margin-top: 0; padding-top: 0; border-top: 0; } .s-two .win > .ask-top p { font-size: 12px; margin: 12px 0 0; }
+  :is(#wins, #panel) .win .asked .asked-t { margin: 0 0 2px; } :is(#wins, #panel) .win .asked .asked-t b { font-weight: 600; } :is(#wins, #panel) .win .asked .asked-t .st { margin-left: 4px; vertical-align: 1px; }
+  :is(#wins, #panel) .win .asked button.go { background: var(--accent); color: var(--card); border-color: var(--accent); font-weight: 600; }      /* the list's own "Your requests": the column's heading says it */
   .s-card table { border-collapse: collapse; width: 100%; } .s-card th, .s-card td { text-align: left; padding: 9px 8px; border-top: 1px solid var(--rule); vertical-align: middle; }
   .s-card th { font: 500 11px var(--mono); color: var(--soft); text-transform: uppercase; letter-spacing: .06em; border-top: 0; } .s-card td.num { font-variant-numeric: tabular-nums; }
   .s-card td code, .s-card p code { font: 13px var(--mono); overflow-wrap: anywhere; }
@@ -306,6 +310,10 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
     #menu { display: inline-block; }
     #panel { padding: 6px 10px 24px; } :is(#panel .win, .s-card) { padding: 14px; } #floorhead, #waiting { margin-left: 10px; margin-right: 10px; }
     .s-row, .s-two { grid-template-columns: minmax(0, 1fr); }
+    /* The header's working controls on one compact line beside "Menu", so the section's heading is near the top. */
+    #work > header { flex-wrap: nowrap; align-items: center; gap: 8px; padding: 8px 10px; }
+    #work > header .meta { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; justify-content: flex-start; gap: 8px; overflow-x: auto; white-space: nowrap; font-size: 12px; scrollbar-width: none; }
+    #work > header .meta button { padding: 4px 8px; font-size: 12px; flex: none; }
   }
   @media (prefers-reduced-motion: reduce) { #rail { transition: none; } }
   /* The Transit drawing (a theme that names it puts on data-drawing="transit"). Its colours are its theme's tokens. */
@@ -797,7 +805,7 @@ const STAGE_WORDS = {"checking": "Being checked", "revising": "Being revised", "
 // The colour of a request's stage (v0.138.0): green ready, amber waiting on somebody, red stuck, grey done with.
 const askTone = r => r.stage === "ready" ? "go" : r.stage === "conflicts" || r.status === "stuck" ? "stop" : r.stage === "person" ? "wait" : "idle";
 function showAsk() {
-  const d = drawer("Request a change", []), top = el("div"), form = el("div", "act"), chat = el("div", "talk"), list = el("div");
+  const d = drawer("Request a change", []), top = el("div", "ask-top"), form = el("div", "act"), chat = el("div", "talk"), list = el("div");
   d.append(top, form, chat, list);
   chat.hidden = true;
   const title = el("input"), what = el("textarea"), go = el("button", "go", "Send"), said = el("p", "said");
@@ -831,7 +839,8 @@ function showAsk() {
     if (!(got.requests || []).length) list.append(el("p", "quiet", "None yet."));
     for (const r of got.requests || []) {
       const row = el("div", "asked"), links = el("p");
-      add(row, el("p", null, r.title || "#" + r.number), add(el("p"), el("span", "st " + askTone(r), r.word || STAGE_WORDS[r.stage] || ASKED_WORDS[r.status] || r.status), document.createTextNode(r.why ? ": " + r.why : "")));
+      // (v0.138.0) the title and where it stands on one line, then why, as the Changes table has them
+      add(row, add(el("p", "asked-t"), el("b", null, r.title || "#" + r.number), document.createTextNode(" "), el("span", "st " + askTone(r), r.word || STAGE_WORDS[r.stage] || ASKED_WORDS[r.status] || r.status)), r.why ? el("p", "quiet", r.why) : null);
       // What was built, in the builder's own words, and what the review said: other people's words, shown as text.
       if (r.built && (r.built.did || []).length) { add(row, el("p", "quiet", "The builder says it:")); const ul = el("ul"); for (const line of r.built.did) ul.append(el("li", null, line)); row.append(ul); }
       if (r.built && (r.built.mended || []).length) { add(row, el("p", "quiet", "Then, after its own check failed, it says it changed:")); const ul = el("ul"); for (const line of r.built.mended) ul.append(el("li", null, line)); row.append(ul); }
@@ -3870,6 +3879,8 @@ function sectionRequests() {
   const h = d.querySelector("h3"), list = d.lastElementChild, right = add(el("section", "win"), el("h3", null, "Your requests"),
     el("p", "note", "Only your own, for now. Everyone's requests, with who asked each, come with the organisation lists."));
   if (h) h.textContent = "New request";
+  const top = d.querySelector(".ask-top"), form = d.querySelector(".act");
+  if (top && form) form.after(top);                    // the fields first; how it is handled, and today's count, below Send
   right.append(list); two.append(right);
 }
 function sectionChanges() {

@@ -82,6 +82,13 @@ class Sections(unittest.TestCase):
         self.assertRegex(PAGE, r"@media \(max-width: ?760px\)[^@]*#rail \{[^}]*transform")
         self.assertIn("body.menu-open #rail", PAGE)
 
+    def test_a_request_row_has_its_title_and_stage_on_one_line_and_accept_is_the_filled_button(self):
+        ask = function("showAsk")
+        self.assertIn('add(el("p", "asked-t"), el("b", null, r.title || "#" + r.number), document.createTextNode(" "), el("span", "st " + askTone(r)', ask)
+        self.assertIn('const yes = el("button", "go", "Accept");', ask)                    # the same button, with the same confirmation, as before
+        self.assertIn(":is(#wins, #panel) .win .asked button.go { background: var(--accent);", PAGE)
+        self.assertIn('if (yes.dataset.sure !== "yes")', ask)                              # pressed once, it asks "Yes, merge it" first
+
     def test_a_new_reading_redraws_in_place_and_keeps_a_request_being_written(self):
         fresh = function("freshSection")
         self.assertIn('if (section === "requests" || section === "numbers") { listSections(); return; }', fresh)
@@ -119,7 +126,8 @@ class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs =
   setAttribute(k, v) { this.attrs[k] = v; } addEventListener(t, f) { this["on" + t] = f; }
   get lastElementChild() { return this.children[this.children.length - 1]; }
   all() { return [this, ...this.children.flatMap(c => c.all())]; }
-  querySelector(tag) { return this.all().slice(1).find(n => n.tag === tag) || null; }
+  querySelector(sel) { return this.all().slice(1).find(n => sel.startsWith(".") ? n.className.split(" ").includes(sel.slice(1)) : n.tag === sel) || null; }
+  after(n) { const p = this.parent, i = p.children.indexOf(this); if (n.parent) n.parent.children = n.parent.children.filter(x => x !== n); n.parent = p; p.children.splice(p.children.indexOf(this) + 1, 0, n); }
   closest(sel) { for (let n = this; n; n = n.parent) if (sel === "#" + n.id) return n; return null; }
   text() { return [this.textContent || "", ...this.children.map(c => c.text())].join(" ").replace(/\s+/g, " ").trim(); }
   click() { if (this.onclick) this.onclick({preventDefault() {}}); } }
@@ -139,7 +147,7 @@ const add = (p, ...k) => { for (const x of k) if (x) p.append(x); return p; };
 let deeper = false; const asked = [];
 function drawer(title, rows) { const d = el(sectionHost && !deeper ? "section" : "aside", "win"); d.append(el("h3", null, title)); if (sectionHost && !deeper) sectionHost.append(d); return d; }
 function closeAll() {}
-function showAsk() { asked.push("my-requests"); const d = drawer("Request a change", []); d.append(el("div", "top"), el("div", "act"), el("div", "talk"), el("div", "list", "Your requests")); return d; }
+function showAsk() { asked.push("my-requests"); const d = drawer("Request a change", []); d.append(el("div", "ask-top"), el("div", "act"), el("div", "talk"), el("div", "list", "Your requests")); return d; }
 function showCost() { asked.push("cost"); return drawer("What this factory cost to run", []); }
 function lineNow(id) { return "nothing held on " + id; }
 const opened = [];
@@ -239,7 +247,7 @@ console.log(JSON.stringify({tiles, asked}));""", **EVERY)
     def test_requests_are_two_columns_and_say_only_the_persons_own_are_shown(self):
         out = run_node("""showSection("requests"); const two = els.panel.all().find(n => n.className === "s-two");
 console.log(JSON.stringify(two.children.map(c => c.children.map(k => k.tag + ":" + (k.className || "") + ":" + (k.textContent || "")))));""", **EVERY)
-        self.assertEqual(out[0][0], "h3::New request")
+        self.assertEqual(out[0][:3], ["h3::New request", "div:act:", "div:ask-top:"])       # the fields first, how it is handled below them
         self.assertEqual(out[1][0], "h3::Your requests")
         self.assertIn("Only your own, for now.", out[1][1])
         self.assertEqual(out[1][2], "div:list:Your requests")                      # today's list itself, moved, not copied

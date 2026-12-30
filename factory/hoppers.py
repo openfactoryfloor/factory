@@ -78,6 +78,24 @@ class HopperError(ValueError):
     """The factory file's `hoppers` or `bin` cannot be used."""
 
 
+FENCE_MOST = 100                 # patterns in `builder.only` or `builder.keep_off`, each
+FENCE_PATTERN = re.compile(r"[A-Za-z0-9._*?/-]{1,200}")
+
+
+def fence_patterns(builder: dict, key: str) -> list[str] | None:
+    """`builder.only` or `builder.keep_off` read strictly (docs/BUILDER.md, "Keeping the builder to some paths"): a list
+    of path patterns in the factory file's own pattern language (risk.compile_glob, as risk areas use), plain ASCII,
+    never absolute, never `..`. None where the key is not given."""
+    if key not in builder:
+        return None
+    found = builder[key]
+    if not (isinstance(found, list) and 1 <= len(found) <= FENCE_MOST and all(isinstance(p, str) and FENCE_PATTERN.fullmatch(p) for p in found)
+            and not any(p.startswith("/") or "//" in p or ".." in p.rstrip("/").split("/") or "" in p.rstrip("/").split("/") for p in found)):
+        raise HopperError(f"`builder.{key}` is a list of 1 to {FENCE_MOST} path patterns, such as src/** or docs/*.md: letters, digits, "
+                          "`.`, `_`, `-`, `/`, `*` and `?`, never starting with / and never with an empty or `..` part or a doubled / (a trailing / names a folder)")
+    return list(dict.fromkeys(found))
+
+
 CHECK_KEYS = ("setup", "run", "minutes", "setup_after_change", "attempts")
 CHECK_MINUTES = 10               # `builder.check.minutes` unless said: how long `setup`, and then `run`, may each take
 CHECK_ATTEMPTS = 2               # `builder.check.attempts` unless said: further builds in the same run after a failed check (0 to 2)
@@ -208,7 +226,7 @@ def settings(cfg: dict) -> dict | None:
     if "builder" in raw and not isinstance(builder, dict):
         raise HopperError("`builder` must be a mapping; take the key out if there is nothing to say")
     builder = builder or {}
-    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "stuck_most_project", "waiting_most", "agent_files", "failed_output", "check", "show")), key=str)
+    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "stuck_most_project", "waiting_most", "agent_files", "failed_output", "check", "show", "only", "keep_off")), key=str)
     if unknown:
         raise HopperError(f"`builder` has a key it does not know: {str(unknown[0])[:40]}")
     at_once, go = builder.get("at_once", AT_ONCE), builder.get("go")
@@ -231,6 +249,8 @@ def settings(cfg: dict) -> dict | None:
     failed_output = builder.get("failed_output", True)
     if type(failed_output) is not bool:
         raise HopperError("`builder.failed_output` is true or false: whether a failed check's own output is shown to the builder's model")
+    only = fence_patterns(builder, "only")
+    keep_off = fence_patterns(builder, "keep_off")
     check = checked_settings(builder.get("check")) if "check" in builder else None
     show = shown_settings(builder.get("show")) if "show" in builder else None
     if show and not check:
@@ -244,7 +264,7 @@ def settings(cfg: dict) -> dict | None:
                              "to keep it for people)" if any(h.get("unattended") for h in out) else ""))
     return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go, "stuck_most": stuck_most, "stuck_most_project": stuck_most_project, "waiting_most": waiting_most,
                                                            "agent_files": [n.lower() for n in agent_files], "failed_output": failed_output,
-                                                           "check": check, "show": show}}
+                                                           "check": check, "show": show, "only": only, "keep_off": keep_off}}
 
 
 def _labels(issue: dict) -> set[str]:

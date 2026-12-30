@@ -452,7 +452,8 @@ class TheBuilder(unittest.TestCase):
 
     def test_the_instructions_name_it_and_say_to_read_it_before_the_code_only_when_it_is_named(self):
         _, told = self.build(builder_tests.CFG, editing(("write", "till.py", "total = 2\n")))
-        self.assertEqual(told, builder.SYSTEM)                                  # without the key: word for word as before
+        # Without the key: word for word as before, then (since 0.137.0) the agents' files kept from every built change.
+        self.assertTrue(told.startswith(builder.SYSTEM + "\n\nDo not touch the instructions agents and tools read either"))
         self.assertNotIn("LESSONS", builder.SYSTEM)
         _, told = self.build(BUILT_WITH, editing(("write", "till.py", "total = 2\n")))
         self.assertIn(f"and its lessons file, {LESSONS}, which says why earlier changes were sent back", told)

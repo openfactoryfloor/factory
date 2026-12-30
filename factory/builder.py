@@ -52,7 +52,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 
-from . import config, hoppers, review_gate, reviewer
+from . import config, hoppers, review_gate, reviewer, risk
 
 MARK = "<!-- factory-builder item=%d -->"
 CAPPED_MOST = 20                 # changes at their key's limit that one run marks for a person (build)
@@ -74,7 +74,7 @@ WHY = {
                       "a person decides: take the label off to let it go on, or close it"),
     "declined": "the builder judged it could not build this as asked",
     "guidance": ("the change it made touched the project's instructions for agents or tools (AGENTS.md, CLAUDE.md, GEMINI.md, .claude/, "
-                 ".cursor/ and the like) or the review standard, which a change built from a request door brief may not"),
+                 ".cursor/ and the like) or the review standard, which a built change may not"),
     "nothing": "the builder finished without changing any file",
     "off-limits": "the change it made touched the workflows or the factory file, which a built change may not",
     # (the words for "off-limits" when the factory file names a lessons file: see `why`)
@@ -84,6 +84,7 @@ WHY = {
     "too-long": f"the request is longer than the builder reads whole (more than {TEXT:,} characters, or cut short when it was filed)",
     "tried": "it was built once already (the branch is still there) and that change was not accepted",
     "beyond-lessons": "it is a request for lessons, which may change the lessons file and nothing else, and the change it made touched another file",
+    "fenced": "the change it made touched a path this project keeps the builder off (`builder.only` or `builder.keep_off` in the factory file)",
 }
 
 SYSTEM = """You are a software engineer working alone on one request, in a checkout of a project's main branch. \
@@ -123,11 +124,23 @@ DOOR_RULE = ("This request came in through the project's request door, so do not
              "README or CONTRIBUTING file, in any folder, where the request needs it; a person then merges the change.")
 
 
+AGENT_RULE = DOOR_RULE.replace("This request came in through the project's request door, so do not touch the instructions agents and tools read either",
+                              "Do not touch the instructions agents and tools read either").replace("; a person then merges the change", "")
+
+
 def system_for(cfg: dict, hopper: str | None = None, door: bool = False) -> str:
-    """The model's instructions (`system`), with the request door's rule added for a door item."""
+    """The model's instructions (`system`): the agents' files are kept from every built change (since 0.137.0; with the
+    request door's own words for a door item), and the project's fence, where it has one, is told up front so that a
+    build is not spent on a change that would be refused."""
     told = system(cfg, hopper)
     added = hoppers.agent_names_added(cfg)
-    return told + "\n\n" + DOOR_RULE.format(standard=hoppers.standard_path(cfg), added=f"; nor anything named {', '.join(added)}" if added else "") if door else told
+    told += "\n\n" + (DOOR_RULE if door else AGENT_RULE).format(standard=hoppers.standard_path(cfg), added=f"; nor anything named {', '.join(added)}" if added else "")
+    only, keep_off = fence(cfg)
+    if only:
+        told += "\n\nThis project lets a built change touch only these paths: " + ", ".join(only) + ". A change to any other path is refused and comes to nothing."
+    if keep_off:
+        told += "\n\nThis project keeps the builder off these paths: " + ", ".join(keep_off) + ". A change to any of them is refused and comes to nothing."
+    return told
 
 
 def system(cfg: dict, hopper: str | None = None) -> str:
@@ -190,9 +203,64 @@ def hopper_now(gh, cfg: dict, issue: dict | None, number: int) -> str | None:
     return found["id"] if found else None
 
 
-def why(kind: str, cfg: dict) -> str:
-    """The fixed words for why an item went to the bin."""
+def why(kind: str, cfg: dict, path: str = "") -> str:
+    """The fixed words for why an item went to the bin; for a fenced change, the path it tried to change."""
+    path = path or getattr(kind, "path", "")
+    if kind == "fenced" and path:
+        return f"it tried to change `{reviewer.clean_code(path, 200)}`, which this project keeps the builder off"
     return OFF_LIMITS_WITH_LESSONS if kind == "off-limits" and config.lessons_file(cfg) else WHY[kind]
+
+
+# ── the fence: paths a built change may not touch (v0.137.0; docs/BUILDER.md, "Keeping the builder to some paths") ──
+FENCED_MARK = "<!-- factory-fenced path={path} -->"
+FENCED_SEEN = re.compile(r"<!-- factory-fenced path=([A-Za-z0-9%._~/-]{1,600}) -->")
+
+
+def fence(cfg: dict | None) -> tuple[list[str] | None, list[str] | None]:
+    """(builder.only, builder.keep_off) from the factory file as the build began (the default branch's)."""
+    wanted = ((hoppers.settings(cfg or {}) or {}).get("builder") or {}) if cfg else {}
+    return wanted.get("only"), wanted.get("keep_off")
+
+
+GIT_SETTINGS = (".gitattributes", ".gitmodules")      # what git reads from the tree to change what other paths mean
+
+
+def fence_match(path: str, patterns: list[str], under: str = "always") -> bool:
+    """Does `path` fall under one of `patterns`? A pattern matches the path itself; and, where `under` allows, everything
+    under it too: "always" (keep_off, where a wider match refuses more), or "plain" (only, where a wider match would let
+    more through: then only a pattern whose last part has no `*` or `?` names a folder, so `src`, `src/` and `src/**`
+    cover the folder, while `src/*` and `*.py` mean exactly what they say)."""
+    for p in patterns:
+        p = p.rstrip("/")
+        if not p:
+            continue
+        if risk.compile_glob(p).match(path):
+            return True
+        last = p.split("/")[-1]
+        if (under == "always" or not any(c in last for c in "*?")) and risk.compile_glob(p + "/**").match(path):
+            return True
+    return False
+
+
+def fenced(path: str, cfg: dict | None) -> bool:
+    """Is `path` one this project keeps the builder off? With neither list given, nothing is (today's behaviour).
+    Where a fence is given, a name it cannot judge is fenced: anything but printable ASCII (so no look-alike of a fenced
+    name passes), a backslash, an empty part, `.` or `..`, a part ending in a dot or a space, or a leading /; and so is
+    a change to `.gitattributes` or `.gitmodules` (GIT_SETTINGS) anywhere, unless `only` names that exact path. In
+    `keep_off` a pattern covers the path and everything under it, matched without regard to letter case; in `only` a
+    pattern covers what is under it only when its last part has no wildcard, and must match as written."""
+    only, keep_off = fence(cfg)
+    if only is None and keep_off is None:
+        return False
+    parts = path.split("/")
+    if not path or not all(" " <= c <= "~" for c in path) or "\\" in path or path.startswith("/") \
+            or any(p in ("", ".", "..") or p.endswith((".", " ")) for p in parts):
+        return True
+    if parts[-1].lower() in GIT_SETTINGS and path not in [o.rstrip("/") for o in only or []]:
+        return True
+    if keep_off and (fence_match(path.lower(), [k.lower() for k in keep_off]) or fence_match(path, keep_off)):
+        return True
+    return only is not None and not fence_match(path, only, under="plain")
 
 
 class BuilderError(RuntimeError):
@@ -400,7 +468,17 @@ def door_item(issue, pr: dict | None = None) -> bool:
         or hoppers.door_recorded(pr) is not None
 
 
-def staged(work: str, run=subprocess.run, lessons: str | None = None, only: str | None = None, guarded: dict | None = None) -> tuple[str | None, str]:
+class Fenced(str):
+    """The kind "fenced", carrying the path that was fenced."""
+
+    def __new__(cls, path: str):
+        made = super().__new__(cls, "fenced")
+        made.path = path
+        return made
+
+
+def staged(work: str, run=subprocess.run, lessons: str | None = None, only: str | None = None, guarded: dict | None = None,
+           fence_cfg: dict | None = None) -> tuple[str | None, str]:
     """(why the staged change cannot be used, or None; the patch). Stages everything the model left in `work`.
     Renames are listed as a removal and an addition, so a file moved to or from a path that is off limits is caught.
     `only`: the one file a request for lessons may change (only_lessons). `guarded`: the factory file, for a request
@@ -414,6 +492,11 @@ def staged(work: str, run=subprocess.run, lessons: str | None = None, only: str 
         return "off-limits", ""
     if guarded is not None and any(guidance(p, guarded) for p in paths):
         return "guidance", ""
+    # The fence (v0.137.0): every name the change touches, both names of a rename (renames are listed apart), a
+    # deletion, a change of mode. Links and submodules are refused below in any case.
+    hit = next((p for p in paths if fenced(p, fence_cfg)), None)
+    if hit is not None:
+        return Fenced(hit), ""
     if only is not None and any(p != only for p in paths):
         return "beyond-lessons", ""
     if len(paths) > MAX_FILES:
@@ -726,8 +809,8 @@ def model_step(prompt: str, environ, work: str, model: str | None, call, run, cf
         return {"kind": "unfinished", "said": ""}
     if not form["built"]:
         return {"kind": "declined", "said": form["why_not"]}
-    why, patch = staged(work, run, kept_from_builds(cfg or {}, hopper), only_lessons(cfg or {}, hopper), (cfg or {}) if door else None)
-    return {"kind": why, "said": ""} if why else {"form": form, "patch": patch}
+    why, patch = staged(work, run, kept_from_builds(cfg or {}, hopper), only_lessons(cfg or {}, hopper), cfg or {}, cfg or {})
+    return {"kind": why, "said": "", **({"path": why.path} if isinstance(why, Fenced) else {})} if why else {"form": form, "patch": patch}
 
 
 def build(gh, environ, work: str, cfg: dict, model: str | None = None, only: int | None = None, now: datetime.datetime | None = None,
@@ -774,7 +857,7 @@ def _rebuild(gh, environ, work, cfg, model, found, call, run) -> dict:
     if "skip" in done:
         return {"action": "skip", "why": done["skip"], "warn": True}
     if "kind" in done:
-        return {"action": "stuck", "pr": number, "item": found["item"], "kind": done["kind"], "said": done["said"]}
+        return {"action": "stuck", "pr": number, "item": found["item"], "kind": done["kind"], "said": done["said"], **({"path": done["path"]} if done.get("path") else {})}
     result = {"action": "rebuild", "pr": number, "item": found["item"], "head": found["head"], "patch": done["patch"],
               "title": done["form"]["title"], "summary": done["form"]["summary"], "untested": done["form"]["untested"]}
     if reviewer.leaks(json.dumps(result), environ):
@@ -797,7 +880,7 @@ def _build(gh, environ, work, cfg, model, only, now, call, run, fetch, again) ->
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}
         if "kind" in done:
-            return {"action": "stuck", "pr": number, "item": again["item"], "kind": done["kind"], "said": done["said"]}
+            return {"action": "stuck", "pr": number, "item": again["item"], "kind": done["kind"], "said": done["said"], **({"path": done["path"]} if done.get("path") else {})}
         result = {"action": "revise", "pr": number, "item": again["item"], "base": pr["head"]["sha"], "patch": done["patch"],
                   "title": done["form"]["title"], "summary": done["form"]["summary"], "untested": done["form"]["untested"]}
     else:
@@ -813,7 +896,7 @@ def _build(gh, environ, work, cfg, model, only, now, call, run, fetch, again) ->
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}    # the item stays where it is, for the next run
         if "kind" in done:
-            return {"action": "bin", "item": number, "kind": done["kind"], "said": done["said"]}
+            return {"action": "bin", "item": number, "kind": done["kind"], "said": done["said"], **({"path": done["path"]} if done.get("path") else {})}
         result = {"action": "build", "item": number, "base": git(work, "rev-parse", "HEAD", run=run).strip(), "patch": done["patch"],
                   "title": done["form"]["title"], "summary": done["form"]["summary"], "untested": done["form"]["untested"], "model": model or ""}
     failed = {"action": "stuck", "pr": result.get("pr"), "item": result["item"]} if again else {"action": "bin", "item": result["item"]}
@@ -1048,7 +1131,9 @@ def _check_result(result) -> dict:
     if result["action"] in ("bin", "stuck"):
         if result.get("kind") not in WHY or not isinstance(result.get("said"), str):
             raise bad
-        return {"action": result["action"], "item": result["item"], "kind": result["kind"], "said": reviewer.tidy(result["said"], 300), **again}
+        path = result.get("path") if result["kind"] == "fenced" and isinstance(result.get("path"), str) and 0 < len(result["path"]) <= 300 else None
+        return {"action": result["action"], "item": result["item"], "kind": result["kind"], "said": reviewer.tidy(result["said"], 300),
+                **({"path": path} if path else {}), **again}
     if result["action"] == "revise":
         if not (isinstance(result.get("base"), str) and re.fullmatch(r"[0-9a-f]{40}", result["base"])):
             raise bad
@@ -1091,17 +1176,24 @@ def describe(result: dict, who: str | None = None, door: str | None = None, chec
                               *([hoppers.REQUESTER_MARK.format(who=who)] if who and hoppers.REQUESTER_SEEN.fullmatch(hoppers.REQUESTER_MARK.format(who=who)) else [])]) + "\n"
 
 
-def to_the_bin(gh, number: int, label: str, kind: str, said: str, cfg: dict | None = None, who: str | None = None) -> str:
+def fenced_mark(path: str) -> str:
+    """The hidden line saying which path a refused change tried to change (FENCED_SEEN), its characters quoted."""
+    return FENCED_MARK.format(path=urllib.parse.quote(path, safe="/._-~")[:600])
+
+
+def to_the_bin(gh, number: int, label: str, kind: str, said: str, cfg: dict | None = None, who: str | None = None, path: str = "") -> str:
     # The builder's own mark, and whose request it is as read now (hoppers.requester), each on a line of its own: an
     # edit to the issue afterwards cannot move it out of its requester's own count.
-    body = (f"**The builder could not build this**, so it is in the bin for a person to decide: {why(kind, cfg or {})}.\n{hoppers.BUILDER_BINNED}\n"
+    path = path or getattr(kind, "path", "")
+    body = (f"**The builder could not build this**, so it is in the bin for a person to decide: {why(kind, cfg or {}, path)}.\n{hoppers.BUILDER_BINNED}\n"
             + (f"{hoppers.REQUESTER_MARK.format(who=who)}\n" if who else "")
             + (f"\nIts own words:\n> `{reviewer.clean_code(said, 300)}`\n" if said else "")
             + f"\nTo have it tried again: reword or split the request if that is the trouble, take the `{label}` label off"
-            + (f", and delete the branch `factory/item-{number}`" if kind == "tried" else "") + ".\n")
+            + (f", and delete the branch `factory/item-{number}`" if kind == "tried" else "") + ".\n"
+            + (fenced_mark(path) + "\n" if kind == "fenced" and path else ""))
     gh._request("POST", f"issues/{number}/labels", {"labels": [label]})
     gh._request("POST", f"issues/{number}/comments", {"body": body})
-    return f"Item #{number} is in the bin: {why(kind, cfg or {})}."
+    return f"Item #{number} is in the bin: {why(kind, cfg or {}, path)}."
 
 
 def record(gh, result, work: str, cfg: dict, branch: str, start: list[str] = (), start_with_pr: list[str] = (), now: datetime.datetime | None = None,
@@ -1174,7 +1266,7 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
     if "item" not in picked:
         return f"Item #{number} is no longer one the builder may start ({picked['why']}): nothing recorded."
     if result["action"] == "bin":
-        return to_the_bin(gh, number, picked["bin"], result["kind"], result["said"], cfg, hoppers.requester(picked["item"]))
+        return to_the_bin(gh, number, picked["bin"], result["kind"], result["said"], cfg, hoppers.requester(picked["item"]), result.get("path") or "")
     name = f"factory/item-{number}"
     git(work, "checkout", "-q", "-b", name, run=run)
     try:
@@ -1182,7 +1274,7 @@ def _record(gh, result, work, cfg, branch, start, start_with_pr, now, run, run_g
     except BuilderError:
         return f"The change built for #{number} no longer fits the {branch} branch, which moved on meanwhile: nothing recorded. The next run builds it again."
     wrong, _ = staged(work, run, kept_from_builds(cfg, picked["hopper"]), only_lessons(cfg, picked["hopper"]),      # the same checks again
-                      cfg if door_item(picked["item"]) else None)
+                      cfg, cfg)                  # (the agents' files for every built change since 0.137.0, and the fence)
     if wrong:
         return to_the_bin(gh, number, picked["bin"], wrong, "", cfg, hoppers.requester(picked["item"]))
     title = result["title"] or f"Item #{number}"
@@ -1305,17 +1397,19 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     if result["action"] == "revise" and (pr.get("draft") or the_bin["label"].lower() in hoppers._labels(pr)):
         return f"Pull request #{number} was made a draft, or marked for a person, while the builder worked on it: nothing recorded."
 
-    def stuck(kind: str, said: str) -> str:
+    def stuck(kind: str, said: str, path: str = "") -> str:
+        path = path or getattr(kind, "path", "")
         gh._request("POST", f"issues/{number}/labels", {"labels": [the_bin["label"]]})
         gh._request("POST", f"issues/{number}/comments", {"body": (
-            f"**The builder took this up again after it was sent back, and could not put it right**: {why(kind, cfg)}. It is marked "
+            f"**The builder took this up again after it was sent back, and could not put it right**: {why(kind, cfg, path)}. It is marked "
             f"`{the_bin['label']}` so that the builder leaves it alone; a person decides what happens next.\n{hoppers.BUILDER_BINNED}\n"
             + (f"\nIts own words:\n> `{reviewer.clean_code(said, 300)}`\n" if said else "")
-            + f"\nTo have the builder try again, take the `{the_bin['label']}` label off this pull request.\n")})
-        return f"Pull request #{number} could not be put right ({why(kind, cfg)}): marked for a person."
+            + f"\nTo have the builder try again, take the `{the_bin['label']}` label off this pull request.\n"
+            + (fenced_mark(path) + "\n" if kind == "fenced" and path else ""))})
+        return f"Pull request #{number} could not be put right ({why(kind, cfg, path)}): marked for a person."
 
     if result["action"] == "stuck":
-        return stuck(result["kind"], result["said"])
+        return stuck(result["kind"], result["said"], result.get("path") or "")
     if pr["head"]["sha"].lower() != result["base"]:
         return f"Pull request #{number} moved on while the builder worked on it: nothing recorded."
     fetch_branch(work, name, run=run)
@@ -1329,7 +1423,7 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
         item_issue = gh.get(f"issues/{result['item']}")
     except (urllib.error.URLError, OSError, ValueError):
         item_issue = None                # not to be read: taken as a door item, so the guidance is kept off too
-    wrong, _ = staged(work, run, kept_from_builds(cfg, now), only_lessons(cfg, now), cfg if door_item(item_issue, pr) else None)
+    wrong, _ = staged(work, run, kept_from_builds(cfg, now), only_lessons(cfg, now), cfg, cfg)
     if wrong:
         return stuck(wrong, "")
     if not still_vouched(gh, cfg, item_issue):
@@ -1400,8 +1494,16 @@ def record_rebuild(gh, result: dict, work: str, cfg: dict, branch: str, start, s
     except BuilderError:
         return f"The rebuilt version of pull request #{number} does not fit the {branch} branch, which moved on meanwhile: nothing recorded."
     now = hopper_now(gh, cfg, found["issue"], item)
-    wrong, _ = staged(work, run, kept_from_builds(cfg, now), only_lessons(cfg, now), cfg if door_item(found["issue"], found["pr"]) else None)
+    wrong, _ = staged(work, run, kept_from_builds(cfg, now), only_lessons(cfg, now), cfg, cfg)
     if wrong:
+        if wrong == "fenced":
+            # Said plainly on the pull request and marked for a person: the request is not rebuilt again by itself.
+            the_bin = ((hoppers.settings(cfg) or {}).get("bin") or {})
+            if the_bin.get("label"):
+                gh._request("POST", f"issues/{number}/labels", {"labels": [the_bin["label"]]})
+            gh._request("POST", f"issues/{number}/comments", {"body": f"**The builder rebuilt this on the latest code, and the new version was refused**: "
+                                                                       f"{why(wrong, cfg)}. Nothing was pushed. A person decides what happens next.\n"
+                                                                       f"{hoppers.BUILDER_BINNED}\n{fenced_mark(wrong.path)}\n"})
         return f"The rebuilt version of pull request #{number} could not be used ({why(wrong, cfg)}): nothing recorded."
     git(work, *BOT, "commit", "-q", "-m", f"{result['title'] or 'Rebuilt on the latest code'}\n\nFixes #{item}\nRebuilt by the factory's builder on the latest code.", run=run)
     shut = closed(gh, item)

@@ -235,7 +235,7 @@ const location = {hash: given.hash || ""};
 const pushed = [];
 const history = {pushState: (a, b, url) => { pushed.push(url); location.hash = url; }, replaceState: () => {}};
 const window = {scrollTo: () => {}, addEventListener: () => {}};
-const els = {}; for (const id of ["panel", "sections", "menu", "cost", "ask", "floorhead", "waiting"]) { els[id] = new Node("div"); els[id].id = id; }
+const els = {}; for (const id of ["panel", "sections", "menu", "cost", "ask", "floorhead", "waiting", "where"]) { els[id] = new Node("div"); els[id].id = id; }
 els.cost.hidden = !!given.costHidden; els.ask.hidden = !!given.askHidden;
 const document = {body: new Node("body"), getElementById: id => els[id], addEventListener: () => {}, createTextNode: t => { const n = new Node("#text"); n.textContent = t; return n; }};
 if (given.ready) document.body.classList.add("ready");

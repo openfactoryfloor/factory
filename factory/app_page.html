@@ -271,13 +271,14 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   #work { min-width: 0; }
   #menu { display: none; }
   /* (v0.139.0) No bar across the working area: on a phone, "Menu" and where you are; the rest is in the menu's foot. */
+  #topbar #where-asof { font-size: 12px; color: var(--soft); white-space: nowrap; margin-left: auto; }
   #topbar { display: none; align-items: center; gap: 10px; padding: 10px 10px 0; } #topbar #where { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The foot of the menu: one quiet line about the reading, then the account, with a small menu for signing out, the
      theme and updating by itself. */
   #rail .pick:has(#project:empty):has(#project-pick[hidden]) { display: none; }      /* no project yet (signed out): no empty box */
   #railfoot { margin-top: auto; border-top: 1px solid var(--rule); padding: 10px 6px 0; display: flex; flex-direction: column; gap: 8px; }
   #rail #railfoot .meta { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; justify-content: flex-start; font-size: 12px; color: var(--soft); }
-  #rail #railfoot .meta #asof:not(:empty)::after { content: " ·"; }
+  #rail #railfoot .meta #asof:not(:empty)::after { content: " ·"; } #rail #railfoot .meta #auto-note { color: var(--wait-ink); } #rail #railfoot .meta #auto-note:empty { display: none; }
   #rail #railfoot .textbtn { min-height: 0; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
   #railfoot .account { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; }
   #railfoot .badge { width: 26px; height: 26px; border-radius: 6px; background: var(--plate); color: var(--plate-ink); display: grid; place-items: center; font: 600 11px var(--mono); flex: none; }
@@ -338,6 +339,11 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .s-opt.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); } .s-opt.on .dot { border-color: var(--accent); background: radial-gradient(var(--accent) 45%, transparent 50%); }
   #floorhead, #waiting { margin: 0 22px; max-width: 1040px; } #floorhead { margin-top: 14px; } #waiting { margin-top: 12px; margin-bottom: 8px; } #floorhead:empty, #waiting:empty { display: none; }
   body:not([data-section="floor"]) :is(#stage, #key, #history, #transit-below, #logbox, #next, #floorhead, #waiting) { display: none !important; }
+  /* (v0.140.0) Wider than that, the menu folds away on the floor too where the drawing would otherwise not fit beside
+     it (trFold): widening the window never makes the drawing worse. */
+  body.fold-rail .shell { grid-template-columns: minmax(0, 1fr); }
+  body.fold-rail #rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 45; transform: translateX(-105%); transition: transform .18s ease; box-shadow: 0 0 40px rgb(0 0 0 / .3); }
+  body.fold-rail.menu-open #rail { transform: none; } body.fold-rail #menu { display: inline-block; } body.fold-rail #topbar { display: flex; }
   @media (max-width: 1100px) {      /* (v0.139.0) the menu folds away below 1100px: the floor has the whole width */
     .shell { grid-template-columns: minmax(0, 1fr); }
     #rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 45; transform: translateX(-105%); transition: transform .18s ease; box-shadow: 0 0 40px rgb(0 0 0 / .3); }
@@ -474,13 +480,13 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   <div class="pick"><span class="k" id="project-k">Project</span><div class="picker" id="project-pick" hidden></div><span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span></div>
   <ul id="sections"></ul>
   <div id="railfoot">
-    <p class="meta" id="reading-line"><span id="showing" hidden></span><span id="asof"></span> <button id="refresh" class="textbtn" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></p>
+    <p class="meta" id="reading-line"><span id="showing" hidden></span><span id="asof"></span> <span id="auto-note" role="status"></span> <button id="refresh" class="textbtn" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></p>
     <div class="account"><span class="badge" id="badge" aria-hidden="true"></span><span class="whois"><b id="login"></b><span id="who"></span><span id="foot-out" hidden>Not signed in</span></span><button id="acct" type="button" aria-expanded="false" aria-controls="acct-pop" title="Signing out, the theme, and updating by itself">⋯</button>
       <div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you, kept in this browser only."></select></span></div></div>
   </div>
 </nav>
 <div id="work">
-<div id="topbar"><button id="menu" type="button" aria-controls="rail" aria-expanded="false">Menu</button><span id="where"></span></div>
+<div id="topbar"><button id="menu" type="button" aria-controls="rail" aria-expanded="false">Menu</button><span id="where"></span><span id="where-asof"></span></div>
 <div id="notices"></div>
 <p id="next" class="next" hidden></p>
 <section id="signin" hidden>
@@ -2705,6 +2711,7 @@ let tr = null;                                               // the map as it is
 const TR_MARKS = {person: "M-1.7 -2.6 v5.2 M1.7 -2.6 v5.2", back: "M-2.3 -2.3 l4.6 4.6 M2.3 -2.3 l-4.6 4.6"};      // the hold, and the cross: a dot in a state says it in shape too
 function transitBuild() {
   sayUnattended();
+  trFold();
   const stage = document.getElementById("stage"), below = document.getElementById("transit-below"), laid = transitFitted(shape, Math.max(320, Math.round(stage.clientWidth || 1200))), T = laid.T, plan = laid.plan;
   document.getElementById("key").hidden = true;
   // The factory drawing's own parts are not on the page: its functions that read them find nothing to do.
@@ -2822,7 +2829,15 @@ function transitBuild() {
 // are then about 9px. Where it would have to be smaller than that, it is laid out down the page instead: each place
 // of the map, in the map's order (what comes in, the main line, then each release line), one under another, with
 // its number and the very label the map shows, which opens the same window. The changes' dots are on the map only.
-const TR_FLOOR = 0.85, TR_PHONE = 700;
+const TR_FLOOR = 0.85, TR_PHONE = 700, TR_RAIL = 236;
+// Whether the menu folds away on the floor: where the drawing, in its tightest spacing, fits the window's width at
+// TR_FLOOR but not beside the menu. Decided from the room the drawing has, so a wider window is never worse.
+function trFold() {
+  const want = section === "floor" && !!shape && window.innerWidth > 1100 && (() => {
+    const least = transitPlan(shape, 320, {...TRANSIT, ...TR_TIGHTER[TR_TIGHTER.length - 1]}).W * TR_FLOOR;
+    return window.innerWidth - TR_RAIL < least && window.innerWidth >= least; })();
+  document.body.classList.toggle("fold-rail", want);
+}
 // The map's spacing, from the roomiest to the tightest: the first that fits the width there is is the one drawn. The
 // tightest keeps every minimum the map's labels need (a station's words, a hopper's name) and the spacing its tests
 // hold (stations on a line never closer than 85).
@@ -3261,7 +3276,8 @@ function picker(host, name, items, current, pick) {
   button.setAttribute("aria-label", name + ": " + (chosen ? chosen.label : "none"));
   add(button, chosen && chosen.badge ? el("span", "badge", chosen.badge) : null, shown, el("span", "chev", "▾"));      // (the counts are in the list, as the picture has them)
   list.setAttribute("role", "listbox"); list.setAttribute("aria-label", name); list.tabIndex = -1; list.hidden = true;
-  const options = [];
+  const options = [], groups = [...new Set(items.map(i => i.group || ""))];
+  items = items.slice().sort((a, b) => groups.indexOf(a.group || "") - groups.indexOf(b.group || ""));      // each group once, whatever order they came in
   let group = null;
   for (const it of items) {
     if (it.group && it.group !== group) { group = it.group; const g = el("li", "pick-group", group); g.setAttribute("role", "presentation"); list.append(g); }
@@ -3275,7 +3291,7 @@ function picker(host, name, items, current, pick) {
   }
   const open = () => { if (!list.hidden) return; closePickers(); list.hidden = false; button.setAttribute("aria-expanded", "true");
     (options.find(o => o.getAttribute("aria-selected") === "true") || options[0] || list).focus(); };
-  const close = back => { if (list.hidden) return; list.hidden = true; button.setAttribute("aria-expanded", "false"); if (back) button.focus(); };
+  const close = back => { if (list.hidden) return; const inside = list.contains(document.activeElement); list.hidden = true; button.setAttribute("aria-expanded", "false"); if (back || inside) button.focus(); };      // never left on a hidden option
   const choose = id => { close(true); if (!chosen || id !== chosen.id) pick(id); };
   button.addEventListener("click", e => { e.stopPropagation(); if (list.hidden) open(); else close(true); });
   button.addEventListener("keydown", e => { if (["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) { e.preventDefault(); open(); } });
@@ -3299,7 +3315,7 @@ function closePickers() { for (const p of document.querySelectorAll(".picker")) 
 function closeAccount(back) { const pop = document.getElementById("acct-pop"), b = document.getElementById("acct"); if (pop.hidden) return; pop.hidden = true; b.setAttribute("aria-expanded", "false"); if (back) b.focus(); }
 document.getElementById("acct").addEventListener("click", e => { e.stopPropagation(); const pop = document.getElementById("acct-pop");
   if (!pop.hidden) return closeAccount(true); for (const p of document.querySelectorAll(".picker")) if (p.close) p.close();
-  pop.hidden = false; document.getElementById("acct").setAttribute("aria-expanded", "true"); const first = pop.querySelector("button, input, select"); if (first) first.focus(); });
+  pop.hidden = false; document.getElementById("acct").setAttribute("aria-expanded", "true"); const first = [...pop.querySelectorAll("button, input, select")].find(x => x.offsetParent !== null); if (first) first.focus(); });      // the first one shown
 document.getElementById("acct-pop").addEventListener("click", e => e.stopPropagation());
 document.getElementById("acct-pop").addEventListener("keydown", e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAccount(true); } });
 document.addEventListener("click", closePickers);
@@ -3325,7 +3341,7 @@ function listFloors() {
 // waiting beside the one on show (the others' are not read here).
 function drawProjectPicker() {
   if (!project) return;
-  document.getElementById("where").textContent = project;
+  document.getElementById("where").textContent = section === "home" ? orgNow() : project;
   const ids = floors.length ? floors.map(f => f.id) : [project], here = orgNow(), mine = ids.filter(id => id.split("/")[0] === here);
   // The organisations: the owners of the projects in the person's own list, the person's own account marked "(you)".
   const owners = [...new Set(ids.map(id => id.split("/")[0]))], me_ = myLogin();
@@ -3538,6 +3554,7 @@ function stamp() {
   const g = state.github, left = g && g.allowance ? g.allowance.remaining.toLocaleString() + " of " + g.allowance.limit.toLocaleString() + " GitHub requests left after it" : "";
   const d = new Date(state.as_of), today = d.toDateString() === new Date().toDateString();
   const asof = document.getElementById("asof"), when = "as of " + (today ? "" : d.toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"}) + " ") + d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  document.getElementById("where-asof").textContent = when;      // (v0.140.0) and in the phone's top bar, beside the project
   const again = " · reading again…", gaveUp = " · no newer reading has come: press “Read again”", used = g ? " · this reading used " + g.last_reading.paid + (left ? " · " + left : "") : "";
   // The reading shown is the last one kept, with when it was made, and a newer one is being made: how far that has got goes beside it.
   const shown = add(el("span", null, when + (state.reading ? again : state.gaveUp ? gaveUp : used)), state.reading ? el("span", "far") : null);
@@ -3779,6 +3796,9 @@ function autoSay() {
     : autoFailures ? "could not check just now: trying again in " + minutes(Math.min(AUTO_MOST, AUTO_EVERY * 2 ** autoFailures))
     : playing || at != null ? "waits while the history is shown" : "every " + minutes(AUTO_EVERY);
   if (said.textContent !== words) said.textContent = words;      // a status is written only when its words change: some screen readers say again whatever is written
+  // (v0.140.0) paused, or could not check: said on the reading's own line too, where it is seen without opening the menu
+  const note = document.getElementById("auto-note"), seen = !box.hidden && autoOn && (autoPaused || autoFailures) ? words : "";
+  if (note.textContent !== seen) note.textContent = seen;
 }
 function autoFailed(why) {
   // What is shown is kept, and said to be; the next ask waits twice as long as the last, up to AUTO_MOST. The
@@ -4236,6 +4256,8 @@ function drawSection() {
 function showSection(s) {
   section = SECTIONS.some(x => x.id === s) ? s : "floor";
   document.body.dataset.section = section;
+  if (typeof trFold === "function") trFold();      // (the floor alone may fold the menu away: trFold)
+  if (project) document.getElementById("where").textContent = section === "home" ? orgNow() : project;      // the phone's top bar says where you are
   closeAll(); drawSection();
   window.scrollTo(0, 0);
 }

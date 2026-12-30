@@ -1062,8 +1062,8 @@ def _check_result(result) -> dict:
             **again}
 
 
-CHECKED_AFTER = "Where the model says above that it could not check something: this is the factory's own check of the version there now, and it passed."
-MENDED_SAID = "Then, after its own check failed, what it says it changed (its own words):"
+CHECKED_AFTER = "If the model says above that it could not check something, this is the factory's own check of the current version, and it passed."
+MENDED_SAID = "Then, after its own check failed, it says it changed:"
 
 
 def said_lines(result: dict, quote, did: str = "What it says it did (its own words):") -> list[str]:
@@ -1081,8 +1081,8 @@ def describe(result: dict, who: str | None = None, door: str | None = None, chec
     # The same words whatever any check of any version says: what depends on the check lives in its block, below,
     # which each new version replaces (new_check_block).
     lines = [f"Fixes #{result['item']}", "",
-             "**Built by the factory's builder.** A model wrote this change from the request above, with nobody steering it. The model itself "
-             "ran no command: where the factory ran the project's own check on its work, that is said below, for the version there now. "
+             "**Built by the factory's builder.** A model wrote this change from the request above, with nobody steering it. The model ran "
+             "nothing itself. If the factory checked its work, the result is below. "
              "The checks and the review on this pull request are what judge it, as they judge anybody's work.", ""]
     lines += said_lines(result, quote)
     lines += check or []                                 # its own check before it was opened (check_words), when the run asked

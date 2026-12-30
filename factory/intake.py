@@ -1050,7 +1050,7 @@ def built_words(body) -> dict:
             out["check"], at = {"verdict": seen.group(1), "lines": []}, "check"
         elif line == "What it says it did (its own words):":
             at = "did"
-        elif line == "Then, after its own check failed, what it says it changed (its own words):":
+        elif line == "Then, after its own check failed, it says it changed:":
             at = "mended"                                # (builder.MENDED_SAID: a later attempt in the same run, set apart)
         elif line == "What it says it could not check:":
             at = "unchecked"

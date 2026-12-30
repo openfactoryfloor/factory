@@ -38,8 +38,7 @@ class NothingStale(unittest.TestCase):
         for verdict in ("passed", "failed", "not run"):
             body = builder.describe(RESULT, check=block(verdict))
             self.assertNotIn("It could not run the tests or the code", body)
-            self.assertIn("The model itself ran no command: where the factory ran the project's own check on its work, that is said below, "
-                          "for the version there now.", body)
+            self.assertIn("The model ran nothing itself. If the factory checked its work, the result is below.", body)
 
     def test_every_history_of_versions_reads_true_of_the_version_there_now(self):
         for first, then in (("passed", "failed"), ("passed", "not run"), ("failed", "passed")):

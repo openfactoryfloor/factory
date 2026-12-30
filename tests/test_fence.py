@@ -191,3 +191,36 @@ class OnTheRequestPage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheReviewOf219(unittest.TestCase):
+    """A folder named in either list covers what is in it; names that cannot be judged; git's own files."""
+
+    def cfg(self, key, pattern):
+        return config.parse(RULED.replace("builder:\n  go: factory-go\n", f"builder:\n  go: factory-go\n  {key}: [\"{pattern}\"]\n"))
+
+    def test_a_folder_bare_with_a_slash_or_with_stars_covers_what_is_in_it_in_both_lists(self):
+        for pattern in ("infra", "infra/", "infra/**"):
+            kept, only = self.cfg("keep_off", pattern), self.cfg("only", pattern)
+            for path in ("infra/a.tf", "infra/deep/b.tf"):
+                self.assertTrue(builder.fenced(path, kept), (pattern, path))
+                self.assertFalse(builder.fenced(path, only), (pattern, path))
+            # a file merely named like the folder, elsewhere or beside it, is not taken for it
+            for path in ("src/infra/a.tf", "infrastructure/a.tf", "infra.md", "docs/infra"):
+                self.assertFalse(builder.fenced(path, kept), (pattern, path))
+                self.assertTrue(builder.fenced(path, only), (pattern, path))
+
+    def test_names_that_cannot_be_judged(self):
+        kept = self.cfg("keep_off", "infra/**")
+        for path in ("infra./a.tf", "infra /a.tf", "src/a.py ", "src/a.", "src\\a.py", "infra\\a.tf"):
+            self.assertTrue(builder.fenced(path, kept), path)
+        self.assertFalse(builder.fenced("src/a.py", kept))
+
+    def test_gits_own_files_only_where_only_names_them(self):
+        kept = self.cfg("keep_off", "infra/**")
+        for path in (".gitattributes", "src/.gitmodules", "docs/.gitignore", ".GitIgnore"):
+            self.assertTrue(builder.fenced(path, kept), path)
+        named = config.parse(RULED.replace("builder:\n  go: factory-go\n", "builder:\n  go: factory-go\n  only: [\"src/**\", src/.gitignore]\n"))
+        self.assertFalse(builder.fenced("src/.gitignore", named))
+        self.assertTrue(builder.fenced("src/.gitattributes", named))
+        self.assertFalse(builder.fenced(".gitignore", PLAIN))          # no fence: as before

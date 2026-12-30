@@ -222,20 +222,38 @@ def fence(cfg: dict | None) -> tuple[list[str] | None, list[str] | None]:
     return wanted.get("only"), wanted.get("keep_off")
 
 
+GIT_SETTINGS = (".gitattributes", ".gitmodules", ".gitignore")      # what git reads from the tree itself
+
+
+def fence_match(path: str, patterns: list[str]) -> bool:
+    """Does `path` fall under one of `patterns`: the pattern itself, or anything under it (a folder named bare, or
+    with a trailing slash, covers everything in it)?"""
+    for p in patterns:
+        p = p.rstrip("/")
+        if p and (risk.compile_glob(p).match(path) or risk.compile_glob(p + "/**").match(path)):
+            return True
+    return False
+
+
 def fenced(path: str, cfg: dict | None) -> bool:
     """Is `path` one this project keeps the builder off? With neither list given, nothing is (today's behaviour).
     Where a fence is given, a name it cannot judge is fenced: anything but printable ASCII (so no look-alike of a fenced
-    name passes), an empty part, `.` or `..`, or a leading /. `keep_off` is matched without regard to letter case, so
-    `Infra/x` is kept off by `infra/**`; `only` must match as written."""
+    name passes), a backslash, an empty part, `.` or `..`, a part ending in a dot or a space, or a leading /; and so is
+    a change to the files git reads from the tree itself (GIT_SETTINGS) unless `only` names one. A pattern covers the
+    path itself and everything under it. `keep_off` is matched without regard to letter case, so `Infra/x` is kept
+    off by `infra/**`; `only` must match as written."""
     only, keep_off = fence(cfg)
     if only is None and keep_off is None:
         return False
     parts = path.split("/")
-    if not path or not all(" " <= c <= "~" for c in path) or path.startswith("/") or any(p in ("", ".", "..") for p in parts):
+    if not path or not all(" " <= c <= "~" for c in path) or "\\" in path or path.startswith("/") \
+            or any(p in ("", ".", "..") or p.endswith((".", " ")) for p in parts):
         return True
-    if keep_off and (risk.first_match(path.lower(), [k.lower() for k in keep_off]) or risk.first_match(path, keep_off)):
+    if parts[-1].lower() in GIT_SETTINGS and not any(o.rstrip("/").split("/")[-1] == parts[-1] for o in only or []):
         return True
-    return only is not None and not risk.first_match(path, only)
+    if keep_off and (fence_match(path.lower(), [k.lower() for k in keep_off]) or fence_match(path, keep_off)):
+        return True
+    return only is not None and not fence_match(path, only)
 
 
 class BuilderError(RuntimeError):

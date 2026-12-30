@@ -62,17 +62,58 @@ def shown(said):
     return [said[0], said[1]] if said[0] == 404 else [said[0]]
 
 
-def in_process(deciding: bool = True) -> dict:
-    """One server holding everything in memory (app.SignIns), with its own makers. -> what each step cost."""
-    test, asked, logins = Quiet(), [], []
+def user_github(seen):
+    """(0.144.0) GitHub's two /user questions, made up, for the repositories listing: one installation holding the
+    four repositories asked about. Each question is written down in `seen`."""
+    import io
+    import urllib.parse
+
+    class Answer:
+        def __init__(self, body):
+            self.body, self.headers = body, {"x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4000", "x-ratelimit-reset": "9999999999"}
+
+        def read(self):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def opener(req, timeout=None):
+        url = urllib.parse.urlsplit(req.full_url)
+        seen.append(url.path)
+        if url.path == "/user/installations":
+            body = {"installations": [{"id": 1, "account": {"login": "example"}}] if "page=1" in url.query else []}
+        else:
+            body = {"repositories": [{"id": n, "full_name": name, "private": False} for n, name in enumerate((SHOP, SITE, TILL, NOTHING), 1)] if "page=1" in url.query else []}
+        return Answer(json.dumps(body).encode())
+    return opener
+
+
+def in_process(deciding: bool = True, listing=None, between: bool = False) -> dict:
+    """One server holding everything in memory (app.SignIns), with its own makers. -> what each step cost.
+    (0.144.0) `listing`: factory.reach handed to the server for the repositories listing; `between`: that listing
+    asked for between every step, its cost to the project hubs, the logins and the readings written down apart
+    (`between`, in what it gives back: the steps' own counts are as without it), with what it asked under /user."""
+    test, asked, logins, seen = Quiet(), [], [], []
     try:
         world = several.World(test)                      # (its made-up readings and sign-in; its own maker is not used)
-        for patch in (mock.patch.object(kept, "KeptHub", made_up_github(asked)), mock.patch.object(kept, "Keepalive", lambda: None),
+        for patch in (mock.patch.object(kept, "KeptHub", made_up_github(asked)), mock.patch.object(kept, "Keepalive", lambda: user_github(seen) if between else None),
                       mock.patch.object(app, "github_login", lambda token, opener=None: (logins.append(token), {"login": "person-" + token, "name": None})[1])):
             patch.start()
             test.addCleanup(patch.stop)
-        signins = app.SignIns("Iv1.client", [SHOP, SITE, TILL], deciding, opener=world.github, clock=lambda: world.wall[0], let_in="write")
-        out = {}
+        signins = app.SignIns("Iv1.client", [SHOP, SITE, TILL], deciding, opener=world.github, clock=lambda: world.wall[0], let_in="write",
+                              **({"listing": listing} if listing is not None else {}))
+        out, apart = {}, []
+
+        def ask_between(mine):
+            if not between:
+                return
+            was = len(asked), len(logins), len(world.read)
+            said = app.answer(mine, "/api/v1/repositories", {})
+            apart.append([said[0], len(asked) - was[0], len(logins) - was[1], len(world.read) - was[2]])
         world.github.who = "A"
         sid, _ = signins.begin()
         world.wall[0] += 6
@@ -80,11 +121,15 @@ def in_process(deciding: bool = True) -> dict:
         mine = signins.projects_for(sid)
         out["deciding"] = mine.deciding
         for project, what in QUESTIONS:
+            ask_between(mine)
             was = len(asked), len(logins), len(world.read)
             said = app.act(mine, f"/api/v1/projects/{project}/merge", {}, b'{"change": 1}') if what == "merge" else app.answer(mine, f"/api/v1/projects/{project}/{what}", {})
             out[f"{project} {what}"] = [shown(said), len(asked) - was[0], len(logins) - was[1], len(world.read) - was[2]]
+        ask_between(mine)
         was = len(asked)
         out["listing"] = [[one["id"] for one in mine.listing()], len(asked) - was]
+        if between:
+            out["between"] = [apart, seen, mine.available()]
         return out
     finally:
         test.doCleanups()

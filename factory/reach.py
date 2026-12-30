@@ -1,7 +1,12 @@
-"""The projects GitHub says a signed-in person can reach where the floor's GitHub App is installed: a HINT for the door.
+"""The projects GitHub says a signed-in person can reach where the floor's GitHub App is installed: a HINT for the door,
+and the list of what a person can reach, set up or not, for the organisation and project pickers.
 
-LOADED BY A LISTED FLOOR ALONE (FACTORY_PROJECTS=store): app.build loads it for such a floor and hands it to the
-floor's door (app.Floors._reach); nothing else in the app loads it (tests/test_reach.py says so). A floor
+LOADED IN app.build ALONE, in two places and for two uses (tests/test_reach.py says so):
+  - FOR THE DOOR, by a listed floor alone (FACTORY_PROJECTS=store): handed to the floor's door (app.Floors._reach).
+  - FOR THE LISTING (from 0.144.0, on Edd's word of 30 Dec 2026), by any floor that signs people in: handed to the
+    repositories route alone (app.Floors.available, GET /api/v1/repositories), which only shows. On a floor given a
+    fixed list it never decides who comes in: that floor's door is exactly as it was, and asks this nothing.
+A floor that signs nobody in never loads it. A floor
 given a fixed list of projects asks GitHub about every one of them for each person (app.Floors._ask_all). A floor whose projects are
 records in the store (served.Listed) cannot do that: the store finds a record only by its name, so there is no list
 to walk. This gives such a floor the names to ask about: the repositories GitHub says this person may reach through
@@ -41,6 +46,7 @@ never on disk, and it lasts as long as the hub.
 from __future__ import annotations
 
 import collections
+import re
 import http.client
 import time
 import urllib.error
@@ -59,9 +65,13 @@ Candidate = collections.namedtuple("Candidate", "name repo public")
 Candidate.__doc__ = """A repository GitHub says the person can reach: `name` OWNER/REPO exactly as GitHub gives it,
 `repo` GitHub's number for it, `public` whether GitHub says it is public (served.public, the one rule)."""
 
-Reach = collections.namedtuple("Reach", "candidates more")
+Reach = collections.namedtuple("Reach", "candidates more accounts", defaults=((),))
 Reach.__doc__ = """What `reachable` found: `candidates`, in GitHub's order, each repository once; `more` True when a
-cap was reached, so there may be repositories it did not ask about."""
+cap was reached, so there may be repositories it did not ask about; `accounts` (0.144.0), the login of each account
+the app is installed on that GitHub lists for this person (not suspended), in GitHub's order, each once: only for
+showing (the organisation picker, and whether the app is on the person's own account), never for letting in."""
+
+ACCOUNT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")      # an account's login, as the first half of served.PROJECT
 
 
 class Unknown(Exception):
@@ -153,6 +163,13 @@ def _installation(item) -> int | None:
     return None if item.get("suspended_at") else item["id"]
 
 
+def _account(item) -> str | None:
+    """The login of the account an installation (already found good by `_installation`) is on, or None."""
+    account = item.get("account")
+    login = account.get("login") if isinstance(account, dict) else None
+    return login if isinstance(login, str) and ACCOUNT.fullmatch(login) else None
+
+
 def reachable(hub) -> Reach:
     """The repositories GitHub says the person whose token `hub` holds (a UserHub) can reach through the app's
     installations. Unknown when GitHub cannot be asked, refuses, cannot be read, the allowance is nearly used, or
@@ -195,12 +212,16 @@ def _reachable(page) -> Reach:
     asked = page.asked
     more = False
     installations: list[int] = []
+    accounts: list[str] = []
     for number in range(1, INSTALLATION_PAGES + 1):
         items = page(f"user/installations?per_page={PER_PAGE}&page={number}", "installations")
         for item in items:
             found = _installation(item)
             if found is not None and found not in installations:
                 installations.append(found)
+                login = _account(item)
+                if login is not None and login.lower() not in {one.lower() for one in accounts}:
+                    accounts.append(login)
         if len(items) < PER_PAGE:
             break
     else:
@@ -211,14 +232,14 @@ def _reachable(page) -> Reach:
     for installation in installations:
         for number in range(1, REPOSITORY_PAGES + 1):
             if asked[0] >= MOST_REQUESTS or len(candidates) >= MOST:
-                return Reach(tuple(candidates), True)
+                return Reach(tuple(candidates), True, tuple(accounts))
             items = page(f"user/installations/{installation}/repositories?per_page={PER_PAGE}&page={number}", "repositories")
             for item in items:
                 found = _candidate(item)
                 if found is None or found.repo in numbers or found.name.lower() in names:
                     continue
                 if len(candidates) >= MOST:
-                    return Reach(tuple(candidates), True)
+                    return Reach(tuple(candidates), True, tuple(accounts))
                 candidates.append(found)
                 numbers.add(found.repo)
                 names.add(found.name.lower())
@@ -226,7 +247,7 @@ def _reachable(page) -> Reach:
                 break
         else:
             more = True
-    return Reach(tuple(candidates), more)
+    return Reach(tuple(candidates), more, tuple(accounts))
 
 
 def served_entry(one, serving):

@@ -89,7 +89,7 @@ class Asking(unittest.TestCase):
     def test_one_installation_with_three_repositories_is_two_requests(self):
         side = MadeUpGitHub({7: [repo(1, "o/a"), repo(2, "o/b", private=True, visibility="private"), repo(3, "o/c", visibility="internal")]})
         found = reach.reachable(hub(side))
-        self.assertEqual(found, reach.Reach((reach.Candidate("o/a", 1, True), reach.Candidate("o/b", 2, False), reach.Candidate("o/c", 3, False)), False))
+        self.assertEqual(found, reach.Reach((reach.Candidate("o/a", 1, True), reach.Candidate("o/b", 2, False), reach.Candidate("o/c", 3, False)), False, ("o",)))
         self.assertEqual([p for p, _ in side.seen], ["/user/installations?per_page=100&page=1", "/user/installations/7/repositories?per_page=100&page=1"])
 
     def test_three_installations_holding_250_repositories_is_five_requests_and_pages_follow_on(self):
@@ -159,6 +159,14 @@ class Asking(unittest.TestCase):
         side = MadeUpGitHub({1: [repo(1, "o/a", visibility="public"), repo(2, "o/b", private=True), repo(3, "o/c", visibility="internal"),
                                  repo(4, "o/d", private=True, visibility="public")]})
         self.assertEqual([c.public for c in reach.reachable(hub(side)).candidates], [True, False, False, False])
+
+    def test_the_accounts_are_each_once_in_githubs_order_and_never_a_suspended_or_malformed_one(self):
+        # (0.144.0) for the repositories listing alone: which accounts the app is installed on, for showing
+        side = MadeUpGitHub({1: [repo(1, "northgate/a")], 2: [], 3: [], 4: [], 5: [], 6: []})
+        side.extra = {1: {"account": {"login": "northgate"}}, 2: {"account": {"login": "someone"}}, 3: {"account": {"login": "NorthGate"}},
+                      4: {"account": {"login": "bad/name"}}, 5: {"account": None}, 6: {"account": {"login": "gone"}, "suspended_at": "2026-12-01T00:00:00Z"}}
+        self.assertEqual(reach.reachable(hub(side)).accounts, ("northgate", "someone"))
+        self.assertEqual(reach.Reach((), False).accounts, ())                 # (defaulted: what was made without it reads as before)
 
     def test_total_count_is_never_believed(self):
         side = MadeUpGitHub({1: many(1, 3)})
@@ -383,10 +391,19 @@ class Served(unittest.TestCase):
 
 
 class Loading(unittest.TestCase):
-    """factory.reach is loaded by `app.build` for a floor whose projects are records in its store, and by nothing
-    else: not by importing any part of the app that runs, not by any floor given a fixed list (on your own machine,
-    behind a shared store, or on AWS Lambda), and not by the server on your own machine. The one line in factory/
-    that loads it is in `build`."""
+    """factory.reach is loaded by `app.build` alone, in two lines and for two uses, and by nothing else: not by
+    importing any part of the app that runs, and never on a floor that signs nobody in.
+
+    WIDENED ON EDD'S WORD (30 Dec 2026, for 0.144.0: "I would expect to see all the other repositories available ...
+    even if they haven't had the Factory installed yet"). Until then it was loaded for a floor whose projects are
+    records in its store (FACTORY_PROJECTS=store) alone, for its door. Now, and nothing wider:
+      - FOR THE DOOR, exactly as before: one line in `build`, for a listed floor alone, handed to SignIns as
+        `reaching` and from there to each person's Floors (Floors._reach). Exactly one place loads it for the door.
+      - FOR THE LISTING, the one new place: one line in `build`, for a floor that signs people in (`args.sign_in`),
+        handed to SignIns as `listing` and from there to each person's Floors as `listing_reach`, used by the repositories
+        route alone (Floors.available, GET /api/v1/repositories), which only shows.
+    A floor given a fixed list never has it as `reaching`: its door never asks reach who may come in, and answers
+    byte for byte as before (below). A floor that signs nobody in never loads it, and has no repositories route."""
 
     def run_alone(self, body: str) -> str:
         """Run `body` in a fresh Python with nothing loaded, made-up AWS and GitHub only, and no network to reach.
@@ -408,31 +425,36 @@ class Loading(unittest.TestCase):
         "        world = lam.Function(self, **SETTINGS)\n"
         "        copy = world.copy()\n"
         "        assert copy.ready(), world.log()\n"
-        "        copy.signins.make('t')\n"
-        "        self.loaded = 'factory.reach' in sys.modules\n"
+        "        mine = copy.signins.make('t')\n"
+        "        reach = sys.modules.get('factory.reach')\n"
+        "        self.loaded = (reach is not None, copy.signins.reaching is reach, mine.reaching is reach, copy.signins.listing is reach, mine.listing_reach is reach)\n"
         "t = T(); r = unittest.TestResult(); t.run(r)\n"
         "assert not r.errors and not r.failures, r.errors + r.failures\n"
         "print(t.loaded)\n")
 
-    def test_a_fixed_list_floor_on_lambda_loads_none_of_it_and_a_listed_one_does(self):
-        self.assertEqual(self.run_alone("SETTINGS = {}\n" + self.BUILT), "False")                                         # one project
-        self.assertEqual(self.run_alone("SETTINGS = {'GITHUB_REPOSITORY': None, 'GITHUB_REPOSITORIES': 'example/shop,example/site'}\n" + self.BUILT), "False")      # several
-        self.assertEqual(self.run_alone("SETTINGS = {'GITHUB_REPOSITORY': None, 'FACTORY_PROJECTS': 'store'}\n" + self.BUILT), "True")      # the only one that does
+    def test_on_lambda_every_floor_loads_it_for_the_listing_and_only_a_listed_one_for_its_door(self):
+        # (loaded, the door has it, a person's door has it, the listing has it, a person's listing has it)
+        self.assertEqual(self.run_alone("SETTINGS = {}\n" + self.BUILT), "(True, False, False, True, True)")                                          # one project
+        self.assertEqual(self.run_alone("SETTINGS = {'GITHUB_REPOSITORY': None, 'GITHUB_REPOSITORIES': 'example/shop,example/site'}\n" + self.BUILT),
+                         "(True, False, False, True, True)")                                                                                           # several
+        self.assertEqual(self.run_alone("SETTINGS = {'GITHUB_REPOSITORY': None, 'FACTORY_PROJECTS': 'store'}\n" + self.BUILT), "(True, True, True, True, True)")      # its door too
 
-    def test_a_fixed_list_floor_in_process_or_behind_a_shared_store_loads_none_of_it(self):
-        for argv in ("['--repo', 'example/shop']",                                                                   # your own machine
-                     "['--repo', 'example/shop', '--repo', 'example/site', '--hosted', 'https://floor.example.com', '--sign-in', 'Iv1.0123456789abcdef']"):      # hosted, in process
+    def test_in_process_a_floor_with_no_sign_in_never_loads_it_and_one_with_a_sign_in_only_for_the_listing(self):
+        for argv, loaded in (("['--repo', 'example/shop']", "(False, None, None)"),                                                                # your own machine
+                             ("['--repo', 'example/shop', '--repo', 'example/site', '--hosted', 'https://floor.example.com', '--sign-in', 'Iv1.0123456789abcdef']",
+                              "(True, False, True)")):                                                                                                 # hosted, in process
             with self.subTest(argv=argv):
                 body = ("import io, contextlib\nfrom unittest import mock\nfrom factory import app\n"
                         "with mock.patch.dict('os.environ', {'GITHUB_TOKEN': 'made-up'}, clear=True), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):\n"
                         f"    built = app.build({argv})\n"
                         "    assert not isinstance(built, int), built\n"
-                        "    built.handler()\n"
-                        "print('factory.reach' in sys.modules)")
-                self.assertEqual(self.run_alone(body), "False")
+                        "    built.handler(); signins = built.signins\n"
+                        "reach = sys.modules.get('factory.reach')\n"
+                        "print((reach is not None, None if signins is None else signins.reaching is reach, None if signins is None else signins.listing is reach))")
+                self.assertEqual(self.run_alone(body), loaded)
         # Behind a shared store (shared.SignIns), with several projects: on Lambda's copy, above, is that very path.
 
-    def test_the_one_line_that_loads_it_is_in_build(self):
+    def test_the_two_lines_that_load_it_are_in_build_one_for_the_door_and_one_for_the_listing(self):
         import ast
         found = []
         for path in sorted((ROOT / "factory").glob("*.py")):
@@ -445,13 +467,53 @@ class Loading(unittest.TestCase):
             for line in path.read_text().splitlines():                                  # (and nothing loads it by name another way)
                 self.assertFalse("import_module" in line and "reach" in line, (path.name, line))
                 self.assertFalse("__import__" in line and "reach" in line, (path.name, line))
-        self.assertEqual([name for name, _ in found], ["app.py"])
+        self.assertEqual([name for name, _ in found], ["app.py", "app.py"])
         tree = ast.parse((ROOT / "factory" / "app.py").read_text())
         build = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "build")
-        inside = [node for node in ast.walk(build) if isinstance(node, ast.ImportFrom) and node.lineno == found[0][1].lineno]
-        self.assertEqual(len(inside), 1, "the line that loads factory.reach is not inside app.build")
-        self.assertEqual((found[0][1].module, [a.name for a in found[0][1].names]), (None, ["reach"]))      # `from . import reach`
-        self.assertEqual(found[0][1].level, 1)
+        lines = {node.lineno for _, node in found}
+        for one in (node for _, node in found):
+            self.assertEqual((one.module, one.level), (None, 1))                                       # `from . import reach as ...`
+            self.assertEqual([a.name for a in one.names], ["reach"])
+        # Each is the only statement of an `if` in build: the door's under `if by_records:`, the listing's under `if args.sign_in:`.
+        ifs = {ast.unparse(node.test): node for node in ast.walk(build) if isinstance(node, ast.If) and len(node.body) == 1 and node.body[0].lineno in lines}
+        self.assertEqual(sorted(ifs), ["args.sign_in", "by_records"])
+        self.assertEqual(ifs["by_records"].body[0].names[0].asname, "reaching")                         # exactly one place loads it for the door
+        self.assertEqual(ifs["args.sign_in"].body[0].names[0].asname, "listing")                       # and exactly one for the listing
+        # The listing's is handed on as `listing` and nothing else: never as the door's `reaching`.
+        source = ast.unparse(build)
+        self.assertNotIn("reaching=listing", source)
+        self.assertNotIn("'reaching': listing", source)
+
+    def test_on_a_fixed_list_the_door_answers_byte_for_byte_as_before_and_asks_reach_nothing(self):
+        import lazy_scenarios as scenes
+        import test_lazy_floors as lazy
+        # On Lambda, built by app.build (which now hands every person's floors the listing): every answer and every
+        # request, of GitHub, the table and the bucket, exactly what v0.94.1 measured (test_lazy_floors.BEFORE).
+        self.assertEqual(scenes.on_lambda_floor(), lazy.BEFORE["on lambda"])
+        # In process, the same server handed the listing, and asked the repositories listing between every step:
+        # every answer of the door and every question to GitHub as without it, and nothing asked under /user.
+        self.assertEqual(scenes.in_process(listing=None), lazy.BEFORE["in process"])
+        handed = scenes.in_process(listing=reach, between=True)
+        apart, seen, listed = handed.pop("between")
+        self.assertEqual(handed, lazy.BEFORE["in process"])
+        # The listing itself: answered every time, asking no project's GitHub and reading nothing, and GitHub's two
+        # /user questions asked once in all (kept LISTING_SECONDS), with the person's own hub.
+        self.assertEqual(apart, [[200, 0, 0, 0]] * 11)
+        self.assertEqual(seen, ["/user/installations", "/user/installations/1/repositories"])
+        self.assertEqual([(one["id"], one["factory"]) for one in listed["repositories"]],
+                         [("example/shop", "here"), ("example/site", "here"), ("example/till", "here"), ("example/nothing", "not_listed")])
+        self.assertEqual((listed["kind"], listed["accounts"], listed["more"]), ("list", ["example"], False))
+
+    def test_the_listing_gives_nothing_to_somebody_not_signed_in_and_a_floor_with_no_sign_in_has_none(self):
+        import test_on_lambda as lam
+        world = lam.Function(self)
+        copy = world.copy()
+        self.assertTrue(copy.ready(), world.log())
+        status, said, *_ = lam.read(copy(lam.event("GET", "/api/v1/repositories")))
+        self.assertEqual((status, said), (401, {"error": "Sign in with GitHub to see this.", "sign_in": True}))
+        from factory import app
+        status, said = app.answer(app.Projects({"example/shop": "t"}), "/api/v1/repositories", {})
+        self.assertEqual((status, said), (404, {"error": "This floor does not list repositories: it signs nobody in."}))
 
 
 if __name__ == "__main__":

@@ -191,8 +191,9 @@ class SignIns(app.SignIns):
     shared = True                    # said in /me: a restart leaves people signed in
 
     def __init__(self, client_id: str, project, store, key, address: str, deciding: bool = False, opener=signin.straight, clock=time.time, make=None, let_in: str = "",
-                 standing=None, secret: str = "", say=None, places=None, start=None, own_clock=None, later: bool = False, serving=None, listed: bool = False, reaching=None):
-        super().__init__(client_id, project, deciding, opener, clock, make, let_in, standing, secret=secret, address=address, serving=serving, listed=listed, reaching=reaching)
+                 standing=None, secret: str = "", say=None, places=None, start=None, own_clock=None, later: bool = False, serving=None, listed: bool = False, reaching=None, listing=None):
+        super().__init__(client_id, project, deciding, opener, clock, make, let_in, standing, secret=secret, address=address, serving=serving, listed=listed, reaching=reaching,
+                         listing=listing)
         self.store, self.key, self.server, self.say = store, key, address, say or (lambda text: None)
         # `own_clock`: the clock for what a copy only remembers for itself (how old a reading is, when the door last
         # said yes), where the usual one cannot be relied on. `later`: this copy never reads GitHub inside a

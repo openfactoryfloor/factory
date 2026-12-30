@@ -269,6 +269,36 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   body:not(.ready) #sections { display: none; }
   #work { min-width: 0; }
   #menu { display: none; }
+  /* (v0.139.0) No bar across the working area: on a phone, "Menu" and where you are; the rest is in the menu's foot. */
+  #topbar { display: none; align-items: center; gap: 10px; padding: 10px 10px 0; } #topbar #where { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The foot of the menu: the reading's one quiet line, then who you are, then signing in or out and the theme. */
+  #rail .pick:has(#project:empty):has(#project-pick[hidden]) { display: none; }      /* no project yet (signed out): no empty box */
+  #rail #railfoot .meta #auto { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+  #railfoot { margin-top: auto; border-top: 1px solid var(--rule); padding: 12px 6px 0; display: flex; flex-direction: column; gap: 10px; }
+  #rail #railfoot .meta { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; justify-content: flex-start; font-size: 12px; color: var(--soft); }
+  #rail #railfoot .meta button { min-height: 0; padding: 3px 9px; font-size: 12px; }
+  #rail #railfoot .meta #auto { gap: 4px; } #rail #railfoot .meta #auto input { width: 14px; height: 14px; }
+  #railfoot .account { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  #railfoot .badge { width: 26px; height: 26px; border-radius: 6px; background: var(--plate); color: var(--plate-ink); display: grid; place-items: center; font: 600 11px var(--mono); flex: none; }
+  #railfoot .badge:empty { display: none; }
+  #railfoot .whois { min-width: 0; display: flex; flex-direction: column; } #railfoot .whois b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #railfoot .whois #who { color: var(--soft); font-size: 12px; } #railfoot .whois b:empty + #who:empty { display: none; }
+  #railfoot .foot-acts { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: 12px; } #railfoot .foot-acts button { padding: 4px 10px; font-size: 12px; min-height: 0; }
+  #railfoot #foot-out { color: var(--soft); }
+  #railfoot .look select { font-size: 12px; padding: 2px 4px; }
+  /* The picker: a button with the choice and a chevron, and its list directly under it, inside the menu. */
+  .picker { position: relative; }
+  .pick-btn { width: 100%; display: flex; align-items: center; gap: 8px; background: var(--floor); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; text-align: left; color: var(--ink); font: 600 14px var(--sans); cursor: pointer; }
+  .pick-btn .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pick-btn .chev { color: var(--soft); font-size: 11px; }
+  .pick-btn:focus-visible, .pick-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .pick-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; margin: 0; padding: 4px; list-style: none; background: var(--card); border: 1px solid var(--rule); border-radius: 8px;
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent); max-height: 280px; overflow: auto; }
+  .pick-option { display: flex; gap: 8px; align-items: center; border-radius: 6px; padding: 7px 8px; cursor: pointer; font-size: 14px; }
+  .pick-option .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .pick-option:hover, .pick-option:focus, .pick-option[aria-selected="true"] { background: color-mix(in srgb, var(--ink) 8%, var(--card)); outline: none; }
+  .pick-option[aria-selected="true"] .name { font-weight: 600; }
+  .pick-group { font: 500 11px var(--mono); color: var(--soft); text-transform: uppercase; letter-spacing: .06em; padding: 8px 8px 2px; }
+  .picker .count { margin-left: auto; font: 500 11px var(--mono); border-radius: 999px; padding: 1px 7px; background: color-mix(in srgb, var(--wait) 22%, var(--card)); color: var(--wait-ink); }
   #cost, #ask { display: none !important; }      /* (v0.138.0) "Numbers and cost" and "Requests" in the menu are the way there now */
   #panel { padding: 6px 22px 24px; } #panel:empty { display: none; }
   #panel { display: flex; flex-direction: column; gap: 16px; max-width: 1040px; }
@@ -310,10 +340,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
     #menu { display: inline-block; }
     #panel { padding: 6px 10px 24px; } :is(#panel .win, .s-card) { padding: 14px; } #floorhead, #waiting { margin-left: 10px; margin-right: 10px; }
     .s-row, .s-two { grid-template-columns: minmax(0, 1fr); }
-    /* The header's working controls on one compact line beside "Menu", so the section's heading is near the top. */
-    #work > header { flex-wrap: nowrap; align-items: center; gap: 8px; padding: 8px 10px; }
-    #work > header .meta { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; justify-content: flex-start; gap: 8px; overflow-x: auto; white-space: nowrap; font-size: 12px; scrollbar-width: none; }
-    #work > header .meta button { padding: 4px 8px; font-size: 12px; flex: none; }
+    #topbar { display: flex; }
   }
   @media (prefers-reduced-motion: reduce) { #rail { transition: none; } }
   /* The Transit drawing (a theme that names it puts on data-drawing="transit"). Its colours are its theme's tokens. */
@@ -332,6 +359,16 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   [data-drawing="transit"] :is(#wins, #panel) .win .warn, [data-drawing="transit"] :is(#wins, #panel) .win .warn.stop { background: var(--floor); border: 1px solid var(--rule); }
   [data-drawing="transit"] #stage { padding: 0; }
   .tr-frame { position: relative; } .tr-wrap { overflow-x: auto; overflow-y: hidden; }
+  .tr-frame.tr-fitted .tr-wrap { overflow: hidden; mask-image: none !important; } .tr-frame.tr-fitted .tr-scroll { display: none !important; }
+  /* Laid out down the page where the map would be too small to read: each place under the last, with its number. */
+  .tr-frame.tr-down .tr-wrap, .tr-frame.tr-down .tr-scroll { display: none !important; }
+  .tr-column { display: flex; flex-direction: column; gap: 12px; padding: 4px 0 8px; }
+  .tr-cgroup { border-left: 6px solid var(--rule); padding: 2px 0 2px 12px; } .tr-cgroup h3 { margin: 0 0 4px; font: 600 12px var(--mono); text-transform: uppercase; letter-spacing: .06em; color: var(--soft); }
+  .tr-crow { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
+  .tr-cnum { flex: none; min-width: 30px; height: 30px; border-radius: 50%; border: 3px solid var(--ink); display: grid; place-items: center; font: 600 12px var(--mono); }
+  .tr-cnum:empty { border-color: var(--rule); }
+  .tr-column .tr-label, .tr-column .tr-label * { text-align: left !important; }
+  .tr-column .tr-label { position: static !important; left: auto !important; top: auto !important; width: auto !important; height: auto !important; align-items: flex-start !important; justify-content: flex-start !important; flex: 1; min-width: 0; }
   .tr-frame.tr-more-right .tr-wrap { mask-image: linear-gradient(to right, black calc(100% - 56px), transparent); } .tr-frame.tr-more-left .tr-wrap { mask-image: linear-gradient(to left, black calc(100% - 56px), transparent); }
   .tr-frame.tr-more-left.tr-more-right .tr-wrap { mask-image: linear-gradient(to right, transparent, black 56px, black calc(100% - 56px), transparent); }
   .tr-scroll { position: absolute; top: 2px; z-index: 4; width: 44px; height: 44px; border-radius: 22px; padding: 0; font: 600 22px/1 var(--sans); background: var(--card); border: 1px solid var(--rule); box-shadow: 0 2px 8px rgb(0 0 0 / .3); }
@@ -396,7 +433,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   .tr-rows li.tr-on { color: var(--tr-board-person); font-weight: 600; }
   .tr-board-note { margin: 12px 0 0; font-size: 12.5px; color: var(--tr-board-soft); }
   .tr-key { background: var(--tr-panel); border: 1px solid var(--rule); border-radius: 12px; padding: 14px 24px; color: var(--ink); font-size: 13px; }
-  .tr-key h2 { font: 600 16px var(--sans); margin: 0 0 6px; } .tr-key-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 2px 24px; }
+  .tr-key h2 { font: 600 16px var(--sans); margin: 0 0 6px; } .tr-key-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); gap: 2px 24px; }
   .tr-key-grid div { display: flex; align-items: center; gap: 12px; } .tr-sw { width: 28px; height: 28px; flex: none; margin: 0; }
 
   .tr-sw.tr-ring circle { stroke-width: 3; } .tr-loop-k { stroke: var(--stop); stroke-width: 3; stroke-dasharray: 6 4; fill: none; }
@@ -419,14 +456,16 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <div class="shell">
 <nav id="rail" aria-label="Your factory">
   <h1>Open Factory Floor</h1>
-  <div class="pick"><span class="k">Project</span><span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span></div>
+  <div class="pick"><span class="k" id="project-k">Project</span><div class="picker" id="project-pick" hidden></div><span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span></div>
   <ul id="sections"></ul>
+  <div id="railfoot">
+    <p class="meta" id="reading-line"><span id="showing" hidden></span><span id="asof"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></p>
+    <div class="account"><span class="badge" id="badge" aria-hidden="true"></span><span class="whois"><b id="login"></b><span id="who"></span></span></div>
+    <div class="foot-acts"><span id="foot-out" hidden>Not signed in</span><span id="signout-place"></span><span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you, kept in this browser only."></select></span></div>
+  </div>
 </nav>
 <div id="work">
-<header>
-  <button id="menu" type="button" aria-controls="rail" aria-expanded="false">Menu</button>
-  <span class="meta"><span id="who"></span><span id="showing" hidden></span><span id="asof"></span><span id="auto" hidden><label for="auto-on" title="While this tab is in front, the page asks for the newest reading by itself every five minutes, as pressing “Read again” would, and stops after eight hours with nobody at it. Kept in this browser only."><input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span></span><button id="refresh" type="button" title="Reads today's work from GitHub again. Each reading uses some of your hourly GitHub allowance.">Read again</button><button id="cost" type="button" hidden title="What this factory cost to run over the last seven days, at list price. Working it out asks GitHub several hundred questions, so it is done only when you ask, and kept for an hour.">Cost</button><button id="ask" type="button" hidden title="Ask the builder for a change to this project, in your own words, and see where your requests stand.">Request</button></span>
-</header>
+<div id="topbar"><button id="menu" type="button" aria-controls="rail" aria-expanded="false">Menu</button><span id="where"></span></div>
 <div id="notices"></div>
 <p id="next" class="next" hidden></p>
 <section id="signin" hidden>
@@ -485,7 +524,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <aside id="star" class="star" hidden aria-label="A request"><p>Enjoying Open Factory Floor? <a href="https://github.com/openfactoryfloor/factory" target="_blank" rel="noopener noreferrer">Give us a star on GitHub</a> to let us know.</p><button id="star-dismiss" type="button">Dismiss</button></aside>
 </div>
 </div>
-<footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written. <span class="look"><label for="theme">Theme</label> <select id="theme" title="How this page looks to you, kept in this browser only."></select></span></footer>
+<footer><span id="foot">Read only: this page looks and changes nothing.</span> Titles and review notes are other people's words, shown as written.</footer>
 <script>
 "use strict";
 // Every word that came from a project (a title, a reviewer's note, a label) is put on the page as text, never as markup.
@@ -2750,6 +2789,7 @@ function transitBuild() {
     frame.classList.toggle("tr-more-left", left); frame.classList.toggle("tr-more-right", right); back.hidden = !left; on.hidden = !right; };
   wrap.addEventListener("scroll", edges, {passive: true});
   stage.replaceChildren(frame);
+  trFitStage(stage, frame, wrap, map, plan);
   // In a narrow window, the map opens on the main line's stations rather than on the empty room under the hoppers.
   if (wrap.clientWidth < 700 && plan.W > wrap.clientWidth) wrap.scrollLeft = Math.max(0, plan.main[0].x - 56);
   edges();
@@ -2761,6 +2801,36 @@ function transitBuild() {
   below.hidden = false;
   document.getElementById("followbox").hidden = true;
   trBar(true);
+}
+// THE MAP FITS THE ROOM THERE IS (v0.139.0). Wider than the working area, it is drawn smaller to fit (CSS zoom, so
+// that it takes the room it is drawn in, and nothing scrolls sideways), down to TR_FLOOR: its smallest words, 11px,
+// are then about 9px. Where it would have to be smaller than that, it is laid out down the page instead: each place
+// of the map, in the map's order (what comes in, the main line, then each release line), one under another, with
+// its number and the very label the map shows, which opens the same window. The changes' dots are on the map only.
+const TR_FLOOR = 0.8;
+function trFitStage(stage, frame, wrap, map, plan) {
+  const room = Math.max(1, stage.clientWidth), scale = Math.min(1, room / plan.W);
+  frame.classList.remove("tr-fitted", "tr-down");
+  map.style.zoom = "";
+  tr.col = null;
+  if (scale >= TR_FLOOR) {
+    if (scale < 1) { map.style.zoom = String(Math.floor(scale * 1000) / 1000); frame.classList.add("tr-fitted"); }
+    return;
+  }
+  frame.classList.add("tr-down");
+  const col = el("div", "tr-column"), counts = [];
+  const row = (key, count) => { const L = tr.labels[key]; if (!L) return null; const n = el("span", "tr-cnum"); counts.push([key, n, count]); return add(el("div", "tr-crow"), n, L); };
+  const group = (title, rows, colour) => { const g = add(el("section", "tr-cgroup"), el("h3", null, title), ...rows.filter(Boolean)); if (colour) g.style.borderLeftColor = "var(--" + colour + ")"; return g; };
+  col.append(group("What comes in", plan.hops.map(h => row(h.place, "funnel"))),
+    group("The main line", [...plan.main.map(s => row(s.key, "ring")), row("merge", null), plan.bin.show ? row("bin", "bin") : null, row("none", null)], "tr-line-main"),
+    ...plan.rows.map(r => group("Line “" + r.line.id + "”", [row(r.id + ":tag", null), ...r.stations.map(st => row(st.key, st.gate ? null : "ring")), row(r.id, null)], r.colour)));
+  tr.col = {counts};
+  frame.append(col);
+}
+// The numbers beside each place when the map is laid out down the page: the map's own (trApply).
+function trColumnCounts(view) {
+  if (!tr || !tr.col) return;
+  for (const [key, n, kind] of tr.col.counts) n.textContent = kind === "ring" ? (view.rings[key] || "") : kind === "funnel" ? (view.funnels[key] || "") : kind === "bin" ? (view.bin || "") : "";
 }
 function trDotMarks(g) { add(g, S("path", {class: "tr-mk tr-mk-person", d: TR_MARKS.person}), S("path", {class: "tr-mk tr-mk-back", d: TR_MARKS.back})); return g; }
 function trKey() {
@@ -2979,6 +3049,7 @@ function trApply(view, early) {
     set(tr.labels[r.id + ":tag"].querySelector(".tr-batch"), view.tags[r.id]);
   }
   for (const key in view.aria) if (tr.labels[key]) tr.labels[key].setAttribute("aria-label", view.aria[key]);
+  trColumnCounts(view);
   trBoard(view.board);
 }
 function trBoard(board) {
@@ -3142,6 +3213,55 @@ function chooseFloor() {
   remember(project); history.replaceState(null, "", "#" + project);
   if (section !== "floor") history.replaceState(null, "", address(section));      // and the section the address named, kept
 }
+/* ── a picker: the choice on a button, and a small list directly under it, in the menu ─────────────────────────── */
+// (v0.139.0) Not the browser's own <select>, whose list is the system's window: a listbox of the page's own, opened
+// under its button, with each entry's count of things waiting where it is known, closed by a choice, Escape or a
+// click elsewhere, and worked by keyboard (arrows, Home, End, Enter, Space) and screen readers (listbox and options).
+// `items`: [{id, label, count, group}]; `pick(id)` is what choosing one does. Every word is set as text.
+let pickerSeq = 0;
+function picker(host, name, items, current, pick) {
+  const n = ++pickerSeq, chosen = items.find(i => i.id === current) || items[0];
+  const button = el("button", "pick-btn"), list = el("ul", "pick-list"), shown = el("span", "name", chosen ? chosen.label : "");
+  button.type = "button"; button.id = "picker-" + n; list.id = "picker-" + n + "-list";
+  button.setAttribute("aria-haspopup", "listbox"); button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-controls", list.id);
+  button.setAttribute("aria-label", name + ": " + (chosen ? chosen.label : "none"));
+  add(button, shown, el("span", "chev", "▾"));      // (the counts are in the list, as the picture has them)
+  list.setAttribute("role", "listbox"); list.setAttribute("aria-label", name); list.tabIndex = -1; list.hidden = true;
+  const options = [];
+  let group = null;
+  for (const it of items) {
+    if (it.group && it.group !== group) { group = it.group; const g = el("li", "pick-group", group); g.setAttribute("role", "presentation"); list.append(g); }
+    const o = el("li", "pick-option"); o.id = list.id + "-" + options.length; o.setAttribute("role", "option"); o.setAttribute("aria-selected", String(it.id === (chosen && chosen.id)));
+    o.dataset.id = it.id; o.tabIndex = -1;
+    add(o, el("span", "name", it.label), it.count ? add(el("span", "count", String(it.count)), null) : null);
+    if (it.count) o.setAttribute("aria-label", it.label + ", " + plural(it.count, "thing") + " waiting");
+    o.addEventListener("click", () => choose(it.id));
+    o.addEventListener("mousemove", () => { if (document.activeElement !== o) o.focus({preventScroll: true}); });
+    options.push(o); list.append(o);
+  }
+  const open = () => { if (!list.hidden) return; closePickers(); list.hidden = false; button.setAttribute("aria-expanded", "true");
+    (options.find(o => o.getAttribute("aria-selected") === "true") || options[0] || list).focus(); };
+  const close = back => { if (list.hidden) return; list.hidden = true; button.setAttribute("aria-expanded", "false"); if (back) button.focus(); };
+  const choose = id => { close(true); if (!chosen || id !== chosen.id) pick(id); };
+  button.addEventListener("click", e => { e.stopPropagation(); if (list.hidden) open(); else close(true); });
+  button.addEventListener("keydown", e => { if (["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) { e.preventDefault(); open(); } });
+  list.addEventListener("keydown", e => {
+    const at = options.indexOf(document.activeElement), go = i => { const o = options[Math.max(0, Math.min(options.length - 1, i))]; if (o) o.focus(); };
+    if (e.key === "ArrowDown") { e.preventDefault(); go(at + 1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); go(at - 1); }
+    else if (e.key === "Home") { e.preventDefault(); go(0); }
+    else if (e.key === "End") { e.preventDefault(); go(options.length - 1); }
+    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (at >= 0) choose(options[at].dataset.id); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+    else if (e.key === "Tab") close(false);
+  });
+  list.addEventListener("click", e => e.stopPropagation());
+  host.replaceChildren(button, list);
+  host.close = () => close(false);
+  return host;
+}
+function closePickers() { for (const p of document.querySelectorAll(".picker")) if (p.close) p.close(); }
+document.addEventListener("click", closePickers);
 function listFloors() {
   // The floors loaded so far: one is named, two or more are a chooser. "Show more projects" is there while the
   // server says there are more (`next`).
@@ -3156,7 +3276,20 @@ function listFloors() {
     chooserWidth(pick);
   }
   document.getElementById("floors-more").hidden = !floorsNext;
+  // (v0.139.0) shown as the page's own picker, with the native chooser above kept as the one it works through
+  pick.hidden = true; label.hidden = true;
+  drawProjectPicker();
 }
+// The project picker: the projects listed so far, grouped by owner where there are several; the number of things
+// waiting beside the one on show (the others' are not read here).
+function drawProjectPicker() {
+  if (!project) return;
+  document.getElementById("where").textContent = project;
+  const ids = floors.length ? floors.map(f => f.id) : [project], several = new Set(ids.map(id => id.split("/")[0])).size > 1, here = state ? waitingTotal() : 0;
+  picker(Object.assign(document.getElementById("project-pick"), {hidden: false}), "Project",
+    ids.map(id => ({id, label: several ? id.split("/")[1] : id, group: several ? id.split("/")[0] : null, count: id === project ? here : 0})), project, id => goToFloor(id));
+}
+const waitingTotal = () => { const w = waitingNow(); return w.changes.concat(w.releases).reduce((a, r) => a + r.n, 0); };
 document.getElementById("floors").addEventListener("change", e => goToFloor(e.target.value));
 // A FLOOR WHOSE PROJECTS ARE RECORDS IN ITS STORE lists them a page at a time, in GitHub's order: `more` says there
 // is a next page and `next` is what to ask for it with. A page may come back empty while the floor is still looking
@@ -3268,7 +3401,7 @@ function hideFloor() {
   document.getElementById("next").hidden = true;                 // the next step goes with the floor it was for
   stopLoading();
   for (const id of ["stage", "key", "history", "logbox", "transit-below"]) { const e = document.getElementById(id); if (e) e.hidden = true; }
-  document.getElementById("who").textContent = ""; document.getElementById("asof").textContent = ""; document.getElementById("auto").hidden = true;
+  for (const id of ["who", "login", "badge", "asof"]) document.getElementById(id).textContent = ""; document.getElementById("auto").hidden = true;
 }
 // The project has no factory file yet (the server says `not_set_up`): a card that says so and where to read how to
 // set it up, in place of the floor. The guide's address is the server's, and is used only when it is an https one.
@@ -3426,8 +3559,12 @@ async function whoIsLooking() {
     access = await api("projects/" + project + "/access");
     const can = access.archived && access.standing !== "none" ? "this project is archived: nobody can change it" : {admin: "an admin of this project", write: "may change this project", read: "may read this project", none: "no standing on this project"}[access.standing] || "";
     const who = document.getElementById("who");
-    who.textContent = (access.login ? "@" + access.login : "your GitHub access") + (can ? " · " + can : "");
-    if (mayDecide()) { who.textContent += " · can decide from here"; document.getElementById("foot").textContent = "This page can decide: it merges a change that has passed, sends one back or to the bin with your reason, releases what a gate holds, or gives a request the go-ahead, when you press and confirm. Each is done on GitHub as you. It does nothing by itself."; }
+    // (v0.139.0) At the foot of the menu: who, in bold with their initials, and what GitHub lets them do, under it.
+    const login = access.login ? "@" + access.login : "Your GitHub access";
+    document.getElementById("login").textContent = login;
+    document.getElementById("badge").textContent = access.login ? access.login.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() : "";
+    who.textContent = can || "";
+    if (mayDecide()) { who.textContent += (who.textContent ? " · " : "") + "can decide from here"; document.getElementById("foot").textContent = "This page can decide: it merges a change that has passed, sends one back or to the bin with your reason, releases what a gate holds, or gives a request the go-ahead, when you press and confirm. Each is done on GitHub as you. It does nothing by itself."; }
     who.title = mayDecide() ? "The app was started with --decide and GitHub lets you write to this project. Click a change waiting to be merged to merge it, the gate to release what is held, or a waiting request to give it the go-ahead."
       : access.standing === "none" ? "GitHub gives this account no standing on this project." : access.archived ? "This project is archived: nobody can change it." : access.could_decide ? "GitHub lets you write to this project, so you will be able to decide from here (release what is held, give a go-ahead) when the app is started with --decide. As started, it only looks."
       : "GitHub lets you read this project. Deciding from here is for people GitHub lets write to it.";
@@ -3682,6 +3819,7 @@ document.getElementById("refresh").addEventListener("click", () => { pause(); at
 let oneClick = false;
 function askToSignIn() {
   autoStop();
+  document.getElementById("foot-out").hidden = false;              // (v0.139.0) said at the foot of the menu, where the account is: the one sign-in button is on the card
   if (state || document.getElementById("nofloor").hidden === false) { briefly("factory.ended", endedWhy || "1"); return location.reload(); }      // a session that ended: nothing of it stays in the page
   hideFloor();
   document.getElementById("refresh").hidden = true; document.getElementById("cost").hidden = true; document.getElementById("ask").hidden = true; document.getElementById("foot").textContent = "Nothing is shown until you have signed in.";
@@ -3789,7 +3927,7 @@ startLoading();
     const kept = document.getElementById("signin-kept"); kept.textContent = stayWords(me); kept.hidden = !kept.textContent;
     return askToSignIn();
   }
-  if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.querySelector("header .meta").prepend(out);
+  if (me && me.sign_in) { const out = el("button", null, "Sign out"); out.type = "button"; out.addEventListener("click", signOut); document.getElementById("signout-place").append(out);
     const words = stayWords(me); if (words) { out.title = words; document.getElementById("nofloor-out").title = words; } }
   read();
 })();
@@ -3829,7 +3967,9 @@ function changeStands(c) {
   if (c.stands === "sent_back") return ["stop", "Sent back" + ((c.in_short || []).length ? ": " + short(c.in_short[0], 70) : ""), "See"];
   if (c.stands === "error") return ["stop", "The review could not decide", "See"];
   if (c.stands === "person") return ["wait", "Needs your review", "Review"];
-  if (tested() && c.tests !== "passed") return ["idle", "Being tested", "See"];
+  // (v0.139.0) Where it stands is the report's own word. A missing test result is said as that, never as "being
+  // tested": the reading cannot tell checks that are running from checks that never reported on this version.
+  if (c.stands === "ready" && tested() && c.tests !== "passed") return ["idle", "Passed review; no test result", "See"];
   if (c.stands === "ready") return c.merges_by_itself === true ? ["go", "Merging by itself", "See"] : ["go", "Ready to merge", "Merge"];
   return ["idle", "Waiting for review", "See"];
 }
@@ -4008,6 +4148,7 @@ function showSection(s) {
 // A new reading: the menu's numbers and the section in front, drawn again from it, leaving any window open over it.
 // Requests and Numbers and cost keep what they show (a request being written, the cost being asked) and are not asked again.
 function freshSection() {
+  drawProjectPicker();
   if (drawnSection !== project + "/" + section) return showSection(section);
   if (section === "requests" || section === "numbers") { listSections(); return; }
   drawSection();

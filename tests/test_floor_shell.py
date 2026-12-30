@@ -89,6 +89,22 @@ class Sections(unittest.TestCase):
         self.assertIn(":is(#wins, #panel) .win .asked button.go { background: var(--accent);", PAGE)
         self.assertIn('if (yes.dataset.sure !== "yes")', ask)                              # pressed once, it asks "Yes, merge it" first
 
+    def test_the_pickers_are_the_pages_own_listbox_not_the_systems_select(self):
+        pick = function("picker")
+        for need in ('button.setAttribute("aria-haspopup", "listbox")', 'list.setAttribute("role", "listbox")', 'o.setAttribute("role", "option")', 'o.setAttribute("aria-selected"',
+                     '"ArrowDown"', '"ArrowUp"', '"Home"', '"End"', '"Enter"', '"Escape"', 'close(true)'):
+            self.assertIn(need, pick, need)
+        self.assertIn('document.addEventListener("click", closePickers);', PAGE)            # a click elsewhere closes it
+        self.assertIn('picker(Object.assign(document.getElementById("project-pick"), {hidden: false}), "Project"', function("drawProjectPicker"))
+        self.assertIn("pick.hidden = true; label.hidden = true;", function("listFloors"))      # the native chooser is never shown
+
+    def test_the_account_and_the_reading_are_at_the_foot_of_the_menu_and_no_bar_crosses_the_page(self):
+        self.assertNotIn("<header>", PAGE)
+        foot = PAGE[PAGE.index('<div id="railfoot">'):PAGE.index("</nav>")]
+        for part in ('id="reading-line"', 'id="asof"', 'id="auto-on"', 'id="refresh"', 'id="badge"', 'id="login"', 'id="who"', 'id="signout-place"', 'id="theme"', 'id="foot-out"'):
+            self.assertIn(part, foot, part)
+        self.assertIn('document.getElementById("signout-place").append(out);', PAGE)
+
     def test_a_new_reading_redraws_in_place_and_keeps_a_request_being_written(self):
         fresh = function("freshSection")
         self.assertIn('if (section === "requests" || section === "numbers") { listSections(); return; }', fresh)
@@ -197,6 +213,7 @@ const add = (p, ...k) => { for (const x of k) if (x) p.append(x); return p; };
 let deeper = false; const asked = [];
 function drawer(title, rows) { const d = el(sectionHost && !deeper ? "section" : "aside", "win"); d.append(el("h3", null, title)); if (sectionHost && !deeper) sectionHost.append(d); return d; }
 function closeAll() {}
+function drawProjectPicker() {}
 function showAsk() { asked.push("my-requests"); const d = drawer("Request a change", []); d.append(el("div", "ask-top"), el("div", "act"), el("div", "talk"), el("div", "list", "Your requests")); return d; }
 function showCost() { asked.push("cost"); return drawer("What this factory cost to run", []); }
 function lineNow(id) { return "nothing held on " + id; }
@@ -226,7 +243,8 @@ OPEN = [{"number": 12, "title": "Add a <b>thing</b>", "author": "alice", "stands
         {"number": 14, "title": "Risky one", "author": "sam", "stands": "person", "tests": "passed"},
         {"number": 15, "title": "Merging alone", "author": "sam", "stands": "ready", "tests": "passed", "merges_by_itself": True},
         {"number": 16, "title": "Failing", "author": "github-actions[bot]", "item": 31, "requester": "lee", "builder_pushed": False, "stands": "waiting", "tests": "failed"},
-        {"number": 17, "title": "Clashes", "author": "sam", "stands": "ready", "tests": "passed", "clashes": True}]
+        {"number": 17, "title": "Clashes", "author": "sam", "stands": "ready", "tests": "passed", "clashes": True},
+        {"number": 18, "title": "Ready, untested", "author": "sam", "stands": "ready", "tests": None}]
 HELD = {"what": "held", "when": "2026-01-16T10:00:00Z", "ago": "2 hours", "carries": [9], "why": "#9 touches payments"}
 STATE = {"open": OPEN, "accepted": [{"number": 9, "title": "Tidy the footer"}],
          "lines": [{"line": "web", "now": HELD, "stopped_by": [], "recent": [HELD, {"what": "released", "when": "2026-01-15T10:00:00Z", "ago": "1 day", "carries": [7, 8]},
@@ -257,11 +275,12 @@ console.log(JSON.stringify({table, opened}));""", **EVERY)
         self.assertEqual(out["table"], [
             ["Ready one #13", "The builder, for priya", "pill go", "Ready to merge", "Merge"],                 # opened with a person's token, the builder's mark on it
             ["Risky one #14", "sam", "pill wait", "Needs your review", "Review"],
+            ["Ready, untested #18", "sam", "pill idle", "Passed review; no test result", "See"],        # weeks old, its checks never reported: not "being tested"
             ["Clashes #17", "sam", "pill stop", "Doesn't fit: bring it up to date", "See"],
             ["Failing #16", "Built for lee", "pill stop", "Sent back: tests fail", "See"],                  # the marks without the builder's own: only whom for
             ["Merging alone #15", "sam", "pill go", "Merging by itself", "See"],
-            ["Add a <b>thing</b> #12", "alice", "pill idle", "Being tested", "See"]])           # their words passed on as text
-        self.assertEqual(out["opened"], [["change", n] for n in (13, 14, 17, 16, 15, 12)])
+            ["Add a <b>thing</b> #12", "alice", "pill idle", "Waiting for review", "See"]])     # their words passed on as text; the report's word, not "being tested"
+        self.assertEqual(out["opened"], [["change", n] for n in (13, 14, 18, 17, 16, 15, 12)])
 
     def test_the_floor_says_what_waits_for_you_and_each_row_goes_to_its_section(self):
         out = run_node("""showSection("floor"); const rows = els.waiting.all().filter(n => n.className === "s-row");

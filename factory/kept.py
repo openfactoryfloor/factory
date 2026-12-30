@@ -335,7 +335,7 @@ class KeptHub(review_gate.GitHub):
         raise RuntimeError("unreachable")
 
 
-# ── one reading of a project, for the floor's page (0.144.0) ──────────────────────────────────────────────────────
+# ── one reading of a project, for the floor's page (0.145.0) ──────────────────────────────────────────────────────
 class Reading:
     """GitHub as ONE reading of a project for the floor's page sees it: what it asks once is not asked again in the
     same reading, and what has finished and cannot change is not asked again at all once it is held.
@@ -376,13 +376,23 @@ class Reading:
         if seen is not None:
             seen.append((key, changed))
 
+    def tag(self, key) -> str | None:
+        """GitHub's tag for the answer to `key` as this reading has it (None where it has none, or the hub keeps none):
+        what an answer is known by, so that what was worked out from answers is tied to those very answers."""
+        if not self.real or getattr(self.hub, "store", None) is None or not isinstance(key, tuple) or len(key) != 2:
+            return None
+        held = self.hub.store.get(key[0] + " " + key[1])
+        return held[0] if held else None
+
     def _once(self, key, fetch):
         """The answer to `key` in this reading: asked of the hub the first time (`fetch() -> (value, changed)`),
-        and the same answer after, even to a question asked at the same moment on another thread."""
+        and the same answer after, even to a question asked at the same moment on another thread. Every caller is
+        told what the hub said of it, whether it was new, as the first was: one change's head that is another's too
+        is new to both when its statuses moved."""
         while True:
             with self.lock:
                 if key in self.answers:
-                    value = self.answers[key]
+                    value, changed = self.answers[key]
                     break
                 flying = self.flying.get(key)
                 if flying is None:
@@ -396,10 +406,10 @@ class Reading:
                 with self.lock:
                     self.flying.pop(key).set()
             with self.lock:
-                self.answers[key] = value
+                self.answers[key] = (value, changed)
             self._note(key, changed)
             return value
-        self._note(key, False)
+        self._note(key, changed)
         return value
 
     def _request(self, method: str, path: str, body: dict | None = None, accept: str = "application/vnd.github+json") -> bytes:

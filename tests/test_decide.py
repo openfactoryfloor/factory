@@ -70,10 +70,10 @@ class Hub:
 
 
 def setUpModule():
-    # (0.144.0) A release is started only when GitHub's account of the line's runs, read at the press, still says it is
+    # (0.145.0) A release is started only when GitHub's account of the line's runs, read at the press, still says it is
     # held (decide._release_now). These tests are of what is sent and when; that reading is tested on a made-up project
     # whose runs can be read (tests/test_read_what_changed.py). Here GitHub is taken to say what the page showed.
-    held = mock.patch.object(decide, "_release_now", lambda gh, cfg, report, line_id: next(ln["now"] for ln in report["lines"] if ln["line"] == line_id))
+    held = mock.patch.object(decide, "_release_now", lambda gh, cfg, line_id, shown: {"what": "held", "carries": [7, 9]})
     held.start()
     unittest.addModuleCleanup(held.stop)
 
@@ -87,6 +87,7 @@ def report(held=True, waiting=({"number": 6, "start": False, "building": None},)
 
 
 CFG = config.parse(RULES)
+SHOWN = "2026-01-05T00:00:00Z"          # the reading the page showed a request from (decide.go_ahead's `shown`)
 
 
 class TheTwoThings(unittest.TestCase):
@@ -105,12 +106,12 @@ class TheTwoThings(unittest.TestCase):
 
     def test_a_go_ahead_is_the_label_and_only_for_a_request_that_waits_for_one(self):
         sent = Sent()
-        self.assertEqual(decide.go_ahead(Hub(), CFG, report(), 6, sent)["label"], "factory-go")
+        self.assertEqual(decide.go_ahead(Hub(), CFG, report(), 6, sent, shown=SHOWN)["label"], "factory-go")
         self.assertEqual(sent.seen, [("POST", "https://api.github.com/repos/example/shop/issues/6/labels", {"labels": ["factory-go"]})])
         for waiting, number in (((), 6), (({"number": 6, "start": True, "building": None},), 6), (({"number": 6, "start": False, "building": 12},), 6), (({"number": 6, "start": False},), 7)):
             sent = Sent()
             with self.assertRaises(decide.Refused):
-                decide.go_ahead(Hub(), CFG, report(waiting=waiting), number, sent)
+                decide.go_ahead(Hub(), CFG, report(waiting=waiting), number, sent, shown=SHOWN)
             self.assertEqual(sent.seen, [])
         with self.assertRaises(decide.Refused):                       # a factory that names no go-ahead label has none to give
             decide.go_ahead(Hub(), config.parse(RULES.replace("builder:\n  go: factory-go\n", "")), report(), 6, Sent())
@@ -332,7 +333,7 @@ class FromTheApp(unittest.TestCase):
         self.assertEqual(deciding.access("example/shop")["may"], ["look", "decide"])
         code, body = app.act(deciding, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
         self.assertEqual((code, body["did"], body["carries"]), (200, "release", [7, 9]))
-        code, body = app.act(deciding, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')
+        code, body = app.act(deciding, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6, "as_of": "2026-01-05T00:00:00Z"}')
         self.assertEqual((code, body["did"]), (200, "go-ahead"))
         self.assertEqual([s[1].rsplit("/", 1)[-1] for s in sent.seen], ["dispatches", "labels"])
         noted = [(s["step"], s.get("by")) for s in deciding.histories["example/shop"].answer(report())["steps"]]
@@ -347,7 +348,7 @@ class FromTheApp(unittest.TestCase):
         code, body = ask()                                              # the reading still says "held"
         self.assertEqual((code, len(sent.seen)), (409, 1))
         self.assertIn("already asked", body["error"])
-        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)      # another thing is its own
+        self.assertEqual(app.act(deciding, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6, "as_of": "2026-01-05T00:00:00Z"}')[0], 200)      # another thing is its own
         now[0] = app.ASKED_SECONDS + 1
         self.assertEqual((ask()[0], len(sent.seen)), (200, 3))
 
@@ -372,7 +373,7 @@ class FromTheApp(unittest.TestCase):
         code, body = app.act(again, "/api/v1/projects/example/shop/release", {}, b'{"line": "api"}')
         self.assertEqual((code, sent.seen), (409, []))
         self.assertIn("already asked", body["error"])
-        self.assertEqual(app.act(again, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)      # another thing is its own
+        self.assertEqual(app.act(again, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6, "as_of": "2026-01-05T00:00:00Z"}')[0], 200)      # another thing is its own
 
     def test_a_merge_from_the_app_is_one_request_noted_and_not_asked_twice(self):
         sent = Sent()
@@ -396,7 +397,7 @@ class FromTheApp(unittest.TestCase):
             code, body = app.act(old, "/api/v1/projects/example/shop/merge", {}, b'{"change": 12}')
             self.assertEqual((code, len(sent.seen)), (409, 1))
             self.assertIn("Refresh", body["error"])
-            self.assertEqual(app.act(old, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)
+            self.assertEqual(app.act(old, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6, "as_of": "2026-01-05T00:00:00Z"}')[0], 200)
             sent.seen.pop()
 
     def test_send_back_and_bin_from_the_app_need_a_reason_and_are_noted(self):
@@ -480,7 +481,7 @@ class FromTheApp(unittest.TestCase):
             made = projects(True, hub=lambda n, t, rights=rights: Hub(archived=True, rights=rights), sent=sent)
             found = made.access("example/shop")
             self.assertEqual((found["archived"], found["could_decide"], found["may"]), (True, False, ["look"]))
-            for what, body in (("release", b'{"line": "api"}'), ("merge", b'{"change": 12}'), ("go-ahead", b'{"request": 6}'), ("bin", b'{"change": 12, "reason": "Not wanted."}')):
+            for what, body in (("release", b'{"line": "api"}'), ("merge", b'{"change": 12}'), ("go-ahead", b'{"request": 6, "as_of": "2026-01-05T00:00:00Z"}'), ("bin", b'{"change": 12, "reason": "Not wanted."}')):
                 code, said = app.act(made, f"/api/v1/projects/example/shop/{what}", {}, body)
                 self.assertEqual((code, sent.seen), (409, []), what)
                 self.assertIn("archived", said["error"])
@@ -577,8 +578,8 @@ class Together(unittest.TestCase):
         code, body = ask(b)
         self.assertEqual((code, len(sent.seen)), (409, 1))
         self.assertIn("already asked", body["error"])
-        self.assertEqual(ask(b, "go-ahead", b'{"request": 6}')[0], 200)  # another thing is its own
-        self.assertEqual((ask(a, "go-ahead", b'{"request": 6}')[0], len(sent.seen)), (409, 2))
+        self.assertEqual(ask(b, "go-ahead", b'{"request": 6, "as_of": "2026-01-05T00:00:00Z"}')[0], 200)  # another thing is its own
+        self.assertEqual((ask(a, "go-ahead", b'{"request": 6, "as_of": "2026-01-05T00:00:00Z"}')[0], len(sent.seen)), (409, 2))
         lost = Sent(fail=502)                                            # an answer that was lost holds the other person back too
         c, d = projects(True, sent=lost, room=(other := app.Room())), projects(True, sent=lost, room=other)
         self.assertEqual(ask(c)[1].get("not_known"), True)
@@ -600,7 +601,7 @@ class Together(unittest.TestCase):
         hers = threading.Thread(target=lambda: got.update(alice=ask(a)), daemon=True)
         hers.start()
         self.assertTrue(under_way.wait(10))
-        self.assertEqual(ask(b, "go-ahead", b'{"request": 6}')[0], 200)   # bob's own decision is not kept waiting for it,
+        self.assertEqual(ask(b, "go-ahead", b'{"request": 6, "as_of": "2026-01-05T00:00:00Z"}')[0], 200)   # bob's own decision is not kept waiting for it,
         self.assertEqual(ask(b)[0], 200)                                 # nor is his press of the very thing alice pressed
         carry_on.set()
         hers.join(10)
@@ -614,7 +615,7 @@ class Together(unittest.TestCase):
         c, taken = projects(True, sent=Sent(), room=app.Room(), who="carol"), []
         c._report = lambda project: taken.append(1) or report()
         self.assertEqual((ask(c)[0], taken), (200, [1]))
-        self.assertEqual((ask(c, "go-ahead", b'{"request": 6}')[0], taken), (200, [1, 1]))
+        self.assertEqual((ask(c, "go-ahead", b'{"request": 6, "as_of": "2026-01-05T00:00:00Z"}')[0], taken), (200, [1, 1]))
         # A decision that is refused, or fails, has had its turn too, and the lock is let go.
         self.assertEqual((ask(c, "merge", b'{"change": 99}')[0], c.acting.locked(), c.turns), (409, False, [3]))
 
@@ -665,7 +666,7 @@ class Together(unittest.TestCase):
         made.state("example/shop")
         now[0], floor.failing = app.KEPT_SECONDS + 1, True
         made.state("example/shop")
-        self.assertEqual(app.act(made, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6}')[0], 200)
+        self.assertEqual(app.act(made, "/api/v1/projects/example/shop/go-ahead", {}, b'{"request": 6, "as_of": "2026-01-05T00:00:00Z"}')[0], 200)
         now[0] += 1
         self.assertTrue(watch()["reading_failed"])                       # the one reading the decision was owed: it failed too
         self.assertEqual(len(floor.read), 3)

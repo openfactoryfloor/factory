@@ -536,7 +536,7 @@ class HostedListed(Same):
         world = rooms.World(self, copies=1)
         self.stack.callback(self.doCleanups)
         one, gh = world.copies[0], listing.GitHub()
-        sent = lambda gh, cfg, report, number, opener: {"did": "go-ahead", "request": number}      # noqa: E731  (nothing is sent anywhere: a floor's decision goes through the person's own opener to GitHub itself)
+        sent = lambda gh, cfg, report, number, opener, shown=None: {"did": "go-ahead", "request": number}      # noqa: E731  (nothing is sent anywhere: a floor's decision goes through the person's own opener to GitHub itself)
         who = lambda token, opener=None: {"login": "person-" + token[-5:], "name": None}      # noqa: E731  (who the token is: asked of nobody, as the other worlds do)
         for patch in (mock.patch.object(kept, "KeptHub", gh.hub()), mock.patch.object(kept, "Keepalive", lambda: gh.user_opener), mock.patch.object(app.decide, "go_ahead", sent),
                       mock.patch.object(app, "github_login", who)):

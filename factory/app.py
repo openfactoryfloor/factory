@@ -94,7 +94,7 @@ def as_files(page: bytes) -> tuple[bytes, dict[str, tuple[bytes, str]]]:
 FONT_FILES = ("InterVariable.woff2", "IBMPlexMono-Variable.woff2")
 KEPT_SECONDS = 300               # how long an answer worked out from GitHub is handed out again. A reading of a busy
                                  # project is several hundred requests, and a person has 5,000 an hour for everything
-# (0.144.0) HOW OLD A READING MAY BE is the server's to decide (kept_for), from how busy the project is and what a
+# (0.145.0) HOW OLD A READING MAY BE is the server's to decide (kept_for), from how busy the project is and what a
 # reading of it costs: a project where something happened in the last hour is read again after QUICK_SECONDS; one
 # where nothing has happened for a day, after QUIET_SECONDS; anything between, KEPT_SECONDS. Never so often that
 # readings of one project by one person would spend more than READING_SHARE of the hourly allowance, at what the
@@ -644,7 +644,7 @@ class Projects:
         # (`_still_let_in`), and its `decide` every time deciding is (`_decides`). None on the fixed list.
         self.entry_of, self.repository = entry_of, None
         self.pages = {}              # project: the Request page's way for this person (intake.Page), made when first used
-        self.versioned = {}          # (0.144.0) project: (when, the last "has it changed?" answer), for VERSION_EVERY
+        self.versioned = {}          # (0.145.0) project: (when, the last "has it changed?" answer), for VERSION_EVERY
 
     def _entry(self):
         """(Listed.) The project's record as it is now: its Entry, or None when it is not served. CannotAnswer when
@@ -982,7 +982,7 @@ class Projects:
         began, failed, going = self.behind[project]
         return {**old, "reading": going, "reading_failed": failed}
 
-    # ── how old a reading may be, and "has this project changed?" (0.144.0) ───────────────────────────────────
+    # ── how old a reading may be, and "has this project changed?" (0.145.0) ───────────────────────────────────
     def _kept_for(self, project: str, report) -> float:
         """How long a reading is handed out again before the next ask has GitHub read again: the server's to
         decide, never the page's (kept_for). What the reading cost is this person's own last reading's."""
@@ -1123,7 +1123,7 @@ class Projects:
                                  "then read the project again; look on GitHub if it has not moved.")
         try:
             if what == "release":
-                done = decide.release_held(gh, cfg, report, mark[2], self.opener)
+                done = decide.release_held(gh, cfg, report, mark[2], self.opener, shown=asked.get("held"))      # (0.145.0) what the person was shown
                 note = {"line": done["line"], "step": "asked_release", "carries": done["carries"]}
             elif what == "unbin":
                 done = decide.out_of_the_bin(gh, cfg, report, number, self.opener)
@@ -1151,7 +1151,7 @@ class Projects:
             else:
                 if type(number) is not int:
                     raise decide.Refused("Which request?")
-                done = decide.go_ahead(gh, cfg, report, number, self.opener)
+                done = decide.go_ahead(gh, cfg, report, number, self.opener, shown=asked.get("as_of"))      # (0.145.0) the reading it was shown from
                 note = {"request": number, "step": "go_ahead"}
         except decide.NotKnown:
             self.prompt.add(project)                 # it may have been done: their next watch reads at once,
@@ -1446,7 +1446,7 @@ class Projects:
 
     def state(self, project: str) -> dict:
         report = self._report(project)
-        word = self._word(project, report)              # (0.144.0) what "has it changed?" says of this reading (`version`)
+        word = self._word(project, report)              # (0.145.0) what "has it changed?" says of this reading (`version`)
         strip = lambda changes: [{k: v for k, v in c.items() if k != "events"} for c in changes]      # noqa: E731
         # The words for where an open change stands are the report's own; the page shows them, it does not coin them.
         if self.room is not None and self.standing not in ("admin", "write"):

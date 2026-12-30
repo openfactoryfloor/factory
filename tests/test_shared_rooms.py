@@ -67,7 +67,7 @@ class World:
                     "as_of": datetime.datetime.fromtimestamp(world.now[0] + n, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         self.read_how = None
 
-        def go_ahead(gh, cfg, report, number, opener):
+        def go_ahead(gh, cfg, report, number, opener, shown=None):
             if number >= 9000:
                 raise decide.Refused("That request is not waiting.")      # refused before anything is sent
             if world.before_send is not None:

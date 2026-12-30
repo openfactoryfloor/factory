@@ -83,7 +83,7 @@ class Numbers(unittest.TestCase):
     def test_the_runs_are_one_question_a_hundred(self):
         gh = self.floor()
         report(gh)
-        # (0.144.0) in two spans whose addresses stay the same, today's and the days before (status.run_spans), so that
+        # (0.145.0) in two spans whose addresses stay the same, today's and the days before (status.run_spans), so that
         # GitHub can answer "not modified": one question a hundred runs in each
         self.assertEqual(len([p for p in gh.asked if p.startswith("actions/runs?")]), 2)
 

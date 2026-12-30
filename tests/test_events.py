@@ -295,7 +295,7 @@ class OneChange(unittest.TestCase):
         # With no review of A on #12 there is nothing to show A was ever its head, and A's statuses are not read at all.
         unreviewed = FakeGitHub([pull(12, head=B)], commits=own, statuses=said)
         self.assertEqual(outcomes(unreviewed), [("b", "station.finished", "pass")])
-        # (0.144.0) A's own list of statuses is read for its test results (the checks station), where GitHub's combined
+        # (0.145.0) A's own list of statuses is read for its test results (the checks station), where GitHub's combined
         # status of it was read before: nothing the review gate said on it is taken, as the outcomes above show.
         self.assertFalse([path for path in unreviewed.asked if path.startswith(f"commits/{A}/status?")])
         # A review that names a commit not on this pull request's list brings nothing in.

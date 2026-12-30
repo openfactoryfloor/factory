@@ -104,7 +104,7 @@ class Function:
             world.costed.append(gh.token)
             return {"made": len(world.costed), "days": days}
 
-        def go_ahead(gh, cfg, report, number, opener):
+        def go_ahead(gh, cfg, report, number, opener, shown=None):
             world.sent.append((gh.token, number))
             return {"did": "go-ahead", "request": number}
         for patch in (mock.patch.dict(os.environ, {**SETTINGS, **{k: v for k, v in settings.items() if v is not None}}, clear=True),

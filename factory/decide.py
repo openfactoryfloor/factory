@@ -71,8 +71,9 @@ def send(gh, path: str, body: dict | None, opener=urllib.request.urlopen, method
         raise NotKnown("GitHub could not be reached, so it is not known whether this was done. Look on GitHub before trying again.") from e
 
 
-def release_held(gh, cfg: dict, report: dict, line_id: str, opener=urllib.request.urlopen) -> dict:
-    """Start the release of what `line_id`'s gate is holding. Returns what was asked for."""
+def release_held(gh, cfg: dict, report: dict, line_id: str, opener=urllib.request.urlopen, shown=None) -> dict:
+    """Start the release of what `line_id`'s gate is holding. Returns what was asked for. `shown`: the held release as
+    the page showed it to the person ({"when", "carries"}); nothing is started unless GitHub holds that very one now."""
     try:
         line = next((ln for ln in release_gate.lines(cfg) if ln["id"] == line_id), None)
     except release_gate.GateError as e:
@@ -82,15 +83,16 @@ def release_held(gh, cfg: dict, report: dict, line_id: str, opener=urllib.reques
     now = next((ln.get("now") for ln in report.get("lines") or [] if ln.get("line") == line_id), None)
     if not now or now.get("what") != "held":
         raise Refused("Nothing is held on that line now. Read the project again: it may have been released already.")
-    now = _release_now(gh, cfg, report, line_id)        # (0.144.0) and GitHub says so now: what is kept is for showing
+    now = _release_now(gh, cfg, line_id, shown)         # (0.145.0) and GitHub says so now, of the very release shown: what is kept is for showing
     raw = cfg.get("raw") or {}
     branch = raw["branch"] if isinstance(raw.get("branch"), str) and raw["branch"] else "main"
     send(gh, f"actions/workflows/{urllib.parse.quote(line['workflow'], safe='')}/dispatches", {"ref": branch, "inputs": {line.get("release_input") or INPUT: release.TYPED}}, opener)
     return {"did": "release", "line": line_id, "carries": [n for n in now.get("carries") or [] if type(n) is int], "workflow": line["workflow"], "branch": branch}
 
 
-def go_ahead(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlopen) -> dict:
-    """Give request `number` the go-ahead label. Returns what was asked for."""
+def go_ahead(gh, cfg: dict, report: dict, number: int, opener=urllib.request.urlopen, shown=None) -> dict:
+    """Give request `number` the go-ahead label. Returns what was asked for. `shown`: the time of the reading the page
+    showed the request from (`as_of`); it is given only if GitHub has the request unchanged since then."""
     try:
         wanted = hoppers.settings(cfg)
     except hoppers.HopperError as e:
@@ -106,7 +108,7 @@ def go_ahead(gh, cfg: dict, report: dict, number: int, opener=urllib.request.url
         raise Refused("That request is already being built.")
     if item.get("start"):
         raise Refused("That request may already start: it needs no go-ahead.")
-    _waiting_now(gh, cfg, report, number)                # (0.144.0) and it is so on GitHub now: what is kept is for showing
+    _waiting_now(gh, cfg, report, number, shown)         # (0.145.0) and it is so on GitHub now, as shown: what is kept is for showing
     send(gh, f"issues/{number}/labels", {"labels": [label]}, opener)
     return {"did": "go-ahead", "request": number, "label": label}
 
@@ -260,7 +262,7 @@ def out_of_the_bin(gh, cfg: dict, report: dict, number: int, opener=urllib.reque
     return {"did": "out-of-the-bin", "number": number, "label": label, "change": bool(item.get("change"))}
 
 
-# ── what is decided on: GitHub at the press (0.144.0) ──────────────────────────────────────────────────────────────
+# ── what is decided on: GitHub at the press (0.145.0) ──────────────────────────────────────────────────────────────
 # THE RULE. What the floor keeps (its last reading, everybody's newest reading behind a door) is for SHOWING a
 # signed-in person their page, and for nothing else. Nothing is decided on it alone. Every deciding route reads
 # GitHub at the moment of the press, with the person's own access, and GitHub's answer is what decides:
@@ -297,20 +299,23 @@ def _labels(thing: dict) -> list[str]:
     return [str(lb.get("name") or "").lower() for lb in thing.get("labels") or [] if isinstance(lb, dict)]
 
 
-def _waiting_now(gh, cfg: dict, report: dict, number) -> dict:
+def _waiting_now(gh, cfg: dict, report: dict, number, shown) -> dict:
     """A go-ahead is given to the request as it is NOW: open, still in the hopper it was shown in, without the label
-    already, and not changed on GitHub since the reading the page showed (its words may be other words now)."""
+    already, and not changed on GitHub since the reading the page showed it from (`shown`, that reading's time, as the
+    page sent it: its words may be other words now). Nothing known of what was shown is never taken as "unchanged"."""
     if type(number) is not int:
         raise Refused("Which request?")
+    if not (isinstance(shown, str) and events_time(shown)):
+        raise Refused(f"Which reading of the project you were shown is not known: {CHANGED}.")
     found = report.get("hoppers") if isinstance(report.get("hoppers"), dict) else {}
-    shown = next((h for h in found.get("hoppers") or [] for i in h.get("waiting") or [] if i.get("number") == number), None)
-    if shown is None:
+    hopper = next((h for h in found.get("hoppers") or [] for i in h.get("waiting") or [] if i.get("number") == number), None)
+    if hopper is None:
         raise Refused("That request is not waiting in a hopper now. Read the project again.")
     try:
         wanted = hoppers.settings(cfg) or {}
     except hoppers.HopperError as e:
         raise Refused(f"The factory file's hoppers cannot be used: {e}") from e
-    label = next((str(h.get("label") or "").lower() for h in wanted.get("hoppers") or [] if h.get("id") == shown.get("id")), None)
+    label = next((str(h.get("label") or "").lower() for h in wanted.get("hoppers") or [] if h.get("id") == hopper.get("id")), None)
     go = str(((wanted.get("builder") or {}).get("go")) or "").lower()
     issue = _issue_now(gh, number)
     labels = _labels(issue)
@@ -320,21 +325,23 @@ def _waiting_now(gh, cfg: dict, report: dict, number) -> dict:
         raise Refused("That request is no longer in that hopper on GitHub. Read the project again.")
     if go and go in labels:
         raise Refused("That request has the go-ahead already.")
-    if str(issue.get("updated_at") or "9") > str(report.get("as_of") or ""):
+    if not (isinstance(issue.get("updated_at"), str) and events_time(issue["updated_at"])) or issue["updated_at"] > shown:
         raise Refused(f"That request {CHANGED}.")
     return issue
 
 
-def _release_now(gh, cfg: dict, report: dict, line_id) -> dict:
+def _release_now(gh, cfg: dict, line_id, shown) -> dict:
     """A release is started only while GitHub's own account of the line's runs says the gate is holding one for a
-    person NOW, and it is the one the page showed: not one that has gone out since, or a later one."""
+    person NOW, and it is the one the page showed the person (`shown`, as the page sent it: when the gate held it,
+    and what it carries): not one that has gone out since, nor a later one. Nothing known of what was shown is never
+    taken as "the same". Returns GitHub's account of what is held."""
     import datetime
     from . import kept, status
     if not isinstance(line_id, str):
         raise Refused("Which line?")
-    shown = next((ln.get("now") for ln in report.get("lines") or [] if ln.get("line") == line_id), None)
-    if not shown or shown.get("what") != "held":
-        raise Refused("Nothing is held on that line now. Read the project again: it may have been released already.")
+    if not (isinstance(shown, dict) and isinstance(shown.get("when"), str) and events_time(shown["when"]) and isinstance(shown.get("carries"), list)
+            and all(type(n) is int for n in shown["carries"])):
+        raise Refused(f"Which release you were shown is not known: {CHANGED}.")
     when = datetime.datetime.now(datetime.timezone.utc)
     stamp = when.strftime("%Y-%m-%dT%H:%M:%SZ")
     since = (when - datetime.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -349,6 +356,13 @@ def _release_now(gh, cfg: dict, report: dict, line_id) -> dict:
     now = next((ln.get("now") for ln in lines if ln.get("line") == line_id), None)
     if not now or now.get("what") != "held":
         raise Refused("Nothing is held on that line on GitHub now. Read the project again: it may have been released already.")
-    if (now.get("when"), sorted(now.get("carries") or [])) != (shown.get("when"), sorted(shown.get("carries") or [])):
+    if (now.get("when"), sorted(now.get("carries") or [])) != (shown["when"], sorted(shown["carries"])):
         raise Refused(f"What is held on that line: {CHANGED}.")
     return now
+
+
+def events_time(text: str) -> bool:
+    """Is this one of GitHub's times, as the floor's readings give them (2026-01-16T12:00:00Z)?"""
+    import re
+    return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", text))
+

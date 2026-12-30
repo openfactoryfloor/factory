@@ -2,7 +2,7 @@
 
 - By reading the page: the constants, the control and its words, where the next ask is planned from.
 - By running the page's own "reading again by itself" part under Node (where there is a `node`: GitHub's runners have
-  one), with the clock, the timers, the server's answers and the document made up: when it asks and what (v0.144.0:
+  one), with the clock, the timers, the server's answers and the document made up: when it asks and what (v0.145.0:
   "has it changed?" every half minute while somebody is at the page, the state only when the answer moves), that it
   never asks `fresh=1` or `watch=1`, stops while the tab is hidden and after hours with nobody at it, is turned off
   and on and remembered, backs off when the server cannot answer or the allowance is low, never asks while another
@@ -39,7 +39,7 @@ def function(name):
 
 class Page(unittest.TestCase):
     def test_it_asks_whether_anything_changed_every_half_minute_and_backs_off_to_half_an_hour(self):
-        # (0.144.0) how old a reading may be is the server's to decide (app.kept_for); the page only asks whether there
+        # (0.145.0) how old a reading may be is the server's to decide (app.kept_for); the page only asks whether there
         # is a newer one, a question the server answers from what it holds
         self.assertIn("const AUTO_EVERY = 30 * 1000;", BLOCK)
         self.assertIn("const AUTO_QUIET = 2 * 60 * 1000;", BLOCK)

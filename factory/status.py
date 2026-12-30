@@ -234,22 +234,23 @@ def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str, pr
 
     `given`: {number: the pull request as listed in this reading}, not asked for again (events.export).
 
-    `kept` (0.144.0, the floor's reading only, through kept.Reading): {number: what the last reading asked about the
+    `kept` (0.145.0, the floor's reading only, through kept.Reading): {number: what the last reading asked about the
     change and worked out from it}, brought up to date here. NOT READ AGAIN MEANS ASKED AGAIN, CONDITIONALLY: every
     question the last reading asked about the change (the change as listed, its commits, its comments, its head's
     statuses and checks) is asked again, and each costs nothing when GitHub says "not modified". Only when every
     one of them is unchanged, and so is the change as listed, is the change not worked out again: what was worked
-    out from those same answers is used, cut again to this reading's time. Nothing is skipped on the strength of a
+    out from those same answers is used, cut again to this reading's time. What is kept for a change is tied to its
+    answers by GitHub's tag for each, and is dropped before the change is worked out again. Nothing is skipped on the strength of a
     change's `updated_at`, which an edited or deleted review record, a status or a check need not move."""
     read, counting = [0], threading.Lock()
-    watching = callable(getattr(gh, "watching", None)) and kept is not None
-    fresh: dict = {}
+    watching = callable(getattr(gh, "watching", None)) and callable(getattr(gh, "tag", None)) and kept is not None
     settled_until = (datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ") - datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    JSON = "application/vnd.github+json"
 
-    def again(number: int, pr: dict | None):
-        """What was worked out for the change last time, when none of what it was worked out from has changed."""
-        held = (kept or {}).get(number)
-        if not watching or not isinstance(held, dict) or pr is None or held.get("key") != events.pr_key(pr) or not held.get("asked"):
+    def again(number: int, pr: dict | None, held):
+        """What was worked out for the change last time, when every answer it was worked out from is still that very
+        answer (GitHub's tag for each is the one it was worked out from), and so is the change as listed."""
+        if not watching or not isinstance(held, dict) or pr is None or held.get("key") != events.pr_key(pr) or not isinstance(held.get("asked"), dict) or not held["asked"]:
             return None
         try:
             with gh.watching() as seen:
@@ -257,24 +258,27 @@ def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str, pr
                     gh.get(path)
         except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
             return None                              # (worked out afresh below, which says what went wrong)
-        if any(changed for _, changed in seen):
+        if any(changed for _, changed in seen) or any(gh.tag((JSON, path)) != tag for path, tag in held["asked"].items()):
             return None
         if authors is not None and isinstance(held.get("authors"), dict):
             authors[number] = dict(held["authors"])
-        fresh[number] = held
         return [{**e, "recorded": stamp} for e in events.settled(held["events"], settled_until)]
 
     def one(number: int) -> list[dict]:
         pr = (given or {}).get(number)
-        found = again(number, pr)
-        if found is None:
+        held = kept.pop(number, None) if watching else None      # (dropped before anything is worked out: put back only as worked out now)
+        found = again(number, pr, held)
+        if found is not None:
+            kept[number] = held
+        else:
             mine: dict = {}
             cut: list = []
             if watching:
                 with gh.watching() as seen:
                     found = events.export(gh, cfg, [number], context=context, recorded=stamp, settle=1, authors=mine, given=given, unsettled=cut)
-                fresh[number] = {"key": events.pr_key(pr) if pr is not None else None, "events": found + cut, "authors": mine.get(number),
-                                 "asked": list(dict.fromkeys(key[1] for key, _ in seen if key[0] in ("application/vnd.github+json", "get")))}
+                tags = {key[1]: gh.tag(key) for key, _ in seen if key[0] == JSON}
+                if pr is not None and tags and all(tags.values()):      # kept only when every answer it came from is known by its tag
+                    kept[number] = {"key": events.pr_key(pr), "events": found + cut, "authors": mine.get(number), "asked": tags}
             else:
                 found = events.export(gh, cfg, [number], context=context, recorded=stamp, settle=1, authors=mine, **({"given": given} if given else {}))
             if authors is not None and number in mine:
@@ -290,8 +294,8 @@ def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str, pr
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(numbers))) as pool:
         found = dict(zip(numbers, pool.map(one, numbers)))
     if kept is not None:
-        kept.clear()
-        kept.update({n: held for n, held in fresh.items() if (given or {}).get(n) is not None})      # (only the open changes: an ended one settles as before)
+        for gone in [n for n in kept if n not in (given or {})]:
+            del kept[gone]                               # (only the open changes: an ended one settles as before)
     return found
 
 
@@ -368,7 +372,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     beside.shutdown(wait=False)      # no more is given to it; what it was given goes on to its end
     if numbers:
         told(progress, "changes", 0, len(numbers))
-    # (0.144.0) On the floor's reading (kept.Reading, `remembered` given), an open change is taken as GitHub listed it
+    # (0.145.0) On the floor's reading (kept.Reading, `remembered` given), an open change is taken as GitHub listed it
     # a moment ago, in this same reading, and not asked about once more; and what was worked out for it is used
     # again when every answer it was worked out from is unchanged (read_changes). A change that has passed is still
     # asked about on its own below, which is where GitHub says whether it clashes.
@@ -547,7 +551,7 @@ def run_minutes(gh, cfg: dict, since: str, pulls: list[dict], now: datetime.date
 
 
 def run_spans(since: str, now: datetime.datetime | None = None) -> list[str]:
-    """(0.144.0) The days' runs, asked in two spans whose addresses stay the same all day or all hour: today's (from
+    """(0.145.0) The days' runs, asked in two spans whose addresses stay the same all day or all hour: today's (from
     midnight), and the days before (from `since`'s hour to just before midnight). The second changes only when an
     old run is run again, so it is almost always answered "not modified", which costs nothing; asked as one span
     from `since` to the second, the address was new at every reading and every page of it was paid for. Newest

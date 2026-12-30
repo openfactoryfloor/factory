@@ -499,7 +499,7 @@ def check_results(gh, sha: str, names: list[str]) -> dict:
         if len(batch) < 100:
             break
         page += 1
-    # (0.144.0) The newest status of each name, from the commit's list of statuses (newest first), the very list the
+    # (0.145.0) The newest status of each name, from the commit's list of statuses (newest first), the very list the
     # review station's events are read from, and not from GitHub's "combined status": that answer carries the
     # repository's own fields (when it was last pushed to, how many issues it has), so it is new, and paid for, after
     # every push to any branch, where the list is answered "not modified" until a status is set on this commit.
@@ -795,7 +795,7 @@ def export(gh, cfg: dict, numbers: list[int] | None = None, limit: int = 30, sin
     for the review station's events: so the sender can tell which run made an event (sinks.py). `authors`, when
     given, is filled with {pull request: commit_authors}, from the commit list each is read with anyway.
 
-    `given` (0.144.0): {number: the pull request as GitHub listed it in this same reading}, for a named change that
+    `given` (0.145.0): {number: the pull request as GitHub listed it in this same reading}, for a named change that
     need not be asked about once more (the floor's reading of open changes: status.gather). `unsettled`, when
     given, is filled with the events left out for being in the last `settle` seconds, so that a caller that keeps
     the events can cut them again later (status.read_changes)."""

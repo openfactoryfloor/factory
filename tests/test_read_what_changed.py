@@ -1,4 +1,4 @@
-"""Read only what changed (0.144.0): a reading of the floor asks GitHub conditionally, so what has not changed costs
+"""Read only what changed (0.145.0): a reading of the floor asks GitHub conditionally, so what has not changed costs
 nothing; asks nothing twice; does not ask again what has finished and cannot change; and what the floor keeps is
 for showing only, never for deciding. Counted on a made-up busy project (tests/made_up_busy.py), never a real one."""
 import collections
@@ -118,6 +118,65 @@ class WhatAReadingCosts(unittest.TestCase):
                                           "description": f"No independent review recorded for {head[:7]}"})
         floor.read()
         self.assertEqual(next(c for c in floor.projects.state(mb.SHOP)["open"] if c["number"] == n)["stands"], "waiting")
+
+    def test_two_open_changes_sharing_a_head_both_see_its_status_move(self):
+        # One head on two changes (one branch built on another): its statuses are asked once in a reading, and the answer
+        # is new to both, not only to the one that asked first.
+        busy = mb.Busy()
+        shared = busy.prs[103]["head"]["sha"]
+        busy.prs[105]["head"] = {"sha": shared, "ref": "change-105"}
+        busy.commits[105] = busy.commits[105][:-1] + [busy.commits[103][-1]]
+        busy.comments[105][0]["body"] = busy.comments[105][0]["body"].replace(busy.comments[105][0]["body"].split("sha=")[1].split(" ")[0], shared)
+        floor = Floor(busy)
+        floor.read()
+        floor.read()
+        stands = lambda: {c["number"]: c["stands"] for c in floor.projects.state(mb.SHOP)["open"] if c["number"] in (103, 105)}      # noqa: E731
+        self.assertEqual(stands(), {103: "ready", 105: "ready"})
+        busy.statuses[shared].append({**busy.statuses[shared][-1], "id": 99, "created_at": mb.at(1), "state": "failure",
+                                      "description": f"No independent review recorded for {shared[:7]}"})
+        floor.read()
+        self.assertEqual(stands(), {103: "waiting", 105: "waiting"})
+
+    def test_an_answer_shared_in_one_reading_is_new_to_every_change_that_asks_for_it(self):
+        side = mb.GitHub(mb.Busy())
+        hub = kept.KeptHub(mb.SHOP, "t", opener=side)
+        hub.get("issues/10")                                         # held, with its tag
+        side.busy.issues[10] = {**side.busy.issues[10], "title": "Other words"}
+        reading = kept.Reading(hub)
+        with reading.watching() as first:
+            reading.get("issues/10")
+        with reading.watching() as second:
+            reading.get("issues/10")                                 # answered from the first, in the same reading
+        self.assertEqual(([c for _, c in first], [c for _, c in second]), ([True], [True]))
+        self.assertEqual(side.counted()[0], 2)                       # (asked of GitHub once in the reading, after the first time)
+
+    def test_what_is_kept_for_a_change_is_tied_to_the_tags_of_the_answers_it_came_from(self):
+        floor = Floor()
+        floor.read()
+        held = floor.projects.settled[mb.SHOP]["open"][103]
+        self.assertTrue(held["asked"] and all(held["asked"].values()))      # every answer it was worked out from, by GitHub's tag
+        held["asked"][next(iter(held["asked"]))] = 'W/"another answer"'      # what was kept no longer matches what is held for that address
+        worked, real = [], events.pull_request_events
+        with mock.patch.object(events, "pull_request_events", lambda out, gh, pr, *a, **k: (worked.append(pr["number"]), real(out, gh, pr, *a, **k))[1]):
+            floor.read()
+        self.assertEqual([n for n in worked if n in OPEN], [103])
+
+    def test_a_reading_that_fails_part_way_leaves_nothing_kept_for_the_change_that_failed(self):
+        floor = Floor()
+        floor.read()
+        floor.busy.edit_comment(103, "Edited.")
+        real = floor.busy.answer
+        floor.busy.answer = lambda path: (_ for _ in ()).throw(OSError("cut off")) if path.startswith("issues/103/comments") else real(path)
+        with self.assertRaises(app.CannotAnswer):
+            floor.read()
+        kept_now = floor.projects.settled[mb.SHOP]["open"]
+        self.assertNotIn(103, kept_now)                              # dropped before it was worked out again, and not put back
+        self.assertIn(105, kept_now)                                 # the others worked out in that reading stand
+        floor.busy.answer = real
+        worked, real_events = [], events.pull_request_events
+        with mock.patch.object(events, "pull_request_events", lambda out, gh, pr, *a, **k: (worked.append(pr["number"]), real_events(out, gh, pr, *a, **k))[1]):
+            floor.read()
+        self.assertEqual([n for n in worked if n in OPEN], [103])
 
     def test_the_factory_file_changing_works_every_change_out_again(self):
         floor = Floor()
@@ -275,6 +334,12 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
     def press(self, floor, what, asked):
         return floor.projects.act(mb.SHOP, what, asked)
 
+    def seen(self, floor):
+        """What the page sends of what it showed: the reading's time (a go-ahead), the held release (a release)."""
+        shown = floor.projects.state(mb.SHOP)
+        held = next(ln for ln in shown["lines"] if ln["line"] == "api")["now"]
+        return {"as_of": shown["as_of"]}, {"held": {"when": held["when"], "carries": held["carries"]}}
+
     def shown(self, floor, number):
         return next(c for c in floor.projects.state(mb.SHOP)["open"] if c["number"] == number)
 
@@ -283,9 +348,10 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
         self.assertEqual(self.shown(floor, 105)["stands"], "ready")
         self.press(floor, "merge", {"change": 105})
         self.assertEqual(floor.wire.wrote[-1][:2], ("PUT", "pulls/105/merge"))
-        self.press(floor, "go-ahead", {"request": 10})
+        request, release = self.seen(floor)
+        self.press(floor, "go-ahead", {"request": 10, **request})
         self.assertEqual(floor.wire.wrote[-1][:2], ("POST", "issues/10/labels"))
-        self.press(floor, "release", {"line": "api"})
+        self.press(floor, "release", {"line": "api", **release})
         self.assertEqual(floor.wire.wrote[-1][:2], ("POST", "actions/workflows/deploy.yml/dispatches"))
 
     def refused(self, floor, what, asked, words):
@@ -342,20 +408,37 @@ class DecidedOnGitHubNotOnWhatIsKept(unittest.TestCase):
         self.assertEqual(next(ln for ln in floor.projects.state(mb.SHOP)["lines"] if ln["line"] == "api")["now"]["what"], "held")
         floor.busy.runs.append({**floor.busy.runs[-1], "id": 5101, "run_number": 61, "event": "workflow_dispatch", "created_at": mb.at(2),
                                 "run_started_at": mb.at(2), "updated_at": mb.at(1)})      # somebody released it on GitHub
-        self.refused(floor, "release", {"line": "api"}, "Nothing is held on that line on GitHub now")
+        self.refused(floor, "release", {"line": "api", **self.seen(floor)[1]}, "Nothing is held on that line on GitHub now")
+
+    def test_release_with_nothing_said_of_what_was_shown_or_another_release_shown_is_refused(self):
+        floor = self.floor()
+        _, release = self.seen(floor)
+        for asked, words in (({}, "Which release you were shown is not known"), ({"held": {"when": release["held"]["when"]}}, "Which release you were shown is not known"),
+                             ({"held": {**release["held"], "when": "2026-01-01T00:00:00Z"}}, "changed since this page read it"),
+                             ({"held": {**release["held"], "carries": [1]}}, "changed since this page read it")):
+            with self.subTest(asked=asked):
+                self.refused(floor, "release", {"line": "api", **asked}, words)
+
+    def test_go_ahead_with_nothing_said_of_what_was_shown_is_refused(self):
+        floor = self.floor()
+        for asked in ({}, {"as_of": None}, {"as_of": "9"}, {"as_of": "not a time"}):
+            with self.subTest(asked=asked):
+                self.refused(floor, "go-ahead", {"request": 10, **asked}, "Which reading of the project you were shown is not known")
+        floor.busy.issues[10].pop("updated_at")                     # GitHub gives no time for it: never taken as unchanged
+        self.refused(floor, "go-ahead", {"request": 10, **self.seen(floor)[0]}, "changed since this page read it")
 
     def test_go_ahead_to_a_request_that_has_changed_since_it_was_shown(self):
         floor = self.floor()
         shown = app.datetime.datetime.strptime(floor.projects.state(mb.SHOP)["as_of"], "%Y-%m-%dT%H:%M:%SZ")
         floor.busy.issues[10].update(title="Something else entirely", updated_at=(shown + app.datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        self.refused(floor, "go-ahead", {"request": 10}, "changed since this page read it")
+        self.refused(floor, "go-ahead", {"request": 10, **self.seen(floor)[0]}, "changed since this page read it")
 
     def test_go_ahead_to_a_request_given_it_already_or_closed_since(self):
         floor = self.floor()
         floor.busy.issues[12]["labels"] = [{"name": "feature"}, {"name": "factory-go"}]
-        self.refused(floor, "go-ahead", {"request": 12}, "has the go-ahead already")
+        self.refused(floor, "go-ahead", {"request": 12, **self.seen(floor)[0]}, "has the go-ahead already")
         floor.busy.issues[13]["state"] = "closed"
-        self.refused(floor, "go-ahead", {"request": 13}, "not open on GitHub now")
+        self.refused(floor, "go-ahead", {"request": 13, **self.seen(floor)[0]}, "not open on GitHub now")
 
 
 class TheRequestPagesPressesNeverReadWhatIsKept(unittest.TestCase):

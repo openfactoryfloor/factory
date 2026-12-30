@@ -1156,12 +1156,13 @@ function openChange(c) {
 }
 function openRequest(i, where) {
   const waits = where !== "the bin" && i.start === false && !i.building && shape.builder && shape.builder.go;
+  const seen = state ? state.as_of : null;                  // (v0.145.0) the reading this was shown from: the server refuses if GitHub has the request otherwise since
   drawer(i.title || "Request #" + i.number, [["Request", "#" + i.number], ["Waiting in", where], ["For", i.waited],
     ["May work start by itself?", i.building ? "It is being built, as change #" + i.building : i.start === undefined ? null : (i.start ? "Yes: " : "No: ") + (i.why || "")], ["Why it is here", i.kind ? i.why : null]], i.url,
     waits && !mayDecide() ? {items: [], note: "A person GitHub lets write to this project can give this the go-ahead: on GitHub with the “" + shape.builder.go + "” label, or from here when the app is started with --decide."} : null,
     waits && mayDecide() ? {label: "Give the go-ahead", yes: "Yes, give the go-ahead",
       confirm: ["Request #" + i.number + (i.title ? " “" + short(i.title, 80) + "”" : "") + " gets the label “" + shape.builder.go + "” on GitHub, as " + asWho() + ".", "That is your say-so that the builder may start on it as it reads now. What it builds still goes through the tests, the review and the release gate."],
-      run: async () => { await send("projects/" + project + "/go-ahead", {request: i.number});
+      run: async () => { await send("projects/" + project + "/go-ahead", {request: i.number, as_of: seen});
         watchFor("the go-ahead on #" + i.number, st => { const w = ((st.hoppers && st.hoppers.hoppers) || []).flatMap(h => h.waiting).find(x => x.number === i.number); return !w || w.start || w.building; });
         return "The go-ahead is given. The builder takes it up on its next run. This page keeps reading GitHub for a while and shows it when it moves."; }} : where === "the bin" ? outOfBin(i) : null, "request|" + i.number);
 }
@@ -1194,7 +1195,7 @@ function openGate(line, st) {
     n && mayDecide() ? {label: "Release " + (n.carries.length === 1 ? "this change" : "these " + n.carries.length + " changes"), yes: "Yes, release",
       confirm: ["The release of line “" + line.id + "” is started by hand on GitHub, as " + asWho() + ": the same as running its release workflow and typing “release”.",
         "It releases everything accepted on this line up to now. As of this reading that is: " + (titles.length ? titles.join("; ") : "see GitHub") + ". Anything accepted since goes out with it.", n.why ? "Why it is held: " + n.why + "." : "The gate held it for a person.", "Your say-so replaces the gate's hold. The line's own stations still run."],
-      run: async () => { await send("projects/" + project + "/release", {line: line.id});
+      run: async () => { await send("projects/" + project + "/release", {line: line.id, held: {when: n.when, carries: n.carries}});      // (v0.145.0) the release shown: the server starts nothing unless GitHub still holds that one
         watchFor("the release of “" + line.id + "”", st => { const l = (st.lines || []).find(x => x.line === line.id); return !l || !l.now || l.now.what !== "held"; });
         return "GitHub has started the release. It takes a few minutes to go through the line. This page keeps reading GitHub for a while and shows it when it comes through."; }} : null);
 }
@@ -3873,7 +3874,7 @@ async function lookForNewer() {
 }
 /* ── reading again by itself ─────────────────────────────────────────────────── */
 // A floor left open in a tab keeps up by itself. While the tab is in front and a floor is shown, the page asks its
-// server whether the project has changed (`version`, v0.144.0): a small question the server answers from what it
+// server whether the project has changed (`version`, v0.145.0): a small question the server answers from what it
 // holds, never by asking GitHub. Only when the answer moves is the state asked for, and drawn. How old a reading may
 // be before GitHub is read again is the server's to decide (app.kept_for, from how busy the project is), never the
 // page's: asking more often does not read GitHub more often. It asks plainly, never `fresh=1` (that is a person's

@@ -699,15 +699,16 @@ class Projects:
             if what == "report":
                 # What THIS reading cost, kept with it: the counters go on to count the next question of any kind.
                 answer = {**answer, "github": self.cost(project)}
-                if getattr(gh, "kinds", None):
+                if getattr(gh, "kinds", None) and kept.measuring():      # (off unless FACTORY_MEASURE_READINGS=1)
                     self.made_of(project, gh)
             self.kept[(project, what)] = (self.clock(), answer)
             return answer
 
     def made_of(self, project: str, gh) -> None:
         """(0.143.0) One line in the server's log for each reading: what it was made of, by kind of request (kept.path_kind),
-        charged first. Counts and the shapes of paths only: nothing in the project is named but the project itself. It
-        changes nothing the floor does or answers."""
+        charged first. ONLY when FACTORY_MEASURE_READINGS is exactly "1" (kept.measuring: a hub counts kinds only then,
+        and `_ask` calls this only for a hub that counted some). It names the project read, so it is a measuring aid for
+        whoever runs the floor, off by default (docs/APP.md). It changes nothing the floor does or answers."""
         kinds = sorted(gh.kinds.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]))
         said = ", ".join(f"{kind} {paid}+{free}" for kind, (paid, free) in kinds)
         c = gh.counts

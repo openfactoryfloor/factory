@@ -211,10 +211,20 @@ class Keepalive:
         return _Answer(body, resp.headers)
 
 
-# (0.143.0) WHAT A READING IS MADE OF: each request is counted under its kind, the shape of its path with every name and
-# number taken out, so that a log line can say where the charged requests went without naming anything in the
-# project (no branch, file, change or commit). A word GitHub's REST paths use is kept; anything else is `*`, a number
-# `N`, a commit id `SHA`. Counted only, never sent anywhere: the reading's log line says it (app.Projects._ask).
+# (0.143.0) WHAT A READING IS MADE OF, a measuring aid for whoever runs a floor, ONLY when FACTORY_MEASURE_READINGS is
+# exactly "1" (`measuring`; off by default, and then nothing is counted beyond the counts above and nothing is
+# written). Each request is then counted under its kind, the shape of its path with every name and number taken
+# out, so that a log line can say where the charged requests went without naming anything in the project but the
+# project itself (no branch, file, change or commit). A word GitHub's REST paths use is kept; anything else is `*`,
+# a number `N`, a commit id `SHA`; and everything after `contents/`, `branches/` and `git/ref/` is one `*`, whatever
+# words it holds. Counted only, never sent anywhere: the reading's log line says it (app.Projects.made_of).
+MEASURE = "FACTORY_MEASURE_READINGS"
+TAIL_AFTER = (("contents",), ("branches",), ("git", "ref"))      # a file's path, a branch's name, a ref: never read word by word
+
+
+def measuring(environ=None) -> bool:
+    """Is the reading's log line on? Only for the exact value "1"."""
+    return (os.environ if environ is None else environ).get(MEASURE) == "1"
 PATH_WORDS = frozenset(("actions", "artifacts", "branches", "check-runs", "check-suites", "commits", "comments", "compare", "contents",
                         "events", "git", "issues", "jobs", "labels", "merge", "protection", "pulls", "ref", "refs", "releases",
                         "required_status_checks", "reviews", "rules", "rulesets", "runs", "status", "statuses", "tags", "timeline",
@@ -226,6 +236,9 @@ def path_kind(path: str) -> str:
     words = [w for w in path.split("?", 1)[0].split("/") if w]
     if not words:
         return "(the repository)"
+    for lead in TAIL_AFTER:
+        if words[:len(lead)] == list(lead) and len(words) > len(lead):
+            return "/".join(lead) + "/*"
     out = []
     for w in words:
         out.append(w if w in PATH_WORDS else "N" if w.isdigit() else "SHA" if len(w) == 40 and all(c in "0123456789abcdef" for c in w) else "*")
@@ -245,18 +258,21 @@ class KeptHub(review_gate.GitHub):
         super().__init__(repo, token)
         self.store, self.opener, self.sleep = store or Store(), opener, sleep
         self.counts, self.allowance, self.tally = {"asked": 0, "free": 0, "paid": 0}, None, threading.Lock()
-        self.kinds: dict[str, list[int]] = {}           # (0.143.0) path_kind -> [charged, free], since start_counting
+        # (0.143.0) path_kind -> [charged, free], since start_counting; None (nothing counted) unless `measuring`
+        self.kinds: dict[str, list[int]] | None = {} if measuring() else None
 
     def start_counting(self) -> None:
         with self.tally:
             self.counts = {"asked": 0, "free": 0, "paid": 0}
-            self.kinds = {}
+            if self.kinds is not None:
+                self.kinds = {}
 
     def _note(self, headers, free: bool, path: str = "") -> None:
         with self.tally:
             self.counts["asked"] += 1
             self.counts["free" if free else "paid"] += 1
-            self.kinds.setdefault(path_kind(path), [0, 0])[1 if free else 0] += 1
+            if self.kinds is not None:
+                self.kinds.setdefault(path_kind(path), [0, 0])[1 if free else 0] += 1
             try:
                 self.allowance = {"limit": int(headers.get("x-ratelimit-limit")), "remaining": int(headers.get("x-ratelimit-remaining")),
                                   "resets": int(headers.get("x-ratelimit-reset"))}

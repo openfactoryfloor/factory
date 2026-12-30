@@ -97,7 +97,7 @@ Each is a figure, or the words "not recorded here" with the reason, never a zero
 - by the branch a pull request's run, or a push to the change's branch, ran on;
 - by the title GitHub gives a run a comment started;
 - for the builder, by the change it opened while it ran, or by the item its starter names (`build item N`), which ties the runs that revised or rebuilt a change;
-- for a run started after another workflow (`workflow_run`: the starters' reviewer and gate), by the runs that ended in the thirty seconds before it began, when they are all one change's.
+- for a run started after another workflow (`workflow_run`: the starters' reviewer and gate), by the runs that ended in the thirty seconds before it began, when they are all one change's and every one of them is tied to it (from 0.134.1: a run in that window tied to no change may be the one that started it, so it is a reason for doubt).
 
 Left out, and counted as "tied to no change":
 

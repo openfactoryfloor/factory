@@ -170,10 +170,11 @@ def follow(tied: list[list]) -> None:
     """Ties, in place, the runs started after another workflow had run (`workflow_run`: the starters' reviewer and
     gate) that no other way tied: [[run, change or None], ...]. GitHub's list does not say which run started such a
     run, so it is the change of the runs that ended in the FOLLOWS before it began: only where they are all one
-    change. Two changes, or none, leave it on no change: a guess is not a tie. Asked again until nothing more is
+    change, and every one of them is tied to it. Two changes, none, or a run in the window tied to no change (it may
+    be the one that started it) leave it on no change: a guess is not a tie. Asked again until nothing more is
     tied, for a run started after one that was itself started so (the gate after the reviewer)."""
     for _ in range(3):
-        ends = [(when(r.get("updated_at")), n) for r, n in tied if n is not None and r.get("status") == "completed"]
+        ends = [(when(r.get("updated_at")), n) for r, n in tied if r.get("status") == "completed"]
         moved = False
         for pair in tied:
             run = pair[0]
@@ -181,7 +182,7 @@ def follow(tied: list[list]) -> None:
                 continue
             began = when(run.get("created_at"))
             fits = {n for end, n in ends if began and end and began - FOLLOWS <= end <= began}
-            if len(fits) == 1:
+            if len(fits) == 1 and None not in fits:
                 pair[1], moved = fits.pop(), True
         if not moved:
             return

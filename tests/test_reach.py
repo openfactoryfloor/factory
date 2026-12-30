@@ -89,7 +89,8 @@ class Asking(unittest.TestCase):
     def test_one_installation_with_three_repositories_is_two_requests(self):
         side = MadeUpGitHub({7: [repo(1, "o/a"), repo(2, "o/b", private=True, visibility="private"), repo(3, "o/c", visibility="internal")]})
         found = reach.reachable(hub(side))
-        self.assertEqual(found, reach.Reach((reach.Candidate("o/a", 1, True), reach.Candidate("o/b", 2, False), reach.Candidate("o/c", 3, False)), False, ("o",)))
+        self.assertEqual(found, reach.Reach((reach.Candidate("o/a", 1, True), reach.Candidate("o/b", 2, False), reach.Candidate("o/c", 3, False)), False, ("o",),
+                                            (reach.Installation("o", False, None, 3),)))
         self.assertEqual([p for p, _ in side.seen], ["/user/installations?per_page=100&page=1", "/user/installations/7/repositories?per_page=100&page=1"])
 
     def test_three_installations_holding_250_repositories_is_five_requests_and_pages_follow_on(self):
@@ -176,6 +177,19 @@ class Asking(unittest.TestCase):
         self.assertEqual([c.pushed for c in found], ["2026-12-29T10:00:00Z", "2026-12-01T00:00:00Z", None, None, None])
         self.assertEqual(found[0][:3], ("o/a", 1, True))
         self.assertEqual(len(side.seen), 2)                                    # nothing more asked for it
+
+    def test_each_installation_says_whether_it_was_given_selected_repositories_and_where_to_choose(self):
+        # (0.145.1) from the same answer: repository_selection and html_url, the latter held to GitHub's own settings pages
+        side = MadeUpGitHub({1: [repo(1, "o/a"), repo(2, "o/b")], 2: [repo(3, "someone/x")], 3: [], 4: []})
+        side.extra = {1: {"account": {"login": "o"}, "repository_selection": "selected", "html_url": "https://github.com/organizations/o/settings/installations/1"},
+                      2: {"account": {"login": "someone"}, "repository_selection": "all", "html_url": "https://github.com/settings/installations/2"},
+                      3: {"account": {"login": "p"}, "repository_selection": "selected", "html_url": "https://evil.example/settings/installations/3"},
+                      4: {"account": {"login": "q"}, "html_url": "https://github.com/settings/installations/4?x=1"}}
+        self.assertEqual(reach.reachable(hub(side)).installations, (
+            reach.Installation("o", True, "https://github.com/organizations/o/settings/installations/1", 2),
+            reach.Installation("someone", False, "https://github.com/settings/installations/2", 1),
+            reach.Installation("p", True, None, 0), reach.Installation("q", False, None, 0)))
+        self.assertEqual(len(side.seen), 5)                                    # nothing more asked for it
 
     def test_total_count_is_never_believed(self):
         side = MadeUpGitHub({1: many(1, 3)})

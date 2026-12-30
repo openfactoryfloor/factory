@@ -58,7 +58,8 @@ class OnAListedFloor(unittest.TestCase):
         self.assertEqual(rows(said), [(SHOP, "here", SHOP), (SITE, "here", rl.SITE_ID), (TILL, "here", TILL), (MINE, "none", None)])
         self.assertEqual({k: v for k, v in said[1].items() if k != "repositories"},
                          {"you": "person-00001", "accounts": ["example"], "more": False, "kind": "records",
-                          "connect": "https://github.com/apps/factory-floor/installations/new", "set_up": "https://account.example.com/setup", "guide": app.SETUP_GUIDE})
+                          "connect": "https://github.com/apps/factory-floor/installations/new", "set_up": "https://account.example.com/setup", "guide": app.SETUP_GUIDE,
+                          "installations": [{"account": "example", "selected": False, "count": 4}], "as_of": said[1]["as_of"]})
         self.assertEqual(self.floor.gh.installations(), asked)                    # the door's ask, kept: GitHub not asked again
 
     def test_kept_ten_minutes_then_asked_again(self):
@@ -79,6 +80,28 @@ class OnAListedFloor(unittest.TestCase):
         with mock.patch.object(app, "LISTING_CHECKED", 2):
             said = self.floor.ask(self.mine, "/api/v1/repositories")
         self.assertEqual([f for _, f, _ in rows(said)], ["here", "here", "unchecked", "unchecked"])
+
+    def test_look_again_with_an_older_door_ask_does_not_read_the_store_again_within_a_minute(self):
+        # (scan of #230) the door's own ask is 60-300 seconds old: the minute is counted from when the listing was worked out
+        reads = []
+        serving = self.floor.copy.signins.serving
+        real = serving.has
+        serving.has = lambda name: (reads.append(name), real(name))[1]
+        self.addCleanup(setattr, serving, "has", real)
+        self.floor.later(120)                                                    # the door's ask (at sign-in) is now two minutes old
+        first = self.floor.ask(self.mine, "/api/v1/repositories?again=1")
+        self.assertEqual(first[0], 200)
+        self.assertGreaterEqual(first[1]["as_of"], 120)                         # its data's age is what is said
+        read = len(reads)
+        self.assertGreater(read, 0)
+        for _ in range(5):
+            self.floor.later(5)
+            said = self.floor.ask(self.mine, "/api/v1/repositories?again=1")
+            self.assertEqual(said[0], 200)
+        self.assertEqual(len(reads), read)                                       # not read again within the minute
+        self.floor.later(app.LISTING_AGAIN_SECONDS)
+        self.floor.ask(self.mine, "/api/v1/repositories?again=1")
+        self.assertGreater(len(reads), read)                                     # and again once it has passed
 
     def test_github_not_answering_is_said_and_not_kept(self):
         self.floor.later(app.KEPT_SECONDS + 1)                                   # the door's ask is old: asked afresh
@@ -125,6 +148,29 @@ class OnAFixedList(unittest.TestCase):
         self.floor.wall[0] += app.LISTING_SECONDS + 1
         self.assertEqual(self.floor.ask(self.mine, "/api/v1/repositories")[1]["repositories"], [])
         self.assertEqual(self.floor.ask(self.mine, "/api/v1/projects"), door)
+
+    def test_look_again_lets_go_of_the_kept_answer_at_most_once_a_minute(self):
+        # (0.145.1) a change just made on GitHub shows without waiting ten minutes; GitHub is asked by it once a minute at most
+        first = self.floor.ask(self.mine, "/api/v1/repositories")
+        asked = len(self.floor.gh.user)
+        self.floor.gh.reachable.append(rl.UNSEEN)                                  # just given to the app on GitHub
+        self.floor.wall[0] += app.LISTING_AGAIN_SECONDS - 5
+        soon = self.floor.ask(self.mine, "/api/v1/repositories?again=1")
+        self.assertEqual((len(self.floor.gh.user), soon[1]["repositories"]), (asked, first[1]["repositories"]))     # under a minute: the kept answer
+        self.assertEqual(soon[1]["as_of"], app.LISTING_AGAIN_SECONDS - 5)
+        self.floor.wall[0] += 10
+        self.assertEqual(len(self.floor.ask(self.mine, "/api/v1/repositories")[1]["repositories"]), 4)       # without it: still kept
+        later = self.floor.ask(self.mine, "/api/v1/repositories?again=1")
+        self.assertEqual(len(self.floor.gh.user), asked + 2)                       # the listing's own two questions, once
+        self.assertIn(rl.UNSEEN, [one["id"] for one in later[1]["repositories"]])
+        self.assertEqual(later[1]["as_of"], 0)
+        self.floor.ask(self.mine, "/api/v1/repositories?again=1")
+        self.assertEqual(len(self.floor.gh.user), asked + 2)                       # and not again within the minute
+        self.assertEqual(self.floor.ask(self.mine, "/api/v1/repositories?again=yes")[0], 200)
+
+    def test_each_installation_is_described_from_the_same_answer(self):
+        said = self.floor.ask(self.mine, "/api/v1/repositories")
+        self.assertEqual(said[1]["installations"], [{"account": "example", "selected": False, "count": 4}])
 
     def test_signed_out_it_says_nothing(self):
         status, said, *_ = lam.read(self.floor.copy(lam.event("GET", "/api/v1/repositories")))

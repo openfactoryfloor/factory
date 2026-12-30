@@ -230,7 +230,8 @@ class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs =
   focus() { document.activeElement = this; } contains(n) { return this.all().includes(n); } }
 const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];
 let section = "floor", sectionHost = null, org = null, project = given.project, state = given.state, shape = given.shape, past = {changes: {}};
-let floors = given.floors || [], me = given.me || null, access = null, repos = given.repos || null, bare = given.bare || null, reposWhy = given.reposWhy || ""; const gone = []; function goToFloor(id) { gone.push(id); }
+let floors = given.floors || [], me = given.me || null, access = null, repos = given.repos || null, bare = given.bare || null, reposWhy = given.reposWhy || "";
+const LOOK_AGAIN_MS = 60000; let lookedAgain = given.lookedAgain || 0; const lookAgainPressed = []; function lookAgain() { lookAgainPressed.push(1); } const gone = []; function goToFloor(id) { gone.push(id); }
 const agoWords = s => s < 90 ? "a moment" : Math.round(s / 60) + " minutes";
 const FLOOR = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
 const location = {hash: given.hash || ""};
@@ -478,7 +479,7 @@ console.log(JSON.stringify({orgs, projects, own, foot, footName}));""", **EVERY,
         self.assertEqual(out["footName"], "Connect another organisation")                     # the full words, as its accessible name     # a plain link, pressed by the person: never a jump made by the page      # their own account last, then the way to connect another
         self.assertEqual(out["projects"], ["shop 3", "blog · no factory yet"])                  # set up first; the rest say why
         self.assertEqual((out["own"]["orgs"], out["own"]["project"]), ("someone (you)", "Choose a project"))
-        self.assertEqual(out["own"]["list"], ["notes · no factory yet"])
+        self.assertEqual(out["own"]["list"], ["notes · no factory yet", "Connect this account"])      # the picker's last entry: the way to add it
         self.assertEqual(out["own"]["head"][:2], ["Your own repositories", "someone (you)"])
         self.assertEqual(out["own"]["rows"], ["notes Private repository No factory yet Set it up"])
         self.assertEqual(out["own"]["menu"], ["someone", "All projects"])
@@ -540,7 +541,7 @@ console.log(JSON.stringify({list, orgs, head: head(), text: els.panel.text(), li
 console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href]), orgs: options("org-pick")}));""",
                        **EVERY, floors=[{"id": "example/shop"}], repos=repos, me={"login": "someone", "sign_in": True, "signed_in": True})
         self.assertIn("The factory's GitHub App is not installed on your account yet", out["text"])
-        self.assertEqual(out["links"], [["Connect it", "https://github.com/apps/factory-floor/installations/new"]])
+        self.assertEqual(out["links"], [["Connect this account", "https://github.com/apps/factory-floor/installations/new"]])
         self.assertIn("SO someone (you)", out["orgs"])                                         # always there, even with nothing set up
 
     def test_a_long_list_has_a_search_box_in_all_projects_and_in_the_picker(self):
@@ -566,6 +567,61 @@ console.log(JSON.stringify({shown, picked, rows: els.panel.all().filter(n => n.c
         self.assertTrue(out[0].startswith("shop Public · "), out[0])
         self.assertRegex(out[1], r"^blog Private · last activity \S+ \S+ ago$")
         self.assertEqual(out[2], "old Public repository")                                   # GitHub gave no time: nothing made up
+
+    # (0.145.1) The list never leaves the person guessing why it holds what it does.
+    WHY = """showSection("home"); const card = els.panel.children[1];
+console.log(JSON.stringify({text: els.panel.text(), links: els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href]),
+  again: (els.panel.all().find(n => n.tag === "button" && n.textContent === "Look again") || {attrs: {}}).attrs["aria-disabled"] || null,
+  press: (() => { const b = els.panel.all().find(n => n.tag === "button" && n.textContent === "Look again"); if (b) b.onclick(); return lookAgainPressed.length; })()}));"""
+
+    def test_selected_repositories_only_says_how_many_and_where_to_choose(self):
+        repos = {**self.REPOS, "as_of": 30, "installations": [{"account": "example", "selected": True, "count": 2, "settings": "https://github.com/organizations/example/settings/installations/7"},
+                                                               {"account": "northgate", "selected": False, "count": 2}]}
+        out = run_node(self.WHY, **EVERY, floors=[{"id": "example/shop"}], repos=repos, me={"login": "someone", "sign_in": True, "signed_in": True})
+        self.assertIn("The factory can see 2 of this account's repositories.", out["text"])
+        self.assertEqual(out["links"], [["Add repositories not shown here", "https://github.com/organizations/example/settings/installations/7"]])
+        self.assertIn("GitHub asks which repositories the factory may see. Come back and press Look again.", out["text"])
+        self.assertIn("Listed from GitHub just now.", out["text"])
+        self.assertEqual((out["again"], out["press"]), (None, 1))                          # pressed by the person: it asks again
+        # "all": nothing said; a settings page not of GitHub's own form is never linked
+        for seat, said, links in (({"account": "example", "selected": False, "count": 2}, False, []),
+                                  ({"account": "example", "selected": True, "count": 2, "settings": "https://evil.example/settings/installations/7"}, True, [])):
+            out = run_node(self.WHY, **EVERY, floors=[{"id": "example/shop"}], repos={**repos, "installations": [seat]}, me={"login": "someone", "sign_in": True, "signed_in": True})
+            self.assertEqual("of this account's repositories" in out["text"], said)
+            self.assertEqual(out["links"], links)
+
+    def test_the_button_to_add_repositories_is_under_the_list_and_last_in_the_picker_and_absent_where_all_are_given(self):
+        # (0.145.1, the owner's word) "Add repositories not shown here", to that installation's own settings on GitHub, in a new tab
+        drive = """showSection("home");
+const under = els.panel.all().filter(n => n.tag === "a").map(n => [n.textContent, n.href, n.target || null]);
+const foot = els["project-pick"].all().filter(n => n.tag === "a").map(n => [n.textContent, n.href, n.target || null]);
+const footName = (els["project-pick"].all().find(n => n.tag === "a") || {attrs: {}}).attrs["aria-label"] || null;
+console.log(JSON.stringify({under, foot, footName, text: els.panel.text()}));"""
+        page = "https://github.com/settings/installations/9"
+        for seat, want in (({"account": "example", "selected": True, "count": 2, "settings": page}, [["Add repositories not shown here", page, "_blank"]]),
+                           ({"account": "example", "selected": False, "count": 2, "settings": page}, [])):
+            out = run_node(drive, **EVERY, floors=[{"id": "example/shop"}], repos={**self.REPOS, "installations": [seat]}, me={"login": "someone", "sign_in": True, "signed_in": True})
+            self.assertEqual(out["under"], want)
+            self.assertEqual(out["foot"], [["Add repositories", page, "_blank"]] if want else [])      # the picker's last entry: the same, in words that fit the rail
+            self.assertEqual(out["footName"], "Add repositories not shown here" if want else None)
+            self.assertIn("Look again", out["text"])                                      # beside it, either way
+            self.assertEqual("Come back and press Look again." in out["text"], bool(want))
+
+    def test_an_account_without_the_app_says_what_to_do_with_or_without_the_slug(self):
+        repos = {**self.REPOS, "accounts": ["example"], "connect": None}
+        out = run_node("org = 'someone';" + self.WHY, **EVERY, floors=[{"id": "example/shop"}], repos=repos, me={"login": "someone", "sign_in": True, "signed_in": True})
+        self.assertIn("The factory's GitHub App is not installed on your account yet", out["text"])
+        self.assertIn("To connect this account, install the factory's GitHub App on it, on GitHub.", out["text"])      # no slug: the words alone
+        out = run_node("org = 'northgate';" + self.WHY, **EVERY, floors=[{"id": "example/shop"}, {"id": "northgate/storefront"}], repos=repos, me={"login": "someone", "sign_in": True, "signed_in": True})
+        self.assertIn("The factory's GitHub App is not installed on northgate", out["text"])
+        self.assertIn("Somebody who can administer northgate on GitHub installs it there", out["text"])
+
+    def test_a_list_cut_short_says_so_and_look_again_waits_a_minute(self):
+        repos = {**self.REPOS, "more": True, "as_of": 400}
+        out = run_node(self.WHY, **EVERY, floors=[{"id": "example/shop"}], repos=repos, me={"login": "someone", "sign_in": True, "signed_in": True}, lookedAgain=10 ** 13)
+        self.assertIn("Showing the first 5 repositories GitHub listed for you", out["text"])
+        self.assertIn("Listed from GitHub 7 minutes ago.", out["text"])
+        self.assertEqual(out["again"], "true")                                              # asked a moment ago: once a minute at most
 
     def test_with_no_listing_the_pickers_are_as_before(self):
         # A floor that signs nobody in (404) or an older server: no "(you)" unless signed in, no foot, the projects alone.

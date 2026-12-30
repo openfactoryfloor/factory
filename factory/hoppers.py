@@ -923,13 +923,16 @@ def gather(gh, wanted: dict, now: datetime.datetime, since: str, open_changes: l
         start, why = may_start(issue, hopper, builder, writer, unedited, gave)
         who = requester(issue)
         return _item(issue, start=start, why=why, building=being_built.get(issue["number"]), requester=who,
+                     updated=issue.get("updated_at"),        # (0.145.0) GitHub's own time for it, as read: a go-ahead is given only while it is still this
                      **({"held": held[who]["why"]} if who in held else {}), **({"door": True} if came_through_door(issue) else {}))
 
     for hopper in wanted["hoppers"]:
         label = hopper["label"].lower()
         waiting = sorted((waits(i, hopper) for i in issues if label in _labels(i) and i["number"] not in taken), key=lambda i: str(i["since"] or ""))
         taken |= {i["number"] for i in waiting}                     # an issue with two hoppers' labels waits in the first
-        closed = gh.get(f"issues?state=closed&labels={urllib.parse.quote(hopper['label'], safe='')}&since={urllib.parse.quote(since, safe='')}&per_page={MAX_DONE}")
+        # (0.145.0) Asked from the start of `since`'s hour, not its second: the same address all hour, so that GitHub can
+        # answer "not modified", which costs nothing. The issues closed before `since` itself are passed over below.
+        closed = gh.get(f"issues?state=closed&labels={urllib.parse.quote(hopper['label'], safe='')}&since={urllib.parse.quote(since[:13] + ':00:00Z' if len(since) >= 13 else since, safe='')}&per_page={MAX_DONE}")
         done = dropped = 0
         for issue in closed if isinstance(closed, list) else []:
             if not isinstance(issue, dict) or "pull_request" in issue or str(issue.get("closed_at") or "") < since or issue.get("number") in counted:

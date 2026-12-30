@@ -90,8 +90,8 @@ class FakeGitHub:
         self.asked.append(path)
         if path.endswith("/commits"):
             return self.commits.get(int(path.split("/")[1]), [commit(A, "2026-01-15T12:00:00Z")])
-        if path.endswith("/statuses"):
-            return self.statuses.get(path.split("/")[1], [])
+        if path.endswith("/statuses"):      # (newest first; a combined status's newest of each name, where a test gives one, after them)
+            return self.statuses.get(path.split("/")[1], []) + self.combined.get(path.split("/")[1], [])
         if path.endswith("/comments"):
             return self.comments.get(int(path.split("/")[1]), [])
         raise AssertionError(path)
@@ -295,7 +295,9 @@ class OneChange(unittest.TestCase):
         # With no review of A on #12 there is nothing to show A was ever its head, and A's statuses are not read at all.
         unreviewed = FakeGitHub([pull(12, head=B)], commits=own, statuses=said)
         self.assertEqual(outcomes(unreviewed), [("b", "station.finished", "pass")])
-        self.assertFalse([path for path in unreviewed.asked if path == f"commits/{A}/statuses"])
+        # (0.145.0) A's own list of statuses is read for its test results (the checks station), where GitHub's combined
+        # status of it was read before: nothing the review gate said on it is taken, as the outcomes above show.
+        self.assertFalse([path for path in unreviewed.asked if path.startswith(f"commits/{A}/status?")])
         # A review that names a commit not on this pull request's list brings nothing in.
         elsewhere = FakeGitHub([pull(12, head=B)], commits=own, statuses={**said, "c" * 40: [status("2026-01-15T12:12:00Z", "success", "Review record for c says pass", ident=9)]},
                                comments={12: [record("c" * 40, "pass", "2026-01-15T12:11:00Z")]})

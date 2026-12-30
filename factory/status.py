@@ -226,14 +226,63 @@ def told(progress, stage: str, done: int | None = None, total: int | None = None
             pass
 
 
-def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str, progress=None, authors: dict | None = None) -> dict[int, list[dict]]:
+def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str, progress=None, authors: dict | None = None,
+                 given: dict | None = None, kept: dict | None = None) -> dict[int, list[dict]]:
     """The events of each change, by number. Each change takes several requests, one after another, so the changes
     are read a few at a time side by side: a report on fifteen changes otherwise takes most of a minute. `authors`,
-    when given, is filled with who wrote each change's commits (events.commit_authors), at no more cost."""
+    when given, is filled with who wrote each change's commits (events.commit_authors), at no more cost.
+
+    `given`: {number: the pull request as listed in this reading}, not asked for again (events.export).
+
+    `kept` (0.145.0, the floor's reading only, through kept.Reading): {number: what the last reading asked about the
+    change and worked out from it}, brought up to date here. NOT READ AGAIN MEANS ASKED AGAIN, CONDITIONALLY: every
+    question the last reading asked about the change (the change as listed, its commits, its comments, its head's
+    statuses and checks) is asked again, and each costs nothing when GitHub says "not modified". Only when every
+    one of them is unchanged, and so is the change as listed, is the change not worked out again: what was worked
+    out from those same answers is used, cut again to this reading's time. What is kept for a change is tied to its
+    answers by GitHub's tag for each, and is dropped before the change is worked out again. Nothing is skipped on the strength of a
+    change's `updated_at`, which an edited or deleted review record, a status or a check need not move."""
     read, counting = [0], threading.Lock()
+    watching = callable(getattr(gh, "watching", None)) and callable(getattr(gh, "tag", None)) and kept is not None
+    settled_until = (datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ") - datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    JSON = "application/vnd.github+json"
+
+    def again(number: int, pr: dict | None, held):
+        """What was worked out for the change last time, when every answer it was worked out from is still that very
+        answer (GitHub's tag for each is the one it was worked out from), and so is the change as listed."""
+        if not watching or not isinstance(held, dict) or pr is None or held.get("key") != events.pr_key(pr) or not isinstance(held.get("asked"), dict) or not held["asked"]:
+            return None
+        try:
+            with gh.watching() as seen:
+                for path in held["asked"]:
+                    gh.get(path)
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+            return None                              # (worked out afresh below, which says what went wrong)
+        if any(changed for _, changed in seen) or any(gh.tag((JSON, path)) != tag for path, tag in held["asked"].items()):
+            return None
+        if authors is not None and isinstance(held.get("authors"), dict):
+            authors[number] = dict(held["authors"])
+        return [{**e, "recorded": stamp} for e in events.settled(held["events"], settled_until)]
 
     def one(number: int) -> list[dict]:
-        found = events.export(gh, cfg, [number], context=context, recorded=stamp, settle=1, **({"authors": authors} if authors is not None else {}))
+        pr = (given or {}).get(number)
+        held = kept.pop(number, None) if watching else None      # (dropped before anything is worked out: put back only as worked out now)
+        found = again(number, pr, held)
+        if found is not None:
+            kept[number] = held
+        else:
+            mine: dict = {}
+            cut: list = []
+            if watching:
+                with gh.watching() as seen:
+                    found = events.export(gh, cfg, [number], context=context, recorded=stamp, settle=1, authors=mine, given=given, unsettled=cut)
+                tags = {key[1]: gh.tag(key) for key, _ in seen if key[0] == JSON}
+                if pr is not None and tags and all(tags.values()):      # kept only when every answer it came from is known by its tag
+                    kept[number] = {"key": events.pr_key(pr), "events": found + cut, "authors": mine.get(number), "asked": tags}
+            else:
+                found = events.export(gh, cfg, [number], context=context, recorded=stamp, settle=1, authors=mine, **({"given": given} if given else {}))
+            if authors is not None and number in mine:
+                authors[number] = mine[number]
         if progress is not None:                         # counted as each is read, in whichever order they end
             with counting:
                 read[0] += 1
@@ -243,7 +292,11 @@ def read_changes(gh, cfg: dict, numbers: list[int], context: str, stamp: str, pr
     if not numbers:
         return {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(numbers))) as pool:
-        return dict(zip(numbers, pool.map(one, numbers)))
+        found = dict(zip(numbers, pool.map(one, numbers)))
+    if kept is not None:
+        for gone in [n for n in kept if n not in (given or {})]:
+            del kept[gone]                               # (only the open changes: an ended one settles as before)
+    return found
 
 
 def merger_said(gh, number: int, head: str | None) -> str | None:
@@ -319,10 +372,16 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
     beside.shutdown(wait=False)      # no more is given to it; what it was given goes on to its end
     if numbers:
         told(progress, "changes", 0, len(numbers))
-    by_number = {**read_changes(gh, cfg, numbers, context, stamp, authors=authors, **({"progress": progress} if progress is not None else {})), **settled}      # (called as it always was when nobody is told)
+    # (0.145.0) On the floor's reading (kept.Reading, `remembered` given), an open change is taken as GitHub listed it
+    # a moment ago, in this same reading, and not asked about once more; and what was worked out for it is used
+    # again when every answer it was worked out from is unchanged (read_changes). A change that has passed is still
+    # asked about on its own below, which is where GitHub says whether it clashes.
+    floor = remembered is not None and callable(getattr(gh, "watching", None))
+    more = {"given": {p["number"]: p for p in open_prs}, "kept": remembered.setdefault("open", {})} if floor else {}
+    by_number = {**read_changes(gh, cfg, numbers, context, stamp, authors=authors, **({"progress": progress} if progress is not None else {}), **more), **settled}      # (called as it always was when nobody is told)
     if remembered is not None:
         fresh = {p["number"]: remembered[p["number"]] if p["number"] in settled else (p.get("updated_at"), by_number.get(p["number"], []), stamp, authors.get(p["number"])) for p in closed}
-        for number in [n for n in remembered if n != "rules"]:
+        for number in [n for n in remembered if n not in ("rules", "open")]:
             del remembered[number]
         remembered.update(fresh)                         # a settled change keeps the time its events were really read
 
@@ -440,7 +499,7 @@ def gather(gh, cfg: dict, days: int = 7, now: datetime.datetime | None = None, c
             out["sending"] = sinks.reported(gh)
     # The numbers per merged change (0.132.0): from what was read above, and one more question a hundred runs.
     out["numbers"] = per_merged(gh, out, since, listed_closed, listed_open, kept,
-                             run_minutes(gh, cfg, since, open_prs + closed) if any((c.get("opened") or "") >= since for c in out["accepted"]) else None)
+                             run_minutes(gh, cfg, since, open_prs + closed, now) if any((c.get("opened") or "") >= since for c in out["accepted"]) else None)
     took = [c["minutes"] for c in out["accepted"] if c["minutes"] is not None]
     out["summary"] = {"accepted": len(out["accepted"]), "accepted_first_time": sum(1 for c in out["accepted"] if not c["sent_back"]),
                       "send_backs": sum(c["sent_back"] for c in out["accepted"] + out["closed"] + out["open"]),
@@ -455,25 +514,30 @@ RUN_PAGES = 10                   # of the workflow runs in the report's days, at
 REVERTS = re.compile(r"Reverts ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]{1,9})\b")      # GitHub's own words on a change its Revert button opens
 
 
-def run_minutes(gh, cfg: dict, since: str, pulls: list[dict]) -> dict | None:
+def run_minutes(gh, cfg: dict, since: str, pulls: list[dict], now: datetime.datetime | None = None) -> dict | None:
     """{change: machine minutes of the workflow runs tied to it}, with how many runs were read and whether there may
     be more, from GitHub's list of the runs begun since `since`: one question a hundred runs, and no question about
     any one run. Each run counts from its start to its end (a wait included), and is tied to a change as the cost
     report ties it (cost.change_of). None when GitHub would not list them (a token that may not read Actions)."""
     from . import cost                                   # (loaded only here: the report does not need it otherwise)
     known, runs, cut = cost.names(cfg), [], False
+    left = RUN_PAGES
     try:
-        for page in range(1, RUN_PAGES + 1):
-            said = gh.get(f"actions/runs?created=%3E%3D{since}&per_page=100&page={page}") or {}
-            got = [r for r in said.get("workflow_runs") or [] if isinstance(r, dict)] if isinstance(said, dict) else []
-            runs += got
-            if len(got) < 100:
-                break
-        else:
-            cut = True
+        for span in run_spans(since, now):
+            page = 1
+            while not cut:
+                if left == 0:
+                    cut = True
+                    break
+                said = gh.get(f"actions/runs?created={span}&per_page=100&page={page}") or {}
+                got = [r for r in said.get("workflow_runs") or [] if isinstance(r, dict)] if isinstance(said, dict) else []
+                runs += got
+                left, page = left - 1, page + 1
+                if len(got) < 100:
+                    break
     except (urllib.error.URLError, TimeoutError, http.client.HTTPException):
         return None
-    runs = [r for r in {r.get("id"): r for r in runs}.values() if r.get("status") == "completed"]      # one still going: its minutes are not known yet
+    runs = [r for r in {r.get("id"): r for r in runs}.values() if r.get("status") == "completed" and str(r.get("created_at") or "") >= since]      # one still going: its minutes are not known yet
     of = cost.ties(runs, pulls, lambda run: known.get(str(run.get("path") or "").rsplit("/", 1)[-1]) == "the builder")
     tied: dict[int, list[int]] = {}
     untied = 0
@@ -484,6 +548,20 @@ def run_minutes(gh, cfg: dict, since: str, pulls: list[dict]) -> dict | None:
         else:
             tied.setdefault(of[run["id"]], [0, 0])[0] += took
     return {"by_change": tied, "runs": len(runs), "cut_short": cut, "untied": untied}
+
+
+def run_spans(since: str, now: datetime.datetime | None = None) -> list[str]:
+    """(0.145.0) The days' runs, asked in two spans whose addresses stay the same all day or all hour: today's (from
+    midnight), and the days before (from `since`'s hour to just before midnight). The second changes only when an
+    old run is run again, so it is almost always answered "not modified", which costs nothing; asked as one span
+    from `since` to the second, the address was new at every reading and every page of it was paid for. Newest
+    first, as GitHub lists runs. Runs begun before `since` itself are left out where they are read."""
+    hour = since[:13] + ":00:00Z"
+    today = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT00:00:00Z")
+    if hour >= today:
+        return [f"%3E%3D{hour}"]
+    before = (datetime.datetime.strptime(today, "%Y-%m-%dT%H:%M:%SZ") - datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return [f"%3E%3D{today}", f"{hour}..{before}"]
 
 
 def per_merged(gh, out: dict, since: str, listed_closed: list[dict], open_prs: list[dict], release_events: list[dict], ran: dict | None) -> dict:

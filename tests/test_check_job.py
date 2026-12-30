@@ -263,3 +263,100 @@ class TheCheckJob(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheSecurityScan(unittest.TestCase):
+    """Four points from an automated security scan of this change, each held here."""
+
+    def test_setup_with_the_network_runs_on_the_default_branchs_files_alone(self):
+        # 1. The copy setup runs on is the default branch's commit (`setup`); the change's own tree, earlier commits
+        # and all, is put in only after the network is cut.
+        popen, ran = Popen([(0, ""), (0, ""), (0, "")]), []
+        check_job.check(TheCheckJob.PLAN, "a patch", pathlib.Path("/the-change"), {"RUNNER_ENVIRONMENT": "github-hosted"},
+                        run=lambda c, **k: ran.append(c) or subprocess.CompletedProcess(c, 0, b"", b""), popen=popen, setup=pathlib.Path("/the-default-branch"))
+        self.assertIn(["sudo", "-n", "cp", "-a", "/the-default-branch", str(check_job.ROOT / "work")], ran)
+        self.assertIn(["sudo", "-n", "cp", "-a", "/the-change", str(check_job.ROOT / "next")], ran)
+        setup, apply, _ = popen.ran
+        self.assertIn("--share-net", setup)
+        self.assertNotIn("--share-net", apply)
+        self.assertIn("tar -C /next", apply[-1])
+        self.assertIn("git apply", apply[-1])
+        self.assertIn(str(check_job.ROOT / "next"), apply)              # the change's tree, read-only, at /next
+
+    def test_a_new_versions_setup_base_is_the_default_branch_not_its_own_head(self):
+        work = repo()
+        main = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        (pathlib.Path(work) / "till.py").write_text("total = 9\n")
+        subprocess.run(["git", "-C", work, "commit", "-qam", "the change's earlier commit"], check=True)
+        head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "-C", work, "checkout", "-q", "--detach", head], check=True)
+        subprocess.run(["git", "-C", work, "branch", "-q", "-f", "main", main], check=True)
+        self.assertEqual(builder.setup_base(work, "main"), main)
+        self.assertNotEqual(main, head)
+
+    def test_one_endless_line_cannot_outgrow_the_bound(self):
+        # 2. Read in bounded pieces: ten megabytes with no line ending.
+        class Endless:
+            def __init__(self):
+                self.left = 10_000_000
+
+            def read1(self, n):
+                if self.left <= 0:
+                    return b""
+                self.left -= n
+                return b"x" * n
+
+            def close(self):
+                pass
+        process = type("P", (), {"stdout": Endless(), "wait": lambda self, timeout=None: 1})()
+        code, said = check_job.tail(process, 60)
+        self.assertEqual(code, 1)
+        self.assertLessEqual(len(said), check_job.SAID_MOST)
+
+    def test_the_projects_output_is_never_printed_to_the_log(self):
+        # 3. Only the verdict is printed: no `::` line the project wrote can reach the runner.
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+        folder = pathlib.Path(tempfile.mkdtemp())
+        (folder / "plan.json").write_text(json.dumps({"run": "x"}))
+        (folder / "result.json").write_text(json.dumps({"patch": "p"}))
+        printed = io.StringIO()
+        with mock.patch.object(check_job, "check", lambda *a, **k: {"verdict": "failed", "said": "::error::spoofed\n::add-mask::x", "run": "x", "patch_sha": "0"}), \
+                mock.patch.object(check_job.shutil, "which", lambda name: "/usr/bin/bwrap"), mock.patch.dict(check_job.os.environ, {"GITHUB_OUTPUT": str(folder / "out")}), \
+                contextlib.redirect_stdout(printed):
+            check_job.main(["--plan", str(folder / "plan.json"), "--result", str(folder / "result.json"), "--work", "/nowhere"])
+        self.assertEqual(printed.getvalue(), "Its own check: failed.\n")
+        self.assertIn("checked=", (folder / "out").read_text())
+
+    def test_a_further_build_and_a_new_version_ask_again_who_stands_behind_the_request(self):
+        # 4. Nobody who may write stands behind it now: no model call, nothing pushed.
+        from unittest import mock
+        one = OnceMore()
+        one.setUp()
+        with mock.patch.object(builder, "still_vouched", lambda gh, cfg, issue: False):
+            found, call = one.again()
+        self.assertIsNone(found)
+        self.assertFalse(hasattr(call, "prompt"))
+        self.assertTrue(builder.still_vouched(Site(issues=[BUG]), CFG, {**BUG, "user": {"login": "alice", "type": "User"}}))
+
+    def test_a_new_version_is_not_pushed_when_nobody_stands_behind_it_now(self):
+        from unittest import mock
+        from test_builder import Again, built_pr
+        work = repo()
+        head = subprocess.run(["git", "-C", work, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        gh = Again(built_pr(head=head), failed=["tests"])
+        result = builder.build(gh, ENV, work, CFG, now=NOW, call=model(), fetch=lambda *a: None)
+        subprocess.run(["git", "-C", work, "reset", "-q", "--hard"], check=True)
+        pushed = []
+
+        def run(command, **more):
+            if "push" in command:
+                pushed.append(command)
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return subprocess.run(command, **more)
+        with mock.patch.object(builder, "fetch_branch", lambda *a, **k: None), mock.patch.object(builder, "still_vouched", lambda gh, cfg, issue: False):
+            said = builder.record(gh, result, work, CFG, "main", now=NOW, run=run, run_gate=lambda: 0)
+        self.assertIn("Nobody who may write stands behind item #3 now", said)
+        self.assertEqual((pushed, gh.wrote), ([], []))

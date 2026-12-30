@@ -6,10 +6,13 @@ The project's commands (`builder.check` in the default branch's factory file, re
 changed anything, and handed here in the check plan) run as another user, in a sandbox (bubblewrap), over a copy of
 the checkout:
 
-    the base commit, copied, its .git left out  ->  setup, WITH the network  ->  the network cut  ->  the build job's
-    patch applied  ->  run, with the network cut
+    the default branch's commit, copied, its .git left out  ->  setup, WITH the network  ->  the network cut  ->  the
+    change's own files put in (for a new version of a change, its earlier commits too) and the build job's patch
+    applied  ->  run, with the network cut
 
-(`setup_after_change: true` applies the patch before setup instead, for a change that adds what setup installs.)
+So setup with the network only ever runs on the default branch's own files: nothing the change wrote is run while
+the network is there. (`setup_after_change: true` puts the change in before setup instead, for a change that adds
+what setup installs; the guide says what that gives away.)
 The sandbox sees the copy, a home of its own, a private /tmp, the system read-only, and no process of the runner's.
 What comes back is a verdict ("passed", "failed", "not run") and the last lines of `run`'s output, bounded, with the
 digest of the patch it checked: nothing else from here is trusted, cached or pushed. The record job pushes the build
@@ -57,24 +60,33 @@ def sandbox(command: str, network: bool, minutes: int) -> list[str]:
     for name in ("bin", "lib", "lib64", "sbin"):
         wall += ["--symlink", f"usr/{name}", f"/{name}"]
     wall += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", str(ROOT / "work"), "/work", "--bind", str(ROOT / "home"), "/home/check",
-             "--ro-bind", str(ROOT / "change.patch"), "/change.patch", "--chdir", "/work", "--", "/bin/bash", "-c", command]
+             *[a for n in ("change.patch", "old.list", "new.list") for a in ("--ro-bind", str(ROOT / n), f"/{n}")],
+             "--ro-bind", str(ROOT / "next"), "/next", "--chdir", "/work", "--", "/bin/bash", "-c", command]
     return ["sudo", "-n", "-u", USER, "--", "timeout", "-s", "KILL", f"{minutes * 60}s", *wall]
 
 
+TAIL_BYTES = 64_000              # of a command's output, only the last this many bytes are ever held
+
+
 def tail(process: subprocess.Popen, seconds: int) -> tuple[int | None, str]:
-    """(the exit status, or None when it ran out of time; the last LINES lines of its output, at most SAID_MOST)."""
-    kept: collections.deque = collections.deque(maxlen=LINES)
-    ends = time.monotonic() + seconds + 30
-    for raw in iter(process.stdout.readline, b""):
-        kept.append(raw[-4000:].decode("utf-8", "replace").rstrip("\n"))
-        if time.monotonic() > ends:
+    """(the exit status, or None when it ran out of time; the last LINES lines of its output, at most SAID_MOST).
+    Read in bounded pieces, keeping only the last TAIL_BYTES: one endless line cannot outgrow it, and the deadline is
+    looked at after every piece."""
+    kept, ends, out = bytearray(), time.monotonic() + seconds + 30, process.stdout
+    read = out.read1 if hasattr(out, "read1") else out.read
+    while time.monotonic() <= ends:
+        piece = read(65536)
+        if not piece:
             break
+        kept += piece
+        del kept[:-TAIL_BYTES]
     try:
         code = process.wait(timeout=max(1, ends - time.monotonic()))
     except subprocess.TimeoutExpired:
         code = None
-    process.stdout.close()
-    text = failed_output.clean("\n".join(kept))
+    out.close()
+    lines = bytes(kept).decode("utf-8", "replace").splitlines()[-LINES:]
+    text = failed_output.clean("\n".join(line[-4000:] for line in lines))
     return code, text[-SAID_MOST:]
 
 
@@ -83,26 +95,41 @@ def step(command: str, network: bool, minutes: int, popen=subprocess.Popen) -> t
     return tail(process, minutes * 60)
 
 
-def prepare(work: pathlib.Path, patch: str, run=subprocess.run) -> None:
-    """The user, the copy (without .git: the project's setup must find no git settings of ours to plant a command in),
-    a home of its own, and the patch, read-only to the sandbox."""
+def tracked(tree: pathlib.Path, run=subprocess.run) -> bytes:
+    """The files git tracks in a checkout of ours (before any of the project's code has run), NUL-separated."""
+    return run(["git", "-C", str(tree), "ls-files", "-z"], check=True, capture_output=True).stdout
+
+
+def prepare(work: pathlib.Path, patch: str, run=subprocess.run, setup: pathlib.Path | None = None) -> None:
+    """The user; the copy setup runs on (`setup`: the default branch's commit; else `work`), without .git, so the
+    project's setup finds no git settings of ours to plant a command in; the change's own tree (`work`), read-only to
+    the sandbox at /next, with the lists of both trees' files; a home of its own; and the patch, read-only."""
+    setup = setup or work
     if run(["id", "-u", USER], capture_output=True).returncode != 0:
         run(["sudo", "-n", "useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", USER], check=True, capture_output=True)
     run(["sudo", "-n", "rm", "-rf", str(ROOT)], check=True, capture_output=True)
     run(["sudo", "-n", "mkdir", "-p", str(ROOT / "home")], check=True, capture_output=True)
-    run(["sudo", "-n", "cp", "-a", str(work), str(ROOT / "work")], check=True, capture_output=True)
-    run(["sudo", "-n", "rm", "-rf", str(ROOT / "work" / ".git")], check=True, capture_output=True)
-    held = pathlib.Path(os.environ.get("RUNNER_TEMP") or "/tmp") / "factory-change.patch"
-    held.write_text(patch, encoding="utf-8")
-    run(["sudo", "-n", "cp", str(held), str(ROOT / "change.patch")], check=True, capture_output=True)
+    run(["sudo", "-n", "cp", "-a", str(setup), str(ROOT / "work")], check=True, capture_output=True)
+    run(["sudo", "-n", "cp", "-a", str(work), str(ROOT / "next")], check=True, capture_output=True)
+    held = pathlib.Path(os.environ.get("RUNNER_TEMP") or "/tmp")
+    for name, data in (("change.patch", patch.encode()), ("old.list", tracked(setup, run)), ("new.list", tracked(work, run))):
+        (held / f"factory-{name}").write_bytes(data)
+        run(["sudo", "-n", "cp", str(held / f"factory-{name}"), str(ROOT / name)], check=True, capture_output=True)
+    for tree in ("work", "next"):
+        run(["sudo", "-n", "rm", "-rf", str(ROOT / tree / ".git")], check=True, capture_output=True)
     run(["sudo", "-n", "chown", "-R", f"{USER}:{USER}", str(ROOT / "work"), str(ROOT / "home")], check=True, capture_output=True)
-    run(["sudo", "-n", "chmod", "0444", str(ROOT / "change.patch")], check=True, capture_output=True)
+    run(["sudo", "-n", "chmod", "-R", "a+rX,go-w", str(ROOT / "next")], check=True, capture_output=True)
+    run(["sudo", "-n", "chmod", "0444", *(str(ROOT / n) for n in ("change.patch", "old.list", "new.list"))], check=True, capture_output=True)
 
 
-APPLY = "git apply --whitespace=nowarn /change.patch"      # outside any repository: a plain patch, no git settings read
+# The change put in, inside the sandbox with the network cut, as the project's user: the default branch's tracked
+# files taken out, the change's tree's tracked files put in (what setup made beside them stays), then the patch,
+# outside any repository (a plain patch, no git settings read). For a new build the two trees are the same commit.
+APPLY = ("xargs -0 -r rm -f -- < /old.list && tar -C /next --null -T /new.list -cf - | tar -C /work -xf - "
+         "&& git apply --whitespace=nowarn /change.patch")
 
 
-def check(plan: dict, patch: str, work: pathlib.Path, environ=os.environ, run=subprocess.run, popen=subprocess.Popen) -> dict:
+def check(plan: dict, patch: str, work: pathlib.Path, environ=os.environ, run=subprocess.run, popen=subprocess.Popen, setup: pathlib.Path | None = None) -> dict:
     """The verdict on `patch` over the checkout at `work` (the plan's base): {"verdict", "said", "run", "patch_sha"}."""
     word = {"run": plan.get("run", ""), "patch_sha": hashlib.sha256(patch.encode()).hexdigest()}
     if environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
@@ -112,7 +139,7 @@ def check(plan: dict, patch: str, work: pathlib.Path, environ=os.environ, run=su
         return {**word, "verdict": "not run", "said": "There was no change to check, or it was too large."}
     minutes = plan.get("minutes") if type(plan.get("minutes")) is int and 1 <= plan["minutes"] <= 30 else 10
     try:
-        prepare(work, patch, run)
+        prepare(work, patch, run, setup)
     except (subprocess.CalledProcessError, OSError) as e:
         return {**word, "verdict": "not run", "said": f"The sandbox could not be made ({type(e).__name__})."}
     after = plan.get("setup_after_change") is True
@@ -139,6 +166,7 @@ def main(argv=None) -> int:
     parser.add_argument("--plan", required=True, help="the build job's check plan (JSON)")
     parser.add_argument("--result", required=True, help="the build job's result (JSON), for its patch")
     parser.add_argument("--work", required=True, help="a checkout of the plan's base")
+    parser.add_argument("--setup", default=None, help="a checkout of the default branch's commit the build began from (the plan's setup_base)")
     args = parser.parse_args(argv)
     try:
         plan = json.loads(pathlib.Path(args.plan).read_text(encoding="utf-8"))
@@ -148,10 +176,10 @@ def main(argv=None) -> int:
     if not isinstance(plan, dict) or not isinstance(patch, str) or not isinstance(plan.get("run"), str) or not shutil.which("bwrap"):
         word = {"verdict": "not run", "said": "The check could not be read, or the sandbox is not installed.", "run": "", "patch_sha": hashlib.sha256(str(patch).encode()).hexdigest()}
     else:
-        word = check(plan, patch, pathlib.Path(args.work))
+        word = check(plan, patch, pathlib.Path(args.work), setup=pathlib.Path(args.setup) if args.setup else None)
+    # Only the verdict is printed: the project's output goes nowhere but the job's output for the record job (where
+    # the runner reads no workflow commands), so nothing it prints can speak to the runner as `::` lines do.
     print(f"Its own check: {word['verdict']}.")
-    if word["said"]:
-        print(word["said"])
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
             f.write(f"checked={json.dumps(word)}\n")

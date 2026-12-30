@@ -833,7 +833,7 @@ CHECK_SAID_MOST = 8000           # characters of a check's output carried back (
 VERDICTS = ("passed", "failed", "not run")
 
 
-def check_plan(gh, cfg: dict, result: dict, work: str, attempt: int = 1, left: int | None = None, run=subprocess.run) -> dict | None:
+def check_plan(gh, cfg: dict, result: dict, work: str, attempt: int = 1, left: int | None = None, run=subprocess.run, branch: str = "") -> dict | None:
     """What the check job is to run for this result, or None (nothing declared, or nothing built to check). Read here,
     from the factory file as the build began (the default branch's, review_gate.load_config): never from the work
     directory, which the model has changed. `left`: how many more builds this run may make after this one, inside
@@ -851,8 +851,24 @@ def check_plan(gh, cfg: dict, result: dict, work: str, attempt: int = 1, left: i
             room = 0                                     # not known: no build more than this one
         left = max(0, min(wanted["attempts"], room, ATTEMPTS_MOST - 1))
     return {"setup": wanted["setup"], "run": wanted["run"], "minutes": wanted["minutes"], "setup_after_change": wanted["setup_after_change"],
-            "base": git(work, "rev-parse", "HEAD", run=run).strip().lower(), "attempt": attempt, "left": left,
+            "base": git(work, "rev-parse", "HEAD", run=run).strip().lower(), "setup_base": setup_base(work, branch, run), "attempt": attempt, "left": left,
             "patch_sha": hashlib.sha256(result["patch"].encode()).hexdigest()}
+
+
+def setup_base(work: str, branch: str = "", run=subprocess.run) -> str:
+    """The default branch's commit as the build job checked it out (its own branch in `work`): what `setup` runs on
+    with the network. For a new build or a rebuild it is the base itself; for a new version of a change it is not, and
+    the change's earlier commits are applied after the network is cut, with the new patch."""
+    for ref in [f"refs/heads/{branch}"] if branch else []:
+        try:
+            return git(work, "rev-parse", "--verify", "-q", ref, run=run).strip().lower()
+        except BuilderError:
+            pass
+    try:
+        listed = [r for r in git(work, "for-each-ref", "--format=%(objectname)", "refs/heads/", run=run).split() if r]
+    except BuilderError:
+        listed = []
+    return listed[0].lower() if len(listed) == 1 else git(work, "rev-parse", "HEAD", run=run).strip().lower()
 
 
 def verdict(checked, patch: str) -> dict | None:
@@ -889,6 +905,16 @@ def check_words(cfg: dict, seen: dict | None) -> list[str]:
 CHECK_LINES_SHOWN = 10           # of a failing check's output, at most this many of its last lines on the pull request
 
 
+def still_vouched(gh, cfg: dict, issue) -> bool:
+    """Does somebody who may write still stand behind this item's request (hoppers.vouched, as revisable asks it)?
+    Asked again before the model is called for a further build, and before a new version is pushed."""
+    go = str((((hoppers.settings(cfg) or {}).get("builder") or {}).get("go")) or "")
+    try:
+        return isinstance(issue, dict) and hoppers.vouched(issue, go, lambda login: reviewer.can_write(gh, login), hoppers.label_giver(gh))
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
 def again_after_check(gh, environ, work: str, cfg: dict, model, previous: dict, plan: dict, checked: dict, attempt: int, call=None, run=subprocess.run) -> dict | None:
     """One more build in the same run, after the check job said the last one fails: the model is given its own change
     (in `work`, checked out at the plan's base, with the earlier patch applied here) and the check's own output, and
@@ -901,8 +927,10 @@ def again_after_check(gh, environ, work: str, cfg: dict, model, previous: dict, 
         return None
     git(work, "apply", "--index", "--whitespace=nowarn", "-", feed=previous["patch"], run=run)
     issue = gh.get(f"issues/{previous['item']}")
-    if too_long(issue) or closed(gh, previous["item"]) is not False:
-        return None
+    if too_long(issue) or closed(gh, previous["item"]) is not False or not still_vouched(gh, cfg, issue):
+        return None                                      # nobody who may write stands behind it now: no further build
+    if not previous.get("pr") and "item" not in pick(gh, cfg, datetime.datetime.now(datetime.timezone.utc), previous["item"], limits=False):
+        return None                                      # a new item must still be one its hopper's rule lets start
     pr = gh.get(f"pulls/{previous['pr']}") if previous.get("pr") else None
     from . import failed_output
     told = (f"Your change was checked before it was opened, and the project's own check (`{reviewer.clean_code(plan['run'], 200)}`) FAILED. "
@@ -1243,6 +1271,8 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     wrong, _ = staged(work, run, kept_from_builds(cfg, now), only_lessons(cfg, now), cfg if door_item(item_issue, pr) else None)
     if wrong:
         return stuck(wrong, "")
+    if not still_vouched(gh, cfg, item_issue):
+        return f"Nobody who may write stands behind item #{result['item']} now: the new version of pull request #{number} is not pushed."
     git(work, *BOT, "commit", "-q", "-m", f"{result['title'] or 'Put right what the review found'}\n\nA new version after pull request #{number} was sent back.\nBuilt by the factory's builder.", run=run)
     shut = closed(gh, result["item"])    # its request was cancelled (or closed) while the new version was built
     if shut is None:
@@ -1439,7 +1469,8 @@ def main(argv: list[str] | None = None) -> int:
                 previous = None
             result = again_after_check(gh, os.environ, args.work, cfg, args.model or None, previous, plan, checked, args.attempt) \
                 if previous and isinstance(plan, dict) and previous["action"] in ("build", "revise", "rebuild") else None
-            plan = check_plan(gh, cfg, result, args.work, args.attempt, (plan or {}).get("left", 0)) if result else None
+            plan = {**check_plan(gh, cfg, result, args.work, args.attempt, (plan or {}).get("left", 0), branch=args.branch),
+                    "setup_base": plan.get("setup_base")} if result else None      # (this job's checkout is the base: setup's stays the first's)
             with open(args.out, "w", encoding="utf-8") as f:
                 json.dump({"result": result, "plan": plan} if result else {}, f)
             print(f"Built attempt {args.attempt} after its own check failed." if result else "No other build: the earlier one is opened as it is.")
@@ -1451,7 +1482,7 @@ def main(argv: list[str] | None = None) -> int:
             result = build(gh, os.environ, args.work, cfg, args.model or None, args.item)
             with open(args.out, "w", encoding="utf-8") as f:
                 json.dump(result, f)
-            plan = check_plan(gh, cfg, result, args.work)
+            plan = check_plan(gh, cfg, result, args.work, branch=args.branch)
             if os.environ.get("GITHUB_OUTPUT"):
                 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
                     f.write(f"plan={json.dumps(plan) if plan else ''}\n")

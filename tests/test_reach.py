@@ -168,6 +168,15 @@ class Asking(unittest.TestCase):
         self.assertEqual(reach.reachable(hub(side)).accounts, ("northgate", "someone"))
         self.assertEqual(reach.Reach((), False).accounts, ())                 # (defaulted: what was made without it reads as before)
 
+    def test_when_it_was_last_pushed_to_comes_from_the_same_answer_or_is_none(self):
+        # (0.144.0) for showing "last activity" alone; never part of what the door compares (served_entry, the Hint's digest)
+        side = MadeUpGitHub({1: [repo(1, "o/a", pushed_at="2026-12-29T10:00:00Z", updated_at="2026-12-30T10:00:00Z"), repo(2, "o/b", updated_at="2026-12-01T00:00:00Z"),
+                                 repo(3, "o/c", pushed_at="yesterday"), repo(4, "o/d", pushed_at=17), repo(5, "o/e")]})
+        found = reach.reachable(hub(side)).candidates
+        self.assertEqual([c.pushed for c in found], ["2026-12-29T10:00:00Z", "2026-12-01T00:00:00Z", None, None, None])
+        self.assertEqual(found[0][:3], ("o/a", 1, True))
+        self.assertEqual(len(side.seen), 2)                                    # nothing more asked for it
+
     def test_total_count_is_never_believed(self):
         side = MadeUpGitHub({1: many(1, 3)})
         found = reach.reachable(hub(side))                                    # it says 99999 installations and 0 repositories

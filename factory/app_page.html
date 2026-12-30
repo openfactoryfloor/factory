@@ -308,7 +308,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   /* (0.144.0) a long list's search box at its top, and the foot of the organisation picker */
   .pick-search { padding: 2px 2px 6px; } .pick-search input, .s-find { width: 100%; box-sizing: border-box; font: 14px var(--sans); color: var(--ink); background: var(--floor); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; }
   .s-find { max-width: 360px; margin: 0 0 6px; }
-  .pick-foot { border-top: 1px solid var(--rule); margin-top: 4px; padding: 4px 0 0; } .pick-foot a { display: block; padding: 7px 8px; border-radius: 6px; color: var(--accent); font-weight: 600; text-decoration: none; font-size: 14px; }
+  .pick-foot { border-top: 1px solid var(--rule); margin-top: 4px; padding: 4px 0 0; } .pick-foot a { display: block; white-space: nowrap; padding: 7px 8px; border-radius: 6px; color: var(--accent); font-weight: 600; text-decoration: none; font-size: 14px; }
   .pick-foot a:hover, .pick-foot a:focus { background: color-mix(in srgb, var(--ink) 8%, var(--card)); outline: none; }
   .pick-note { padding: 8px; margin-top: 4px; border-top: 1px solid var(--rule); color: var(--soft); font-size: 13px; }
   .pick-option[hidden] { display: none; }
@@ -3255,6 +3255,7 @@ function hashParts() {
   let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ }
   if (OWNER.test(name)) return {name: "", section: "home", org: name};      // (v0.140.0) #OWNER: the organisation's "All projects"
   const bits = name.split("/"), last = bits.length === 3 && SECTION_IDS.includes(bits[2]) ? bits.pop() : "";
+  if (bits.length === 3 && bits[2] === "setup" && FLOOR.test(bits[0] + "/" + bits[1])) return {name: "", section: "", setup: bits[0] + "/" + bits[1]};      // (0.144.0) a repository with no factory: names no project
   name = bits.join("/");
   return {name: FLOOR.test(name) ? name : "", section: last};
 }
@@ -3322,7 +3323,7 @@ function picker(host, name, items, current, pick, none, more) {
   let footLink = null;                                  // a plain link, followed by the person's own press: the page never goes anywhere by itself
   if (more.foot && more.foot.href) {
     const f = el("li", "pick-foot"); f.setAttribute("role", "presentation");
-    footLink = el("a", null, more.foot.label); footLink.href = more.foot.href; footLink.rel = "noopener noreferrer"; f.append(footLink); list.append(f);
+    footLink = el("a", null, more.foot.short || more.foot.label); footLink.href = more.foot.href; if (more.foot.short) { footLink.setAttribute("aria-label", more.foot.label); footLink.title = more.foot.label; } footLink.rel = "noopener noreferrer"; f.append(footLink); list.append(f);
   } else if (more.foot) { const f = el("li", "pick-note", more.foot.words); f.setAttribute("role", "presentation"); list.append(f); }
   const shownOptions = () => options.filter(o => !o.hidden);
   const open = () => { if (!list.hidden) return; closePickers(); list.hidden = false; button.setAttribute("aria-expanded", "true");
@@ -3397,7 +3398,7 @@ function drawProjectPicker() {
   if (projectChosen()) document.body.classList.remove("no-project"); else document.body.classList.add("no-project");
   const me_ = myLogin(), all = everything();
   const box = document.getElementById("org-box"); box.hidden = false;
-  const connect = connectLink(), foot = me && me.sign_in ? {label: "Connect another organisation", href: connect, words: "To connect another organisation, install the factory's GitHub App on it."} : null;
+  const connect = connectLink(), foot = me && me.sign_in ? {label: "Connect another organisation", short: "Connect another", href: connect, words: "To connect another organisation, install the factory's GitHub App on it."} : null;
   picker(document.getElementById("org-pick"), "Organisation", orgsKnown().map(o => ({id: o, label: o + (me_ && same(o, me_) ? " (you)" : ""),
     badge: o.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase(), count: all.filter(x => x.factory === "open" && same(ownerOf(x.id), o)).reduce((a, x) => a + waitingOf(x.id), 0)})),
     here, o => { org = o; bare = null; goSection("home"); }, "Choose an organisation", {foot});
@@ -3414,16 +3415,21 @@ const SEARCH_FROM = 12;                                     // a list longer tha
 const NO_FACTORY = {none: "no factory yet", not_listed: "not on this floor's list", unchecked: "not checked here"};
 // Everything the person can reach, once each: the projects open to them here ("open"), then the rest of what GitHub
 // lists for them: served here ("set": its name here), "none", "not_listed" or "unchecked", as the server said.
+// Each carries what GitHub's same answer said of it, where it did: `public`, and `pushed`, when it was last pushed to.
 function everything() {
   const out = floors.length ? floors.map(f => ({id: f.id, factory: "open"})) : project ? [{id: project, factory: "open"}] : [];
   for (const r of (repos && Array.isArray(repos.repositories) && repos.repositories) || []) {
     if (!r || typeof r.id !== "string" || !FLOOR.test(r.id)) continue;
     const as = r.factory === "here" && typeof r.project === "string" && FLOOR.test(r.project) ? r.project : r.id;
-    if (out.some(x => same(x.id, as) || same(x.id, r.id))) continue;
-    out.push({id: as, factory: r.factory === "here" ? "set" : NO_FACTORY[r.factory] ? r.factory : "unchecked", public: r.public === true});
+    const said = {public: r.public === true, pushed: typeof r.pushed === "string" && !isNaN(Date.parse(r.pushed)) ? r.pushed : null};
+    const held = out.find(x => same(x.id, as) || same(x.id, r.id));
+    if (held) { Object.assign(held, said); continue; }
+    out.push({id: as, factory: r.factory === "here" ? "set" : NO_FACTORY[r.factory] ? r.factory : "unchecked", ...said});
   }
   return out;
 }
+// "Private · last activity 3 days ago": what GitHub's listing said, where the floor holds it (nothing more is asked for it).
+const seenWords = x => x.public === undefined ? "" : (x.public ? "Public" : "Private") + (x.pushed ? " · last activity " + agoWords(Math.max(0, (Date.now() - Date.parse(x.pushed)) / 1000)) + " ago" : "");
 const isSetUp = x => x.factory === "open" || x.factory === "set";
 function inOrg(o) { const all = everything().filter(x => same(ownerOf(x.id), o)); return all.filter(isSetUp).concat(all.filter(x => !isSetUp(x))); }
 function orgsKnown() {
@@ -3439,6 +3445,9 @@ const linkOf = (url, base) => typeof url === "string" && url.startsWith(base) &&
 const connectLink = () => linkOf(repos && repos.connect, "https://github.com/apps/");
 const setUpLink = id => { const a = linkOf(repos && repos.set_up, "https://"); return a && !/[?#]/.test(a) ? a + "?repository=" + encodeURIComponent(id) : null; };
 const projectChosen = () => !bare && !!project && same(ownerOf(project), orgNow());
+// (0.144.0) A repository with no factory has an address of its own, #OWNER/REPO/setup: not a project's address
+// (hashParts names no project for it, so going back to it reloads nothing), and only ever a repository listed.
+const setupNamed = () => hashParts().setup || "";
 // Choosing a repository: one with a factory here is opened on its floor; one without shows "Set up the factory".
 function openRepository(id) {
   const x = everything().find(y => y.id === id);
@@ -3547,9 +3556,10 @@ async function linkedFloor() {
 }
 window.addEventListener("hashchange", () => { const name = named(); if (name && name !== project) location.reload(); });
 // The back button, and an address typed in for the same project: its section, in place.
-window.addEventListener("popstate", () => { const {name, section: wanted, org: o} = hashParts(); if (o) { org = o; bare = null; drawProjectPicker(); }
+window.addEventListener("popstate", () => { const {name, section: wanted, org: o} = hashParts(), setUp = setupNamed();
+  if (setUp) { const x = everything().find(y => same(y.id, setUp)); if (x && !isSetUp(x)) { org = null; bare = x.id; showSection("setup"); return; } }      // (0.144.0) back to a repository with no factory, in place
+  if (o) { org = o; bare = null; drawProjectPicker(); }
   else if (name === project) { org = null; bare = null; drawProjectPicker(); }
-  else if (name) { const x = everything().find(y => y.id === name); if (x && !isSetUp(x)) { org = null; bare = x.id; return showSection("setup"); } }      // (0.144.0) back to a repository with no factory
   if (!name || name === project) showSection(wanted || (project ? "floor" : "home")); });
 // The floor being looked at has stopped being open to this person (GitHub says so now), while they are still
 // signed in: the page starts afresh, on another floor of theirs if there is one.
@@ -3723,7 +3733,7 @@ async function read(again) {
       if (!floors.length && floorsNext) { looking(); button.disabled = false; reading = false; document.getElementById("play").disabled = false; return; }
       // (0.144.0) The address names a repository with no factory here, or no project here is open to them at all: what
       // they can reach is shown (All projects, or "Set up the factory"), and no project is read.
-      const wanted = named();
+      const wanted = named() || setupNamed();
       if (reposAsked && (!floors.length || (wanted && !floors.some(f => same(f.id, wanted))))) {
         await reposAsked;
         const x = wanted && everything().find(y => same(y.id, wanted));
@@ -4389,12 +4399,14 @@ function sectionHome() {
       // (v0.141.0) how old the counts are, from the reading's own time; older than a day, said plainly beside them
       const age = !s ? "" : read == null || isNaN(read) ? "" : id === project && read < 90 ? " · read just now" : " · read " + agoWords(Math.max(0, read)) + " ago";
       const stale = s && read != null && read > 86400 ? el("span", "note stale", "these counts are from " + agoWords(read) + " ago: open it to read again") : null;
-      small = (ago == null || isNaN(ago) ? (s ? "no activity in these days" : "not read here yet") : "last activity " + agoWords(Math.max(0, ago)) + " ago") + age;
+      small = ago == null || isNaN(ago) ? (x.pushed ? seenWords(x) + (s ? " · no change in these days" : " · not read here yet") : (x.public !== undefined ? seenWords(x) + " · " : "") + (s ? "no activity in these days" : "not read here yet"))
+        : (x.public !== undefined ? (x.public ? "Public" : "Private") + " · " : "") + "last activity " + agoWords(Math.max(0, ago)) + " ago";
+      small += age;
       pills = [...pills.map(([tone, words]) => pill(tone, words)), stale];
     } else {
       pills = [pill("idle", {none: "No factory yet", not_listed: "Not on this floor's list", unchecked: "Not checked here"}[x.factory])];
       open = smallButton(x.factory === "none" ? "Set it up" : x.factory === "not_listed" ? "See how" : "Open", false, () => openRepository(id));
-      small = (x.public ? "Public" : "Private") + " repository";
+      small = x.pushed ? seenWords(x) : (x.public ? "Public" : "Private") + " repository";
     }
     const row = add(el("div", "s-row"), add(el("div", "t", id.split("/")[1]), el("small", null, small)), add(el("div", "pills"), ...pills), open);
     row.dataset.find = id.split("/")[1].toLowerCase();
@@ -4438,7 +4450,7 @@ function summaryNow() {
 const SECTIONS = [{id: "home", label: "All projects", show: sectionHome}, {id: "floor", label: "Floor", show: sectionFloor}, {id: "requests", label: "Requests", show: sectionRequests}, {id: "changes", label: "Changes", show: sectionChanges},
   {id: "releases", label: "Releases", show: sectionReleases}, {id: "numbers", label: "Numbers and cost", show: sectionNumbers}, {id: "settings", label: "Project settings", show: sectionSettings},
   {id: "setup", label: "Set up the factory", show: sectionSetup}];
-function address(s) { return s === "home" ? "#" + orgNow() : s === "setup" ? "#" + bare : "#" + project + (s && s !== "floor" ? "/" + s : ""); }
+function address(s) { return s === "home" ? "#" + orgNow() : s === "setup" ? "#" + bare + "/setup" : "#" + project + (s && s !== "floor" ? "/" + s : ""); }
 function goSection(s) {
   document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false");
   s = sectionFor(s);

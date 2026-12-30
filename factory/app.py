@@ -1903,7 +1903,7 @@ class Floors:
     #     reads the store's list for at most LISTING_CHECKED repositories (one read each; the rest "unchecked").
     def available(self) -> dict:
         """{"you": the person's login, "accounts": the accounts the app is installed on that GitHub lists for them,
-        "repositories": [{"id": OWNER/REPO as GitHub gives it, "public", "factory": "here" (served here; "project" is
+        "repositories": [{"id": OWNER/REPO as GitHub gives it, "public", "pushed" (when GitHub says it was last pushed to, where it says), "factory": "here" (served here; "project" is
         then its name here), "none" (not served here), "not_listed" (a fixed list's: not on this floor's list) or
         "unchecked" (past LISTING_CHECKED)}], "more": GitHub's list was cut, "kind": "list" or "records"}.
         NotFound when this floor does not list (no `listing_reach`); CannotAnswer when GitHub or the list cannot say."""
@@ -1931,7 +1931,7 @@ class Floors:
             if self.listed:
                 for n, one in enumerate(candidates):
                     if n >= LISTING_CHECKED:
-                        rows.append({"id": one.name, "public": one.public, "factory": "unchecked"})
+                        rows.append({"id": one.name, "public": one.public, "factory": "unchecked", **({"pushed": one.pushed} if one.pushed else {})})
                         continue
                     try:
                         entry = reach.served_entry(one, self._serving)      # one read of the store's list
@@ -1939,12 +1939,16 @@ class Floors:
                         raise CannotAnswer(str(e)) from e
                     rows.append({"id": one.name, "public": one.public, "factory": "here", "project": entry.id} if entry is not None
                                 else {"id": one.name, "public": one.public, "factory": "none"})
+                    if one.pushed:
+                        rows[-1]["pushed"] = one.pushed
             else:
                 given = {name.lower(): name for name in every_one(self.serving)}      # A WALK (the fixed list itself: no I/O)
                 for one in candidates:
                     name = given.get(one.name.lower())
                     rows.append({"id": one.name, "public": one.public, "factory": "here", "project": name} if name
                                 else {"id": one.name, "public": one.public, "factory": "not_listed"})
+                    if one.pushed:
+                        rows[-1]["pushed"] = one.pushed
             body = {"you": (self.login() or {}).get("login"), "accounts": list(accounts), "repositories": rows, "more": bool(more),
                     "kind": "records" if self.listed else "list"}
             self.listing_held = (self.clock(), body)

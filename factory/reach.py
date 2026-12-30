@@ -61,9 +61,13 @@ MOST = 3000                      # candidates found at most
 MOST_REQUESTS = 100              # requests to GitHub at most for one call of `reachable`, whatever the shapes
 MOST_SECONDS = 15                # the longest one call of `reachable` may take, in all (above: A BOUNDED WAIT)
 
-Candidate = collections.namedtuple("Candidate", "name repo public")
+Candidate = collections.namedtuple("Candidate", "name repo public pushed", defaults=(None,))
 Candidate.__doc__ = """A repository GitHub says the person can reach: `name` OWNER/REPO exactly as GitHub gives it,
-`repo` GitHub's number for it, `public` whether GitHub says it is public (served.public, the one rule)."""
+`repo` GitHub's number for it, `public` whether GitHub says it is public (served.public, the one rule); `pushed`
+(0.144.0), when it was last pushed to as GitHub says in the same answer (`pushed_at`, else `updated_at`), or None:
+for showing alone, never in the door's digest of the list."""
+
+WHEN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")       # GitHub's own form of a time
 
 Reach = collections.namedtuple("Reach", "candidates more accounts", defaults=((),))
 Reach.__doc__ = """What `reachable` found: `candidates`, in GitHub's order, each repository once; `more` True when a
@@ -153,7 +157,8 @@ def _candidate(item) -> Candidate | None:
         return None
     if type(private) is not bool or ("visibility" in item and not isinstance(item["visibility"], str)):
         return None
-    return Candidate(name, number, served.public(item))
+    pushed = next((item[k] for k in ("pushed_at", "updated_at") if isinstance(item.get(k), str) and WHEN.fullmatch(item[k])), None)
+    return Candidate(name, number, served.public(item), pushed)
 
 
 def _installation(item) -> int | None:

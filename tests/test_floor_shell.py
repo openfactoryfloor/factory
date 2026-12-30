@@ -225,7 +225,8 @@ class Node { constructor(tag) { this.tag = tag; this.children = []; this.attrs =
   after(n) { const p = this.parent, i = p.children.indexOf(this); if (n.parent) n.parent.children = n.parent.children.filter(x => x !== n); n.parent = p; p.children.splice(p.children.indexOf(this) + 1, 0, n); }
   closest(sel) { for (let n = this; n; n = n.parent) if (sel === "#" + n.id) return n; return null; }
   text() { return [this.textContent || "", ...this.children.map(c => c.text())].join(" ").replace(/\s+/g, " ").trim(); }
-  click() { if (this.onclick) this.onclick({preventDefault() {}}); } }
+  click() { if (this.onclick) this.onclick({preventDefault() {}, stopPropagation() {}}); }
+  focus() { document.activeElement = this; } contains(n) { return this.all().includes(n); } }
 const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];
 let section = "floor", sectionHost = null, org = null, project = given.project, state = given.state, shape = given.shape, past = {changes: {}};
 let floors = given.floors || [], me = given.me || null, access = null; const gone = []; function goToFloor(id) { gone.push(id); }
@@ -235,7 +236,7 @@ const location = {hash: given.hash || ""};
 const pushed = [];
 const history = {pushState: (a, b, url) => { pushed.push(url); location.hash = url; }, replaceState: () => {}};
 const window = {scrollTo: () => {}, addEventListener: () => {}};
-const els = {}; for (const id of ["panel", "sections", "menu", "cost", "ask", "floorhead", "waiting", "where"]) { els[id] = new Node("div"); els[id].id = id; }
+const els = {}; for (const id of ["panel", "sections", "menu", "cost", "ask", "floorhead", "waiting", "where", "org-pick", "org-box", "project-pick"]) { els[id] = new Node("div"); els[id].id = id; }
 els.cost.hidden = !!given.costHidden; els.ask.hidden = !!given.askHidden;
 const document = {body: new Node("body"), getElementById: id => els[id], addEventListener: () => {}, createTextNode: t => { const n = new Node("#text"); n.textContent = t; return n; }};
 if (given.ready) document.body.classList.add("ready");
@@ -244,7 +245,7 @@ const add = (p, ...k) => { for (const x of k) if (x) p.append(x); return p; };
 let deeper = false; const asked = [];
 function drawer(title, rows) { const d = el(sectionHost && !deeper ? "section" : "aside", "win"); d.append(el("h3", null, title)); if (sectionHost && !deeper) sectionHost.append(d); return d; }
 function closeAll() {}
-function drawProjectPicker() {}
+let pickerSeq = 0;
 function showAsk() { asked.push("my-requests"); const d = drawer("Request a change", []); d.append(el("div", "ask-top"), el("div", "act"), el("div", "talk"), el("div", "list", "Your requests")); return d; }
 function showCost() { asked.push("cost"); return drawer("What this factory cost to run", []); }
 function lineNow(id) { return "nothing held on " + id; }
@@ -260,7 +261,8 @@ def run_node(driver, **given):
     shared = PAGE[PAGE.index("const OWNER = "):PAGE.index("\n", PAGE.index("const OWNER = "))] + "\n" \
         + PAGE[PAGE.index("const orgNow = "):PAGE.index("function waitingOf(")] + function("waitingOf") \
         + PAGE[PAGE.index("const waitingTotal = "):PAGE.index("\n", PAGE.index("const waitingTotal = "))] + "\n"
-    script = HARNESS + shared + function("hashParts") + BLOCK + "\n(() => {\n" + driver + "\n})();"
+    pickers = function("picker") + "function closePickers() {}\n" + function("drawProjectPicker")
+    script = HARNESS + shared + pickers + function("hashParts") + BLOCK + "\n(() => {\n" + driver + "\n})();"
     done = subprocess.run([NODE, "-e", "const given = " + json.dumps(given) + ";\n" + script], capture_output=True, text=True, timeout=60)
     if done.returncode:
         raise AssertionError(done.stderr[-3000:])
@@ -394,6 +396,25 @@ console.log(JSON.stringify({head, rows, gone, section, pushed}));""", **EVERY, f
         self.assertEqual(out["rows"][3], ["new not read here yet", "Not read yet"])
         self.assertEqual(out["gone"], ["example/blog"])                                       # another project: its own floor
         self.assertEqual(out["section"], "floor")                                             # the one on show: its floor section
+
+    def test_choosing_another_organisation_moves_both_pickers_and_hides_the_other_projects_sections(self):
+        # (0.142.1) Edd's path: on a project of one organisation, choose another from the picker.
+        floors = [{"id": "example/shop"}, {"id": "example/blog"}, {"id": "other/site"}, {"id": "other/docs"}]
+        out = run_node("""showSection("floor"); drawProjectPicker();
+const name = id => els[id].all().find(n => n.tag === "button").children.find(n => (n.className || "").startsWith("name")).textContent;
+const before = [name("org-pick"), name("project-pick")];
+els["org-pick"].all().find(n => n.dataset && n.dataset.id === "other").onclick();
+const after = [name("org-pick"), name("project-pick")], projects = els["project-pick"].all().filter(n => n.className === "pick-option").map(n => n.dataset.id);
+const menu = els.sections.children.map(li => li.text());
+els["project-pick"].all().find(n => n.dataset && n.dataset.id === "other/site").onclick();
+console.log(JSON.stringify({before, after, projects, menu, section, pushed, gone}));""", **EVERY, floors=floors)
+        self.assertEqual(out["before"], ["example", "shop"])
+        self.assertEqual(out["after"], ["other", "Choose a project"])                         # the button follows the choice at once
+        self.assertEqual(out["projects"], ["other/site", "other/docs"])                       # that organisation's projects only
+        self.assertEqual(out["menu"][:2], ["other", "All projects"])
+        self.assertNotIn("Floor", out["menu"])                                                # the other organisation's project's sections are hidden
+        self.assertEqual((out["section"], out["pushed"][-1]), ("home", "#other"))
+        self.assertEqual(out["gone"], ["other/site"])                                         # choosing a project there goes to it
 
     def test_an_organisations_address_is_its_home(self):
         out = run_node("""const read = h => { location.hash = h; return hashParts(); };

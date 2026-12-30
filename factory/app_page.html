@@ -3270,9 +3270,9 @@ function chooseFloor() {
 // click elsewhere, and worked by keyboard (arrows, Home, End, Enter, Space) and screen readers (listbox and options).
 // `items`: [{id, label, count, group}]; `pick(id)` is what choosing one does. Every word is set as text.
 let pickerSeq = 0;
-function picker(host, name, items, current, pick) {
+function picker(host, name, items, current, pick, none) {
   const n = ++pickerSeq, chosen = items.find(i => i.id === current);
-  const button = el("button", "pick-btn"), list = el("ul", "pick-list"), shown = el("span", "name" + (chosen ? "" : " none"), chosen ? chosen.label : "Choose one");
+  const button = el("button", "pick-btn"), list = el("ul", "pick-list"), shown = el("span", "name" + (chosen ? "" : " none"), chosen ? chosen.label : none || "Choose one");
   button.type = "button"; button.id = "picker-" + n; list.id = "picker-" + n + "-list";
   button.setAttribute("aria-haspopup", "listbox"); button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-controls", list.id);
   button.setAttribute("aria-label", name + ": " + (chosen ? chosen.label : "none"));
@@ -3349,9 +3349,9 @@ function drawProjectPicker() {
   const owners = [...new Set(ids.map(id => id.split("/")[0]))], me_ = myLogin();
   const box = document.getElementById("org-box"); box.hidden = false;
   picker(document.getElementById("org-pick"), "Organisation", owners.map(o => ({id: o, label: o + (me_ && o.toLowerCase() === me_.toLowerCase() ? " (you)" : ""),
-    badge: o.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase(), count: ids.filter(id => id.split("/")[0] === o).reduce((a, id) => a + waitingOf(id), 0)})), here, o => { org = o; goSection("home"); });
+    badge: o.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase(), count: ids.filter(id => id.split("/")[0] === o).reduce((a, id) => a + waitingOf(id), 0)})), here, o => { org = o; goSection("home"); }, "Choose an organisation");
   picker(Object.assign(document.getElementById("project-pick"), {hidden: false}), "Project",
-    mine.map(id => ({id, label: id.split("/")[1], count: waitingOf(id)})), mine.includes(project) ? project : null, id => id === project ? goSection("floor") : goToFloor(id));
+    mine.map(id => ({id, label: id.split("/")[1], count: waitingOf(id)})), mine.includes(project) ? project : null, id => id === project ? goSection("floor") : goToFloor(id), "Choose a project");
 }
 // Whose projects are shown: the organisation chosen, or the project's owner. Who is signed in, as the server says.
 const orgNow = () => org || (project ? project.split("/")[0] : null);
@@ -4304,6 +4304,7 @@ function showSection(s) {
   document.body.dataset.section = section;
   if (typeof trFold === "function") trFold();      // (the floor alone may fold the menu away: trFold)
   if (project) document.getElementById("where").textContent = section === "home" ? orgNow() : project;      // the phone's top bar says where you are
+  if (project) drawProjectPicker();      // (v0.142.1) both pickers say where you are: another organisation chosen, or come back to by an address
   closeAll(); drawSection();
   window.scrollTo(0, 0);
 }

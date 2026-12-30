@@ -150,7 +150,7 @@ def settings(cfg: dict) -> dict | None:
     if "builder" in raw and not isinstance(builder, dict):
         raise HopperError("`builder` must be a mapping; take the key out if there is nothing to say")
     builder = builder or {}
-    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "stuck_most_project", "waiting_most", "agent_files")), key=str)
+    unknown = sorted((k for k in builder if k not in ("at_once", "go", "stuck_most", "stuck_most_project", "waiting_most", "agent_files", "failed_output")), key=str)
     if unknown:
         raise HopperError(f"`builder` has a key it does not know: {str(unknown[0])[:40]}")
     at_once, go = builder.get("at_once", AT_ONCE), builder.get("go")
@@ -170,6 +170,9 @@ def settings(cfg: dict) -> dict | None:
             and all(isinstance(n, str) and AGENT_NAME.fullmatch(n) and n not in (".", "..") for n in agent_files)):
         raise HopperError(f"`builder.agent_files` is a list of at most {AGENT_NAMES_MOST} file or folder names (letters, digits, `.`, `_`, `-`), "
                           "such as .aider.conf.yml: no paths")
+    failed_output = builder.get("failed_output", True)
+    if type(failed_output) is not bool:
+        raise HopperError("`builder.failed_output` is true or false: whether a failed check's own output is shown to the builder's model")
     taken_labels = seen_labels | ({the_bin["label"].lower()} if the_bin and the_bin["label"] else set())
     if go is not None and not (isinstance(go, str) and LABEL.fullmatch(go) and go.strip() == go and go.lower() not in taken_labels):
         raise HopperError("`builder.go` is the name of a GitHub label of its own, not a hopper's or the bin's")
@@ -178,7 +181,7 @@ def settings(cfg: dict) -> dict | None:
                           + (" (with unattended mode on, a hopper with no `pick_up` is one an agent picks up from: give it `pick_up: person` "
                              "to keep it for people)" if any(h.get("unattended") for h in out) else ""))
     return {"hoppers": out, "bin": the_bin, "builder": {"at_once": at_once, "go": go, "stuck_most": stuck_most, "stuck_most_project": stuck_most_project, "waiting_most": waiting_most,
-                                                           "agent_files": [n.lower() for n in agent_files]}}
+                                                           "agent_files": [n.lower() for n in agent_files], "failed_output": failed_output}}
 
 
 def _labels(issue: dict) -> set[str]:

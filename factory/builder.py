@@ -423,6 +423,26 @@ def staged(work: str, run=subprocess.run, lessons: str | None = None, only: str 
     return ("too-large", "") if len(patch) > MAX_PATCH else (None, patch)
 
 
+CANNOT_SEE = "You cannot see their output; read your change and its tests again and find what is wrong."
+CAN_SEE = "Their own output, as far as it could be read, is given at the end; read it, your change and its tests, and find what is wrong."
+
+
+def with_failed_output(gh, cfg: dict, pr: dict, why: str) -> str:
+    """`why` (sent_back's words), with the failed checks' own output added for the model (failed_output.py) where a
+    required check failed on the change's head and the factory file does not turn it off. Given to the model only,
+    in the prompt: never written to the pull request, the issue or a log (v0.133.0)."""
+    if CANNOT_SEE not in why:
+        return why                                       # no required check failed: a review's send-back only
+    from . import failed_output                          # (loaded only here)
+    head = pr["head"]["sha"]
+    try:
+        failed = [n for n, state in reviewer.check_states(gh, head, reviewer.required_checks(cfg)).items() if state == "failed"]
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+        return why
+    shown = failed_output.shown(gh, cfg, head, failed)
+    return why.replace(CANNOT_SEE, CAN_SEE, 1) + "\n\n" + shown if shown else why
+
+
 def sent_back(gh, cfg: dict, pr: dict) -> str | None:
     """Why this built change was sent back on its present version, in words to give the model; None when it was
     not. Sent back means a required check failed on the head commit, or the newest review record for it says
@@ -441,8 +461,7 @@ def sent_back(gh, cfg: dict, pr: dict) -> str | None:
             said = (records[-1].get("body") or "")[:FEEDBACK] if records else "A review found problems, and its record could not be read."
     if not failed and not said:
         return None
-    return "\n\n".join(([f"These required checks FAILED on your change: {', '.join(failed)}. You cannot see their output; read your change and its tests "
-                         "again and find what is wrong."] if failed else []) + (["A review of your change found problems. Its record:\n\n" + said] if said else []))
+    return "\n\n".join(([f"These required checks FAILED on your change: {', '.join(failed)}. {CANNOT_SEE}"] if failed else []) + (["A review of your change found problems. Its record:\n\n" + said] if said else []))
 
 
 def revisable(gh, cfg: dict, listed: dict, reasons=None, issue_too: bool = True) -> dict | None:
@@ -772,7 +791,8 @@ def _build(gh, environ, work, cfg, model, only, now, call, run, fetch, again) ->
         issue = gh.get(f"issues/{again['item']}")
         if too_long(issue):
             return {"action": "stuck", "pr": number, "item": again["item"], "kind": "too-long", "said": ""}
-        done = model_step(build_prompt(issue, again["why"]), environ, work, model, call, run, cfg, hopper_now(gh, cfg, issue, again["item"]), door_item(issue, pr))
+        why = with_failed_output(gh, cfg, pr, again["why"])      # the failed checks' own output, for the model only
+        done = model_step(build_prompt(issue, why), environ, work, model, call, run, cfg, hopper_now(gh, cfg, issue, again["item"]), door_item(issue, pr))
         if "skip" in done:
             return {"action": "skip", "why": done["skip"], "warn": True}
         if "kind" in done:

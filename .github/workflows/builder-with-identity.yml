@@ -95,6 +95,7 @@ jobs:
       issues: read
       pull-requests: read
       checks: read               # to see whether a built change's checks failed (needed in a private repository)
+      actions: read              # a failed check's own log, for the model when it takes the change up again (builder.failed_output)
       statuses: read
       id-token: write            # with no stored credential: this job's GitHub identity, for the claude program alone
     outputs:

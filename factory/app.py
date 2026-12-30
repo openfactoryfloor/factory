@@ -2083,8 +2083,8 @@ def answer(projects: Projects, path: str, headers, guide: str = SETUP_GUIDE) -> 
                 after = urllib.parse.parse_qs(query, keep_blank_values=True).get("after") if query else None
                 if after is not None and len(after) != 1:
                     return 400, {"error": BAD_CURSOR}
-                return 200, projects.page(after[0] if after else None)
-            return 200, {"projects": projects.listing() if isinstance(projects, Floors) else [{"id": name} for name in projects.names()]}
+                return 200, with_summaries(projects, projects.page(after[0] if after else None))
+            return 200, with_summaries(projects, {"projects": projects.listing() if isinstance(projects, Floors) else [{"id": name} for name in projects.names()]})
         except BadCursor as e:
             return (409, {"error": str(e), "restart": True}) if e.stale else (400, {"error": str(e)})
         except SignedOut as e:
@@ -2900,6 +2900,53 @@ def said_page(title: str, words: list[str], ways=AGAIN, go: str = "", keep_floor
                             ways=" ".join(f'<a class="go" href="{text(to)}">{text(label)}</a>' for to, label in ways),
                             go=f'\n<meta http-equiv="refresh" content="0;url={text(go)}">' if go else "",
                             script=f"<script>{KEEP_FLOOR if keep_floor else ''}location.replace({json.dumps(go)});</script>" if go else "").encode("utf-8")
+
+
+# ALL PROJECTS (v0.140.0): beside each project in a person's own listing, what its newest reading this server already
+# holds says is waiting, with no question to GitHub. Only the listing's own projects get one: what GitHub lets this
+# person in to now, or the projects of a floor run for its owner. A project nobody has read here yet says so (None).
+def summary_of(report: dict | None) -> dict | None:
+    """What one reading says is waiting: changes that passed review and wait to be merged, changes needing a person's
+    review, releases held for a person, changes the builder is building, and when anything last happened."""
+    if not isinstance(report, dict):
+        return None
+    opened = [c for c in report.get("open") or [] if isinstance(c, dict)]
+    ready = sum(1 for c in opened if c.get("stands") == "ready" and not c.get("draft") and not c.get("clashes") and c.get("merges_by_itself") is not True
+                and c.get("tests") != "failed")
+    person = sum(1 for c in opened if c.get("stands") == "person" and not c.get("draft"))
+    held = sum(1 for line in report.get("lines") or [] if isinstance(line, dict) and (line.get("now") or {}).get("what") == "held")
+    building = sum(1 for c in opened if c.get("item") and c.get("stands") not in ("ready", "person"))
+    times = [str(c.get("last") or "") for c in opened] + [str(c.get("ended") or "") for c in report.get("accepted") or [] if isinstance(c, dict)]
+    return {"as_of": report.get("as_of"), "merge": ready, "review": person, "held": held, "building": building, "last": max([x for x in times if x] or [None], key=lambda x: x or "")}
+
+
+def kept_reading(floor) -> dict | None:
+    """The newest reading a project's floor holds already, without asking anything: its own, or its room's."""
+    if floor is None:
+        return None
+    for key, held in list(getattr(floor, "kept", {}).items()):
+        if key[1] == "report" and isinstance(held, tuple) and len(held) == 2:
+            return held[1]
+    room = getattr(floor, "room", None)
+    return room.newest[1] if room is not None and room.newest else None
+
+
+def with_summaries(projects, listed: dict) -> dict:
+    """The listing, each project in it that this server holds a reading of with `summary` (summary_of it). Nothing is asked."""
+    for item in listed.get("projects") or []:
+        name = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(name, str):
+            continue
+        if isinstance(projects, Floors):
+            floor = projects.floors.get(name)
+            report = kept_reading(floor)
+        else:
+            held = getattr(projects, "kept", {}).get((name, "report"))
+            report = held[1] if isinstance(held, tuple) and len(held) == 2 else None
+        said = summary_of(report)
+        if said is not None:
+            item["summary"] = said                   # (none held: the listing is exactly as it was)
+    return listed
 
 
 def handler(projects: Projects | None, page: bytes, signins: SignIns | None = None, site: Site | None = None, callers: Callers | None = None, proxied: bool = True,

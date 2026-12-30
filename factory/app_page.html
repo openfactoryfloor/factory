@@ -261,6 +261,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
     background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
   #rail select.project:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   #sections { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  #sections li.group { font: 500 11px var(--mono); color: var(--soft); text-transform: uppercase; letter-spacing: .06em; padding: 10px 10px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #sections a { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 7px; color: var(--ink); text-decoration: none; font-size: 14px; }
   #sections a:hover { background: var(--floor); } #sections a[aria-current="page"] { background: var(--ink); color: var(--card); font-weight: 600; }
   #sections a[aria-current="page"] .n { background: var(--wait); color: var(--ink); }
@@ -291,6 +292,8 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
   /* The picker: a button with the choice and a chevron, and its list directly under it, inside the menu. */
   .picker { position: relative; }
   .pick-btn { width: 100%; display: flex; align-items: center; gap: 8px; background: var(--floor); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; text-align: left; color: var(--ink); font: 600 14px var(--sans); cursor: pointer; }
+  .pick-btn .name.none { color: var(--soft); font-weight: 500; }
+  .picker .badge { width: 22px; height: 22px; border-radius: 6px; background: var(--plate); color: var(--plate-ink); display: grid; place-items: center; font: 600 10px var(--mono); flex: none; }
   .pick-btn .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pick-btn .chev { color: var(--soft); font-size: 11px; }
   .pick-btn:focus-visible, .pick-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .pick-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; margin: 0; padding: 4px; list-style: none; background: var(--card); border: 1px solid var(--rule); border-radius: 8px;
@@ -467,6 +470,7 @@ const THEMES = [{"name": "classic", "label": "Classic", "drawing": "factory"}, {
 <div class="shell">
 <nav id="rail" aria-label="Your factory">
   <h1>Open Factory Floor</h1>
+  <div class="pick" id="org-box" hidden><span class="k">Organisation</span><div class="picker" id="org-pick"></div></div>
   <div class="pick"><span class="k" id="project-k">Project</span><div class="picker" id="project-pick" hidden></div><span class="project" id="project" title="Your project's factory floor"></span><select class="project" id="floors" hidden aria-label="Your project's factory floor" title="Choose a project to see it."></select><button id="floors-more" type="button" hidden title="Lists more of the projects open to you here.">Show more projects</button><span id="floors-said" role="status" hidden></span></div>
   <ul id="sections"></ul>
   <div id="railfoot">
@@ -551,7 +555,7 @@ const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion:
 let shape = null, state = null, past = null, project = null, at = null, playing = false, reading = false, running = 0, speed = 1, W = 1400, G = {};
 // The sections a project's floor has (the menu down the left), and which one is shown: #OWNER/REPO/SECTION.
 const SECTION_IDS = ["floor", "requests", "changes", "releases", "numbers", "settings"];
-let section = "floor", sectionHost = null;
+let section = "floor", sectionHost = null, org = null;      // org: the organisation shown (v0.140.0); none chosen, the project's owner
 let fits = true, svg = null, crateLayer = null, outText = null, unsureText = null, crates = new Map(), where = new Map(), spots = {}, arms = {}, lamps = {}, counts = {};
 
 /* ── the theme ──────────────────────────────────────────────────────────────── */
@@ -3215,10 +3219,12 @@ const briefly = (key, value) => { try { if (value === undefined) { const was = s
 function hashParts() {
   // #OWNER/REPO, or #OWNER/REPO/SECTION: the project, and which of its sections is shown (the floor when none is named).
   let name = ""; try { name = decodeURIComponent(location.hash.slice(1)); } catch (e) { /* not a name */ }
+  if (OWNER.test(name)) return {name: "", section: "home", org: name};      // (v0.140.0) #OWNER: the organisation's "All projects"
   const bits = name.split("/"), last = bits.length === 3 && SECTION_IDS.includes(bits[2]) ? bits.pop() : "";
   name = bits.join("/");
   return {name: FLOOR.test(name) ? name : "", section: last};
 }
+const OWNER = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
 function named() { return hashParts().name; }
 function goToFloor(name) { remember(name); history.replaceState(null, "", "#" + name); location.reload(); }
 function chooserWidth(pick) {
@@ -3248,12 +3254,12 @@ function chooseFloor() {
 // `items`: [{id, label, count, group}]; `pick(id)` is what choosing one does. Every word is set as text.
 let pickerSeq = 0;
 function picker(host, name, items, current, pick) {
-  const n = ++pickerSeq, chosen = items.find(i => i.id === current) || items[0];
-  const button = el("button", "pick-btn"), list = el("ul", "pick-list"), shown = el("span", "name", chosen ? chosen.label : "");
+  const n = ++pickerSeq, chosen = items.find(i => i.id === current);
+  const button = el("button", "pick-btn"), list = el("ul", "pick-list"), shown = el("span", "name" + (chosen ? "" : " none"), chosen ? chosen.label : "Choose one");
   button.type = "button"; button.id = "picker-" + n; list.id = "picker-" + n + "-list";
   button.setAttribute("aria-haspopup", "listbox"); button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-controls", list.id);
   button.setAttribute("aria-label", name + ": " + (chosen ? chosen.label : "none"));
-  add(button, shown, el("span", "chev", "▾"));      // (the counts are in the list, as the picture has them)
+  add(button, chosen && chosen.badge ? el("span", "badge", chosen.badge) : null, shown, el("span", "chev", "▾"));      // (the counts are in the list, as the picture has them)
   list.setAttribute("role", "listbox"); list.setAttribute("aria-label", name); list.tabIndex = -1; list.hidden = true;
   const options = [];
   let group = null;
@@ -3261,7 +3267,7 @@ function picker(host, name, items, current, pick) {
     if (it.group && it.group !== group) { group = it.group; const g = el("li", "pick-group", group); g.setAttribute("role", "presentation"); list.append(g); }
     const o = el("li", "pick-option"); o.id = list.id + "-" + options.length; o.setAttribute("role", "option"); o.setAttribute("aria-selected", String(it.id === (chosen && chosen.id)));
     o.dataset.id = it.id; o.tabIndex = -1;
-    add(o, el("span", "name", it.label), it.count ? add(el("span", "count", String(it.count)), null) : null);
+    add(o, it.badge ? el("span", "badge", it.badge) : null, el("span", "name", it.label), it.count ? add(el("span", "count", String(it.count)), null) : null);
     if (it.count) o.setAttribute("aria-label", it.label + ", " + plural(it.count, "thing") + " waiting");
     o.addEventListener("click", () => choose(it.id));
     o.addEventListener("mousemove", () => { if (document.activeElement !== o) o.focus({preventScroll: true}); });
@@ -3320,9 +3326,23 @@ function listFloors() {
 function drawProjectPicker() {
   if (!project) return;
   document.getElementById("where").textContent = project;
-  const ids = floors.length ? floors.map(f => f.id) : [project], several = new Set(ids.map(id => id.split("/")[0])).size > 1, here = state ? waitingTotal() : 0;
+  const ids = floors.length ? floors.map(f => f.id) : [project], here = orgNow(), mine = ids.filter(id => id.split("/")[0] === here);
+  // The organisations: the owners of the projects in the person's own list, the person's own account marked "(you)".
+  const owners = [...new Set(ids.map(id => id.split("/")[0]))], me_ = myLogin();
+  const box = document.getElementById("org-box"); box.hidden = false;
+  picker(document.getElementById("org-pick"), "Organisation", owners.map(o => ({id: o, label: o + (me_ && o.toLowerCase() === me_.toLowerCase() ? " (you)" : ""),
+    badge: o.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase(), count: ids.filter(id => id.split("/")[0] === o).reduce((a, id) => a + waitingOf(id), 0)})), here, o => { org = o; goSection("home"); });
   picker(Object.assign(document.getElementById("project-pick"), {hidden: false}), "Project",
-    ids.map(id => ({id, label: several ? id.split("/")[1] : id, group: several ? id.split("/")[0] : null, count: id === project ? here : 0})), project, id => goToFloor(id));
+    mine.map(id => ({id, label: id.split("/")[1], count: waitingOf(id)})), mine.includes(project) ? project : null, id => id === project ? goSection("floor") : goToFloor(id));
+}
+// Whose projects are shown: the organisation chosen, or the project's owner. Who is signed in, as the server says.
+const orgNow = () => org || (project ? project.split("/")[0] : null);
+const myLogin = () => (me && me.login) || (access && access.login) || null;
+// Things waiting on a project: the one on show from its reading, any other from what the server already held (summary).
+function waitingOf(id) {
+  if (id === project && state) return waitingTotal();
+  const s = (floors.find(f => f.id === id) || {}).summary;
+  return s ? s.merge + s.review + s.held : 0;
 }
 const waitingTotal = () => { const w = waitingNow(); return w.changes.concat(w.releases).reduce((a, r) => a + r.n, 0); };
 document.getElementById("floors").addEventListener("change", e => goToFloor(e.target.value));
@@ -3421,7 +3441,9 @@ async function linkedFloor() {
 }
 window.addEventListener("hashchange", () => { const name = named(); if (name && name !== project) location.reload(); });
 // The back button, and an address typed in for the same project: its section, in place.
-window.addEventListener("popstate", () => { const {name, section: wanted} = hashParts(); if (!name || name === project) showSection(wanted || "floor"); });
+window.addEventListener("popstate", () => { const {name, section: wanted, org: o} = hashParts(); if (o) { org = o; drawProjectPicker(); }
+  else if (name === project) { org = null; drawProjectPicker(); }
+  if (!name || name === project) showSection(wanted || "floor"); });
 // The floor being looked at has stopped being open to this person (GitHub says so now), while they are still
 // signed in: the page starts afresh, on another floor of theirs if there is one.
 async function closedToMe() {
@@ -4147,21 +4169,58 @@ function sectionSettings() {
     ["Hoppers", (shape.hoppers || []).length ? shape.hoppers.map(h => h.id + " (label “" + h.label + "”, " + (h.pick_up === "agent" ? "built by the builder" : "picked up by a person") + ")").join("; ") : "None named"]]));
   put(project_);
 }
-const SECTIONS = [{id: "floor", label: "Floor", show: sectionFloor}, {id: "requests", label: "Requests", show: sectionRequests}, {id: "changes", label: "Changes", show: sectionChanges},
+// ALL PROJECTS (v0.140.0): the organisation's home, where a person lands. Each of its projects in the person's own
+// list, what is waiting there and when anything last happened, from what this server already held (the listing's
+// `summary`: no question to GitHub), and the project on show from its own reading. Open goes to its floor.
+function sectionHome() {
+  const o = orgNow(), me_ = myLogin(), own = me_ && o && o.toLowerCase() === me_.toLowerCase();
+  const ids = (floors.length ? floors.map(f => f.id) : project ? [project] : []).filter(id => id.split("/")[0] === o);
+  const total = ids.reduce((a, id) => a + waitingOf(id), 0);
+  put(add(el("div", "s-head"), el("p", "crumb", own ? "Your own repositories" : "Organisation"), el("h2", null, o + (own ? " (you)" : "")),
+    el("p", "sub", plural(ids.length, "project") + ". " + (total ? plural(total, "thing is", "things are") + " waiting for you." : "Nothing is waiting for you."))));
+  const c = card(null), rows = el("div", "s-rows");
+  for (const id of ids) {
+    const s = id === project && state ? summaryNow() : (floors.find(f => f.id === id) || {}).summary;
+    const pills = !s ? [["idle", "Not read yet"]] : [...(s.merge ? [["wait", s.merge + " to merge"]] : []), ...(s.review ? [["wait", plural(s.review, "needs", "need") + " your review"]] : []),
+      ...(s.held ? [["wait", plural(s.held, "release") + " held"]] : []), ...(s.building ? [["idle", s.building + " being built"]] : [])];
+    if (s && !pills.length) pills.push(["go", "Nothing waiting"]);
+    const ago = s && s.last ? (Date.now() - Date.parse(s.last)) / 1000 : null;
+    const open = smallButton("Open", false, () => id === project ? goSection("floor") : goToFloor(id));
+    rows.append(add(el("div", "s-row"), add(el("div", "t", id.split("/")[1]), el("small", null, ago == null || isNaN(ago) ? (s ? "read, no activity in these days" : "not read here yet") : "last activity " + agoWords(Math.max(0, ago)) + " ago")),
+      add(el("div", "pills"), ...pills.map(([tone, words]) => pill(tone, words))), open));
+  }
+  if (!ids.length) rows.append(el("p", "note", "No project of this organisation is open to you here."));
+  put(add(c, rows));
+}
+// The project on show, counted from its own reading the way the server counts the others (app.summary_of).
+function summaryNow() {
+  const w = waitingNow(), times = ((state && state.open) || []).map(c => c.last).concat(((state && state.accepted) || []).map(c => c.ended)).filter(Boolean).sort();
+  return {merge: (w.changes.find(r => r.go === "changes" && r.button !== "Review") || {n: 0}).n, review: (w.changes.find(r => r.button === "Review") || {n: 0}).n,
+    held: ((state && state.lines) || []).filter(l => l.now && l.now.what === "held").length, building: ((state && state.open) || []).filter(c => c.item && c.stands !== "ready" && c.stands !== "person").length,
+    last: times[times.length - 1] || null};
+}
+const SECTIONS = [{id: "home", label: "All projects", show: sectionHome}, {id: "floor", label: "Floor", show: sectionFloor}, {id: "requests", label: "Requests", show: sectionRequests}, {id: "changes", label: "Changes", show: sectionChanges},
   {id: "releases", label: "Releases", show: sectionReleases}, {id: "numbers", label: "Numbers and cost", show: sectionNumbers}, {id: "settings", label: "Project settings", show: sectionSettings}];
-function address(s) { return "#" + project + (s && s !== "floor" ? "/" + s : ""); }
+function address(s) { return s === "home" ? "#" + orgNow() : "#" + project + (s && s !== "floor" ? "/" + s : ""); }
 function goSection(s) {
   document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false");
-  if (s !== section && project) history.pushState(null, "", address(s));      // its own address: a link to it, and the back button, work
+  if (project && (s !== section || address(s) !== shownAt)) history.pushState(null, "", address(s));      // its own address: a link to it, and the back button, work
+  shownAt = project ? address(s) : null;
   showSection(s);
 }
 function listSections() {
   const list = document.getElementById("sections"), w = state ? waitingNow() : {changes: [], releases: []};
-  const count = id => (w[id] || []).reduce((a, r) => a + r.n, 0);
-  list.replaceChildren(...SECTIONS.map(s => { const a = el("a", null, s.label), n = count(s.id); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page");
+  const count = id => id === "home" ? (floors.length ? floors.map(f => f.id) : [project]).filter(x => x.split("/")[0] === orgNow()).reduce((a, x) => a + waitingOf(x), 0) : (w[id] || []).reduce((a, r) => a + r.n, 0);
+  // (v0.140.0) the organisation's own entry under its name, then the project's sections under the project's name,
+  // when the project shown is one of that organisation's
+  const here = project && project.split("/")[0] === orgNow(), shown = SECTIONS.filter(s => s.id === "home" || here);
+  const heading = words => { const h = el("li", "group", words); h.setAttribute("role", "presentation"); return h; };
+  list.replaceChildren(...shown.flatMap(s => { const a = el("a", null, s.label), n = count(s.id); a.href = address(s.id); if (s.id === section) a.setAttribute("aria-current", "page");
     if (n) { const b = el("span", "n", String(n)); b.setAttribute("aria-label", plural(n, "thing", "things") + " waiting"); a.append(b); }
-    a.addEventListener("click", e => { e.preventDefault(); goSection(s.id); }); return add(el("li"), a); }));
+    a.addEventListener("click", e => { e.preventDefault(); goSection(s.id); }); const li = add(el("li"), a);
+    return s.id === "home" ? [heading(orgNow()), li] : s.id === "floor" ? [heading(project.split("/")[1]), li] : [li]; }));
 }
+let shownAt = null;              // the address last given to a section (another organisation's home is another address)
 let drawnSection = null;          // the project and section last drawn from a reading, so a new reading redraws it in place rather than afresh
 function drawSection() {
   const panel = document.getElementById("panel");
@@ -4170,7 +4229,7 @@ function drawSection() {
   drawFloorBits();
   const ready = document.body.classList.contains("ready");
   drawnSection = ready ? project + "/" + section : null;
-  if (section === "floor" || !ready) return;
+  if (section === "floor" || (!ready && !(section === "home" && project))) return;      // All projects needs only the listing
   sectionHost = panel;
   try { SECTIONS.find(x => x.id === section).show(); } finally { sectionHost = null; }
 }
@@ -4185,12 +4244,14 @@ function showSection(s) {
 function freshSection() {
   drawProjectPicker();
   if (drawnSection !== project + "/" + section) return showSection(section);
+  if (section === "home") { drawSection(); return; }
   if (section === "requests" || section === "numbers") { listSections(); return; }
   drawSection();
 }
 document.getElementById("menu").addEventListener("click", () => { const open = document.body.classList.toggle("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", String(open)); });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && document.body.classList.contains("menu-open")) { document.body.classList.remove("menu-open"); document.getElementById("menu").setAttribute("aria-expanded", "false"); } });
-section = hashParts().section || "floor"; document.body.dataset.section = section;
+{ const asked = hashParts(); org = asked.org || null; section = asked.section || (asked.name ? "floor" : "home"); }      // (v0.140.0) nothing named: the organisation's home
+document.body.dataset.section = section;
 </script>
 </body>
 </html>

@@ -280,7 +280,7 @@ class TheSecondReview(unittest.TestCase):
         seen = builder.verdict({**word("passed", "p"), "pictures": {"name": f"factory-pictures-1-{sha}", "files": ["before-1.png", "after-1.png"], "same": True}}, "p")
         text = "\n".join(builder.picture_words(seen, {"GITHUB_RUN_ID": "5", "GITHUB_REPOSITORY": "example/shop"}))
         self.assertIn("The pictures are the same before and after", text)
-        self.assertNotIn("They show what it looks like", text)
+        self.assertIn("They show what it looks like, not that it is right.", text)      # the caution stays, always
         found = intake.built_words(text)["pictures"]
         self.assertTrue(found["same"])
         hub = type("H", (), {"get": lambda self, p: {"artifacts": [{"id": 1, "name": found["name"], "size_in_bytes": 10, "expired": False}]},
@@ -290,12 +290,11 @@ class TheSecondReview(unittest.TestCase):
     def test_a_round_whose_app_never_answered_has_no_pictures_and_says_so(self):
         home = pathlib.Path(tempfile.mkdtemp())
         (home / "home" / "shots").mkdir(parents=True)
-        (home / "home" / "shots" / "after-unanswered").write_bytes(b"")
-        (home / "home" / "shots" / "after-1.png").write_bytes(png())     # left by the app itself: not taken, so not kept
-        with mock.patch.object(check_job, "ROOT", home), mock.patch.object(check_job, "step", lambda *a, **k: (0, "")):
-            self.assertEqual(check_job.pictures({"show": self.SHOW}, "after"), [])
+        (home / "home" / "shots" / "after-1.png").write_bytes(png())     # left by the app itself: the round did not finish, so not kept
+        with mock.patch.object(check_job, "ROOT", home), mock.patch.object(check_job, "step", lambda *a, **k: (check_job.UNANSWERED_CODE, "")):
+            self.assertEqual(check_job.pictures({"show": self.SHOW}, "after", run=lambda c, **k: None), ([], "answer"))
         sha = hashlib.sha256(b"p").hexdigest()[:16]
-        seen = builder.verdict({**word("passed", "p"), "pictures": {"name": f"factory-pictures-1-{sha}", "files": [], "unanswered": ["after"]}}, "p")
+        seen = builder.verdict({**word("passed", "p"), "pictures": {"name": f"factory-pictures-1-{sha}", "files": [], "missing": {"after": "answer"}}}, "p")
         text = "\n".join(builder.picture_words(seen, {"GITHUB_RUN_ID": "5", "GITHUB_REPOSITORY": "example/shop"}))
         self.assertIn("No pictures after the change: the app did not answer at its address.", text)
         self.assertIn("did not answer", intake.pictures_of(None, CFG, intake.built_words(text))["why"])
@@ -351,3 +350,58 @@ class TheSecondReview(unittest.TestCase):
         self.assertEqual(first, again)
         self.assertEqual(len(hub.asked), asked + 1)                   # only whose request it is was asked again
         app.Projects.pictures_kept.clear()
+
+
+
+class TheFollowUp(unittest.TestCase):
+    """The second review of #215 at bd592be."""
+
+    SHOW = TheSecondReview.SHOW
+
+    def test_a_failed_build_is_no_pictures_and_never_the_same_before_and_after(self):
+        script = check_job.capture_script(self.SHOW, "after")
+        self.assertIn(f"|| exit {check_job.BUILD_FAILED}", script)
+        with mock.patch.object(check_job, "step", lambda *a, **k: (check_job.BUILD_FAILED, "")), mock.patch.object(check_job, "collect", lambda *a: ["x"]):
+            self.assertEqual(check_job.pictures({"show": self.SHOW}, "after", run=lambda c, **k: None), ([], "build"))
+        # A whole check where the build failed both times: no "same", and its own sentence for each round.
+        plan = {**Taken.PLAN, "show": self.SHOW}
+        with mock.patch.object(check_job, "step", lambda command, network, minutes, popen=None, clock=None: (check_job.BUILD_FAILED if "npm run build" in command else 0, "")), \
+                mock.patch.object(check_job, "same_pictures", lambda f, t: True):
+            found = check_job.check(plan, "a patch", pathlib.Path("/nowhere"), {"RUNNER_ENVIRONMENT": "github-hosted"},
+                                    run=lambda c, **k: __import__("subprocess").CompletedProcess(c, 0, b"", b""))
+        self.assertEqual(found["pictures"]["missing"], {"before": "build", "after": "build"})
+        self.assertNotIn("same", found["pictures"])
+        seen = builder.verdict({**found, "pictures": {**found["pictures"], "same": True}}, "a patch")
+        text = "\n".join(builder.picture_words(seen, {"GITHUB_RUN_ID": "5", "GITHUB_REPOSITORY": "example/shop"}))
+        self.assertIn("No pictures before the change: its build failed.", text)
+        self.assertIn("No pictures after the change: its build failed.", text)
+        self.assertNotIn("the same before and after", text)
+
+    def test_what_a_round_left_is_out_of_the_changes_reach_before_the_change_goes_in(self):
+        order = []
+        with mock.patch.object(check_job, "step", lambda command, *a, **k: order.append("apply" if "git apply" in command else command[:20]) or (0, "")), \
+                mock.patch.object(check_job, "collect", lambda *a: ["before-1.png"]):
+            check_job.check({**Taken.PLAN, "show": self.SHOW}, "a patch", pathlib.Path("/nowhere"), {"RUNNER_ENVIRONMENT": "github-hosted"},
+                            run=lambda c, **k: (order.append("cleared") if c[-1].endswith("/home/shots") else None) or __import__("subprocess").CompletedProcess(c, 0, b"", b""))
+        self.assertLess(order.index("cleared"), order.index("apply"))
+
+    def test_held_answers_are_let_go_on_every_ask_and_few_are_held(self):
+        from factory import app
+        app.Projects.pictures_kept.clear()
+        app.Projects.pictures_kept.update({("old", i, "n", ()): (-10_000.0, {"pictures": ["big"]}) for i in range(3)})
+        stub = type("S", (), {"_asking": lambda self, project: (type("P", (), {"_built": lambda s, g, n: []})(), type("H", (), {"get": lambda s, p: {"number": 5, "user": {"id": 1}}})(), CFG, {"id": 1, "login": "a"})})()
+        app.Projects.request_pictures(stub, "example/shop", 5)
+        self.assertEqual(app.Projects.pictures_kept, {})
+        self.assertLessEqual(app.Projects.PICTURES_KEPT_MOST, 4)
+
+    def test_one_place_for_each_person(self):
+        from factory import app, decide
+        stub = type("S", (), {"_asking": lambda self, project: (type("P", (), {"_built": lambda s, g, n: []})(), type("H", (), {"get": lambda s, p: {"number": 5, "user": {"id": 1}}})(), CFG, {"id": 1, "login": "a"})})()
+        app.Projects.pictures_kept.clear()
+        app.Projects.pictures_fetching.add(1)
+        try:
+            with self.assertRaises(decide.Refused) as said:
+                app.Projects.request_pictures(stub, "example/shop", 5)
+            self.assertIn("Your other pictures", str(said.exception))
+        finally:
+            app.Projects.pictures_fetching.discard(1)

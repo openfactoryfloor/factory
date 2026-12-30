@@ -153,31 +153,24 @@ SHOTS = "/home/check/shots"
 BROWSER = "google-chrome"
 
 
+BUILD_FAILED, UNANSWERED_CODE = 10, 11      # what a round's own script exits with: its build failed; the app never answered
+ROUND_WHY = {BUILD_FAILED: "build", UNANSWERED_CODE: "answer"}     # (builder.MISSING_WORDS says each in words)
+
+
 def capture_script(show: dict, when: str) -> str:
     """The commands, run in the sandbox: build the app (in each round, so that "after" is the change's own build),
-    start it, wait for it to answer, take each page, end it. An app that never answers leaves a mark and no picture."""
+    start it, wait for it to answer, take each page, end it. The round's exit says how it went: 0 pictures taken,
+    BUILD_FAILED, UNANSWERED_CODE; anything else, or no exit (its time ran out), is a round that could not be taken."""
     import shlex
     pages = " ".join(shlex.quote(p) for p in show["pages"][:6])
     chrome = (f"timeout -s KILL {PAGE_SECONDS}s {BROWSER} --headless=new --no-sandbox --disable-gpu --no-first-run --disable-dev-shm-usage "
               f"--hide-scrollbars --window-size={PICTURE_SIZE[0]},{PICTURE_SIZE[1]} --virtual-time-budget=5000")
-    build = f"( {show['build']} ) >/tmp/build.log 2>&1; " if show.get("build") else ""
+    build = f"{{ ( {show['build']} ) >/tmp/build.log 2>&1 || exit {BUILD_FAILED}; }}; " if show.get("build") else ""
     return (f"mkdir -p {SHOTS} && {build}( {show['start']} ) >/tmp/app.log 2>&1 & answered=0; "
             f"for i in $(seq 1 60); do curl -s -o /dev/null --max-time 2 {shlex.quote(show['at'])} && {{ answered=1; break; }}; sleep 1; done; "
-            f"if [ $answered = 1 ]; then n=0; for page in {pages}; do n=$((n+1)); {chrome} --user-data-dir=/tmp/chrome-{when}-$n "
-            f"--screenshot={SHOTS}/{when}-$n.png {shlex.quote(show['at'])}\"$page\" >/dev/null 2>&1; done; "
-            f"else : > {SHOTS}/{when}-{UNANSWERED}; fi; kill %1 2>/dev/null; true")
-
-
-UNANSWERED = "unanswered"        # the mark a round leaves where the app never answered at `at`
-
-
-def unanswered(when: str) -> bool:
-    """Did the round `when` leave the mark that the app never answered? (Not followed if it is a link.)"""
-    try:
-        os.stat(str(ROOT / "home" / "shots" / f"{when}-{UNANSWERED}"), follow_symlinks=False)
-        return True
-    except OSError:
-        return False
+            f"if [ $answered != 1 ]; then kill %1 2>/dev/null; exit {UNANSWERED_CODE}; fi; "
+            f"n=0; for page in {pages}; do n=$((n+1)); {chrome} --user-data-dir=/tmp/chrome-{when}-$n "
+            f"--screenshot={SHOTS}/{when}-$n.png {shlex.quote(show['at'])}\"$page\" >/dev/null 2>&1; done; kill %1 2>/dev/null; exit 0")
 
 
 def same_pictures(into: pathlib.Path, taken: list[str]) -> bool:
@@ -240,15 +233,22 @@ def stat_regular(fd: int) -> bool:
     return stat.S_ISREG(os.fstat(fd).st_mode)
 
 
-def pictures(plan: dict, when: str, popen=subprocess.Popen) -> list[str]:
-    """Takes the pages `when`, in the sandbox with the network cut: the names of the pictures kept."""
+def pictures(plan: dict, when: str, popen=subprocess.Popen, run=subprocess.run) -> tuple[list[str], str | None]:
+    """Takes the pages `when`, in the sandbox with the network cut: (the names of the pictures kept, or why there are
+    none: its build failed, the app did not answer, or the round could not be taken). What the round left is then
+    taken out of the sandbox's reach, so nothing of the change's can copy over it or leave a mark of its own."""
     show = plan.get("show")
     if not isinstance(show, dict):
-        return []
-    step(capture_script(show, when), False, show.get("minutes", 3), popen)
-    if unanswered(when):
-        return []                                        # the app never answered this round: no pictures of it
-    return collect(when, min(len(show["pages"]), PICTURES_MOST // 2), picture_folder())
+        return [], None
+    code, _ = step(capture_script(show, when), False, show.get("minutes", 3), popen)
+    kept = collect(when, min(len(show["pages"]), PICTURES_MOST // 2), picture_folder()) if code == 0 else []
+    try:
+        run(["sudo", "-n", "rm", "-rf", str(ROOT / "home" / "shots")], check=True, capture_output=True)
+    except (subprocess.CalledProcessError, OSError):
+        pass
+    if code == 0:
+        return kept, None if kept else "none"
+    return [], ROUND_WHY.get(code, "taken")
 
 
 def picture_folder() -> pathlib.Path:
@@ -295,18 +295,22 @@ def check(plan: dict, patch: str, work: pathlib.Path, environ=os.environ, run=su
         show = None                                      # the default branch's commit not told: no setup with the network, so no pictures
     if show and show.get("setup"):
         step(show["setup"], True, minutes, popen)        # what the app needs, on the same tree as setup (its failure: no pictures)
-    taken = pictures({**plan, "show": show}, "before", popen) if show and not after else []      # the default branch's app, before the change goes in
+    # The default branch's app, before the change goes in; what it left is out of the change's reach before it goes in.
+    taken, why = pictures({**plan, "show": show}, "before", popen, run) if show and not after else ([], None)
+    missing = {"before": why} if why else {}
     if not after:
         code, said = step(APPLY, False, 2, popen)
         if code != 0:
             return {**word, "verdict": "not run", "said": "The change could not be applied to the copy:\n" + said}
     code, said = step(plan["run"], False, minutes, popen)
-    taken += pictures({**plan, "show": show}, "after", popen) if show else []
+    if show:
+        more, why = pictures({**plan, "show": show}, "after", popen, run)
+        taken += more
+        missing.update({"after": why} if why else {})
     attempt = plan.get("attempt") if type(plan.get("attempt")) is int and 1 <= plan["attempt"] <= 3 else 1
-    missing = [w for w in ("before", "after") if show and unanswered(w)]
+    same = not missing and same_pictures(picture_folder(), taken)
     pics = {"pictures": {"name": f"factory-pictures-{attempt}-" + word["patch_sha"][:16], "pages": show["pages"], "files": taken,
-                         **({"same": True} if same_pictures(picture_folder(), taken) else {}), **({"unanswered": missing} if missing else {})}} \
-        if show and (taken or missing) else {}
+                         **({"same": True} if same else {}), **({"missing": missing} if missing else {})}} if show and (taken or missing) else {}
     if code == 0:
         return {**word, **pics, "verdict": "passed", "said": ""}
     return {**word, **pics, "verdict": "failed", "said": ("It ran out of time." if code is None else f"Exit {code}.") + "\n" + said}

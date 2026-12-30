@@ -283,7 +283,8 @@ class Looks(unittest.TestCase):
     def test_amber_is_only_for_a_person_and_red_only_for_the_rework_loop(self):
         rules = self.rules()
         ambers = sorted(sel.strip() for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", rules) if re.search(r"var\(--(?:wait|tr-board-person|wait-ink)\)", body))
-        self.assertEqual(ambers, sorted([".tr-label .tr-hold", ".tr-gate.tr-held", ".tr-dot.tr-person .tr-body", ".tr-rows li.tr-on", ".tr-badge", ".tr-tick.tr-hold", ".tr-mark.tr-hold"]))
+        # (0.139.0) .tr-cnum.hold: a stop on the phone's down-the-page map where a person is needed, as .tr-label .tr-hold is
+        self.assertEqual(ambers, sorted([".tr-label .tr-hold", ".tr-gate.tr-held", ".tr-dot.tr-person .tr-body", ".tr-rows li.tr-on", ".tr-badge", ".tr-tick.tr-hold", ".tr-mark.tr-hold", ".tr-cnum.hold"]))
         reds = sorted(sel.strip() for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", rules) if re.search(r"var\(--(?:stop|stop-ink|tr-rework-dot)\)", body))
         self.assertEqual(reds, sorted([".tr-loop", ".tr-loop-label", ".tr-dot.tr-back .tr-body", ".tr-tick.tr-rework", ".tr-mark.tr-rework", ".tr-loop-k"]))
 
@@ -503,6 +504,24 @@ class Laid(unittest.TestCase):
         why.append("no front door")
         for plan, w in zip(self.plans(cases), why):
             self.check(plan, w)
+
+    def test_the_tighter_spacings_the_floor_fits_with_lay_out_as_cleanly(self):
+        # (0.139.0) transitFitted draws the roomiest of TR_TIGHTER that fits the width there is: each must keep every
+        # label off the lines and off each other, as the roomiest does.
+        found = re.search(r"const TR_TIGHTER = (\[.*?\]);", PAGE, re.S).group(1)
+        tighter = json.loads(re.sub(r"(\w+):", r'"\1":', found))
+        self.assertEqual(tighter[0], {})
+        reference = [["staging", "gate", "shipping"], ["build", "canary", "staging", "gate", "publish", "evaluate"]]
+        cases, why = [], []
+        for T in tighter[1:]:
+            for wide in (320, 800, 1044, 1204):
+                for lines in ([], [["publish"]], reference, [["s", "gate"]] * 5, [["build", "gate", "publish"]] * 7):
+                    shape = shape_with(lines)
+                    shape["hoppers"] = shape["hoppers"] + [{"id": "h%d" % k, "label": "h%d" % k, "pick_up": "person" if k % 2 else "agent"} for k in range(4)]
+                    cases.append((shape, wide, T)); why.append((T["side"], wide, len(lines)))
+        for plan, w in zip(self.plans(cases), why):
+            self.check(plan, w)
+        self.assertLess(self.plans([(shape_with([["s", "gate"]] * 5), 320, tighter[-1])])[0]["W"], self.plans([(shape_with([["s", "gate"]] * 5), 320)])[0]["W"])
 
     def test_the_reference_factory_fits_at_1280_and_its_words_are_whole(self):
         reference = [["staging", "gate", "shipping"], ["build", "canary", "staging", "gate", "publish", "evaluate"]]

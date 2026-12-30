@@ -79,7 +79,7 @@ class Sections(unittest.TestCase):
 
     def test_on_a_phone_the_menu_folds_behind_a_button(self):
         self.assertIn('<button id="menu" type="button" aria-controls="rail" aria-expanded="false">Menu</button>', PAGE)
-        self.assertRegex(PAGE, r"@media \(max-width: ?760px\)[^@]*#rail \{[^}]*transform")
+        self.assertRegex(PAGE, r"@media \(max-width: ?1100px\)[^@]*#rail \{[^}]*transform")
         self.assertIn("body.menu-open #rail", PAGE)
 
     def test_a_request_row_has_its_title_and_stage_on_one_line_and_accept_is_the_filled_button(self):
@@ -101,7 +101,7 @@ class Sections(unittest.TestCase):
     def test_the_account_and_the_reading_are_at_the_foot_of_the_menu_and_no_bar_crosses_the_page(self):
         self.assertNotIn("<header>", PAGE)
         foot = PAGE[PAGE.index('<div id="railfoot">'):PAGE.index("</nav>")]
-        for part in ('id="reading-line"', 'id="asof"', 'id="auto-on"', 'id="refresh"', 'id="badge"', 'id="login"', 'id="who"', 'id="signout-place"', 'id="theme"', 'id="foot-out"'):
+        for part in ('id="reading-line"', 'id="asof"', 'id="auto-on"', 'id="refresh"', 'id="badge"', 'id="login"', 'id="who"', 'id="acct"', 'id="acct-pop" hidden', 'id="signout-place"', 'id="theme"', 'id="foot-out"'):
             self.assertIn(part, foot, part)
         self.assertIn('document.getElementById("signout-place").append(out);', PAGE)
 

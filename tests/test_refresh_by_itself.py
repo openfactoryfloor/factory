@@ -58,8 +58,10 @@ class Page(unittest.TestCase):
         self.assertIn("autoWake(); read(true);", PAGE)                           # "Read again" carries on after a pause or a back-off
 
     def test_the_control_is_a_labelled_checkbox_beside_the_readings_time_with_its_words_in_text(self):
-        header = PAGE[PAGE.index('<p class="meta" id="reading-line">'):PAGE.index("</p>", PAGE.index('id="reading-line"'))]      # (0.139.0) the reading's line, at the menu's foot
-        self.assertIn('<span id="asof"></span><span id="auto" hidden><label for="auto-on"', header)
+        # (0.139.0) the reading's time is the foot's quiet line; the control is in the account's small menu, under it
+        header = PAGE[PAGE.index('<div id="railfoot">'):PAGE.index("</nav>")]
+        self.assertIn('<span id="asof"></span> <button id="refresh" class="textbtn"', header)
+        self.assertIn('<div id="acct-pop" hidden><span id="signout-place"></span><span id="auto" hidden><label for="auto-on"', header)
         self.assertIn('<input type="checkbox" id="auto-on" checked> Update by itself</label> <span id="auto-said" role="status"></span>', header)
         for words in ("paused: press “Read again” to carry on", "could not check just now: trying again in ", "waits while the history is shown", '"every " + minutes(AUTO_EVERY)'):
             self.assertIn(words, BLOCK)

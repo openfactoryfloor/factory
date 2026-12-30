@@ -142,6 +142,7 @@ The [status report](STATUS.md) says whether lessons are on, how many the file ho
 
 ## What to know
 
+- **Before you change the lessons or the standard,** you can [replay past send-backs](REPLAY.md) against your candidate, to see what it would have caught and missed.
 - **Only an ordinary file is read.** A folder or a link at that path counts as no file.
 - **Names are kept plain.** `file` may use only letters, digits, `.`, `_`, `-` and `/`. Each part must start with a letter, a digit or `_`, and the path is at most 200 characters. This is because the name is put into the builder's instructions. Versions 0.106.0 and 0.107.0 accepted wider names; from 0.108.0, a factory file naming one is refused until it is renamed.
 - **Whoever may label issues can put a request in the lessons hopper.** That needs triage access on GitHub. Do not give the hopper's label to an issue template, or anyone who opens an issue could file into it. Even then nothing of theirs is built without the go-ahead: only the factory's own unedited request is.

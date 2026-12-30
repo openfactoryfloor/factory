@@ -210,6 +210,27 @@ class TheReviewOf219(unittest.TestCase):
                 self.assertFalse(builder.fenced(path, kept), (pattern, path))
                 self.assertTrue(builder.fenced(path, only), (pattern, path))
 
+    def test_in_only_a_wildcard_last_part_means_exactly_what_it_says(self):
+        # (second review of #219) widening `only` lets more through, so a wildcard in the last part is never widened
+        cases = {"src/*": (["src/a.py"], ["src/deep/x.py", "src"]),
+                 "*": (["README.md", "setup.py"], ["src/a.py", "docs/x/y.md"]),
+                 "*.py": (["setup.py"], ["src/a.py", "setup.py/x"]),
+                 "docs/*.md": (["docs/a.md"], ["docs/x/a.md", "docs/a.md/b", "docs/a.txt"])}
+        for pattern, (allowed, refused) in cases.items():
+            only = self.cfg("only", pattern)
+            for path in allowed:
+                self.assertFalse(builder.fenced(path, only), (pattern, path))
+            for path in refused:
+                self.assertTrue(builder.fenced(path, only), (pattern, path))
+        # in keep_off the wider match stays: it refuses more
+        self.assertTrue(builder.fenced("src/deep/x.py", self.cfg("keep_off", "src/*")))
+
+    def test_a_doubled_slash_is_refused_at_reading(self):
+        for bad in ("src//a.py", "src//"):
+            with self.assertRaises(hoppers.HopperError, msg=bad):
+                hoppers.settings(self.cfg("only", bad))
+        self.assertEqual(hoppers.settings(self.cfg("only", "src/"))["builder"]["only"], ["src/"])
+
     def test_names_that_cannot_be_judged(self):
         kept = self.cfg("keep_off", "infra/**")
         for path in ("infra./a.tf", "infra /a.tf", "src/a.py ", "src/a.", "src\\a.py", "infra\\a.tf"):
@@ -218,9 +239,12 @@ class TheReviewOf219(unittest.TestCase):
 
     def test_gits_own_files_only_where_only_names_them(self):
         kept = self.cfg("keep_off", "infra/**")
-        for path in (".gitattributes", "src/.gitmodules", "docs/.gitignore", ".GitIgnore"):
+        for path in (".gitattributes", "src/.gitmodules", "docs/.GitAttributes"):
             self.assertTrue(builder.fenced(path, kept), path)
-        named = config.parse(RULED.replace("builder:\n  go: factory-go\n", "builder:\n  go: factory-go\n  only: [\"src/**\", src/.gitignore]\n"))
-        self.assertFalse(builder.fenced("src/.gitignore", named))
-        self.assertTrue(builder.fenced("src/.gitattributes", named))
-        self.assertFalse(builder.fenced(".gitignore", PLAIN))          # no fence: as before
+        self.assertFalse(builder.fenced("docs/.gitignore", kept))          # left to the lists: it changes what git tracks, not what a path means
+        named = config.parse(RULED.replace("builder:\n  go: factory-go\n", "builder:\n  go: factory-go\n  only: [\"src/**\", src/.gitattributes]\n"))
+        self.assertFalse(builder.fenced("src/.gitattributes", named))
+        self.assertTrue(builder.fenced(".gitattributes", named))           # the whole path must be named, not any file of that name
+        self.assertTrue(builder.fenced("src/deep/.gitattributes", named))
+        self.assertTrue(builder.fenced("src/.gitmodules", named))
+        self.assertFalse(builder.fenced(".gitattributes", PLAIN))          # no fence: as before

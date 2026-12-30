@@ -90,9 +90,9 @@ def fence_patterns(builder: dict, key: str) -> list[str] | None:
         return None
     found = builder[key]
     if not (isinstance(found, list) and 1 <= len(found) <= FENCE_MOST and all(isinstance(p, str) and FENCE_PATTERN.fullmatch(p) for p in found)
-            and not any(p.startswith("/") or ".." in p.rstrip("/").split("/") or "" in p.rstrip("/").split("/") for p in found)):
+            and not any(p.startswith("/") or "//" in p or ".." in p.rstrip("/").split("/") or "" in p.rstrip("/").split("/") for p in found)):
         raise HopperError(f"`builder.{key}` is a list of 1 to {FENCE_MOST} path patterns, such as src/** or docs/*.md: letters, digits, "
-                          "`.`, `_`, `-`, `/`, `*` and `?`, never starting with / and never with an empty or `..` part (a trailing / names a folder)")
+                          "`.`, `_`, `-`, `/`, `*` and `?`, never starting with / and never with an empty or `..` part or a doubled / (a trailing / names a folder)")
     return list(dict.fromkeys(found))
 
 

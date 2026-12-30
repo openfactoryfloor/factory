@@ -222,15 +222,22 @@ def fence(cfg: dict | None) -> tuple[list[str] | None, list[str] | None]:
     return wanted.get("only"), wanted.get("keep_off")
 
 
-GIT_SETTINGS = (".gitattributes", ".gitmodules", ".gitignore")      # what git reads from the tree itself
+GIT_SETTINGS = (".gitattributes", ".gitmodules")      # what git reads from the tree to change what other paths mean
 
 
-def fence_match(path: str, patterns: list[str]) -> bool:
-    """Does `path` fall under one of `patterns`: the pattern itself, or anything under it (a folder named bare, or
-    with a trailing slash, covers everything in it)?"""
+def fence_match(path: str, patterns: list[str], under: str = "always") -> bool:
+    """Does `path` fall under one of `patterns`? A pattern matches the path itself; and, where `under` allows, everything
+    under it too: "always" (keep_off, where a wider match refuses more), or "plain" (only, where a wider match would let
+    more through: then only a pattern whose last part has no `*` or `?` names a folder, so `src`, `src/` and `src/**`
+    cover the folder, while `src/*` and `*.py` mean exactly what they say)."""
     for p in patterns:
         p = p.rstrip("/")
-        if p and (risk.compile_glob(p).match(path) or risk.compile_glob(p + "/**").match(path)):
+        if not p:
+            continue
+        if risk.compile_glob(p).match(path):
+            return True
+        last = p.split("/")[-1]
+        if (under == "always" or not any(c in last for c in "*?")) and risk.compile_glob(p + "/**").match(path):
             return True
     return False
 
@@ -239,9 +246,9 @@ def fenced(path: str, cfg: dict | None) -> bool:
     """Is `path` one this project keeps the builder off? With neither list given, nothing is (today's behaviour).
     Where a fence is given, a name it cannot judge is fenced: anything but printable ASCII (so no look-alike of a fenced
     name passes), a backslash, an empty part, `.` or `..`, a part ending in a dot or a space, or a leading /; and so is
-    a change to the files git reads from the tree itself (GIT_SETTINGS) unless `only` names one. A pattern covers the
-    path itself and everything under it. `keep_off` is matched without regard to letter case, so `Infra/x` is kept
-    off by `infra/**`; `only` must match as written."""
+    a change to `.gitattributes` or `.gitmodules` (GIT_SETTINGS) anywhere, unless `only` names that exact path. In
+    `keep_off` a pattern covers the path and everything under it, matched without regard to letter case; in `only` a
+    pattern covers what is under it only when its last part has no wildcard, and must match as written."""
     only, keep_off = fence(cfg)
     if only is None and keep_off is None:
         return False
@@ -249,11 +256,11 @@ def fenced(path: str, cfg: dict | None) -> bool:
     if not path or not all(" " <= c <= "~" for c in path) or "\\" in path or path.startswith("/") \
             or any(p in ("", ".", "..") or p.endswith((".", " ")) for p in parts):
         return True
-    if parts[-1].lower() in GIT_SETTINGS and not any(o.rstrip("/").split("/")[-1] == parts[-1] for o in only or []):
+    if parts[-1].lower() in GIT_SETTINGS and path not in [o.rstrip("/") for o in only or []]:
         return True
     if keep_off and (fence_match(path.lower(), [k.lower() for k in keep_off]) or fence_match(path, keep_off)):
         return True
-    return only is not None and not fence_match(path, only)
+    return only is not None and not fence_match(path, only, under="plain")
 
 
 class BuilderError(RuntimeError):

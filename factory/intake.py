@@ -1050,6 +1050,8 @@ def built_words(body) -> dict:
             out["check"], at = {"verdict": seen.group(1), "lines": []}, "check"
         elif line == "What it says it did (its own words):":
             at = "did"
+        elif line == "Then, after its own check failed, it says it changed:":
+            at = "mended"                                # (builder.MENDED_SAID: a later attempt in the same run, set apart)
         elif line == "What it says it could not check:":
             at = "unchecked"
         elif at and line.startswith("> `") and line.endswith("`") and len(line) > 4:
@@ -1058,11 +1060,15 @@ def built_words(body) -> dict:
                 out["check"]["lines"] = (out["check"]["lines"] + [said])[-CHECK_LINES:]
             elif at == "did":
                 out["did"].append(said)
+            elif at == "mended":
+                out.setdefault("mended", []).append(said)
             elif not out["unchecked"]:
                 out["unchecked"] = said
         elif not (at == "check" and line.startswith("Its own check")):
             at = None
     out["did"] = out["did"][:10]
+    if "mended" in out:
+        out["mended"] = out["mended"][:10]
     if out["check"] is None:
         del out["check"]                                 # (a change built before 0.134.0, or by a workflow that runs no check)
     return out

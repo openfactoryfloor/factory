@@ -750,7 +750,10 @@ function showAsk() {
       add(row, el("p", null, r.title || "#" + r.number), add(el("p"), el("span", "st", r.word || STAGE_WORDS[r.stage] || ASKED_WORDS[r.status] || r.status), document.createTextNode(r.why ? ": " + r.why : "")));
       // What was built, in the builder's own words, and what the review said: other people's words, shown as text.
       if (r.built && (r.built.did || []).length) { add(row, el("p", "quiet", "The builder says it:")); const ul = el("ul"); for (const line of r.built.did) ul.append(el("li", null, line)); row.append(ul); }
+      if (r.built && (r.built.mended || []).length) { add(row, el("p", "quiet", "Then, after its own check failed, it says it changed:")); const ul = el("ul"); for (const line of r.built.mended) ul.append(el("li", null, line)); row.append(ul); }
       if (r.built && r.built.unchecked) add(row, el("p", "quiet", "It says it could not check: " + r.built.unchecked));
+      // The factory's own word, on a line of its own, apart from anything the model wrote (whatever its words end with).
+      if (r.built && r.built.unchecked && r.built.check && r.built.check.verdict === "passed") add(row, el("p", "said", "The factory's own check of this version passed."));
       // Its own check before it was opened (0.134.0): the builder's word; a failing check's last lines are other people's words, shown as text.
       const ck = r.built && r.built.check;
       if (ck && ck.verdict === "passed") add(row, el("p", "quiet", "Its own check passed before it was opened."));

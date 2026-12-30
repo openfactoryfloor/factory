@@ -983,7 +983,11 @@ def again_after_check(gh, environ, work: str, cfg: dict, model, previous: dict, 
     done = model_step(build_prompt(issue, told), environ, work, model, call or reviewer.call_claude, run, cfg, hopper, door_item(issue, pr))
     if "skip" in done or "kind" in done:
         return None
-    result = {**previous, "patch": done["patch"], "title": done["form"]["title"], "summary": done["form"]["summary"], "untested": done["form"]["untested"]}
+    # The description is of the whole change: the earlier attempt's sentences carried forward, then what this one
+    # mended (within the same bound), under the earlier title. What it could not check is this attempt's word.
+    told = list(previous.get("summary") or [])
+    summary = (told + [line for line in done["form"]["summary"] if line not in told])[:10]
+    result = {**previous, "patch": done["patch"], "title": previous.get("title") or done["form"]["title"], "summary": summary, "untested": done["form"]["untested"]}
     if reviewer.leaks(json.dumps(result), environ) or len(json.dumps(result)) > MAX_RESULT:
         return None
     return result
@@ -1055,17 +1059,39 @@ def _check_result(result) -> dict:
             "summary": [reviewer.tidy(s, 300) for s in result["summary"][:10]], "untested": reviewer.tidy(result["untested"], 300), **again}
 
 
+def check_ran(check: list[str] | None) -> str | None:
+    """"passed" or "failed" when the words about its own check say it ran, else None."""
+    for line in check or []:
+        seen = CHECK_SEEN.fullmatch(line)
+        if seen and seen.group(1) in ("passed", "failed"):
+            return seen.group(1)
+    return None
+
+
+CHECKED_AFTER = "(The factory then ran the project's own check on this version, and it passed.)"
+
+
+def untested_lines(result: dict, check: list[str] | None, quote) -> list[str]:
+    """What the model says it could not check, and, where the factory's own check then passed, that in the same breath:
+    the model's "I could not confirm the tests pass" does not stand alone beside a check that did."""
+    if not result.get("untested"):
+        return []
+    return ["What it says it could not check:", *quote([result["untested"]]), *([CHECKED_AFTER] if check_ran(check) == "passed" else []), ""]
+
+
 def describe(result: dict, who: str | None = None, door: str | None = None, check: list[str] | None = None) -> str:
     """The pull request's description. The first line is GitHub's own closing words; the model's sentences are
     quoted in code spans, where nothing in them is acted on."""
     quote = lambda words: [f"> `{reviewer.clean_code(w, 300)}`" for w in words if w]      # noqa: E731
+    ran = check_ran(check)
     lines = [f"Fixes #{result['item']}", "",
-             "**Built by the factory's builder.** A model wrote this change from the request above, with nobody steering it. It could not run "
-             "the tests or the code. The checks and the review on this pull request are what judge it, as they judge anybody's work.", ""]
+             "**Built by the factory's builder.** A model wrote this change from the request above, with nobody steering it. "
+             + ("The model itself ran nothing: the factory ran the project's own check on its work, and the result is below. " if ran else
+                "It could not run the tests or the code. ")
+             + "The checks and the review on this pull request are what judge it, as they judge anybody's work.", ""]
     if result["summary"]:
         lines += ["What it says it did (its own words):", *quote(result["summary"]), ""]
-    if result["untested"]:
-        lines += ["What it says it could not check:", *quote([result["untested"]]), ""]
+    lines += untested_lines(result, check, quote)
     lines += check or []                                 # its own check before it was opened (check_words), when the run asked
     # Last, after everything quoted: for a door request, who merges it (hoppers.door_recorded), then whose request it is.
     return "\n".join(lines + [MARK % result["item"], *([hoppers.DOOR_RECORD.format(how=door)] if door in ("person", "itself") else []),
@@ -1349,7 +1375,7 @@ def record_again(gh, result: dict, work: str, cfg: dict, branch: str, start, sta
     gh._request("POST", f"issues/{number}/comments", {"body": "\n".join(
         [REVISED_SAID + " and pushed a new version. The checks and the review judge it afresh.", ""]
         + (["What it says it changed (its own words):", *quote(result["summary"]), ""] if result["summary"] else [])
-        + (["What it says it could not check:", *quote([result["untested"]]), ""] if result["untested"] else []) + (check or []))})
+        + untested_lines(result, check, quote) + (check or []))})
     if check:
         new_check_block(gh, number, check)
     wanted = [] if opener else [(w, {"ref": name}) for w in start] + [(w, {"ref": branch, "inputs": {"pr": str(number)}}) for w in start_with_pr]
@@ -1398,7 +1424,7 @@ def record_rebuild(gh, result: dict, work: str, cfg: dict, branch: str, start, s
         [REBUILT_SAID + " It clashed with what was merged since, so the builder built its request again on the code as it is "
          "now. The checks and the review judge it afresh.", ""]
         + (["What it says it did (its own words):", *quote(result["summary"]), ""] if result["summary"] else [])
-        + (["What it says it could not check:", *quote([result["untested"]]), ""] if result["untested"] else []) + (check or []))})
+        + untested_lines(result, check, quote) + (check or []))})
     if check:
         new_check_block(gh, number, check)
     wanted = [] if opener else [(w, {"ref": name}) for w in start] + [(w, {"ref": branch, "inputs": {"pr": str(number)}}) for w in start_with_pr]
